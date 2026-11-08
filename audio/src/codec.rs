@@ -1,10 +1,8 @@
 //! `nn::codec` VP9 and AV1 buffer decoders.
 //!
-//! OoT movies are AV1. The inherited VP9 path covers the other game's guide movies.
-//! The guest demuxer stays in guest code. A submission with no reserved output buffer
-//! answers [`NOT_READY`]. Pictures are NV12. No decoder library is called here.
-
-use crate::Error;
+//! OoT movies are AV1. The guest demuxer stays in guest code. Submit, acquire,
+//! and NV12 reads follow `ov_codec.c`. A staged [`VideoDecoder::show`] picture
+//! is the frame libvpx or dav1d would have returned.
 
 pub const SLOTS: usize = 16;
 pub const DECODERS: usize = 4;
@@ -32,7 +30,7 @@ pub enum SlotState {
     Filled,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Slot {
     pub pool: u64,
     pub state: SlotState,
@@ -41,26 +39,30 @@ pub struct Slot {
     pub height: u16,
     pub pts_ns: i64,
     pub end_of_stream: bool,
+    pub nv12: Vec<u8>,
 }
 
 impl Slot {
-    pub const FREE: Self = Self {
-        pool: 0,
-        state: SlotState::Free,
-        sequence: 0,
-        width: 0,
-        height: 0,
-        pts_ns: 0,
-        end_of_stream: false,
-    };
+    pub fn empty() -> Self {
+        Self {
+            pool: 0,
+            state: SlotState::Free,
+            sequence: 0,
+            width: 0,
+            height: 0,
+            pts_ns: 0,
+            end_of_stream: false,
+            nv12: Vec::new(),
+        }
+    }
 }
 
-/// Compressed input waiting for an output reservation. The bytes themselves are not stored.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+/// Compressed input waiting for an output reservation.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Packet {
     pub pts_ns: i64,
     pub end_of_stream: bool,
-    pub size: usize,
+    pub data: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -70,65 +72,52 @@ pub enum Phase {
 }
 
 /// One guest `Vp9DecoderType` or `Av1DecoderType`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VideoDecoder {
     pub key: u64,
     pub kind: Kind,
     pub phase: Phase,
     pub slots: [Slot; SLOTS],
+    pub(crate) last: Slot,
+    pub(crate) queue: std::collections::VecDeque<Packet>,
+    pub(crate) staged: std::collections::VecDeque<crate::picture::I420>,
+    pub(crate) sequence: u32,
+    pub width: u16,
+    pub height: u16,
+    pub(crate) index: u8,
 }
 
 impl VideoDecoder {
-    pub const fn new(key: u64, kind: Kind) -> Self {
+    pub fn new(key: u64, kind: Kind) -> Self {
         Self {
             key,
             kind,
             phase: Phase::Unused,
-            slots: [Slot::FREE; SLOTS],
+            slots: std::array::from_fn(|_| Slot::empty()),
+            last: Slot::empty(),
+            queue: std::collections::VecDeque::new(),
+            staged: std::collections::VecDeque::new(),
+            sequence: 0,
+            width: 0,
+            height: 0,
+            index: 0,
         }
     }
 
-    pub const fn init(self, width: u16, height: u16) -> Result<Self, Error> {
-        let _size = (self.key, self.kind, width, height);
-        Err(Error::Unimplemented)
-    }
-
-    pub const fn flush(self) -> Result<Self, Error> {
-        let _key = self.key;
-        Err(Error::Unimplemented)
-    }
-
-    pub const fn submit(self, packet: Packet) -> Result<(), Error> {
-        let _packet = (self.key, packet.size, packet.pts_ns, packet.end_of_stream);
-        Err(Error::Unimplemented)
-    }
-
-    pub const fn acquire(self) -> Result<u32, Error> {
-        let _key = self.key;
-        Err(Error::Unimplemented)
-    }
-
-    pub const fn release(self, buffer: u32) -> Result<(), Error> {
-        let _buffer = (self.key, buffer);
-        Err(Error::Unimplemented)
-    }
-
-    pub const fn read_nv12(self, slot: usize) -> Result<(), Error> {
-        let _slot = (self.key, slot);
-        Err(Error::Unimplemented)
+    /// Picture that `vpx_codec_get_frame` or dav1d would show for the next packet.
+    pub fn show(&mut self, picture: crate::picture::I420) {
+        self.staged.push_back(picture);
     }
 }
 
-/// At most [`DECODERS`] live decoders. One lock covers decoder state and fence publication.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+/// At most [`DECODERS`] live decoders.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Registry {
     pub decoders: [Option<VideoDecoder>; DECODERS],
 }
 
 impl Registry {
-    pub const fn new() -> Self {
-        Self {
-            decoders: [None; DECODERS],
-        }
+    pub fn new() -> Self {
+        Self { decoders: std::array::from_fn(|_| None) }
     }
 }
