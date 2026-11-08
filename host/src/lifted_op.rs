@@ -319,6 +319,8 @@ fn load_width(rest: &str) -> Option<u32> {
         Some(8)
     } else if rest.contains("LD32") {
         Some(4)
+    } else if rest.contains("LD16") {
+        Some(2)
     } else if rest.contains("LD8") {
         Some(1)
     } else {
