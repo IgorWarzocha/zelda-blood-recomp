@@ -1,0 +1,90 @@
+//! A commit either swaps in changed bytes or leaves the previous save.
+
+use std::os::unix::fs::MetadataExt;
+
+use crate::save::{CommitProgress, CommitStop, RecoveredCommit};
+
+use super::test_support::journal;
+
+fn write(path: &std::path::Path, bytes: &[u8]) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn inode(path: &std::path::Path) -> (u64, u64) {
+    let meta = std::fs::metadata(path).unwrap();
+    (meta.dev(), meta.ino())
+}
+
+#[test]
+fn changed_bytes_become_the_committed_save_and_old_backups_are_capped() {
+    let mut journal = journal();
+    write(&journal.save.layout().committed.join("a"), b"0");
+    journal.save.create_working_copy().unwrap();
+    for step in 1..=4 {
+        write(
+            &journal.save.layout().working_copy.join("a"),
+            step.to_string().as_bytes(),
+        );
+        journal.save.note_change(0);
+        assert!(journal.save.commit().is_ok());
+    }
+    let text = std::fs::read(journal.save.layout().committed.join("a")).unwrap();
+    assert_eq!(text, b"4");
+    let mut backups: Vec<_> = std::fs::read_dir(journal.save.layout().backup_root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    backups.sort();
+    assert_eq!(backups.len(), 3);
+    assert!(!backups.iter().any(|name| name == "19700101-000000-000"));
+}
+
+#[test]
+fn identical_bytes_do_not_replace_the_committed_file() {
+    let mut journal = journal();
+    let committed = journal.save.layout().committed.join("a");
+    write(&committed, b"same");
+    journal.save.create_working_copy().unwrap();
+    write(&journal.save.layout().working_copy.join("a"), b"same");
+    journal.save.note_change(0);
+    journal.save.commit().unwrap();
+    let before = inode(&committed);
+    let backups = std::fs::read_dir(journal.save.layout().backup_root)
+        .unwrap()
+        .count();
+    journal.save.note_change(0);
+    journal.save.commit().unwrap();
+    assert_eq!(inode(&committed), before);
+    assert_eq!(
+        std::fs::read_dir(journal.save.layout().backup_root)
+            .unwrap()
+            .count(),
+        backups
+    );
+}
+
+#[test]
+fn stopping_after_staging_rolls_back() {
+    let mut journal = journal();
+    let committed = journal.save.layout().committed.join("a");
+    write(&committed, b"old");
+    journal.save.create_working_copy().unwrap();
+    write(&journal.save.layout().working_copy.join("a"), b"new");
+    journal.save.note_change(0);
+    assert_eq!(
+        journal
+            .save
+            .commit_stopping(CommitStop::AfterStage)
+            .unwrap(),
+        CommitProgress::Stopped(CommitStop::AfterStage)
+    );
+    assert!(journal.save.layout().staging.is_dir());
+    let events = journal.save.recover().unwrap();
+    assert!(events.contains(&RecoveredCommit::RolledBackStaging));
+    assert!(events.contains(&RecoveredCommit::DiscardedWorkingCopy));
+    assert_eq!(std::fs::read(committed).unwrap(), b"old");
+    assert!(!journal.save.layout().staging.exists());
+}
