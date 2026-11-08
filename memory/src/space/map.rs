@@ -39,8 +39,9 @@ impl super::AddressSpace {
         }
         let in_heap = contains(self.layout.heap.base.get(), self.heap_size, src, n);
         let in_alias = contains(self.layout.alias.base.get(), self.layout.alias.size, src, n);
-        if !in_heap && !in_alias {
-            return Ok(SvcResult::INVALID_REGION);
+        let hide_src = in_heap || in_alias;
+        if !hide_src && (unmap || !self.readable(src, n)?) {
+            return self.outside_source(src, n);
         }
         if in_alias && !self.alias_all_mapped(src, n) {
             return Ok(SvcResult::INVALID_REGION);
@@ -76,10 +77,53 @@ impl super::AddressSpace {
                 addr: dst,
                 size: n,
             })?;
-            self.protect(src, n, Protect::None, "moved stack source")?;
+            if hide_src {
+                self.protect(src, n, Protect::None, "moved stack source")?;
+            }
             self.stack_maps.push(StackMap { dst, src, size: n });
         }
         Ok(SvcResult::OK)
+    }
+
+    fn readable(&self, src: u64, n: u64) -> Result<bool, Error> {
+        let end = src.wrapping_add(n);
+        let mut at = src;
+        while at < end {
+            let info = self.query(GuestAddr::new(at))?;
+            if !matches!(
+                info.perm,
+                Permission::Read | Permission::ReadWrite | Permission::ReadExecute
+            ) {
+                return Ok(false);
+            }
+            let next = info.base.get().wrapping_add(info.size);
+            if next <= at {
+                return Ok(false);
+            }
+            at = next;
+        }
+        Ok(true)
+    }
+
+    /// A source outside the heap and alias is `InvalidMemoryRegion` when nothing
+    /// is committed there. Mapped code or data has the wrong state, which is
+    /// `InvalidCurrentMemory`.
+    fn outside_source(&self, src: u64, n: u64) -> Result<SvcResult, Error> {
+        let end = src.wrapping_add(n);
+        let mut at = src;
+        while at < end {
+            let info = self.query(GuestAddr::new(at))?;
+            match info.state {
+                MemoryState::Free | MemoryState::Inaccessible => {}
+                _ => return Ok(SvcResult::INVALID_STATE),
+            }
+            let next = info.base.get().wrapping_add(info.size);
+            if next <= at {
+                break;
+            }
+            at = next;
+        }
+        Ok(SvcResult::INVALID_REGION)
     }
 
     fn alias_all_mapped(&self, addr: u64, n: u64) -> bool {
