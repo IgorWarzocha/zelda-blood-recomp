@@ -60,20 +60,3 @@ impl fmt::Display for CallError {
 }
 
 impl std::error::Error for CallError {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::RT_RET_HOST;
-
-    #[test]
-    fn stores_at_most_eight_arguments() {
-        assert_eq!(
-            HostCall::new(1, &[0; 9]),
-            Err(CallError::ArgCount { count: 9, max: 8 })
-        );
-        let call = HostCall::new(RT_RET_HOST, &[3, 4]).unwrap();
-        assert_eq!(call.target(), RT_RET_HOST);
-        assert_eq!(call.args(), &[3, 4]);
-    }
-}

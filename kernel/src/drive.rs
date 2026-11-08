@@ -34,6 +34,9 @@ impl crate::Kernel {
             let ids: Vec<ThreadId> = self.threads.threads.iter().map(|thread| thread.id).collect();
             let mut moved = false;
             for id in ids {
+                if self.acting == Some(id) {
+                    continue;
+                }
                 if self.try_progress(id)? {
                     moved = true;
                 }

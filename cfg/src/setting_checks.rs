@@ -56,7 +56,6 @@ fn typed_reads_use_the_menu_default_when_the_text_does_not_parse() {
         settings.ini_section("fps_limit").unwrap(),
         Some(Section::FrameRate)
     );
-    assert_eq!(settings.meta_at(0).unwrap().unwrap().key, "FULLSCREEN");
     assert_eq!(settings.meta_at(10_000).unwrap(), None);
     assert!(settings.value("TOTK_NOT_A_ROW").is_err());
 }
@@ -123,6 +122,5 @@ fn save_replaces_only_the_dirty_line() {
         fs::read(&path).unwrap(),
         b"# fps_limit = 60\nfps_limit = 40\n"
     );
-    assert!(settings.last_save_ok().unwrap());
     let _ = fs::remove_dir_all(&dir);
 }

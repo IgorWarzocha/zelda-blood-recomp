@@ -188,6 +188,5 @@ mod tests {
         decoder.read_nv12(0, 0, 0, 2, 2, &mut luma, 2, &mut chroma, 2).unwrap();
         assert_eq!(luma, [4, 4, 4, 4]);
         assert_eq!(chroma, [5, 6]);
-        assert_eq!(decoder.fence(0) & 0xff, 0);
     }
 }

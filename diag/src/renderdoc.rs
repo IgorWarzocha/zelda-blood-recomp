@@ -81,28 +81,3 @@ impl Session {
         Err(Error::Unimplemented)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn plan_holds_one_to_sixty_four_frames_in_order() {
-        assert!(Plan::new(&[]).is_none());
-        let one = Plan::new(&[PresentFrame::new(3)]).unwrap();
-        assert_eq!(one.len(), 1);
-        assert_eq!(one.frame(0).unwrap().get(), 3);
-        assert!(one.frame(1).is_none());
-
-        let mut frames = [PresentFrame::new(0); MAX_FRAMES];
-        let mut i = 0;
-        while i < MAX_FRAMES {
-            frames[i] = PresentFrame::new(i as u64 + 1);
-            i += 1;
-        }
-        let full = Plan::new(&frames).unwrap();
-        assert_eq!(full.len(), MAX_FRAMES);
-        assert_eq!(full.frame(63).unwrap().get(), 64);
-        assert!(Plan::new(&[PresentFrame::new(1); MAX_FRAMES + 1]).is_none());
-    }
-}

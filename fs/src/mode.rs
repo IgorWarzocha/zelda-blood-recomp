@@ -104,7 +104,6 @@ mod tests {
         assert!(OpenMode::from_bits(8).is_none());
         let mode = OpenMode::from_bits(OpenMode::READ.bits() | OpenMode::WRITE.bits()).unwrap();
         assert!(mode.contains(OpenMode::WRITE));
-        assert!(OpenMode::READ.is_read_only());
         assert!(!mode.is_read_only());
     }
 

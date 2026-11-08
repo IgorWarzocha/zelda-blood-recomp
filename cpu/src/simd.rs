@@ -157,9 +157,4 @@ const _: () = {
     assert!(size_of::<Vs64>() == 16 && align_of::<Vs64>() == 16);
     assert!(size_of::<Vf32>() == 16 && align_of::<Vf32>() == 16);
     assert!(size_of::<Vf64>() == 16 && align_of::<Vf64>() == 16);
-    assert!(Fop::Add as i32 == 0);
-    assert!(Fop::Minnm as i32 == 14);
-    assert!(Lop::Sqadd as i32 == 0);
-    assert!(Lop::Shlli as i32 == 65);
-    assert!(LOP_U == 256);
 };

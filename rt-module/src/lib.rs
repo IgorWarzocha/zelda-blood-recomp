@@ -68,11 +68,12 @@ pub fn load(
     }
     let defs = resolve::definitions(layout, &dynamics);
     for index in 0..images.len() {
+        let data_off = images[index].data_off;
         relocate::apply(
             &mut images[index].bytes,
             layout[index].name,
             layout[index].base.get(),
-            images[index].data_off,
+            data_off,
             layout[index].size,
             &dynamics[index],
             &defs,

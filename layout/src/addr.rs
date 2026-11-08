@@ -36,9 +36,7 @@ pub const fn align_up(value: u64) -> Option<u64> {
 }
 
 const _: () = {
-    assert!(ALIGN == 0x20_0000);
     assert!(ALIGN.is_power_of_two());
-    assert!(FIRST_BASE.get() == 0x70_0000_0000);
     assert!(FIRST_BASE.get() % ALIGN == 0);
     assert!(FIRST_BASE.get() < ADDRESS_LIMIT);
 

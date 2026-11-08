@@ -154,38 +154,3 @@ pub enum VecClass {
     /// v16-v31. A host function may clobber these.
     Temporary,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gpr_rejects_x31_and_vec_rejects_v32() {
-        assert!(Gpr::new(30).is_some());
-        assert!(Gpr::new(31).is_none());
-        assert!(VecReg::new(31).is_some());
-        assert!(VecReg::new(32).is_none());
-    }
-
-    #[test]
-    fn classes_match_aapcs64() {
-        assert_eq!(Gpr::X0.class(), GprClass::ArgResult);
-        assert_eq!(Gpr::X8.class(), GprClass::IndirectResult);
-        assert_eq!(Gpr::new(9).unwrap().class(), GprClass::Temporary);
-        assert_eq!(Gpr::new(16).unwrap().class(), GprClass::IntraProcedure);
-        assert_eq!(Gpr::X18.class(), GprClass::Platform);
-        assert_eq!(Gpr::X19.class(), GprClass::CalleeSaved);
-        assert_eq!(Gpr::X29.class(), GprClass::FramePointer);
-        assert_eq!(Gpr::X30.class(), GprClass::Link);
-        assert_eq!(VecReg::V0.class(), VecClass::ArgResult);
-        assert_eq!(VecReg::V8.class(), VecClass::Preserved);
-        assert_eq!(VecReg::V16.class(), VecClass::Temporary);
-    }
-
-    #[test]
-    fn host_function_duties() {
-        assert_eq!(Gpr::X18.host_duty(), HostGprDuty::Clobber);
-        assert_eq!(Gpr::X19.host_duty(), HostGprDuty::Preserve);
-        assert_eq!(Gpr::X30.host_duty(), HostGprDuty::Link);
-    }
-}

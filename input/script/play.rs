@@ -26,7 +26,7 @@ impl Script {
             }
             log_once(event, clock);
             if let Some(left_stick) = event.stick {
-                let stick = if left_stick { left } else { right };
+                let stick = if left_stick { &mut *left } else { &mut *right };
                 *stick = Stick { x: event.x, y: event.y };
             } else if let Some(action) = event.button {
                 *buttons = buttons.union(NpadButtons::bit(action));

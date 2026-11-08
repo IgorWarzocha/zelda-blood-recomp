@@ -25,11 +25,6 @@ pub(crate) fn verify(
     if id.size != image_len {
         return Err(LoadError::ImageSize);
     }
-    if mode == VerifyMode::Full {
-        if proof_dir.is_some_and(|dir| proof_matches(dir, &expect, &id)) {
-            return Ok(());
-        }
-    }
     let got = disk::hash_file(image, 0, id.size).map_err(|_| LoadError::ImageDigest)?;
     if got != expect {
         return Err(LoadError::ImageDigest);
@@ -44,16 +39,9 @@ pub(crate) fn verify(
     Ok(())
 }
 
-fn proof_matches(dir: &Path, digest: &[u8; 32], id: &DiskId) -> bool {
-    let Ok(bytes) = std::fs::read(dir.join(".romfs-verified-v1")) else {
-        return false;
-    };
-    bytes.as_slice() == encode(digest, id).as_slice()
-}
-
 fn encode(digest: &[u8; 32], id: &DiskId) -> [u8; PROOF_LEN] {
     let mut out = [0u8; PROOF_LEN];
-    out[..16].copy_from_slice(b"TOTKRFS-PROOF-1");
+    out[..15].copy_from_slice(b"TOTKRFS-PROOF-1");
     let hex = sha256::hex(digest);
     out[16..80].copy_from_slice(hex.as_bytes());
     out[88..92].copy_from_slice(&id.volume.to_le_bytes());

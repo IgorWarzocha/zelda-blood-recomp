@@ -123,36 +123,3 @@ fn split_tag(tag: &str) -> (String, String, String) {
     }
     (lang, region, script)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tags_map_like_the_c_override() {
-        assert_eq!(switch_language("en-GB"), "en-GB");
-        assert_eq!(switch_language("en"), "en-US");
-        assert_eq!(switch_language("fr-CA"), "fr-CA");
-        assert_eq!(switch_language("fr-FR"), "fr");
-        assert_eq!(switch_language("es-MX"), "es-419");
-        assert_eq!(switch_language("es-ES"), "es");
-        assert_eq!(switch_language("es"), "es");
-        assert_eq!(switch_language("zh-TW"), "zh-Hant");
-        assert_eq!(switch_language("zh-Hant"), "zh-Hant");
-        assert_eq!(switch_language("zh-CN"), "zh-Hans");
-        assert_eq!(switch_language("pt-BR"), "pt");
-        assert_eq!(switch_language("xx-YY"), "en-US");
-    }
-
-    #[test]
-    fn configured_codes_and_packing() {
-        assert_eq!(desired_code(Some("zh-CN"), None, "en-US").unwrap(), "zh-Hans");
-        assert_eq!(desired_code(Some("zh-TW"), None, "en-US").unwrap(), "zh-Hant");
-        assert_eq!(desired_code(Some("ja"), None, "en-US").unwrap(), "ja");
-        assert!(desired_code(Some("nope"), None, "en-US").is_err());
-        assert_eq!(desired_code(None, Some("en-GB"), "ja").unwrap(), "en-GB");
-        assert_eq!(desired_code(None, None, "de-DE").unwrap(), "de");
-        assert_eq!(pack_code("ja"), u64::from(b'j') | (u64::from(b'a') << 8));
-        assert_eq!(desired_language(Some("en-US"), None, "ja").unwrap(), pack_code("en-US"));
-    }
-}

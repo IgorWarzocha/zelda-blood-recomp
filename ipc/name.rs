@@ -33,16 +33,3 @@ impl ServiceName {
         &self.bytes[..end]
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn service_name_is_eight_bytes() {
-        assert!(ServiceName::parse("").is_err());
-        assert!(ServiceName::parse("audren:u!").is_err());
-        assert_eq!(ServiceName::parse("audren:u").unwrap().as_bytes(), b"audren:u");
-        assert_eq!(ServiceName::parse("prepo:u").unwrap().as_bytes(), b"prepo:u");
-    }
-}

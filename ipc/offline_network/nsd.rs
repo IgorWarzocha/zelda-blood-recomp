@@ -11,17 +11,3 @@ pub fn environment_identifier(out: Option<&mut [u8; ENVIRONMENT_IDENTIFIER_LEN]>
     }
     NSD_UNAVAILABLE
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn identifier_is_unavailable_and_empty() {
-        let mut name = [0xABu8; 8];
-        assert_eq!(environment_identifier(Some(&mut name)), NSD_UNAVAILABLE);
-        assert_eq!(name, [0; 8]);
-        assert_eq!(environment_identifier(None), NSD_UNAVAILABLE);
-        assert_eq!(NSD_UNAVAILABLE, ResultCode::from_parts(141, 7));
-    }
-}

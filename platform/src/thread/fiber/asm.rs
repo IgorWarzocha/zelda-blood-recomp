@@ -38,5 +38,6 @@ std::arch::global_asm!(
         callq *%r12
         ud2
     .size plat_fiber_entry, .-plat_fiber_entry
-    "#
+    "#,
+    options(att_syntax),
 );

@@ -8,6 +8,7 @@ use super::error::LoadError;
 use super::options::IndexExpectation;
 use super::IndexEntry;
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct ImageIndex {
     bytes: Vec<u8>,
     file_count: u64,

@@ -4,8 +4,6 @@ use cpu::Cpu;
 
 pub(super) extern "C" fn nop(_: *mut Cpu) {}
 
-pub(super) extern "C" fn other(_: *mut Cpu) {}
-
 pub(super) fn fresh_cpu() -> Cpu {
     Cpu {
         x: [0; 32],

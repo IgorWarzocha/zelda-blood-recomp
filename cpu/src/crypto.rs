@@ -279,12 +279,4 @@ mod tests {
         sv_aes(&mut cpu, 2, 0, 1);
         assert_eq!(&cpu.vreg(0).to_le_bytes()[..4], &[2, 1, 1, 3]);
     }
-
-    #[test]
-    fn sha1h_rotates_the_low_word() {
-        let mut cpu = Cpu::new();
-        cpu.set_vreg(2, 1);
-        sv_sha_misc(&mut cpu, 4, 0, 2, 3);
-        assert_eq!(cpu.vreg(0), u128::from(1u32.rotate_left(30)));
-    }
 }

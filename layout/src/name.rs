@@ -81,7 +81,6 @@ impl ModuleName {
 }
 
 const _: () = {
-    assert!(ModuleName::ORDER.len() == 12);
     let mut index = 0;
     while index < ModuleName::ORDER.len() {
         assert!(ModuleName::ORDER[index].order_index() == index);

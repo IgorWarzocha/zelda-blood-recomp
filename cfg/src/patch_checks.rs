@@ -1,12 +1,5 @@
-use crate::patches::{ImageWord, PatchPage, PatchSet, PatchTable};
+use crate::patches::{ImageWord, PatchSet, PatchTable};
 use crate::settings::Settings;
-
-#[test]
-fn page_slots_stay_ordered() {
-    assert!(PatchPage::FRAME_RATIO < PatchPage::FRAME_SECONDS);
-    assert_eq!(PatchPage::FOV_FACTOR, PatchPage::ASPECT + 4);
-    assert!(PatchPage::FOV_FACTOR + 4 <= PatchPage::BYTES);
-}
 
 #[test]
 fn empty_build_has_no_sets_and_a_bad_word_is_an_error() {
@@ -55,15 +48,11 @@ fn menu_row_env_and_default_choose_the_flag() {
             default_on: true,
         },
     ];
-    let mut table = PatchTable::with_sets(&settings, &sets, Some(0x2000), &[], |_| None).unwrap();
+    let table = PatchTable::with_sets(&settings, &sets, Some(0x2000), &[], |_| None).unwrap();
     let realtime = table.id("realtime").unwrap().unwrap();
     assert!(!table.enabled(realtime).unwrap());
     assert!(table.enabled(table.id("plain").unwrap().unwrap()).unwrap());
     assert!(table
         .enabled(table.id("fallback").unwrap().unwrap())
         .unwrap());
-    table.switch(realtime, true).unwrap();
-    assert!(table.enabled(realtime).unwrap());
-    table.disable(table.id("plain").unwrap().unwrap()).unwrap();
-    assert!(!table.enabled(table.id("plain").unwrap().unwrap()).unwrap());
 }

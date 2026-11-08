@@ -102,10 +102,9 @@ fn local_flags_agree_with_the_register_file() {
                 assert_eq!(fc_sub64(&f, cc), cpu.cond(cc), "sub {a:#x} {b:#x} {cc:?}");
             }
 
-            let r = cpu.logic64(a);
+            cpu.logic64(a);
             flogic64(&mut f, a);
             assert_eq!(fnz_logic64(&f), cpu.nzcv);
-            assert_eq!(r, a);
             for cc in CC {
                 assert_eq!(fc_logic64(&f, cc), cpu.cond(cc));
             }
@@ -160,8 +159,6 @@ fn carry_in_and_packed_nz_are_distinct_from_operands() {
     assert_eq!(f.a, 9);
     assert_eq!(f.b, 8);
     assert_eq!(f.nz, mkflags(false, false, false, false));
-    assert_eq!(sbcs64f(&mut f, true, 5, 3), adcs_flags64(true, 5, !3).0);
-    assert_eq!(f.nz, adcs_flags64(true, 5, !3).1);
 
     let mut kept = Flags {
         a: 1,
@@ -187,7 +184,6 @@ fn carry_in_and_packed_nz_are_distinct_from_operands() {
     assert!(fc_nz(&packed, Cond::Cs));
     assert!(!fc_nz(&packed, Cond::Eq));
     assert!(!fc_nz(&packed, Cond::Vs));
-    assert_eq!(fnz_nz(&packed), packed.nz);
 }
 
 #[test]

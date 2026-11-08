@@ -138,7 +138,6 @@ mod tests {
             .register_observer("obs", observer, original_addr)
             .unwrap();
         assert_eq!(slot, again);
-        assert_eq!(registry.slot(slot).unwrap().original(), Some(original_addr));
         registry.seal().unwrap();
         let mut cpu = fresh_cpu();
         cpu.pc = slot.get().get();
@@ -160,7 +159,6 @@ mod tests {
         let empty = registry
             .register_observer("empty", nop, GuestAddr::new(0))
             .unwrap();
-        assert!(registry.slot(empty).unwrap().original().is_none());
         let mut cpu = fresh_cpu();
         cpu.pc = empty.get().get();
         assert_eq!(

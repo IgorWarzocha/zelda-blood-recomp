@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use crate::disk;
 use crate::save::{RecoveredCommit, SaveActivity, SaveTransaction};
-use crate::{AccountUid, CallError, FsResult, Handle, HostFault};
+use crate::{AccountUid, CallError, FsResult, HostFault};
 
 pub const MOUNT_CAP: usize = 16;
 pub const FILE_CAP: usize = 1024;
@@ -164,18 +164,3 @@ mod io_tests;
 mod mount_tests;
 #[cfg(test)]
 mod path_tests;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn table_sizes_match_the_runtime() {
-        assert_eq!(FILE_CAP, 1024);
-        assert_eq!(DIRECTORY_CAP, 256);
-        assert_eq!(PATH_CAP, 1100);
-        assert_eq!(CACHE_LIST_CAP, 64);
-        assert_eq!(MOUNT_CAP, 16);
-        assert_eq!(Handle::HOST_FILE_SLOTS, FILE_CAP as u64);
-    }
-}

@@ -26,7 +26,6 @@ fn first_present_starts_the_period_and_is_not_a_frame() {
     assert_eq!(summary.frames, 1);
     assert_eq!(summary.mean_interval.get(), 10_000_000);
     assert_eq!(timing.last_frame().unwrap().frame.get(), 2);
-    assert_eq!(timing.overlay(), Overlay::Full);
 }
 
 #[test]

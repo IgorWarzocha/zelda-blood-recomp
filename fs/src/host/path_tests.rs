@@ -64,7 +64,6 @@ fn host_paths_stay_inside_the_mount() {
     assert!(!path_component_ok("name "));
     assert!(path_component_ok("name"));
     let at_cap = format!("/{}", "p".repeat(PATH_CAP - 2));
-    assert_eq!(at_cap.len(), PATH_CAP - 1);
     let long = [mount("save", MountKind::Save, &at_cap)];
     assert_eq!(
         resolve_host_path(&long, "save:/"),

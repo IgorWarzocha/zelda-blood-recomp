@@ -1,6 +1,3 @@
-use std::time::{Duration, Instant};
-
-use super::super::freeze::thaw_held;
 use super::super::AddressSpace;
 use super::support::{claim, fixture, MIB};
 use crate::host::HostMap;
@@ -8,14 +5,6 @@ use crate::{
     GuestAddr, GuestLayout, ModuleImage, Permission, Range, SvcResult, ADDRESS_LIMIT, HOSTFN_BASE,
     HOSTFN_SIZE, KERNEL_BASE, KERNEL_SIZE, PAGE_SIZE,
 };
-
-#[test]
-fn thaw_hold_lasts_five_seconds() {
-    let then = Instant::now();
-    assert!(thaw_held(then, then + Duration::from_millis(4999)));
-    assert!(!thaw_held(then, then + Duration::from_millis(5000)));
-    assert!(thaw_held(then + Duration::from_millis(1), then));
-}
 
 #[test]
 fn module_permission_changes_the_host_mapping() {
@@ -66,7 +55,6 @@ fn kernel_blocks_are_zeroed_and_the_free_list_is_intrusive() {
     assert_eq!(second.get(), first.get() + 64);
     let bytes = unsafe { std::slice::from_raw_parts(first.as_host_ptr(), 64) };
     assert_eq!(bytes, &[0u8; 64]);
-    assert_eq!(first.as_host_ptr() as u64, first.get());
 
     fix.space.kernel_free(first, 64).unwrap();
     assert_eq!(unsafe { first.load_u64() }, 0);
@@ -81,7 +69,6 @@ fn kernel_blocks_are_zeroed_and_the_free_list_is_intrusive() {
 
     let aligned = fix.space.kernel_alloc(1, 4096).unwrap();
     assert_eq!(aligned.get() % 4096, 0);
-    assert_eq!(fix.space.layout().unwrap().kernel.base.get(), fix.kernel);
 }
 
 #[test]

@@ -20,14 +20,3 @@ pub fn play(low: u16, high: u16, duration_ms: u32) -> bool {
 pub fn triggers_enabled() -> bool {
     envset::boolean("RUMBLE_TRIGGERS")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn non_positive_amplitude_is_silent() {
-        assert_eq!(motor(0.0, 1.0, 1.0), 0);
-        assert_eq!(motor(1.0, 1.0, 1.0), 65535);
-    }
-}

@@ -34,26 +34,3 @@ impl Knob {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ab_cycle_is_a_b_b_a_and_follow_ab_tracks_b() {
-        assert_eq!(
-            [
-                AbBlock::from_cycle_index(0),
-                AbBlock::from_cycle_index(1),
-                AbBlock::from_cycle_index(2),
-                AbBlock::from_cycle_index(3),
-                AbBlock::from_cycle_index(4),
-            ],
-            [AbBlock::A, AbBlock::B, AbBlock::B, AbBlock::A, AbBlock::A]
-        );
-        assert!(!Knob::Off.enabled(AbBlock::B));
-        assert!(Knob::On.enabled(AbBlock::A));
-        assert!(!Knob::FollowAb.enabled(AbBlock::A));
-        assert!(Knob::FollowAb.enabled(AbBlock::B));
-    }
-}

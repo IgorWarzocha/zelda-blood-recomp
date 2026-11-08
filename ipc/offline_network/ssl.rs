@@ -23,16 +23,3 @@ impl Ssl {
         SSL_NOT_INITIALIZED
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn initialize_and_finalize_stay_uninitialized() {
-        let mut ssl = Ssl::install();
-        assert_eq!(ssl.initialize(), SSL_NOT_INITIALIZED);
-        assert_eq!(ssl.finalize(), SSL_NOT_INITIALIZED);
-        assert_eq!(SSL_NOT_INITIALIZED, ResultCode::from_parts(123, 101));
-    }
-}

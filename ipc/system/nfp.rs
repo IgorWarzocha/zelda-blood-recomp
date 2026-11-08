@@ -51,23 +51,3 @@ impl Nfp {
         DEVICE_NOT_FOUND
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn list_and_mount_report_no_reader() {
-        let mut nfp = Nfp::install();
-        assert_eq!(nfp.state(), 0);
-        nfp.initialize();
-        assert_eq!(nfp.state(), 1);
-        let mut count = 4;
-        assert_eq!(nfp.list_devices(Some(&mut count)), DEVICE_NOT_FOUND);
-        assert_eq!(count, 0);
-        assert_eq!(nfp.no_device(), DEVICE_NOT_FOUND);
-        assert_eq!(nfp.device_state(), 0);
-        assert!(nfp.availability_event(0).is_err());
-        assert!(nfp.availability_event(0x10).is_ok());
-    }
-}

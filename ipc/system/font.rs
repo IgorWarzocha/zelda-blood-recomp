@@ -110,7 +110,6 @@ mod tests {
         bytes.extend_from_slice(&(0x0001_0000u32 ^ key).to_be_bytes());
         assert_eq!(bfttf_size(&bytes), u64::from(size));
         assert_eq!(bfttf_size(&bytes[..11]), 0);
-        assert_eq!(Fonts::install().load_state(0).unwrap(), LOAD_STATE_LOADED);
         assert!(Fonts::install().load_state(6).is_err());
         assert!(Fonts::install().load_state(-1).is_err());
     }

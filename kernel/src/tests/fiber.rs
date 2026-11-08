@@ -2,7 +2,8 @@ use super::boot;
 use crate::fiber::FiberInit;
 use crate::id::KernelError;
 use crate::phase::FiberRegs;
-use crate::svc::{Registers, SvcStep};
+use crate::svc::Registers;
+use crate::SvcStep;
 use crate::{Fault, PreemptMode};
 
 #[test]

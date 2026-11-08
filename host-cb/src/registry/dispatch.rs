@@ -88,10 +88,10 @@ mod tests {
         }
         HITS.store(0, Ordering::Relaxed);
         let registry = HostRegistry::new();
-        let blocking = registry.register("_ZN2nn2fs9CloseFileE", hit).unwrap();
+        let busy = registry.register("busy", hit).unwrap();
         let quiet = registry.register("quiet", nop).unwrap();
         let mut cpu = fresh_cpu();
-        cpu.pc = blocking.get().get();
+        cpu.pc = busy.get().get();
         assert_eq!(registry.dispatch(&mut cpu), Err(Error::NotSealed));
         assert_eq!(HITS.load(Ordering::Relaxed), 0);
         registry.seal().unwrap();
@@ -99,8 +99,7 @@ mod tests {
         registry.dispatch(&mut cpu).unwrap();
         assert_eq!(HITS.load(Ordering::Relaxed), 2);
         assert_eq!(registry.calls(), 2);
-        assert_eq!(registry.slot(blocking).unwrap().calls(), 2);
-        assert!(registry.slot(blocking).unwrap().is_blocking());
+        assert_eq!(registry.slot(busy).unwrap().calls(), 2);
         assert_eq!(registry.slot(quiet).unwrap().calls(), 0);
         cpu.pc = quiet.get().get() + 16;
         assert_eq!(

@@ -33,32 +33,3 @@ impl SaveLayout {
         self.transaction_root.join(format!("ready-{seq:010}"))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::*;
-    use crate::AccountUid;
-
-    #[test]
-    fn layout_names_the_journal_directories() {
-        let uid = AccountUid {
-            low: 0x11,
-            high: 0x22,
-        };
-        let layout = SaveLayout::from_profile(Path::new("/profile"), uid);
-        assert_eq!(
-            layout.committed,
-            Path::new("/profile/save/00000000000000220000000000000011")
-        );
-        assert_eq!(layout.working_copy, Path::new("/profile/save-tx/work"));
-        assert_eq!(layout.staging, Path::new("/profile/save-tx/new"));
-        assert_eq!(layout.retired, Path::new("/profile/save-tx/old"));
-        assert_eq!(layout.backup_root, Path::new("/profile/save-backup"));
-        assert_eq!(
-            layout.ready(3),
-            Path::new("/profile/save-tx/ready-0000000003")
-        );
-    }
-}

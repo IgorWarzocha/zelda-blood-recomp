@@ -4,8 +4,6 @@ use std::fs::File;
 use std::path::Path;
 
 use crate::disk::{self, DiskId};
-use crate::sha256::Sha256;
-
 use super::error::LoadError;
 use super::index::ImageIndex;
 use super::overlay::FileIdentity;
@@ -17,6 +15,7 @@ pub(crate) struct Draft {
     pub romfs_path: String,
     pub host_path: String,
     pub identity: FileIdentity,
+    pub digest: [u8; 32],
     pub added: bool,
 }
 
@@ -119,6 +118,7 @@ fn one_line(line: &str, dir: &Path, index: &ImageIndex, image: &File) -> Result<
         romfs_path: name.to_owned(),
         host_path: host.to_str().ok_or(LoadError::OverlayPath)?.to_owned(),
         identity: to_identity(id),
+        digest,
         added,
     })
 }

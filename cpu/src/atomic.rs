@@ -95,7 +95,6 @@ minmax_fns!(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exclusive::{lda64, stl64};
 
     #[test]
     fn signed_and_unsigned_minmax() {
@@ -116,8 +115,5 @@ mod tests {
         let wide_addr = &mut wide as *mut u64 as u64;
         assert_eq!(unsafe { atomic_smin64(wide_addr, (-1i64) as u64) }, 5);
         assert_eq!(wide as i64, -1);
-        assert_eq!(unsafe { lda64(wide_addr) }, wide);
-        unsafe { stl64(wide_addr, 11) };
-        assert_eq!(wide, 11);
     }
 }

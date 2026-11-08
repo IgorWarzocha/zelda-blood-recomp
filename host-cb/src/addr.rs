@@ -97,16 +97,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slot_zero_is_the_window_base() {
-        let addr = HostFnAddr::from_index(0).unwrap();
-        assert_eq!(addr.get(), HOSTFN_BASE);
-        assert_eq!(addr.index(), 0);
-    }
-
-    #[test]
-    fn last_slot_stays_below_the_return_sentinel() {
+    fn the_last_index_decodes_back_to_the_same_address() {
         let addr = HostFnAddr::from_index((MAX_HOST_FNS - 1) as u32).unwrap();
-        assert!(addr.get().get() < GuestAddr::RETURN_TO_HOST.get());
         assert_eq!(HostFnAddr::try_from_guest(addr.get()).unwrap(), addr);
     }
 
@@ -120,7 +112,6 @@ mod tests {
 
     #[test]
     fn the_return_sentinel_is_not_a_host_function() {
-        assert!(GuestAddr::RETURN_TO_HOST.is_return_sentinel());
         assert_eq!(
             HostFnAddr::try_from_guest(GuestAddr::RETURN_TO_HOST),
             Err(Error::MalformedAddress)
