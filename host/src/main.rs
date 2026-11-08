@@ -31,6 +31,7 @@ mod lifted_expr;
 #[allow(unsafe_code)]
 mod lifted_op;
 mod map;
+mod memory_svc;
 mod named_port;
 mod npdm;
 mod place;
