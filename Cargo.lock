@@ -137,6 +137,13 @@ version = "0.0.0"
 [[package]]
 name = "nvn"
 version = "0.0.0"
+dependencies = [
+ "cpu",
+ "guest-fn",
+ "host-cb",
+ "memory",
+ "vk",
+]
 
 [[package]]
 name = "pkg-config"

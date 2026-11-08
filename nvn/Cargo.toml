@@ -8,3 +8,8 @@ license = "GPL-3.0-or-later"
 description = "Guest NVN entry points and recorded commands."
 
 [dependencies]
+cpu = { path = "../cpu" }
+guest-fn = { path = "../guest-fn" }
+host-cb = { path = "../host-cb" }
+memory = { path = "../memory" }
+vk = { path = "../vk" }

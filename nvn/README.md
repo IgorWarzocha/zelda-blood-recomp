@@ -1,1 +1,1 @@
-Owns guest NVN entry points and recorded commands, including recording lifetimes, deferred operands, and submit preparation.
+Owns guest NVN entry points and recorded commands, including recording lifetimes, deferred operands, and submit preparation. Submit, present, and finish reach the renderer only for a discrete Radeon RX 9070 XT on amdgpu.
