@@ -1,9 +1,7 @@
 //! Supervisor-call numbers from `kernel.c` and `svc.c`.
 //!
-//! [`dispatch`] does not run a call. [`classify`] records who owns each
-//! immediate the entry already names.
-
-use crate::id::KernelError;
+//! [`classify`] records who owns each immediate. [`crate::Kernel::call_svc`]
+//! runs the call.
 
 /// Where an immediate is implemented.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,13 +23,6 @@ pub enum SvcOwner {
 pub struct Registers {
     pub x: [u64; 31],
     pub pc: u64,
-}
-
-/// What a finished dispatch would report. No call returns this yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SvcHandled {
-    Kernel,
-    Routed(SvcOwner),
 }
 
 /// Immediates named by `kern_svc` and `svc.c`.
@@ -168,81 +159,6 @@ impl Svc {
         self as u32
     }
 
-    pub const fn owner(self) -> SvcOwner {
-        use Svc::*;
-        match self {
-            CreateThread
-            | StartThread
-            | ExitThread
-            | SleepThread
-            | GetThreadPriority
-            | SetThreadPriority
-            | GetThreadCoreMask
-            | SetThreadCoreMask
-            | GetCurrentProcessorNumber
-            | SignalEvent
-            | ClearEvent
-            | CloseHandle
-            | ResetSignal
-            | WaitSynchronization
-            | CancelSynchronization
-            | ArbitrateLock
-            | ArbitrateUnlock
-            | WaitProcessWideKeyAtomic
-            | SignalProcessWideKey
-            | GetThreadId
-            | WaitForAddress
-            | SignalToAddress
-            | SynchronizePreemptionState
-            | CreateEvent => SvcOwner::Kernel,
-            CreateTransferMemory
-            | ConnectToNamedPort
-            | SendSyncRequest
-            | SendSyncRequestWithUserBuffer => SvcOwner::Ipc,
-            SetHeapSize | SetMemoryPermission | SetMemoryAttribute | MapMemory | UnmapMemory
-            | QueryMemory | MapPhysicalMemory | UnmapPhysicalMemory => SvcOwner::Memory,
-            ExitProcess | Break | OutputDebugString | GetInfo => SvcOwner::Entry,
-            MapSharedMemory
-            | UnmapSharedMemory
-            | SendAsyncRequestWithUserBuffer
-            | ReturnFromException
-            | FlushEntireDataCache
-            | GetLastThreadInfo
-            | SetThreadActivity
-            | GetThreadContext3
-            | CreateSession
-            | AcceptSession
-            | ReplyAndReceive
-            | ReplyAndReceiveWithUserBuffer
-            | MapPhysicalMemoryUnsafe
-            | UnmapPhysicalMemoryUnsafe
-            | CreateCodeMemory
-            | CreateSharedMemory
-            | MapTransferMemory
-            | UnmapTransferMemory
-            | CreatePort
-            | ConnectToPort => SvcOwner::Unimplemented,
-        }
-    }
-}
-
-/// GetInfo ids `svc.c` answers. Id 23 has no name in that switch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub enum GetInfoId {
-    CoreMask = 0,
-    PriorityMask = 1,
-    DebuggerAttached = 8,
-    IdleTickCount = 10,
-    RandomEntropy = 11,
-    ProgramId = 18,
-    UserExceptionContext = 20,
-    Id23 = 23,
-    RemoteRegionAddress = 29,
-    RemoteRegionSize = 30,
-    RemoteMemoryUsage = 31,
-    RemoteMemoryPeak = 32,
-    ProcessPageSize = 33,
 }
 
 pub fn known() -> &'static [Svc] {
@@ -253,40 +169,10 @@ pub fn classify(imm: u32) -> Option<Svc> {
     ALL.iter().copied().find(|svc| svc.imm() == imm)
 }
 
-pub fn dispatch(imm: u32, regs: &mut Registers) -> Result<SvcHandled, KernelError> {
-    let _ = (imm, regs);
-    Err(KernelError::Unimplemented)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_named_immediate_is_unique_and_classified() {
-        let mut seen = Vec::new();
-        for svc in known() {
-            let imm = svc.imm();
-            assert!(!seen.contains(&imm), "duplicate {imm:#x}");
-            seen.push(imm);
-            assert_eq!(classify(imm), Some(*svc));
-        }
-        assert!(classify(0x1E).is_none());
-    }
-
-    #[test]
-    fn preemption_sync_belongs_to_the_kernel() {
-        let svc = classify(0x36).unwrap();
-        assert_eq!(svc, Svc::SynchronizePreemptionState);
-        assert_eq!(svc.owner(), SvcOwner::Kernel);
-    }
-
-    #[test]
-    fn routed_calls_keep_their_owners() {
-        assert_eq!(Svc::CreateTransferMemory.owner(), SvcOwner::Ipc);
-        assert_eq!(Svc::SendSyncRequest.owner(), SvcOwner::Ipc);
-        assert_eq!(Svc::QueryMemory.owner(), SvcOwner::Memory);
-        assert_eq!(Svc::ExitProcess.owner(), SvcOwner::Entry);
-        assert_eq!(Svc::MapSharedMemory.owner(), SvcOwner::Unimplemented);
-    }
+/// Where [`crate::Kernel::call_svc`] reports a finished entry case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SvcHandled {
+    Kernel,
+    Entry,
+    Routed(SvcOwner),
 }

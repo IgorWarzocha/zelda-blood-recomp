@@ -5,7 +5,7 @@
 //! priority asks the owner to release at its next SVC or indirect call.
 //! `TOTK_FREE_CORES` leaves the one-thread-per-core gate off.
 
-use crate::id::{CoreId, KernelError, ThreadId, CORE_COUNT};
+use crate::id::{AffinityMask, CoreId, ThreadId, CORE_COUNT};
 
 /// How long a waiter spins before the first asynchronous interrupt.
 pub const PREEMPT_FIRST_WAIT_NS: u64 = 250_000;
@@ -98,29 +98,38 @@ impl VirtualCores {
         }
     }
 
-    pub fn release(&mut self, thread: ThreadId) -> Result<(), KernelError> {
-        let _ = thread;
-        Err(KernelError::Unimplemented)
+    pub(crate) fn assign(&mut self, core: CoreId, thread: ThreadId) {
+        self.owners[core.index() as usize] = Some(thread);
+        let held = self.owners.iter().filter(|owner| owner.is_some()).count() as u32;
+        if held > self.held_max {
+            self.held_max = held;
+        }
     }
 
-    pub fn acquire(&mut self, thread: ThreadId) -> Result<CoreId, KernelError> {
-        let _ = thread;
-        Err(KernelError::Unimplemented)
+    pub(crate) fn clear(&mut self, core: CoreId) {
+        self.owners[core.index() as usize] = None;
     }
 
-    /// Preemption point at each SVC and indirect guest call.
-    pub fn checkpoint(&mut self, thread: ThreadId) -> Result<(), KernelError> {
-        let _ = thread;
-        Err(KernelError::Unimplemented)
+    /// Free core: the ideal core when it is allowed and idle, else the lowest idle allowed core.
+    pub(crate) fn find_free(&self, ideal: i32, affinity: AffinityMask) -> Option<CoreId> {
+        if (0..CORE_COUNT as i32).contains(&ideal) {
+            let core = CoreId::new(ideal as u8).unwrap();
+            if affinity.allows(core) && self.owners[core.index() as usize].is_none() {
+                return Some(core);
+            }
+        }
+        (0..CORE_COUNT).find_map(|index| {
+            let core = CoreId::new(index as u8).unwrap();
+            (affinity.allows(core) && self.owners[index].is_none()).then_some(core)
+        })
     }
 
-    pub fn apply_mask(
-        &mut self,
-        thread: ThreadId,
-        update: CoreMaskUpdate,
-    ) -> Result<(), KernelError> {
-        let _ = (thread, update);
-        Err(KernelError::Unimplemented)
+    pub(crate) fn enqueue(&mut self, thread: ThreadId) {
+        self.wait.insert(0, thread);
+    }
+
+    pub(crate) fn dequeue(&mut self, thread: ThreadId) {
+        self.wait.retain(|id| *id != thread);
     }
 }
 
