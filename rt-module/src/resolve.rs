@@ -15,6 +15,10 @@ impl Definitions {
     pub(crate) fn get(&self, name: &[u8]) -> Option<u64> {
         self.first.get(name).copied()
     }
+
+    pub(crate) fn into_table(self) -> crate::symbols::SymbolTable {
+        crate::symbols::SymbolTable::from_map(self.first)
+    }
 }
 
 pub(crate) fn definitions(layout: &[LayoutEntry], dynamics: &[Dynamic]) -> Definitions {

@@ -31,6 +31,12 @@ pub enum Error {
     Place(lifter::PlaceError),
     Load(rt_module::LoadError),
     Report(String),
+    Npdm(String),
+    Memory(memory::Error),
+    Schedule(kernel::KernelError),
+    /// `spawn_main` returned without admitting the main thread to a core.
+    Unscheduled,
+    Boot(crate::fault::BootFault),
 }
 
 impl fmt::Display for Error {
@@ -59,6 +65,11 @@ impl fmt::Display for Error {
             }
             Error::Load(err) => write!(f, "{err}"),
             Error::Report(detail) => write!(f, "cannot write the seal report: {detail}"),
+            Error::Npdm(detail) => write!(f, "{detail}"),
+            Error::Memory(err) => write!(f, "{err}"),
+            Error::Schedule(err) => write!(f, "main thread was not scheduled ({err:?})"),
+            Error::Unscheduled => write!(f, "main thread was not admitted to a core"),
+            Error::Boot(err) => write!(f, "{err}"),
         }
     }
 }
@@ -68,6 +79,8 @@ impl std::error::Error for Error {
         match self {
             Error::Place(err) => Some(err),
             Error::Load(err) => Some(err),
+            Error::Memory(err) => Some(err),
+            Error::Boot(err) => Some(err),
             _ => None,
         }
     }

@@ -9,10 +9,12 @@ mod access;
 mod backing;
 mod freeze;
 mod heap;
+mod image;
 mod kernel;
 mod map;
 mod place;
 mod query;
+mod stack;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
