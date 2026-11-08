@@ -1,26 +1,99 @@
 //! Guest address space and memory operations.
 //!
-//! Guest addresses currently equal host addresses. This module records that
-//! and does not implement it: a [`GuestAddr`] is not a host pointer, and
-//! nothing here reserves, maps, or reads host memory.
+//! Guest addresses currently equal host addresses. [`GuestAddr::as_host_ptr`]
+//! is that pointer. [`AddressSpace::map`] copies between two of them the way
+//! `mem_map` does, [`AddressSpace::read`] follows `plat_mem_read`, and
+//! [`AddressSpace::write`] stores through the pointer the way `ST8` does.
 //!
 //! The fixed windows are the module base, the kernel region, and the
-//! host-function addresses. Stack, heap, and alias placement happen at
-//! start-up and are left unimplemented. Numbers follow `runtime/host.h` and
-//! `runtime/memory.c`.
+//! host-function addresses. Stack, heap, and alias placement happen in
+//! [`AddressSpace::reserve`], following `mem_init`. Numbers follow
+//! `runtime/host.h` and `runtime/memory.c`.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
-/// Scaffold result. No memory operation is implemented.
+mod host;
+mod space;
+
+pub use space::AddressSpace;
+
+/// A host operation failed, or the call was made before the map existed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Error {
-    Unimplemented,
+    /// [`AddressSpace::reserve`] has not succeeded.
+    Unreserved,
+    /// A fixed region was already occupied.
+    ///
+    /// `mem_init` re-executes the process. Partial reservations from the
+    /// attempt are released so the caller can retry.
+    RegionTaken(&'static str),
+    /// Commit, decommit, or protect failed. The C runtime exits the process.
+    Host {
+        what: &'static str,
+        addr: u64,
+        size: u64,
+    },
+    /// `plat_mem_read` could not copy the range.
+    Unreadable { addr: u64, size: u64 },
+    /// The range is not committed read-write, so a store would fault.
+    NotWritable { addr: u64, size: u64 },
+    /// The module list was empty, did not fit below the kernel region, or a
+    /// loaded image did not match that window.
+    Window,
+    /// `TOTK_APP_POOL` was 0, or the default pool overflowed.
+    Pool,
+    /// The alias page map could not be allocated.
+    OutOfMemory,
+    /// `mem_kernel_alloc` rejected the alignment.
+    BadAlign { align: u64 },
+    /// `mem_kernel_alloc` rejected the size.
+    TooLarge { size: u64 },
+    /// The kernel region has no room for the block.
+    Exhausted,
+    /// `mem_kernel_free` was not given an address in the kernel region.
+    NotKernel { addr: u64 },
+    /// `SetHeapSize` refused the size ([`SvcResult::INVALID_STATE`]).
+    HeapSize(SvcResult),
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Unreserved => write!(f, "guest memory is not reserved"),
+            Error::RegionTaken(what) => write!(f, "{what} is not free"),
+            Error::Host { what, addr, size } => {
+                write!(f, "memory: {what} {addr:#x}+{size:#x} failed")
+            }
+            Error::Unreadable { addr, size } => {
+                write!(f, "guest read {addr:#x}+{size:#x} is not mapped")
+            }
+            Error::NotWritable { addr, size } => {
+                write!(f, "guest write {addr:#x}+{size:#x} is not writable")
+            }
+            Error::Window => write!(f, "module window does not fit the guest map"),
+            Error::Pool => write!(f, "application pool is 0"),
+            Error::OutOfMemory => write!(f, "alias page map could not be allocated"),
+            Error::BadAlign { align } => {
+                write!(f, "kernel allocation alignment {align:#x} is not usable")
+            }
+            Error::TooLarge { size } => {
+                write!(f, "kernel allocation of {size:#x} bytes is too large")
+            }
+            Error::Exhausted => write!(f, "kernel region is exhausted"),
+            Error::NotKernel { addr } => write!(f, "{addr:#x} is not in the kernel region"),
+            Error::HeapSize(result) => {
+                write!(f, "SetHeapSize refused the size ({:#x})", result.get())
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 /// Guest virtual address.
 ///
-/// Guest addresses currently equal host addresses. That equality is not
-/// implemented: there is no conversion to a host pointer or a host mapping.
+/// Guest addresses currently equal host addresses.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct GuestAddr(u64);
 
@@ -31,6 +104,102 @@ impl GuestAddr {
 
     pub const fn get(self) -> u64 {
         self.0
+    }
+
+    /// Host pointer for this address.
+    ///
+    /// The current runtime uses identity mapping: the guest address is the
+    /// host address.
+    pub const fn as_host_ptr(self) -> *mut u8 {
+        self.0 as usize as *mut u8
+    }
+
+    /// `LD8` from `runtime/cpu.h`. The address is the host address.
+    ///
+    /// # Safety
+    ///
+    /// `self` must be mapped readable for one byte, as a generated load requires.
+    #[allow(unsafe_code)]
+    #[inline]
+    pub unsafe fn load_u8(self) -> u8 {
+        host::load_u8(self.0)
+    }
+
+    /// `LD16`. Unaligned, matching the packed guest load.
+    ///
+    /// # Safety
+    ///
+    /// `self` must be mapped readable for two bytes.
+    #[allow(unsafe_code)]
+    #[inline]
+    pub unsafe fn load_u16(self) -> u16 {
+        host::load_u16(self.0)
+    }
+
+    /// `LD32`. Unaligned, matching the packed guest load.
+    ///
+    /// # Safety
+    ///
+    /// `self` must be mapped readable for four bytes.
+    #[allow(unsafe_code)]
+    #[inline]
+    pub unsafe fn load_u32(self) -> u32 {
+        host::load_u32(self.0)
+    }
+
+    /// `LD64`. Unaligned, matching the packed guest load.
+    ///
+    /// # Safety
+    ///
+    /// `self` must be mapped readable for eight bytes.
+    #[allow(unsafe_code)]
+    #[inline]
+    pub unsafe fn load_u64(self) -> u64 {
+        host::load_u64(self.0)
+    }
+
+    /// `ST8`. The address is the host address.
+    ///
+    /// # Safety
+    ///
+    /// `self` must be mapped writable for one byte, as a generated store requires.
+    #[allow(unsafe_code)]
+    #[inline]
+    pub unsafe fn store_u8(self, value: u8) {
+        host::store_u8(self.0, value);
+    }
+
+    /// `ST16`. Unaligned, matching the packed guest store.
+    ///
+    /// # Safety
+    ///
+    /// `self` must be mapped writable for two bytes.
+    #[allow(unsafe_code)]
+    #[inline]
+    pub unsafe fn store_u16(self, value: u16) {
+        host::store_u16(self.0, value);
+    }
+
+    /// `ST32`. Unaligned, matching the packed guest store.
+    ///
+    /// # Safety
+    ///
+    /// `self` must be mapped writable for four bytes.
+    #[allow(unsafe_code)]
+    #[inline]
+    pub unsafe fn store_u32(self, value: u32) {
+        host::store_u32(self.0, value);
+    }
+
+    /// `ST64`. Unaligned, matching the packed guest store.
+    ///
+    /// # Safety
+    ///
+    /// `self` must be mapped writable for eight bytes.
+    #[allow(unsafe_code)]
+    #[inline]
+    pub unsafe fn store_u64(self, value: u64) {
+        host::store_u64(self.0, value);
     }
 }
 
@@ -59,12 +228,25 @@ pub const PAGE_SIZE: u64 = 0x1000;
 pub const FREEZE_SIZE: u64 = 1 << 21;
 
 const _: () = {
+    assert!(usize::BITS >= 64);
     assert!(MODULE_WINDOW_BASE.get() < KERNEL_BASE.get());
     assert!(KERNEL_BASE.get() + KERNEL_SIZE == HOSTFN_BASE.get());
     assert!(HOSTFN_BASE.get() + HOSTFN_SIZE <= ADDRESS_LIMIT);
     assert!(PAGE_SIZE == 0x1000);
     assert!(FREEZE_SIZE == 1 << 21);
 };
+
+/// One loaded module image (`RtLoaded` fields `mem_query` and `SetMemoryPermission` use).
+///
+/// `text_end` and `data_off` are byte offsets from `base`. `size` includes bss.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct ModuleImage {
+    pub name: &'static str,
+    pub base: GuestAddr,
+    pub size: u64,
+    pub text_end: u64,
+    pub data_off: u64,
+}
 
 /// Half-open guest interval (`RtRange`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -119,6 +301,8 @@ impl MemoryAttr {
     pub const NONE: Self = Self(0);
     /// Irreversible RELRO lock. The only attribute `SetMemoryAttribute` accepts here.
     pub const PERMISSION_LOCKED: Self = Self(16);
+    /// `mem_query` reports this on a stack-map source (unmapped, still Normal).
+    pub const STACK_SOURCE: Self = Self(4);
 
     pub const fn new(raw: u32) -> Self {
         Self(raw)
@@ -202,175 +386,4 @@ pub struct FreezeStats {
 pub enum Phase {
     Unreserved,
     Reserved,
-}
-
-/// Guest address space.
-///
-/// Owns the fixed map and the memory operations on it. Placement is not implemented.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub struct AddressSpace {
-    phase: Phase,
-}
-
-impl AddressSpace {
-    pub const fn unreserved() -> Self {
-        Self {
-            phase: Phase::Unreserved,
-        }
-    }
-
-    pub const fn phase(self) -> Phase {
-        self.phase
-    }
-
-    const fn pending<T>(self) -> Result<T, Error> {
-        match self.phase {
-            Phase::Unreserved | Phase::Reserved => Err(Error::Unimplemented),
-        }
-    }
-
-    /// Reserve every region (`mem_init`). Not implemented.
-    pub const fn reserve(self) -> Result<Self, Error> {
-        self.pending()
-    }
-
-    /// Placed regions (`mem_layout`). Not implemented.
-    pub const fn layout(self) -> Result<GuestLayout, Error> {
-        self.pending()
-    }
-
-    /// SetHeapSize (0x01). Success is the heap base. Not implemented.
-    pub const fn set_heap_size(self, size: u64) -> Result<GuestAddr, Error> {
-        let _size = size;
-        self.pending()
-    }
-
-    /// SetMemoryPermission (0x02). Not implemented.
-    pub const fn set_permission(
-        self,
-        addr: GuestAddr,
-        size: u64,
-        perm: Permission,
-    ) -> Result<SvcResult, Error> {
-        let _args = (addr, size, perm);
-        self.pending()
-    }
-
-    /// SetMemoryAttribute (0x03). Not implemented.
-    pub const fn set_attribute(
-        self,
-        addr: GuestAddr,
-        size: u64,
-        mask: MemoryAttr,
-        attr: MemoryAttr,
-    ) -> Result<SvcResult, Error> {
-        let _args = (addr, size, mask, attr);
-        self.pending()
-    }
-
-    /// MapMemory (0x04). Moves a stack from heap or alias into the stack region. Not implemented.
-    pub const fn map(self, dst: GuestAddr, src: GuestAddr, size: u64) -> Result<SvcResult, Error> {
-        let _args = (dst, src, size);
-        self.pending()
-    }
-
-    /// UnmapMemory (0x05). Not implemented.
-    pub const fn unmap(
-        self,
-        dst: GuestAddr,
-        src: GuestAddr,
-        size: u64,
-    ) -> Result<SvcResult, Error> {
-        let _args = (dst, src, size);
-        self.pending()
-    }
-
-    /// QueryMemory (0x06). Not implemented.
-    pub const fn query(self, addr: GuestAddr) -> Result<MemoryInfo, Error> {
-        let _addr = addr;
-        self.pending()
-    }
-
-    /// MapPhysicalMemory (0x2C), into the alias region. Not implemented.
-    pub const fn map_physical(self, addr: GuestAddr, size: u64) -> Result<SvcResult, Error> {
-        let _args = (addr, size);
-        self.pending()
-    }
-
-    /// UnmapPhysicalMemory (0x2D). Not implemented.
-    pub const fn unmap_physical(self, addr: GuestAddr, size: u64) -> Result<SvcResult, Error> {
-        let _args = (addr, size);
-        self.pending()
-    }
-
-    /// GetInfo for a memory id. `Ok(None)` would mean the id is not a memory id. Not implemented.
-    pub const fn info(self, id: u32) -> Result<Option<u64>, Error> {
-        let _id = id;
-        self.pending()
-    }
-
-    /// Zeroed guest-visible allocation in the kernel region (`mem_kernel_alloc`).
-    ///
-    /// Returns a guest address. Not implemented.
-    pub const fn kernel_alloc(self, size: u64, align: u64) -> Result<GuestAddr, Error> {
-        let _args = (size, align);
-        self.pending()
-    }
-
-    /// Return a kernel-region block (`mem_kernel_free`). Not implemented.
-    pub const fn kernel_free(self, addr: GuestAddr, size: u64) -> Result<(), Error> {
-        let _args = (addr, size);
-        self.pending()
-    }
-
-    /// Pages written since the last reset (`mem_written_pages`).
-    ///
-    /// Fills `pages` with 4 KiB addresses, at most `pages.len()`. A page past
-    /// that stays reported. The range must lie in the stack/heap block or the
-    /// alias region. Not implemented.
-    pub fn written_pages(
-        self,
-        addr: GuestAddr,
-        size: u64,
-        pages: &mut [GuestAddr],
-    ) -> Result<u64, Error> {
-        let _args = (addr, size, pages);
-        self.pending()
-    }
-
-    /// Same as [`Self::written_pages`] without resetting the watch (`mem_written_peek`).
-    pub fn written_peek(
-        self,
-        addr: GuestAddr,
-        size: u64,
-        pages: &mut [GuestAddr],
-    ) -> Result<u64, Error> {
-        let _args = (addr, size, pages);
-        self.pending()
-    }
-
-    /// Make one [`FREEZE_SIZE`] region read-only until a write or [`Self::thaw`].
-    ///
-    /// `Ok(true)` means frozen or already frozen. Not implemented.
-    pub const fn freeze(self, addr: GuestAddr) -> Result<bool, Error> {
-        let _addr = addr;
-        self.pending()
-    }
-
-    /// Whether the [`FREEZE_SIZE`] region containing `addr` is frozen. Not implemented.
-    pub const fn frozen(self, addr: GuestAddr) -> Result<bool, Error> {
-        let _addr = addr;
-        self.pending()
-    }
-
-    /// Make frozen regions over `[addr, addr + size)` writable (`mem_thaw`). Not implemented.
-    pub const fn thaw(self, addr: GuestAddr, size: u64) -> Result<(), Error> {
-        let _args = (addr, size);
-        self.pending()
-    }
-
-    /// Regions frozen now, and freeze and thaw counts since the last call. Not implemented.
-    pub const fn freeze_stats(self) -> Result<FreezeStats, Error> {
-        self.pending()
-    }
 }
