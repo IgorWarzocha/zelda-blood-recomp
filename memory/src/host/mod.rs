@@ -1,0 +1,180 @@
+//! Linux mappings for the identity guest address space.
+//!
+//! Reservations follow `plat_mem_reserve` in `runtime/platform/linux.c`:
+//! `MAP_FIXED_NOREPLACE` anonymous pages, commit via `mprotect`, decommit via
+//! `MADV_DONTNEED`. Guest addresses are the host addresses passed to those calls.
+//!
+//! Flag values are the Linux ABI. libc supplies the symbols; libstd already
+//! links it.
+
+#![allow(unsafe_code)]
+
+mod bytes;
+mod protect;
+
+pub(crate) use bytes::{
+    load_u16, load_u32, load_u64, load_u8, store_u16, store_u32, store_u64, store_u8,
+};
+
+use std::ffi::c_void;
+use std::os::raw::{c_int, c_ulong};
+
+use crate::PAGE_SIZE;
+
+const PROT_NONE: c_int = 0;
+const PROT_READ: c_int = 1;
+const PROT_WRITE: c_int = 2;
+const MAP_PRIVATE: c_int = 0x02;
+const MAP_ANONYMOUS: c_int = 0x20;
+const MAP_NORESERVE: c_int = 0x4000;
+const MAP_FIXED_NOREPLACE: c_int = 0x100000;
+const MADV_DONTNEED: c_int = 4;
+const MADV_NOHUGEPAGE: c_int = 15;
+
+const ST_RESERVED: u8 = 0;
+const ST_NONE: u8 = 1;
+const ST_READ: u8 = 2;
+const ST_RW: u8 = 3;
+
+#[allow(unknown_lints, missing_unsafe_on_extern)]
+extern "C" {
+    fn mmap(
+        addr: *mut c_void,
+        len: usize,
+        prot: c_int,
+        flags: c_int,
+        fd: c_int,
+        offset: i64,
+    ) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> c_int;
+    fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+    fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
+    fn process_vm_readv(
+        pid: c_int,
+        local_iov: *const IoVec,
+        liovcnt: c_ulong,
+        remote_iov: *const IoVec,
+        riovcnt: c_ulong,
+        flags: c_ulong,
+    ) -> isize;
+}
+
+#[repr(C)]
+struct IoVec {
+    iov_base: *mut c_void,
+    iov_len: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Protect {
+    None,
+    Read,
+    ReadWrite,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostState {
+    Free,
+    Reserved,
+    Committed(Protect),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Fail {
+    pub addr: u64,
+    pub size: u64,
+}
+
+struct Mapping {
+    addr: u64,
+    len: u64,
+    watch: bool,
+    state: Vec<u8>,
+    dirty: Vec<u64>,
+}
+
+/// Reservations owned by one address space. Drop releases them.
+#[derive(Default)]
+pub struct HostMap {
+    maps: Vec<Mapping>,
+}
+
+impl Drop for HostMap {
+    fn drop(&mut self) {
+        for mapping in &self.maps {
+            unsafe {
+                munmap(mapping.addr as *mut c_void, mapping.len as usize);
+            }
+        }
+    }
+}
+
+impl HostMap {
+    /// Reserve `[addr, addr + len)` inaccessible, exactly there.
+    ///
+    /// Fails when any of the range is taken. `watch` asks the kernel not to
+    /// promote the reservation to huge pages, matching the write-watch reservations.
+    pub fn reserve(&mut self, addr: u64, len: u64, watch: bool) -> Result<(), Fail> {
+        if !page_range(addr, len) {
+            return Err(Fail { addr, size: len });
+        }
+        let flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE;
+        let requested = addr as *mut c_void;
+        let mapped = unsafe { mmap(requested, len as usize, PROT_NONE, flags, -1, 0) };
+        if mapped != requested {
+            if !mapped.is_null() && mapped != mmap_failed() {
+                unsafe { munmap(mapped, len as usize) };
+            }
+            return Err(Fail { addr, size: len });
+        }
+        if watch {
+            unsafe { madvise(mapped, len as usize, MADV_NOHUGEPAGE) };
+        }
+        let pages = (len / PAGE_SIZE) as usize;
+        let dirty_words = if watch { pages.div_ceil(64) } else { 0 };
+        self.maps.push(Mapping {
+            addr,
+            len,
+            watch,
+            state: vec![ST_RESERVED; pages],
+            dirty: vec![0; dirty_words],
+        });
+        Ok(())
+    }
+
+    fn find_span(&self, addr: u64, len: u64) -> Result<(usize, usize, usize), Fail> {
+        if !page_range(addr, len) {
+            return Err(Fail { addr, size: len });
+        }
+        let Some(end) = addr.checked_add(len) else {
+            return Err(Fail { addr, size: len });
+        };
+        for (index, mapping) in self.maps.iter().enumerate() {
+            let Some(mapping_end) = mapping.addr.checked_add(mapping.len) else {
+                continue;
+            };
+            if addr >= mapping.addr && end <= mapping_end {
+                let start = ((addr - mapping.addr) / PAGE_SIZE) as usize;
+                let count = (len / PAGE_SIZE) as usize;
+                return Ok((index, start, count));
+            }
+        }
+        Err(Fail { addr, size: len })
+    }
+
+    fn locate(&self, addr: u64) -> Option<(usize, usize)> {
+        for (index, mapping) in self.maps.iter().enumerate() {
+            if addr >= mapping.addr && addr < mapping.addr + mapping.len {
+                return Some((index, ((addr - mapping.addr) / PAGE_SIZE) as usize));
+            }
+        }
+        None
+    }
+}
+
+fn page_range(addr: u64, len: u64) -> bool {
+    len != 0 && addr % PAGE_SIZE == 0 && len % PAGE_SIZE == 0
+}
+fn mmap_failed() -> *mut c_void {
+    usize::MAX as *mut c_void
+}
