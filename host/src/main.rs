@@ -39,6 +39,7 @@ mod plan;
 mod query_svc;
 mod report;
 mod schedule;
+#[allow(unsafe_code)]
 mod sync_request;
 mod ticks;
 

@@ -146,6 +146,9 @@ fn supervisor(cpu: *mut cpu::Cpu, pc: u64, rest: &str) -> Result<(), BootFault> 
     let mut regs = kernel::Registers { x: [0; 31], pc };
     unsafe {
         regs.x.copy_from_slice(&(&(*cpu).x)[..31]);
+        if imm == 0x18 {
+            copy_wait_handles(kernel, &regs);
+        }
         match (*kernel).call_svc(thread, imm, &mut regs) {
             Ok(kernel::SvcStep::Returned(kernel::SvcHandled::Routed(kernel::SvcOwner::Memory)))
                 if imm == 0x06 =>
@@ -187,6 +190,23 @@ fn supervisor(cpu: *mut cpu::Cpu, pc: u64, rest: &str) -> Result<(), BootFault> 
                 Err(BootFault::Lift { pc })
             }
         }
+    }
+}
+
+fn copy_wait_handles(kernel: *mut kernel::Kernel, regs: &kernel::Registers) {
+    let count = regs.x[2] as usize;
+    let addr = regs.x[1];
+    if count == 0 || count > 64 || crate::guest_words::in_kernel(addr) {
+        return;
+    }
+    let mut buf = vec![0u8; count * 4];
+    if active::with_space(|space| space.read(GuestAddr::new(addr), &mut buf)).is_err() {
+        return;
+    }
+    for (index, chunk) in buf.chunks_exact(4).enumerate() {
+        let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        // SAFETY: `kernel` is the live boot kernel. The borrow ends with this write.
+        unsafe { (*kernel).write_u32(addr.wrapping_add(index as u64 * 4), word) };
     }
 }
 

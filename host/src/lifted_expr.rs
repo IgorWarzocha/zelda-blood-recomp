@@ -129,6 +129,8 @@ fn helper(cpu: *mut cpu::Cpu, name: &str, args: &str) -> Option<u64> {
         "adc32" => u64::from(cpu.adc32(left as u32, right as u32)),
         "adcs64" => cpu.adcs64(left, right),
         "adcs32" => u64::from(cpu.adcs32(left as u32, right as u32)),
+        "clz64" => u64::from(left.leading_zeros()),
+        "clz32" => u64::from((left as u32).leading_zeros()),
         _ => return None,
     })
 }

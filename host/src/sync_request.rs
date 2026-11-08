@@ -35,13 +35,44 @@ pub(crate) fn answer(regs: &mut Registers, tpidrro: u64) -> Result<(), BootFault
     if regs.x[0] == SM_SESSION {
         reply_sm(&mut buf);
     } else {
+        let located = find_sfci(&buf);
+        let cmd = located.map(|at| word(&buf, at.saturating_add(8)));
         reply_cmif(&mut buf);
+        if regs.x[0] == u64::from(OTHER_SESSION) {
+            reply_applet(&mut buf, located, cmd);
+        }
     }
     if !crate::guest_words::write(tpidrro, &buf) {
         return Err(BootFault::Lift { pc: tpidrro });
     }
     regs.x[0] = 0;
     Ok(())
+}
+
+fn reply_applet(buf: &mut [u8], located: Option<usize>, cmd: Option<u32>) {
+    let Some(at) = located else { return };
+    match cmd {
+        // The guest reads the first word as a readable event and waits on it.
+        Some(0 | 0x82) => {
+            if let Some(handle) = signaled_event() {
+                put(buf, 0, handle);
+            }
+        }
+        // Command 1's data word is the applet message. The guest waits until it is 0xf.
+        Some(1) => put(buf, at + 16, 0xf),
+        _ => {}
+    }
+}
+
+fn signaled_event() -> Option<u32> {
+    crate::active::with_rest(|rest| {
+        if rest.kernel.is_null() {
+            None
+        } else {
+            // SAFETY: the kernel stays live for this boot and is not borrowed elsewhere.
+            unsafe { (*rest.kernel).signaled_readable().ok() }
+        }
+    })
 }
 
 fn reply_sm(buf: &mut [u8]) {
