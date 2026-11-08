@@ -22,6 +22,8 @@ mod exefs;
 mod fault;
 #[allow(unsafe_code)]
 mod lifted;
+#[allow(unsafe_code)]
+mod lifted_op;
 mod map;
 mod npdm;
 mod place;

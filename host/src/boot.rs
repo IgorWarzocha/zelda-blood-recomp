@@ -25,13 +25,9 @@ pub fn run(
     progress.scheduled = true;
     progress.handle = scheduled.handle;
     let start = plan.start;
-    let outcome = enter::enter(
-        &mut space,
-        &mut scheduled,
-        plan,
-        &[(start, crate::lifted::enter)],
-    )
-    .map_err(Error::Boot)?;
+    let mut bodies = vec![(start, crate::lifted::enter as cpu::GuestFn)];
+    bodies.extend(crate::lifted::required(crate::lifted::enter));
+    let outcome = enter::enter(&mut space, &mut scheduled, plan, &bodies).map_err(Error::Boot)?;
     progress.inits_done = outcome.inits_done;
     progress.nnmain_entered = outcome.nnmain_entered;
     if outcome.nnmain_entered {
