@@ -1,0 +1,143 @@
+//! Buttons, sticks, rumble, and one sensor sample.
+
+use sdl3_sys::events::SDL_SetEventEnabled;
+use sdl3_sys::gamepad::{
+    SDL_GamepadHasSensor, SDL_GetGamepadAxis, SDL_GetGamepadButton, SDL_GetGamepadID, SDL_GetGamepadSensorData,
+    SDL_GetGamepadSensorDataRate, SDL_RumbleGamepad, SDL_RumbleGamepadTriggers, SDL_SetGamepadSensorEnabled,
+    SDL_UpdateGamepads, SDL_Gamepad, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, SDL_GAMEPAD_AXIS_RIGHTX,
+    SDL_GAMEPAD_AXIS_RIGHTY, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, SDL_GAMEPAD_BUTTON_BACK,
+    SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_UP,
+    SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
+    SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2,
+    SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_START,
+    SDL_GAMEPAD_BUTTON_WEST,
+};
+use sdl3_sys::sensor::{SDL_SENSOR_ACCEL, SDL_SENSOR_GYRO};
+use sdl3_sys::events::SDL_EVENT_GAMEPAD_SENSOR_UPDATE;
+
+use super::pad::{Mode, Pad, Physical};
+use super::pad_scan::{ensure, scan};
+use crate::clock;
+use crate::envset;
+use crate::map::{PadId, PAD_COUNT};
+
+const TRIGGER_ON: i32 = 16384;
+const RESCAN_MS: u64 = 1000;
+
+pub fn read(pad: &mut Pad) -> Option<Physical> {
+    ensure(pad);
+    if pad.mode != Mode::Gamepad {
+        return None;
+    }
+    let now = clock::monotonic_ns() / 1_000_000;
+    if (pad.raw == 0 || !alive(pad)) && now >= pad.next_scan_ms {
+        pad.next_scan_ms = now + RESCAN_MS;
+        scan(pad);
+    }
+    unsafe { SDL_UpdateGamepads() };
+    if pad.raw == 0 || !alive(pad) {
+        return None;
+    }
+    let raw = pad.raw as *mut SDL_Gamepad;
+    let mut down = [false; PAD_COUNT];
+    for (id, button) in BUTTONS {
+        down[id.index()] = unsafe { SDL_GetGamepadButton(raw, button) };
+    }
+    down[PadId::ZL.index()] = unsafe { i32::from(SDL_GetGamepadAxis(raw, SDL_GAMEPAD_AXIS_LEFT_TRIGGER)) > TRIGGER_ON };
+    down[PadId::ZR.index()] = unsafe { i32::from(SDL_GetGamepadAxis(raw, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) > TRIGGER_ON };
+    let left = axis_pair(raw, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY);
+    let right = axis_pair(raw, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY);
+    Some(Physical { down, left, right, east_a: pad.east_a })
+}
+
+pub fn rumble(pad: &Pad, low: u16, high: u16, ms: u32) -> bool {
+    if pad.mode != Mode::Gamepad || pad.raw == 0 || !pad.rumble {
+        return false;
+    }
+    let raw = pad.raw as *mut SDL_Gamepad;
+    let ok = unsafe { SDL_RumbleGamepad(raw, low, high, ms) };
+    if envset::boolean("RUMBLE_TRIGGERS") {
+        unsafe { SDL_RumbleGamepadTriggers(raw, high, high, ms) };
+    }
+    ok
+}
+
+pub fn sensors(pad: &mut Pad) -> Option<([f32; 3], [f32; 3])> {
+    if pad.raw == 0 || !alive(pad) {
+        return None;
+    }
+    unsafe { SDL_UpdateGamepads() };
+    if !arm(pad) {
+        return None;
+    }
+    let raw = pad.raw as *mut SDL_Gamepad;
+    let mut acc = [0f32; 3];
+    let mut gyro = [0f32; 3];
+    let ok = unsafe {
+        SDL_GetGamepadSensorData(raw, SDL_SENSOR_ACCEL, acc.as_mut_ptr(), 3)
+            && SDL_GetGamepadSensorData(raw, SDL_SENSOR_GYRO, gyro.as_mut_ptr(), 3)
+    };
+    ok.then_some((acc, gyro))
+}
+
+pub fn has_motion(pad: &Pad) -> bool {
+    pad.raw != 0 && unsafe {
+        let raw = pad.raw as *mut SDL_Gamepad;
+        SDL_GamepadHasSensor(raw, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(raw, SDL_SENSOR_ACCEL)
+    }
+}
+
+fn alive(pad: &Pad) -> bool {
+    pad.raw != 0 && unsafe { sdl3_sys::gamepad::SDL_GamepadConnected(pad.raw as *mut SDL_Gamepad) }
+}
+
+fn axis_pair(raw: *mut SDL_Gamepad, x: sdl3_sys::gamepad::SDL_GamepadAxis, y: sdl3_sys::gamepad::SDL_GamepadAxis) -> (i32, i32) {
+    let sx = i32::from(unsafe { SDL_GetGamepadAxis(raw, x) });
+    let sy = -i32::from(unsafe { SDL_GetGamepadAxis(raw, y) });
+    (sx, sy)
+}
+
+fn arm(pad: &mut Pad) -> bool {
+    let raw = pad.raw as *mut SDL_Gamepad;
+    let id = unsafe { SDL_GetGamepadID(raw) }.0;
+    if id == pad.sensor_id {
+        return pad.sensor_ok;
+    }
+    pad.sensor_id = id;
+    unsafe { SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE.0, false) };
+    pad.sensor_ok = unsafe {
+        SDL_GamepadHasSensor(raw, SDL_SENSOR_GYRO)
+            && SDL_GamepadHasSensor(raw, SDL_SENSOR_ACCEL)
+            && SDL_SetGamepadSensorEnabled(raw, SDL_SENSOR_GYRO, true)
+            && SDL_SetGamepadSensorEnabled(raw, SDL_SENSOR_ACCEL, true)
+    };
+    if pad.sensor_ok {
+        let gyro = unsafe { SDL_GetGamepadSensorDataRate(raw, SDL_SENSOR_GYRO) };
+        let acc = unsafe { SDL_GetGamepadSensorDataRate(raw, SDL_SENSOR_ACCEL) };
+        eprintln!("input: motion sensors on (gyro {gyro:.0} Hz, accelerometer {acc:.0} Hz)");
+    } else {
+        eprintln!("input: gamepad has no gyro and accelerometer: the six-axis sensor reads a controller at rest");
+    }
+    pad.sensor_ok
+}
+
+const BUTTONS: [(PadId, sdl3_sys::gamepad::SDL_GamepadButton); 18] = [
+    (PadId::SOUTH, SDL_GAMEPAD_BUTTON_SOUTH),
+    (PadId::EAST, SDL_GAMEPAD_BUTTON_EAST),
+    (PadId::WEST, SDL_GAMEPAD_BUTTON_WEST),
+    (PadId::NORTH, SDL_GAMEPAD_BUTTON_NORTH),
+    (PadId::LSTICK, SDL_GAMEPAD_BUTTON_LEFT_STICK),
+    (PadId::RSTICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK),
+    (PadId::L, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER),
+    (PadId::R, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER),
+    (PadId::START, SDL_GAMEPAD_BUTTON_START),
+    (PadId::BACK, SDL_GAMEPAD_BUTTON_BACK),
+    (PadId::DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_LEFT),
+    (PadId::DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_UP),
+    (PadId::DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
+    (PadId::DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_DOWN),
+    (PadId::LPADDLE1, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1),
+    (PadId::RPADDLE1, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1),
+    (PadId::LPADDLE2, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2),
+    (PadId::RPADDLE2, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2),
+];

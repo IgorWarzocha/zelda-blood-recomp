@@ -9,6 +9,7 @@ members = [
     "guest-fn",
     "guest-jump",
     "host-cb",
+    "input",
     "ipc",
     "kernel",
     "layout",
