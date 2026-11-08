@@ -121,75 +121,10 @@ fn join_host(root: &Path, rest: &str) -> Result<PathBuf, FsResult> {
         }
         out.push(part);
     }
-    if out.as_os_str().len() >= PATH_CAP {
+    // Count the guest suffix before its trailing slash is dropped. `root + "/"`
+    // at the cap is invalid even though the stored path is `root`.
+    if root.as_os_str().len().saturating_add(rest.len()) >= PATH_CAP {
         return Err(FsResult::INVALID_PATH);
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn mount(name: &str, kind: MountKind, root: &str) -> Mount {
-        Mount {
-            kind,
-            name: MountName::parse(name).unwrap(),
-            root: PathBuf::from(root),
-        }
-    }
-
-    #[test]
-    fn host_paths_stay_inside_the_mount() {
-        let mounts = [mount("save", MountKind::Save, "/profile/save-tx/work")];
-        assert_eq!(
-            resolve_host_path(&mounts, "save:/slot/file").unwrap(),
-            (
-                MountKind::Save,
-                PathBuf::from("/profile/save-tx/work/slot/file")
-            )
-        );
-        assert_eq!(
-            resolve_host_path(&mounts, "save:/").unwrap().1,
-            PathBuf::from("/profile/save-tx/work")
-        );
-        assert_eq!(
-            resolve_host_path(&mounts, "save:/a/").unwrap().1,
-            PathBuf::from("/profile/save-tx/work/a")
-        );
-        assert_eq!(
-            resolve_host_path(&mounts, "missing:/a"),
-            Err(FsResult::PATH_NOT_FOUND)
-        );
-        assert_eq!(
-            resolve_host_path(&mounts, "save:file"),
-            Err(FsResult::INVALID_PATH)
-        );
-        assert_eq!(
-            resolve_host_path(&mounts, "save://a"),
-            Err(FsResult::INVALID_PATH)
-        );
-        assert_eq!(
-            resolve_host_path(&mounts, "save:/../a"),
-            Err(FsResult::INVALID_PATH)
-        );
-        assert_eq!(
-            resolve_host_path(&mounts, "save:/a./b"),
-            Err(FsResult::INVALID_PATH)
-        );
-        assert!(!path_component_ok("name "));
-        assert!(path_component_ok("name"));
-    }
-
-    #[test]
-    fn rom_alias_is_not_a_host_directory() {
-        let mounts = [mount("rom", MountKind::Rom, "")];
-        assert_eq!(rom_prefix(&mounts, "rom:/a/b"), Some("rom"));
-        assert_eq!(rom_prefix(&mounts, "rom:a"), Some("rom"));
-        assert_eq!(rom_prefix(&mounts, "other:/a"), None);
-        assert_eq!(
-            resolve_host_path(&mounts, "rom:/a/b"),
-            Err(FsResult::UNSUPPORTED_OPEN)
-        );
-    }
 }

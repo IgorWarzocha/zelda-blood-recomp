@@ -39,10 +39,16 @@ impl HostFs {
 
     pub fn open_file(&mut self, path: &str, mode: OpenMode) -> Result<Handle, CallError> {
         let (kind, host_path) = resolve_host_path(&self.mounts, path).map_err(CallError::Guest)?;
+        let file_type = open_file_type(&host_path)?;
+        // Directories and symlinks are not files. A read-only save refuses a
+        // write only after that. Sockets and fifos then fail the regular-file test.
+        if file_type.is_symlink() || file_type.is_dir() {
+            return Err(CallError::Guest(FsResult::PATH_NOT_FOUND));
+        }
         if kind == MountKind::SaveReadOnly && mode.contains(OpenMode::WRITE) {
             return Err(CallError::Guest(FsResult::UNSUPPORTED_OPEN));
         }
-        if disk::kind(&host_path).map_err(map_io)? != NodeKind::File {
+        if !file_type.is_file() {
             return Err(CallError::Guest(FsResult::PATH_NOT_FOUND));
         }
         let file = open_unix(&host_path, mode).map_err(map_io)?;
@@ -77,10 +83,11 @@ impl HostFs {
     }
 
     pub fn create_file(&mut self, path: &str, size: i64) -> Result<(), CallError> {
+        // Path result and save dirty state are fixed before the size is checked.
+        let host_path = self.mutate_path(path)?;
         if size < 0 {
             return Err(CallError::Guest(FsResult::INVALID_ARGUMENT));
         }
-        let host_path = self.mutate_path(path)?;
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -159,6 +166,16 @@ fn alloc(files: &mut Vec<Option<OpenHost>>) -> Result<usize, CallError> {
     }
     files.push(None);
     Ok(files.len() - 1)
+}
+
+fn open_file_type(path: &std::path::Path) -> Result<std::fs::FileType, CallError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.file_type()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Err(CallError::Guest(FsResult::PATH_NOT_FOUND))
+        }
+        Err(err) => Err(map_io(err)),
+    }
 }
 
 fn open_unix(path: &std::path::Path, mode: OpenMode) -> std::io::Result<File> {

@@ -59,22 +59,7 @@ impl HostFs {
             return Err(CallError::Guest(FsResult::PATH_NOT_FOUND));
         }
         let listed = disk::list_dir(&host_path).map_err(map_io)?;
-        let entries = listed
-            .into_iter()
-            .map(|item| ListedEntry {
-                name: item.name,
-                kind: if item.kind == NodeKind::Dir {
-                    EntryKind::Directory
-                } else {
-                    EntryKind::File
-                },
-                size: if item.kind == NodeKind::Dir {
-                    0
-                } else {
-                    item.size
-                },
-            })
-            .collect();
+        let entries = listed.into_iter().filter_map(snapshot_entry).collect();
         let slot = alloc(&mut self.directories)?;
         let handle = Handle::from_raw(Handle::HOST_DIRECTORY_BASE + slot as u64);
         self.directories[slot] = Some(HostDirectory {
@@ -145,6 +130,23 @@ impl HostFs {
         }
         Ok(())
     }
+}
+
+fn snapshot_entry(item: disk::DirItem) -> Option<ListedEntry> {
+    if item.name == "." || item.name == ".." {
+        return None;
+    }
+    // A symlink is a guest file of size 0. A regular file keeps its length.
+    let (kind, size) = match item.kind {
+        NodeKind::Dir => (EntryKind::Directory, 0),
+        NodeKind::File => (EntryKind::File, item.size),
+        NodeKind::Link | NodeKind::Missing => (EntryKind::File, 0),
+    };
+    Some(ListedEntry {
+        name: item.name,
+        kind,
+        size,
+    })
 }
 
 fn visible(entry: &ListedEntry, mode: DirectoryMode) -> bool {

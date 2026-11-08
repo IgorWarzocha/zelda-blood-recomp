@@ -8,6 +8,7 @@ mod file;
 mod file_io;
 mod mount;
 mod path;
+mod storage;
 
 pub use cache::{CacheList, CacheStorageInfo};
 pub use dir::{HostDirectory, ListedEntry};
@@ -161,6 +162,8 @@ impl HostFs {
 mod io_tests;
 #[cfg(test)]
 mod mount_tests;
+#[cfg(test)]
+mod path_tests;
 
 #[cfg(test)]
 mod tests {
