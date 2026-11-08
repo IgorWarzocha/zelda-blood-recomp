@@ -72,7 +72,10 @@ pub enum Phase {
 }
 
 /// One guest `Vp9DecoderType` or `Av1DecoderType`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+///
+/// A staged [`VideoDecoder::show`] picture is used as-is. Otherwise the packet
+/// bytes go through libvpx or dav1d, which choose the host CPU path themselves.
+#[derive(Debug)]
 pub struct VideoDecoder {
     pub key: u64,
     pub kind: Kind,
@@ -85,6 +88,8 @@ pub struct VideoDecoder {
     pub width: u16,
     pub height: u16,
     pub(crate) index: u8,
+    pub(crate) vp9: Option<crate::vp9_decode::Engine>,
+    pub(crate) av1: Option<crate::av1_decode::Engine>,
 }
 
 impl VideoDecoder {
@@ -101,6 +106,8 @@ impl VideoDecoder {
             width: 0,
             height: 0,
             index: 0,
+            vp9: None,
+            av1: None,
         }
     }
 
@@ -111,13 +118,15 @@ impl VideoDecoder {
 }
 
 /// At most [`DECODERS`] live decoders.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Registry {
     pub decoders: [Option<VideoDecoder>; DECODERS],
 }
 
 impl Registry {
     pub fn new() -> Self {
-        Self { decoders: std::array::from_fn(|_| None) }
+        Self {
+            decoders: std::array::from_fn(|_| None),
+        }
     }
 }

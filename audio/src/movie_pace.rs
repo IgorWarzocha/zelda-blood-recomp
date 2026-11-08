@@ -17,11 +17,20 @@ impl MovieHost {
     }
 
     pub fn stats(&self, guest_object: u64) -> Result<Stats, Error> {
-        Ok(self.movies().iter().find(|movie| movie.guest == guest_object).map(|movie| movie.stats).unwrap_or_else(Stats::zero))
+        Ok(self
+            .movies()
+            .iter()
+            .find(|movie| movie.guest == guest_object)
+            .map(|movie| movie.stats)
+            .unwrap_or_else(Stats::zero))
     }
 
     pub fn quiet(&self, guest_object: u64) -> Result<bool, Error> {
-        let Some(movie) = self.movies().iter().find(|movie| movie.guest == guest_object) else {
+        let Some(movie) = self
+            .movies()
+            .iter()
+            .find(|movie| movie.guest == guest_object)
+        else {
             return Ok(true);
         };
         Ok(movie.pending.is_empty() || !movie.started)
@@ -38,7 +47,11 @@ fn release_due(movie: &mut Movie, now: u64, pace: bool) {
         movie.stats.handed += count;
         return;
     }
-    while movie.decoded.len() > 1 && movie.t0 != 0 && movie.decoded[0].flags & FLAG_EOS == 0 && movie.decoded[1].flags & FLAG_EOS == 0 {
+    while movie.decoded.len() > 1
+        && movie.t0 != 0
+        && movie.decoded[0].flags & FLAG_EOS == 0
+        && movie.decoded[1].flags & FLAG_EOS == 0
+    {
         let due = due_at(movie, &movie.decoded[0]);
         let next = due_at(movie, &movie.decoded[1]);
         if now < next || now.saturating_sub(due) <= (next - due) * 3 / 2 {
@@ -81,7 +94,10 @@ mod tests {
         let mut host = MovieHost::new();
         host.open(7).unwrap();
         let movie = host.movie_mut(7).unwrap();
-        assert_eq!(movie.configure("video/x-vnd.on2.vp9", 2, 2).unwrap(), Status::Ok);
+        assert_eq!(
+            movie.configure("video/x-vnd.on2.vp9", 2, 2).unwrap(),
+            Status::Ok
+        );
         movie.start().unwrap();
         let input = movie.acquire_input().unwrap();
         movie.show(I420::solid(2, 2, 9, 1, 2));
@@ -90,6 +106,9 @@ mod tests {
         let output = host.movie_mut(7).unwrap().acquire_output().unwrap();
         assert_eq!(output.status, Status::Ok);
         assert_eq!(output.index, 0);
-        assert_eq!(host.movie_mut(7).unwrap().output(0).unwrap(), &[9, 9, 9, 9, 1, 2]);
+        assert_eq!(
+            host.movie_mut(7).unwrap().output(0).unwrap(),
+            &[9, 9, 9, 9, 1, 2]
+        );
     }
 }

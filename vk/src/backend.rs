@@ -7,6 +7,7 @@ use crate::channel::Scheduler;
 use crate::completion::Timeline;
 use crate::error::Error;
 use crate::event::SignalMode;
+use crate::gpu::{Presented, Session};
 use crate::ids::GuestTicket;
 use crate::image::{DeviceCaps, ImageFlags, ImageKind, ImageStore};
 use crate::record::{Executed, Recorder};
@@ -36,6 +37,7 @@ pub struct Backend {
     scheduler: Scheduler,
     images: ImageStore,
     caps: DeviceCaps,
+    gpu: Option<Session>,
     shutdown_log: Vec<ShutdownStep>,
 }
 
@@ -49,16 +51,58 @@ impl Backend {
             scheduler: Scheduler::new(),
             images: ImageStore::default(),
             caps: DeviceCaps::default(),
+            gpu: None,
             shutdown_log: Vec::new(),
         }
+    }
+
+    /// Open a discrete RADV device. Integrated graphics are refused.
+    pub fn open() -> Result<Self, Error> {
+        let mut backend = Self::new();
+        let session = Session::open()?;
+        backend.caps.sampled_2d_view_of_3d = session.supports_view_2d();
+        backend.gpu = Some(session);
+        Ok(backend)
     }
 
     pub fn set_sampled_2d_view_of_3d(&mut self, enabled: bool) {
         self.caps.sampled_2d_view_of_3d = enabled;
     }
 
-    pub fn create_image(&mut self, kind: ImageKind, depth: u32, levels: u32, layers: u32, prior: ImageFlags) -> u64 {
-        self.images.create(kind, depth, levels, layers, prior, &self.caps)
+    pub fn create_image(
+        &mut self,
+        kind: ImageKind,
+        depth: u32,
+        levels: u32,
+        layers: u32,
+        prior: ImageFlags,
+    ) -> Result<u64, Error> {
+        self.ensure_live()?;
+        let id = self
+            .images
+            .create(kind, depth, levels, layers, prior, &self.caps);
+        let image = self.images.get(id).copied().ok_or(Error::Missing)?;
+        if let Some(gpu) = self.gpu.as_mut() {
+            if let Err(err) = gpu.allocate_guest(&image) {
+                self.images.pop();
+                return Err(err);
+            }
+        }
+        Ok(id)
+    }
+
+    pub fn render_frame(&mut self) -> Result<Presented, Error> {
+        self.ensure_live()?;
+        let gpu = self.gpu.as_mut().ok_or(Error::Device)?;
+        gpu.frame(0)
+    }
+
+    pub fn device_name(&self) -> Option<&str> {
+        self.gpu.as_ref().map(Session::name)
+    }
+
+    pub fn gpu_step(&self) -> &'static str {
+        self.gpu.as_ref().map(Session::step).unwrap_or("device")
     }
 
     pub fn image_flags(&self, id: u64) -> Option<ImageFlags> {
@@ -96,8 +140,17 @@ impl Backend {
     pub fn pump(&mut self) -> Result<u32, Error> {
         self.ensure_live()?;
         self.scheduler.pump();
-        let Backend { replay, timeline, recorder, scheduler, images, caps, .. } = self;
-        replay.pump(timeline, recorder, scheduler, images, caps)
+        let Backend {
+            replay,
+            timeline,
+            recorder,
+            scheduler,
+            images,
+            caps,
+            gpu,
+            ..
+        } = self;
+        replay.pump(timeline, recorder, scheduler, images, caps, gpu.as_mut())
     }
 
     pub fn complete_to(&mut self, fence: u64) {
@@ -108,7 +161,8 @@ impl Backend {
     }
 
     pub fn fence_wait(&self, ticket: GuestTicket) -> bool {
-        self.replay.ticket_reached(ticket.value(), self.timeline.done())
+        self.replay
+            .ticket_reached(ticket.value(), self.timeline.done())
     }
 
     pub fn fence_done(&self) -> GuestTicket {
@@ -120,7 +174,8 @@ impl Backend {
     }
 
     pub fn queue_phase(&self, queue: u64) -> ReplayPhase {
-        self.replay.phase_of(queue, self.timeline.done(), &self.scheduler)
+        self.replay
+            .phase_of(queue, self.timeline.done(), &self.scheduler)
     }
 
     pub fn replayed_submits(&self) -> u64 {
@@ -174,6 +229,7 @@ impl Backend {
             ShutdownStep::Memory,
             ShutdownStep::Device,
         ]);
+        self.gpu.take();
         self.phase = BackendPhase::Stopped;
         Ok(())
     }

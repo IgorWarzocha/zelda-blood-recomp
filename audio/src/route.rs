@@ -91,7 +91,11 @@ pub fn update_splitters(
         let id = u32_at(bytes, at + 4)? as usize;
         let count = u32_at(bytes, at + 12)?;
         at += 16;
-        if magic != INFO_MAGIC || id >= splits.len() || count as usize > dests.len() || at + 4 * count as usize > bytes.len() {
+        if magic != INFO_MAGIC
+            || id >= splits.len()
+            || count as usize > dests.len()
+            || at + 4 * count as usize > bytes.len()
+        {
             return Err(Error::Rejected("audio splitter info (SNDI)"));
         }
         let mut ids = Vec::with_capacity(count.max(1) as usize);
@@ -105,14 +109,24 @@ pub fn update_splitters(
         splits[id].ids = ids;
         at += 4 * count as usize + 12;
         if at > bytes.len() {
-            return Err(Error::Rejected("audio splitter info padding overruns section"));
+            return Err(Error::Rejected(
+                "audio splitter info padding overruns section",
+            ));
         }
     }
     let rev = (revision >> 24).wrapping_sub(b'0' as u32);
-    let stride = if rev >= 15 { 0xa8 } else if rev >= 12 { 0x90 } else { 0x70 };
+    let stride = if rev >= 15 {
+        0xa8
+    } else if rev >= 12 {
+        0x90
+    } else {
+        0x70
+    };
     for _ in 0..destinations {
         if at > bytes.len() || stride > bytes.len() - at {
-            return Err(Error::Rejected("audio splitter destination overruns section"));
+            return Err(Error::Rejected(
+                "audio splitter destination overruns section",
+            ));
         }
         let record = &bytes[at..at + stride];
         at += stride;
@@ -140,7 +154,13 @@ fn parse_destination(rev: u32, record: &[u8], dests: &mut [SplitDest]) -> Result
         *slot = f32_at(record, 8 + index * 4)?;
     }
     let destination = i32_at(record, 0x68)?;
-    let used_at = if rev >= 15 { 0x9c } else if rev >= 12 { 0x84 } else { 0x6c };
+    let used_at = if rev >= 15 {
+        0x9c
+    } else if rev >= 12 {
+        0x84
+    } else {
+        0x6c
+    };
     let used = record.get(used_at).copied().unwrap_or(0) != 0;
     let dest = &mut dests[id];
     dest.volume = volume;
@@ -172,7 +192,11 @@ fn biquad_at(rev: u32, record: &[u8], filter: usize) -> Result<BiquadFloat, Erro
         let raw = Biquad {
             enable: *record.get(at).unwrap_or(&0),
             pad: 0,
-            numerator: [i16_at(record, at + 2)?, i16_at(record, at + 4)?, i16_at(record, at + 6)?],
+            numerator: [
+                i16_at(record, at + 2)?,
+                i16_at(record, at + 4)?,
+                i16_at(record, at + 6)?,
+            ],
             denominator: [i16_at(record, at + 8)?, i16_at(record, at + 10)?],
         };
         biquad.enable = raw.enable;
@@ -183,7 +207,10 @@ fn biquad_at(rev: u32, record: &[u8], filter: usize) -> Result<BiquadFloat, Erro
             biquad.denominator[index] = f32::from(raw.denominator[index]) / 16384.0;
         }
     }
-    if biquad.enable != 0 && (!biquad.numerator.iter().all(|v| v.is_finite()) || !biquad.denominator.iter().all(|v| v.is_finite())) {
+    if biquad.enable != 0
+        && (!biquad.numerator.iter().all(|v| v.is_finite())
+            || !biquad.denominator.iter().all(|v| v.is_finite()))
+    {
         return Err(Error::Rejected("audio splitter nonfinite coefficient"));
     }
     Ok(biquad)

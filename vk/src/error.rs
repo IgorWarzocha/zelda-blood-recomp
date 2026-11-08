@@ -23,4 +23,20 @@ pub enum Error {
     Spin,
     /// A sample named an image this backend has not created.
     Missing,
+    /// No discrete RADV device is available.
+    Device,
+    /// Device memory could not be allocated.
+    Memory,
+    /// A shader module could not be created.
+    Shader,
+    /// A pipeline could not be created.
+    Pipeline,
+    /// Queue submission failed.
+    Submit,
+    /// A hardware fence wait failed.
+    Fence,
+    /// A presentable surface or swapchain is missing.
+    Surface,
+    /// Queue presentation failed.
+    Present,
 }

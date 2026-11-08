@@ -27,7 +27,11 @@ pub fn render(
     frames: usize,
     out: &mut [[f32; MAX_FRAME]; VOICE_CHANNELS],
 ) -> Result<(), Error> {
-    let pitch = if voice.input.pitch > 0.0 { voice.input.pitch } else { 1.0 };
+    let pitch = if voice.input.pitch > 0.0 {
+        voice.input.pitch
+    } else {
+        1.0
+    };
     let advance = voice.input.sample_rate as f64 * f64::from(pitch) / f64::from(output_rate);
     let mut walk = Walk::from_voice(voice);
     skip_empty(&mut walk, voice);
@@ -111,7 +115,10 @@ fn sample_at(
 }
 
 fn skip_empty(walk: &mut Walk, voice: &ServerVoice) {
-    while !walk.ended && walk.index < 4 && walk.valid[walk.index] && voice.buffers[walk.index].is_empty()
+    while !walk.ended
+        && walk.index < 4
+        && walk.valid[walk.index]
+        && voice.buffers[walk.index].is_empty()
     {
         let buffer = &voice.buffers[walk.index];
         if buffer.looped != 0 && buffer.loop_count < 0 {

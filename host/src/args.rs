@@ -8,9 +8,12 @@ use crate::error::Error;
 pub const USAGE: &str = "\
 Usage: host <exefs-dir>
 
-Place and seal main, subsdk0, and sdk from a prepared ExeFS directory.
-The process then exits. It does not map the guest, call DT_INIT or nnMain,
-open a window, or present a Vulkan frame.
+Place and seal main, subsdk0, and sdk, map them into the guest window,
+schedule the main thread, and call nn::init::Start.
+
+Start's second callback runs each module's DT_INIT. Start then calls nnMain.
+Those guest addresses need lifted native bodies. This process does not open
+a window.
 ";
 
 pub enum Command {

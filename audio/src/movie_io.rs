@@ -20,18 +20,43 @@ pub struct OutputGrant {
 impl Movie {
     pub fn acquire_input(&mut self) -> Result<InputGrant, Error> {
         if !(self.started && !self.free_inputs.is_empty()) {
-            return Ok(InputGrant { status: Status::NoInput, index: -1, remaining: 0 });
+            return Ok(InputGrant {
+                status: Status::NoInput,
+                index: -1,
+                remaining: 0,
+            });
         }
         let index = self.free_inputs.remove(0);
-        Ok(InputGrant { status: Status::Ok, index, remaining: self.free_inputs.len() as i32 })
+        Ok(InputGrant {
+            status: Status::Ok,
+            index,
+            remaining: self.free_inputs.len() as i32,
+        })
     }
 
     pub fn input_mut(&mut self, index: i32) -> Option<&mut [u8]> {
         self.inputs.get_mut(index as usize).map(Vec::as_mut_slice)
     }
 
-    pub fn send_input(&mut self, index: i32, offset: i32, size: i32, time_us: i64, flags: u32) -> Result<Status, Error> {
-        if index < 0 || index >= INPUT_BUFFERS as i32 || offset < 0 || size < 0 || offset as i64 + size as i64 > self.inputs.get(index as usize).map(|b| b.len()).unwrap_or(0) as i64 {
+    pub fn send_input(
+        &mut self,
+        index: i32,
+        offset: i32,
+        size: i32,
+        time_us: i64,
+        flags: u32,
+    ) -> Result<Status, Error> {
+        if index < 0
+            || index >= INPUT_BUFFERS as i32
+            || offset < 0
+            || size < 0
+            || offset as i64 + size as i64
+                > self
+                    .inputs
+                    .get(index as usize)
+                    .map(|b| b.len())
+                    .unwrap_or(0) as i64
+        {
             return Ok(Status::Error);
         }
         if !self.started || self.pending.len() == INPUT_BUFFERS {
@@ -41,13 +66,25 @@ impl Movie {
             self.free_inputs.push(index);
             return Ok(Status::Ok);
         }
-        self.pending.push_back(Pending { index, offset, size, time_us, flags });
+        self.pending.push_back(Pending {
+            index,
+            offset,
+            size,
+            time_us,
+            flags,
+        });
         Ok(Status::Ok)
     }
 
     pub fn acquire_output(&mut self) -> Result<OutputGrant, Error> {
         let Some(frame) = self.ready.pop_front() else {
-            return Ok(OutputGrant { status: Status::NoOutput, index: -1, time_us: 0, flags: 0, remaining: 0 });
+            return Ok(OutputGrant {
+                status: Status::NoOutput,
+                index: -1,
+                time_us: 0,
+                flags: 0,
+                remaining: 0,
+            });
         };
         Ok(OutputGrant {
             status: Status::Ok,
@@ -59,10 +96,17 @@ impl Movie {
     }
 
     pub fn release_output(&mut self, index: i32) -> Result<Status, Error> {
-        if index < 0 || index >= OUTPUT_BUFFERS as i32 || !self.held.get(index as usize).copied().unwrap_or(false) {
+        if index < 0
+            || index >= OUTPUT_BUFFERS as i32
+            || !self.held.get(index as usize).copied().unwrap_or(false)
+        {
             return Ok(Status::Error);
         }
-        let queued = self.ready.iter().chain(self.decoded.iter()).any(|frame| frame.index == index);
+        let queued = self
+            .ready
+            .iter()
+            .chain(self.decoded.iter())
+            .any(|frame| frame.index == index);
         if queued {
             return Ok(Status::Error);
         }
@@ -72,7 +116,9 @@ impl Movie {
 
     pub fn output(&self, index: i32) -> Option<&[u8]> {
         let bytes = *self.output_bytes.get(index as usize)?;
-        self.outputs.get(index as usize).map(|buf| &buf[..bytes.max(0) as usize])
+        self.outputs
+            .get(index as usize)
+            .map(|buf| &buf[..bytes.max(0) as usize])
     }
 }
 

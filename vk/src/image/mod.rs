@@ -17,7 +17,9 @@ pub struct DeviceCaps {
 
 impl Default for DeviceCaps {
     fn default() -> Self {
-        Self { sampled_2d_view_of_3d: true }
+        Self {
+            sampled_2d_view_of_3d: true,
+        }
     }
 }
 
@@ -76,7 +78,8 @@ impl ImageStore {
         prior: ImageFlags,
         caps: &DeviceCaps,
     ) -> u64 {
-        self.images.push(create_image(kind, depth, levels, layers, prior, caps));
+        self.images
+            .push(create_image(kind, depth, levels, layers, prior, caps));
         self.images.len() as u64
     }
 
@@ -85,6 +88,10 @@ impl ImageStore {
             return None;
         }
         self.images.get(id as usize - 1)
+    }
+
+    pub(crate) fn pop(&mut self) {
+        self.images.pop();
     }
 }
 

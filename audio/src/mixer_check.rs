@@ -1,5 +1,7 @@
 use super::*;
-use crate::audren::SampleFormat;
+use crate::audren::{ChannelIn, SampleFormat, ServerVoice, SinkIn, SinkKind, VoiceRun};
+use crate::route::UNUSED;
+use crate::GuestMemory;
 
 #[test]
 fn pcm_voice_reaches_the_stereo_ring() {
@@ -43,24 +45,40 @@ fn pcm_voice_reaches_the_stereo_ring() {
     let mixes = vec![mix];
     let sinks = vec![sink];
     let effects: [EffectIn; 0] = [];
-    mixer.render(4.0 / 48_000.0, &mut MixPass {
-        memory: &mut memory,
-        voices: &mut voices,
-        channels: &channels,
-        mixes: &mixes,
-        sinks: &sinks,
-        effects: &effects,
-        revision: 0,
-        voice_count: 1,
-        submix_count: 0,
-    }).unwrap();
+    mixer
+        .render(
+            4.0 / 48_000.0,
+            &mut MixPass {
+                memory: &mut memory,
+                voices: &mut voices,
+                channels: &channels,
+                mixes: &mixes,
+                sinks: &sinks,
+                effects: &effects,
+                revision: 0,
+                voice_count: 1,
+                submix_count: 0,
+            },
+        )
+        .unwrap();
     assert_eq!(mixer.latest().len(), 8);
-    assert!(mixer.latest().iter().all(|sample| (*sample - 0.5).abs() < 1.0e-4));
+    assert!(mixer
+        .latest()
+        .iter()
+        .all(|sample| (*sample - 0.5).abs() < 1.0e-4));
 }
 
 #[test]
 fn closed_mixer_paces_on_the_timer() {
     let mut mixer = Mixer::closed();
     assert_eq!(mixer.pace(0).unwrap(), Pace::Timer);
-    assert!(mixer.open(&Parameter { sample_count: 0, ..Parameter::default() }, false).is_err());
+    assert!(mixer
+        .open(
+            &Parameter {
+                sample_count: 0,
+                ..Parameter::default()
+            },
+            false
+        )
+        .is_err());
 }

@@ -12,9 +12,26 @@ pub enum ReplayPhase {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReplayOp {
     Draw(u32),
-    Signal { event: u64, mode: SignalMode, value: u32 },
-    Wait { event: u64, mode: WaitMode, value: u32 },
-    Sample2d { image: u64, level: u32, layer: u32 },
+    Dispatch {
+        x: u32,
+        y: u32,
+        z: u32,
+    },
+    Signal {
+        event: u64,
+        mode: SignalMode,
+        value: u32,
+    },
+    Wait {
+        event: u64,
+        mode: WaitMode,
+        value: u32,
+    },
+    Sample2d {
+        image: u64,
+        level: u32,
+        layer: u32,
+    },
     GpuWritten(u64),
     Call,
     Jump,

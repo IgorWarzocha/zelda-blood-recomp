@@ -35,6 +35,7 @@ mod record;
 mod relocate;
 mod resolve;
 mod sealed;
+mod symbols;
 mod table;
 
 pub use bindings::{HostSymbol, RelocationBindings};
@@ -43,6 +44,7 @@ pub use record::{
     GuestAddr, LayoutEntry, ModuleName, RtModule, ADDRESS_LIMIT, BASE_ALIGN, FIRST_BASE,
 };
 pub use sealed::LoadedModule;
+pub use symbols::SymbolTable;
 
 use std::path::Path;
 
@@ -57,6 +59,18 @@ pub fn load(
     layout: &[LayoutEntry],
     bindings: RelocationBindings<'_>,
 ) -> Result<Vec<LoadedModule>, LoadError> {
+    Ok(load_symbols(exefs_dir, layout, bindings)?.0)
+}
+
+/// [`load`], plus the defined-symbol table `ldr_symbol` reads.
+///
+/// The first definition in load order wins.
+#[must_use = "the sealed images and the symbol table are the loaded modules"]
+pub fn load_symbols(
+    exefs_dir: &Path,
+    layout: &[LayoutEntry],
+    bindings: RelocationBindings<'_>,
+) -> Result<(Vec<LoadedModule>, SymbolTable), LoadError> {
     layout::validate(layout)?;
     let mut images = Vec::with_capacity(layout.len());
     let mut dynamics = Vec::with_capacity(layout.len());
@@ -81,11 +95,12 @@ pub fn load(
         )?;
     }
     identity::check(layout, &images, &dynamics, &defs)?;
+    let symbols = defs.into_table();
     let mut loaded = Vec::with_capacity(images.len());
     for (index, image) in images.into_iter().enumerate() {
         loaded.push(sealed::seal(layout[index], image, &dynamics[index])?);
     }
-    Ok(loaded)
+    Ok((loaded, symbols))
 }
 
 #[cfg(test)]

@@ -87,13 +87,48 @@ pub fn run(buffers: &mut MixBuffers<'_>, pass: &mut MixPass<'_>) -> Result<Vec<f
         buffers.reported,
     )?;
     if !pass.mixes.is_empty() && pass.mixes[0].in_use != 0 {
-        fx_run::apply(buffers.buf, frame, buffers.offset, 0, pass.mixes, pass.effects, buffers.slots, pass.memory, pass.revision, buffers.reported)?;
+        fx_run::apply(
+            buffers.buf,
+            frame,
+            buffers.offset,
+            0,
+            pass.mixes,
+            pass.effects,
+            buffers.slots,
+            pass.memory,
+            pass.revision,
+            buffers.reported,
+        )?;
     }
-    let _device = mix_sink::write(buffers.buf, frame, buffers.nbuf, pass.mixes, pass.sinks, buffers.cursors, pass.memory, buffers.reported)?;
-    let sink = pass.sinks.iter().find(|sink| sink.in_use != 0 && sink.kind == 1);
-    let mix_volume = if !pass.mixes.is_empty() && pass.mixes[0].in_use != 0 { pass.mixes[0].volume } else { 1.0 };
+    let _device = mix_sink::write(
+        buffers.buf,
+        frame,
+        buffers.nbuf,
+        pass.mixes,
+        pass.sinks,
+        buffers.cursors,
+        pass.memory,
+        buffers.reported,
+    )?;
+    let sink = pass
+        .sinks
+        .iter()
+        .find(|sink| sink.in_use != 0 && sink.kind == 1);
+    let mix_volume = if !pass.mixes.is_empty() && pass.mixes[0].in_use != 0 {
+        pass.mixes[0].volume
+    } else {
+        1.0
+    };
     Ok(match sink {
-        Some(sink) => mix_sink::downmix(buffers.buf, frame, buffers.nbuf, sink, mix_volume, host_volume(), buffers.volume),
+        Some(sink) => mix_sink::downmix(
+            buffers.buf,
+            frame,
+            buffers.nbuf,
+            sink,
+            mix_volume,
+            host_volume(),
+            buffers.volume,
+        ),
         None => vec![0.0; frame * 2],
     })
 }

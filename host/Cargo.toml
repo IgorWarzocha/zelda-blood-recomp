@@ -5,9 +5,14 @@ edition = "2021"
 rust-version = "1.77"
 publish = false
 license = "GPL-3.0-or-later"
-description = "Places and seals a prepared ExeFS of main, subsdk0, and sdk."
+description = "Maps a prepared ExeFS, schedules the main thread, and enters nnMain."
 
 [dependencies]
+cpu = { path = "../cpu" }
+guest-fn = { path = "../guest-fn" }
+host-cb = { path = "../host-cb" }
+kernel = { path = "../kernel" }
 lifter = { path = "../lifter" }
+memory = { path = "../memory" }
 player = { path = "../player" }
 rt-module = { path = "../rt-module" }

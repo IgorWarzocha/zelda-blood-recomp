@@ -3,15 +3,19 @@
 //! Wire records follow `runtime/audren.h`. Opening a mixer, rendering a frame,
 //! and decoding voice samples follow `audio_mixer.c`.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod adpcm;
 pub mod audren;
+mod av1_decode;
 mod clock;
 pub mod codec;
 mod codec_flow;
 mod codec_nv12;
+mod device;
 pub mod effects;
+mod fx_limit;
+mod fx_result;
 mod fx_run;
 mod fx_state;
 mod fx_update;
@@ -31,16 +35,20 @@ mod movie_life;
 mod movie_pace;
 mod movie_worker;
 pub mod opus;
+mod opus_lib;
 mod pcm;
 mod picture;
 mod playback;
-mod route;
 pub mod reverb;
+mod route;
 mod voice;
+mod vp9_decode;
+mod wire_copy;
 mod wire_read;
 
 pub use audren::Renderer;
 pub use codec::VideoDecoder;
+pub use device::monotonic_ns;
 pub use effects::EffectDsp;
 pub use guest::GuestMemory;
 pub use host::Host;
