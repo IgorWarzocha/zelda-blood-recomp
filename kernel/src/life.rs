@@ -4,7 +4,9 @@
 //! onto a core. `ExitThread` releases the core and wakes synchronization waiters.
 
 use crate::handle::Handle;
-use crate::id::{AffinityMask, Fault, KernelError, KernelResult, Priority, ThreadId};
+use crate::id::{
+    AffinityMask, CoreId, Fault, KernelError, KernelResult, Priority, ThreadId, CORE_COUNT,
+};
 use crate::phase::{After, Finish, Phase};
 use crate::spawn::NewThread;
 use crate::step::Exec;
@@ -14,7 +16,11 @@ use crate::thread::{SchedState, MAIN_STACK_BYTES};
 pub(crate) const KERNEL_BASE: u64 = 0x70_1000_0000;
 
 impl crate::Kernel {
-    pub fn spawn_main(&mut self, region_base: u64, region_size: u64) -> Result<ThreadId, KernelError> {
+    pub fn spawn_main(
+        &mut self,
+        region_base: u64,
+        region_size: u64,
+    ) -> Result<ThreadId, KernelError> {
         self.ensure_config();
         if self.threads.main.is_some() {
             return Err(KernelError::Fatal(Fault::MainExists));
@@ -23,7 +29,10 @@ impl crate::Kernel {
             return Err(KernelError::Fatal(Fault::MainStack));
         }
         let base = region_base + region_size - MAIN_STACK_BYTES;
-        self.threads.main_stack = Some(crate::thread::GuestSpan { base, size: MAIN_STACK_BYTES });
+        self.threads.main_stack = Some(crate::thread::GuestSpan {
+            base,
+            size: MAIN_STACK_BYTES,
+        });
         let id = self.insert_thread(NewThread {
             entry: 0,
             arg: 0,
@@ -62,11 +71,11 @@ impl crate::Kernel {
             regs.x[0] = u64::from(KernelResult::BadState.code());
             return Ok(Exec::Done(SvcHandled::Kernel));
         };
-        if regs.x[1] == 0 || regs.x[3] == 0 || !(-3..=2).contains(&core) {
+        if regs.x[1] == 0 || regs.x[3] == 0 || !(-3..CORE_COUNT as i32).contains(&core) {
             regs.x[0] = u64::from(KernelResult::BadState.code());
             return Ok(Exec::Done(SvcHandled::Kernel));
         }
-        let affinity = match (core >= 0, crate::id::CoreId::new(core as u8)) {
+        let affinity = match (core >= 0, CoreId::new(core as u8)) {
             (true, Some(core)) => AffinityMask::single(core),
             _ => AffinityMask::new(7),
         };
@@ -134,7 +143,9 @@ impl crate::Kernel {
     }
 
     fn should_yield(&self, id: ThreadId) -> Result<bool, KernelError> {
-        let Some(core) = self.thread(id)?.current_core else { return Ok(false) };
+        let Some(core) = self.thread(id)?.current_core else {
+            return Ok(false);
+        };
         let mine = self.effective_priority(id)?;
         for waiter in self.cores.wait.clone() {
             let allows = self.thread(waiter)?.affinity.allows(core);
