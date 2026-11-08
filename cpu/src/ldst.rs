@@ -4,7 +4,7 @@
 //! address. Register numbers wrap at 32.
 
 use crate::mem::{ld16, ld32, ld64, ld8, st16, st32, st64, st8};
-use crate::simd::{lane_get, lane_set};
+use crate::simd_view::{lane_get, lane_set};
 use crate::state::Cpu;
 
 /// `simd_ld`.

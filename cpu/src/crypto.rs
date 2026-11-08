@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use crate::simd::{lane_get, lane_set};
+use crate::simd_view::{lane_get, lane_set};
 use crate::state::Cpu;
 use crate::tables::{AES_ISBOX, AES_SBOX, CRC32C_TAB, CRC32_TAB};
 

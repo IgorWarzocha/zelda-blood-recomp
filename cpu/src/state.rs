@@ -5,9 +5,10 @@
 //! helpers do. Carry-in for `adc*` and `sbc*` is `nzcv` bit 29. `adc` and `sbc`
 //! do not write flags; `adcs` and `sbcs` do.
 
+use crate::flag_local::{sbc32f, sbc64f};
 use crate::flags::{
-    adcs_flags32, adcs_flags64, add_flags32, add_flags64, logic_flags32, logic_flags64, sbc32f,
-    sbc64f, sub_flags32, sub_flags64, Cond,
+    adcs_flags32, adcs_flags64, add_flags32, add_flags64, logic_flags32, logic_flags64,
+    sub_flags32, sub_flags64, Cond,
 };
 
 const V_OFFSET: usize = 512;

@@ -6,11 +6,10 @@
 
 #![forbid(unsafe_code)]
 
-use crate::fp::with_rounding;
-use crate::fp::{fz_d, fz_s};
-use crate::simd::{
-    fpcr_rmode, lane_get, lane_set, simd_directed, Vf32, Vf64, FPCR_AHP, FPCR_DN, FPCR_FZ,
-};
+use crate::fp_arith::with_rounding;
+use crate::fp_class::{fz_d, fz_s};
+use crate::simd::{fpcr_rmode, simd_directed, Vf32, Vf64, FPCR_AHP, FPCR_DN, FPCR_FZ};
+use crate::simd_view::{lane_get, lane_set};
 use crate::state::Cpu;
 
 fn nan_f32(bits: u32) -> bool {
