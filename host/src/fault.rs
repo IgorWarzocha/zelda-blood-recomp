@@ -32,6 +32,8 @@ pub enum BootFault {
     DuplicateBody { addr: u64 },
     /// `nn::init::Start` returned. The C boot treats that as the guest exiting.
     StartReturned,
+    /// A lifted instruction in Start could not be applied.
+    Lift { pc: u64 },
 }
 
 impl fmt::Display for BootFault {
@@ -63,6 +65,7 @@ impl fmt::Display for BootFault {
                 write!(f, "two native bodies are registered at {addr:#x}")
             }
             BootFault::StartReturned => write!(f, "nn::init::Start returned"),
+            BootFault::Lift { pc } => write!(f, "lifted instruction at {pc:#x} was not applied"),
         }
     }
 }

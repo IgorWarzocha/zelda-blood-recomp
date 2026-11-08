@@ -20,6 +20,8 @@ mod enter;
 mod error;
 mod exefs;
 mod fault;
+#[allow(unsafe_code)]
+mod lifted;
 mod map;
 mod npdm;
 mod place;

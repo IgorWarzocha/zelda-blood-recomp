@@ -11,8 +11,8 @@ use crate::schedule;
 
 /// Place the sealed images, admit the main thread, and call Start.
 ///
-/// The call's fault is [`Error::Boot`]. Mapping and scheduling stay recorded
-/// on `progress` either way.
+/// Reaching `nnMain` is success. Any earlier fault is [`Error::Boot`].
+/// Mapping and scheduling stay recorded on `progress` either way.
 pub fn run(
     loaded: &[LoadedModule],
     symbols: &SymbolTable,
@@ -24,8 +24,18 @@ pub fn run(
     let mut scheduled = schedule::schedule(&mut space)?;
     progress.scheduled = true;
     progress.handle = scheduled.handle;
-    let outcome = enter::enter(&mut space, &mut scheduled, plan, &[]).map_err(Error::Boot)?;
+    let start = plan.start;
+    let outcome = enter::enter(
+        &mut space,
+        &mut scheduled,
+        plan,
+        &[(start, crate::lifted::enter)],
+    )
+    .map_err(Error::Boot)?;
     progress.inits_done = outcome.inits_done;
     progress.nnmain_entered = outcome.nnmain_entered;
+    if outcome.nnmain_entered {
+        return Ok(());
+    }
     Err(Error::Boot(outcome.fault))
 }
