@@ -1,0 +1,11 @@
+[package]
+name = "host-cb"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+license = "GPL-3.0-or-later"
+description = "Host-function registration, override and observer bindings, and the host-to-guest call bridge."
+
+[dependencies]
+cpu = { path = "../cpu" }
