@@ -8,6 +8,7 @@ members = [
     "fs",
     "guest-fn",
     "guest-jump",
+    "host",
     "host-cb",
     "input",
     "ipc",
