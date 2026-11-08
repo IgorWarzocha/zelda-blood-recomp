@@ -25,7 +25,7 @@ impl GuestAddr {
 }
 
 /// First module base (`recomp/layout.py` `FIRST_BASE`).
-pub const FIRST_BASE: GuestAddr = GuestAddr::new(0x7000_0000_0000);
+pub const FIRST_BASE: GuestAddr = GuestAddr::new(0x70_0000_0000);
 
 /// Module bases are aligned to 2 MiB (`recomp/layout.py` `ALIGN`).
 pub const ALIGN: u64 = 0x20_0000;

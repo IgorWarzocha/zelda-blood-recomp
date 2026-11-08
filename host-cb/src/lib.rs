@@ -41,7 +41,7 @@ impl GuestAddr {
 pub const RETURN_TO_HOST_NAME: &str = "<return to host>";
 
 /// Start of the synthetic host-function window (`RT_HOSTFN_BASE`).
-pub const HOSTFN_BASE: GuestAddr = GuestAddr::new(0x7020_0000_0000);
+pub const HOSTFN_BASE: GuestAddr = GuestAddr::new(0x70_2000_0000);
 
 /// Byte length of that window (`RT_HOSTFN_SIZE`). Guest code cannot read it.
 pub const HOSTFN_SIZE: u64 = 0x10_0000;
