@@ -1,1 +1,1 @@
-Owns host-function registration, override and observer bindings, and the host-to-guest call bridge.
+Owns host-function registration, the override and observer tables, and dispatch through the host-call hash table.

@@ -2,18 +2,30 @@
 //!
 //! Owns registration of host functions at synthetic guest addresses, the
 //! override and observer tables, and the calls between host and guest
-//! (`rt_call`, `rt_original`). The guest register file and [`GuestFn`] live in
-//! `cpu`. Dispatch owns the flat guest-address table. The loader owns linked
-//! modules. This crate does not build either.
+//! (`rt_call`, `rt_original`). Dispatch of a host address uses the host-call
+//! hash table from `runtime/dispatch.c` ([`table`]). The flat module table
+//! stays with guest dispatch. The loader owns linked modules; this crate does
+//! not map them. Linker sections are not available here: the caller installs
+//! the `HOST_OVERRIDE` and `HOST_OBSERVER` tables.
 //!
-//! Numbers follow `runtime/host.h` and `runtime/hostfn.c` (LAS Recomp, MIT,
-//! Copyright (c) 2026 Peiikai). Registration, sealing, and calls are stubs.
+//! Numbers follow `runtime/host.h`, `runtime/hostfn.c`, and `runtime/dispatch.c`
+//! (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+//!
+//! `hostfn_register` identifies a binding by name and function address, as the
+//! C registry compares `GuestFn` pointers.
 
 #![forbid(unsafe_code)]
+#![allow(unknown_lints, unpredictable_function_pointer_comparisons)]
+
+mod table;
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use cpu::{Cpu, GuestFn};
+
+pub use table::{host_hash, HostCallTarget, HOST_CALL_CAP, HOST_CALL_LIMIT};
 
 /// Guest address. In this runtime it equals the host address.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -63,6 +75,7 @@ const _: () = {
     assert!(last < GuestAddr::RETURN_TO_HOST.get());
     assert!(GuestAddr::RETURN_TO_HOST.get() < HOSTFN_BASE.get() + HOSTFN_SIZE);
     assert!(MAX_CALL_ARGS == 8);
+    assert!(MAX_HOST_FNS == HOST_CALL_LIMIT);
 };
 
 /// Synthetic address of one registered host function.
@@ -166,8 +179,8 @@ pub enum HostTable {
 
 /// One registered host function.
 ///
-/// `calls` is a plain counter here. After seal, the C runtime increments it
-/// atomically. `original` is the guest definition an observer wraps.
+/// `calls` is the counter `hostfn_entry` increments. `original` is the guest
+/// definition an observer wraps.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HostSlot {
     name: &'static str,
@@ -209,23 +222,28 @@ impl HostSlot {
     }
 }
 
+/// One row of `hostfn_report`: a slot whose call count is not zero.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CallCount {
+    pub name: &'static str,
+    pub calls: u64,
+}
+
 /// Registry lifetime. The C tables are fixed before guest threads start.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum RegistryPhase {
     /// `hostfn_register` and `hostfn_add_override` are still allowed.
     Open,
-    /// `hostfn_seal` has run. Registration is closed. Lookups take no lock.
+    /// `hostfn_seal` has run. Registration is closed. Lookups take no lock
+    /// beyond the registry mutex that keeps the slot list stable.
     Sealed,
 }
 
 /// Why a host-callback operation did not finish.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
-    /// Stub. The operation is named and not implemented.
-    NotImplemented,
-    /// `hostfn_register`: null name or function. Safe Rust cannot pass either.
-    EmptyEntry,
-    /// `hostfn_register` after `hostfn_seal`.
+    /// `hostfn_register` after `hostfn_seal`, or `rt_register_host` after the
+    /// host-call table is ready.
     AlreadySealed,
     /// More than [`MAX_HOST_FNS`] registrations.
     TooManyHostFns,
@@ -238,21 +256,32 @@ pub enum Error {
     /// `rt_call` with more than [`MAX_CALL_ARGS`] arguments.
     BadArgumentCount,
     /// `rt_original` outside an observer that has a guest definition.
-    NotAnObserver,
-    /// Entry trampoline saw an address with no slot.
-    UnregisteredEntry,
+    NotAnObserver { pc: u64 },
+    /// Dispatch saw an address with no host-call table entry.
+    UnregisteredEntry { pc: u64 },
     /// Address is not a stride-aligned slot below the return sentinel.
     MalformedAddress,
+    /// `rt_dispatch` before [`HostRegistry::seal`].
+    NotSealed,
+    /// `rt_register_host` of an address that is already in the table.
+    DuplicateHost,
+    /// `rt_register_host` of a null or misaligned address.
+    BadHostEntry,
+    /// The host-call table already holds [`HOST_CALL_LIMIT`] entries.
+    HostTableFull,
+    /// Guest code branched to [`GuestAddr::RETURN_TO_HOST`].
+    ReturnSentinel { x0: u64 },
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::NotImplemented => write!(f, "host callback surface is not implemented"),
-            Error::EmptyEntry => write!(f, "hostfn_register: empty entry"),
             Error::AlreadySealed => write!(f, "hostfn_register after hostfn_seal"),
             Error::TooManyHostFns => {
-                write!(f, "hostfn_register: more than {MAX_HOST_FNS} host functions")
+                write!(
+                    f,
+                    "hostfn_register: more than {MAX_HOST_FNS} host functions"
+                )
             }
             Error::WindowFull => write!(f, "hostfn_register: host-function window full"),
             Error::OverrideAfterLoad => write!(f, "hostfn_add_override after ldr_load"),
@@ -260,155 +289,463 @@ impl fmt::Display for Error {
                 write!(f, "hostfn_add_override: more than {MAX_ADDED_OVERRIDES}")
             }
             Error::BadArgumentCount => write!(f, "rt_call: more than {MAX_CALL_ARGS} arguments"),
-            Error::NotAnObserver => {
-                write!(f, "rt_original: not inside an observer with a guest definition")
-            }
-            Error::UnregisteredEntry => {
-                write!(f, "host function call: no host function registered there")
+            Error::NotAnObserver { pc } => write!(
+                f,
+                "rt_original at {pc:#x}: not inside an observer with a guest definition"
+            ),
+            Error::UnregisteredEntry { pc } => {
+                write!(f, "no host function registered at {pc:#x}")
             }
             Error::MalformedAddress => {
                 write!(f, "address is not a synthetic host-function slot")
             }
+            Error::NotSealed => write!(f, "rt_dispatch before the host-call table is sealed"),
+            Error::DuplicateHost => write!(f, "rt_register_host: address registered twice"),
+            Error::BadHostEntry => write!(f, "rt_register_host: bad entry"),
+            Error::HostTableFull => {
+                write!(
+                    f,
+                    "rt_register_host: more than {HOST_CALL_LIMIT} host functions"
+                )
+            }
+            Error::ReturnSentinel { x0 } => write!(
+                f,
+                "guest code jumped to the host return address {:#x} (x0 {x0:#x})",
+                GuestAddr::RETURN_TO_HOST.get()
+            ),
         }
     }
 }
 
 impl std::error::Error for Error {}
 
+struct Slot {
+    name: &'static str,
+    function: GuestFn,
+    original: u64,
+    calls: AtomicU64,
+    blocking: bool,
+}
+
+struct Inner {
+    phase: RegistryPhase,
+    slots: Vec<Slot>,
+    added: Vec<HostEntry>,
+    overrides: Vec<HostEntry>,
+    observers: Vec<HostEntry>,
+    loaded: bool,
+    table: table::HostCallTable,
+}
+
 /// Host-function registry.
 ///
 /// The C runtime keeps this state in the process and seals it before guest
-/// threads start. Call counters and the entry trampoline are not live here.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// threads start. Methods take a shared reference so a host function can
+/// re-enter [`Self::call_original`] or [`Self::calls`]. The mutex is not held
+/// across the host or guest function.
 pub struct HostRegistry {
-    phase: RegistryPhase,
-    slots: Vec<HostSlot>,
-    added_overrides: Vec<HostEntry>,
+    inner: Mutex<Inner>,
+}
+
+impl fmt::Debug for HostRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let inner = self.lock();
+        f.debug_struct("HostRegistry")
+            .field("phase", &inner.phase)
+            .field("slots", &inner.slots.len())
+            .field("added_overrides", &inner.added.len())
+            .finish()
+    }
 }
 
 impl HostRegistry {
     pub fn new() -> Self {
         Self {
-            phase: RegistryPhase::Open,
-            slots: Vec::new(),
-            added_overrides: Vec::new(),
+            inner: Mutex::new(Inner {
+                phase: RegistryPhase::Open,
+                slots: Vec::new(),
+                added: Vec::new(),
+                overrides: Vec::new(),
+                observers: Vec::new(),
+                loaded: false,
+                table: table::HostCallTable::new(),
+            }),
         }
     }
 
-    pub const fn phase(&self) -> RegistryPhase {
-        self.phase
+    pub fn phase(&self) -> RegistryPhase {
+        self.lock().phase
     }
 
-    fn pending<T>(&self) -> Result<T, Error> {
-        match self.phase {
-            RegistryPhase::Open | RegistryPhase::Sealed => Err(Error::NotImplemented),
-        }
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    /// `hostfn_register`. Same `(name, function)` pair returns the same address.
-    /// Allowed only while [`RegistryPhase::Open`]. Does not insert a slot.
-    pub fn register(
-        &mut self,
-        name: &'static str,
-        function: GuestFn,
-    ) -> Result<HostFnAddr, Error> {
-        let _bind = (name, function, self.slots.len());
-        self.pending()
+    /// `hostfn_register`. The same `(name, function)` pair returns the same
+    /// address. Allowed only while [`RegistryPhase::Open`].
+    pub fn register(&self, name: &'static str, function: GuestFn) -> Result<HostFnAddr, Error> {
+        self.bind(name, function, None)
     }
 
-    /// `hostfn_register_observer`. Records the guest definition `rt_original` calls.
-    /// Does not insert a slot.
+    /// `hostfn_register_observer`. Records the guest definition `rt_original`
+    /// calls, including when the binding was already registered.
     pub fn register_observer(
-        &mut self,
+        &self,
         name: &'static str,
         function: GuestFn,
         original: GuestAddr,
     ) -> Result<HostFnAddr, Error> {
-        let _bind = (name, function, original, self.slots.len());
-        self.pending()
+        self.bind(name, function, Some(original))
+    }
+
+    fn bind(
+        &self,
+        name: &'static str,
+        function: GuestFn,
+        original: Option<GuestAddr>,
+    ) -> Result<HostFnAddr, Error> {
+        let mut inner = self.lock();
+        if inner.phase != RegistryPhase::Open {
+            return Err(Error::AlreadySealed);
+        }
+        if let Some(index) = find_binding(&inner.slots, name, function) {
+            if let Some(original) = original {
+                inner.slots[index].original = original.get();
+            }
+            return HostFnAddr::from_index(index as u32);
+        }
+        if inner.slots.len() == MAX_HOST_FNS {
+            return Err(Error::TooManyHostFns);
+        }
+        let addr = HostFnAddr::from_index(inner.slots.len() as u32)?;
+        let slot = Slot {
+            name,
+            function,
+            original: original.map(GuestAddr::get).unwrap_or(0),
+            calls: AtomicU64::new(0),
+            blocking: blocks_virtual_core(name),
+        };
+        inner.slots.push(slot);
+        if let Err(error) = inner
+            .table
+            .register(addr.get().get(), HostCallTarget::Entry)
+        {
+            inner.slots.pop();
+            return Err(error);
+        }
+        Ok(addr)
+    }
+
+    /// `rt_register_host`. A function at a guest address that is not a counted
+    /// host-function slot. Refused after [`Self::seal`].
+    pub fn register_host(&self, addr: GuestAddr, function: GuestFn) -> Result<(), Error> {
+        let mut inner = self.lock();
+        if inner.phase != RegistryPhase::Open {
+            return Err(Error::AlreadySealed);
+        }
+        inner
+            .table
+            .register(addr.get(), HostCallTarget::Direct(function))
     }
 
     /// `hostfn_add_override`. A probe override outside the linker table, before load.
-    /// Does not record the entry.
-    pub fn add_override(&mut self, name: &'static str, function: GuestFn) -> Result<(), Error> {
-        let _bind = (name, function, self.added_overrides.len());
-        self.pending()
+    pub fn add_override(&self, name: &'static str, function: GuestFn) -> Result<(), Error> {
+        let mut inner = self.lock();
+        if inner.loaded {
+            return Err(Error::OverrideAfterLoad);
+        }
+        if inner.added.len() == MAX_ADDED_OVERRIDES {
+            return Err(Error::TooManyAddedOverrides);
+        }
+        inner.added.push(HostEntry { name, function });
+        Ok(())
     }
 
-    /// `hostfn_override`. `Ok(None)` when no override is bound. Stub.
-    pub fn override_fn(&self, name: &str) -> Result<Option<GuestFn>, Error> {
-        let _name = name;
-        self.pending()
+    /// The loader has run (`ldr_count() != 0`). Further probe overrides fail.
+    pub fn mark_modules_loaded(&self) {
+        self.lock().loaded = true;
     }
 
-    /// `hostfn_observer`. `Ok(None)` when no observer is bound. Stub.
-    pub fn observer_fn(&self, name: &str) -> Result<Option<GuestFn>, Error> {
-        let _name = name;
-        self.pending()
+    /// Replace one linked table. `hostfn_table_size` walks this, not probe overrides.
+    /// Refused after [`Self::seal`].
+    pub fn install_table(&self, table: HostTable, entries: &[HostEntry]) -> Result<(), Error> {
+        let mut inner = self.lock();
+        if inner.phase != RegistryPhase::Open {
+            return Err(Error::AlreadySealed);
+        }
+        let dest = match table {
+            HostTable::Overrides => &mut inner.overrides,
+            HostTable::Observers => &mut inner.observers,
+        };
+        dest.clear();
+        dest.extend_from_slice(entries);
+        Ok(())
+    }
+
+    /// `hostfn_override`. Added probe overrides win, then the linked table.
+    /// `None` when no override is bound.
+    pub fn override_fn(&self, name: &str) -> Option<GuestFn> {
+        let inner = self.lock();
+        find_fn(&inner.added, name).or_else(|| find_fn(&inner.overrides, name))
+    }
+
+    /// `hostfn_observer`. `None` when no observer is bound.
+    pub fn observer_fn(&self, name: &str) -> Option<GuestFn> {
+        let inner = self.lock();
+        find_fn(&inner.observers, name)
     }
 
     /// `hostfn_name`. [`GuestAddr::RETURN_TO_HOST`] is [`RETURN_TO_HOST_NAME`].
-    /// Any other address is a stub.
-    pub fn name_at(&self, addr: GuestAddr) -> Result<Option<&str>, Error> {
-        let _addr = addr;
-        self.pending()
+    /// Any other address that is not a live slot is `None`.
+    pub fn name_at(&self, addr: GuestAddr) -> Option<&'static str> {
+        if addr.is_return_sentinel() {
+            return Some(RETURN_TO_HOST_NAME);
+        }
+        let index = slot_index(addr.get())?;
+        self.lock().slots.get(index).map(|slot| slot.name)
     }
 
-    /// `hostfn_seal`. Idempotent in C: registers the return sentinel and asks
-    /// dispatch to build its table. This stub does not change [`Self::phase`].
-    pub fn seal(&mut self) -> Result<(), Error> {
-        self.pending()
+    /// Snapshot of one registered slot, including its call count.
+    pub fn slot(&self, addr: HostFnAddr) -> Option<HostSlot> {
+        let inner = self.lock();
+        let slot = inner.slots.get(addr.index() as usize)?;
+        Some(HostSlot {
+            name: slot.name,
+            function: slot.function,
+            original: nonzero_addr(slot.original),
+            calls: slot.calls.load(Ordering::Relaxed),
+            blocking: slot.blocking,
+        })
     }
 
-    /// `hostfn_calls`. Total calls across slots. Stub.
-    pub fn calls(&self) -> Result<u64, Error> {
-        let _slots = self.slots.len();
-        self.pending()
+    /// `hostfn_seal`. Idempotent. Registers the return sentinel in the
+    /// host-call table. The sentinel occupies one table entry, so a registry
+    /// that has already filled [`HOST_CALL_LIMIT`] entries cannot seal.
+    ///
+    /// Does not build the flat module table.
+    pub fn seal(&self) -> Result<(), Error> {
+        let mut inner = self.lock();
+        if inner.phase == RegistryPhase::Sealed {
+            return Ok(());
+        }
+        inner.table.register(
+            GuestAddr::RETURN_TO_HOST.get(),
+            HostCallTarget::ReturnSentinel,
+        )?;
+        inner.table.mark_ready();
+        inner.phase = RegistryPhase::Sealed;
+        Ok(())
     }
 
-    /// `hostfn_report`. Per-function counts, busiest first. Stub.
-    pub fn report(&self) -> Result<(), Error> {
-        self.pending()
+    /// `rt_dispatch_lookup` for a host address. `None` before seal, and `None`
+    /// when the probe hits an empty slot. A registered slot is
+    /// [`HostCallTarget::Entry`], not the slot's own function.
+    pub fn lookup(&self, addr: GuestAddr) -> Option<HostCallTarget> {
+        let inner = self.lock();
+        if inner.phase != RegistryPhase::Sealed {
+            return None;
+        }
+        inner.table.lookup(addr.get())
     }
 
-    /// `hostfn_table_size`. Linked entries in `table`, not probe overrides. Stub.
-    pub fn table_size(&self, table: HostTable) -> Result<usize, Error> {
-        let _table = table;
-        self.pending()
+    /// Dispatch `cpu.pc` through the host-call table.
+    ///
+    /// A [`HostCallTarget::Entry`] increments that slot's call count and runs
+    /// its function. A blocking `nn::fs` slot is still invoked: the kernel
+    /// owns giving up the virtual core, and it owns the host-depth word in the
+    /// thread prefix. `RT_TRACE_HOSTCALL` stays with the log. `rt_fpcr_sync`
+    /// stays with the guest CPU.
+    pub fn dispatch(&self, cpu: &mut Cpu) -> Result<(), Error> {
+        let target = {
+            let inner = self.lock();
+            if inner.phase != RegistryPhase::Sealed {
+                return Err(Error::NotSealed);
+            }
+            inner
+                .table
+                .lookup(cpu.pc)
+                .ok_or(Error::UnregisteredEntry { pc: cpu.pc })?
+        };
+        self.invoke(cpu, target)
     }
 
-    /// `hostfn_table_name`. `Ok(None)` past the end of `table`. Stub.
-    pub fn table_name(&self, table: HostTable, index: usize) -> Result<Option<&str>, Error> {
-        let _query = (table, index);
-        self.pending()
+    fn invoke(&self, cpu: &mut Cpu, target: HostCallTarget) -> Result<(), Error> {
+        match target {
+            HostCallTarget::Entry => self.enter(cpu),
+            HostCallTarget::ReturnSentinel => Err(Error::ReturnSentinel { x0: cpu.x[0] }),
+            HostCallTarget::Direct(function) => {
+                function(cpu);
+                Ok(())
+            }
+        }
+    }
+
+    fn enter(&self, cpu: &mut Cpu) -> Result<(), Error> {
+        let function = {
+            let inner = self.lock();
+            let index = slot_index(cpu.pc).ok_or(Error::UnregisteredEntry { pc: cpu.pc })?;
+            let slot = inner
+                .slots
+                .get(index)
+                .ok_or(Error::UnregisteredEntry { pc: cpu.pc })?;
+            slot.calls.fetch_add(1, Ordering::Relaxed);
+            slot.function
+        };
+        function(cpu);
+        Ok(())
+    }
+
+    /// `hostfn_calls`. Total calls across slots.
+    pub fn calls(&self) -> u64 {
+        self.lock().slots.iter().fold(0, |total, slot| {
+            total.wrapping_add(slot.calls.load(Ordering::Relaxed))
+        })
+    }
+
+    /// `hostfn_report`. Slots with a non-zero count, busiest first.
+    /// Equal counts keep registration order.
+    pub fn report(&self) -> Vec<CallCount> {
+        let inner = self.lock();
+        let mut rows = Vec::new();
+        for (index, slot) in inner.slots.iter().enumerate() {
+            let calls = slot.calls.load(Ordering::Relaxed);
+            if calls != 0 {
+                rows.push((calls, index, slot.name));
+            }
+        }
+        rows.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
+        rows.into_iter()
+            .map(|(calls, _, name)| CallCount { name, calls })
+            .collect()
+    }
+
+    /// `hostfn_table_size`. Linked entries in `table`, not probe overrides.
+    pub fn table_size(&self, table: HostTable) -> usize {
+        let inner = self.lock();
+        linked(&inner, table).len()
+    }
+
+    /// `hostfn_table_name`. `None` past the end of `table`.
+    pub fn table_name(&self, table: HostTable, index: usize) -> Option<&'static str> {
+        let inner = self.lock();
+        linked(&inner, table).get(index).map(|entry| entry.name)
     }
 
     /// `rt_call`. Writes `args` into `x0`..`x7`, sets `x30` to the return
-    /// sentinel, runs the guest, restores `x30` and `pc`, and returns `x0`.
-    /// Does not touch `sp`. Seals on first use in C. Stub.
+    /// sentinel, dispatches, restores `x30` and `pc`, and returns `x0`.
+    /// Does not touch `sp`. Seals on first use. Does not sync the host MXCSR.
     pub fn call_guest(
-        &mut self,
-        cpu: *mut Cpu,
+        &self,
+        cpu: &mut Cpu,
         target: GuestAddr,
         args: CallArgs,
     ) -> Result<u64, Error> {
-        let _call = (cpu, target, args.len());
-        self.pending()
+        self.seal()?;
+        let saved_lr = cpu.x[30];
+        let saved_pc = cpu.pc;
+        for (index, value) in args.as_slice().iter().enumerate() {
+            cpu.x[index] = *value;
+        }
+        cpu.x[30] = GuestAddr::RETURN_TO_HOST.get();
+        cpu.pc = target.get();
+        let dispatched = self.dispatch(cpu);
+        cpu.x[30] = saved_lr;
+        cpu.pc = saved_pc;
+        dispatched?;
+        Ok(cpu.x[0])
     }
 
-    /// `rt_original`. From an observer, calls that slot's guest definition
-    /// with the current `x0`..`x7` and returns `x0`. Uses `cpu.pc`. Stub.
-    pub fn call_original(&mut self, cpu: *mut Cpu) -> Result<u64, Error> {
-        let _cpu = cpu;
-        self.pending()
+    /// `rt_original`. From an observer, dispatches that slot's guest definition
+    /// with the current `x0`..`x7` and returns `x0`. Uses `cpu.pc`. The
+    /// definition must itself be in the host-call table; module code is not.
+    pub fn call_original(&self, cpu: &mut Cpu) -> Result<u64, Error> {
+        let original = {
+            let inner = self.lock();
+            let pc = cpu.pc;
+            let index = slot_index(pc).ok_or(Error::NotAnObserver { pc })?;
+            let slot = inner.slots.get(index).ok_or(Error::NotAnObserver { pc })?;
+            if slot.original == 0 {
+                return Err(Error::NotAnObserver { pc });
+            }
+            slot.original
+        };
+        let saved_lr = cpu.x[30];
+        let saved_pc = cpu.pc;
+        cpu.x[30] = GuestAddr::RETURN_TO_HOST.get();
+        cpu.pc = original;
+        let dispatched = self.dispatch(cpu);
+        cpu.x[30] = saved_lr;
+        cpu.pc = saved_pc;
+        dispatched?;
+        Ok(cpu.x[0])
+    }
+}
+
+fn find_binding(slots: &[Slot], name: &str, function: GuestFn) -> Option<usize> {
+    slots
+        .iter()
+        .position(|slot| slot.name == name && slot.function == function)
+}
+
+fn find_fn(entries: &[HostEntry], name: &str) -> Option<GuestFn> {
+    entries
+        .iter()
+        .find(|entry| entry.name == name)
+        .map(|entry| entry.function)
+}
+
+fn linked(inner: &Inner, table: HostTable) -> &[HostEntry] {
+    match table {
+        HostTable::Overrides => &inner.overrides,
+        HostTable::Observers => &inner.observers,
+    }
+}
+
+fn slot_index(pc: u64) -> Option<usize> {
+    let addr = HostFnAddr::try_from_guest(GuestAddr::new(pc)).ok()?;
+    Some(addr.index() as usize)
+}
+
+fn nonzero_addr(addr: u64) -> Option<GuestAddr> {
+    if addr == 0 {
+        None
+    } else {
+        Some(GuestAddr::new(addr))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::OnceLock;
 
     extern "C" fn nop(_: *mut Cpu) {}
+    extern "C" fn other(_: *mut Cpu) {}
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    fn fresh_cpu() -> Cpu {
+        Cpu {
+            x: [0; 32],
+            sp: 0,
+            pc: 0,
+            nzcv: 0,
+            tpidr: 0,
+            tpidrro: 0,
+            excl_addr: 0,
+            excl_val: 0,
+            thread: std::ptr::null_mut(),
+            fpcr: 0,
+            fpsr: 0,
+            excl_val_hi: 0,
+            guest_jumps: std::ptr::null_mut(),
+            _pad: [0; 160],
+            v: [0; 32],
+        }
+    }
 
     #[test]
     fn slot_zero_is_the_window_base() {
@@ -469,10 +806,402 @@ mod tests {
     }
 
     #[test]
-    fn a_new_registry_is_open() {
-        let mut registry = HostRegistry::new();
+    fn register_assigns_stride_addresses_and_dedups_the_same_binding() {
+        assert_send_sync::<HostRegistry>();
+        let registry = HostRegistry::new();
         assert_eq!(registry.phase(), RegistryPhase::Open);
-        assert_eq!(registry.register("sym", nop), Err(Error::NotImplemented));
+        let first = registry.register("sym", nop).unwrap();
+        let again = registry.register("sym", nop).unwrap();
+        let second = registry.register("sym", other).unwrap();
+        let renamed = registry.register("other-name", nop).unwrap();
+        assert_eq!(first, again);
+        assert_eq!(first.get(), HOSTFN_BASE);
+        assert_eq!(second.index(), 1);
+        assert_eq!(renamed.index(), 2);
+        assert_eq!(second.get().get(), HOSTFN_BASE.get() + HOSTFN_STRIDE);
         assert_eq!(registry.phase(), RegistryPhase::Open);
+        assert_eq!(registry.lookup(first.get()), None);
+        assert_eq!(registry.name_at(first.get()), Some("sym"));
+        assert_eq!(
+            registry.name_at(GuestAddr::RETURN_TO_HOST),
+            Some(RETURN_TO_HOST_NAME)
+        );
+        assert_eq!(
+            registry.name_at(GuestAddr::new(HOSTFN_BASE.get() + 1)),
+            None
+        );
+        assert_eq!(registry.name_at(second.get()), Some("sym"));
+        let slot = registry.slot(first).unwrap();
+        assert_eq!(slot.calls(), 0);
+        assert!(!slot.is_blocking());
+        assert!(slot.original().is_none());
+    }
+
+    #[test]
+    fn seal_publishes_the_entry_and_the_return_sentinel() {
+        let registry = HostRegistry::new();
+        let addr = registry.register("sym", nop).unwrap();
+        registry.seal().unwrap();
+        registry.seal().unwrap();
+        assert_eq!(registry.phase(), RegistryPhase::Sealed);
+        assert_eq!(registry.lookup(addr.get()), Some(HostCallTarget::Entry));
+        assert_eq!(
+            registry.lookup(GuestAddr::RETURN_TO_HOST),
+            Some(HostCallTarget::ReturnSentinel)
+        );
+        assert_eq!(
+            registry.lookup(GuestAddr::new(addr.get().get() + HOSTFN_STRIDE)),
+            None
+        );
+        assert_eq!(registry.register("later", nop), Err(Error::AlreadySealed));
+        assert_eq!(registry.slot(addr).unwrap().name(), "sym");
+    }
+
+    #[test]
+    fn dispatch_counts_the_slot_and_runs_its_function() {
+        static HITS: AtomicU64 = AtomicU64::new(0);
+        extern "C" fn hit(_: *mut Cpu) {
+            HITS.fetch_add(1, Ordering::Relaxed);
+        }
+        HITS.store(0, Ordering::Relaxed);
+        let registry = HostRegistry::new();
+        let blocking = registry.register("_ZN2nn2fs9CloseFileE", hit).unwrap();
+        let quiet = registry.register("quiet", nop).unwrap();
+        let mut cpu = fresh_cpu();
+        cpu.pc = blocking.get().get();
+        assert_eq!(registry.dispatch(&mut cpu), Err(Error::NotSealed));
+        assert_eq!(HITS.load(Ordering::Relaxed), 0);
+        registry.seal().unwrap();
+        registry.dispatch(&mut cpu).unwrap();
+        registry.dispatch(&mut cpu).unwrap();
+        assert_eq!(HITS.load(Ordering::Relaxed), 2);
+        assert_eq!(registry.calls(), 2);
+        assert_eq!(registry.slot(blocking).unwrap().calls(), 2);
+        assert!(registry.slot(blocking).unwrap().is_blocking());
+        assert_eq!(registry.slot(quiet).unwrap().calls(), 0);
+        cpu.pc = quiet.get().get() + 16;
+        assert_eq!(
+            registry.dispatch(&mut cpu),
+            Err(Error::UnregisteredEntry { pc: cpu.pc })
+        );
+        assert_eq!(registry.calls(), 2);
+    }
+
+    #[test]
+    fn call_guest_writes_arguments_and_restores_link_and_pc() {
+        static HITS: AtomicU64 = AtomicU64::new(0);
+        extern "C" fn hit(_: *mut Cpu) {
+            HITS.fetch_add(1, Ordering::Relaxed);
+        }
+        HITS.store(0, Ordering::Relaxed);
+        let registry = HostRegistry::new();
+        let addr = registry.register("sym", hit).unwrap();
+        let mut cpu = fresh_cpu();
+        cpu.x[0] = 99;
+        cpu.x[2] = 5;
+        cpu.x[19] = 19;
+        cpu.x[30] = 0x11;
+        cpu.pc = 0x22;
+        cpu.sp = 0x1000;
+        let result = registry
+            .call_guest(&mut cpu, addr.get(), CallArgs::new(&[7, 8]).unwrap())
+            .unwrap();
+        assert_eq!(result, 7);
+        assert_eq!(cpu.x[0], 7);
+        assert_eq!(cpu.x[1], 8);
+        assert_eq!(cpu.x[2], 5);
+        assert_eq!(cpu.x[19], 19);
+        assert_eq!(cpu.x[30], 0x11);
+        assert_eq!(cpu.pc, 0x22);
+        assert_eq!(cpu.sp, 0x1000);
+        assert_eq!(HITS.load(Ordering::Relaxed), 1);
+        assert_eq!(registry.phase(), RegistryPhase::Sealed);
+        assert_eq!(registry.calls(), 1);
+    }
+
+    #[test]
+    fn call_guest_to_a_missing_address_restores_the_cpu() {
+        let registry = HostRegistry::new();
+        let mut cpu = fresh_cpu();
+        cpu.x[30] = 0x11;
+        cpu.pc = 0x22;
+        cpu.sp = 0x1000;
+        let missing = GuestAddr::new(0x40);
+        let error = registry
+            .call_guest(&mut cpu, missing, CallArgs::new(&[]).unwrap())
+            .unwrap_err();
+        assert_eq!(error, Error::UnregisteredEntry { pc: missing.get() });
+        assert_eq!(cpu.x[30], 0x11);
+        assert_eq!(cpu.pc, 0x22);
+        assert_eq!(cpu.sp, 0x1000);
+        assert_eq!(registry.phase(), RegistryPhase::Sealed);
+    }
+
+    #[test]
+    fn a_jump_to_the_return_sentinel_is_an_error() {
+        let registry = HostRegistry::new();
+        registry.seal().unwrap();
+        let mut cpu = fresh_cpu();
+        cpu.pc = GuestAddr::RETURN_TO_HOST.get();
+        cpu.x[0] = 0x42;
+        assert_eq!(
+            registry.dispatch(&mut cpu),
+            Err(Error::ReturnSentinel { x0: 0x42 })
+        );
+        assert_eq!(cpu.pc, GuestAddr::RETURN_TO_HOST.get());
+    }
+
+    #[test]
+    fn overrides_prefer_added_entries_and_observers_use_the_linked_table() {
+        let registry = HostRegistry::new();
+        let linked = [HostEntry {
+            name: "shared",
+            function: other,
+        }];
+        let observers = [
+            HostEntry {
+                name: "seen",
+                function: nop,
+            },
+            HostEntry {
+                name: "shared",
+                function: other,
+            },
+        ];
+        registry
+            .install_table(HostTable::Overrides, &linked)
+            .unwrap();
+        registry
+            .install_table(HostTable::Observers, &observers)
+            .unwrap();
+        registry.install_table(HostTable::Overrides, &[]).unwrap();
+        assert_eq!(registry.table_size(HostTable::Overrides), 0);
+        registry
+            .install_table(HostTable::Overrides, &linked)
+            .unwrap();
+        registry.add_override("shared", nop).unwrap();
+        registry.add_override("shared", other).unwrap();
+        assert_eq!(registry.override_fn("shared"), Some(nop));
+        assert_eq!(registry.override_fn("missing"), None);
+        assert_eq!(registry.observer_fn("seen"), Some(nop));
+        assert_eq!(registry.observer_fn("shared"), Some(other));
+        assert_eq!(registry.table_size(HostTable::Overrides), 1);
+        assert_eq!(registry.table_size(HostTable::Observers), 2);
+        assert_eq!(registry.table_name(HostTable::Observers, 0), Some("seen"));
+        assert_eq!(registry.table_name(HostTable::Observers, 2), None);
+        registry.seal().unwrap();
+        assert_eq!(
+            registry.install_table(HostTable::Overrides, &[]),
+            Err(Error::AlreadySealed)
+        );
+        assert_eq!(registry.table_size(HostTable::Overrides), 1);
+    }
+
+    #[test]
+    fn add_override_stops_after_the_loader_and_at_the_cap() {
+        let registry = HostRegistry::new();
+        for _ in 0..MAX_ADDED_OVERRIDES {
+            registry.add_override("probe", nop).unwrap();
+        }
+        assert_eq!(
+            registry.add_override("probe", nop),
+            Err(Error::TooManyAddedOverrides)
+        );
+        let open = HostRegistry::new();
+        open.mark_modules_loaded();
+        assert_eq!(
+            open.add_override("probe", nop),
+            Err(Error::OverrideAfterLoad)
+        );
+    }
+
+    #[test]
+    fn call_original_dispatches_the_recorded_guest_definition() {
+        static ORIGINAL: AtomicU64 = AtomicU64::new(0);
+        static OBSERVER: AtomicU64 = AtomicU64::new(0);
+        extern "C" fn original(_: *mut Cpu) {
+            ORIGINAL.fetch_add(1, Ordering::Relaxed);
+        }
+        extern "C" fn observer(_: *mut Cpu) {
+            OBSERVER.fetch_add(1, Ordering::Relaxed);
+        }
+        ORIGINAL.store(0, Ordering::Relaxed);
+        OBSERVER.store(0, Ordering::Relaxed);
+        let registry = HostRegistry::new();
+        let original_addr = GuestAddr::new(0x80);
+        registry.register_host(original_addr, original).unwrap();
+        let slot = registry
+            .register_observer("obs", observer, original_addr)
+            .unwrap();
+        let again = registry
+            .register_observer("obs", observer, original_addr)
+            .unwrap();
+        assert_eq!(slot, again);
+        assert_eq!(registry.slot(slot).unwrap().original(), Some(original_addr));
+        registry.seal().unwrap();
+        let mut cpu = fresh_cpu();
+        cpu.pc = slot.get().get();
+        cpu.x[0] = 5;
+        cpu.x[30] = 0x11;
+        let saved_pc = cpu.pc;
+        assert_eq!(registry.call_original(&mut cpu).unwrap(), 5);
+        assert_eq!(ORIGINAL.load(Ordering::Relaxed), 1);
+        assert_eq!(OBSERVER.load(Ordering::Relaxed), 0);
+        assert_eq!(cpu.pc, saved_pc);
+        assert_eq!(cpu.x[30], 0x11);
+        assert_eq!(registry.calls(), 0);
+    }
+
+    #[test]
+    fn call_original_rejects_a_plain_slot_without_changing_pc() {
+        let registry = HostRegistry::new();
+        let slot = registry.register("plain", nop).unwrap();
+        let empty = registry
+            .register_observer("empty", nop, GuestAddr::new(0))
+            .unwrap();
+        assert!(registry.slot(empty).unwrap().original().is_none());
+        let mut cpu = fresh_cpu();
+        cpu.pc = empty.get().get();
+        assert_eq!(
+            registry.call_original(&mut cpu),
+            Err(Error::NotAnObserver {
+                pc: empty.get().get()
+            })
+        );
+        assert_eq!(cpu.pc, empty.get().get());
+        assert_eq!(cpu.x[30], 0);
+        cpu.pc = slot.get().get();
+        cpu.x[30] = 3;
+        assert_eq!(
+            registry.call_original(&mut cpu),
+            Err(Error::NotAnObserver {
+                pc: slot.get().get()
+            })
+        );
+        assert_eq!(cpu.pc, slot.get().get());
+        assert_eq!(cpu.x[30], 3);
+        cpu.pc = slot.get().get() + 1;
+        assert_eq!(
+            registry.call_original(&mut cpu),
+            Err(Error::NotAnObserver {
+                pc: slot.get().get() + 1
+            })
+        );
+        assert_eq!(cpu.pc, slot.get().get() + 1);
+        assert_eq!(cpu.x[30], 3);
+    }
+
+    #[test]
+    fn report_lists_busy_slots_first_and_skips_zeros() {
+        let registry = HostRegistry::new();
+        let quiet = registry.register("quiet", nop).unwrap();
+        let busy = registry.register("busy", nop).unwrap();
+        let once = registry.register("once", nop).unwrap();
+        let also = registry.register("also", nop).unwrap();
+        registry.seal().unwrap();
+        let mut cpu = fresh_cpu();
+        cpu.pc = busy.get().get();
+        registry.dispatch(&mut cpu).unwrap();
+        registry.dispatch(&mut cpu).unwrap();
+        cpu.pc = also.get().get();
+        registry.dispatch(&mut cpu).unwrap();
+        cpu.pc = once.get().get();
+        registry.dispatch(&mut cpu).unwrap();
+        assert_eq!(
+            registry.report(),
+            vec![
+                CallCount {
+                    name: "busy",
+                    calls: 2,
+                },
+                CallCount {
+                    name: "once",
+                    calls: 1,
+                },
+                CallCount {
+                    name: "also",
+                    calls: 1,
+                },
+            ]
+        );
+        assert_eq!(registry.slot(quiet).unwrap().calls(), 0);
+    }
+
+    #[test]
+    fn colliding_addresses_reach_their_own_functions() {
+        static FIRST: AtomicU64 = AtomicU64::new(0);
+        static SECOND: AtomicU64 = AtomicU64::new(0);
+        extern "C" fn first(_: *mut Cpu) {
+            FIRST.fetch_add(1, Ordering::Relaxed);
+        }
+        extern "C" fn second(_: *mut Cpu) {
+            SECOND.fetch_add(1, Ordering::Relaxed);
+        }
+        FIRST.store(0, Ordering::Relaxed);
+        SECOND.store(0, Ordering::Relaxed);
+        let registry = HostRegistry::new();
+        let low = GuestAddr::new(0x7020_0000_30);
+        let high = GuestAddr::new(0x7020_0156_40);
+        assert_eq!(host_hash(low.get()), host_hash(high.get()));
+        registry.register_host(low, first).unwrap();
+        registry.register_host(high, second).unwrap();
+        assert_eq!(
+            registry.register_host(low, first),
+            Err(Error::DuplicateHost)
+        );
+        assert_eq!(
+            registry.register_host(GuestAddr::new(0), nop),
+            Err(Error::BadHostEntry)
+        );
+        registry.seal().unwrap();
+        assert_eq!(registry.lookup(low), Some(HostCallTarget::Direct(first)));
+        assert_eq!(registry.lookup(high), Some(HostCallTarget::Direct(second)));
+        let mut cpu = fresh_cpu();
+        cpu.pc = high.get();
+        registry.dispatch(&mut cpu).unwrap();
+        cpu.pc = low.get();
+        registry.dispatch(&mut cpu).unwrap();
+        assert_eq!(FIRST.load(Ordering::Relaxed), 1);
+        assert_eq!(SECOND.load(Ordering::Relaxed), 1);
+        assert_eq!(registry.calls(), 0);
+    }
+
+    #[test]
+    fn a_full_host_call_table_cannot_seal() {
+        let registry = HostRegistry::new();
+        let base = HOSTFN_BASE.get();
+        for index in 0..HOST_CALL_LIMIT {
+            registry
+                .register_host(GuestAddr::new(base + 4 * index as u64), nop)
+                .unwrap();
+        }
+        assert_eq!(
+            registry.register_host(GuestAddr::new(base + 4 * HOST_CALL_LIMIT as u64), nop),
+            Err(Error::HostTableFull)
+        );
+        assert_eq!(registry.register("sym", nop), Err(Error::HostTableFull));
+        assert!(registry.slot(HostFnAddr::from_index(0).unwrap()).is_none());
+        assert_eq!(registry.seal(), Err(Error::HostTableFull));
+        assert_eq!(registry.phase(), RegistryPhase::Open);
+    }
+
+    #[test]
+    fn dispatch_releases_the_registry_before_the_host_function() {
+        static REG: OnceLock<HostRegistry> = OnceLock::new();
+        static SEEN: AtomicU64 = AtomicU64::new(0);
+        extern "C" fn observer(_: *mut Cpu) {
+            let calls = REG.get().unwrap().calls();
+            SEEN.store(calls, Ordering::Relaxed);
+        }
+        SEEN.store(0, Ordering::Relaxed);
+        let registry = REG.get_or_init(HostRegistry::new);
+        if registry.phase() == RegistryPhase::Open {
+            let addr = registry.register("reenter", observer).unwrap();
+            registry.seal().unwrap();
+            let mut cpu = fresh_cpu();
+            cpu.pc = addr.get().get();
+            registry.dispatch(&mut cpu).unwrap();
+        }
+        assert_eq!(SEEN.load(Ordering::Relaxed), 1);
     }
 }

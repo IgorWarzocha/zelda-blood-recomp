@@ -5,7 +5,10 @@ edition = "2021"
 rust-version = "1.77"
 publish = false
 license = "GPL-3.0-or-later"
-description = "Host-function registration, override and observer bindings, and the host-to-guest call bridge."
+description = "Host-function registration, override and observer bindings, and dispatch through the host-call table."
 
 [dependencies]
+cpu = { path = "../cpu" }
+
+[dev-dependencies]
 cpu = { path = "../cpu" }
