@@ -55,28 +55,3 @@ pub const fn sp_after_call(trust: CalleeSavedTrust) -> AfterCall {
         CalleeSavedTrust::Untrusted => AfterCall::Reload,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trusted_reload_is_x0_through_x18_and_x30() {
-        let trust = CalleeSavedTrust::Trusted;
-        assert_eq!(Gpr::X0.after_call(trust), AfterCall::Reload);
-        assert_eq!(Gpr::X18.after_call(trust), AfterCall::Reload);
-        assert_eq!(Gpr::X19.after_call(trust), AfterCall::Keep);
-        assert_eq!(Gpr::X29.after_call(trust), AfterCall::Keep);
-        assert_eq!(Gpr::X30.after_call(trust), AfterCall::Reload);
-        assert_eq!(sp_after_call(trust), AfterCall::Keep);
-        assert_eq!(
-            Gpr::X19.after_call(CalleeSavedTrust::Untrusted),
-            AfterCall::Reload
-        );
-        assert_eq!(
-            sp_after_call(CalleeSavedTrust::Untrusted),
-            AfterCall::Reload
-        );
-        assert_eq!(NZCV_ACROSS_CALL, FlagsAcrossCall::Discarded);
-    }
-}

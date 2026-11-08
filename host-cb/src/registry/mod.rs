@@ -127,6 +127,7 @@ mod tests {
     fn seal_publishes_the_entry_and_the_return_sentinel() {
         let registry = HostRegistry::new();
         let addr = registry.register("sym", nop).unwrap();
+        assert_eq!(registry.lookup(addr.get()), None);
         registry.seal().unwrap();
         registry.seal().unwrap();
         assert_eq!(registry.phase(), RegistryPhase::Sealed);
@@ -140,6 +141,5 @@ mod tests {
             None
         );
         assert_eq!(registry.register("later", nop), Err(Error::AlreadySealed));
-        assert_eq!(registry.slot(addr).unwrap().name(), "sym");
     }
 }

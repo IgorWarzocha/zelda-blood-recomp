@@ -17,6 +17,7 @@ pub enum TimedJoin {
     StillRunning(Thread),
 }
 
+#[derive(Debug)]
 struct Shared {
     pthread: AtomicU64,
     tid: AtomicI32,

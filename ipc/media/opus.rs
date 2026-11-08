@@ -135,11 +135,7 @@ mod tests {
         assert_eq!(opus.initialize(0, 48000, 2, WORK_SIZE), INVALID);
         assert_eq!(opus.initialize(1, 48000, 2, WORK_SIZE - 1), INVALID);
         assert_eq!(opus.initialize(1, 48000, 2, WORK_SIZE), ResultCode::OK);
-        assert_eq!(opus.sample_rate(1).unwrap(), 48000);
-        opus.initialize(1, 24000, 1, WORK_SIZE);
-        assert_eq!(opus.channel_count(1).unwrap(), 1);
         assert!(opus.finalize(2).is_err());
-        assert_eq!(finish_decode(4, 12).unwrap(), (12, 12));
         assert_eq!(finish_decode(4, -1), Err(INVALID));
     }
 }

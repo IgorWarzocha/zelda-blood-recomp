@@ -66,7 +66,9 @@ fn remove_dir(path: &Path) -> io::Result<()> {
                 }
             }
         }
-        Err(err) => first.get_or_insert(err),
+        Err(err) => {
+            first.get_or_insert(err);
+        }
     }
     if let Err(err) = std::fs::remove_dir(path) {
         first.get_or_insert(err);

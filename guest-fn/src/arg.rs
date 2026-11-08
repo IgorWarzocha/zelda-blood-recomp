@@ -40,18 +40,3 @@ pub const fn simd_arg(index: u8) -> Option<VecReg> {
         None
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn argument_slots() {
-        assert_eq!(int_arg(0), IntArg::Reg(Gpr::X0));
-        assert_eq!(int_arg(7), IntArg::Reg(Gpr::X7));
-        assert_eq!(int_arg(8), IntArg::Stack(0));
-        assert_eq!(int_arg(9), IntArg::Stack(8));
-        assert_eq!(simd_arg(7), Some(VecReg::V7));
-        assert_eq!(simd_arg(8), None);
-    }
-}

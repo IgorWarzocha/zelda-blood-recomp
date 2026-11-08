@@ -25,6 +25,7 @@ pub struct Overlay {
     pub romfs_path: String,
     pub host_path: String,
     pub identity: FileIdentity,
+    pub digest: [u8; 32],
     pub added: bool,
 }
 
@@ -103,6 +104,7 @@ impl From<Draft> for Overlay {
             romfs_path: draft.romfs_path,
             host_path: draft.host_path,
             identity: draft.identity,
+            digest: draft.digest,
             added: draft.added,
         }
     }

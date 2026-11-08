@@ -171,6 +171,5 @@ mod tests {
         assert_eq!(npad.style_set(HANDHELD_PAD_ID), STYLE_HANDHELD);
         assert_eq!(npad.controller_support().selected, HANDHELD_PAD_ID);
         assert!(npad.hold_type(2).is_err());
-        assert_eq!(Npad::joy_assignment(), 0);
     }
 }

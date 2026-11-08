@@ -55,7 +55,7 @@ pub fn drain() {
     }
 }
 
-pub fn call<T: Send>(fallback: T, job: impl FnOnce() -> T + Send) -> T {
+pub fn call<T: Send + 'static>(fallback: T, job: impl FnOnce() -> T + Send + 'static) -> T {
     if on_window_thread() {
         return job();
     }

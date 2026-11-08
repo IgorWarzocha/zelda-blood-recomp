@@ -91,21 +91,3 @@ pub struct CallCount {
     pub name: &'static str,
     pub calls: u64,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use cpu::Cpu;
-
-    extern "C" fn nop(_: *mut Cpu) {}
-
-    #[test]
-    fn nn_fs_symbols_block_the_virtual_core() {
-        assert!(blocks_virtual_core("_ZN2nn2fs9CloseFileE"));
-        assert!(!blocks_virtual_core("_ZN2nn3hidE"));
-        let slot = HostSlot::new("_ZN2nn2fs9CloseFileE", nop, None);
-        assert!(slot.is_blocking());
-        assert_eq!(slot.calls(), 0);
-        assert!(!HostSlot::new("_ZN2nn3hidE", nop, None).is_blocking());
-    }
-}

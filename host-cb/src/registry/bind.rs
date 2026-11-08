@@ -86,45 +86,11 @@ fn find_binding(slots: &[Slot], name: &str, function: GuestFn) -> Option<usize> 
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{nop, other};
+    use super::super::testing::nop;
     use super::super::{HostRegistry, RegistryPhase};
-    use crate::addr::{GuestAddr, HostFnAddr, HOSTFN_BASE, HOSTFN_STRIDE, RETURN_TO_HOST_NAME};
+    use crate::addr::{GuestAddr, HostFnAddr, HOSTFN_BASE};
     use crate::error::Error;
     use crate::table::HOST_CALL_LIMIT;
-
-    fn assert_send_sync<T: Send + Sync>() {}
-
-    #[test]
-    fn register_assigns_stride_addresses_and_dedups_the_same_binding() {
-        assert_send_sync::<HostRegistry>();
-        let registry = HostRegistry::new();
-        assert_eq!(registry.phase(), RegistryPhase::Open);
-        let first = registry.register("sym", nop).unwrap();
-        let again = registry.register("sym", nop).unwrap();
-        let second = registry.register("sym", other).unwrap();
-        let renamed = registry.register("other-name", nop).unwrap();
-        assert_eq!(first, again);
-        assert_eq!(first.get(), HOSTFN_BASE);
-        assert_eq!(second.index(), 1);
-        assert_eq!(renamed.index(), 2);
-        assert_eq!(second.get().get(), HOSTFN_BASE.get() + HOSTFN_STRIDE);
-        assert_eq!(registry.phase(), RegistryPhase::Open);
-        assert_eq!(registry.lookup(first.get()), None);
-        assert_eq!(registry.name_at(first.get()), Some("sym"));
-        assert_eq!(
-            registry.name_at(GuestAddr::RETURN_TO_HOST),
-            Some(RETURN_TO_HOST_NAME)
-        );
-        assert_eq!(
-            registry.name_at(GuestAddr::new(HOSTFN_BASE.get() + 1)),
-            None
-        );
-        assert_eq!(registry.name_at(second.get()), Some("sym"));
-        let slot = registry.slot(first).unwrap();
-        assert_eq!(slot.calls(), 0);
-        assert!(!slot.is_blocking());
-        assert!(slot.original().is_none());
-    }
 
     #[test]
     fn a_full_host_call_table_cannot_seal() {

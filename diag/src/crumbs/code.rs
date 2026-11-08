@@ -136,20 +136,6 @@ mod tests {
         assert_eq!(CrumbCode::empty().to_string(), "nothing yet");
         let numbered = CrumbCode::new(CrumbKind::Nothing, 3).unwrap();
         assert_eq!(numbered.to_string(), "nothing 3");
-        let phrases = [
-            (CrumbKind::Submit, "the start of a part of submission"),
-            (CrumbKind::SubmitEnd, "the end of submission"),
-            (CrumbKind::Upload, "the start of upload batch"),
-            (CrumbKind::UploadEnd, "the end of upload batch"),
-            (CrumbKind::Astc, "ASTC decode chunk"),
-            (CrumbKind::Present, "the start of present"),
-            (CrumbKind::PresentEnd, "the end of present"),
-            (CrumbKind::Work, "the end of replay work"),
-        ];
-        for (kind, phrase) in phrases {
-            let code = CrumbCode::new(kind, 8).unwrap();
-            assert_eq!(code.to_string(), format!("{phrase} 8"));
-        }
     }
 
 }

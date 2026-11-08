@@ -1,7 +1,8 @@
 use super::boot;
 use crate::id::{KernelResult, FIRST_THREAD_ID};
 use crate::query::{clip_main_stack, QueryView, STATE_FREE, STATE_STACK};
-use crate::svc::{Registers, SvcHandled, SvcOwner, SvcStep};
+use crate::svc::{Registers, SvcHandled, SvcOwner};
+use crate::SvcStep;
 use crate::{Fault, Handle, KernelError, PreemptMode};
 
 #[test]

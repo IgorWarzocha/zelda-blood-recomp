@@ -37,7 +37,7 @@ pub struct FiberInit {
     pub flags: u32,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct FiberTable {
     pub fibers: Vec<Fiber>,
     next: u64,
@@ -135,7 +135,13 @@ impl crate::Kernel {
         addr: u64,
         from: FiberRegs,
     ) -> Result<FiberRegs, KernelError> {
-        let outcome = switch(&mut self.fibers, self.thread_mut(id)?, addr, from)?;
+        let outcome = {
+            let thread = self
+                .threads
+                .get_mut(id)
+                .ok_or(KernelError::Fatal(Fault::NoGuestThread))?;
+            switch(&mut self.fibers, thread, addr, from)?
+        };
         if outcome.exit_now {
             self.thread_finish(id)?;
         }

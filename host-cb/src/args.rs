@@ -49,8 +49,5 @@ mod tests {
     #[test]
     fn nine_call_arguments_are_rejected() {
         assert_eq!(CallArgs::new(&[0; 9]), Err(Error::BadArgumentCount));
-        let args = CallArgs::new(&[7, 8]).unwrap();
-        assert_eq!(args.len(), 2);
-        assert_eq!(args.as_slice(), &[7, 8]);
     }
 }

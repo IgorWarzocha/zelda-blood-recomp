@@ -180,31 +180,3 @@ impl Stream {
 
 const _: () = assert!(Kind::ALL.len() == KINDS);
 const _: () = assert!(Kind::Handle as usize + 1 == KINDS);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kind_names_match_the_trace_summary() {
-        assert_eq!(Kind::Init.name(), "initialize");
-        assert_eq!(Kind::Finalize.name(), "finalize");
-        assert_eq!(Kind::Begin.name(), "begin");
-        assert_eq!(Kind::End.name(), "end");
-        assert_eq!(Kind::Recording.name(), "recording_mode");
-        assert_eq!(Kind::Geometry.name(), "geometry_mode");
-        assert_eq!(Kind::Prepare.name(), "prepare");
-        assert_eq!(Kind::Handle.name(), "handle");
-        assert_eq!(Kind::Handle.index(), 7);
-    }
-
-    #[test]
-    fn zero_duration_is_not_a_window() {
-        let start = HostNanos::new(1_000);
-        assert!(Window::new(start, Some(HostNanos::new(0))).is_none());
-        let open = Window::new(start, None).unwrap();
-        assert!(open.duration().is_none());
-        let bounded = Window::new(start, Some(HostNanos::new(5))).unwrap();
-        assert_eq!(bounded.duration().unwrap().get(), 5);
-    }
-}

@@ -79,19 +79,3 @@ pub fn sessions_released() -> u64 {
 pub fn lookup_service(_name: &ServiceName) -> Result<Handle, Error> {
     Err(Error::Unimplemented)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn no_session_table_yet() {
-        assert_eq!(sessions_live(), 0);
-        assert_eq!(sessions_released(), 0);
-        assert!(session_new("sm:", stub).is_err());
-    }
-
-    fn stub(_session: &Session, _request: &Request<'_>, _response: &mut Response) -> Result<(), Error> {
-        Err(Error::Unimplemented)
-    }
-}

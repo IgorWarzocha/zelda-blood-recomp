@@ -22,7 +22,7 @@ pub struct KeyboardMouse;
 
 impl KeyboardMouse {
     pub fn new() -> Self {
-        let _ = shared();
+        drop(shared());
         Self
     }
 

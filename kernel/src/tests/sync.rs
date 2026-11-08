@@ -1,7 +1,8 @@
 use super::{boot, create, pin, start};
 use crate::id::KernelResult;
 use crate::phase::Phase;
-use crate::svc::{Registers, SvcStep};
+use crate::svc::Registers;
+use crate::SvcStep;
 use crate::{PreemptMode, WAITERS_BIT};
 
 #[test]

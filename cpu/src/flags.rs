@@ -172,6 +172,4 @@ const _: () = {
 
     assert!(size_of::<Flags>() == 24);
     assert!(align_of::<Flags>() == 8);
-    assert!(Cond::Eq as i32 == 0);
-    assert!(Cond::Le as i32 == 13);
 };

@@ -5,7 +5,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sdl3_sys::keycode::{SDL_GetKeyFromScancode, SDL_Keymod, SDLK_SCANCODE_MASK};
+use sdl3_sys::keyboard::SDL_GetKeyFromScancode;
+use sdl3_sys::keycode::{SDL_Keymod, SDLK_SCANCODE_MASK};
 use sdl3_sys::scancode::SDL_SCANCODE_UNKNOWN;
 
 use super::scancode::of_key;

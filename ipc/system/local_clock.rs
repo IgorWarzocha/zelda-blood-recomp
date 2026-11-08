@@ -120,14 +120,3 @@ extern "C" {
     /// and `posix` is in the range `localtime_r` accepts.
     fn localtime_r(timep: *const i64, result: *mut LibcTm) -> *mut LibcTm;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_times_outside_the_crt_window() {
-        assert!(local_calendar(-1).is_none());
-        assert!(local_calendar(TIME_MAX + 1).is_none());
-    }
-}

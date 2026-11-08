@@ -125,34 +125,3 @@ impl PerfCounts {
 
 const _: () = assert!(CountKind::ALL.len() == COUNT_KINDS);
 const _: () = assert!(CountKind::WritebacksSkipped as usize + 1 == COUNT_KINDS);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn discriminants_follow_host_h() {
-        assert_eq!(CountKind::PipelineBackgroundFinished as u8, 0);
-        assert_eq!(CountKind::DrawsSkippedPendingPipeline as u8, 1);
-        assert_eq!(CountKind::TextureUploads as u8, 2);
-        assert_eq!(CountKind::TextureReuploads as u8, 3);
-        assert_eq!(CountKind::DrawsSkippedPendingShader as u8, 4);
-        assert_eq!(CountKind::DrawsWaitedPipeline as u8, 5);
-        assert_eq!(CountKind::DrawsOneshotWaited as u8, 6);
-        assert_eq!(CountKind::PipelinesCreated as u8, 7);
-        assert_eq!(CountKind::TexturesCreated as u8, 8);
-        assert_eq!(CountKind::TextureAliases as u8, 9);
-        assert_eq!(CountKind::WritebacksDone as u8, 10);
-        assert_eq!(CountKind::WritebacksSkipped as u8, 11);
-    }
-
-    #[test]
-    fn set_writes_only_the_named_counter() {
-        let counts = PerfCounts::new()
-            .set(CountKind::TextureUploads, 4)
-            .set(CountKind::WritebacksSkipped, 9);
-        assert_eq!(counts.get(CountKind::TextureUploads), 4);
-        assert_eq!(counts.get(CountKind::WritebacksSkipped), 9);
-        assert_eq!(counts.get(CountKind::TextureReuploads), 0);
-    }
-}

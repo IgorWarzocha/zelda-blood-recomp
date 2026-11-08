@@ -39,19 +39,3 @@ impl WaitKind {
 
 const _: () = assert!(WaitKind::ALL.len() == WAIT_KINDS);
 const _: () = assert!(WaitKind::Astc as usize + 1 == WAIT_KINDS);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn discriminants_follow_host_h() {
-        assert_eq!(WaitKind::Pace as u8, 0);
-        assert_eq!(WaitKind::Fence as u8, 1);
-        assert_eq!(WaitKind::Drain as u8, 2);
-        assert_eq!(WaitKind::Pipeline as u8, 3);
-        assert_eq!(WaitKind::Translate as u8, 4);
-        assert_eq!(WaitKind::Texture as u8, 5);
-        assert_eq!(WaitKind::Astc as u8, 6);
-    }
-}

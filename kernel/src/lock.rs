@@ -134,7 +134,8 @@ impl crate::Kernel {
                 }
                 continue;
             }
-            if self.words.cas_u32(addr, &mut current, current | WAITERS_BIT) {
+            let marked = current | WAITERS_BIT;
+            if self.words.cas_u32(addr, &mut current, marked) {
                 break;
             }
         }

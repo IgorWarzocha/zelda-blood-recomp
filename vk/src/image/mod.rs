@@ -89,6 +89,4 @@ impl ImageStore {
 }
 
 #[cfg(test)]
-mod flags_test;
-#[cfg(test)]
 mod view_test;

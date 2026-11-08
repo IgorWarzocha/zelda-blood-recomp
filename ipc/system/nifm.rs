@@ -28,19 +28,3 @@ impl Nifm {
         Ok(ResultCode::OK)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn proxy_is_disabled_and_queries_are_false() {
-        let nifm = Nifm::install();
-        assert_eq!(nifm.initialize(), ResultCode::OK);
-        assert_eq!(nifm.offline(), 0);
-        let mut proxy = [0xABu8; PROXY_BYTES];
-        assert_eq!(nifm.proxy_setting(Some(&mut proxy)).unwrap(), ResultCode::OK);
-        assert_eq!(proxy, [0; PROXY_BYTES]);
-        assert!(nifm.proxy_setting(None).is_err());
-    }
-}

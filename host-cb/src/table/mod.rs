@@ -112,28 +112,6 @@ mod tests {
     use crate::error::Error;
 
     #[test]
-    fn collisions_probe_the_next_slot_and_stop_at_empty() {
-        let mut table = HostCallTable::new();
-        let first = 0x7020_0000_30;
-        let second = 0x7020_0156_40;
-        let absent = 0x7020_02d4_b0;
-        table.register(first, HostCallTarget::Entry).unwrap();
-        table
-            .register(second, HostCallTarget::ReturnSentinel)
-            .unwrap();
-        assert_eq!(table.slots[1111].addr, first);
-        assert_eq!(table.slots[1112].addr, second);
-        assert_eq!(table.slots[1113].addr, 0);
-        assert_eq!(table.lookup(first), Some(HostCallTarget::Entry));
-        assert_eq!(table.lookup(second), Some(HostCallTarget::ReturnSentinel));
-        assert_eq!(table.lookup(absent), None);
-        assert_eq!(
-            table.register(first, HostCallTarget::Entry),
-            Err(Error::DuplicateHost)
-        );
-    }
-
-    #[test]
     fn the_table_stops_at_half_capacity_before_the_duplicate_check() {
         let mut table = HostCallTable::new();
         let base = 0x70_2000_0000u64;

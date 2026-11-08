@@ -46,7 +46,7 @@ impl crate::Kernel {
         }
         if better {
             self.core_put(id)?;
-            let _ = self.core_take(id)?;
+            self.enqueue_core_wait(id)?;
             return Ok(());
         }
         self.thread_mut(id)?.prefix.preempt = 0;
@@ -97,7 +97,7 @@ impl crate::Kernel {
         waiter: &(ThreadId, u8, u64, crate::id::AffinityMask),
         claimed: u32,
     ) -> Option<usize> {
-        let mut chosen = None;
+        let mut chosen: Option<usize> = None;
         for index in 0..CORE_COUNT {
             if claimed & (1 << index) != 0 {
                 continue;
@@ -134,7 +134,8 @@ impl crate::Kernel {
             return Ok(true);
         }
         self.core_put(id)?;
-        self.core_take(id)
+        self.enqueue_core_wait(id)?;
+        Ok(false)
     }
 
     pub(crate) fn async_preempt(&mut self) -> Result<(), KernelError> {

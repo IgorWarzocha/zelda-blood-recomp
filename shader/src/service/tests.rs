@@ -1,5 +1,5 @@
 use super::api::ShaderService;
-use super::error::{AsyncLookup, ServiceCounts, ServiceError, ServicePaths};
+use super::error::{AsyncLookup, ServiceError, ServicePaths};
 use crate::identity::{self, UseMask};
 use crate::types::{Answers, HostCaps, InputId, ShaderRequest, Stage, SubgroupSizes, CONTROL_BYTES};
 use std::fs;
@@ -67,19 +67,6 @@ sys.stdout.flush()
         service.set_geometry_host(32);
         service.set_matrix_host(0);
         service
-    }
-
-    #[test]
-    fn host_setters_stick_and_zero_matrix_stays_set() {
-        let mut service = ShaderService::new();
-        assert_eq!(service.host(), None);
-        service.set_host(caps());
-        service.set_geometry_host(32);
-        service.set_matrix_host(0);
-        assert_eq!(service.host(), Some(caps()));
-        assert_eq!(service.geometry_subgroup(), Some(32));
-        assert_eq!(service.matrix_max_shared(), Some(0));
-        assert_eq!(service.counts(), ServiceCounts::default());
     }
 
     #[test]

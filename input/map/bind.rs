@@ -108,7 +108,7 @@ fn take_token(parsed: &mut Parsed, action: Action, token: &str) -> bool {
 }
 
 fn prefix<'a>(token: &'a str, head: &str) -> Option<&'a str> {
-    token.get(..head.len()).filter(|found| found.eq_ignore_ascii_case(head)).map(|_| &token[head.len()]).map(str::trim)
+    token.get(..head.len()).filter(|found| found.eq_ignore_ascii_case(head)).map(|_| &token[head.len()..]).map(str::trim)
 }
 
 #[cfg(test)]

@@ -77,7 +77,11 @@ impl crate::Kernel {
         let mut word = self.words.read_u32(addr);
         let mut ok = if kind == 2 { word as i32 == value } else { (word as i32) < value };
         if ok && kind == 1 {
-            while !self.words.cas_u32(addr, &mut word, word.wrapping_sub(1)) {
+            loop {
+                let next = word.wrapping_sub(1);
+                if self.words.cas_u32(addr, &mut word, next) {
+                    break;
+                }
                 if (word as i32) >= value {
                     ok = false;
                     break;

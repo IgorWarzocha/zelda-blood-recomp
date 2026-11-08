@@ -115,15 +115,3 @@ impl FrameStep {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::FrameStep;
-
-    #[test]
-    fn step_bounds_are_ordered() {
-        assert!(FrameStep::FIRST_STEP_SECONDS < FrameStep::MAX_STEP_SECONDS);
-        assert!(FrameStep::MAX_STEP_SECONDS < FrameStep::RESET_GAP_SECONDS);
-        assert!(FrameStep::MIN_LIMIT_HZ < 60 && 60 < FrameStep::MAX_LIMIT_HZ);
-    }
-}

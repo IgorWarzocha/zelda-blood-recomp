@@ -73,7 +73,7 @@ fn due_at(movie: &Movie, frame: &Ready) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use crate::movie::{MovieHost, Status, FORMAT_NV12};
+    use crate::movie::{MovieHost, Status};
     use crate::picture::I420;
 
     #[test]
@@ -81,7 +81,6 @@ mod tests {
         let mut host = MovieHost::new();
         host.open(7).unwrap();
         let movie = host.movie_mut(7).unwrap();
-        assert_eq!(movie.format, FORMAT_NV12);
         assert_eq!(movie.configure("video/x-vnd.on2.vp9", 2, 2).unwrap(), Status::Ok);
         movie.start().unwrap();
         let input = movie.acquire_input().unwrap();

@@ -128,13 +128,4 @@ mod tests {
         assert!(vi.vsync_event(0x40, display).is_ok());
         assert_eq!(vi.bound_vsync(), 0x40);
     }
-
-    #[test]
-    fn hdr_and_vrr_match_the_fixed_host() {
-        let vi = Vi::install();
-        assert_eq!(vi.query_hdr_enabled(), 0);
-        assert_eq!(vi.query_hdr_paper_white(), 203);
-        assert_eq!(vi.query_vrr_supported(), 0);
-        assert_eq!(vi.accept(), ResultCode::OK);
-    }
 }

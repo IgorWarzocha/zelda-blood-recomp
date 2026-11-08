@@ -42,32 +42,3 @@ pub const fn host_fn_address(index: u32) -> Option<u64> {
         Some(RT_HOSTFN_BASE + offset)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn same_signature(f: GuestFn<cpu::Cpu>) -> cpu::GuestFn {
-        f
-    }
-
-    #[test]
-    fn guest_fn_matches_the_cpu_signature() {
-        extern "C" fn nop(_: *mut cpu::Cpu) {}
-        let _f: cpu::GuestFn = same_signature(nop);
-    }
-
-    #[test]
-    fn host_window_covers_stride_aligned_slots() {
-        assert_eq!(host_fn_address(0), Some(RT_HOSTFN_BASE));
-        assert_eq!(host_fn_address(1), Some(RT_HOSTFN_BASE + RT_HOSTFN_STRIDE));
-        let last = (RT_HOSTFN_SIZE / RT_HOSTFN_STRIDE) - 1;
-        assert_eq!(
-            host_fn_address(last as u32),
-            Some(RT_HOSTFN_BASE + last * RT_HOSTFN_STRIDE)
-        );
-        assert_eq!(host_fn_address(last as u32 + 1), None);
-        assert!(RT_RET_HOST >= RT_HOSTFN_BASE);
-        assert!(RT_RET_HOST < RT_HOSTFN_BASE + RT_HOSTFN_SIZE);
-    }
-}

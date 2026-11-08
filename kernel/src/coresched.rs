@@ -139,18 +139,26 @@ impl crate::Kernel {
             self.mark_running(id)?;
             return Ok(true);
         }
+        self.enqueue_core_wait(id)?;
+        Ok(false)
+    }
+
+    /// The thread has no core. It waits instead of moving to some other free core.
+    pub(crate) fn enqueue_core_wait(&mut self, id: ThreadId) -> Result<(), KernelError> {
         let seq = self.bump_seq();
         let now = self.now_ns;
         {
             let thread = self.thread_mut(id)?;
             thread.phase = Phase::CoreWait;
             thread.sched = SchedState::Core;
+            thread.current_core = None;
             thread.core_seq = seq;
             thread.target = None;
+            thread.prefix.preempt = 0;
             thread.waited_since = now;
         }
         self.cores.enqueue(id);
         self.core_kick()?;
-        Ok(false)
+        Ok(())
     }
 }

@@ -1,7 +1,7 @@
 //! Open the first gamepad, and the virtual pad from `TOTK_TEST_PAD`.
 
 use sdl3_sys::gamepad::{
-    SDL_CloseGamepad, SDL_GamepadConnected, SDL_GetBooleanProperty, SDL_GetGamepadButtonLabel,
+    SDL_CloseGamepad, SDL_GamepadConnected, SDL_GamepadHasSensor, SDL_GetGamepadButtonLabel,
     SDL_GetGamepadName, SDL_GetGamepadProperties, SDL_GetGamepads, SDL_OpenGamepad, SDL_Gamepad,
     SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LABEL_A, SDL_GAMEPAD_BUTTON_LABEL_B,
     SDL_GAMEPAD_BUTTON_LABEL_CIRCLE, SDL_GAMEPAD_BUTTON_LABEL_CROSS, SDL_GAMEPAD_BUTTON_LABEL_SQUARE,
@@ -9,7 +9,8 @@ use sdl3_sys::gamepad::{
     SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_WEST, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN,
 };
 use sdl3_sys::init::{SDL_Init, SDL_INIT_GAMEPAD};
-use sdl3_sys::sensor::{SDL_GamepadHasSensor, SDL_SENSOR_ACCEL, SDL_SENSOR_GYRO};
+use sdl3_sys::properties::SDL_GetBooleanProperty;
+use sdl3_sys::sensor::{SDL_SENSOR_ACCEL, SDL_SENSOR_GYRO};
 use sdl3_sys::stdinc::SDL_free;
 
 use super::log::{c_string, sdl_error};

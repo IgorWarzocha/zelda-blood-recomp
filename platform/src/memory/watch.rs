@@ -135,6 +135,7 @@ struct UffdioRegister {
     ioctls: u64,
 }
 
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct PageRegion {
     start: u64,

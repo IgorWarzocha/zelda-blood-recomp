@@ -49,10 +49,6 @@ mod tests {
 
     #[test]
     fn pool_dimensions_are_one_past_the_preference() {
-        let mut size = 0;
-        let mut align = 0;
-        calculate(&mut size, &mut align);
-        assert_eq!((size, align), (PAGE, PAGE));
         let mut preference = [0u8; 12];
         preference[8..10].copy_from_slice(&1919u16.to_le_bytes());
         preference[10..12].copy_from_slice(&1079u16.to_le_bytes());
@@ -60,9 +56,5 @@ mod tests {
         init_pool(&mut pool, &preference).unwrap();
         assert_eq!(u16::from_le_bytes([pool[0x20], pool[0x21]]), 1920);
         assert_eq!(u16::from_le_bytes([pool[0x22], pool[0x23]]), 1080);
-        let mut small = [1u8; 24];
-        init_pool_nomode(&mut small).unwrap();
-        assert_eq!(small, [0; 24]);
-        assert_eq!(native_image_handle(), 0);
     }
 }

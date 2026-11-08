@@ -33,7 +33,7 @@ fn changed_bytes_become_the_committed_save_and_old_backups_are_capped() {
     }
     let text = std::fs::read(journal.save.layout().committed.join("a")).unwrap();
     assert_eq!(text, b"4");
-    let mut backups: Vec<_> = std::fs::read_dir(journal.save.layout().backup_root)
+    let mut backups: Vec<_> = std::fs::read_dir(&journal.save.layout().backup_root)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
@@ -52,14 +52,14 @@ fn identical_bytes_do_not_replace_the_committed_file() {
     journal.save.note_change(0);
     journal.save.commit().unwrap();
     let before = inode(&committed);
-    let backups = std::fs::read_dir(journal.save.layout().backup_root)
+    let backups = std::fs::read_dir(&journal.save.layout().backup_root)
         .unwrap()
         .count();
     journal.save.note_change(0);
     journal.save.commit().unwrap();
     assert_eq!(inode(&committed), before);
     assert_eq!(
-        std::fs::read_dir(journal.save.layout().backup_root)
+        std::fs::read_dir(&journal.save.layout().backup_root)
             .unwrap()
             .count(),
         backups

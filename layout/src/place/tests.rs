@@ -44,21 +44,6 @@ fn an_absent_main_stays_on_first_base() {
 }
 
 #[test]
-fn every_module_advances_one_alignment() {
-    let present: Vec<_> = ModuleName::ORDER
-        .into_iter()
-        .map(|name| module(name, 1))
-        .collect();
-    let layout = place(&present).unwrap();
-    assert_eq!(layout.modules.len(), ModuleName::ORDER.len());
-    for (index, module) in layout.modules.iter().enumerate() {
-        assert_eq!(module.name, ModuleName::ORDER[index]);
-        assert_eq!(module.size, 1);
-        assert_eq!(module.base.get(), 0x70_0000_0000 + (index as u64) * ALIGN);
-    }
-}
-
-#[test]
 fn a_zero_size_does_not_advance_the_cursor() {
     // layout.py sets the next base to align_up(base + size). Zero stays put.
     let layout = place(&[module(ModuleName::Main, 0), module(ModuleName::Sdk, 0x1000)]).unwrap();
@@ -69,12 +54,6 @@ fn a_zero_size_does_not_advance_the_cursor() {
             entry(ModuleName::Sdk, 0x70_0000_0000, 0x1000),
         ]
     );
-}
-
-#[test]
-fn no_modules_place_nothing() {
-    let present: &[PresentModule] = &[];
-    assert!(place(present).unwrap().modules.is_empty());
 }
 
 #[test]

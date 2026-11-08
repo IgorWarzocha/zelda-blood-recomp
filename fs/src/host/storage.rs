@@ -34,7 +34,7 @@ impl HostFs {
             .map_err(|_| Self::fault(crate::HostFault::Storage))?;
         let mut save = SaveTransaction::new(layout);
         let recovered = save.recover()?;
-        disk::ensure_dir_all(save.layout().committed)
+        disk::ensure_dir_all(&save.layout().committed)
             .map_err(|_| Self::fault(crate::HostFault::Storage))?;
         let temp = profile.join("temp");
         disk::remove_tree(&temp).map_err(|_| Self::fault(crate::HostFault::Storage))?;

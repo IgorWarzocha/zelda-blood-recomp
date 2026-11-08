@@ -59,8 +59,9 @@ impl crate::Kernel {
         if self.core_away(id)? {
             self.core_back(id)?;
         }
+        let now_ns = self.now_ns;
         if let Ok(thread) = self.thread_mut(id) {
-            thread.sw_last = self.now_ns;
+            thread.sw_last = now_ns;
         }
         Ok(())
     }

@@ -6,6 +6,7 @@ use std::os::unix::fs::FileExt;
 use crate::{CallError, FsResult, Handle, HandleClass, HostFault, OpenMode};
 
 use super::manifest::same_identity;
+use crate::disk;
 use super::overlay::{self, find_added};
 use super::path::file_relative;
 use super::RomFs;
@@ -26,10 +27,10 @@ impl std::fmt::Debug for OpenRom {
     }
 }
 
-struct Located {
+pub(crate) struct Located {
     size: u64,
     base: u64,
-    overlay: Option<(String, super::overlay::FileIdentity)>,
+    overlay: Option<(String, super::overlay::FileIdentity, [u8; 32])>,
 }
 
 impl RomFs {
@@ -129,7 +130,7 @@ impl RomFs {
             return Some(Located {
                 size: overlay.size,
                 base: 0,
-                overlay: Some((overlay.host_path.clone(), overlay.identity)),
+                overlay: Some((overlay.host_path.clone(), overlay.identity, overlay.digest)),
             });
         }
         // An added file's bytes live only in its overlay. A missing one is not
@@ -154,15 +155,19 @@ impl RomFs {
 }
 
 fn open_overlay(
-    overlay: Option<(String, super::overlay::FileIdentity)>,
+    overlay: Option<(String, super::overlay::FileIdentity, [u8; 32])>,
 ) -> Result<Option<File>, CallError> {
-    let Some((path, expect)) = overlay else {
+    let Some((path, expect, digest)) = overlay else {
         return Ok(None);
     };
     let file = File::open(path).map_err(|_| CallError::Host(HostFault::OverlayChanged))?;
-    let id =
-        crate::disk::identity(&file).map_err(|_| CallError::Host(HostFault::OverlayChanged))?;
+    let id = disk::identity(&file).map_err(|_| CallError::Host(HostFault::OverlayChanged))?;
     if !same_identity(&id, &expect) {
+        return Err(CallError::Host(HostFault::OverlayChanged));
+    }
+    let got = disk::hash_file(&file, 0, id.size)
+        .map_err(|_| CallError::Host(HostFault::OverlayChanged))?;
+    if got != digest {
         return Err(CallError::Host(HostFault::OverlayChanged));
     }
     Ok(Some(file))

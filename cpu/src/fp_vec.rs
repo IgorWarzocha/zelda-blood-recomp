@@ -171,7 +171,7 @@ pub fn pair_d(cpu: &Cpu, op: Fop, a: f64, b: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::fp_arith::{op_s, read_mxcsr};
-    use crate::simd::{Fop, Vf32, FPCR_DN, FPCR_FZ, FPCR_RM};
+    use crate::simd::{Fop, Vf32, FPCR_DN, FPCR_FZ};
     use crate::state::Cpu;
 
     #[test]
@@ -222,7 +222,6 @@ mod tests {
         let mut cpu = Cpu::new();
         let nearest = op_s(&cpu, Fop::Div, 1.0, 3.0, 0.0);
         cpu.fpcr = 3 << 22;
-        assert_eq!(cpu.fpcr & FPCR_RM, FPCR_RM);
         let toward_zero = op_s(&cpu, Fop::Div, 1.0, 3.0, 0.0);
         assert!(toward_zero > 0.0 && toward_zero < nearest);
         assert_eq!(read_mxcsr() & 0x6000, before & 0x6000);

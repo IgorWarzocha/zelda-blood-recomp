@@ -115,10 +115,11 @@ impl crate::Kernel {
         let ns = regs.x[0] as i64;
         if ns > 0 {
             self.core_put(id)?;
+            let until = self.now_ns.saturating_add(ns as u64);
             let thread = self.thread_mut(id)?;
             thread.phase = Phase::Sleeping;
             thread.sched = SchedState::Sleep;
-            thread.sleep_until = self.now_ns.saturating_add(ns as u64);
+            thread.sleep_until = until;
             thread.after = After::Finish(Finish::empty());
             return Ok(Exec::Parked);
         }

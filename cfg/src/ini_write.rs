@@ -6,6 +6,7 @@
 
 use crate::ini_line::split_lines;
 use crate::ini_plan;
+use crate::sections;
 
 pub(crate) use crate::ini_line::IniSlot;
 

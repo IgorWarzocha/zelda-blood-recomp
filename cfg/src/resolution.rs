@@ -25,6 +25,7 @@ pub struct FrameSizes {
     pub scene: Extent,
 }
 
+#[derive(Debug)]
 pub struct Resolution {
     pub(crate) patches: crate::patches::PatchShared,
     pub(crate) ow: u32,

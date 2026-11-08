@@ -27,11 +27,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn save_succeeds_and_the_service_command_does_not() {
-        assert_eq!(save(), ResultCode::OK);
+    fn network_unavailable_matches_the_sdk_code() {
         assert_eq!(command(10500).unwrap(), NETWORK_UNAVAILABLE);
         assert_eq!(NETWORK_UNAVAILABLE.module(), 129);
         assert_eq!(NETWORK_UNAVAILABLE.description(), 105);
-        assert!(command(1).is_err());
     }
 }

@@ -56,13 +56,14 @@ impl PatchPage {
     pub const FOV_FACTOR: usize = 60;
 }
 
+#[derive(Debug)]
 struct PatchInner {
     sets: Vec<PatchSet>,
     on: Vec<AtomicBool>,
     page: Option<u64>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct PatchShared {
     inner: Arc<PatchInner>,
 }
@@ -94,6 +95,7 @@ impl PatchShared {
     }
 }
 
+#[derive(Debug)]
 pub struct PatchTable {
     shared: PatchShared,
 }

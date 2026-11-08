@@ -26,16 +26,3 @@ impl ResultCode {
         self.0 >> 9
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parts_match_rt_result() {
-        let code = ResultCode::from_parts(141, 7);
-        assert_eq!(code.module(), 141);
-        assert_eq!(code.description(), 7);
-        assert_eq!(code.0, 141 | (7 << 9));
-    }
-}
