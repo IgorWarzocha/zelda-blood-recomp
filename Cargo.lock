@@ -72,6 +72,14 @@ name = "guest-jump"
 version = "0.0.0"
 
 [[package]]
+name = "host"
+version = "0.0.0"
+dependencies = [
+ "lifter",
+ "rt-module",
+]
+
+[[package]]
 name = "host-cb"
 version = "0.0.0"
 dependencies = [
@@ -112,6 +120,15 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "lifter"
+version = "0.0.0"
+dependencies = [
+ "cpu",
+ "guest-fn",
+ "layout",
+]
 
 [[package]]
 name = "memory"

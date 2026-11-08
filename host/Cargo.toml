@@ -1,0 +1,12 @@
+[package]
+name = "host"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+license = "GPL-3.0-or-later"
+description = "Places and seals a prepared ExeFS of main, subsdk0, and sdk."
+
+[dependencies]
+lifter = { path = "../lifter" }
+rt-module = { path = "../rt-module" }
