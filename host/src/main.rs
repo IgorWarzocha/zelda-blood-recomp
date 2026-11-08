@@ -18,16 +18,23 @@ mod ctors;
 mod dispatch;
 mod enter;
 mod error;
+#[allow(unsafe_code)]
+mod exclusive;
 mod exefs;
 mod fault;
 #[allow(unsafe_code)]
+mod guest_words;
+#[allow(unsafe_code)]
 mod lifted;
+#[allow(unsafe_code)]
+mod lifted_expr;
 #[allow(unsafe_code)]
 mod lifted_op;
 mod map;
 mod npdm;
 mod place;
 mod plan;
+mod query_svc;
 mod report;
 mod schedule;
 

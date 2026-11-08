@@ -36,10 +36,27 @@ pub fn enter(
     bodies: &[(u64, cpu::GuestFn)],
 ) -> Result<Outcome, BootFault> {
     let bodies = body_map(bodies)?;
+    if let Ok(layout) = space.layout() {
+        scheduled.kernel.set_layout(kernel::LayoutInfo {
+            alias_base: layout.alias.base.get(),
+            alias_size: layout.alias.size,
+            heap_base: layout.heap.base.get(),
+            heap_size: layout.heap.size,
+            pool: layout.pool,
+            used: 0,
+            aslr_base: layout.aslr.base.get(),
+            aslr_size: layout.aslr.size,
+            stack_base: layout.stack.base.get(),
+            stack_size: layout.stack.size,
+            system_used: 0,
+        });
+    }
     let mut boot = Boot {
         registry: HostRegistry::new(),
         rest: Rest {
             space,
+            kernel: &mut scheduled.kernel,
+            thread: scheduled.main,
             bodies,
             modules: plan.modules,
             start: plan.start,

@@ -1,9 +1,8 @@
 //! Native bodies for `nn::init::Start` and the guest calls it must run.
 //!
 //! Instructions come from the mapped image and are lifted one word at a time.
-//! Branches stay inside the function. A call that is not one of the required
-//! bodies, and that the lifter cannot apply, returns to its caller. Reaching
-//! `nnMain` ends Start.
+//! Branches stay inside the function. A call the lifter cannot apply stops at
+//! that instruction. Reaching `nnMain` ends Start.
 
 use guest_fn::{rt_call, HostCall};
 use memory::GuestAddr;
@@ -16,15 +15,16 @@ use crate::fault::BootFault;
 
 const STEPS: u32 = 2_000_000;
 
-const REQUIRED: [u64; 5] = [
+const REQUIRED: [u64; 6] = [
     0x7005_36f7_20,
     0x7005_977e_60,
     0x7005_3351_30,
     0x7002_60bb_10,
     0x7001_2177_e0,
+    0x7005_0000_40,
 ];
 
-pub(crate) fn required(body: cpu::GuestFn) -> [(u64, cpu::GuestFn); 5] {
+pub(crate) fn required(body: cpu::GuestFn) -> [(u64, cpu::GuestFn); 6] {
     REQUIRED.map(|addr| (addr, body))
 }
 
@@ -54,9 +54,12 @@ fn drive(cpu: *mut cpu::Cpu, entry: u64, mut pc: u64, strict: bool) -> Result<Fl
     for _ in 0..STEPS {
         let insn = lift_at(&lifter, pc)?;
         match insn {
-            Insn::Op { code } => match crate::lifted_op::apply(cpu, pc, &code) {
+            Insn::Op { code } => match apply_op(cpu, pc, &code) {
                 Ok(()) => pc = pc.wrapping_add(4),
-                Err(err) => return Err(err),
+                Err(err) => {
+                    eprintln!("host: lifted instruction at {pc:#x} was not applied: {code}");
+                    return Err(err);
+                }
             },
             Insn::Bl { target } => {
                 if transfer(cpu, target)? == Flow::Stop {
@@ -113,19 +116,61 @@ fn transfer(cpu: *mut cpu::Cpu, target: u64) -> Result<Flow, BootFault> {
     if linked(target) {
         return call_linked(cpu, target).map(|()| Flow::Next);
     }
-    let (sp, kept) = unsafe { ((*cpu).sp, (*cpu).x) };
-    match drive(cpu, target, target, false) {
-        Ok(flow) => Ok(flow),
-        Err(err @ BootFault::Lift { .. }) if !REQUIRED.contains(&target) => {
-            unsafe {
-                (*cpu).sp = sp;
-                (&mut (*cpu).x)[19..31].copy_from_slice(&kept[19..31]);
+    drive(cpu, target, target, false)
+}
+
+fn apply_op(cpu: *mut cpu::Cpu, pc: u64, code: &str) -> Result<(), BootFault> {
+    if let Some(rest) = code.strip_prefix("rt_svc(c, ") {
+        return supervisor(cpu, pc, rest);
+    }
+    crate::lifted_op::apply(cpu, pc, code)
+}
+
+fn supervisor(cpu: *mut cpu::Cpu, pc: u64, rest: &str) -> Result<(), BootFault> {
+    let imm = rest
+        .split(',')
+        .next()
+        .and_then(|text| {
+            let text = text.trim().trim_end_matches("ull");
+            if let Some(hex) = text.strip_prefix("0x") {
+                u32::from_str_radix(hex, 16).ok()
+            } else {
+                text.parse().ok()
             }
-            note_skipped(target);
-            let _ = err;
-            Ok(Flow::Next)
+        })
+        .ok_or(BootFault::Lift { pc })?;
+    let (kernel, thread) = active::with_rest(|rest| (rest.kernel, rest.thread));
+    if kernel.is_null() {
+        return Err(BootFault::Lift { pc });
+    }
+    let mut regs = kernel::Registers { x: [0; 31], pc };
+    unsafe {
+        regs.x.copy_from_slice(&(&(*cpu).x)[..31]);
+        match (*kernel).call_svc(thread, imm, &mut regs) {
+            Ok(kernel::SvcStep::Returned(kernel::SvcHandled::Routed(kernel::SvcOwner::Memory)))
+                if imm == 0x06 =>
+            {
+                crate::query_svc::answer(&mut regs)?;
+                (&mut (*cpu).x)[..31].copy_from_slice(&regs.x);
+                Ok(())
+            }
+            Ok(kernel::SvcStep::Returned(_)) => {
+                (&mut (*cpu).x)[..31].copy_from_slice(&regs.x);
+                Ok(())
+            }
+            Ok(kernel::SvcStep::Parked) => {
+                eprintln!("host: svc {imm:#x} at {pc:#x} parked the guest thread");
+                Err(BootFault::Lift { pc })
+            }
+            Ok(kernel::SvcStep::Stopped(stop)) => {
+                eprintln!("host: svc {imm:#x} at {pc:#x} stopped the guest ({stop:?})");
+                Err(BootFault::Lift { pc })
+            }
+            Err(err) => {
+                eprintln!("host: svc {imm:#x} at {pc:#x} is not handled ({err:?})");
+                Err(BootFault::Lift { pc })
+            }
         }
-        Err(err) => Err(err),
     }
 }
 
@@ -145,15 +190,6 @@ fn call_linked(cpu: *mut cpu::Cpu, target: u64) -> Result<(), BootFault> {
 
 fn in_body(entry: u64, target: u64) -> bool {
     target >= entry && target < entry.saturating_add(0x8000)
-}
-
-fn note_skipped(target: u64) {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static SHOWN: AtomicU32 = AtomicU32::new(0);
-    let shown = SHOWN.fetch_add(1, Ordering::Relaxed);
-    if shown < 12 {
-        eprintln!("host: no native body for guest function at {target:#x}; caller continued");
-    }
 }
 
 fn take_nobody() -> Option<BootFault> {

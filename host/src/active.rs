@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 use host_cb::HostRegistry;
+use kernel::{Kernel, ThreadId};
 use memory::AddressSpace;
 
 use crate::fault::BootFault;
@@ -26,6 +27,8 @@ pub(crate) struct Boot {
 
 pub(crate) struct Rest {
     pub space: *mut AddressSpace,
+    pub kernel: *mut Kernel,
+    pub thread: ThreadId,
     pub bodies: HashMap<u64, cpu::GuestFn>,
     pub modules: Vec<ModuleInit>,
     pub start: u64,
