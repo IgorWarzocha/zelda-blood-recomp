@@ -44,7 +44,8 @@ impl SaveTransaction {
         } else if present(&retired)? {
             events.push(RecoveredCommit::ArchivedRetired);
         }
-        rotate_backup(self)?;
+        // Same as swap: a backup problem must not skip installing `ready-<n>`.
+        let _ = rotate_backup(self);
         if self.ready.is_some() {
             let event = match swap_in(self, None)? {
                 SwapStatus::Waiting => RecoveredCommit::WaitingReady,
@@ -56,6 +57,10 @@ impl SaveTransaction {
             disk::remove_tree(&work).map_err(|_| CallError::Host(HostFault::SaveJournal))?;
             events.push(RecoveredCommit::DiscardedWorkingCopy);
         }
+        // A new process starts idle. The crashed run's writers and dirty bit are gone,
+        // and the working copy was just deleted.
+        self.activity = super::SaveActivity::default();
+        self.commit_pending = false;
         Ok(events)
     }
 }
@@ -63,26 +68,27 @@ impl SaveTransaction {
 fn ready_scan(tx: &mut SaveTransaction) -> Result<(), CallError> {
     let items = disk::list_or_empty(&tx.layout.transaction_root).map_err(super::journal)?;
     let mut best = 0u32;
+    for item in &items {
+        if item.kind == NodeKind::Dir {
+            best = best.max(ready_number(&item.name));
+        }
+    }
     let mut best_path = None;
     for item in &items {
         if item.kind != NodeKind::Dir {
             continue;
         }
         let number = ready_number(&item.name);
-        if number > best {
-            best = number;
-            best_path = Some(tx.layout.transaction_root.join(&item.name));
-        }
-    }
-    for item in &items {
-        if item.kind != NodeKind::Dir {
+        if number == 0 {
             continue;
         }
-        let number = ready_number(&item.name);
-        if number == 0 || number == best {
-            continue;
+        let path = tx.layout.transaction_root.join(&item.name);
+        if number == best {
+            // Directory order can repeat a number. The last one is the one kept.
+            best_path = Some(path);
+        } else {
+            let _ = disk::remove_tree(&path);
         }
-        let _ = disk::remove_tree(&tx.layout.transaction_root.join(&item.name));
     }
     tx.ready_seq = best;
     tx.ready = best_path;

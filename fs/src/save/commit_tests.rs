@@ -2,7 +2,7 @@
 
 use std::os::unix::fs::MetadataExt;
 
-use crate::save::{CommitProgress, CommitStop, RecoveredCommit};
+use crate::save::{CommitProgress, CommitStop, RecoveredCommit, BUSY_WINDOW_NS};
 
 use super::test_support::journal;
 
@@ -87,4 +87,63 @@ fn stopping_after_staging_rolls_back() {
     assert!(events.contains(&RecoveredCommit::DiscardedWorkingCopy));
     assert_eq!(std::fs::read(committed).unwrap(), b"old");
     assert!(!journal.save.layout().staging.exists());
+}
+
+#[test]
+fn an_unchanged_nested_file_stays_linked_to_the_save_it_replaces() {
+    let mut journal = journal();
+    let layout = journal.save.layout().clone();
+    write(&layout.committed.join("a"), b"old");
+    write(&layout.committed.join("dir").join("b"), b"keep");
+    journal.save.create_working_copy().unwrap();
+    write(&layout.working_copy.join("a"), b"new");
+    journal.save.note_change(0);
+    journal.save.commit().unwrap();
+    let backup = std::fs::read_dir(&layout.backup_root)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let kept = inode(&layout.committed.join("dir").join("b"));
+    assert_eq!(kept, inode(&backup.join("dir").join("b")));
+    assert_ne!(inode(&layout.committed.join("a")), inode(&backup.join("a")));
+    assert_eq!(
+        std::fs::metadata(&layout.committed.join("a"))
+            .unwrap()
+            .nlink(),
+        1
+    );
+    assert!(
+        std::fs::metadata(&layout.committed.join("dir").join("b"))
+            .unwrap()
+            .nlink()
+            >= 2
+    );
+}
+
+#[test]
+fn an_open_writer_stays_busy_after_commit_and_close_restarts_the_window() {
+    let mut journal = journal();
+    journal.save.create_working_copy().unwrap();
+    journal.save.begin_writer(1_000);
+    journal.save.commit().unwrap();
+    assert!(journal.save.is_busy(1_000));
+    journal.save.end_writer(1_000);
+    assert!(journal.save.is_busy(1_000 + BUSY_WINDOW_NS - 1));
+    assert!(!journal.save.is_busy(1_000 + BUSY_WINDOW_NS));
+}
+
+#[test]
+fn a_clean_journal_does_not_create_directories() {
+    let layout = crate::save::SaveLayout::from_profile(
+        std::path::Path::new("/profile"),
+        crate::AccountUid { low: 0, high: 0 },
+    );
+    let mut save = crate::save::SaveTransaction::new(layout);
+    assert!(save.commit().is_ok());
+    assert!(save.flush().is_ok());
+    assert!(save.recover().unwrap().is_empty());
+    assert!(!save.commit_pending());
+    assert!(!std::path::Path::new("/profile/save-tx/work").exists());
 }

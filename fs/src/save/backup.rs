@@ -5,8 +5,10 @@ use std::path::Path;
 use crate::disk::{self, NodeKind};
 use crate::CallError;
 
-use super::layout::BACKUPS_KEPT;
 use super::{journal, SaveTransaction, MOVE_TRIES};
+
+/// Committed saves retained under `save-backup`.
+pub const BACKUPS_KEPT: usize = 3;
 
 pub(crate) fn rotate_backup(tx: &mut SaveTransaction) -> Result<(), CallError> {
     if disk::kind(&tx.layout.retired).map_err(journal)? == NodeKind::Missing {
@@ -123,5 +125,11 @@ mod tests {
             "19700101-000000-000-001".to_owned(),
         ];
         assert_eq!(next_backup_name(&names, 0), "19700101-000000-000-002");
+    }
+
+    #[test]
+    fn a_clock_step_backward_sorts_after_the_newest_backup() {
+        let names = vec!["20200101-000000-000".to_owned()];
+        assert_eq!(next_backup_name(&names, 0), "20200101-000000-000-001");
     }
 }

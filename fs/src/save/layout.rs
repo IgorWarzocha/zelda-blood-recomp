@@ -1,14 +1,8 @@
-//! Profile paths and the three-second save-busy window.
+//! Profile paths for one account's save journal.
 
 use std::path::{Path, PathBuf};
 
 use crate::AccountUid;
-
-/// Committed saves retained under `save-backup`.
-pub const BACKUPS_KEPT: usize = 3;
-
-/// A save file open for writing, or a dirty save younger than this, is busy.
-pub const BUSY_WINDOW_NS: u64 = 3_000_000_000;
 
 /// Profile-relative locations of one account's save journal.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,26 +34,6 @@ impl SaveLayout {
     }
 }
 
-/// Why the host reports a save in progress.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct SaveActivity {
-    pub writers: u32,
-    pub dirty: bool,
-    pub changed_at_ns: Option<u64>,
-}
-
-impl SaveActivity {
-    pub fn is_busy(self, now_ns: u64) -> bool {
-        if self.writers > 0 {
-            return true;
-        }
-        match self.changed_at_ns {
-            Some(then) if self.dirty => now_ns.saturating_sub(then) < BUSY_WINDOW_NS,
-            _ => false,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -86,42 +60,5 @@ mod tests {
             layout.ready(3),
             Path::new("/profile/save-tx/ready-0000000003")
         );
-    }
-
-    #[test]
-    fn busy_tracks_writers_and_the_three_second_window() {
-        let idle = SaveActivity::default();
-        assert!(!idle.is_busy(10));
-        let writing = SaveActivity {
-            writers: 1,
-            dirty: false,
-            changed_at_ns: None,
-        };
-        assert!(writing.is_busy(0));
-        let dirty = SaveActivity {
-            writers: 0,
-            dirty: true,
-            changed_at_ns: Some(1_000),
-        };
-        assert!(dirty.is_busy(1_000 + BUSY_WINDOW_NS - 1));
-        assert!(!dirty.is_busy(1_000 + BUSY_WINDOW_NS));
-        let unmarked = SaveActivity {
-            writers: 0,
-            dirty: true,
-            changed_at_ns: None,
-        };
-        assert!(!unmarked.is_busy(0));
-    }
-
-    #[test]
-    fn a_clean_journal_does_not_create_directories() {
-        let layout =
-            SaveLayout::from_profile(Path::new("/profile"), AccountUid { low: 0, high: 0 });
-        let mut save = super::super::SaveTransaction::new(layout);
-        assert!(save.commit().is_ok());
-        assert!(save.flush().is_ok());
-        assert!(save.recover().unwrap().is_empty());
-        assert!(!save.commit_pending());
-        assert!(!Path::new("/profile/save-tx/work").exists());
     }
 }

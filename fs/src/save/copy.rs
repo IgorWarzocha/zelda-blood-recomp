@@ -3,34 +3,12 @@
 use std::path::Path;
 
 use crate::disk::{self, NodeKind};
-use crate::CallError;
-
-use super::{journal, SaveTransaction};
 
 #[derive(Default)]
 pub(crate) struct CopyStats {
     pub files: u32,
     pub linked: u32,
     pub bytes: u64,
-}
-
-impl SaveTransaction {
-    pub fn create_working_copy(&mut self) -> Result<(), CallError> {
-        let source = self.newest().to_path_buf();
-        let work = self.layout.working_copy.clone();
-        disk::remove_tree(&work).map_err(journal)?;
-        let mut stats = CopyStats::default();
-        if let Err(err) = copy_tree(&source, &work, None, false, &mut stats) {
-            let _ = disk::remove_tree(&work);
-            return Err(journal(err));
-        }
-        Ok(())
-    }
-
-    pub fn discard_working_copy(&mut self) -> Result<(), CallError> {
-        self.activity.dirty = false;
-        disk::remove_tree(&self.layout.working_copy).map_err(journal)
-    }
 }
 
 pub(crate) fn copy_tree(

@@ -6,19 +6,23 @@
 //! swap the ready directory in. The calling thread runs every step, so [`SaveTransaction::commit`]
 //! returns the guest result and drop cannot outlive the copy.
 
+mod activity;
 mod backup;
 mod commit;
 mod copy;
 mod layout;
 mod recover;
 mod swap;
+mod work;
 
 use std::io;
 use std::path::Path;
 
 use crate::{CallError, HostFault};
 
-pub use layout::{SaveActivity, SaveLayout, BACKUPS_KEPT, BUSY_WINDOW_NS};
+pub use activity::{SaveActivity, BUSY_WINDOW_NS};
+pub use backup::BACKUPS_KEPT;
+pub use layout::SaveLayout;
 pub use recover::RecoveredCommit;
 
 /// Ordered commit steps. [`CommitStep::Finish`] is the commit point.
