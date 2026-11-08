@@ -1,0 +1,45 @@
+//! `CallCommands` and `CopyCommands` copy the callee's body into the caller.
+//!
+//! The callee may be released before the caller is submitted, so the finished
+//! caller holds the records themselves. An empty callee still counts as used.
+
+use super::CommandBuffer;
+use crate::record::{encoded_len, CommandHandle, Error};
+use crate::recording::Recordings;
+
+impl CommandBuffer {
+    pub fn call_commands(
+        &mut self,
+        recordings: &Recordings,
+        handles: &[CommandHandle],
+    ) -> Result<(), Error> {
+        self.inline_handles(recordings, handles)
+    }
+
+    pub fn copy_commands(
+        &mut self,
+        recordings: &Recordings,
+        handles: &[CommandHandle],
+    ) -> Result<(), Error> {
+        self.inline_handles(recordings, handles)
+    }
+
+    fn inline_handles(
+        &mut self,
+        recordings: &Recordings,
+        handles: &[CommandHandle],
+    ) -> Result<(), Error> {
+        for handle in handles {
+            let body = recordings.inline_body(*handle)?;
+            if body.is_empty() {
+                continue;
+            }
+            let bytes: u64 = body.iter().map(encoded_len).sum();
+            self.records.extend(body);
+            self.buffer_bytes += bytes;
+            self.hw_used += bytes;
+            self.buffer_open = true;
+        }
+        Ok(())
+    }
+}
