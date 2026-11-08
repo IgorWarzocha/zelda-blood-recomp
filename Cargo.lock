@@ -744,6 +744,13 @@ dependencies = [
 [[package]]
 name = "nvn"
 version = "0.0.0"
+dependencies = [
+ "cpu",
+ "guest-fn",
+ "host-cb",
+ "memory",
+ "vk",
+]
 
 [[package]]
 name = "objc"

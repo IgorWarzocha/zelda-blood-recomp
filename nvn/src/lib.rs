@@ -8,8 +8,12 @@
 //! Guest objects stay in guest memory. This crate names identities and the
 //! host-side recording. It does not overlay the in-guest object layouts.
 //! Texture storage layout is a separate owner.
+//!
+//! Registered submit, present, and finish calls reach the renderer for a
+//! discrete Radeon RX 9070 XT on amdgpu. Integrated graphics are refused.
+//! The one `unsafe` borrow is the guest register file in `entry::abi`.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod command;
 pub mod entry;
