@@ -1,1 +1,1 @@
-Owns Vulkan replay, command recording, and backend lifetime.
+Owns discrete RADV replay, command recording, and presentation.
