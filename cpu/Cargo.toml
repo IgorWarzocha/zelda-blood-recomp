@@ -1,0 +1,9 @@
+[package]
+name = "cpu"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+description = "Guest CPU core types for the Zelda recompilation."
+
+[dependencies]

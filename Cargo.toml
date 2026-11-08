@@ -1,8 +1,12 @@
 [workspace]
 resolver = "2"
 members = [
+    "audio",
+    "cfg",
     "cpu",
     "diag",
+    "fs",
+    "guest-fn",
     "guest-jump",
     "host-cb",
     "ipc",

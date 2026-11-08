@@ -1,0 +1,9 @@
+[package]
+name = "diag"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+description = "Frame timing, flight records, frame dumps, GPU breadcrumbs, RenderDoc brackets, and NVN2 mode observation."
+
+[dependencies]
