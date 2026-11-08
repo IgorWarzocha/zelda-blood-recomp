@@ -5,8 +5,10 @@
 //! device-loss marker codes. [`renderdoc`] owns RenderDoc frame brackets.
 //! [`nvn_mode`] owns the NVN2 mode observation stream.
 //!
-//! These types do not replay guest work or submit GPU commands. Effects return
-//! [`Error::Unimplemented`].
+//! Frame timing, the flight ring, and breadcrumbs record the events they are
+//! given. Dumps, RenderDoc brackets, and NVN2 mode observation still return
+//! [`Error::Unimplemented`]. These types do not replay guest work, submit GPU
+//! commands, or write capture files.
 
 #![forbid(unsafe_code)]
 
@@ -19,16 +21,29 @@ pub mod renderdoc;
 
 use std::fmt;
 
-/// A diagnostic effect this scaffold does not perform yet.
+/// A diagnostic effect that did not complete.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
+    /// Dump, RenderDoc, or NVN2 mode observation is not wired.
     Unimplemented,
+    /// Breadcrumbs have no marker buffer yet.
+    Unarmed,
+    /// A thumbnail buffer is not [`flight::THUMB_RGBA_BYTES`].
+    ThumbnailSize,
+    /// The ring does not hold a thumbnail for that present.
+    ThumbnailMissing,
+    /// The at-frame list already holds [`flight::AT_FRAME_CAP`] presents.
+    AtListFull,
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unimplemented => f.write_str("diagnostics are not wired"),
+            Self::Unarmed => f.write_str("gpu breadcrumbs are not armed"),
+            Self::ThumbnailSize => f.write_str("flight thumbnail is not 320 by 180 rgba"),
+            Self::ThumbnailMissing => f.write_str("flight ring has no thumbnail for that present"),
+            Self::AtListFull => f.write_str("flight at-frame list holds 16 presents"),
         }
     }
 }

@@ -1,11 +1,6 @@
-//! Device-loss breadcrumb codes from `runtime/vk_crumbs.c`.
-//!
-//! A marker word stores the kind in the top 4 bits and the number in the low 28.
-//! After a device loss, word 0 is the newest point the GPU reached and word 1 is
-//! the newest point it had finished. The host-coherent buffer stays with the device
-//! owner. Marking and reading are not wired.
+//! Marker word layout: kind in the top nibble, number in the low 28 bits.
 
-use crate::Error;
+use std::fmt;
 
 /// `VK_CRUMB_*` in `runtime/vk.h`. Zero is the empty marker `describe` calls "nothing".
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -25,6 +20,21 @@ pub enum CrumbKind {
 impl CrumbKind {
     pub const fn nibble(self) -> u8 {
         self as u8
+    }
+
+    /// Text `vk_crumbs_report` prints for this kind, without the number.
+    pub const fn phrase(self) -> &'static str {
+        match self {
+            Self::Nothing => "nothing",
+            Self::Submit => "the start of a part of submission",
+            Self::SubmitEnd => "the end of submission",
+            Self::Upload => "the start of upload batch",
+            Self::UploadEnd => "the end of upload batch",
+            Self::Astc => "ASTC decode chunk",
+            Self::Present => "the start of present",
+            Self::PresentEnd => "the end of present",
+            Self::Work => "the end of replay work",
+        }
     }
 
     pub const fn from_nibble(nibble: u8) -> Option<Self> {
@@ -69,6 +79,13 @@ impl CrumbCode {
         self.number
     }
 
+    pub const fn empty() -> Self {
+        Self {
+            kind: CrumbKind::Nothing,
+            number: 0,
+        }
+    }
+
     /// Top 4 bits are the kind. Low 28 bits are the number.
     pub const fn word(self) -> u32 {
         ((self.kind as u32) << 28) | self.number
@@ -86,46 +103,16 @@ impl CrumbCode {
     }
 }
 
-/// Reached marker and finished marker after a device loss.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub struct CrumbPair {
-    pub reached: CrumbCode,
-    pub finished: CrumbCode,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum CrumbPhase {
-    Unarmed,
-    Armed,
-}
-
-/// Breadcrumb owner. The phase is visible; GPU writes are not wired.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub struct Breadcrumbs {
-    phase: CrumbPhase,
-}
-
-impl Breadcrumbs {
-    pub const fn unarmed() -> Self {
-        Self {
-            phase: CrumbPhase::Unarmed,
+impl fmt::Display for CrumbCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.word() == 0 {
+            f.write_str("nothing yet")
+        } else {
+            write!(f, "{} {}", self.kind.phrase(), self.number)
         }
     }
-
-    pub const fn phase(self) -> CrumbPhase {
-        self.phase
-    }
-
-    pub const fn mark(self, code: CrumbCode) -> Result<Self, Error> {
-        let _code = (self.phase, code);
-        Err(Error::Unimplemented)
-    }
-
-    pub const fn pair(self) -> Result<CrumbPair, Error> {
-        let _phase = self.phase;
-        Err(Error::Unimplemented)
-    }
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -143,4 +130,26 @@ mod tests {
         assert!(CrumbCode::from_word(0xf000_0000).is_none());
         assert_eq!(CrumbCode::from_word(0).unwrap().kind(), CrumbKind::Nothing);
     }
+
+    #[test]
+    fn describe_matches_the_device_loss_phrases() {
+        assert_eq!(CrumbCode::empty().to_string(), "nothing yet");
+        let numbered = CrumbCode::new(CrumbKind::Nothing, 3).unwrap();
+        assert_eq!(numbered.to_string(), "nothing 3");
+        let phrases = [
+            (CrumbKind::Submit, "the start of a part of submission"),
+            (CrumbKind::SubmitEnd, "the end of submission"),
+            (CrumbKind::Upload, "the start of upload batch"),
+            (CrumbKind::UploadEnd, "the end of upload batch"),
+            (CrumbKind::Astc, "ASTC decode chunk"),
+            (CrumbKind::Present, "the start of present"),
+            (CrumbKind::PresentEnd, "the end of present"),
+            (CrumbKind::Work, "the end of replay work"),
+        ];
+        for (kind, phrase) in phrases {
+            let code = CrumbCode::new(kind, 8).unwrap();
+            assert_eq!(code.to_string(), format!("{phrase} 8"));
+        }
+    }
+
 }
