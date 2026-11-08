@@ -1,14 +1,22 @@
 //! Shader-service boundary.
 //!
 //! Callers submit an NVN program and the translator's answers, then read cache
-//! identities and reflection. Numbers follow `runtime/gfx.h`. Ampere lowering
-//! stays in `nvn2_lower` and Eglantine. This crate does not contain the
-//! translator or stored shader inputs.
+//! identities and reflection. Numbers follow `runtime/gfx.h`. A translation
+//! request is executed by `totk_xlate --serve`. Ampere lowering stays in
+//! `nvn2_lower` and Eglantine; this crate does not contain that lowerer or
+//! stored shader inputs.
 
+#![forbid(unsafe_code)]
+
+mod identity;
+mod lowerer;
+mod reflect;
+mod request;
 mod service;
+mod sha256;
 mod types;
 
-pub use service::{AsyncLookup, ServiceCounts, ServiceError, ShaderService};
+pub use service::{AsyncLookup, ServiceCounts, ServiceError, ServicePaths, ShaderService};
 pub use types::{
     AnswerError, Answers, C0Layout, CacheKey, GeometryContract, GeometryInput, GeometryOutput,
     HostCaps, InputId, IoSlot, Locations, MeshInfo, Resource, ResourceKind, SampleClass,
