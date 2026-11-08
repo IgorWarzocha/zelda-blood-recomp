@@ -131,14 +131,28 @@ fn parse_size(text: &str) -> Result<u64, LoadError> {
 }
 
 fn parse_hex(text: &str) -> Option<[u8; 32]> {
-    if text.len() != 64 {
+    let bytes = text.as_bytes();
+    if bytes.len() != 64 {
         return None;
     }
     let mut out = [0u8; 32];
     for index in 0..32 {
-        out[index] = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
+        out[index] = hex_byte(bytes[index * 2], bytes[index * 2 + 1])?;
     }
     Some(out)
+}
+
+/// `sscanf` reads overlay digests with `%[0-9a-f]`, so uppercase is not a hash.
+fn hex_byte(hi: u8, lo: u8) -> Option<u8> {
+    Some(nibble(hi)? << 4 | nibble(lo)?)
+}
+
+fn nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
 }
 
 pub(crate) fn to_identity(id: DiskId) -> FileIdentity {

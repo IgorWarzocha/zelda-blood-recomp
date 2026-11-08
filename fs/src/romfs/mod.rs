@@ -105,7 +105,10 @@ impl RomFs {
         MOUNT_CACHE_SIZE
     }
 
-    pub fn entry(&self, index: u64) -> Option<(&str, u64, u64)> {
+    /// Path bytes, image offset, and size of one index row.
+    ///
+    /// The path has no trailing NUL. Bytes that are not UTF-8 stay intact.
+    pub fn entry(&self, index: u64) -> Option<(&[u8], u64, u64)> {
         let image = self.index.as_ref()?;
         if index >= image.file_count() {
             return None;
@@ -141,7 +144,16 @@ impl RomFs {
     }
 }
 
+/// `romfs_size` and directory entries cast this width with `(int64_t)`.
+pub(crate) fn guest_file_size(size: u64) -> i64 {
+    size as i64
+}
+
 #[cfg(test)]
 mod index_tests;
+#[cfg(test)]
+mod listing_tests;
+#[cfg(test)]
+mod overlay_tests;
 #[cfg(test)]
 mod read_tests;
