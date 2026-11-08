@@ -6,7 +6,10 @@ use crate::{CallError, DirectoryEntry, DirectoryMode, EntryKind, HostFault};
 
 use super::overlay::{self, lower_added};
 use super::path::{alias_len, relative_ok};
-use super::RomFs;
+use super::{guest_file_size, RomFs};
+
+/// `directory_prefix` in `romfs.c` writes into a 4096-byte buffer.
+const DIRECTORY_PREFIX_CAP: usize = 4096;
 
 impl RomFs {
     pub(crate) fn directory_prefix(&self, path: &str) -> Option<String> {
@@ -20,6 +23,10 @@ impl RomFs {
             rest = stripped;
         }
         if !rest.is_empty() && !relative_ok(rest) {
+            return None;
+        }
+        // The extra two bytes are the slash `directory_prefix` may append and the NUL.
+        if rest.len().saturating_add(2) > DIRECTORY_PREFIX_CAP {
             return None;
         }
         let mut prefix = rest.to_owned();
@@ -50,8 +57,9 @@ impl RomFs {
         let Some(index) = self.index.as_ref() else {
             return false;
         };
-        let at = index.lower(prefix);
-        if at < index.file_count() && index.name(at).starts_with(prefix) {
+        let prefix_bytes = prefix.as_bytes();
+        let at = index.lower(prefix_bytes);
+        if at < index.file_count() && index.name(at).starts_with(prefix_bytes) {
             return true;
         }
         let added = lower_added(&self.added, prefix);
@@ -74,34 +82,33 @@ impl RomFs {
         } else {
             index.file_count() as usize
         };
+        let prefix_bytes = prefix.as_bytes();
         let start = if added_stream {
             lower_added(&self.added, prefix)
         } else {
-            index.lower(prefix) as usize
+            index.lower(prefix_bytes) as usize
         };
-        let mut previous = String::new();
-        let mut have_previous = false;
+        let mut previous: Option<Vec<u8>> = None;
         for cursor in start..end {
-            let path = if added_stream {
-                self.added[cursor].as_str()
+            let path: &[u8] = if added_stream {
+                self.added[cursor].as_bytes()
             } else {
                 index.name(cursor as u64)
             };
-            if !path.starts_with(prefix) {
+            if !path.starts_with(prefix_bytes) {
                 break;
             }
-            let name = &path[prefix.len()..];
-            if let Some(slash) = name.find('/') {
+            let name = &path[prefix_bytes.len()..];
+            if let Some(slash) = name.iter().position(|byte| *byte == b'/') {
                 if !mode.lists_directories() {
                     continue;
                 }
                 let child = &name[..slash];
-                if have_previous && previous == child {
+                if previous.as_deref() == Some(child) {
                     continue;
                 }
                 push(out, child, EntryKind::Directory, 0)?;
-                previous = child.to_owned();
-                have_previous = true;
+                previous = Some(child.to_vec());
             } else if mode.lists_files() {
                 let file_index = if added_stream {
                     index.file_count() + cursor as u64
@@ -130,17 +137,17 @@ fn file_size(rom: &RomFs, file_index: u64) -> i64 {
             .map(|index| index.row(file_index).size)
             .unwrap_or(0)
     };
-    i64::try_from(size).unwrap_or(0)
+    guest_file_size(size)
 }
 
 fn push(
     out: &mut Vec<DirectoryEntry>,
-    name: &str,
+    name: &[u8],
     kind: EntryKind,
     size: i64,
 ) -> Result<(), CallError> {
     let mut entry = DirectoryEntry::new(kind, size);
-    if !entry.set_name(name.as_bytes()) {
+    if !entry.set_name(name) {
         return Err(CallError::Host(HostFault::Romfs));
     }
     out.push(entry);

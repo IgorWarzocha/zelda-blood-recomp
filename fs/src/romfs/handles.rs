@@ -98,7 +98,7 @@ impl RomFs {
 
     pub fn size(&self, handle: Handle) -> Result<i64, CallError> {
         let open = self.rom_ref(rom_slot(handle)?)?;
-        i64::try_from(open.size).map_err(|_| CallError::Guest(FsResult::INVALID))
+        Ok(super::guest_file_size(open.size))
     }
 
     pub fn close(&mut self, handle: Handle) -> Result<(), CallError> {
@@ -131,6 +131,11 @@ impl RomFs {
                 base: 0,
                 overlay: Some((overlay.host_path.clone(), overlay.identity)),
             });
+        }
+        // An added file's bytes live only in its overlay. A missing one is not
+        // an image read at offset zero.
+        if file_index >= index.file_count() {
+            return None;
         }
         let row = index.row(file_index);
         Some(Located {
