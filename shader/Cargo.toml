@@ -1,0 +1,9 @@
+[package]
+name = "shader"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+description = "Narrow shader-service interface for the Zelda recompilation."
+
+[dependencies]

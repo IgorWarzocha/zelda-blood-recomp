@@ -1,0 +1,12 @@
+[package]
+name = "ipc"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+description = "In-process Horizon IPC and host service overrides."
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
