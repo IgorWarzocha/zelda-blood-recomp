@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+    "cpu",
+    "diag",
+    "guest-jump",
+    "host-cb",
+    "ipc",
+    "kernel",
+    "layout",
+    "memory",
+    "nvn",
+    "platform",
+    "rt-module",
+    "shader",
+    "vk",
+]
