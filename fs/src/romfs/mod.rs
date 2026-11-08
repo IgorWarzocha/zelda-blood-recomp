@@ -1,7 +1,8 @@
 //! Read-only game RomFS: index rows, overlays, and mount-relative paths.
 //!
-//! The caller passes index bytes and the image path. This module does not
-//! search for a game dump. Resolution heap growth stays with the resolution crate.
+//! The caller passes index bytes and the image path, or a prepared directory
+//! ([`RomFs::open_prepared`]). This module does not search for a game dump.
+//! Resolution heap growth stays with the resolution crate.
 
 mod dir;
 mod discover;
@@ -11,9 +12,11 @@ mod index;
 mod listing;
 mod load;
 mod manifest;
+mod manifest_json;
 mod options;
 mod overlay;
 mod path;
+mod prepared;
 mod proof;
 
 pub use error::LoadError;
