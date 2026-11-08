@@ -4,7 +4,7 @@ use crate::bits::{bits, hx, sext};
 use crate::gpr::{extend_expr, set_reg, w, x, xs};
 use crate::{Insn, Unsupported};
 
-use crate::ldst_excl::exclusive;
+use crate::ldst_excl::{atomic, exclusive};
 
 pub(crate) fn ldst(word: u32, pc: u64) -> Result<Insn, Unsupported> {
     if bits(word, 24, 6) == 0b001000 {
