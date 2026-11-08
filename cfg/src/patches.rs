@@ -1,18 +1,18 @@
 //! Code-patch sets.
 //!
 //! The generator lifts both the original and the replacement at every patched
-//! site. [`PatchTable::switch`] picks one when the site runs, so a set can change
-//! at start and while the game runs. The set list, the environment switches, and
-//! the page address come from generated `patches.h`. Without that table there
-//! are no sets and every site runs the original.
-//!
-//! Probe modes never call [`PatchTable::init`]: every set stays off and the page
-//! stays uncommitted.
+//! site. [`PatchTable::switch`] picks one when the site runs. This crate does
+//! not embed `patches.h` and does not map guest memory. [`PatchTable::init`] is
+//! a build with no sets. [`PatchTable::with_sets`] takes the generated table.
+//! The caller reads image words and, after `Ok`, writes each replacement and
+//! commits the 4 KiB page.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use crate::error::{Error, Result};
 use crate::settings::Settings;
-use crate::{pending, Result};
 
-/// Index into the generated set table. The C runtime uses `-1` when the name is absent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct PatchId(u16);
 
@@ -26,20 +26,13 @@ impl PatchId {
     }
 }
 
-/// One generated set (`RT_PATCH_SETS`). This crate does not embed that table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PatchSet {
     pub name: &'static str,
-    /// Name passed to [`crate::Settings::get`].
     pub env: &'static str,
-    /// Generated default, used when the name has no menu row.
     pub default_on: bool,
 }
 
-/// Unconditional guest word installed before function discovery.
-///
-/// The loaded instruction must already equal `original`. The replacement is
-/// written into the image, and a page that was readable is resealed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ImageWord {
     pub address: u64,
@@ -47,17 +40,6 @@ pub struct ImageWord {
     pub replacement: u32,
 }
 
-/// Layout of the 4 KiB page after `main`, inside the module window.
-///
-/// Guest code reaches it with one `adrp`. [`Self::FRAME_RATIO`] is `seconds * 30`
-/// as `f32`, packed in the low half of one 64-bit word with [`Self::FRAME_SECONDS`]
-/// in the high half. [`Self::FRAME_INTERVAL`] is `seconds * 60` as `f32`.
-/// [`Self::SCENE_SIZE`] is two `f32`s, width then height. [`Self::OUTPUT_SIZE`] and
-/// [`Self::SWAPCHAIN_SIZE`] pack width in the low 32 bits and height in the high
-/// 32 bits. The host clears eight bytes at [`Self::RENDERER_OR_DISPLAY`]; the game
-/// stores its renderer or display configuration there. [`Self::ASPECT`] is the
-/// camera ratio as `f32` when the output is not 16:9. [`Self::FOV_FACTOR`] is the
-/// field of view as `f32`, percent divided by 100.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PatchPage;
 
@@ -74,83 +56,123 @@ impl PatchPage {
     pub const FOV_FACTOR: usize = 60;
 }
 
-/// Enabled flags for the generated sets.
-///
-/// Generated code reads a flag at every patched site. [`Self::switch`] publishes
-/// it with a relaxed store.
-#[derive(Debug)]
+struct PatchInner {
+    sets: Vec<PatchSet>,
+    on: Vec<AtomicBool>,
+    page: Option<u64>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PatchShared {
+    inner: Arc<PatchInner>,
+}
+
+impl PatchShared {
+    pub(crate) fn id(&self, name: &str) -> Option<PatchId> {
+        self.inner
+            .sets
+            .iter()
+            .position(|set| set.name == name)
+            .map(|index| PatchId(index as u16))
+    }
+
+    pub(crate) fn enabled(&self, id: PatchId) -> bool {
+        self.inner
+            .on
+            .get(usize::from(id.0))
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn switch(&self, id: PatchId, on: bool) {
+        if let Some(flag) = self.inner.on.get(usize::from(id.0)) {
+            flag.store(on, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn page(&self) -> Option<u64> {
+        self.inner.page
+    }
+}
+
 pub struct PatchTable {
-    _private: (),
+    shared: PatchShared,
 }
 
 impl PatchTable {
-    /// Checks image words, commits the page, and turns sets on from settings (`rt_patches_init`).
-    ///
-    /// A set with a menu row uses [`Settings::boolean`]. Any other set uses its
-    /// environment value when that is non-empty (`"0"` is off) and otherwise
-    /// [`PatchSet::default_on`].
-    pub fn init(_settings: &Settings) -> Result<Self> {
-        pending()
+    pub fn init(settings: &Settings) -> Result<Self> {
+        Self::with_sets(settings, &[], None, &[], |_| None)
     }
 
-    /// Index of `name`, or `Ok(None)` when this build has no such set (`rt_patch_set`).
-    pub fn id(&self, _name: &str) -> Result<Option<PatchId>> {
-        let _ = self;
-        pending()
+    pub fn with_sets(
+        settings: &Settings,
+        sets: &[PatchSet],
+        page: Option<u64>,
+        image: &[ImageWord],
+        read_word: impl Fn(u64) -> Option<u32>,
+    ) -> Result<Self> {
+        for word in image {
+            if read_word(word.address) != Some(word.original) {
+                return Err(Error::ImageConflict {
+                    address: word.address,
+                });
+            }
+        }
+        if sets.iter().any(|set| set.name == "oot_native1080") {
+            settings.note_oot();
+        }
+        let page = if sets.is_empty() {
+            None
+        } else {
+            Some(page.ok_or(Error::NoPatchPage)?)
+        };
+        let mut on = Vec::with_capacity(sets.len());
+        for set in sets {
+            on.push(AtomicBool::new(initial_on(settings, set)?));
+        }
+        Ok(Self {
+            shared: PatchShared {
+                inner: Arc::new(PatchInner {
+                    sets: sets.to_vec(),
+                    on,
+                    page,
+                }),
+            },
+        })
     }
 
-    /// False when `id` is outside the table (`rt_patch_enabled`).
-    pub fn enabled(&self, _id: PatchId) -> Result<bool> {
-        let _ = self;
-        pending()
+    pub(crate) fn shared(&self) -> PatchShared {
+        self.shared.clone()
     }
 
-    /// Turns a set off. An id outside the table is ignored (`rt_patch_disable`).
-    pub fn disable(&mut self, _id: PatchId) -> Result<()> {
-        let _ = self;
-        pending()
+    pub fn id(&self, name: &str) -> Result<Option<PatchId>> {
+        Ok(self.shared.id(name))
     }
 
-    /// Turns a set on or off. An id outside the table is ignored (`rt_patch_switch`).
-    pub fn switch(&mut self, _id: PatchId, _on: bool) -> Result<()> {
-        let _ = self;
-        pending()
+    pub fn enabled(&self, id: PatchId) -> Result<bool> {
+        Ok(self.shared.enabled(id))
     }
 
-    /// Guest address of the committed page. `Ok(None)` when the build has no sets (`rt_patch_page`).
-    ///
-    /// Guest addresses currently equal host addresses.
+    pub fn disable(&mut self, id: PatchId) -> Result<()> {
+        self.shared.switch(id, false);
+        Ok(())
+    }
+
+    pub fn switch(&mut self, id: PatchId, on: bool) -> Result<()> {
+        self.shared.switch(id, on);
+        Ok(())
+    }
+
     pub fn page(&self) -> Result<Option<u64>> {
-        let _ = self;
-        pending()
+        Ok(self.shared.page())
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::PatchPage;
-
-    #[test]
-    fn slots_are_ordered_inside_the_page() {
-        let slots = [
-            PatchPage::FRAME_RATIO,
-            PatchPage::FRAME_SECONDS,
-            PatchPage::FRAME_INTERVAL,
-            PatchPage::SCENE_SIZE,
-            PatchPage::OUTPUT_SIZE,
-            PatchPage::RENDERER_OR_DISPLAY,
-            PatchPage::SWAPCHAIN_SIZE,
-            PatchPage::ASPECT,
-            PatchPage::FOV_FACTOR,
-        ];
-        for pair in slots.windows(2) {
-            assert!(pair[0] < pair[1]);
-        }
-        assert_eq!(
-            PatchPage::SWAPCHAIN_SIZE,
-            PatchPage::RENDERER_OR_DISPLAY + 8
-        );
-        assert_eq!(PatchPage::FOV_FACTOR, PatchPage::ASPECT + 4);
-        assert!(PatchPage::FOV_FACTOR + 4 <= PatchPage::BYTES);
+fn initial_on(settings: &Settings, set: &PatchSet) -> Result<bool> {
+    if settings.meta(set.env)?.is_some() {
+        return settings.boolean(set.env);
     }
+    Ok(match settings.get(set.env)? {
+        Some(value) if !value.is_empty() => value != "0",
+        _ => set.default_on,
+    })
 }

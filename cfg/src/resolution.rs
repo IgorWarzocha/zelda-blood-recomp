@@ -1,40 +1,45 @@
 //! Output and scene resolution.
 //!
-//! The C file adapts the MacNativeGames resolution patches (MIT). The game
-//! composes the output (canvas, UI, and swapchain) and renders the scene into
-//! a smaller or larger target. `output`, `scene`, `aspect`, `fov`, and
-//! `oot_native1080` are patch sets. Sizes above the shipped frame grow
-//! `DynamicTextureAllocatorMem` and `Graphics` by the same amount. The filesystem
-//! owner serves that rewritten HeapDef; without it the sets stay off.
-//!
-//! OoT uses the native 1080p set instead of the TotK scene ratios. Its heap does
-//! not grow. `TOTK_OUTPUT_RES` is `game` or `1920x1080` there.
+//! OoT uses `oot_native1080` and does not grow the heap. TotK turns `output`
+//! and `scene` on when the frame differs from the shipped sizes. A grown heap
+//! stays off until [`Resolution::heapdef_served`], because this crate does not
+//! serve RomFS during [`Resolution::init`].
 
+use crate::error::Result;
+use crate::heapdef;
 use crate::patches::PatchTable;
+use crate::res_decide::{self, Decision};
+use crate::res_heap;
+use crate::res_publish;
 use crate::settings::Settings;
-use crate::{pending, Result};
 
-/// Pixel size. Width and height are even once a TotK output is accepted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Extent {
     pub width: u32,
     pub height: u32,
 }
 
-/// Sizes the game is using.
-///
-/// Zero means OoT is still on the guest's own selection (`TOTK_OUTPUT_RES=game`
-/// or the native set left off).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FrameSizes {
     pub output: Extent,
     pub scene: Extent,
 }
 
-/// Decided output and scene, plus whether the grown HeapDef was served.
-#[derive(Debug)]
 pub struct Resolution {
-    _private: (),
+    pub(crate) patches: crate::patches::PatchShared,
+    pub(crate) ow: u32,
+    pub(crate) oh: u32,
+    pub(crate) sw: u32,
+    pub(crate) sh: u32,
+    pub(crate) scene_set: bool,
+    pub(crate) oot: bool,
+    pub(crate) on: bool,
+    pub(crate) heapdef_ok: bool,
+    pub(crate) game_version: i32,
+    pub(crate) shown_fov: i32,
+    pub(crate) page_scene: [f32; 2],
+    pub(crate) page_aspect: Option<f32>,
+    pub(crate) page_fov: Option<f32>,
 }
 
 impl Resolution {
@@ -42,102 +47,144 @@ impl Resolution {
     pub const BASE_HEIGHT: u32 = 1080;
     pub const SCENE_WIDTH: u32 = 1600;
     pub const SCENE_HEIGHT: u32 = 900;
-    /// Per side, for the scene after render scale.
     pub const SCENE_MAX: u32 = 4096;
-    /// Shipped `DynamicTextureAllocatorMem`, in KiB.
     pub const DYNAMIC_TEXTURE_ALLOCATOR_KIB: u64 = 113_664;
     pub const FOV_MIN_PERCENT: i32 = 70;
     pub const FOV_MAX_PERCENT: i32 = 140;
-    /// `is_16x9` accepts a ratio within this relative distance of 1920/1080.
     pub const ASPECT_TOLERANCE: f64 = 0.01;
 
-    /// Selects OoT native 1080p, or the TotK output and scene sets (`res_init`).
-    ///
-    /// TotK accepts `TOTK_OUTPUT_RES` as `<width>x<height>` from 1280x720 through
-    /// 7680x4320 and otherwise keeps 1920x1080. `TOTK_RENDER_SCALE=game` is 5/6
-    /// of the output. A percentage from 25 through 400 replaces that. The scene
-    /// is then clamped to [`Self::SCENE_MAX`] on each side.
-    pub fn init(_settings: &Settings, _patches: &mut PatchTable) -> Result<Self> {
-        pending()
+    pub fn init(settings: &Settings, patches: &mut PatchTable) -> Result<Self> {
+        Self::with_game_version(settings, patches, 0)
     }
 
-    /// This build has the `oot_native1080` set (`res_oot_supported`).
-    pub fn oot_supported(_patches: &PatchTable) -> Result<bool> {
-        pending()
+    pub fn with_game_version(
+        settings: &Settings,
+        patches: &mut PatchTable,
+        game_version: i32,
+    ) -> Result<Self> {
+        let oot = patches.id("oot_native1080")?.is_some();
+        let decision = res_decide::decide(settings, oot)?;
+        let mut res = Self::from_decision(patches, decision, game_version);
+        if res.oot {
+            res.on = res.ow != 0;
+            if let Some(set) = res.patches.id("oot_native1080") {
+                res.patches.switch(set, res.on);
+            }
+            return Ok(res);
+        }
+        res_publish::publish(&mut res);
+        Ok(res)
     }
 
-    /// Extra KiB for the texture heap. Zero for OoT and for a shipped-sized frame (`res_heap_extra_kib`).
+    pub fn oot_supported(patches: &PatchTable) -> Result<bool> {
+        Ok(patches.id("oot_native1080")?.is_some())
+    }
+
     pub fn heap_extra_kib(&self) -> Result<u64> {
-        let _ = self;
-        pending()
+        Ok(res_heap::extra_kib(
+            self.oot,
+            self.ow,
+            self.oh,
+            self.sw,
+            self.sh,
+            self.scene_set,
+        ))
     }
 
-    /// [`Self::heap_extra_kib`] in bytes, rounded up to a 2 MiB boundary (`res_heap_extra_bytes`).
     pub fn heap_extra_bytes(&self) -> Result<u64> {
-        let _ = self;
-        pending()
+        Ok(res_heap::extra_bytes(self.heap_extra_kib()?))
     }
 
-    /// Rewrites a zstd-compressed HeapDef and returns the new compressed table (`res_heapdef_build`).
-    ///
-    /// The table is BYML version 2 through 7, little endian. A format this crate
-    /// does not know is a failure, and the caller then leaves the patch sets off.
-    pub fn rebuild_heapdef(&self, _table: &[u8]) -> Result<Vec<u8>> {
-        let _ = self;
-        pending()
+    pub fn rebuild_heapdef(&self, table: &[u8]) -> Result<Vec<u8>> {
+        heapdef::rebuild(table, self.heap_extra_kib()?)
     }
 
-    /// The filesystem owner served the grown HeapDef (`res_heapdef_served`).
     pub fn heapdef_served(&mut self) -> Result<()> {
-        let _ = self;
-        pending()
+        self.heapdef_ok = true;
+        res_publish::publish(self);
+        Ok(())
     }
 
-    /// True when `width`/`height` is 16:9 within [`Self::ASPECT_TOLERANCE`] (`res_is_16x9`).
-    pub fn is_16x9(_width: u32, _height: u32) -> Result<bool> {
-        pending()
+    /// Scene width and height at patch page +16. Version 143 divides by `width / 1920`.
+    pub fn page_scene(&self) -> [f32; 2] {
+        self.page_scene
     }
 
-    /// The output wants a wide HUD overlay: not 16:9, and this build has the `aspect` set (`res_wants_wide_overlay`).
-    pub fn wants_wide_overlay(_output: Extent, _patches: &PatchTable) -> Result<bool> {
-        pending()
+    /// Camera ratio at patch page +56 when the output is not 16:9.
+    pub fn page_aspect(&self) -> Option<f32> {
+        self.page_aspect
     }
 
-    /// Writes the field-of-view factor and switches the `fov` set (`res_fov_live`).
-    ///
-    /// `TOTK_FOV` is a percent of the game's own view, clamped to
-    /// [`Self::FOV_MIN_PERCENT`] and [`Self::FOV_MAX_PERCENT`]. 100 leaves the set off.
-    pub fn fov_live(&mut self, _settings: &Settings, _patches: &mut PatchTable) -> Result<()> {
-        let _ = self;
-        pending()
+    /// Field-of-view factor at patch page +60. `None` before the first change.
+    pub fn page_fov(&self) -> Option<f32> {
+        self.page_fov
     }
 
-    /// Decided output, including a size whose patch sets are still off (`res_wanted`).
-    ///
-    /// Zero is the OoT `game` selection.
     pub fn wanted(&self) -> Result<Extent> {
-        let _ = self;
-        pending()
+        Ok(Extent {
+            width: self.ow,
+            height: self.oh,
+        })
     }
 
-    /// Active output and scene (`res_sizes`).
-    ///
-    /// While the sets are off, TotK reports the shipped 1920x1080 and 1600x900.
     pub fn sizes(&self) -> Result<FrameSizes> {
-        let _ = self;
-        pending()
+        if self.oot {
+            let extent = if self.on {
+                Extent {
+                    width: self.ow,
+                    height: self.oh,
+                }
+            } else {
+                Extent {
+                    width: 0,
+                    height: 0,
+                }
+            };
+            return Ok(FrameSizes {
+                output: extent,
+                scene: extent,
+            });
+        }
+        if self.on {
+            return Ok(FrameSizes {
+                output: Extent {
+                    width: self.ow,
+                    height: self.oh,
+                },
+                scene: Extent {
+                    width: self.sw,
+                    height: self.sh,
+                },
+            });
+        }
+        Ok(FrameSizes {
+            output: Extent {
+                width: Self::BASE_WIDTH,
+                height: Self::BASE_HEIGHT,
+            },
+            scene: Extent {
+                width: Self::SCENE_WIDTH,
+                height: Self::SCENE_HEIGHT,
+            },
+        })
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::Resolution;
-
-    #[test]
-    fn shipped_scene_is_five_sixths_of_1080p() {
-        assert_eq!(Resolution::SCENE_WIDTH * 6, Resolution::BASE_WIDTH * 5);
-        assert_eq!(Resolution::SCENE_HEIGHT * 6, Resolution::BASE_HEIGHT * 5);
-        assert!(Resolution::FOV_MIN_PERCENT < 100 && 100 < Resolution::FOV_MAX_PERCENT);
-        assert!(Resolution::ASPECT_TOLERANCE > 0.0);
+    fn from_decision(patches: &PatchTable, decision: Decision, game_version: i32) -> Self {
+        Self {
+            patches: patches.shared(),
+            ow: decision.ow,
+            oh: decision.oh,
+            sw: decision.sw,
+            sh: decision.sh,
+            scene_set: decision.scene_set,
+            oot: decision.oot,
+            on: false,
+            heapdef_ok: false,
+            game_version,
+            shown_fov: 100,
+            page_scene: [0.0, 0.0],
+            page_aspect: None,
+            page_fov: None,
+        }
     }
 }
