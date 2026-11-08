@@ -1,0 +1,98 @@
+//! Offline network overrides.
+//!
+//! `runtime/ov_socket.c` serves `nn::socket` without a host socket, DNS lookup,
+//! or external connection. EventFd is local synchronization. `ov_nsd.c` has no
+//! service environment. `ov_ssl.c` does not start a TLS session.
+
+mod byte_io;
+mod eventfd;
+mod lifecycle;
+mod nsd;
+mod poll;
+mod resolve;
+mod ssl;
+mod types;
+
+use std::sync::{Condvar, Mutex};
+
+pub use nsd::{environment_identifier, ENVIRONMENT_IDENTIFIER_LEN, NSD_UNAVAILABLE};
+pub use ssl::{Ssl, SSL_NOT_INITIALIZED};
+pub use types::{
+    Errno, GuestMut, GuestRef, IoResult, PollFd, AI_AGAIN, AI_FAULT, FD_BASE, FD_COUNT, NONBLOCK,
+    POLL_IN, POLL_MAX, POLL_NVAL, POLL_OUT, POLL_RDNORM,
+};
+
+pub const SOURCES: &[&str] = &[
+    "runtime/ov_socket.c",
+    "runtime/ov_nsd.c",
+    "runtime/ov_ssl.c",
+];
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EventFd {
+    pub(crate) counter: u64,
+    pub(crate) generation: u64,
+    pub(crate) open: bool,
+    pub(crate) semaphore: bool,
+    pub(crate) flags: u32,
+}
+
+impl Default for EventFd {
+    fn default() -> Self {
+        Self {
+            counter: 0,
+            generation: 0,
+            open: false,
+            semaphore: false,
+            flags: 0,
+        }
+    }
+}
+
+pub(crate) struct SocketState {
+    pub(crate) fds: [EventFd; FD_COUNT],
+    pub(crate) initialized: bool,
+    pub(crate) epoch: u64,
+    pub(crate) errno: i32,
+}
+
+/// Local eventfd table. Networking calls fail without a host socket.
+pub struct Network {
+    pub(crate) state: Mutex<SocketState>,
+    pub(crate) changed: Condvar,
+}
+
+impl Network {
+    pub fn install() -> Self {
+        Self {
+            state: Mutex::new(SocketState {
+                fds: [EventFd::default(); FD_COUNT],
+                initialized: false,
+                epoch: 0,
+                errno: 0,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, SocketState> {
+        self.state.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    pub(crate) fn fail_errno(&self, errno: Errno) -> IoResult {
+        store_errno(&mut self.lock(), errno)
+    }
+}
+
+pub(crate) fn open_slot(state: &SocketState, fd: i32) -> Option<usize> {
+    if fd < FD_BASE || fd >= FD_BASE + FD_COUNT as i32 {
+        return None;
+    }
+    let slot = (fd - FD_BASE) as usize;
+    state.fds[slot].open.then_some(slot)
+}
+
+pub(crate) fn store_errno(state: &mut SocketState, errno: Errno) -> IoResult {
+    state.errno = errno.code();
+    IoResult::error(errno)
+}
