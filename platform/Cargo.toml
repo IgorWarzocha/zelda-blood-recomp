@@ -8,3 +8,4 @@ description = "Linux host platform for the Zelda runtime"
 license = "GPL-3.0-or-later"
 
 [dependencies]
+libc = "0.2.191"
