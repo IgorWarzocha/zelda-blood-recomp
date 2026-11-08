@@ -30,6 +30,9 @@ pub(crate) fn eval(cpu: *mut cpu::Cpu, expr: &str) -> Option<u64> {
         let value = eval(cpu, inner)? as u32 as i32 as i64 as u64;
         return Some(value);
     }
+    if let Some(inner) = expr.strip_prefix('~') {
+        return Some(!eval(cpu, inner.trim())?);
+    }
     if let Some(inner) = expr.strip_prefix('-') {
         if !inner.starts_with('>') {
             return Some(eval(cpu, inner.trim())?.wrapping_neg());

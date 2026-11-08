@@ -154,6 +154,17 @@ fn supervisor(cpu: *mut cpu::Cpu, pc: u64, rest: &str) -> Result<(), BootFault> 
                 (&mut (*cpu).x)[..31].copy_from_slice(&regs.x);
                 Ok(())
             }
+            Ok(kernel::SvcStep::Returned(kernel::SvcHandled::Routed(kernel::SvcOwner::Ipc)))
+                if imm == 0x1f || imm == 0x21 =>
+            {
+                if imm == 0x1f {
+                    crate::named_port::answer(&mut regs)?;
+                } else {
+                    crate::sync_request::answer(&mut regs, (*cpu).tpidrro)?;
+                }
+                (&mut (*cpu).x)[..31].copy_from_slice(&regs.x);
+                Ok(())
+            }
             Ok(kernel::SvcStep::Returned(_)) => {
                 (&mut (*cpu).x)[..31].copy_from_slice(&regs.x);
                 Ok(())

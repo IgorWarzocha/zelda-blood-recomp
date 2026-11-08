@@ -31,12 +31,14 @@ mod lifted_expr;
 #[allow(unsafe_code)]
 mod lifted_op;
 mod map;
+mod named_port;
 mod npdm;
 mod place;
 mod plan;
 mod query_svc;
 mod report;
 mod schedule;
+mod sync_request;
 
 #[cfg(test)]
 #[allow(unsafe_code)]
