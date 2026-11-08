@@ -36,6 +36,7 @@ pub struct Renderer {
     pub sinks: Vec<SinkIn>,
     pub effects: Vec<EffectIn>,
     pub channels: Vec<ChannelIn>,
+    pub(super) update_logged: bool,
 }
 
 impl Renderer {
@@ -55,6 +56,7 @@ impl Renderer {
             sinks: Vec::new(),
             effects: Vec::new(),
             channels: Vec::new(),
+            update_logged: false,
         }
     }
 
@@ -102,17 +104,32 @@ impl Renderer {
             return Err(Error::Rejected("unsupported output rate"));
         }
         let parameter = self.parameter;
-        if parameter.sample_count <= 0 || parameter.sample_count > 4800 || parameter.voice_count <= 0 || parameter.voice_count > 1024 || parameter.sink_count <= 0 || parameter.sink_count > 256 || parameter.effect_count < 0 || parameter.effect_count > 4096 || parameter.submix_count < 0 || parameter.submix_count >= 256 {
+        if parameter.sample_count <= 0
+            || parameter.sample_count > 4800
+            || parameter.voice_count <= 0
+            || parameter.voice_count > 1024
+            || parameter.sink_count <= 0
+            || parameter.sink_count > 256
+            || parameter.effect_count < 0
+            || parameter.effect_count > 4096
+            || parameter.submix_count < 0
+            || parameter.submix_count >= 256
+        {
             return Err(Error::Rejected("renderer counts"));
         }
-        self.mixer.open(&parameter, self.phase == RendererPhase::Started)?;
+        self.mixer
+            .open(&parameter, self.phase == RendererPhase::Started)?;
         self.ensure_tables();
         Ok(())
     }
 
-    pub fn request_update(&mut self, input: &[u8], output: &mut [u8], performance: &mut [u8]) -> Result<(), Error> {
-        let _buffers = (input.len(), output.len(), performance.len());
-        Err(Error::Unimplemented)
+    pub fn request_update(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        performance: &[u8],
+    ) -> Result<(), Error> {
+        super::update::apply(self, input, output, performance)
     }
 
     pub fn start(&mut self) -> Result<(), Error> {
@@ -132,17 +149,20 @@ impl Renderer {
         }
         let seconds = self.parameter.sample_count as f64 / self.parameter.sample_rate as f64;
         clock::prepare(&mut self.voices);
-        self.mixer.render(seconds, &mut MixPass {
-            memory,
-            voices: &mut self.voices,
-            channels: &self.channels,
-            mixes: &self.mixes,
-            sinks: &self.sinks,
-            effects: &self.effects,
-            revision: self.revision,
-            voice_count: self.parameter.voice_count,
-            submix_count: self.parameter.submix_count,
-        })?;
+        self.mixer.render(
+            seconds,
+            &mut MixPass {
+                memory,
+                voices: &mut self.voices,
+                channels: &self.channels,
+                mixes: &self.mixes,
+                sinks: &self.sinks,
+                effects: &self.effects,
+                revision: self.revision,
+                voice_count: self.parameter.voice_count,
+                submix_count: self.parameter.submix_count,
+            },
+        )?;
         clock::advance(&mut self.voices, seconds);
         self.elapsed_frames += 1;
         Ok(())

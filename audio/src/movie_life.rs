@@ -10,7 +10,13 @@ impl Movie {
         if self.format != crate::movie::FORMAT_NV12 {
             return Ok(Status::Unsupported);
         }
-        if mime != "video/x-vnd.on2.vp9" || width <= 0 || height <= 0 || width > 8192 || height > 8192 || (width | height) & 1 != 0 {
+        if mime != "video/x-vnd.on2.vp9"
+            || width <= 0
+            || height <= 0
+            || width > 8192
+            || height > 8192
+            || (width | height) & 1 != 0
+        {
             return Ok(Status::Unsupported);
         }
         self.width = width;
@@ -22,6 +28,11 @@ impl Movie {
         self.held = vec![false; OUTPUT_BUFFERS];
         self.reset_queues();
         self.format_sent = false;
+        self.vp9 = Some(crate::vp9_decode::Engine::open(
+            width as u32,
+            height as u32,
+            4,
+        )?);
         self.configured = true;
         self.started = false;
         self.phase = Phase::Configured;
@@ -53,6 +64,9 @@ impl Movie {
 
     pub fn flush(&mut self) -> Result<Status, Error> {
         if self.configured {
+            let width = self.width as u32;
+            let height = self.height as u32;
+            self.vp9 = Some(crate::vp9_decode::Engine::open(width, height, 4)?);
             self.reset_queues();
         }
         Ok(Status::Ok)
@@ -70,6 +84,7 @@ impl Movie {
     }
 
     fn release_buffers(&mut self) {
+        self.vp9 = None;
         self.inputs.clear();
         self.outputs.clear();
         self.configured = false;

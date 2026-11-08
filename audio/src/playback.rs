@@ -6,14 +6,25 @@ pub fn prefill_blocks(text: &str) -> i32 {
     if text.is_empty() {
         return 4;
     }
-    let Ok(ms) = text.parse::<f64>() else { return -1 };
+    let Ok(ms) = text.parse::<f64>() else {
+        return -1;
+    };
     if !(ms >= 0.0) || ms > 500.0 {
         return -1;
     }
     (ms / 5.0).ceil() as i32
 }
 
-pub fn pace(device_ok: bool, playing: bool, pulled_ns: u64, stall_ns: u64, queued: u64, target: i32, rate: i32, now_ns: u64) -> Pace {
+pub fn pace(
+    device_ok: bool,
+    playing: bool,
+    pulled_ns: u64,
+    stall_ns: u64,
+    queued: u64,
+    target: i32,
+    rate: i32,
+    now_ns: u64,
+) -> Pace {
     if !device_ok || !playing || pulled_ns == 0 || now_ns.saturating_sub(pulled_ns) > stall_ns {
         return Pace::Timer;
     }

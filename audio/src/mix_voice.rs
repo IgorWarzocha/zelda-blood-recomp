@@ -1,6 +1,8 @@
 //! Decode started voices into their destination mix. The voice half of `audio_mixer_render`.
 
-use crate::audren::{ChannelIn, MixIn, ServerVoice, VoiceRun, Biquad, BiquadFloat, MIX_BUSES, VOICE_CHANNELS};
+use crate::audren::{
+    Biquad, BiquadFloat, ChannelIn, MixIn, ServerVoice, VoiceRun, MIX_BUSES, VOICE_CHANNELS,
+};
 use crate::guest::GuestMemory;
 use crate::route::{self, SplitDest, SplitInfo, UNUSED};
 use crate::voice::{self, MAX_FRAME};
@@ -25,7 +27,10 @@ pub fn mix(
     let mut scratch = [[0.0; MAX_FRAME]; VOICE_CHANNELS];
     let mut filtered = vec![0.0; frame];
     for voice in voices.iter_mut().take(voice_count.max(0) as usize) {
-        if voice.input.in_use == 0 || voice.state != VoiceRun::Started || voice.input.sample_rate == 0 {
+        if voice.input.in_use == 0
+            || voice.state != VoiceRun::Started
+            || voice.input.sample_rate == 0
+        {
             continue;
         }
         let index = voice.index as usize;
@@ -43,9 +48,32 @@ pub fn mix(
         voice::render(voice, memory, sample_rate, frame, &mut scratch)?;
         apply_biquads(voice, count, frame, &mut scratch);
         if voice.input.splitter_id != UNUSED && (voice.input.splitter_id as usize) < splits.len() {
-            mix_split(buf, frame, nbuf, offset, &scratch, count, voice.input.volume, mixes, submix_count, &splits[voice.input.splitter_id as usize], dests, &mut filtered)?;
+            mix_split(
+                buf,
+                frame,
+                nbuf,
+                offset,
+                &scratch,
+                count,
+                voice.input.volume,
+                mixes,
+                submix_count,
+                &splits[voice.input.splitter_id as usize],
+                dests,
+                &mut filtered,
+            )?;
         } else if route_ok(mixes, submix_count, voice.input.mix_id) {
-            mix_channels(buf, frame, nbuf, offset, &scratch, voice, channels, mixes, voice_count)?;
+            mix_channels(
+                buf,
+                frame,
+                nbuf,
+                offset,
+                &scratch,
+                voice,
+                channels,
+                mixes,
+                voice_count,
+            )?;
         }
     }
     Ok(())
@@ -55,7 +83,12 @@ fn note(reported: &mut u32, bit: u32) {
     *reported |= 1 << bit;
 }
 
-fn apply_biquads(voice: &mut ServerVoice, channels: usize, frames: usize, scratch: &mut [[f32; MAX_FRAME]; VOICE_CHANNELS]) {
+fn apply_biquads(
+    voice: &mut ServerVoice,
+    channels: usize,
+    frames: usize,
+    scratch: &mut [[f32; MAX_FRAME]; VOICE_CHANNELS],
+) {
     for filter in 0..2 {
         if voice.input.biquads[filter].enable == 0 {
             continue;
@@ -78,9 +111,21 @@ fn apply_biquads(voice: &mut ServerVoice, channels: usize, frames: usize, scratc
 
 fn coefficients(float_biquads: bool, q14: Biquad, float: BiquadFloat) -> (f32, f32, f32, f32, f32) {
     if float_biquads {
-        (float.numerator[0], float.numerator[1], float.numerator[2], float.denominator[0], float.denominator[1])
+        (
+            float.numerator[0],
+            float.numerator[1],
+            float.numerator[2],
+            float.denominator[0],
+            float.denominator[1],
+        )
     } else {
-        (f32::from(q14.numerator[0]) / 16384.0, f32::from(q14.numerator[1]) / 16384.0, f32::from(q14.numerator[2]) / 16384.0, f32::from(q14.denominator[0]) / 16384.0, f32::from(q14.denominator[1]) / 16384.0)
+        (
+            f32::from(q14.numerator[0]) / 16384.0,
+            f32::from(q14.numerator[1]) / 16384.0,
+            f32::from(q14.numerator[2]) / 16384.0,
+            f32::from(q14.denominator[0]) / 16384.0,
+            f32::from(q14.denominator[1]) / 16384.0,
+        )
     }
 }
 
@@ -103,7 +148,10 @@ fn mix_split(
         while index < split.ids.len() {
             let id = split.ids[index] as usize;
             index += channels;
-            if id >= dests.len() || !dests[id].used || !route_ok(mixes, submix_count, dests[id].destination) {
+            if id >= dests.len()
+                || !dests[id].used
+                || !route_ok(mixes, submix_count, dests[id].destination)
+            {
                 continue;
             }
             let gain = dests[id].volume;
@@ -115,7 +163,14 @@ fn mix_split(
             }
             let buffers = mixes[dest_id as usize].buffer_count.min(MIX_BUSES as i32);
             for bus in 0..buffers {
-                accumulate(buf, frame, nbuf, offset[dest_id as usize] + bus, &local, gain[bus as usize] * volume);
+                accumulate(
+                    buf,
+                    frame,
+                    nbuf,
+                    offset[dest_id as usize] + bus,
+                    &local,
+                    gain[bus as usize] * volume,
+                );
             }
         }
     }
@@ -141,7 +196,14 @@ fn mix_channels(
             continue;
         }
         for bus in 0..buffers {
-            accumulate(buf, frame, nbuf, offset[mix] + bus, &scratch[channel][..frame], channels[id as usize].mix[bus as usize] * voice.input.volume);
+            accumulate(
+                buf,
+                frame,
+                nbuf,
+                offset[mix] + bus,
+                &scratch[channel][..frame],
+                channels[id as usize].mix[bus as usize] * voice.input.volume,
+            );
         }
     }
     Ok(())

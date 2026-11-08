@@ -20,7 +20,9 @@ pub struct GuestMemory {
 
 impl GuestMemory {
     pub fn new() -> Self {
-        Self { regions: Vec::new() }
+        Self {
+            regions: Vec::new(),
+        }
     }
 
     /// Replace or insert the bytes at `base`.

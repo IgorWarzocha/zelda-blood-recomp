@@ -1,0 +1,310 @@
+//! AV1 packets to I420 through dav1d. Pictures are published by the existing
+//! codec slot path. dav1d selects SIMD for the host CPU; this file sets only
+//! the thread count and the one-frame delay the guest fences require.
+
+#![allow(unsafe_code)]
+
+use std::collections::VecDeque;
+use std::ffi::{c_int, c_void};
+
+use crate::codec::Packet;
+use crate::picture::I420;
+use crate::Error;
+
+const EAGAIN: c_int = -11;
+const I420_LAYOUT: c_int = 1;
+
+#[repr(C)]
+struct Dav1dData {
+    data: *mut u8,
+    size: usize,
+    reference: *mut c_void,
+    timestamp: i64,
+    duration: i64,
+    offset: i64,
+    packet_size: usize,
+    user_data: *const u8,
+    user_ref: *mut c_void,
+}
+
+#[repr(C)]
+struct Dav1dPicture {
+    seq_hdr: *mut c_void,
+    frame_hdr: *mut c_void,
+    data: [*mut u8; 3],
+    stride: [isize; 2],
+    width: c_int,
+    height: c_int,
+    layout: c_int,
+    depth: c_int,
+    timestamp: i64,
+    _tail: [u8; 192],
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<Dav1dData>() == 72);
+    assert!(std::mem::offset_of!(Dav1dData, timestamp) == 24);
+    assert!(std::mem::size_of::<Dav1dPicture>() == 272);
+    assert!(std::mem::offset_of!(Dav1dPicture, data) == 16);
+    assert!(std::mem::offset_of!(Dav1dPicture, timestamp) == 72);
+};
+
+#[link(name = "dav1d")]
+unsafe extern "C" {
+    fn dav1d_default_settings(settings: *mut u8);
+    fn dav1d_open(ctx: *mut *mut c_void, settings: *const u8) -> c_int;
+    fn dav1d_close(ctx: *mut *mut c_void);
+    fn dav1d_send_data(ctx: *mut c_void, data: *mut Dav1dData) -> c_int;
+    fn dav1d_get_picture(ctx: *mut c_void, picture: *mut Dav1dPicture) -> c_int;
+    fn dav1d_picture_unref(picture: *mut Dav1dPicture);
+    fn dav1d_data_unref(data: *mut Dav1dData);
+    fn dav1d_data_create(data: *mut Dav1dData, size: usize) -> *mut u8;
+    fn dav1d_flush(ctx: *mut c_void);
+}
+
+pub struct PictureOut {
+    pub image: I420,
+    pub pts: i64,
+    pub end: bool,
+}
+
+struct Held {
+    image: I420,
+    pts: i64,
+}
+
+/// One dav1d decoder. A picture stays here until the next one arrives, so the
+/// guest sees display order. Drop closes the context.
+pub struct Engine {
+    ctx: *mut c_void,
+    input: Dav1dData,
+    input_end: bool,
+    av1_end: u8,
+    held: Option<Held>,
+}
+
+impl Engine {
+    pub fn open() -> Result<Self, Error> {
+        let mut settings = [0u8; 96];
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get().min(16) as i32)
+            .unwrap_or(1)
+            .max(1);
+        // Safety: the 96-byte buffer matches Dav1dSettings on this dav1d 7 ABI.
+        // The first two ints are n_threads and max_frame_delay. No Intel-only flag is set.
+        unsafe { dav1d_default_settings(settings.as_mut_ptr()) };
+        settings[0..4].copy_from_slice(&threads.to_ne_bytes());
+        settings[4..8].copy_from_slice(&1i32.to_ne_bytes());
+        let mut ctx = std::ptr::null_mut();
+        let err = unsafe { dav1d_open(&mut ctx, settings.as_ptr()) };
+        if err < 0 || ctx.is_null() {
+            return Err(Error::Rejected(
+                "codec: dav1d could not initialize the AV1 decoder",
+            ));
+        }
+        Ok(Self {
+            ctx,
+            input: zero_data(),
+            input_end: false,
+            av1_end: 0,
+            held: None,
+        })
+    }
+
+    pub fn flush(&mut self) {
+        self.discard_input();
+        unsafe { dav1d_flush(self.ctx) };
+        self.input_end = false;
+        self.av1_end = 0;
+        self.held = None;
+    }
+
+    /// Publish at most `waiting` pictures, pulling packets from `queue`.
+    pub fn drain(
+        &mut self,
+        waiting: usize,
+        queue: &mut VecDeque<Packet>,
+    ) -> Result<Vec<PictureOut>, Error> {
+        let mut out = Vec::new();
+        let mut blocked = false;
+        while out.len() < waiting && self.av1_end != 2 {
+            if let Some((image, pts)) = self.recv()? {
+                if let Some(held) = self.held.take() {
+                    out.push(PictureOut {
+                        image: held.image,
+                        pts: held.pts,
+                        end: false,
+                    });
+                }
+                self.held = Some(Held { image, pts });
+                blocked = false;
+                if out.len() >= waiting {
+                    break;
+                }
+                continue;
+            }
+            if blocked {
+                return Err(Error::Rejected("codec: dav1d send/get made no progress"));
+            }
+            if self.av1_end == 1 {
+                let Some(held) = self.held.take() else {
+                    return Err(Error::Rejected(
+                        "codec: AV1 end of movie without a decoded picture",
+                    ));
+                };
+                out.push(PictureOut {
+                    image: held.image,
+                    pts: held.pts,
+                    end: true,
+                });
+                self.av1_end = 2;
+                break;
+            }
+            if self.input.size == 0 {
+                let Some(packet) = queue.pop_front() else {
+                    break;
+                };
+                self.load(packet)?;
+            }
+            if self.input.size != 0 && self.send()? {
+                blocked = true;
+                continue;
+            }
+            if self.input.size == 0 && self.input_end {
+                self.av1_end = 1;
+            }
+        }
+        Ok(out)
+    }
+
+    fn load(&mut self, packet: Packet) -> Result<(), Error> {
+        self.input_end = packet.end_of_stream;
+        if packet.data.is_empty() {
+            return Ok(());
+        }
+        // Safety: data_create fills `input` and returns its buffer. The copy is
+        // `packet.data.len()` bytes. dav1d takes ownership on a successful send.
+        let buf = unsafe { dav1d_data_create(&mut self.input, packet.data.len()) };
+        if buf.is_null() {
+            return Err(Error::Rejected("codec: out of memory for an AV1 packet"));
+        }
+        unsafe { std::ptr::copy_nonoverlapping(packet.data.as_ptr(), buf, packet.data.len()) };
+        self.input.timestamp = packet.pts_ns;
+        Ok(())
+    }
+
+    /// `true` when dav1d asked for a picture before accepting more bytes.
+    fn send(&mut self) -> Result<bool, Error> {
+        let err = unsafe { dav1d_send_data(self.ctx, &mut self.input) };
+        if err == EAGAIN {
+            return Ok(true);
+        }
+        if err < 0 {
+            return Err(Error::Rejected("codec: dav1d send packet failed"));
+        }
+        Ok(false)
+    }
+
+    fn recv(&mut self) -> Result<Option<(I420, i64)>, Error> {
+        let mut picture = zero_picture();
+        let err = unsafe { dav1d_get_picture(self.ctx, &mut picture) };
+        if err == EAGAIN {
+            return Ok(None);
+        }
+        if err < 0 {
+            return Err(Error::Rejected("codec: dav1d get picture failed"));
+        }
+        let copied = copy_picture(&picture);
+        unsafe { dav1d_picture_unref(&mut picture) };
+        copied.map(Some)
+    }
+
+    fn discard_input(&mut self) {
+        if self.input.size != 0 || !self.input.data.is_null() {
+            unsafe { dav1d_data_unref(&mut self.input) };
+            self.input = zero_data();
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.discard_input();
+        if !self.ctx.is_null() {
+            unsafe { dav1d_close(&mut self.ctx) };
+        }
+    }
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("av1")
+    }
+}
+
+fn copy_picture(picture: &Dav1dPicture) -> Result<(I420, i64), Error> {
+    if picture.layout != I420_LAYOUT
+        || picture.depth != 8
+        || picture.width <= 0
+        || picture.height <= 0
+        || picture.width > u16::MAX as c_int
+        || picture.height > u16::MAX as c_int
+    {
+        return Err(Error::Rejected("codec: unsupported AV1 picture"));
+    }
+    let width = picture.width as usize;
+    let height = picture.height as usize;
+    let cw = (width + 1) / 2;
+    let ch = (height + 1) / 2;
+    let image = I420 {
+        width: picture.width as u16,
+        height: picture.height as u16,
+        y: plane(picture.data[0], picture.stride[0], width, height)?,
+        u: plane(picture.data[1], picture.stride[1], cw, ch)?,
+        v: plane(picture.data[2], picture.stride[1], cw, ch)?,
+        y_stride: width,
+        c_stride: cw,
+    };
+    Ok((image, picture.timestamp))
+}
+
+fn plane(data: *const u8, stride: isize, width: usize, height: usize) -> Result<Vec<u8>, Error> {
+    if data.is_null() || stride == 0 || stride.unsigned_abs() < width {
+        return Err(Error::Rejected("codec: unsupported AV1 picture"));
+    }
+    let mut out = vec![0u8; width * height];
+    for row in 0..height {
+        let src = unsafe { std::slice::from_raw_parts(data.offset(stride * row as isize), width) };
+        out[row * width..row * width + width].copy_from_slice(src);
+    }
+    Ok(out)
+}
+
+fn zero_data() -> Dav1dData {
+    Dav1dData {
+        data: std::ptr::null_mut(),
+        size: 0,
+        reference: std::ptr::null_mut(),
+        timestamp: i64::MIN,
+        duration: 0,
+        offset: -1,
+        packet_size: 0,
+        user_data: std::ptr::null(),
+        user_ref: std::ptr::null_mut(),
+    }
+}
+
+fn zero_picture() -> Dav1dPicture {
+    Dav1dPicture {
+        seq_hdr: std::ptr::null_mut(),
+        frame_hdr: std::ptr::null_mut(),
+        data: [std::ptr::null_mut(); 3],
+        stride: [0; 2],
+        width: 0,
+        height: 0,
+        layout: 0,
+        depth: 0,
+        timestamp: 0,
+        _tail: [0; 192],
+    }
+}
