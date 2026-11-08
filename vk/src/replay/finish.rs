@@ -15,13 +15,22 @@ pub(crate) fn commit(
     replay: &mut Replay,
     timeline: &mut Timeline,
     recorder: &mut Recorder,
+    gpu: Option<&mut crate::gpu::Session>,
     index: usize,
     prefix: Prefix,
 ) -> Result<(), Error> {
     let finished = prefix.finished;
     replay.items[index].handle = prefix.handle;
     replay.items[index].op = prefix.op;
-    record(replay, timeline, recorder, index, prefix.calls, prefix.effects)?;
+    record(
+        replay,
+        timeline,
+        recorder,
+        gpu,
+        index,
+        prefix.calls,
+        prefix.effects,
+    )?;
     if finished {
         retire(replay, index)?;
     }
@@ -32,6 +41,7 @@ pub(crate) fn record(
     replay: &mut Replay,
     timeline: &mut Timeline,
     recorder: &mut Recorder,
+    gpu: Option<&mut crate::gpu::Session>,
     index: usize,
     calls: Vec<Call>,
     mut effects: Vec<Effect>,
@@ -43,10 +53,13 @@ pub(crate) fn record(
         }
     }
     let cb = recorder.begin()?;
-    for call in calls {
-        recorder.record(cb, call)?;
+    for call in &calls {
+        recorder.record(cb, call.clone())?;
     }
     recorder.end_command_buffer(cb, 0)?;
+    if let Some(gpu) = gpu {
+        gpu.execute(&calls, fence)?;
+    }
     for effect in effects {
         for due in timeline.push(fence, effect) {
             replay.apply_effect(&due);
@@ -57,8 +70,16 @@ pub(crate) fn record(
     Ok(())
 }
 
-pub(crate) fn present(replay: &mut Replay, timeline: &mut Timeline, index: usize) -> Result<bool, Error> {
+pub(crate) fn present(
+    replay: &mut Replay,
+    timeline: &mut Timeline,
+    gpu: Option<&mut crate::gpu::Session>,
+    index: usize,
+) -> Result<bool, Error> {
     let fence = timeline.reserve();
+    if let Some(gpu) = gpu {
+        gpu.frame(fence)?;
+    }
     timeline.publish(fence);
     replay.items[index].physical = fence;
     retire(replay, index)?;
@@ -90,7 +111,9 @@ pub(crate) fn retire(replay: &mut Replay, index: usize) -> Result<(), Error> {
 }
 
 fn unlink_queue(replay: &mut Replay, index: usize) {
-    let Some(queue) = replay.items[index].queue else { return };
+    let Some(queue) = replay.items[index].queue else {
+        return;
+    };
     if replay.queues[queue].head != Some(index) {
         return;
     }

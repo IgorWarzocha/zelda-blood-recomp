@@ -16,6 +16,7 @@ pub const RING_WORDS: u64 = 1 << 21;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
     Draw(u32),
+    Dispatch { x: u32, y: u32, z: u32 },
     Signal { event: u64, value: u32 },
     Sampled(ResolvedView),
     SampleMiss { image: u64 },
@@ -125,7 +126,10 @@ impl Recorder {
             self.enqueue(call, arg_words)
         } else {
             self.drain()?;
-            self.executed.push(Executed { call, place: Place::Caller });
+            self.executed.push(Executed {
+                call,
+                place: Place::Caller,
+            });
             Ok(())
         }
     }
@@ -147,7 +151,10 @@ impl Recorder {
         self.drain()?;
         self.live = None;
         if crumb != 0 {
-            self.executed.push(Executed { call: Call::Crumb(crumb), place: Place::Caller });
+            self.executed.push(Executed {
+                call: Call::Crumb(crumb),
+                place: Place::Caller,
+            });
         }
         Ok(EndOwner::Caller)
     }
@@ -161,11 +168,17 @@ impl Recorder {
         if pos + words > self.capacity {
             let pad = self.capacity - pos;
             self.wait_space(pad)?;
-            self.packets.push_back(Packet { words: pad, body: Body::Pad });
+            self.packets.push_back(Packet {
+                words: pad,
+                body: Body::Pad,
+            });
             self.put_h += pad;
         }
         self.wait_space(words)?;
-        self.packets.push_back(Packet { words, body: Body::Call(call) });
+        self.packets.push_back(Packet {
+            words,
+            body: Body::Call(call),
+        });
         self.put_h += words;
         self.head = self.put_h;
         Ok(())
@@ -199,11 +212,20 @@ impl Recorder {
             }
             Body::Call(Call::End { crumb }) => {
                 if crumb != 0 {
-                    self.executed.push(Executed { call: Call::Crumb(crumb), place: Place::Recorder });
+                    self.executed.push(Executed {
+                        call: Call::Crumb(crumb),
+                        place: Place::Recorder,
+                    });
                 }
-                self.executed.push(Executed { call: Call::End { crumb: 0 }, place: Place::Recorder });
+                self.executed.push(Executed {
+                    call: Call::End { crumb: 0 },
+                    place: Place::Recorder,
+                });
             }
-            Body::Call(call) => self.executed.push(Executed { call, place: Place::Recorder }),
+            Body::Call(call) => self.executed.push(Executed {
+                call,
+                place: Place::Recorder,
+            }),
         }
     }
 }

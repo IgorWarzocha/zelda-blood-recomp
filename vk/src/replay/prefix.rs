@@ -39,7 +39,12 @@ pub(crate) fn peek(
             ReplayOp::Wait { .. } | ReplayOp::GpuWritten(_) => break,
             ReplayOp::Signal { event, mode, value } => {
                 calls.push(Call::Signal { event, value });
-                effects.push(Effect::Event { id: event, mode, value, producer: 0 });
+                effects.push(Effect::Event {
+                    id: event,
+                    mode,
+                    value,
+                    producer: 0,
+                });
                 op += 1;
                 break;
             }
@@ -47,19 +52,45 @@ pub(crate) fn peek(
                 calls.push(Call::Draw(n));
                 op += 1;
             }
-            ReplayOp::Sample2d { image, level, layer } => {
+            ReplayOp::Dispatch { x, y, z } => {
+                calls.push(Call::Dispatch { x, y, z });
+                op += 1;
+            }
+            ReplayOp::Sample2d {
+                image,
+                level,
+                layer,
+            } => {
                 calls.push(sample(images, caps, image, level, layer)?);
                 op += 1;
             }
         }
     }
     (handle, op) = skip(handles, handle, op);
-    Ok(Prefix { calls, effects, handle, op, finished: handle >= handles.len() })
+    Ok(Prefix {
+        calls,
+        effects,
+        handle,
+        op,
+        finished: handle >= handles.len(),
+    })
 }
 
-fn sample(images: &ImageStore, caps: &DeviceCaps, image: u64, level: u32, layer: u32) -> Result<Call, Error> {
+fn sample(
+    images: &ImageStore,
+    caps: &DeviceCaps,
+    image: u64,
+    level: u32,
+    layer: u32,
+) -> Result<Call, Error> {
     let stored = images.get(image).ok_or(Error::Missing)?;
-    let request = ViewRequest { view_type: ViewType::D2, level, levels: None, layer, layers: None };
+    let request = ViewRequest {
+        view_type: ViewType::D2,
+        level,
+        levels: None,
+        layer,
+        layers: None,
+    };
     Ok(match resolve_view(stored, ViewUse::Sample, request, caps) {
         Some(view) => Call::Sampled(view),
         None => Call::SampleMiss { image },

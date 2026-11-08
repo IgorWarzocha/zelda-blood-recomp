@@ -11,8 +11,8 @@ mod prefix;
 mod ready;
 mod run;
 
-pub use item::{ReplayOp, ReplayPhase, Submission};
 pub use enqueue::UNIFORM_BUDGET;
+pub use item::{ReplayOp, ReplayPhase, Submission};
 
 use crate::channel::Scheduler;
 use crate::completion::Timeline;
@@ -94,7 +94,11 @@ impl Replay {
     }
 
     pub(crate) fn loose_labels(&self) -> Vec<u64> {
-        self.items.iter().filter(|item| item.alive && matches!(item.kind, Kind::Release | Kind::WriteBack)).map(|item| item.release_id).collect()
+        self.items
+            .iter()
+            .filter(|item| item.alive && matches!(item.kind, Kind::Release | Kind::WriteBack))
+            .map(|item| item.release_id)
+            .collect()
     }
 
     pub(crate) fn signal_cpu(&mut self, event: u64, mode: SignalMode, value: u32) {
@@ -108,8 +112,9 @@ impl Replay {
         channels: &mut Scheduler,
         images: &ImageStore,
         caps: &DeviceCaps,
+        gpu: Option<&mut crate::gpu::Session>,
     ) -> Result<u32, Error> {
-        run::pump_ready(self, timeline, recorder, channels, images, caps)
+        run::pump_ready(self, timeline, recorder, channels, images, caps, gpu)
     }
 }
 

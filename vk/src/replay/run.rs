@@ -25,10 +25,19 @@ pub(crate) fn pump_ready(
     channels: &mut Scheduler,
     images: &ImageStore,
     caps: &DeviceCaps,
+    mut gpu: Option<&mut crate::gpu::Session>,
 ) -> Result<u32, Error> {
     let mut ran = 0;
     loop {
-        if !pump_one(replay, timeline, recorder, channels, images, caps)? {
+        if !pump_one(
+            replay,
+            timeline,
+            recorder,
+            channels,
+            images,
+            caps,
+            gpu.as_deref_mut(),
+        )? {
             break;
         }
         ran += 1;
@@ -46,6 +55,7 @@ fn pump_one(
     channels: &mut Scheduler,
     images: &ImageStore,
     caps: &DeviceCaps,
+    gpu: Option<&mut crate::gpu::Session>,
 ) -> Result<bool, Error> {
     let Some(index) = ready::first_ready(replay, timeline.done(), channels) else {
         replay.stalled = replay.live > 0;
@@ -53,8 +63,10 @@ fn pump_one(
     };
     replay.stalled = false;
     let progressed = match replay.items[index].kind {
-        Kind::Submit => run_submit(replay, timeline, recorder, channels, images, caps, index)?,
-        Kind::Present => finish::present(replay, timeline, index)?,
+        Kind::Submit => run_submit(
+            replay, timeline, recorder, channels, images, caps, gpu, index,
+        )?,
+        Kind::Present => finish::present(replay, timeline, gpu, index)?,
         Kind::Release | Kind::WriteBack => {
             finish::retire(replay, index)?;
             true
@@ -73,6 +85,7 @@ fn run_submit(
     channels: &mut Scheduler,
     images: &ImageStore,
     caps: &DeviceCaps,
+    gpu: Option<&mut crate::gpu::Session>,
     index: usize,
 ) -> Result<bool, Error> {
     replay.items[index].normalize();
@@ -82,15 +95,21 @@ fn run_submit(
     }
     let started_wait = consume_wait(replay, timeline, index)?;
     if let Some(ReplayOp::GpuWritten(list)) = replay.items[index].current() {
-        return run_gpu_list(replay, timeline, recorder, channels, index, list);
+        return run_gpu_list(replay, timeline, recorder, channels, gpu, index, list);
     }
     let handles = replay.items[index].handles.clone();
-    let prefix = prefix::peek(&handles, replay.items[index].handle, replay.items[index].op, images, caps)?;
+    let prefix = prefix::peek(
+        &handles,
+        replay.items[index].handle,
+        replay.items[index].op,
+        images,
+        caps,
+    )?;
     let empty = prefix.calls.is_empty() && prefix.finished && replay.items[index].physical == 0;
     if prefix.calls.is_empty() && !empty {
         return Ok(started_wait);
     }
-    finish::commit(replay, timeline, recorder, index, prefix)?;
+    finish::commit(replay, timeline, recorder, gpu, index, prefix)?;
     Ok(true)
 }
 
@@ -116,6 +135,7 @@ fn run_gpu_list(
     timeline: &mut Timeline,
     recorder: &mut Recorder,
     channels: &mut Scheduler,
+    gpu: Option<&mut crate::gpu::Session>,
     index: usize,
     list: u64,
 ) -> Result<bool, Error> {
@@ -126,7 +146,15 @@ fn run_gpu_list(
             replay.items[index].op += 1;
             replay.items[index].normalize();
             let finished = replay.items[index].finished();
-            finish::record(replay, timeline, recorder, index, vec![Call::Words(words)], Vec::new())?;
+            finish::record(
+                replay,
+                timeline,
+                recorder,
+                gpu,
+                index,
+                vec![Call::Words(words)],
+                Vec::new(),
+            )?;
             if finished {
                 finish::retire(replay, index)?;
             }
@@ -136,5 +164,8 @@ fn run_gpu_list(
 }
 
 fn queue_identity(replay: &Replay, index: usize) -> u64 {
-    replay.items[index].queue.map(|queue| replay.queues[queue].identity).unwrap_or(0)
+    replay.items[index]
+        .queue
+        .map(|queue| replay.queues[queue].identity)
+        .unwrap_or(0)
 }
