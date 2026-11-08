@@ -399,6 +399,13 @@ name = "fs"
 version = "0.0.0"
 
 [[package]]
+name = "fsr"
+version = "0.0.0"
+dependencies = [
+ "ash",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -488,6 +495,7 @@ dependencies = [
  "kernel",
  "lifter",
  "memory",
+ "player",
  "rt-module",
 ]
 
@@ -1038,6 +1046,16 @@ name = "platform"
 version = "0.0.0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "player"
+version = "0.0.0"
+dependencies = [
+ "cfg",
+ "diag",
+ "fsr",
+ "input",
 ]
 
 [[package]]

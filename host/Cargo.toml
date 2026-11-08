@@ -14,4 +14,5 @@ host-cb = { path = "../host-cb" }
 kernel = { path = "../kernel" }
 lifter = { path = "../lifter" }
 memory = { path = "../memory" }
+player = { path = "../player" }
 rt-module = { path = "../rt-module" }

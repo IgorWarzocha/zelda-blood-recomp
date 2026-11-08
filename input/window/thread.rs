@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use sdl3_sys::events::{SDL_Event, SDL_RegisterEvents, SDL_WaitEventTimeout};
 use sdl3_sys::hints::{SDL_SetHint, SDL_HINT_APP_ID, SDL_HINT_VIDEO_ALLOW_SCREENSAVER};
 use sdl3_sys::init::{SDL_Init, SDL_INIT_VIDEO};
-use sdl3_sys::version::{SDL_GetVersion, SDL_VERSIONNUM_MAJOR, SDL_VERSIONNUM_MICRO, SDL_VERSIONNUM_MINOR};
+use sdl3_sys::version::{
+    SDL_GetVersion, SDL_VERSIONNUM_MAJOR, SDL_VERSIONNUM_MICRO, SDL_VERSIONNUM_MINOR,
+};
 use sdl3_sys::video::SDL_GetCurrentVideoDriver;
 use sdl3_sys::vulkan::SDL_Vulkan_LoadLibrary;
 
@@ -21,7 +23,11 @@ pub static CLOSED: AtomicBool = AtomicBool::new(false);
 pub fn ensure() {
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| {
-        if std::thread::Builder::new().name("window".into()).spawn(main).is_err() {
+        if std::thread::Builder::new()
+            .name("window".into())
+            .spawn(main)
+            .is_err()
+        {
             eprintln!("gfx: cannot start the window thread");
             slot::mark_video();
         }
@@ -68,5 +74,6 @@ fn main() {
             let mut keyboard = KeyboardMouse;
             keyboard.idle();
         }
+        super::hooks::tick();
     }
 }

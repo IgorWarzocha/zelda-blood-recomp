@@ -60,6 +60,7 @@ fn main() -> ExitCode {
 }
 
 fn run(dir: &Path) -> Result<(), Error> {
+    player::install();
     let modules = exefs::prepared(dir)?;
     npdm::check(dir)?;
     let layout = place::layout(&modules)?;

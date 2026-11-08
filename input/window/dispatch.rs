@@ -1,18 +1,19 @@
 //! One SDL event: keyboard first, then size, focus, and close.
 
-use sdl3_sys::events::{
-    SDL_Event, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP, SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP,
-    SDL_EVENT_MOUSE_MOTION, SDL_EVENT_QUIT, SDL_EVENT_WINDOW_CLOSE_REQUESTED, SDL_EVENT_WINDOW_DISPLAY_CHANGED,
-    SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED, SDL_EVENT_WINDOW_FOCUS_GAINED, SDL_EVENT_WINDOW_FOCUS_LOST,
-    SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED, SDL_EVENT_WINDOW_RESIZED, SDL_EVENT_WINDOW_RESTORED,
-    SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED,
-};
 use super::frame;
 use super::hooks;
 use super::thread::CLOSED;
 use super::types::Focus;
 use crate::keyboard::{self, HostEvent, KeyboardMouse, MouseButton, Scancode};
 use crate::wake;
+use sdl3_sys::events::{
+    SDL_Event, SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP,
+    SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP, SDL_EVENT_MOUSE_MOTION, SDL_EVENT_QUIT,
+    SDL_EVENT_WINDOW_CLOSE_REQUESTED, SDL_EVENT_WINDOW_DISPLAY_CHANGED,
+    SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED, SDL_EVENT_WINDOW_FOCUS_GAINED,
+    SDL_EVENT_WINDOW_FOCUS_LOST, SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED, SDL_EVENT_WINDOW_RESIZED,
+    SDL_EVENT_WINDOW_RESTORED,
+};
 
 pub fn handle_window(event: &super::types::WindowEvent) {
     use super::types::WindowEvent;
@@ -20,7 +21,12 @@ pub fn handle_window(event: &super::types::WindowEvent) {
         WindowEvent::Input(host) => {
             let mut keys = KeyboardMouse;
             keys.handle(host);
-            if let HostEvent::Key { scancode, down, repeat } = *host {
+            if let HostEvent::Key {
+                scancode,
+                down,
+                repeat,
+            } = *host
+            {
                 if down && !repeat && scancode == keyboard::f11() {
                     frame::toggle_fullscreen();
                 }
@@ -51,14 +57,22 @@ pub fn handle(event: &SDL_Event) {
     if let Some(host) = host_event(event) {
         let mut keys = KeyboardMouse;
         keys.handle(&host);
-        if let HostEvent::Key { scancode, down, repeat } = host {
+        if let HostEvent::Key {
+            scancode,
+            down,
+            repeat,
+        } = host
+        {
             if down && !repeat && scancode == keyboard::f11() {
                 frame::toggle_fullscreen();
             }
         }
     }
     let kind = event.event_type();
-    if kind == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || kind == SDL_EVENT_WINDOW_RESIZED || kind == SDL_EVENT_WINDOW_RESTORED {
+    if kind == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
+        || kind == SDL_EVENT_WINDOW_RESIZED
+        || kind == SDL_EVENT_WINDOW_RESTORED
+    {
         frame::note_geometry();
         hooks::dirty();
     } else if kind == SDL_EVENT_WINDOW_DISPLAY_CHANGED
@@ -91,11 +105,18 @@ pub fn host_event(event: &SDL_Event) -> Option<HostEvent> {
         return Some(HostEvent::MouseButton {
             button: MouseButton(button.button),
             down: kind == SDL_EVENT_MOUSE_BUTTON_DOWN,
+            x: button.x,
+            y: button.y,
         });
     }
     if kind == SDL_EVENT_MOUSE_MOTION {
         let motion = unsafe { event.motion };
-        return Some(HostEvent::MouseMotion { xrel: motion.xrel, yrel: motion.yrel });
+        return Some(HostEvent::MouseMotion {
+            x: motion.x,
+            y: motion.y,
+            xrel: motion.xrel,
+            yrel: motion.yrel,
+        });
     }
     if kind == SDL_EVENT_WINDOW_FOCUS_GAINED {
         return Some(HostEvent::FocusGained);

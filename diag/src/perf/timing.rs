@@ -43,6 +43,11 @@ impl Timing {
         self.overlay
     }
 
+    /// The menu and F10 share this. Samples already taken stay in the period.
+    pub fn set_overlay(&mut self, overlay: Overlay) {
+        self.overlay = overlay;
+    }
+
     pub const fn counts(&self) -> PerfCounts {
         self.counts
     }
