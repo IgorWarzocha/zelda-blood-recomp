@@ -5,10 +5,30 @@
 //! nor `Call`. A deferred operand is a guest source read at submit preparation.
 //! Records in the copy are 8-byte aligned; `size` counts the header and payload.
 
-/// Recorded-command operation that this scaffold does not perform yet.
+/// Failure of recording, copy lifetime, or submit preparation.
+///
+/// The C front end aborts the process for these. Callers here get the reason
+/// and the copies already published stay as they were.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
-    Unimplemented,
+    /// `EndRecording` without an open host buffer.
+    NotRecording,
+    /// The handle was never recorded, or its control memory was added again.
+    NotLive,
+    /// `CallCommands` or `CopyCommands` was given a null handle.
+    NullHandle,
+    /// The byte stream is not one `Begin` … `End` copy, or it still contains a jump.
+    Corrupt,
+    /// Deferred-bind and `WaitSync` walks refuse a call chain deeper than 16.
+    CallDepth,
+    /// `WaitSync` snapshot was null, the wrong magic, or an unknown `fenced` value.
+    InvalidSync,
+    /// Deferred push was not a 4-byte multiple inside the 256-byte root table.
+    InvalidDeferred,
+    /// The producer fence did not become visible.
+    FenceWait,
+    /// Asynchronous preparation was re-entered while a visibility wait was still running.
+    RecursivePrepare,
 }
 
 /// Guest address. On the current runtime these equal host addresses.
@@ -67,11 +87,15 @@ impl ProgramSerial {
     }
 }
 
-/// Immediate value, or a guest source read when the handle is prepared for submit.
+/// Immediate value, or a guest source re-read on every submit.
+///
+/// Deferred binds keep the handles copied at record time in `captured` and
+/// replace them when preparation reads `source`. Deferred pushes leave
+/// `captured` zero until that read: the command stores the pointer only.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operand<T> {
     Immediate(T),
-    Deferred(GuestAddr),
+    Deferred { source: GuestAddr, captured: T },
 }
 
 pub const RECORD_ALIGN: u32 = 8;
@@ -720,7 +744,7 @@ pub struct ClearBuffer {
 }
 
 /// Root-table push into constant bank 24. `compute` selects the compute pipeline.
-/// Deferred words are read into the 64-word slot at submit.
+/// A deferred source is read into `words` on every submit; the record keeps the source.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PushConstants {
     pub compute: bool,
@@ -897,28 +921,83 @@ impl Body {
     }
 }
 
-/// `true` while the handle's copy is still live.
-pub fn handle_live(_handle: CommandHandle) -> Result<bool, Error> {
-    Err(Error::Unimplemented)
+/// Sync object as `QueueSubmitCommands` snapshots it. `magic` is [`SYNC_MAGIC`].
+///
+/// `fenced` is 0 before `QueueFenceSync`, 1 after a queue fence, and 3 after a
+/// window acquire. Any other value is not a sync the command buffer can wait on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SyncState {
+    pub magic: u32,
+    pub fenced: u32,
+    pub fence: u64,
 }
 
-/// Bytes from `Begin` through `End`, or `Ok(0)` once lookup exists and the handle is dead.
-pub fn handle_bytes(_handle: CommandHandle) -> Result<u64, Error> {
-    Err(Error::Unimplemented)
+/// `sync_t.magic` (`SYNC`).
+pub const SYNC_MAGIC: u32 = u32::from_le_bytes(*b"SYNC");
+
+/// Host-record size, header included, rounded up to [`RECORD_ALIGN`].
+///
+/// `nvn_api_cmd.c` sizes a record with `rec` (`sizeof` payload) or `RECN`
+/// (counted prefix of an array). Fixed payloads are those C sizes, including
+/// tail padding. Array binds and pushes use the counted prefix, not the full
+/// reserved array.
+pub fn encoded_len(body: &Body) -> u64 {
+    let payload = match body {
+        Body::Begin | Body::End => 0,
+        Body::Jump(_)
+        | Body::Call(_)
+        | Body::ResetCounter(_)
+        | Body::WaitSync(_)
+        | Body::DepthRange(_) => 8,
+        Body::SignalEvent(_)
+        | Body::WaitEvent(_)
+        | Body::ReportCounter(_)
+        | Body::Scissor(_)
+        | Body::BindProgram(_)
+        | Body::RenderCond(_)
+        | Body::DispatchInd(_)
+        | Body::VrsPalette(_)
+        | Body::ClearDs(_)
+        | Body::SetTexPool(_)
+        | Body::SetSampPool(_)
+        | Body::BlendColor(_)
+        | Body::CopyStride(_) => 16,
+        Body::Barrier(_) | Body::PrimRestart(_) => 8,
+        Body::CopyB2B(_)
+        | Body::DrawIdxInd(_)
+        | Body::ClearBuf(_)
+        | Body::Dispatch(_)
+        | Body::ClearColor(_)
+        | Body::BindUbo(_)
+        | Body::BindSsbo(_) => 24,
+        Body::UpdateUb(update) => 16 + update.data.len() as u64,
+        Body::SetRt(_) => 240,
+        Body::Viewports(_) => 392,
+        Body::BindState(_) => 28,
+        Body::BindVattr(bind) => 8 + 4 * nonneg(bind.count),
+        Body::BindVstream(bind) => 8 + 8 * nonneg(bind.count),
+        Body::BindVbuf(bind) => 8 + 16 * nonneg(bind.count),
+        Body::BindTex(bind) | Body::BindSamp(bind) | Body::BindImg(bind) => {
+            24 + 8 * nonneg(bind.count)
+        }
+        Body::Stencil(_) | Body::Draw(_) | Body::DrawMesh(_) => 20,
+        Body::PolyOffset(_) => 12,
+        Body::DrawIdx(_) => 32,
+        Body::CopyB2T(_) | Body::CopyT2B(_) => 64,
+        Body::CopyT2T(_) => 104,
+        Body::ClearTex(_) => 72,
+        Body::DepthClamp(_)
+        | Body::RenderEnable(_)
+        | Body::RasterDiscard(_)
+        | Body::VrsMode(_)
+        | Body::GeometryMode(_) => 4,
+        Body::PushConst(push) => 24 + nonneg(push.bytes),
+        Body::DrawMeshInd(_) => 40,
+        Body::BindVrsImage(_) => 32,
+    };
+    (8 + payload + 7) & !7
 }
 
-/// How many `QueueSubmitCommands` calls have been prepared.
-pub fn submit_count() -> Result<u64, Error> {
-    Err(Error::Unimplemented)
-}
-
-/// Resolve deferred binds and pushes for these handles before replay.
-pub fn submit_prepare(_handles: &[CommandHandle]) -> Result<(), Error> {
-    Err(Error::Unimplemented)
-}
-
-/// Like [`submit_prepare`], returning the handles replay should use.
-/// A still-queued submission can force a clone that keeps its own deferred operands.
-pub fn submit_prepare_async(_handles: &[CommandHandle]) -> Result<Vec<CommandHandle>, Error> {
-    Err(Error::Unimplemented)
+fn nonneg(count: i32) -> u64 {
+    u64::from(u32::try_from(count).unwrap_or(0))
 }
