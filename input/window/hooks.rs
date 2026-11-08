@@ -14,7 +14,12 @@ pub struct Presenter {
 
 impl Default for Presenter {
     fn default() -> Self {
-        Self { dirty: noop, focus: noop_focus, closed: noop, refresh: noop_hz }
+        Self {
+            dirty: noop,
+            focus: noop_focus,
+            closed: noop,
+            refresh: noop_hz,
+        }
     }
 }
 
@@ -47,9 +52,28 @@ pub fn refresh(hz: f64) {
     (lock().refresh)(hz);
 }
 
+/// The window thread calls this once around each event wait. Not a presented frame.
+pub fn set_tick(tick: fn()) {
+    *tick_slot() = tick;
+}
+
+pub fn tick() {
+    (tick_slot())();
+}
+
+fn tick_slot() -> std::sync::MutexGuard<'static, fn()> {
+    static TICK: OnceLock<Mutex<fn()>> = OnceLock::new();
+    TICK.get_or_init(|| Mutex::new(noop))
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
 static DIRTY: AtomicBool = AtomicBool::new(false);
 
 fn lock() -> std::sync::MutexGuard<'static, Presenter> {
     static HOOKS: OnceLock<Mutex<Presenter>> = OnceLock::new();
-    HOOKS.get_or_init(|| Mutex::new(Presenter::default())).lock().unwrap_or_else(|err| err.into_inner())
+    HOOKS
+        .get_or_init(|| Mutex::new(Presenter::default()))
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
 }

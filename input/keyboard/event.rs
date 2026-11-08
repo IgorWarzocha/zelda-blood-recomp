@@ -28,9 +28,23 @@ pub enum CursorHold {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HostEvent {
-    Key { scancode: Scancode, down: bool, repeat: bool },
-    MouseButton { button: MouseButton, down: bool },
-    MouseMotion { xrel: f32, yrel: f32 },
+    Key {
+        scancode: Scancode,
+        down: bool,
+        repeat: bool,
+    },
+    MouseButton {
+        button: MouseButton,
+        down: bool,
+        x: f32,
+        y: f32,
+    },
+    MouseMotion {
+        x: f32,
+        y: f32,
+        xrel: f32,
+        yrel: f32,
+    },
     FocusGained,
     FocusLost,
 }

@@ -5,20 +5,30 @@ use super::bits::{NpadButtons, Stick};
 use super::model::ChordLatch;
 
 /// True on the poll both go down. Clears those bits while the chord is latched.
-/// An open menu forces a neutral pad.
-pub fn menu_gate(held: &mut ChordLatch, menu_open: bool, buttons: &mut NpadButtons, sticks: &mut [Stick; 2]) -> bool {
-    let edge = chord(held, buttons, NpadButtons::bit(Action::Minus).union(NpadButtons::bit(Action::Plus)));
-    if menu_open {
-        *buttons = NpadButtons(0);
-        sticks[0] = Stick::NEUTRAL;
-        sticks[1] = Stick::NEUTRAL;
-    }
-    edge
+///
+/// The game poll drops the whole sample while the menu is open. This leaves the
+/// pad intact so the menu can read it.
+pub fn menu_gate(
+    held: &mut ChordLatch,
+    menu_open: bool,
+    buttons: &mut NpadButtons,
+    sticks: &mut [Stick; 2],
+) -> bool {
+    let _ = (menu_open, sticks);
+    chord(
+        held,
+        buttons,
+        NpadButtons::bit(Action::Minus).union(NpadButtons::bit(Action::Plus)),
+    )
 }
 
 /// The game sees neither click while the chord is held.
 pub fn overlay_gate(held: &mut ChordLatch, buttons: &mut NpadButtons) -> bool {
-    chord(held, buttons, NpadButtons::bit(Action::StickL).union(NpadButtons::bit(Action::StickR)))
+    chord(
+        held,
+        buttons,
+        NpadButtons::bit(Action::StickL).union(NpadButtons::bit(Action::StickR)),
+    )
 }
 
 fn chord(held: &mut ChordLatch, buttons: &mut NpadButtons, combo: NpadButtons) -> bool {

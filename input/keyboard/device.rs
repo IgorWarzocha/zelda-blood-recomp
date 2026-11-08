@@ -11,6 +11,9 @@ pub struct Keys {
     pub(in crate::keyboard) held: [bool; KEY_COUNT],
     pub escape: bool,
     pub flight: bool,
+    pub f1: bool,
+    pub f10: bool,
+    pub pointer: (f32, f32),
     pub focused: bool,
     pub mouse: MouseCounts,
     pub rem_x: f32,
@@ -29,6 +32,9 @@ impl Keys {
             held: [false; KEY_COUNT],
             escape: false,
             flight: false,
+            f1: false,
+            f10: false,
+            pointer: (0.0, 0.0),
             focused: false,
             mouse: MouseCounts::default(),
             rem_x: 0.0,
@@ -54,9 +60,13 @@ impl Keys {
 
     pub fn handle(&mut self, event: &HostEvent) {
         match *event {
-            HostEvent::Key { scancode, down, repeat } => self.key(scancode, down, repeat),
-            HostEvent::MouseButton { button, down } => self.button(button, down),
-            HostEvent::MouseMotion { xrel, yrel } => self.motion(xrel, yrel),
+            HostEvent::Key {
+                scancode,
+                down,
+                repeat,
+            } => self.key(scancode, down, repeat),
+            HostEvent::MouseButton { button, down, x, y } => self.button(button, down, x, y),
+            HostEvent::MouseMotion { x, y, xrel, yrel } => self.motion(x, y, xrel, yrel),
             HostEvent::FocusGained => {
                 self.focused = true;
                 view::set_focus(Some(true));
@@ -105,13 +115,20 @@ impl Keys {
         if scancode == scancode::flight() {
             self.flight = down;
         }
+        if scancode == scancode::f1() {
+            self.f1 = down;
+        }
+        if scancode == scancode::f10() {
+            self.f10 = down;
+        }
         let key = key_of(scancode);
         if key != KeyId::NONE {
             self.held[key.index()] = down;
         }
     }
 
-    fn button(&mut self, button: MouseButton, down: bool) {
+    fn button(&mut self, button: MouseButton, down: bool, x: f32, y: f32) {
+        self.pointer = (x, y);
         if let Some(key) = mouse_key(button) {
             self.held[key.index()] = down;
         }
@@ -120,7 +137,8 @@ impl Keys {
         }
     }
 
-    fn motion(&mut self, xrel: f32, yrel: f32) {
+    fn motion(&mut self, x: f32, y: f32, xrel: f32, yrel: f32) {
+        self.pointer = (x, y);
         if !self.captured {
             return;
         }
@@ -140,6 +158,8 @@ impl Keys {
         self.held = [false; KEY_COUNT];
         self.escape = false;
         self.flight = false;
+        self.f1 = false;
+        self.f10 = false;
         view::set_focus(Some(false));
     }
 }
@@ -157,7 +177,9 @@ fn mouse_key(button: MouseButton) -> Option<KeyId> {
 
 pub fn shared() -> std::sync::MutexGuard<'static, Keys> {
     static KEYS: OnceLock<Mutex<Keys>> = OnceLock::new();
-    KEYS.get_or_init(|| Mutex::new(Keys::new())).lock().unwrap_or_else(|err| err.into_inner())
+    KEYS.get_or_init(|| Mutex::new(Keys::new()))
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
 }
 
 pub fn install_relative(set: fn(bool) -> bool) {

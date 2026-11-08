@@ -1,0 +1,35 @@
+//! FidelityFX Super Resolution 4.1.1 INT8, carried from `runtime/vk_fsr411.cpp`.
+//!
+//! [`Upscaler::open`] is the step that needs the Radeon 9070 XT. It refuses every
+//! other device before it enables FSR features, and it never presents a frame.
+//! Pass shaders and `initializer.bin` are loaded from the asset directory
+//! (`t1080_m0`, `t1080_m1`, `t2160_m0`, `t2160_m1`). Those captured weights are
+//! not distributed with this crate.
+
+mod assets;
+mod constants;
+mod device;
+mod error;
+mod facts;
+mod passes;
+mod record;
+mod reflect;
+mod scene;
+
+pub use assets::{asset_set, load};
+pub use device::Upscaler;
+pub use error::Error;
+pub use facts::{missing, Facts, REQUIRED};
+pub use passes::dispatch_groups;
+pub use passes::PASSES;
+pub use record::Frame;
+pub use scene::{camera_cut, inverse_clip, jitter, validate, Camera};
+
+/// What the desktop asks [`Upscaler::open`] to build. No device is created here.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Request {
+    pub assets: std::path::PathBuf,
+    pub ultra_performance: bool,
+    pub output_width: u32,
+    pub output_height: u32,
+}

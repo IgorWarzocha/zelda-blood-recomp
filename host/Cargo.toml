@@ -9,4 +9,5 @@ description = "Places and seals a prepared ExeFS of main, subsdk0, and sdk."
 
 [dependencies]
 lifter = { path = "../lifter" }
+player = { path = "../player" }
 rt-module = { path = "../rt-module" }

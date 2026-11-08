@@ -52,6 +52,21 @@ impl KeyboardMouse {
         shared().escape
     }
 
+    /// F1 opens the menu. It is not a [`KeyId`].
+    pub fn f1_down(&self) -> bool {
+        shared().f1
+    }
+
+    /// F10 cycles the performance overlay. It is not a [`KeyId`].
+    pub fn f10_down(&self) -> bool {
+        shared().f10
+    }
+
+    /// Last absolute pointer position in window pixels.
+    pub fn pointer(&self) -> (f32, f32) {
+        shared().pointer
+    }
+
     pub fn captured(&self) -> bool {
         shared().captured
     }

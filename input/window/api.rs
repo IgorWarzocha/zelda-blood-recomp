@@ -15,6 +15,11 @@ use sdl3_sys::video::SDL_Window;
 pub struct GameWindow;
 
 impl GameWindow {
+    /// The window [`Self::open`] started. Does not start video or present a frame.
+    pub fn attached() -> Self {
+        Self
+    }
+
     pub fn open() -> Self {
         thread::ensure();
         if VIDEO_OK.load(Ordering::Acquire) && slot::window_ptr() == 0 {
@@ -41,7 +46,9 @@ impl GameWindow {
     }
 
     pub fn resize(&self, size: ClientSize) {
-        slot::call((), move || frame::set_pixel_size(raw(), size.width, size.height));
+        slot::call((), move || {
+            frame::set_pixel_size(raw(), size.width, size.height)
+        });
     }
 
     pub fn monitor_size(&self) -> Option<ClientSize> {
@@ -53,10 +60,19 @@ impl GameWindow {
     }
 
     pub fn instance_extensions(&self) -> &'static [&'static str] {
-        if VIDEO_OK.load(Ordering::Acquire) { surface::extensions() } else { &[] }
+        if VIDEO_OK.load(Ordering::Acquire) {
+            surface::extensions()
+        } else {
+            &[]
+        }
     }
 
-    pub fn queue_family_can_present(&self, instance: GraphicsPtr, device: GraphicsPtr, queue_family: u32) -> bool {
+    pub fn queue_family_can_present(
+        &self,
+        instance: GraphicsPtr,
+        device: GraphicsPtr,
+        queue_family: u32,
+    ) -> bool {
         VIDEO_OK.load(Ordering::Acquire) && surface::can_present(instance, device, queue_family)
     }
 

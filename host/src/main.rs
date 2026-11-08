@@ -41,6 +41,7 @@ fn main() -> ExitCode {
 }
 
 fn run(dir: &Path) -> Result<(), Error> {
+    player::install();
     let modules = exefs::prepared(dir)?;
     let layout = place::layout(&modules)?;
     let loaded = rt_module::load(dir, &layout, rt_module::RelocationBindings::NONE)?;
