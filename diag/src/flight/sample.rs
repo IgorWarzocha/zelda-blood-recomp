@@ -1,14 +1,26 @@
-//! Recent-present ring from `runtime/flight.c`.
-//!
-//! A record is one present: interval, render-thread waits, and event counts.
-//! Thumbnails are 320 by 180 RGBA. Writing a dump is not wired.
+//! Present samples, ring capacity, and dump triggers.
 
 use crate::perf::{PerfCounts, WAIT_KINDS};
-use crate::{Error, HostNanos, PresentFrame};
+use crate::{HostNanos, PresentFrame};
 
 pub const THUMB_WIDTH: u32 = 320;
 pub const THUMB_HEIGHT: u32 = 180;
 pub const THUMB_RGBA_BYTES: usize = (THUMB_WIDTH as usize) * (THUMB_HEIGHT as usize) * 4;
+
+/// Presents named ahead of time. `TOTK_FLIGHT_AT` keeps this many.
+pub const AT_FRAME_CAP: usize = 16;
+
+/// Presents kept after a trigger, unless the ring is shorter (`FLIGHT_POST`).
+pub const POST_PRESENTS: u64 = 30;
+
+/// Minimum gap between accepted spike triggers.
+pub const SPIKE_GAP: HostNanos = HostNanos::new(10_000_000_000);
+
+/// Default spike threshold: 100 ms. Zero turns the spike trigger off.
+pub const DEFAULT_SPIKE: HostNanos = HostNanos::new(100_000_000);
+
+/// Spike triggers wait until this many records have been stored.
+pub const SPIKE_ARM_RECORDS: u64 = 30;
 
 /// Ring length accepted by `flight_init`: 64 to 7200 presents, default 600.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -32,7 +44,19 @@ impl RingCapacity {
     }
 }
 
-/// Why a ring dump was asked for. The dump itself is not wired.
+/// How many presents after the trigger frame are included before the snapshot.
+///
+/// `flight.c` uses `min(FLIGHT_POST, ring_len / 4)`.
+pub const fn aftermath(capacity: RingCapacity) -> u64 {
+    let quarter = u64::from(capacity.get()) / 4;
+    if POST_PRESENTS < quarter {
+        POST_PRESENTS
+    } else {
+        quarter
+    }
+}
+
+/// Why a ring dump was asked for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Trigger {
     /// Operator request while the game window has focus.
@@ -44,6 +68,9 @@ pub enum Trigger {
 }
 
 /// One present stored in the ring.
+///
+/// `counts` are this present's increments, the differences `flight_frame` stores,
+/// not the running totals those differences come from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Sample {
     pub frame: PresentFrame,
@@ -61,32 +88,13 @@ pub struct Sample {
     pub counts: PerfCounts,
 }
 
-/// Capacity of the ring. `record` and thumbnail reads do not store or copy yet.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub struct Recorder {
-    capacity: RingCapacity,
-}
-
-impl Recorder {
-    pub const fn new(capacity: RingCapacity) -> Self {
-        Self { capacity }
-    }
-
-    pub const fn capacity(self) -> RingCapacity {
-        self.capacity
-    }
-
-    pub const fn record(self, sample: Sample) -> Result<Self, Error> {
-        let _sample = (self.capacity, sample);
-        Err(Error::Unimplemented)
-    }
-
-    /// `rgba` is the destination for `THUMB_RGBA_BYTES` of tightly packed RGBA.
-    /// The stub does not write it.
-    pub fn read_thumbnail(self, frame: PresentFrame, rgba: &mut [u8]) -> Result<(), Error> {
-        let _read = (self.capacity, frame, rgba.len());
-        Err(Error::Unimplemented)
-    }
+/// In-memory snapshot of the ring when a trigger's aftermath has been recorded.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FlightDump {
+    pub why: Trigger,
+    pub trigger_frame: PresentFrame,
+    pub trigger_interval: HostNanos,
+    pub samples: Vec<Sample>,
 }
 
 #[cfg(test)]
@@ -105,5 +113,13 @@ mod tests {
     #[test]
     fn thumbnail_byte_count_is_320_by_180_rgba() {
         assert_eq!(THUMB_RGBA_BYTES, 320 * 180 * 4);
+    }
+
+    #[test]
+    fn aftermath_is_thirty_presents_or_a_quarter_of_a_short_ring() {
+        let short = RingCapacity::new(64).unwrap();
+        let normal = RingCapacity::new(600).unwrap();
+        assert_eq!(aftermath(short), 16);
+        assert_eq!(aftermath(normal), POST_PRESENTS);
     }
 }
