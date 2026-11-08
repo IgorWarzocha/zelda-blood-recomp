@@ -59,6 +59,9 @@ pub(crate) fn eval(cpu: *mut cpu::Cpu, expr: &str) -> Option<u64> {
         let amount = eval(cpu, amount.trim())? & 31;
         return Some(u64::from(value.rotate_right(amount as u32)));
     }
+    if let Some(value) = timer(expr) {
+        return Some(value);
+    }
     if let Some((name, args)) = call(expr) {
         return helper(cpu, name, args);
     }
@@ -99,6 +102,14 @@ pub(crate) fn eval(cpu: *mut cpu::Cpu, expr: &str) -> Option<u64> {
         return Some(unsafe { (*cpu).x[index] });
     }
     crate::lifted_op::number(expr)
+}
+
+fn timer(expr: &str) -> Option<u64> {
+    match expr {
+        "rt_ticks()" => Some(crate::ticks::now()),
+        "rt_tick_hz()" => Some(crate::ticks::HZ),
+        _ => None,
+    }
 }
 
 fn helper(cpu: *mut cpu::Cpu, name: &str, args: &str) -> Option<u64> {

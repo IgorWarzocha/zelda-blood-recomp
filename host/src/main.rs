@@ -40,6 +40,7 @@ mod query_svc;
 mod report;
 mod schedule;
 mod sync_request;
+mod ticks;
 
 #[cfg(test)]
 #[allow(unsafe_code)]
