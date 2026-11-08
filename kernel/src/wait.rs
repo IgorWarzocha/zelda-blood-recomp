@@ -1,0 +1,148 @@
+//! Wait list. Wake order is the lowest raw priority, then the smallest `seq`.
+//!
+//! `ns == 0` times out without releasing the core. Any other wait releases it first.
+
+use crate::id::{KernelError, KernelResult, ThreadId};
+use crate::id::WaitKind;
+use crate::phase::{After, Finish, Phase};
+use crate::thread::SchedState;
+
+pub(crate) enum WaitStart {
+    Ready(u32),
+    Parked,
+}
+
+impl crate::Kernel {
+    pub(crate) fn pick(&self, kind: WaitKind, value: u64) -> Option<ThreadId> {
+        let mut best: Option<(u8, u64, ThreadId)> = None;
+        for thread in &self.threads.threads {
+            if thread.phase != Phase::Blocked || thread.wait.kind != kind {
+                continue;
+            }
+            let field = if kind == WaitKind::Condvar { thread.wait.key } else { thread.wait.address };
+            if field != value {
+                continue;
+            }
+            let prio = thread.priority.raw();
+            let win = match best {
+                None => true,
+                Some((best_prio, best_seq, _)) => {
+                    prio < best_prio || (prio == best_prio && thread.wait.seq < best_seq)
+                }
+            };
+            if win {
+                best = Some((prio, thread.wait.seq, thread.id));
+            }
+        }
+        best.map(|(_, _, id)| id)
+    }
+
+    pub(crate) fn park_result(&mut self, id: ThreadId, code: u32) -> Result<(), KernelError> {
+        let sync = self.thread(id)?.sync.is_some();
+        self.thread_mut(id)?.after = if sync {
+            After::Sync(code)
+        } else {
+            After::Finish(Finish::x0(u64::from(code)))
+        };
+        Ok(())
+    }
+
+    pub(crate) fn wake(&mut self, id: ThreadId, result: u32) -> Result<(), KernelError> {
+        if self.thread(id)?.phase != Phase::Blocked {
+            return Ok(());
+        }
+        let waker = self
+            .acting
+            .and_then(|actor| self.threads.get(actor).map(|thread| thread.handle.raw()))
+            .unwrap_or(0);
+        {
+            let thread = self.thread_mut(id)?;
+            thread.wait.kind = WaitKind::None;
+            thread.woke = true;
+            thread.wait.result = result;
+            thread.waker = waker;
+            thread.phase = Phase::NeedsCore;
+            thread.deadline = None;
+        }
+        self.park_result(id, result)
+    }
+
+    pub(crate) fn begin_wait(&mut self, id: ThreadId, kind: WaitKind, ns: i64) -> Result<WaitStart, KernelError> {
+        if ns == 0 {
+            return Ok(WaitStart::Ready(KernelResult::Timeout.code()));
+        }
+        self.core_put(id)?;
+        let deadline = deadline(self.now_ns, ns);
+        if let Some(end) = deadline {
+            if self.now_ns >= end {
+                return self.finish_timeout(id);
+            }
+        }
+        let seq = self.bump_seq();
+        {
+            let thread = self.thread_mut(id)?;
+            thread.phase = Phase::Blocked;
+            thread.sched = sched_of(kind);
+            thread.wait.kind = kind;
+            thread.wait.seq = seq;
+            thread.woke = false;
+            thread.waker = 0;
+            thread.deadline = deadline;
+            thread.after = After::None;
+        }
+        Ok(WaitStart::Parked)
+    }
+
+    fn finish_timeout(&mut self, id: ThreadId) -> Result<WaitStart, KernelError> {
+        let code = KernelResult::Timeout.code();
+        if self.core_take(id)? {
+            return Ok(WaitStart::Ready(code));
+        }
+        self.park_result(id, code)?;
+        Ok(WaitStart::Parked)
+    }
+
+    pub(crate) fn expire_waits(&mut self) -> Result<(), KernelError> {
+        let now = self.now_ns;
+        let due: Vec<ThreadId> = self
+            .threads
+            .threads
+            .iter()
+            .filter(|thread| {
+                thread.phase == Phase::Blocked && thread.deadline.is_some_and(|end| now >= end)
+            })
+            .map(|thread| thread.id)
+            .collect();
+        for id in due {
+            self.timeout_wait(id)?;
+        }
+        Ok(())
+    }
+
+    fn timeout_wait(&mut self, id: ThreadId) -> Result<(), KernelError> {
+        let code = KernelResult::Timeout.code();
+        {
+            let thread = self.thread_mut(id)?;
+            thread.wait.kind = WaitKind::None;
+            thread.phase = Phase::NeedsCore;
+            thread.deadline = None;
+        }
+        self.park_result(id, code)
+    }
+}
+
+fn deadline(now: u64, ns: i64) -> Option<u64> {
+    if ns < 0 {
+        return None;
+    }
+    now.checked_add(ns as u64)
+}
+
+fn sched_of(kind: WaitKind) -> SchedState {
+    match kind {
+        WaitKind::Lock => SchedState::Lock,
+        WaitKind::Condvar => SchedState::Condvar,
+        WaitKind::Address => SchedState::Address,
+        WaitKind::Sync | WaitKind::None => SchedState::Sync,
+    }
+}

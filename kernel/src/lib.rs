@@ -1,40 +1,87 @@
 //! Guest threads, virtual-core scheduling, and supervisor calls.
 //!
-//! [`Kernel::new`] builds an empty handle table, thread set, and virtual-core
-//! map. Scheduling, waits, fiber switches, and SVC effects return
-//! [`KernelError::Unimplemented`].
-//!
-//! [`svc::classify`] names each immediate this entry owns: kernel calls,
-//! memory and IPC calls routed onward, process entry calls, and the named
-//! rejects from `svc.c`.
+//! One [`Kernel`] value is the C kernel lock. Wake order is the lowest priority value,
+//! then the earliest waiter. [`Kernel::call_svc`] checkpoints, runs the body, and parks
+//! the caller when the C call would wait.
 
+#![forbid(unsafe_code)]
+
+mod address;
+mod away;
+mod close;
 pub mod core;
+mod coresched;
+mod drive;
+mod entry;
+mod event;
+mod fiber;
+mod guestmem;
+mod handle;
+mod hostsvc;
+mod object_id;
 pub mod id;
+mod life;
+mod lookup;
+mod lock;
+mod phase;
+mod preempt;
+mod query;
+mod spawn;
+mod step;
 pub mod svc;
+mod svc_owner;
+mod syncwait;
 pub mod thread;
+mod thread_svc;
+mod wait;
 
-pub use core::{CoreGate, CoreMaskUpdate, CoreStats, PreemptMode, VirtualCores};
+pub use crate::core::{CoreGate, CoreMaskUpdate, CoreStats, IdealCoreArg, PreemptMode, VirtualCores};
+pub use fiber::{Fiber, FiberInit, FiberState, FiberTable};
+pub use phase::FiberRegs;
+pub use handle::{EventEnd, Handle, HandleKind, HandleObject, HandleTable};
+pub use hostsvc::LayoutInfo;
 pub use id::{
-    AffinityMask, CoreId, CreateCore, EventEnd, EventId, FiberId, Handle, HandleKind, HandleObject,
-    HandleTable, KernelError, KernelResult, Priority, SessionId, ThreadId, TransferMemoryId,
-    WaitKind,
+    AffinityMask, CoreId, CreateCore, EventId, Fault, FiberId, KernelError, KernelResult, Priority,
+    SessionId, ThreadId, TransferMemoryId, WaitKind, CORE_COUNT, CORE_MASK, FIRST_THREAD_ID,
+    HANDLE_CAP, PRIORITY_MASK, PRIORITY_MAX, PRIORITY_MIN, WAITERS_BIT,
 };
-pub use svc::{classify, Registers, Svc, SvcOwner};
+pub use phase::Phase;
+pub use query::{clip_main_stack, overlaps_main_stack, QueryView};
+pub use step::{Stop, SvcStep};
+pub use svc::{classify, known, Registers, Svc, SvcHandled, SvcOwner};
 pub use thread::{
-    AddressSignal, AddressWait, Fiber, FiberInit, FiberState, FiberTable, GuestSpan, GuestThread,
-    SchedState, ThreadPrefix, ThreadSet, ThreadStateQuery, Wait,
+    AddressSignal, AddressWait, CreateThreadArgs, GuestSpan, GuestThread, ProbeHooks, SchedState,
+    ThreadPrefix, ThreadSet, ThreadStateQuery, Wait, HOST_STACK_BYTES, MAIN_STACK_BYTES,
+    SYM_FINALIZE_FIBER, SYM_GET_CURRENT_FIBER, SYM_INITIALIZE_FIBER, SYM_SWITCH_TO_FIBER,
+    THREAD_OBJECT_BYTES, TLR_BYTES, TLR_DISABLE_COUNT, TLR_HANDLE, TLR_INTERRUPT_FLAG,
+    TLR_THREAD_OBJECT, TLS_BYTES, WAIT_SYNC_MAX,
 };
 
 /// Handle table, guest threads, fibers, and virtual cores.
-///
-/// The C kernel keeps these behind one mutex. One `Kernel` value is that owner.
 #[derive(Clone, Debug)]
 pub struct Kernel {
     pub threads: ThreadSet,
     pub cores: VirtualCores,
     pub handles: HandleTable,
     pub fibers: FiberTable,
-    pub probes: thread::ProbeHooks,
+    pub probes: ProbeHooks,
+    pub(crate) words: guestmem::GuestWords,
+    pub(crate) now_ns: u64,
+    pub(crate) seq: u64,
+    pub(crate) acting: Option<ThreadId>,
+    pub(crate) host_track: bool,
+    pub(crate) bump: u64,
+    pub(crate) events: Vec<event::EventRec>,
+    pub(crate) next_event: u64,
+    pub(crate) process_exit: Option<u32>,
+    pub(crate) entropy: u64,
+    pub(crate) exception_page: Option<u64>,
+    pub(crate) layout: Option<LayoutInfo>,
+    pub(crate) debug_text: Vec<Vec<u8>>,
+    pub(crate) ipc_closed: Vec<close::IpcClosed>,
+    pub(crate) last_break: Option<(u64, u32)>,
+    pub(crate) spin_on: bool,
+    pub(crate) spin_handoff_ns: u64,
 }
 
 impl Kernel {
@@ -44,18 +91,33 @@ impl Kernel {
             cores: VirtualCores::new(),
             handles: HandleTable::new(),
             fibers: FiberTable::new(),
-            probes: thread::ProbeHooks::default(),
+            probes: ProbeHooks::default(),
+            words: guestmem::GuestWords::new(),
+            now_ns: 0,
+            seq: 0,
+            acting: None,
+            host_track: false,
+            bump: life::KERNEL_BASE,
+            events: Vec::new(),
+            next_event: 1,
+            process_exit: None,
+            entropy: 0,
+            exception_page: None,
+            layout: None,
+            debug_text: Vec::new(),
+            ipc_closed: Vec::new(),
+            last_break: None,
+            spin_on: true,
+            spin_handoff_ns: 50_000,
         }
     }
 
-    /// SVC entry. The immediate is classified and then left unimplemented.
-    pub fn call_svc(
-        &mut self,
-        imm: u32,
-        regs: &mut Registers,
-    ) -> Result<svc::SvcHandled, KernelError> {
-        let _ = self;
-        svc::dispatch(imm, regs)
+    pub fn now(&self) -> u64 {
+        self.now_ns
+    }
+
+    pub fn threads_created(&self) -> u64 {
+        self.threads.created
     }
 }
 
@@ -66,19 +128,22 @@ impl Default for Kernel {
 }
 
 #[cfg(test)]
-mod tests {
+mod tests;
+
+#[cfg(test)]
+mod kernel_tests {
     use super::*;
 
     #[test]
     fn new_kernel_is_empty() {
         let kernel = Kernel::new();
         assert!(kernel.threads.threads.is_empty());
-        assert!(kernel.threads.wait.is_empty());
-        assert_eq!(kernel.threads.next_id.raw(), id::FIRST_THREAD_ID);
-        assert_eq!(kernel.cores.owners.len(), id::CORE_COUNT);
+        assert_eq!(kernel.threads.next_id.raw(), FIRST_THREAD_ID);
+        assert_eq!(kernel.cores.owners.len(), CORE_COUNT);
         assert!(kernel.cores.owners.iter().all(Option::is_none));
+        assert!(kernel.cores.wait.is_empty());
         assert_eq!(kernel.cores.stats().held_now, 0);
-        assert_eq!(kernel.handles.capacity(), id::HANDLE_CAP);
+        assert_eq!(kernel.handles.capacity(), HANDLE_CAP);
         assert!(kernel.fibers.fibers.is_empty());
         assert!(!kernel.probes.condvar_old_order);
     }
