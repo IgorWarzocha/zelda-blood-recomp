@@ -1,8 +1,8 @@
-//! Host entry for a prepared ExeFS directory.
+//! Host entry for a prepared ExeFS, its RomFS, and FSR 4.1.1 assets.
 //!
 //! The lifter assigns bases. `rt-module` relocates and seals `main`, `subsdk0`,
-//! and `sdk`. This process maps those images, schedules the main thread, and
-//! calls `nn::init::Start`, which runs `DT_INIT` and then `nnMain`.
+//! and `sdk`. This process loads the RomFS, builds the FSR device, maps those
+//! images, schedules the main thread, and calls `nn::init::Start`.
 
 #![deny(unsafe_code)]
 
@@ -11,6 +11,7 @@ mod active;
 mod args;
 mod boot;
 mod callbacks;
+mod content;
 #[allow(unsafe_code)]
 mod ctors;
 #[allow(unsafe_code)]
@@ -30,6 +31,7 @@ mod schedule;
 #[allow(unsafe_code)]
 mod entry_test;
 
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -41,7 +43,7 @@ fn main() -> ExitCode {
             print!("{}", args::USAGE);
             ExitCode::SUCCESS
         }
-        Ok(args::Command::Exefs(dir)) => match run(&dir) {
+        Ok(args::Command::Launch { exefs, romfs, fsr }) => match run(&exefs, &romfs, &fsr) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("host: {err}");
@@ -59,15 +61,35 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(dir: &Path) -> Result<(), Error> {
+fn run(exefs: &Path, romfs: &Path, fsr_assets: &Path) -> Result<(), Error> {
     player::install();
-    let modules = exefs::prepared(dir)?;
-    npdm::check(dir)?;
+    let ready = content::Ready::open(romfs, fsr_assets)?;
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "romfs {} files from {}",
+        ready.rom_files(),
+        romfs.display()
+    )
+    .map_err(|err| Error::Report(err.to_string()))?;
+    writeln!(
+        out,
+        "fsr {} {} {}",
+        ready.device(),
+        ready.asset_set(),
+        fsr_assets.display()
+    )
+    .map_err(|err| Error::Report(err.to_string()))?;
+    out.flush().map_err(|err| Error::Report(err.to_string()))?;
+    drop(out);
+    let modules = exefs::prepared(exefs)?;
+    npdm::check(exefs)?;
     let layout = place::layout(&modules)?;
     let (loaded, symbols) =
-        rt_module::load_symbols(dir, &layout, rt_module::RelocationBindings::NONE)?;
+        rt_module::load_symbols(exefs, &layout, rt_module::RelocationBindings::NONE)?;
     let mut progress = report::Progress::default();
     let result = boot::run(&loaded, &symbols, &mut progress);
-    report::write(&mut std::io::stdout(), dir, &loaded, &progress)?;
+    report::write(&mut io::stdout(), exefs, &loaded, &progress)?;
+    drop(ready);
     result
 }

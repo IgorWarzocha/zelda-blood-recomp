@@ -5,10 +5,12 @@ edition = "2021"
 rust-version = "1.77"
 publish = false
 license = "GPL-3.0-or-later"
-description = "Maps a prepared ExeFS, schedules the main thread, and enters nnMain."
+description = "Maps a prepared ExeFS and RomFS, builds FSR 4.1.1, and enters nnMain."
 
 [dependencies]
 cpu = { path = "../cpu" }
+fs = { path = "../fs" }
+fsr = { path = "../fsr" }
 guest-fn = { path = "../guest-fn" }
 host-cb = { path = "../host-cb" }
 kernel = { path = "../kernel" }

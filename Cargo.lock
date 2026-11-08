@@ -490,6 +490,8 @@ name = "host"
 version = "0.0.0"
 dependencies = [
  "cpu",
+ "fs",
+ "fsr",
  "guest-fn",
  "host-cb",
  "kernel",
