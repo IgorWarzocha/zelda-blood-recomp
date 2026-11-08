@@ -1,9 +1,10 @@
 //! Directory listings, append checks, cache indexes, and unfollowed links.
 
 use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixListener;
 
 use crate::test_tmp::Scratch;
-use crate::{AccountUid, CallError, DirectoryMode, FsResult, OpenMode};
+use crate::{AccountUid, CallError, DirectoryMode, EntryKind, FsResult, OpenMode};
 
 use super::HostFs;
 
@@ -33,6 +34,28 @@ fn append_is_required_to_grow_a_file() {
 }
 
 #[test]
+fn create_file_checks_the_path_before_the_size() {
+    let scratch = Scratch::new();
+    let mut host = host(&scratch);
+    assert_eq!(
+        host.create_file("temp:file", -1),
+        Err(CallError::Guest(FsResult::INVALID_PATH))
+    );
+    assert_eq!(
+        host.create_file("temp:/../x", -1),
+        Err(CallError::Guest(FsResult::INVALID_PATH))
+    );
+    assert_eq!(
+        host.create_file("temp:/a", -1),
+        Err(CallError::Guest(FsResult::INVALID_ARGUMENT))
+    );
+    assert_eq!(
+        host.open_file("temp:/a", OpenMode::READ),
+        Err(CallError::Guest(FsResult::PATH_NOT_FOUND))
+    );
+}
+
+#[test]
 fn directory_reads_honor_the_cursor_and_the_mode() {
     let scratch = Scratch::new();
     let mut host = host(&scratch);
@@ -50,6 +73,49 @@ fn directory_reads_honor_the_cursor_and_the_mode() {
         .open_directory("temp:/d", DirectoryMode::FILES)
         .unwrap();
     assert_eq!(host.directory_count(files).unwrap(), 1);
+}
+
+#[test]
+fn directory_snapshot_lists_a_symlink_as_a_sizeless_file() {
+    let scratch = Scratch::new();
+    let mut host = host(&scratch);
+    host.create_directory("temp:/d").unwrap();
+    host.create_file("temp:/d/f", 4).unwrap();
+    host.create_directory("temp:/d/sub").unwrap();
+    symlink("somewhere", scratch.path().join("temp/d/link")).unwrap();
+    let files = host
+        .open_directory("temp:/d", DirectoryMode::FILES)
+        .unwrap();
+    let mut listed = host.read_directory(files, 10).unwrap();
+    listed.sort_by(|left, right| left.name_bytes().cmp(right.name_bytes()));
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].name_bytes(), b"f");
+    assert_eq!(listed[0].kind, EntryKind::File);
+    assert_eq!(listed[0].size, 4);
+    assert_eq!(listed[1].name_bytes(), b"link");
+    assert_eq!(listed[1].kind, EntryKind::File);
+    assert_eq!(listed[1].size, 0);
+    host.close_directory(files).unwrap();
+    let dirs = host
+        .open_directory("temp:/d", DirectoryMode::DIRECTORIES)
+        .unwrap();
+    let found = host.read_directory(dirs, 10).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].name_bytes(), b"sub");
+    assert_eq!(found[0].kind, EntryKind::Directory);
+    assert_eq!(found[0].size, 0);
+}
+
+#[test]
+fn a_socket_is_not_an_openable_file() {
+    let scratch = Scratch::new();
+    let mut host = host(&scratch);
+    UnixListener::bind(scratch.path().join("temp/sock")).unwrap();
+    assert_eq!(host.entry_type("temp:/sock").unwrap(), EntryKind::File);
+    assert_eq!(
+        host.open_file("temp:/sock", OpenMode::READ),
+        Err(CallError::Guest(FsResult::PATH_NOT_FOUND))
+    );
 }
 
 #[test]
@@ -98,4 +164,9 @@ fn cache_lists_report_numeric_directories() {
     );
     host.mount_cache("c", 10).unwrap();
     assert!(host.delete_cache(99).is_ok());
+    assert!(host.delete_cache(-1).is_ok());
+    assert_eq!(
+        host.mount_cache("missing", -1),
+        Err(CallError::Guest(FsResult::TARGET_NOT_FOUND))
+    );
 }

@@ -50,9 +50,6 @@ impl HostFs {
     }
 
     pub fn delete_cache(&mut self, index: i32) -> Result<(), CallError> {
-        if index < 0 {
-            return Err(CallError::Guest(FsResult::INVALID_ARGUMENT));
-        }
         self.storage_init()?;
         disk::remove_tree(&self.cache_dir(index)?)
             .map_err(|_| CallError::Guest(FsResult::TARGET_NOT_FOUND))
@@ -60,9 +57,6 @@ impl HostFs {
 
     pub fn mount_cache(&mut self, name: &str, index: i32) -> Result<(), CallError> {
         let name = parse_mount(name)?;
-        if index < 0 {
-            return Err(CallError::Guest(FsResult::INVALID_ARGUMENT));
-        }
         self.storage_init()?;
         let root = self.cache_dir(index)?;
         if disk::kind(&root).map_err(map_io)? != NodeKind::Dir {
