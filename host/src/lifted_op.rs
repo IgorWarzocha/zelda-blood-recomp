@@ -36,8 +36,12 @@ pub(crate) fn apply(cpu: *mut cpu::Cpu, pc: u64, code: &str) -> Result<(), BootF
     if code.starts_with('{') {
         return block(cpu, pc, code);
     }
-    if let Some(rest) = code.strip_prefix("(void)(") {
-        let inner = rest.strip_suffix(");").ok_or(BootFault::Lift { pc })?;
+    if let Some(rest) = code.strip_prefix("(void)") {
+        let inner = rest
+            .trim()
+            .strip_suffix(';')
+            .ok_or(BootFault::Lift { pc })?
+            .trim();
         let _ = value(cpu, pc, inner)?;
         return Ok(());
     }
@@ -156,10 +160,28 @@ fn atomic_operand(cpu: *mut cpu::Cpu, pc: u64, code: &str) -> Result<u64, BootFa
 
 fn conditional(cpu: *mut cpu::Cpu, pc: u64, code: &str) -> Result<(), BootFault> {
     let rest = code.strip_prefix("if (").ok_or(BootFault::Lift { pc })?;
-    let (cond, rest) = rest.split_once(") ").ok_or(BootFault::Lift { pc })?;
+    let (cond, rest) = split_cond(rest).ok_or(BootFault::Lift { pc })?;
     let (then_stmt, else_stmt) = rest.split_once(" else ").ok_or(BootFault::Lift { pc })?;
     let take = condition(cpu, pc, cond)?;
     apply(cpu, pc, if take { then_stmt } else { else_stmt })
+}
+
+/// Split `COND_NE(c)) statement` after the `if (` has been removed.
+fn split_cond(rest: &str) -> Option<(&str, &str)> {
+    let mut depth = 1i32;
+    for (index, byte) in rest.bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((rest[..index].trim(), rest[index + 1..].trim()));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn compare_exchange(cpu: *mut cpu::Cpu, pc: u64, code: &str) -> Result<(), BootFault> {
