@@ -1,1 +1,1 @@
-Owns runtime module loading: NSO placement at layout bases, data-segment relocation, and the sealed RtModule record.
+Loads each ExeFS NSO at its layout base, relocates the data segment, and returns the sealed image with its RtModule record.

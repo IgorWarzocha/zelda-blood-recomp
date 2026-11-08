@@ -5,4 +5,4 @@ edition = "2021"
 rust-version = "1.77"
 publish = false
 license = "GPL-3.0-or-later"
-description = "Runtime module loading: NSO placement at layout bases, data-segment relocation, and the sealed RtModule record."
+description = "Loads ExeFS NSO modules at layout bases, relocates the data segment, and returns each sealed image."

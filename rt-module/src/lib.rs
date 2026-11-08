@@ -1,161 +1,91 @@
-//! Owns NSO placement at layout bases, relocation into the data segment, and
-//! the sealed [`RtModule`] record.
+//! Loads ExeFS NSO modules at layout bases, relocates the data segment, and
+//! seals each image.
 //!
-//! Bases are chosen by `recomp/layout.py` and passed in as [`LayoutEntry`].
-//! Boot runs `DT_INIT`. Guest dispatch owns the lifted function table: the C
-//! `RtModule` in `runtime/dispatch.h` shares `name`, `base`, and `size` with
-//! this record and adds that table. The fields below are the loader's
-//! published record (`RtLoaded` in `runtime/host.h`).
+//! Bases come from `recomp/layout.py` as [`LayoutEntry`]. Boot runs `DT_INIT`.
+//! Guest dispatch owns the lifted function table. The C `RtModule` in
+//! `runtime/dispatch.h` shares `name`, `base`, and `size` with [`RtModule`] and
+//! adds that table. [`RtModule`] is the loader record from `RtLoaded` in
+//! `runtime/host.h`.
+//!
+//! The returned image is what belongs at `module.base`. Mapping it into the
+//! guest window stays with the platform. Bytes below `data_off` stay read-only.
+//! Host overrides and jump-slot observers are [`RelocationBindings`]. Every
+//! other strong symbol uses the guest definition, own module first and then
+//! load order. A strong import with neither fails the load.
+//!
+//! `nnMain` must be defined. Every non-jump relocation that names it must hold
+//! that guest address, and at least one such reference must exist.
+//!
+//! Adapted from `runtime/loader.c` and `recomp/nso.py`.
 
-use std::fmt;
+#![forbid(unsafe_code)]
+
+mod bindings;
+mod bytes;
+mod ctor;
+mod dynamic;
+mod error;
+mod hash;
+mod identity;
+mod layout;
+mod lz4;
+mod nso;
+mod read;
+mod record;
+mod relocate;
+mod resolve;
+mod sealed;
+mod table;
+
+pub use bindings::{HostSymbol, RelocationBindings};
+pub use error::{LoadError, RelocTable};
+pub use record::{
+    GuestAddr, LayoutEntry, ModuleName, RtModule, ADDRESS_LIMIT, BASE_ALIGN, FIRST_BASE,
+};
+pub use sealed::LoadedModule;
+
 use std::path::Path;
-
-/// Guest address. In the current runtime it equals the host address.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct GuestAddr(u64);
-
-impl GuestAddr {
-    pub const fn new(addr: u64) -> Self {
-        Self(addr)
-    }
-
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
-
-/// First module base (`recomp/layout.py` `FIRST_BASE`).
-pub const FIRST_BASE: GuestAddr = GuestAddr::new(0x70_0000_0000);
-
-/// Each module base is aligned to 2 MiB.
-pub const BASE_ALIGN: u64 = 0x20_0000;
-
-/// A module must end below 2^39. IPC buffers cannot encode a higher address.
-pub const ADDRESS_LIMIT: u64 = 1 << 39;
-
-/// ExeFS module in Horizon load order: `main`, `subsdk0`..=`subsdk9`, `sdk`.
-///
-/// rtld is not a module. A game's layout is the subset present in its ExeFS.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum ModuleName {
-    Main,
-    Subsdk0,
-    Subsdk1,
-    Subsdk2,
-    Subsdk3,
-    Subsdk4,
-    Subsdk5,
-    Subsdk6,
-    Subsdk7,
-    Subsdk8,
-    Subsdk9,
-    Sdk,
-}
-
-impl ModuleName {
-    pub const LOAD_ORDER: [Self; 12] = [
-        Self::Main,
-        Self::Subsdk0,
-        Self::Subsdk1,
-        Self::Subsdk2,
-        Self::Subsdk3,
-        Self::Subsdk4,
-        Self::Subsdk5,
-        Self::Subsdk6,
-        Self::Subsdk7,
-        Self::Subsdk8,
-        Self::Subsdk9,
-        Self::Sdk,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Main => "main",
-            Self::Subsdk0 => "subsdk0",
-            Self::Subsdk1 => "subsdk1",
-            Self::Subsdk2 => "subsdk2",
-            Self::Subsdk3 => "subsdk3",
-            Self::Subsdk4 => "subsdk4",
-            Self::Subsdk5 => "subsdk5",
-            Self::Subsdk6 => "subsdk6",
-            Self::Subsdk7 => "subsdk7",
-            Self::Subsdk8 => "subsdk8",
-            Self::Subsdk9 => "subsdk9",
-            Self::Sdk => "sdk",
-        }
-    }
-
-    /// ExeFS file name (`main`, `subsdk0`, `sdk`). Not `main.npdm`.
-    pub fn from_exefs_name(name: &str) -> Option<Self> {
-        Self::LOAD_ORDER
-            .into_iter()
-            .find(|module| module.as_str() == name)
-    }
-}
-
-/// One generated layout row (`RtLayoutEntry`).
-///
-/// `base` is 2 MiB aligned. `base + size` stays below [`ADDRESS_LIMIT`].
-/// This crate places an NSO at `base`; it does not choose the base.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LayoutEntry {
-    pub name: ModuleName,
-    pub base: GuestAddr,
-    pub size: u64,
-}
-
-/// One module after load, relocate, and seal.
-///
-/// `text_end` and `data_off` are byte offsets from `base`. `init`,
-/// `init_array`, and `ctor_flag` are absolute guest addresses. Relocations
-/// write only at or above `data_off`, and only inside the image. `data_off`
-/// is page aligned. `.text` then `.rodata` then data, including bss in `size`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RtModule {
-    pub name: ModuleName,
-    pub base: GuestAddr,
-    /// Bytes committed at `base`, 4 KiB aligned, including bss.
-    pub size: u64,
-    /// First byte past `.text`.
-    pub text_end: u64,
-    /// Data segment. Page aligned.
-    pub data_off: u64,
-    /// `DT_INIT`. `None` when the module has none.
-    pub init: Option<GuestAddr>,
-    /// `DT_INIT_ARRAY`.
-    pub init_array: Option<GuestAddr>,
-    /// `DT_INIT_ARRAYSZ`, in bytes.
-    pub init_array_size: u64,
-    /// Constructor flag that `DT_INIT` updates. `None` when it cannot be decoded.
-    pub ctor_flag: Option<GuestAddr>,
-}
-
-/// Why [`load`] did not return modules.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LoadError {
-    /// Loading is not implemented.
-    NotImplemented,
-}
-
-impl fmt::Display for LoadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            LoadError::NotImplemented => write!(f, "runtime module loading is not implemented"),
-        }
-    }
-}
-
-impl std::error::Error for LoadError {}
 
 /// Load, relocate, and seal every module in `layout`, reading each NSO from `exefs_dir`.
 ///
-/// `layout` is in [`ModuleName::LOAD_ORDER`]. Generated code embeds absolute
-/// guest addresses, so each image must sit at its layout base and relocations
-/// may write only the data segment. Call once, after guest memory is reserved.
-/// The caller owns the returned modules, in layout order.
-///
-/// Stub: does not read `exefs_dir`, commit memory, or relocate.
-pub fn load(exefs_dir: &Path, layout: &[LayoutEntry]) -> Result<Vec<RtModule>, LoadError> {
-    let _ = (exefs_dir, layout);
-    Err(LoadError::NotImplemented)
+/// `layout` is a non-empty subsequence of [`ModuleName::LOAD_ORDER`]. Each file
+/// is `exefs_dir` joined with [`ModuleName::as_str`]. The exclusive end of a
+/// module may sit on [`ADDRESS_LIMIT`]. Each call parses its files again.
+#[must_use = "the sealed images are the loaded modules"]
+pub fn load(
+    exefs_dir: &Path,
+    layout: &[LayoutEntry],
+    bindings: RelocationBindings<'_>,
+) -> Result<Vec<LoadedModule>, LoadError> {
+    layout::validate(layout)?;
+    let mut images = Vec::with_capacity(layout.len());
+    let mut dynamics = Vec::with_capacity(layout.len());
+    for entry in layout {
+        let raw = read::exefs(exefs_dir, entry)?;
+        let image = nso::decode(&raw, entry.name, entry.size)?;
+        dynamics.push(dynamic::parse(&image.bytes, entry.name)?);
+        images.push(image);
+    }
+    let defs = resolve::definitions(layout, &dynamics);
+    for index in 0..images.len() {
+        relocate::apply(
+            &mut images[index].bytes,
+            layout[index].name,
+            layout[index].base.get(),
+            images[index].data_off,
+            layout[index].size,
+            &dynamics[index],
+            &defs,
+            bindings,
+        )?;
+    }
+    identity::check(layout, &images, &dynamics, &defs)?;
+    let mut loaded = Vec::with_capacity(images.len());
+    for (index, image) in images.into_iter().enumerate() {
+        loaded.push(sealed::seal(layout[index], image, &dynamics[index])?);
+    }
+    Ok(loaded)
 }
+
+#[cfg(test)]
+mod tests;
