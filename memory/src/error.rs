@@ -24,6 +24,8 @@ pub enum Error {
     /// The module list was empty, did not fit below the kernel region, or a
     /// loaded image did not match that window.
     Window,
+    /// The main stack is misaligned or outside the reserved stack region.
+    Stack,
     /// `TOTK_APP_POOL` was 0, or the default pool overflowed.
     Pool,
     /// The alias page map could not be allocated.
@@ -55,6 +57,7 @@ impl std::fmt::Display for Error {
                 write!(f, "guest write {addr:#x}+{size:#x} is not writable")
             }
             Error::Window => write!(f, "module window does not fit the guest map"),
+            Error::Stack => write!(f, "main stack is outside the reserved stack region"),
             Error::Pool => write!(f, "application pool is 0"),
             Error::OutOfMemory => write!(f, "alias page map could not be allocated"),
             Error::BadAlign { align } => {

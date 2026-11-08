@@ -1,19 +1,36 @@
-//! The seal report, and the line where this host stops.
+//! Seal report and how far guest entry got.
 
 use std::io::{self, Write};
 use std::path::Path;
 
 use rt_module::{GuestAddr, LoadedModule};
 
+/// Steps completed before entry stopped.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Progress {
+    pub mapped: bool,
+    pub scheduled: bool,
+    pub handle: u32,
+    pub inits_done: bool,
+    pub nnmain_entered: bool,
+}
+
 pub fn write(
     out: &mut dyn Write,
     dir: &Path,
     loaded: &[LoadedModule],
+    progress: &Progress,
 ) -> Result<(), crate::error::Error> {
-    write_report(out, dir, loaded).map_err(|err| crate::error::Error::Report(err.to_string()))
+    write_report(out, dir, loaded, progress)
+        .map_err(|err| crate::error::Error::Report(err.to_string()))
 }
 
-fn write_report(out: &mut dyn Write, dir: &Path, loaded: &[LoadedModule]) -> io::Result<()> {
+fn write_report(
+    out: &mut dyn Write,
+    dir: &Path,
+    loaded: &[LoadedModule],
+    progress: &Progress,
+) -> io::Result<()> {
     writeln!(
         out,
         "sealed {} modules from {}",
@@ -23,12 +40,18 @@ fn write_report(out: &mut dyn Write, dir: &Path, loaded: &[LoadedModule]) -> io:
     for module in loaded {
         write_module(out, module)?;
     }
-    writeln!(out, "stop after seal")?;
-    writeln!(out, "guest mapping was not started")?;
-    writeln!(out, "DT_INIT was not called")?;
-    writeln!(out, "nnMain was not called")?;
-    writeln!(out, "a window was not opened")?;
-    writeln!(out, "a Vulkan frame was not presented")?;
+    if progress.mapped {
+        writeln!(out, "guest modules mapped")?;
+    }
+    if progress.scheduled {
+        writeln!(out, "main thread {:#x} scheduled", progress.handle)?;
+    }
+    if progress.inits_done {
+        writeln!(out, "DT_INIT ran")?;
+    }
+    if progress.nnmain_entered {
+        writeln!(out, "nnMain entered")?;
+    }
     out.flush()
 }
 
