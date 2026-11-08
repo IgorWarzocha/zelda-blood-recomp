@@ -1,13 +1,16 @@
 //! Linux host platform.
 //!
 //! The runtime calls this crate instead of the operating system. Ownership
-//! follows `runtime/platform/platform.h`, with the Linux bodies in `linux.c`
-//! and the lock-built helpers in `common.c`.
+//! follows `runtime/platform/platform.h`. Threads, time, locks, memory, and
+//! files follow `runtime/platform/linux.c`. Recursive mutexes, one-time
+//! initialisation, and events follow `runtime/platform/common.c`.
 //!
 //! x86 floating-point control and the C atomic macros are not part of this
 //! crate. Callers use `std::sync::atomic` when they need a full barrier.
+//! The fiber switch keeps the same registers the C switch keeps, in
+//! `thread`.
 
-#![forbid(unsafe_code)]
+mod os;
 
 pub mod fs;
 pub mod host;
@@ -36,26 +39,37 @@ pub const PAGE_SIZE: u64 = 4096;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Failure from a platform call. The scaffold has no operating-system path yet.
+/// Failure from a platform call.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Error {
-    /// The call is declared and does not touch the host.
-    Unimplemented,
+    /// `errno` from the kernel, or a pthread error returned directly.
+    Os(i32),
+    /// A path or text did not fit the caller's buffer.
+    TooLong,
+    /// This host cannot perform the operation.
+    Unavailable,
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::Unimplemented => write!(f, "linux platform call is not implemented"),
+            Error::Os(code) => {
+                let err = std::io::Error::from_raw_os_error(*code);
+                write!(f, "{err}")
+            }
+            Error::TooLong => write!(f, "platform buffer is too small"),
+            Error::Unavailable => write!(f, "platform operation is unavailable"),
         }
     }
 }
 
 impl std::error::Error for Error {}
 
-pub(crate) fn pending<T>() -> Result<T> {
-    Err(Error::Unimplemented)
+impl From<std::io::Error> for Error {
+    fn from(err: std::io::Error) -> Self {
+        Error::Os(err.raw_os_error().unwrap_or(libc::EIO))
+    }
 }
 
 /// Virtual address. Guest addresses currently equal host addresses.
