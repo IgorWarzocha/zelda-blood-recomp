@@ -206,12 +206,13 @@ fn call(expr: &str) -> Option<(&str, &str)> {
 }
 
 fn split_binop(expr: &str) -> Option<(&str, &'static str, &str)> {
+    // Lowest precedence first, so `a + b * c` is `a + (b * c)`.
     rightmost(expr, &["|"])
         .or_else(|| rightmost(expr, &["^"]))
         .or_else(|| rightmost(expr, &["&"]))
-        .or_else(|| rightmost(expr, &["*"]))
         .or_else(|| rightmost(expr, &["+", "-"]))
         .or_else(|| rightmost(expr, &["<<", ">>"]))
+        .or_else(|| rightmost(expr, &["*"]))
 }
 
 fn rightmost<'a>(expr: &'a str, ops: &[&'static str]) -> Option<(&'a str, &'static str, &'a str)> {

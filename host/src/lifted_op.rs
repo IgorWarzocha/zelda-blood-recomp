@@ -18,6 +18,9 @@ pub(crate) fn apply(cpu: *mut cpu::Cpu, pc: u64, code: &str) -> Result<(), BootF
         }
         return Ok(());
     }
+    if code.contains("__atomic_thread_fence") {
+        return Ok(());
+    }
     if code.contains("__atomic_compare_exchange_n") {
         return compare_exchange(cpu, pc, code);
     }
