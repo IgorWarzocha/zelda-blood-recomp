@@ -1,0 +1,8 @@
+[package]
+name = "rt-module"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+license = "GPL-3.0-or-later"
+description = "Runtime module loading: NSO placement at layout bases, data-segment relocation, and the sealed RtModule record."
