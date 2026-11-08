@@ -193,17 +193,21 @@ fn block(cpu: *mut cpu::Cpu, pc: u64, code: &str) -> Result<(), BootFault> {
     let after = code.split_once("ea = ").ok_or(BootFault::Lift { pc })?.1;
     let (ea_text, rest) = after.split_once(';').ok_or(BootFault::Lift { pc })?;
     let ea = value(cpu, pc, ea_text)?;
-    if rest.contains("uint64_t a = LD64") {
-        let a = read_width(ea, 8)?;
-        let b = read_width(ea.wrapping_add(8), 8)?;
+    if let Some(width) = pair_width(rest) {
+        let a = sign_load(rest, read_width(ea, width)?, width);
+        let b = sign_load(
+            rest,
+            read_width(ea.wrapping_add(u64::from(width)), width)?,
+            width,
+        );
         let (left, right) = pair_dests(rest).ok_or(BootFault::Lift { pc })?;
         unsafe {
             (*cpu).x[left] = a;
             (*cpu).x[right] = b;
         }
     } else if let Some(width) = load_width(rest) {
-        let loaded = read_width(ea, width)?;
-        let dst = x_index(rest).ok_or(BootFault::Lift { pc })?;
+        let loaded = sign_load(rest, read_width(ea, width)?, width);
+        let dst = load_dest(rest).ok_or(BootFault::Lift { pc })?;
         unsafe { (*cpu).x[dst] = loaded };
     } else {
         for store in stores(rest) {
@@ -272,6 +276,42 @@ fn pair_dests(rest: &str) -> Option<(usize, usize)> {
     let left = x_index(rest.split("c->x[").nth(1)?)?;
     let right = x_index(rest.split("c->x[").nth(2)?)?;
     Some((left, right))
+}
+
+fn pair_width(rest: &str) -> Option<u32> {
+    if !rest.contains(" a = ") || !rest.contains(" b = ") {
+        return None;
+    }
+    if rest.contains("LD64") {
+        Some(8)
+    } else if rest.contains("LD32") {
+        Some(4)
+    } else {
+        None
+    }
+}
+
+fn load_dest(rest: &str) -> Option<usize> {
+    rest.split(';').find_map(|stmt| {
+        let stmt = stmt.trim();
+        stmt.contains("(v)").then(|| x_index(stmt))?
+    })
+}
+
+fn sign_load(rest: &str, raw: u64, width: u32) -> u64 {
+    let signed = rest.contains("(int64_t)")
+        || rest.contains("(int32_t)")
+        || rest.contains("(int16_t)")
+        || rest.contains("(int8_t)");
+    if !signed {
+        return raw;
+    }
+    match width {
+        1 => raw as u8 as i8 as i64 as u64,
+        2 => raw as u16 as i16 as i64 as u64,
+        4 => raw as u32 as i32 as i64 as u64,
+        _ => raw,
+    }
 }
 
 fn load_width(rest: &str) -> Option<u32> {

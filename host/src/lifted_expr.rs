@@ -53,6 +53,12 @@ pub(crate) fn eval(cpu: *mut cpu::Cpu, expr: &str) -> Option<u64> {
         let amount = eval(cpu, amount.trim())? & 63;
         return Some(value.rotate_right(amount as u32));
     }
+    if let Some(args) = call_span(expr, "ROR32") {
+        let (value, amount) = split_top(args, ",")?;
+        let value = eval(cpu, value.trim())? as u32;
+        let amount = eval(cpu, amount.trim())? & 31;
+        return Some(u64::from(value.rotate_right(amount as u32)));
+    }
     if let Some((name, args)) = call(expr) {
         return helper(cpu, name, args);
     }
