@@ -1,17 +1,17 @@
 //! Final mix and the playback ring for one renderer.
 //!
-//! Open allocates the tables in `audio_mixer_open`. Host audio is not ready, so
-//! no SDL device is opened and the ring keeps each frame the way the C does
-//! without a device. The caller drives [`Mixer::render`] and [`Mixer::pace`].
+//! Open allocates the tables in `audio_mixer_open`. When [`crate::Host::subsystem_ready`]
+//! is set, open also starts the default playback stream. Otherwise the ring keeps
+//! each frame the way the C does without a device. The caller drives [`Mixer::render`]
+//! and [`Mixer::pace`]. Pace's `now_ns` is [`crate::monotonic_ns`] once a device is open.
 
-use crate::audren::{ChannelIn, EffectIn, MixIn, Parameter, ServerVoice, SinkIn, SinkKind, VoiceRun};
+use crate::audren::{EffectIn, MixIn, Parameter};
 use crate::fx_state::EffectSlot;
 use crate::fx_update;
-use crate::guest::GuestMemory;
 use crate::mix_pass::{MixBuffers, MixPass};
 use crate::mix_sink::SinkCursor;
 use crate::playback;
-use crate::route::{self, SplitDest, SplitInfo, UNUSED};
+use crate::route::{self, SplitDest, SplitInfo};
 use crate::voice::MAX_FRAME;
 use crate::Error;
 
@@ -60,6 +60,7 @@ pub struct Mixer {
     volume: f32,
     reported: u32,
     last_output: Vec<f32>,
+    playback: Option<std::sync::Arc<crate::device::Playback>>,
 }
 
 impl Mixer {
@@ -88,15 +89,28 @@ impl Mixer {
             volume: 1.0,
             reported: 0,
             last_output: Vec::new(),
+            playback: None,
         }
     }
 
-    pub const fn phase(&self) -> MixerPhase { self.phase }
-    pub const fn rate(&self) -> i32 { self.rate }
-    pub const fn running(&self) -> bool { self.playing }
-    pub const fn volume(&self) -> f32 { self.volume }
-    pub const fn queued_blocks(&self) -> i32 { self.prefill }
-    pub fn latest(&self) -> &[f32] { &self.last_output }
+    pub const fn phase(&self) -> MixerPhase {
+        self.phase
+    }
+    pub const fn rate(&self) -> i32 {
+        self.rate
+    }
+    pub const fn running(&self) -> bool {
+        self.playing
+    }
+    pub const fn volume(&self) -> f32 {
+        self.volume
+    }
+    pub const fn queued_blocks(&self) -> i32 {
+        self.prefill
+    }
+    pub fn latest(&self) -> &[f32] {
+        &self.last_output
+    }
 
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = if volume.is_finite() { volume } else { 0.0 };
@@ -109,13 +123,19 @@ impl Mixer {
         if frame <= 0 || frame > MAX_FRAME as i32 || buffers <= 0 || buffers > 512 {
             return Err(Error::Rejected("audio mixer frame / buffer count"));
         }
-        if parameter.sample_rate <= 0 || parameter.submix_count < 0 || parameter.submix_count >= 256 {
+        if parameter.sample_rate <= 0 || parameter.submix_count < 0 || parameter.submix_count >= 256
+        {
             return Err(Error::Rejected("audio mixer sample rate"));
         }
-        if parameter.splitter_count < 0 || parameter.splitter_destination_count < 0 || parameter.effect_count < 0 || parameter.sink_count < 0 {
+        if parameter.splitter_count < 0
+            || parameter.splitter_destination_count < 0
+            || parameter.effect_count < 0
+            || parameter.sink_count < 0
+        {
             return Err(Error::Rejected("audio mixer tables"));
         }
-        let mut prefill = playback::prefill_blocks(&std::env::var("TOTK_AUDIO_PREFILL_MS").unwrap_or_default());
+        let mut prefill =
+            playback::prefill_blocks(&std::env::var("TOTK_AUDIO_PREFILL_MS").unwrap_or_default());
         if prefill < 0 {
             prefill = 4;
         }
@@ -125,10 +145,18 @@ impl Mixer {
             nbuf: buffers,
             frame,
             offset: vec![0; parameter.submix_count as usize + 1],
-            split: (0..parameter.splitter_count).map(|_| SplitInfo::empty()).collect(),
-            dest: (0..parameter.splitter_destination_count).map(|_| SplitDest::empty()).collect(),
-            slots: (0..parameter.effect_count).map(|_| EffectSlot::new()).collect(),
-            cursors: (0..parameter.sink_count).map(|_| SinkCursor::default()).collect(),
+            split: (0..parameter.splitter_count)
+                .map(|_| SplitInfo::empty())
+                .collect(),
+            dest: (0..parameter.splitter_destination_count)
+                .map(|_| SplitDest::empty())
+                .collect(),
+            slots: (0..parameter.effect_count)
+                .map(|_| EffectSlot::new())
+                .collect(),
+            cursors: (0..parameter.sink_count)
+                .map(|_| SinkCursor::default())
+                .collect(),
             ring: vec![0.0; RING_FRAMES * 2],
             wr: 0,
             playing,
@@ -143,7 +171,14 @@ impl Mixer {
             volume: self.volume,
             reported: 0,
             last_output: Vec::new(),
+            playback: None,
         };
+        if let Some(opened) = crate::device::open(self.rate, self.frame, self.prefill, playing) {
+            self.target = opened.target;
+            self.stall_ns = opened.stall_ns;
+            self.device_ok = true;
+            self.playback = Some(opened.playback);
+        }
         Ok(())
     }
 
@@ -154,6 +189,9 @@ impl Mixer {
                 self.stop_epoch = self.stop_epoch.wrapping_add(1);
             }
             self.playing = running;
+            if let Some(playback) = &self.playback {
+                playback.set_running(running);
+            }
         }
         Ok(())
     }
@@ -165,12 +203,26 @@ impl Mixer {
         Ok(())
     }
 
-    pub fn update_routing(&mut self, revision: u32, splitters: &[u8], mix_bytes: &[u8], mixes: &mut [MixIn]) -> Result<(), Error> {
+    pub fn update_routing(
+        &mut self,
+        revision: u32,
+        splitters: &[u8],
+        mix_bytes: &[u8],
+        mixes: &mut [MixIn],
+    ) -> Result<(), Error> {
+        self.load_splitters(revision, splitters)?;
+        route::update_mixes(mix_bytes, mixes, mixes.len() as i32)
+    }
+
+    pub fn load_splitters(&mut self, revision: u32, splitters: &[u8]) -> Result<(), Error> {
         if self.phase != MixerPhase::Open {
             return Err(Error::Rejected("audio mixer is closed"));
         }
-        route::update_splitters(revision, splitters, &mut self.split, &mut self.dest)?;
-        route::update_mixes(mix_bytes, mixes, mixes.len() as i32)
+        route::update_splitters(revision, splitters, &mut self.split, &mut self.dest)
+    }
+
+    pub fn effect_slot(&self, id: usize) -> Option<&crate::fx_state::EffectSlot> {
+        self.slots.get(id)
     }
 
     pub fn update_effects(&mut self, revision: u32, effects: &[EffectIn]) -> Result<(), Error> {
@@ -181,7 +233,11 @@ impl Mixer {
     }
 
     pub fn sink_written(&self, id: i32) -> Result<u32, Error> {
-        Ok(self.cursors.get(id as usize).map(|cursor| cursor.written).unwrap_or(0))
+        Ok(self
+            .cursors
+            .get(id as usize)
+            .map(|cursor| cursor.written)
+            .unwrap_or(0))
     }
 
     pub fn render(&mut self, seconds: f64, pass: &mut MixPass<'_>) -> Result<(), Error> {
@@ -213,12 +269,36 @@ impl Mixer {
         if self.phase != MixerPhase::Open {
             return Ok(Pace::Timer);
         }
-        let queued = self.wr;
-        Ok(playback::pace(self.device_ok, self.playing, self.pulled_ns, self.stall_ns, queued, self.target, self.rate, now_ns))
+        if let Some(playback) = &self.playback {
+            return Ok(playback::pace(
+                true,
+                self.playing,
+                playback.pulled_ns(),
+                self.stall_ns,
+                playback.queued(),
+                self.target,
+                self.rate,
+                now_ns,
+            ));
+        }
+        Ok(playback::pace(
+            false,
+            self.playing,
+            self.pulled_ns,
+            self.stall_ns,
+            self.wr,
+            self.target,
+            self.rate,
+            now_ns,
+        ))
     }
 
     fn push(&mut self, interleaved: &[f32]) {
-        self.wr = playback::push(&mut self.ring, self.wr, interleaved);
+        if let Some(playback) = &self.playback {
+            playback.push(interleaved);
+        } else {
+            self.wr = playback::push(&mut self.ring, self.wr, interleaved);
+        }
         self.last_output = interleaved.to_vec();
     }
 }

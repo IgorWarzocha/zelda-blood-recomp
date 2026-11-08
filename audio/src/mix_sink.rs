@@ -16,7 +16,13 @@ pub struct SinkCursor {
 
 impl SinkCursor {
     pub fn clear(&mut self) {
-        *self = Self { address: 0, size: 0, offset: 0, previous: 0, written: 0 };
+        *self = Self {
+            address: 0,
+            size: 0,
+            offset: 0,
+            previous: 0,
+            written: 0,
+        };
     }
 }
 
@@ -74,10 +80,20 @@ fn write_circular(
         return Err(Error::Rejected("circular audio sink parameters"));
     }
     if cursor.address != address || cursor.size != size {
-        *cursor = SinkCursor { address, size, offset: 0, previous: 0, written: 0 };
+        *cursor = SinkCursor {
+            address,
+            size,
+            offset: 0,
+            previous: 0,
+            written: 0,
+        };
     }
     let mut at = cursor.offset;
-    let gain = if !mixes.is_empty() && mixes[0].in_use != 0 { mixes[0].volume } else { 1.0 };
+    let gain = if !mixes.is_empty() && mixes[0].in_use != 0 {
+        mixes[0].volume
+    } else {
+        1.0
+    };
     for channel in 0..channels as usize {
         let input = sink.name[28 + channel];
         if i32::from(input) >= nbuf {
@@ -105,7 +121,15 @@ fn write_circular(
     Ok(())
 }
 
-pub fn downmix(buf: &[f32], frame: usize, nbuf: i32, sink: &SinkIn, mix_volume: f32, host: f32, device: f32) -> Vec<f32> {
+pub fn downmix(
+    buf: &[f32],
+    frame: usize,
+    nbuf: i32,
+    sink: &SinkIn,
+    mix_volume: f32,
+    host: f32,
+    device: f32,
+) -> Vec<f32> {
     let mut interleaved = vec![0.0; frame * 2];
     let count = sink.input_count;
     if !(1..=6).contains(&count) {
@@ -120,14 +144,29 @@ pub fn downmix(buf: &[f32], frame: usize, nbuf: i32, sink: &SinkIn, mix_volume: 
         let start = which as usize * frame;
         buf[start..start + frame].to_vec()
     };
-    let front = if sink.downmix_enabled != 0 { sink.downmix[0] } else { 1.0 };
-    let center = if sink.downmix_enabled != 0 { sink.downmix[1] } else { 0.7071 };
-    let surround = if sink.downmix_enabled != 0 { sink.downmix[2] } else { 0.7071 };
+    let front = if sink.downmix_enabled != 0 {
+        sink.downmix[0]
+    } else {
+        1.0
+    };
+    let center = if sink.downmix_enabled != 0 {
+        sink.downmix[1]
+    } else {
+        0.7071
+    };
+    let surround = if sink.downmix_enabled != 0 {
+        sink.downmix[2]
+    } else {
+        0.7071
+    };
     let ch: Vec<Vec<f32>> = (0..count).map(channel).collect();
     for sample in 0..frame {
         let (left, right) = if count >= 6 {
             let c = ch[2][sample];
-            (front * ch[0][sample] + center * c + surround * ch[4][sample], front * ch[1][sample] + center * c + surround * ch[5][sample])
+            (
+                front * ch[0][sample] + center * c + surround * ch[4][sample],
+                front * ch[1][sample] + center * c + surround * ch[5][sample],
+            )
         } else if count >= 2 {
             (ch[0][sample], ch[1][sample])
         } else {

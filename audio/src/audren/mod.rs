@@ -7,7 +7,9 @@ mod layout;
 mod layout_check;
 mod parameter;
 mod renderer;
+mod update;
 mod voice;
+mod voice_apply;
 mod wave;
 
 pub use bus::*;

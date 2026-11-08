@@ -31,7 +31,8 @@ fn load_biquad(revision: u32, effect: &EffectIn, slot: &mut EffectSlot) -> Resul
     let bytes = &effect.specific;
     if revision >= 15 {
         slot.biquad_channels = *bytes.get(36).unwrap_or(&0);
-        if *bytes.get(37).unwrap_or(&0) == 0 || (*bytes.get(37).unwrap_or(&0) == 1 && revision < 6) {
+        if *bytes.get(37).unwrap_or(&0) == 0 || (*bytes.get(37).unwrap_or(&0) == 1 && revision < 6)
+        {
             slot.biquad_z = [[0.0; 2]; 6];
         }
         for index in 0..3 {
@@ -41,8 +42,9 @@ fn load_biquad(revision: u32, effect: &EffectIn, slot: &mut EffectSlot) -> Resul
             slot.denominator[index] = f32_at(bytes, 28 + index * 4)?;
         }
     } else {
-            slot.biquad_channels = *bytes.get(22).unwrap_or(&0);
-        if *bytes.get(23).unwrap_or(&0) == 0 || (*bytes.get(23).unwrap_or(&0) == 1 && revision < 6) {
+        slot.biquad_channels = *bytes.get(22).unwrap_or(&0);
+        if *bytes.get(23).unwrap_or(&0) == 0 || (*bytes.get(23).unwrap_or(&0) == 1 && revision < 6)
+        {
             slot.biquad_z = [[0.0; 2]; 6];
         }
         for index in 0..3 {
@@ -52,7 +54,7 @@ fn load_biquad(revision: u32, effect: &EffectIn, slot: &mut EffectSlot) -> Resul
             slot.denominator[index] = f32::from(i16_at(bytes, 18 + index * 2)?) / 16384.0;
         }
     }
-        if effect.enabled != 0 && !(1..=6).contains(&slot.biquad_channels) {
+    if effect.enabled != 0 && !(1..=6).contains(&slot.biquad_channels) {
         return Err(Error::Rejected("biquad effect channel count"));
     }
     Ok(())
@@ -66,7 +68,12 @@ fn load_limiter(effect: &EffectIn, slot: &mut EffectSlot) -> Result<(), Error> {
     let channels = i32::from(u16_at(&effect.specific, 14).unwrap_or(0));
     let delay_max = i32_at(&effect.specific, 60).unwrap_or(0);
     let status = effect.specific.get(64).copied().unwrap_or(0);
-    if effect.is_new != 0 || slot.delay.is_empty() || status == 0 || channels != slot.channels || delay_max != slot.delay_max {
+    if effect.is_new != 0
+        || slot.delay.is_empty()
+        || status == 0
+        || channels != slot.channels
+        || delay_max != slot.delay_max
+    {
         slot.delay.clear();
         slot.delay_max = delay_max;
         slot.channels = channels;

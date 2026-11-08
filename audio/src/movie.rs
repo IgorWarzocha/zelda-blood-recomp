@@ -110,7 +110,10 @@ pub enum Phase {
 }
 
 /// One host movie decoder. `guest` is the `movie::Decoder` object address.
-#[derive(Clone, Debug)]
+///
+/// [`Movie::show`] still supplies a picture directly. Otherwise the input bytes
+/// are decoded with libvpx, which selects the host CPU path itself.
+#[derive(Debug)]
 pub struct Movie {
     pub guest: u64,
     pub phase: Phase,
@@ -134,6 +137,7 @@ pub struct Movie {
     pub(crate) format_sent: bool,
     pub(crate) t0: u64,
     pub(crate) pts0: i64,
+    pub(crate) vp9: Option<crate::vp9_decode::Engine>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -177,17 +181,21 @@ impl Movie {
             format_sent: false,
             t0: 0,
             pts0: 0,
+            vp9: None,
         }
     }
 
-    pub const fn last_error(&self) -> Status { self.last_error }
-    pub const fn stats(&self) -> Stats { self.stats }
+    pub const fn last_error(&self) -> Status {
+        self.last_error
+    }
+    pub const fn stats(&self) -> Stats {
+        self.stats
+    }
 
     /// Picture `vpx_codec_get_frame` would show for the next input.
     pub fn show(&mut self, picture: crate::picture::I420) {
         self.staged.push_back(picture);
     }
 }
-
 
 pub use crate::movie_host::MovieHost;

@@ -101,7 +101,11 @@ fn advance_one(voice: &mut ServerVoice, seconds: f64) {
     if voice.input.in_use == 0 || voice.state != VoiceRun::Started || voice.input.sample_rate == 0 {
         return;
     }
-    let pitch = if voice.input.pitch > 0.0 { f64::from(voice.input.pitch) } else { 1.0 };
+    let pitch = if voice.input.pitch > 0.0 {
+        f64::from(voice.input.pitch)
+    } else {
+        1.0
+    };
     let want = voice.fraction + seconds * f64::from(voice.input.sample_rate) * pitch;
     let mut samples = want as u64;
     voice.fraction = want - samples as f64;

@@ -26,11 +26,25 @@ pub fn fold(
 ) -> Result<(), Error> {
     let order = order(mixes, submix_count, splits, dests)?;
     for mix_id in order {
-        fx_run::apply(buf, frame, offset, mix_id, mixes, effects, slots, memory, revision, reported)?;
+        fx_run::apply(
+            buf, frame, offset, mix_id, mixes, effects, slots, memory, revision, reported,
+        )?;
         let source = offset[mix_id as usize];
         let mix = &mixes[mix_id as usize];
         if mix.dest_splitter_id != UNUSED && (mix.dest_splitter_id as usize) < splits.len() {
-            fold_split(buf, frame, nbuf, offset, source, mix, mixes, submix_count, &splits[mix.dest_splitter_id as usize], dests, filtered)?;
+            fold_split(
+                buf,
+                frame,
+                nbuf,
+                offset,
+                source,
+                mix,
+                mixes,
+                submix_count,
+                &splits[mix.dest_splitter_id as usize],
+                dests,
+                filtered,
+            )?;
         } else if route_ok(mixes, submix_count, mix.dest_mix_id) {
             let dest = mix.dest_mix_id as usize;
             let buffers = mix.buffer_count.min(MIX_BUSES as i32);
@@ -66,7 +80,10 @@ fn fold_split(
         while index < split.ids.len() {
             let id = split.ids[index] as usize;
             index += buffers;
-            if id >= dests.len() || !dests[id].used || !route_ok(mixes, submix_count, dests[id].destination) {
+            if id >= dests.len()
+                || !dests[id].used
+                || !route_ok(mixes, submix_count, dests[id].destination)
+            {
                 continue;
             }
             let input = channel_slice(buf, frame, source + channel as i32);
@@ -79,7 +96,14 @@ fn fold_split(
             };
             let dest_buffers = mixes[dest_id as usize].buffer_count.min(MIX_BUSES as i32);
             for bus in 0..dest_buffers {
-                accumulate(buf, frame, nbuf, offset[dest_id as usize] + bus, &gained, dests[id].volume[bus as usize] * mix.volume);
+                accumulate(
+                    buf,
+                    frame,
+                    nbuf,
+                    offset[dest_id as usize] + bus,
+                    &gained,
+                    dests[id].volume[bus as usize] * mix.volume,
+                );
             }
         }
     }
@@ -91,7 +115,12 @@ fn channel_slice(buf: &[f32], frame: usize, buffer: i32) -> Vec<f32> {
     buf[start..start + frame].to_vec()
 }
 
-fn order(mixes: &[MixIn], submix_count: i32, splits: &[SplitInfo], dests: &[SplitDest]) -> Result<Vec<i32>, Error> {
+fn order(
+    mixes: &[MixIn],
+    submix_count: i32,
+    splits: &[SplitInfo],
+    dests: &[SplitDest],
+) -> Result<Vec<i32>, Error> {
     let count = submix_count + 1;
     if count < 1 || count > 256 {
         return Err(Error::Rejected("audio submix routing count"));
@@ -110,12 +139,26 @@ fn order(mixes: &[MixIn], submix_count: i32, splits: &[SplitInfo], dests: &[Spli
             for id in &splits[mix.dest_splitter_id as usize].ids {
                 if let Some(dest) = dests.get(*id as usize) {
                     if dest.used {
-                        edge(mixes, submix_count, source, dest.destination, &mut edges, &mut incoming);
+                        edge(
+                            mixes,
+                            submix_count,
+                            source,
+                            dest.destination,
+                            &mut edges,
+                            &mut incoming,
+                        );
                     }
                 }
             }
         } else {
-            edge(mixes, submix_count, source, mix.dest_mix_id, &mut edges, &mut incoming);
+            edge(
+                mixes,
+                submix_count,
+                source,
+                mix.dest_mix_id,
+                &mut edges,
+                &mut incoming,
+            );
         }
     }
     let mut order = Vec::new();
@@ -144,7 +187,14 @@ fn order(mixes: &[MixIn], submix_count: i32, splits: &[SplitInfo], dests: &[Spli
     Ok(order)
 }
 
-fn edge(mixes: &[MixIn], submix_count: i32, source: usize, dest: i32, edges: &mut [[u32; 8]; 256], incoming: &mut [u16; 256]) {
+fn edge(
+    mixes: &[MixIn],
+    submix_count: i32,
+    source: usize,
+    dest: i32,
+    edges: &mut [[u32; 8]; 256],
+    incoming: &mut [u16; 256],
+) {
     if dest <= 0 || !route_ok(mixes, submix_count, dest) {
         return;
     }
