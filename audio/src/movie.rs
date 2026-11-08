@@ -1,12 +1,8 @@
 //! Host `movie::Decoder` for VP9 buffer-mode movies.
 //!
-//! The guest demuxer stays in guest code. One worker thread per decoder decodes off the
-//! game threads, and the presenting thread calls [`MovieHost::tick`] once per present.
-//! Decoding, event signalling, and pacing are unimplemented.
-//!
-//! Entry order matches `movie_symbols` in `runtime/movie.h`.
-
-use crate::Error;
+//! The guest demuxer stays in guest code. Configure, buffer exchange, decode,
+//! and present pacing follow `ov_movie.c`. [`Movie::show`] supplies the I420
+//! picture libvpx would return.
 
 pub const ENTRIES: usize = 20;
 pub const MAX_MOVIES: usize = 16;
@@ -114,156 +110,84 @@ pub enum Phase {
 }
 
 /// One host movie decoder. `guest` is the `movie::Decoder` object address.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug)]
 pub struct Movie {
     pub guest: u64,
     pub phase: Phase,
+    pub format: i32,
     pub width: i32,
     pub height: i32,
     pub last_error: Status,
     pub stats: Stats,
+    pub(crate) configured: bool,
+    pub(crate) started: bool,
+    pub(crate) inputs: Vec<Vec<u8>>,
+    pub(crate) free_inputs: Vec<i32>,
+    pub(crate) pending: std::collections::VecDeque<Pending>,
+    pub(crate) outputs: Vec<Vec<u8>>,
+    pub(crate) output_bytes: Vec<i32>,
+    pub(crate) held: Vec<bool>,
+    pub(crate) decoded: std::collections::VecDeque<Ready>,
+    pub(crate) ready: std::collections::VecDeque<Ready>,
+    pub(crate) staged: std::collections::VecDeque<crate::picture::I420>,
+    pub(crate) eos_in: bool,
+    pub(crate) format_sent: bool,
+    pub(crate) t0: u64,
+    pub(crate) pts0: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Pending {
+    pub index: i32,
+    pub offset: i32,
+    pub size: i32,
+    pub time_us: i64,
+    pub flags: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Ready {
+    pub index: i32,
+    pub flags: u32,
+    pub time_us: i64,
 }
 
 impl Movie {
-    pub const fn new(guest: u64) -> Self {
+    pub fn new(guest: u64) -> Self {
         Self {
             guest,
             phase: Phase::Idle,
+            format: FORMAT_NV12,
             width: 0,
             height: 0,
             last_error: Status::Ok,
             stats: Stats::zero(),
+            configured: false,
+            started: false,
+            inputs: Vec::new(),
+            free_inputs: Vec::new(),
+            pending: std::collections::VecDeque::new(),
+            outputs: Vec::new(),
+            output_bytes: Vec::new(),
+            held: Vec::new(),
+            decoded: std::collections::VecDeque::new(),
+            ready: std::collections::VecDeque::new(),
+            staged: std::collections::VecDeque::new(),
+            eos_in: false,
+            format_sent: false,
+            t0: 0,
+            pts0: 0,
         }
     }
 
-    pub const fn last_error(self) -> Status {
-        self.last_error
-    }
+    pub const fn last_error(&self) -> Status { self.last_error }
+    pub const fn stats(&self) -> Stats { self.stats }
 
-    pub const fn stats(self) -> Stats {
-        self.stats
-    }
-
-    pub const fn configure(self) -> Result<Self, Error> {
-        match self.phase {
-            Phase::Idle | Phase::Configured | Phase::Started | Phase::Stopped => {
-                Err(Error::Unimplemented)
-            }
-        }
-    }
-
-    pub const fn register_events(self, events: u64) -> Result<Self, Error> {
-        let _events = events;
-        match self.phase {
-            Phase::Idle | Phase::Configured | Phase::Started | Phase::Stopped => {
-                Err(Error::Unimplemented)
-            }
-        }
-    }
-
-    pub const fn start(self) -> Result<Self, Error> {
-        match self.phase {
-            Phase::Idle | Phase::Configured | Phase::Started | Phase::Stopped => {
-                Err(Error::Unimplemented)
-            }
-        }
-    }
-
-    pub const fn stop(self) -> Result<Self, Error> {
-        match self.phase {
-            Phase::Idle | Phase::Configured | Phase::Started | Phase::Stopped => {
-                Err(Error::Unimplemented)
-            }
-        }
-    }
-
-    pub const fn reset(self) -> Result<Self, Error> {
-        match self.phase {
-            Phase::Idle | Phase::Configured | Phase::Started | Phase::Stopped => {
-                Err(Error::Unimplemented)
-            }
-        }
-    }
-
-    pub const fn flush(self) -> Result<Self, Error> {
-        match self.phase {
-            Phase::Idle | Phase::Configured | Phase::Started | Phase::Stopped => {
-                Err(Error::Unimplemented)
-            }
-        }
-    }
-
-    pub const fn acquire_input(self) -> Result<i32, Error> {
-        let _guest = self.guest;
-        Err(Error::Unimplemented)
-    }
-
-    pub const fn send_input(
-        self,
-        index: i32,
-        size: i32,
-        time_us: i64,
-        flags: u32,
-    ) -> Result<(), Error> {
-        let _packet = (self.guest, index, size, time_us, flags);
-        Err(Error::Unimplemented)
-    }
-
-    pub const fn acquire_output(self) -> Result<i32, Error> {
-        let _guest = self.guest;
-        Err(Error::Unimplemented)
-    }
-
-    pub const fn release_output(self, index: i32) -> Result<(), Error> {
-        let _index = (self.guest, index);
-        Err(Error::Unimplemented)
+    /// Picture `vpx_codec_get_frame` would show for the next input.
+    pub fn show(&mut self, picture: crate::picture::I420) {
+        self.staged.push_back(picture);
     }
 }
 
-/// Process-wide movie hooks. The presenting guest supplies `now_ns` to [`MovieHost::tick`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MovieHost {
-    pace: bool,
-    guest: Option<GuestFns>,
-}
 
-impl MovieHost {
-    pub const fn new() -> Self {
-        Self {
-            pace: true,
-            guest: None,
-        }
-    }
-
-    pub const fn pace(self) -> bool {
-        self.pace
-    }
-
-    pub fn set_pace(&mut self, on: bool) {
-        self.pace = on;
-    }
-
-    pub fn set_guest(&mut self, guest: GuestFns) {
-        self.guest = Some(guest);
-    }
-
-    pub fn guest(&self) -> Option<&GuestFns> {
-        self.guest.as_ref()
-    }
-
-    /// Hand over at most one due frame per present. Dropping and signalling are unimplemented.
-    pub fn tick(&self, now_ns: u64) -> Result<(), Error> {
-        let _now = (self.pace, self.guest.is_some(), now_ns);
-        Err(Error::Unimplemented)
-    }
-
-    pub fn stats(&self, guest_object: u64) -> Result<Stats, Error> {
-        let _object = (guest_object, self.guest.is_some());
-        Err(Error::Unimplemented)
-    }
-
-    pub fn quiet(&self, guest_object: u64) -> Result<bool, Error> {
-        let _object = (guest_object, self.guest.is_some());
-        Err(Error::Unimplemented)
-    }
-}
+pub use crate::movie_host::MovieHost;
