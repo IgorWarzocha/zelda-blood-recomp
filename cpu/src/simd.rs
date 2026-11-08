@@ -1,11 +1,41 @@
 //! 16-byte AdvSIMD views and the opcode kinds `runtime/simd.h` dispatches on.
 //!
-//! Lane operations, FP helpers, and the estimate tables are unported.
+//! Lane 0 is the low bytes. `Q = 0` clears the upper 64 bits on a read or a write.
+
+use crate::state::Cpu;
+
+/// `FPCR.AHP`.
+pub const FPCR_AHP: u64 = 1 << 26;
+/// `FPCR.DN`. Default NaN.
+pub const FPCR_DN: u64 = 1 << 25;
+/// `FPCR.FZ`. Flush denormal inputs and tiny results to zero.
+pub const FPCR_FZ: u64 = 1 << 24;
+/// `FPCR.RMode` mask. 0 nearest, 1 toward +inf, 2 toward -inf, 3 toward zero.
+pub const FPCR_RM: u64 = 3 << 22;
+
+/// `FPCR.RMode` as 0..3.
+#[inline]
+pub const fn fpcr_rmode(fpcr: u64) -> u32 {
+    ((fpcr >> 22) & 3) as u32
+}
+
+/// True when rounding is not round-to-nearest. `simd_directed`.
+#[inline]
+pub const fn simd_directed(cpu: &Cpu) -> bool {
+    cpu.fpcr & FPCR_RM != 0
+}
 
 /// One 16-byte vector view. The public aliases are the C names (`vu8`, `vf32`, …).
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug)]
 pub struct Simd<T, const LANES: usize>(pub [T; LANES]);
+
+impl<T, const LANES: usize> Simd<T, LANES> {
+    /// Build a vector from lane 0 in the low element.
+    pub const fn from_lanes(lanes: [T; LANES]) -> Self {
+        Self(lanes)
+    }
+}
 
 pub type Vu8 = Simd<u8, 16>;
 pub type Vs8 = Simd<i8, 16>;
