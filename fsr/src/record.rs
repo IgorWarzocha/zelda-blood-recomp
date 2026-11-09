@@ -248,7 +248,9 @@ fn write_ubo(
 }
 
 unsafe fn copy_at(base: *mut u8, offset: u64, bytes: &[u8]) {
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(offset as usize), bytes.len());
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(offset as usize), bytes.len());
+    }
 }
 
 fn dispatch_pass(

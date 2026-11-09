@@ -35,7 +35,10 @@ impl crate::Kernel {
     }
 
     pub(crate) fn reap(&mut self, id: ThreadId) {
-        let remove = self.threads.get(id).is_some_and(|thread| thread.exited && thread.closed);
+        let remove = self
+            .threads
+            .get(id)
+            .is_some_and(|thread| thread.exited && thread.closed);
         if remove {
             self.cores.dequeue(id);
             self.threads.remove(id);

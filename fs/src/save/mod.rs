@@ -20,7 +20,7 @@ use std::path::Path;
 
 use crate::{CallError, HostFault};
 
-pub use activity::{SaveActivity, BUSY_WINDOW_NS};
+pub use activity::{BUSY_WINDOW_NS, SaveActivity};
 pub use backup::BACKUPS_KEPT;
 pub use layout::SaveLayout;
 pub use recover::RecoveredCommit;

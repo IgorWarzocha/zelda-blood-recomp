@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 use std::mem::offset_of;
 
+use crate::Unsupported;
 use crate::bits::{bits, hx, sext};
 use crate::insn::{AsmInsn, GuestGpr, Insn};
-use crate::Unsupported;
 
 const SCRATCH: [u8; 9] = [9, 10, 11, 12, 13, 14, 15, 16, 17];
 

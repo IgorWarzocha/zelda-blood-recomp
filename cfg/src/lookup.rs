@@ -10,7 +10,7 @@ use crate::known::KNOWN;
 use crate::menu::{self, SettingMeta};
 use crate::profile::DeviceProfile;
 use crate::sections::{self, Section};
-use crate::settings::{ActiveSetting, Settings, DECK_DEFAULTS};
+use crate::settings::{ActiveSetting, DECK_DEFAULTS, Settings};
 use crate::state::Inner;
 use crate::text::{parse_f64_full, parse_i32_full, strtod_prefix};
 

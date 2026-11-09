@@ -1,8 +1,8 @@
-use super::super::{StackMap, MAX_STACK_MAPS};
-use super::support::{bare_at, MIB};
+use super::super::{MAX_STACK_MAPS, StackMap};
+use super::support::{MIB, bare_at};
 use crate::{
-    info_id, Error, GuestAddr, MemoryAttr, MemoryState, ModuleImage, Permission, SvcResult,
-    ADDRESS_LIMIT, PAGE_SIZE,
+    ADDRESS_LIMIT, Error, GuestAddr, MemoryAttr, MemoryState, ModuleImage, PAGE_SIZE, Permission,
+    SvcResult, info_id,
 };
 
 #[test]

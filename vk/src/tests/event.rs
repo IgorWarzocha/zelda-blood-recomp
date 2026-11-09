@@ -1,4 +1,4 @@
-use super::{draw, one, signal, wait, draws};
+use super::{draw, draws, one, signal, wait};
 use crate::{Backend, SignalMode};
 
 #[test]

@@ -18,11 +18,12 @@ mod fiber;
 mod guestmem;
 mod handle;
 mod hostsvc;
-mod object_id;
 pub mod id;
 mod life;
-mod lookup;
 mod lock;
+mod lookup;
+mod modelmem;
+mod object_id;
 mod phase;
 mod preempt;
 mod query;
@@ -35,30 +36,35 @@ pub mod thread;
 mod thread_svc;
 mod wait;
 
-pub use crate::core::{CoreGate, CoreMaskUpdate, CoreStats, IdealCoreArg, PreemptMode, VirtualCores};
+pub use crate::core::{
+    CoreGate, CoreMaskUpdate, CoreStats, IdealCoreArg, PreemptMode, VirtualCores,
+};
+pub use close::IpcClosed;
 pub use fiber::{Fiber, FiberInit, FiberState, FiberTable};
-pub use phase::FiberRegs;
 pub use handle::{EventEnd, Handle, HandleKind, HandleObject, HandleTable};
 pub use hostsvc::LayoutInfo;
 pub use id::{
-    AffinityMask, CoreId, CreateCore, EventId, Fault, FiberId, KernelError, KernelResult, Priority,
-    SessionId, ThreadId, TransferMemoryId, WaitKind, CORE_COUNT, CORE_MASK, FIRST_THREAD_ID,
-    HANDLE_CAP, PRIORITY_MASK, PRIORITY_MAX, PRIORITY_MIN, WAITERS_BIT,
+    AffinityMask, CORE_COUNT, CORE_MASK, CoreId, CreateCore, EventId, FIRST_THREAD_ID, Fault,
+    FiberId, HANDLE_CAP, KernelError, KernelResult, PRIORITY_MASK, PRIORITY_MAX, PRIORITY_MIN,
+    Priority, SessionId, ThreadId, TransferMemoryId, WAITERS_BIT, WaitKind,
 };
+pub use phase::FiberRegs;
 pub use phase::Phase;
-pub use query::{clip_main_stack, overlaps_main_stack, QueryView};
+pub use query::{QueryView, clip_main_stack, overlaps_main_stack};
 pub use step::{Stop, SvcStep};
-pub use svc::{classify, known, Registers, Svc, SvcHandled, SvcOwner};
+pub use svc::{Registers, Svc, SvcHandled, SvcOwner, classify, known};
 pub use thread::{
-    AddressSignal, AddressWait, CreateThreadArgs, GuestSpan, GuestThread, ProbeHooks, SchedState,
-    ThreadPrefix, ThreadSet, ThreadStateQuery, Wait, HOST_STACK_BYTES, MAIN_STACK_BYTES,
-    SYM_FINALIZE_FIBER, SYM_GET_CURRENT_FIBER, SYM_INITIALIZE_FIBER, SYM_SWITCH_TO_FIBER,
-    THREAD_OBJECT_BYTES, TLR_BYTES, TLR_DISABLE_COUNT, TLR_HANDLE, TLR_INTERRUPT_FLAG,
-    TLR_THREAD_OBJECT, TLS_BYTES, WAIT_SYNC_MAX,
+    AddressSignal, AddressWait, CreateThreadArgs, GuestSpan, GuestThread, HOST_STACK_BYTES,
+    MAIN_STACK_BYTES, ProbeHooks, SYM_FINALIZE_FIBER, SYM_GET_CURRENT_FIBER, SYM_INITIALIZE_FIBER,
+    SYM_SWITCH_TO_FIBER, SchedState, THREAD_OBJECT_BYTES, TLR_BYTES, TLR_DISABLE_COUNT, TLR_HANDLE,
+    TLR_INTERRUPT_FLAG, TLR_THREAD_OBJECT, TLS_BYTES, ThreadPrefix, ThreadSet, ThreadStateQuery,
+    WAIT_SYNC_MAX, Wait,
 };
 
 /// Handle table, guest threads, fibers, and virtual cores.
-#[derive(Clone, Debug)]
+/// Use [`Kernel::with_memory`] for live guests; [`Kernel::new`] and `Default`
+/// construct the deterministic sparse-memory model.
+#[derive(Debug)]
 pub struct Kernel {
     pub threads: ThreadSet,
     pub cores: VirtualCores,
@@ -70,7 +76,6 @@ pub struct Kernel {
     pub(crate) seq: u64,
     pub(crate) acting: Option<ThreadId>,
     pub(crate) host_track: bool,
-    pub(crate) bump: u64,
     pub(crate) events: Vec<event::EventRec>,
     pub(crate) next_event: u64,
     pub(crate) process_exit: Option<u32>,
@@ -85,6 +90,7 @@ pub struct Kernel {
 }
 
 impl Kernel {
+    /// Deterministic sparse, zero-filled model for tests, not a live guest map.
     pub fn new() -> Self {
         Self {
             threads: ThreadSet::new(),
@@ -97,7 +103,6 @@ impl Kernel {
             seq: 0,
             acting: None,
             host_track: false,
-            bump: life::KERNEL_BASE,
             events: Vec::new(),
             next_event: 1,
             process_exit: None,
@@ -109,6 +114,15 @@ impl Kernel {
             last_break: None,
             spin_on: true,
             spin_handoff_ns: 50_000,
+        }
+    }
+
+    /// Live guest kernel. All memory and allocation use this exact shared map.
+    /// Mapping faults and poisoned locks are fatal; there is no model fallback.
+    pub fn with_memory(space: std::sync::Arc<std::sync::Mutex<memory::AddressSpace>>) -> Self {
+        Self {
+            words: guestmem::GuestWords::Mapped(space),
+            ..Self::new()
         }
     }
 

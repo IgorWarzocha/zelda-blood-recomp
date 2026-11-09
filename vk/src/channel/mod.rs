@@ -50,7 +50,14 @@ impl Scheduler {
     }
 
     pub fn set_list(&mut self, id: u64, words: Vec<u32>, gpu_written: bool, copy_tick: u64) {
-        self.memory.insert(id, Memory { words, gpu_written, copy_tick });
+        self.memory.insert(
+            id,
+            Memory {
+                words,
+                gpu_written,
+                copy_tick,
+            },
+        );
     }
 
     pub fn write_words(&mut self, id: u64, words: Vec<u32>) {
@@ -101,11 +108,17 @@ impl Scheduler {
     }
 
     pub fn parsed(&self, id: u64) -> &[Vec<u32>] {
-        self.channels.get(&id).map(|channel| channel.parsed.as_slice()).unwrap_or(&[])
+        self.channels
+            .get(&id)
+            .map(|channel| channel.parsed.as_slice())
+            .unwrap_or(&[])
     }
 
     pub fn writer_waits(&self, id: u64) -> &[u64] {
-        self.channels.get(&id).map(|channel| channel.writer_waits.as_slice()).unwrap_or(&[])
+        self.channels
+            .get(&id)
+            .map(|channel| channel.writer_waits.as_slice())
+            .unwrap_or(&[])
     }
 
     pub fn deferred(&self) -> u32 {

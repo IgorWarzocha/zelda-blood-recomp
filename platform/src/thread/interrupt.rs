@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
-use crate::{os, sync::Mutex, time, Address, Result};
+use crate::{Address, Result, os, sync::Mutex, time};
 
 /// How long [`Interrupt::stop`] waits before giving the thread back.
 pub const INTERRUPT_WAIT_NS: u64 = 200_000;
@@ -64,7 +64,11 @@ impl Interrupt {
     /// `None` when the thread did not stop in time. It keeps running.
     pub fn stop(&self) -> Result<Option<StoppedContext>> {
         let intr = unsafe { &*self.inner };
-        if intr.state.compare_exchange(IDLE, REQ, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        if intr
+            .state
+            .compare_exchange(IDLE, REQ, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
             return Ok(None);
         }
         let signal = install_signal()?;
@@ -84,7 +88,11 @@ impl Interrupt {
                 std::hint::spin_loop();
                 continue;
             }
-            if intr.state.compare_exchange(REQ, IDLE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            if intr
+                .state
+                .compare_exchange(REQ, IDLE, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
                 return Ok(None);
             }
         }
@@ -95,7 +103,8 @@ impl Interrupt {
     /// Linux applies the address in the signal handler. This call itself does not fail.
     pub fn resume(&self, redirect: Option<Address>) -> Result<()> {
         let intr = unsafe { &*self.inner };
-        intr.redirect.store(redirect.map(Address::raw).unwrap_or(0), Ordering::Relaxed);
+        intr.redirect
+            .store(redirect.map(Address::raw).unwrap_or(0), Ordering::Relaxed);
         intr.state.store(GO, Ordering::Release);
         Ok(())
     }
@@ -120,7 +129,11 @@ impl Drop for Interrupt {
     }
 }
 
-extern "C" fn intr_handler(_sig: libc::c_int, _info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+extern "C" fn intr_handler(
+    _sig: libc::c_int,
+    _info: *mut libc::siginfo_t,
+    context: *mut libc::c_void,
+) {
     let Ok(key) = interrupt_key() else {
         return;
     };
@@ -131,9 +144,15 @@ extern "C" fn intr_handler(_sig: libc::c_int, _info: *mut libc::siginfo_t, conte
     let intr = unsafe { &*raw };
     let machine = unsafe { &mut *(context as *mut libc::ucontext_t) };
     let regs = &mut machine.uc_mcontext.gregs;
-    intr.rip.store(regs[libc::REG_RIP as usize] as u64, Ordering::Relaxed);
-    intr.rsp.store(regs[libc::REG_RSP as usize] as u64, Ordering::Relaxed);
-    if intr.state.compare_exchange(REQ, STOPPED, Ordering::AcqRel, Ordering::Acquire).is_err() {
+    intr.rip
+        .store(regs[libc::REG_RIP as usize] as u64, Ordering::Relaxed);
+    intr.rsp
+        .store(regs[libc::REG_RSP as usize] as u64, Ordering::Relaxed);
+    if intr
+        .state
+        .compare_exchange(REQ, STOPPED, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
         return;
     }
     while intr.state.load(Ordering::Acquire) != GO {
@@ -175,12 +194,12 @@ fn install_signal() -> Result<libc::c_int> {
     Ok(signal)
 }
 
-extern "C" {
+unsafe extern "C" {
     fn __libc_current_sigrtmin() -> libc::c_int;
 }
 
 unsafe fn sigrtmin() -> libc::c_int {
-    __libc_current_sigrtmin()
+    unsafe { __libc_current_sigrtmin() }
 }
 
 fn interrupt_key() -> Result<libc::pthread_key_t> {

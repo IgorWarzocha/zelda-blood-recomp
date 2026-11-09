@@ -46,6 +46,25 @@ impl KernelResult {
 /// Process-fatal condition. The C runtime calls `rt_fatal` for these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
+    /// A guest load or store could not access the requested span.
+    Memory {
+        addr: u64,
+        size: u64,
+        write: bool,
+    },
+    /// Another user panicked while holding the shared guest map.
+    MemoryPoisoned,
+    /// The authoritative map refused a kernel-region allocation.
+    MemoryAllocation {
+        size: u64,
+        align: u64,
+        source: memory::Error,
+    },
+    /// The authoritative map could not supply a GetInfo value.
+    MemoryInfo {
+        id: u32,
+        source: memory::Error,
+    },
     HandleTableFull,
     NoGuestThread,
     NotRunning,
@@ -57,7 +76,9 @@ pub enum Fault {
     FiberMissing,
     FiberFinished,
     FiberLimit,
-    Svc { imm: u32 },
+    Svc {
+        imm: u32,
+    },
 }
 
 /// Scaffold failure. Guest-visible codes stay in [`KernelResult`].
@@ -108,7 +129,7 @@ impl CoreId {
     }
 }
 
-/// CreateThread's ideal-core argument. Accepts -3..=2.
+/// CreateThread's ideal-core argument. Accepts -3..=5.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CreateCore {
     Negative(i8),
@@ -122,7 +143,7 @@ impl CreateCore {
     pub const fn from_create_arg(raw: i32) -> Option<Self> {
         match raw {
             -3..=-1 => Some(Self::Negative(raw as i8)),
-            0..=2 => Some(Self::Ideal(CoreId(raw as u8))),
+            0..=5 => Some(Self::Ideal(CoreId(raw as u8))),
             _ => None,
         }
     }
@@ -190,4 +211,3 @@ pub enum WaitKind {
     Address = 3,
     Sync = 4,
 }
-

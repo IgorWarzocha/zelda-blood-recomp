@@ -1,6 +1,6 @@
 //! Process and thread affinity, and the physical-core topology.
 
-use crate::{os, CpuMask, Result};
+use crate::{CpuMask, Result, os};
 
 /// Usable processors, the lowest processor of each physical core, and the
 /// physical-core count. A count of zero means the topology is unknown.
@@ -35,7 +35,8 @@ pub fn cpu_count() -> Result<u32> {
 /// Logical processors this process may run on. Size thread pools from this.
 pub fn cpu_usable() -> Result<u32> {
     let mut set = unsafe { std::mem::zeroed() };
-    if unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) } == 0 {
+    if unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) } == 0
+    {
         let count = count_set(&set);
         if count > 0 {
             return Ok(count);
@@ -46,7 +47,8 @@ pub fn cpu_usable() -> Result<u32> {
 
 pub fn cpu_topology() -> Result<CpuTopology> {
     let mut set = unsafe { std::mem::zeroed() };
-    if unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) } != 0 {
+    if unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) } != 0
+    {
         return Ok(empty_topology());
     }
     let mut seen = [(0u64, 0u64); 64];
@@ -58,9 +60,18 @@ pub fn cpu_topology() -> Result<CpuTopology> {
             continue;
         }
         all |= 1u64 << cpu;
-        let core = os::read_u64_file(&format!("/sys/devices/system/cpu/cpu{cpu}/topology/core_id")).unwrap_or(cpu as u64);
-        let package = os::read_u64_file(&format!("/sys/devices/system/cpu/cpu{cpu}/topology/physical_package_id")).unwrap_or(0);
-        if !seen[..cores].iter().any(|item| item.0 == core && item.1 == package) {
+        let core = os::read_u64_file(&format!(
+            "/sys/devices/system/cpu/cpu{cpu}/topology/core_id"
+        ))
+        .unwrap_or(cpu as u64);
+        let package = os::read_u64_file(&format!(
+            "/sys/devices/system/cpu/cpu{cpu}/topology/physical_package_id"
+        ))
+        .unwrap_or(0);
+        if !seen[..cores]
+            .iter()
+            .any(|item| item.0 == core && item.1 == package)
+        {
             seen[cores] = (core, package);
             cores += 1;
             first |= 1u64 << cpu;
@@ -92,8 +103,13 @@ pub fn set_process_affinity(mask: CpuMask) -> Result<()> {
         if text.starts_with('.') {
             continue;
         }
-        let Ok(tid) = text.parse::<libc::pid_t>() else { continue };
-        if unsafe { libc::sched_setaffinity(tid, std::mem::size_of::<libc::cpu_set_t>(), &set) } != 0 && failed == 0 {
+        let Ok(tid) = text.parse::<libc::pid_t>() else {
+            continue;
+        };
+        if unsafe { libc::sched_setaffinity(tid, std::mem::size_of::<libc::cpu_set_t>(), &set) }
+            != 0
+            && failed == 0
+        {
             failed = os::errno();
         }
     }

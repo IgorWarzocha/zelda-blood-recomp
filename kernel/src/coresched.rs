@@ -4,8 +4,8 @@
 //! best waiter: lowest effective priority, then earliest `core_seq`.
 
 use crate::core::{CoreGate, PreemptMode};
-use crate::id::{CoreId, Fault, KernelError, ThreadId, CORE_MASK, WAITERS_BIT};
 use crate::id::WaitKind;
+use crate::id::{CORE_MASK, CoreId, Fault, KernelError, ThreadId, WAITERS_BIT};
 use crate::phase::Phase;
 use crate::thread::SchedState;
 
@@ -60,7 +60,7 @@ impl crate::Kernel {
             .collect();
         let mut best = raw;
         for (prio, addr) in waiters {
-            if prio < best && self.words.read_u32(addr) & !WAITERS_BIT == handle {
+            if prio < best && self.words.read_u32(addr)? & !WAITERS_BIT == handle {
                 best = prio;
             }
         }

@@ -1,7 +1,7 @@
 //! Lane access and the scalar views of a guest vector register.
 
-use crate::simd::{Vf32, Vf64, Vs16, Vs32, Vs64, Vs8, Vu16, Vu32, Vu64, Vu8};
-use crate::state::{reg_index, Cpu};
+use crate::simd::{Vf32, Vf64, Vs8, Vs16, Vs32, Vs64, Vu8, Vu16, Vu32, Vu64};
+use crate::state::{Cpu, reg_index};
 
 pub fn lane_get(value: u128, sz: u32, index: u32) -> u64 {
     let sz = sz.min(3);
@@ -43,15 +43,11 @@ pub fn lane_set(value: &mut u128, sz: u32, index: u32, bits: u64) {
 /// `VQ`: the whole register, or only its low 64 bits when `q` is false.
 #[inline]
 pub fn vq_bits(value: u128, q: bool) -> u128 {
-    if q {
-        value
-    } else {
-        u128::from(value as u64)
-    }
+    if q { value } else { u128::from(value as u64) }
 }
 
 macro_rules! int_vec {
-    ($name:ident, $lane:ty, $sz:expr, $n:expr) => {
+    ($name:ident, $lane:ty, $sz:expr_2021, $n:expr_2021) => {
         impl $name {
             /// Little-endian lanes, lane 0 in the low bytes.
             pub fn from_u128(value: u128) -> Self {

@@ -2,8 +2,8 @@
 
 use std::os::fd::RawFd;
 
-use super::status::{from_errno, FsStatus};
-use crate::{os, Result};
+use super::status::{FsStatus, from_errno};
+use crate::{Result, os};
 
 /// What changes when a file is replaced or written.
 ///
@@ -37,7 +37,11 @@ impl File {
 
     /// Bypasses the file cache. Offsets, sizes, and buffers must be sector-aligned.
     pub fn open_unbuffered(path: &str) -> Result<Self> {
-        Self::from_fd(open_fd(path, libc::O_RDONLY | libc::O_CLOEXEC | libc::O_DIRECT, 0)?)
+        Self::from_fd(open_fd(
+            path,
+            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_DIRECT,
+            0,
+        )?)
     }
 
     /// Existing file. `write` selects read-write.
@@ -57,7 +61,11 @@ impl File {
 
     /// New file for writing. [`FsStatus::Exists`] when something is already there.
     pub fn create_fs(path: &str) -> Result<FsOpen> {
-        match open_fd(path, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC, 0o644) {
+        match open_fd(
+            path,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
+            0o644,
+        ) {
             Ok(fd) => Ok(FsOpen::Opened(File { fd })),
             Err(err) => Ok(rejected(err)),
         }
@@ -71,11 +79,23 @@ impl File {
 
     /// Bytes read at `offset`. Zero is end of file.
     pub fn pread(&self, buf: &mut [u8], offset: u64) -> Result<usize> {
-        positioned(self.fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), offset, true)
+        positioned(
+            self.fd,
+            buf.as_mut_ptr() as *mut libc::c_void,
+            buf.len(),
+            offset,
+            true,
+        )
     }
 
     pub fn pwrite(&self, buf: &[u8], offset: u64) -> Result<usize> {
-        positioned(self.fd, buf.as_ptr() as *mut libc::c_void, buf.len(), offset, false)
+        positioned(
+            self.fd,
+            buf.as_ptr() as *mut libc::c_void,
+            buf.len(),
+            offset,
+            false,
+        )
     }
 
     pub fn set_size(&self, size: u64) -> Result<FsStatus> {
@@ -110,7 +130,16 @@ impl File {
             return Err(crate::Error::Unavailable);
         }
         let len = info.st_size as usize;
-        let view = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, self.fd, 0) };
+        let view = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                self.fd,
+                0,
+            )
+        };
         if view == libc::MAP_FAILED {
             return os::fail();
         }
@@ -131,11 +160,7 @@ impl Drop for File {
 fn open_fd(path: &str, flags: libc::c_int, mode: libc::mode_t) -> Result<RawFd> {
     let path = os::c_path(path)?;
     let fd = unsafe { libc::open(path.as_ptr(), flags, mode) };
-    if fd < 0 {
-        os::fail()
-    } else {
-        Ok(fd)
-    }
+    if fd < 0 { os::fail() } else { Ok(fd) }
 }
 
 fn rejected(err: crate::Error) -> FsOpen {
@@ -146,7 +171,13 @@ fn rejected(err: crate::Error) -> FsOpen {
     FsOpen::Rejected(from_errno(code))
 }
 
-fn positioned(fd: RawFd, buf: *mut libc::c_void, len: usize, offset: u64, read: bool) -> Result<usize> {
+fn positioned(
+    fd: RawFd,
+    buf: *mut libc::c_void,
+    len: usize,
+    offset: u64,
+    read: bool,
+) -> Result<usize> {
     loop {
         let n = unsafe {
             if read {
@@ -165,5 +196,7 @@ fn positioned(fd: RawFd, buf: *mut libc::c_void, len: usize, offset: u64, read: 
 }
 
 fn stamp(sec: libc::time_t, nsec: i64) -> u64 {
-    (sec as u64).wrapping_mul(1_000_000_000).wrapping_add(nsec as u64)
+    (sec as u64)
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(nsec as u64)
 }

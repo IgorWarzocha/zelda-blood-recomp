@@ -2,7 +2,7 @@
 
 use std::os::unix::fs::MetadataExt;
 
-use crate::save::{CommitProgress, CommitStop, RecoveredCommit, BUSY_WINDOW_NS};
+use crate::save::{BUSY_WINDOW_NS, CommitProgress, CommitStop, RecoveredCommit};
 
 use super::test_support::journal;
 

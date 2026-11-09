@@ -130,7 +130,7 @@ fn put_entry(out: &mut Vec<u8>, key: &str, value: &str, eol: &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{render_ini, IniSlot};
+    use super::{IniSlot, render_ini};
 
     fn dirty<'a>(key: &'a str, value: &'a str) -> IniSlot<'a> {
         IniSlot {

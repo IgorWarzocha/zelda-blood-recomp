@@ -38,7 +38,12 @@ impl crate::Kernel {
         let now = self.now_ns;
         let (previous, last, started, core) = {
             let thread = self.thread(id)?;
-            (thread.sw_head, thread.sw_last, thread.sw_t0, thread.current_core)
+            (
+                thread.sw_head,
+                thread.sw_last,
+                thread.sw_t0,
+                thread.current_core,
+            )
         };
         let fresh = head != previous || now.saturating_sub(last) > SPIN_GAP_NS;
         {

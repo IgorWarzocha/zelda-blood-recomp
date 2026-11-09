@@ -16,11 +16,15 @@ impl crate::Kernel {
     }
 
     pub fn thread(&self, id: ThreadId) -> Result<&GuestThread, KernelError> {
-        self.threads.get(id).ok_or(KernelError::Fatal(Fault::NoGuestThread))
+        self.threads
+            .get(id)
+            .ok_or(KernelError::Fatal(Fault::NoGuestThread))
     }
 
     pub(crate) fn thread_mut(&mut self, id: ThreadId) -> Result<&mut GuestThread, KernelError> {
-        self.threads.get_mut(id).ok_or(KernelError::Fatal(Fault::NoGuestThread))
+        self.threads
+            .get_mut(id)
+            .ok_or(KernelError::Fatal(Fault::NoGuestThread))
     }
 
     pub fn thread_state(&self, handle: Handle) -> ThreadStateQuery {

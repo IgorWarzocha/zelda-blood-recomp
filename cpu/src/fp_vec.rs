@@ -4,7 +4,7 @@ use crate::fp_arith::{op_d, op_s};
 use crate::fp_class::fz;
 use crate::fp_format::Fp;
 use crate::simd::{Fop, Vf32, Vf64, Vu32, Vu64};
-use crate::state::{reg_index, Cpu};
+use crate::state::{Cpu, reg_index};
 
 pub fn vop_s(cpu: &Cpu, op: Fop, a: Vf32, b: Vf32, d: Vf32) -> Vf32 {
     Vf32::from_lanes(std::array::from_fn(|i| {
@@ -105,11 +105,7 @@ fn cmp_lane<F: Fp>(op: i32, mut a: F, mut b: F) -> u64 {
         1 | 3 => a >= b,
         _ => a > b,
     };
-    if hold {
-        F::LANE_ONES
-    } else {
-        0
-    }
+    if hold { F::LANE_ONES } else { 0 }
 }
 
 /// `vcmp_s`. `op` 0 eq, 1 ge, 2 gt, 3 abs-ge, 4 abs-gt. True lanes are all-ones.
@@ -171,7 +167,7 @@ pub fn pair_d(cpu: &Cpu, op: Fop, a: f64, b: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::fp_arith::{op_s, read_mxcsr};
-    use crate::simd::{Fop, Vf32, FPCR_DN, FPCR_FZ};
+    use crate::simd::{FPCR_DN, FPCR_FZ, Fop, Vf32};
     use crate::state::Cpu;
 
     #[test]

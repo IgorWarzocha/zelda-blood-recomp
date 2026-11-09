@@ -8,7 +8,7 @@
 
 use crate::fp_arith::with_rounding;
 use crate::fp_class::{fz_d, fz_s};
-use crate::simd::{fpcr_rmode, simd_directed, Vf32, Vf64, FPCR_AHP, FPCR_DN, FPCR_FZ};
+use crate::simd::{FPCR_AHP, FPCR_DN, FPCR_FZ, Vf32, Vf64, fpcr_rmode, simd_directed};
 use crate::simd_view::{lane_get, lane_set};
 use crate::state::Cpu;
 

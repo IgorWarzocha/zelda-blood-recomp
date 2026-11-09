@@ -108,7 +108,10 @@ pub(crate) fn token_body(text: &[u8], depth: u32) -> Option<usize> {
                         return None;
                     }
                 }
-            } else if !matches!(text[i], b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') {
+            } else if !matches!(
+                text[i],
+                b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't'
+            ) {
                 return None;
             }
             i += 1;

@@ -4,8 +4,8 @@ use crate::handle::HandleObject;
 use crate::id::{AffinityMask, KernelError, Priority, ThreadId};
 use crate::phase::{After, FiberRegs, Phase};
 use crate::thread::{
-    GuestThread, SchedState, ThreadPrefix, Wait, THREAD_OBJECT_BYTES, TLR_BYTES, TLR_HANDLE,
-    TLR_THREAD_OBJECT, TLS_BYTES,
+    GuestThread, SchedState, THREAD_OBJECT_BYTES, TLR_BYTES, TLR_HANDLE, TLR_THREAD_OBJECT,
+    TLS_BYTES, ThreadPrefix, Wait,
 };
 
 pub(crate) struct NewThread {
@@ -20,22 +20,19 @@ pub(crate) struct NewThread {
 }
 
 impl crate::Kernel {
-    pub(crate) fn kalloc(&mut self, size: u64, align: u64) -> u64 {
-        let align = align.max(1);
-        let base = self.bump.div_ceil(align) * align;
-        self.bump = base + size;
-        self.words.mark_readable(base, size);
-        base
+    pub(crate) fn kalloc(&mut self, size: u64, align: u64) -> Result<u64, KernelError> {
+        self.words.alloc(size, align)
     }
 
     pub(crate) fn insert_thread(&mut self, spec: NewThread) -> Result<ThreadId, KernelError> {
-        let tlr = self.kalloc(TLR_BYTES + THREAD_OBJECT_BYTES, TLR_BYTES);
-        let tls = self.kalloc(TLS_BYTES, 16);
+        let tlr = self.kalloc(TLR_BYTES + THREAD_OBJECT_BYTES, TLR_BYTES)?;
+        let tls = self.kalloc(TLS_BYTES, 16)?;
         let id = self.threads.next_id;
         self.threads.next_id = ThreadId::from_raw(id.raw() + 1);
         let handle = self.handles.insert(HandleObject::Thread(id))?;
-        self.words.write_u32(tlr + TLR_HANDLE, handle.raw());
-        self.words.write_u64(tlr + TLR_THREAD_OBJECT, tlr + TLR_BYTES);
+        self.words.write_u32(tlr + TLR_HANDLE, handle.raw())?;
+        self.words
+            .write_u64(tlr + TLR_THREAD_OBJECT, tlr + TLR_BYTES)?;
         self.threads.insert(GuestThread {
             prefix: ThreadPrefix::default(),
             handle,
@@ -60,7 +57,13 @@ impl crate::Kernel {
             fiber: None,
             exit_pending: false,
             phase: Phase::Created,
-            ctx: FiberRegs { sp: spec.stack_top, tpidr: tls, tpidrro: tlr, fpcr: 0, fpsr: 0 },
+            ctx: FiberRegs {
+                sp: spec.stack_top,
+                tpidr: tls,
+                tpidrro: tlr,
+                fpcr: 0,
+                fpsr: 0,
+            },
             after: After::None,
             ready: None,
             inflight: None,

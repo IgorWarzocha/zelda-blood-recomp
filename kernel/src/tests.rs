@@ -3,6 +3,7 @@ mod entry;
 mod fiber;
 mod ids;
 mod layout;
+mod mapped;
 mod sched;
 mod sync;
 
@@ -25,7 +26,9 @@ pub fn create(kernel: &mut Kernel, main: ThreadId, entry: u64, prio: u8, core: i
     let step = kernel.call_svc(main, 0x08, &mut regs).unwrap();
     assert!(matches!(step, SvcStep::Returned(_)), "{step:?}");
     assert_eq!(regs.x[0], 0);
-    kernel.thread_id(Handle::from_raw(regs.x[1] as u32)).unwrap()
+    kernel
+        .thread_id(Handle::from_raw(regs.x[1] as u32))
+        .unwrap()
 }
 
 pub fn pin(kernel: &mut Kernel, main: ThreadId, id: ThreadId, core: u32) {

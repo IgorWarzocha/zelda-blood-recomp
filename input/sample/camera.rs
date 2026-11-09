@@ -4,7 +4,7 @@ use super::state::Merge;
 use crate::clock::{self, Present};
 use crate::envset;
 use crate::keyboard::KeyboardMouse;
-use crate::map::{mouse_stick, Stick};
+use crate::map::{Stick, mouse_stick};
 
 pub fn sample(state: &mut Merge, keys: &mut KeyboardMouse, present: Present) -> Stick {
     if !keys.captured() {
@@ -14,7 +14,10 @@ pub fn sample(state: &mut Merge, keys: &mut KeyboardMouse, present: Present) -> 
         return Stick::NEUTRAL;
     }
     let now = clock::monotonic_ns();
-    let age = state.camera_frame.map(|_frame| (now.saturating_sub(state.camera_t0)) as f64 / 1e9).unwrap_or(0.0);
+    let age = state
+        .camera_frame
+        .map(|_frame| (now.saturating_sub(state.camera_t0)) as f64 / 1e9)
+        .unwrap_or(0.0);
     if state.camera_frame != Some(present.frames) {
         let dt = age.clamp(0.004, 0.1);
         let delta = keys.take_mouse_delta();

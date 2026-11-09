@@ -2,8 +2,8 @@ use std::ffi::c_void;
 use std::os::raw::c_int;
 
 use super::{
-    madvise, mprotect, Fail, HostState, Protect, MADV_DONTNEED, PROT_NONE, PROT_READ, PROT_WRITE,
-    ST_NONE, ST_READ, ST_RESERVED, ST_RW,
+    Fail, HostState, MADV_DONTNEED, PROT_NONE, PROT_READ, PROT_WRITE, Protect, ST_NONE, ST_READ,
+    ST_RESERVED, ST_RW, madvise, mprotect,
 };
 use crate::PAGE_SIZE;
 

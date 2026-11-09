@@ -7,8 +7,8 @@
 use crate::error::Error;
 use crate::ids::GuestTicket;
 
-use super::item::{Item, Kind, Queue};
 use super::Replay;
+use super::item::{Item, Kind, Queue};
 
 pub const UNIFORM_BUDGET: u64 = 64 << 20;
 
@@ -32,25 +32,28 @@ pub(crate) fn submit(
     grow_fences(replay, ticket);
     let order = next_order(replay);
     let submit_no = next_submit(replay);
-    let index = push(replay, Item {
-        kind: Kind::Submit,
-        queue: None,
-        next: None,
-        queue_next: None,
-        ticket,
-        order,
-        submit_no,
-        waits: waits.iter().map(|wait| wait.value()).collect(),
-        handles,
-        handle: 0,
-        op: 0,
-        physical: 0,
-        uniform_bytes,
-        has_uniforms,
-        capture_epoch,
-        alive: true,
-        release_id: 0,
-    });
+    let index = push(
+        replay,
+        Item {
+            kind: Kind::Submit,
+            queue: None,
+            next: None,
+            queue_next: None,
+            ticket,
+            order,
+            submit_no,
+            waits: waits.iter().map(|wait| wait.value()).collect(),
+            handles,
+            handle: 0,
+            op: 0,
+            physical: 0,
+            uniform_bytes,
+            has_uniforms,
+            capture_epoch,
+            alive: true,
+            release_id: 0,
+        },
+    );
     attach(replay, queue, index);
     replay.uniform_bytes += uniform_bytes;
     link(replay, index);
@@ -66,25 +69,28 @@ pub(crate) fn present(replay: &mut Replay, queue: u64) -> Result<u64, Error> {
     replay.fence_next = ticket;
     grow_fences(replay, ticket);
     let order = next_order(replay);
-    let index = push(replay, Item {
-        kind: Kind::Present,
-        queue: None,
-        next: None,
-        queue_next: None,
-        ticket,
-        order,
-        submit_no: 0,
-        waits: Vec::new(),
-        handles: Vec::new(),
-        handle: 0,
-        op: 0,
-        physical: 0,
-        uniform_bytes: 0,
-        has_uniforms: false,
-        capture_epoch: 0,
-        alive: true,
-        release_id: 0,
-    });
+    let index = push(
+        replay,
+        Item {
+            kind: Kind::Present,
+            queue: None,
+            next: None,
+            queue_next: None,
+            ticket,
+            order,
+            submit_no: 0,
+            waits: Vec::new(),
+            handles: Vec::new(),
+            handle: 0,
+            op: 0,
+            physical: 0,
+            uniform_bytes: 0,
+            has_uniforms: false,
+            capture_epoch: 0,
+            alive: true,
+            release_id: 0,
+        },
+    );
     attach(replay, queue, index);
     link(replay, index);
     Ok(ticket)
@@ -130,7 +136,9 @@ fn loose(id: u64, order: u64) -> Item {
 }
 
 fn over_budget(replay: &Replay, bytes: u64) -> bool {
-    bytes > 0 && replay.uniform_bytes > 0 && !replay.stalled
+    bytes > 0
+        && replay.uniform_bytes > 0
+        && !replay.stalled
         && (replay.uniform_bytes >= UNIFORM_BUDGET || bytes > UNIFORM_BUDGET - replay.uniform_bytes)
 }
 
@@ -167,10 +175,18 @@ fn attach(replay: &mut Replay, identity: u64, index: usize) {
 }
 
 fn queue_index(replay: &mut Replay, identity: u64) -> usize {
-    if let Some(index) = replay.queues.iter().position(|queue| queue.identity == identity) {
+    if let Some(index) = replay
+        .queues
+        .iter()
+        .position(|queue| queue.identity == identity)
+    {
         return index;
     }
-    replay.queues.push(Queue { identity, head: None, tail: None });
+    replay.queues.push(Queue {
+        identity,
+        head: None,
+        tail: None,
+    });
     replay.queues.len() - 1
 }
 

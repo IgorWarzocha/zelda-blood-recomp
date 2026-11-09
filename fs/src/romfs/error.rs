@@ -20,6 +20,10 @@ pub enum LoadError {
     OverlayOriginal,
     OverlayDuplicate,
     OverlayAdded,
+    /// `index.json` is missing or unreadable.
+    PreparedMissing,
+    /// `index.json` is not a verified file list for the image.
+    PreparedManifest,
 }
 
 impl fmt::Display for LoadError {
@@ -41,6 +45,8 @@ impl fmt::Display for LoadError {
             LoadError::OverlayOriginal => "RomFS overlay original digest does not match",
             LoadError::OverlayDuplicate => "RomFS overlays replace the same file",
             LoadError::OverlayAdded => "RomFS overlay adds a path the index already has",
+            LoadError::PreparedMissing => "prepared RomFS index.json is missing",
+            LoadError::PreparedManifest => "prepared RomFS index.json is not a verified file list",
         })
     }
 }

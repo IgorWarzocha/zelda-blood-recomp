@@ -5,7 +5,7 @@
 //! priority asks the owner to release at its next SVC or indirect call.
 //! `TOTK_FREE_CORES` leaves the one-thread-per-core gate off.
 
-use crate::id::{AffinityMask, CoreId, ThreadId, CORE_COUNT};
+use crate::id::{AffinityMask, CORE_COUNT, CoreId, ThreadId};
 
 /// How long a waiter spins before the first asynchronous interrupt.
 pub const PREEMPT_FIRST_WAIT_NS: u64 = 250_000;

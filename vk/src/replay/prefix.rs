@@ -6,7 +6,7 @@
 
 use crate::completion::Effect;
 use crate::error::Error;
-use crate::image::{resolve_view, DeviceCaps, ImageStore, ViewRequest, ViewType, ViewUse};
+use crate::image::{DeviceCaps, ImageStore, ViewRequest, ViewType, ViewUse, resolve_view};
 use crate::record::Call;
 
 use super::ReplayOp;

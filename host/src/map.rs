@@ -2,11 +2,15 @@
 
 use memory::{AddressSpace, GuestAddr, ModuleImage, Range};
 use rt_module::LoadedModule;
+use std::sync::{Arc, Mutex};
 
 use crate::error::Error;
 
+/// The host and kernel access the same identity-mapped guest address space.
+pub type SharedSpace = Arc<Mutex<AddressSpace>>;
+
 /// `mem_init` for these modules, then the loader's commit and read-only seal.
-pub fn map_modules(loaded: &[LoadedModule]) -> Result<AddressSpace, Error> {
+pub fn map_modules(loaded: &[LoadedModule]) -> Result<SharedSpace, Error> {
     let mut ranges = Vec::with_capacity(loaded.len());
     for module in loaded {
         ranges.push(Range {
@@ -29,5 +33,5 @@ pub fn map_modules(loaded: &[LoadedModule]) -> Result<AddressSpace, Error> {
             .install_image(image, module.image())
             .map_err(Error::Memory)?;
     }
-    Ok(space)
+    Ok(Arc::new(Mutex::new(space)))
 }

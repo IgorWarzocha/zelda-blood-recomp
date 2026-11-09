@@ -16,12 +16,17 @@ impl OperationMode {
         match text {
             "handheld" => Ok(Self::Handheld),
             "docked" => Ok(Self::Docked),
-            _ => Err(Error::Fatal("TOTK_OPERATION_MODE must be docked or handheld")),
+            _ => Err(Error::Fatal(
+                "TOTK_OPERATION_MODE must be docked or handheld",
+            )),
         }
     }
 
     pub const fn reported(self) -> u64 {
-        match self { Self::Handheld => 0, Self::Docked => 1 }
+        match self {
+            Self::Handheld => 0,
+            Self::Docked => 1,
+        }
     }
 
     pub const fn handheld(self) -> bool {
@@ -102,7 +107,9 @@ impl Oe {
 
     pub fn set_balance(&mut self, left: f32, right: f32) -> Result<(), Error> {
         if !(left >= 0.0 && left <= 1.0 && right >= 0.0 && right <= 1.0) {
-            return Err(Error::Fatal("nn::oe::SetExpectedVolumeBalance: balance out of range"));
+            return Err(Error::Fatal(
+                "nn::oe::SetExpectedVolumeBalance: balance out of range",
+            ));
         }
         self.balance = [left, right];
         Ok(())
@@ -119,11 +126,17 @@ impl Oe {
     /// 16 bytes. Empty configuration is `"unknown"`. 16 or more bytes stops.
     pub fn display_version(has_out: bool, configured: Option<&str>) -> Result<[u8; 16], Error> {
         if !has_out {
-            return Err(Error::Fatal("oe: display version needs a destination and at most 15 bytes"));
+            return Err(Error::Fatal(
+                "oe: display version needs a destination and at most 15 bytes",
+            ));
         }
-        let version = configured.filter(|text| !text.is_empty()).unwrap_or("unknown");
+        let version = configured
+            .filter(|text| !text.is_empty())
+            .unwrap_or("unknown");
         if version.len() >= 16 {
-            return Err(Error::Fatal("oe: display version needs a destination and at most 15 bytes"));
+            return Err(Error::Fatal(
+                "oe: display version needs a destination and at most 15 bytes",
+            ));
         }
         let mut out = [0u8; 16];
         out[..version.len()].copy_from_slice(version.as_bytes());
@@ -144,7 +157,9 @@ impl Oe {
 
     pub fn set_performance_configuration(mode: i32) -> Result<(), Error> {
         if !(0..=1).contains(&mode) {
-            return Err(Error::Fatal("nn::oe::SetPerformanceConfiguration: invalid mode"));
+            return Err(Error::Fatal(
+                "nn::oe::SetPerformanceConfiguration: invalid mode",
+            ));
         }
         Ok(())
     }

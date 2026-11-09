@@ -1,9 +1,9 @@
 //! Submit, acquire, and flush. `ov_vp9_submit`, `ov_vp9_acquire`, `decode_into`.
 
-use crate::codec::{fence_token, Packet, Slot, SlotState, VideoDecoder, QUEUED};
-use crate::codec_nv12;
-use crate::picture::{i420_to_nv12, I420};
 use crate::Error;
+use crate::codec::{Packet, QUEUED, Slot, SlotState, VideoDecoder, fence_token};
+use crate::codec_nv12;
+use crate::picture::{I420, i420_to_nv12};
 
 impl VideoDecoder {
     pub fn init(&mut self, width: u16, height: u16) -> Result<(), Error> {

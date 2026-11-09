@@ -29,10 +29,10 @@ mod table;
 mod translate;
 
 pub use error::Error;
-pub use gpu::{accept, Gpu, KernelDriver, PciSlot, AMD, NAVI48};
+pub use gpu::{AMD, Gpu, KernelDriver, NAVI48, PciSlot, accept};
 pub use load::GuestLoad;
 pub use probe::{probe_target, read_target};
-pub use table::{proc_address, ProcAddress};
+pub use table::{ProcAddress, proc_address};
 
 pub use front::last_error;
 

@@ -3,7 +3,7 @@
 use std::io::Write;
 
 use super::argv::Argv;
-use crate::{os, Address, Result};
+use crate::{Address, Result, os};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModuleAt {
@@ -28,7 +28,10 @@ pub fn reexec() -> Result<()> {
     unsafe {
         libc::fflush(stdio_out());
         libc::fflush(stdio_err());
-        libc::execv(c"/proc/self/exe".as_ptr(), argv.ptr() as *const *const libc::c_char);
+        libc::execv(
+            c"/proc/self/exe".as_ptr(),
+            argv.ptr() as *const *const libc::c_char,
+        );
         libc::_exit(70);
     }
 }
@@ -86,7 +89,13 @@ pub fn exe_path(out: &mut [u8]) -> Result<()> {
     if out.len() < 2 {
         return Err(crate::Error::TooLong);
     }
-    let n = unsafe { libc::readlink(c"/proc/self/exe".as_ptr(), out.as_mut_ptr() as *mut libc::c_char, out.len() - 1) };
+    let n = unsafe {
+        libc::readlink(
+            c"/proc/self/exe".as_ptr(),
+            out.as_mut_ptr() as *mut libc::c_char,
+            out.len() - 1,
+        )
+    };
     if n <= 0 || n as usize >= out.len() - 1 {
         return Err(crate::Error::Unavailable);
     }
@@ -105,16 +114,21 @@ pub fn exe_base() -> Result<Address> {
 /// Module holding `addr`: file name without directories, and its load address.
 pub fn module_of(addr: Address) -> Result<Option<ModuleAt>> {
     let mut info = unsafe { std::mem::zeroed() };
-    if unsafe { libc::dladdr(addr.raw() as *const libc::c_void, &mut info) } == 0 || info.dli_fname.is_null() {
+    if unsafe { libc::dladdr(addr.raw() as *const libc::c_void, &mut info) } == 0
+        || info.dli_fname.is_null()
+    {
         return Ok(None);
     }
     let full = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) };
     let name = os::cstr_lossy(full);
     let name = name.rsplit('/').next().unwrap_or(&name).to_string();
-    Ok(Some(ModuleAt { name, base: Address::from_raw(info.dli_fbase as u64) }))
+    Ok(Some(ModuleAt {
+        name,
+        base: Address::from_raw(info.dli_fbase as u64),
+    }))
 }
 
-extern "C" {
+unsafe extern "C" {
     static mut stdout: *mut libc::FILE;
     static mut stderr: *mut libc::FILE;
 }

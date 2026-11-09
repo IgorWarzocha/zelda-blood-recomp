@@ -7,8 +7,8 @@
 //! The caller reads image words and, after `Ok`, writes each replacement and
 //! commits the 4 KiB page.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::{Error, Result};
 use crate::settings::Settings;

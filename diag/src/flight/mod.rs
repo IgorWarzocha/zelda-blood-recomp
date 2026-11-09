@@ -12,8 +12,8 @@ mod watch;
 
 pub use recorder::Recorder;
 pub use sample::{
-    aftermath, FlightDump, RingCapacity, Sample, Trigger, AT_FRAME_CAP, DEFAULT_SPIKE,
-    POST_PRESENTS, SPIKE_ARM_RECORDS, SPIKE_GAP, THUMB_HEIGHT, THUMB_RGBA_BYTES, THUMB_WIDTH,
+    AT_FRAME_CAP, DEFAULT_SPIKE, FlightDump, POST_PRESENTS, RingCapacity, SPIKE_ARM_RECORDS,
+    SPIKE_GAP, Sample, THUMB_HEIGHT, THUMB_RGBA_BYTES, THUMB_WIDTH, Trigger, aftermath,
 };
 
 #[cfg(test)]

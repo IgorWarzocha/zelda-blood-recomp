@@ -6,7 +6,7 @@
 //! a plain read and compare-and-swap.
 
 use std::mem::align_of;
-use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use crate::state::Cpu;
 

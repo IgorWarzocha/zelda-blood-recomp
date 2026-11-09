@@ -1,6 +1,6 @@
 //! Apply one client voice record. `update_voice` in `runtime/audren.c`.
 
-use super::{PlayState, ServerVoice, VoiceIn, VoiceRun, WaveBuffer, WAVE_BUFFERS};
+use super::{PlayState, ServerVoice, VoiceIn, VoiceRun, WAVE_BUFFERS, WaveBuffer};
 
 pub fn reset(voice: &mut ServerVoice) {
     voice.valid = [false; WAVE_BUFFERS];

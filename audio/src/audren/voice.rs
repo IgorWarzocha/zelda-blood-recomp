@@ -1,6 +1,6 @@
 //! Voice wire records and the server-side voice.
 
-use super::{Biquad, BiquadFloat, WaveBuffer, BIQUADS, VOICE_CHANNELS, WAVE_BUFFERS};
+use super::{BIQUADS, Biquad, BiquadFloat, VOICE_CHANNELS, WAVE_BUFFERS, WaveBuffer};
 
 /// Voice input record. 0x170 bytes. REV15 uses [`VoiceInRev15`] instead.
 #[repr(C)]

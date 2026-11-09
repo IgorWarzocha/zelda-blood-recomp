@@ -1,12 +1,12 @@
 //! Decode started voices into their destination mix. The voice half of `audio_mixer_render`.
 
+use crate::Error;
 use crate::audren::{
-    Biquad, BiquadFloat, ChannelIn, MixIn, ServerVoice, VoiceRun, MIX_BUSES, VOICE_CHANNELS,
+    Biquad, BiquadFloat, ChannelIn, MIX_BUSES, MixIn, ServerVoice, VOICE_CHANNELS, VoiceRun,
 };
 use crate::guest::GuestMemory;
 use crate::route::{self, SplitDest, SplitInfo, UNUSED};
 use crate::voice::{self, MAX_FRAME};
-use crate::Error;
 
 pub fn mix(
     buf: &mut [f32],

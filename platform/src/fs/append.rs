@@ -3,7 +3,7 @@
 
 use std::os::fd::RawFd;
 
-use crate::{os, Result};
+use crate::{Result, os};
 
 #[derive(Debug)]
 pub struct Append {
@@ -21,20 +21,21 @@ impl Append {
                 0o644,
             )
         };
-        if fd < 0 {
-            os::fail()
-        } else {
-            Ok(Self { fd })
-        }
+        if fd < 0 { os::fail() } else { Ok(Self { fd }) }
     }
 
     pub fn write_all(&mut self, data: &[u8]) -> Result<()> {
         loop {
-            let wrote = unsafe { libc::write(self.fd, data.as_ptr() as *const libc::c_void, data.len()) };
+            let wrote =
+                unsafe { libc::write(self.fd, data.as_ptr() as *const libc::c_void, data.len()) };
             if wrote < 0 && os::errno() == libc::EINTR {
                 continue;
             }
-            return if wrote == data.len() as isize { Ok(()) } else { os::fail() };
+            return if wrote == data.len() as isize {
+                Ok(())
+            } else {
+                os::fail()
+            };
         }
     }
 }

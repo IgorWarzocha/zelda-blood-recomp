@@ -19,8 +19,8 @@ pub enum AddressSignal {
     ModifyByWaiters = 2,
 }
 
-use crate::id::{KernelError, KernelResult, ThreadId};
 use crate::id::WaitKind;
+use crate::id::{KernelError, KernelResult, ThreadId};
 use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
 use crate::wait::WaitStart;
@@ -51,11 +51,11 @@ impl crate::Kernel {
             regs.x[0] = u64::from(KernelResult::InvalidEnum.code());
             return Ok(Exec::Done(SvcHandled::Kernel));
         }
-        if kind == 3 && (addr > u64::MAX - 8 || !self.words.readable(addr, 8)) {
+        if kind == 3 && (addr > u64::MAX - 8 || !self.words.readable(addr, 8)?) {
             regs.x[0] = u64::from(KernelResult::InvalidStateMem.code());
             return Ok(Exec::Done(SvcHandled::Kernel));
         }
-        if !self.address_matches(addr, kind, value, regs.x[2]) {
+        if !self.address_matches(addr, kind, value, regs.x[2])? {
             regs.x[0] = u64::from(KernelResult::BadState.code());
             return Ok(Exec::Done(SvcHandled::Kernel));
         }
@@ -70,16 +70,26 @@ impl crate::Kernel {
         }
     }
 
-    fn address_matches(&mut self, addr: u64, kind: i32, value: i32, raw: u64) -> bool {
+    fn address_matches(
+        &mut self,
+        addr: u64,
+        kind: i32,
+        value: i32,
+        raw: u64,
+    ) -> Result<bool, KernelError> {
         if kind == 3 {
-            return self.words.read_u64(addr) == raw;
+            return Ok(self.words.read_u64(addr)? == raw);
         }
-        let mut word = self.words.read_u32(addr);
-        let mut ok = if kind == 2 { word as i32 == value } else { (word as i32) < value };
+        let mut word = self.words.read_u32(addr)?;
+        let mut ok = if kind == 2 {
+            word as i32 == value
+        } else {
+            (word as i32) < value
+        };
         if ok && kind == 1 {
             loop {
                 let next = word.wrapping_sub(1);
-                if self.words.cas_u32(addr, &mut word, next) {
+                if self.words.cas_u32(addr, &mut word, next)? {
                     break;
                 }
                 if (word as i32) >= value {
@@ -88,7 +98,7 @@ impl crate::Kernel {
                 }
             }
         }
-        ok
+        Ok(ok)
     }
 
     fn signal_address(&mut self, regs: &mut Registers) -> Result<Exec, KernelError> {
@@ -100,26 +110,37 @@ impl crate::Kernel {
             regs.x[0] = u64::from(KernelResult::InvalidEnum.code());
             return Ok(Exec::Done(SvcHandled::Kernel));
         }
-        let waiting = self.threads.threads.iter().filter(|thread| {
-            thread.phase == crate::phase::Phase::Blocked
-                && thread.wait.kind == WaitKind::Address
-                && thread.wait.address == addr
-        }).count();
+        let waiting = self
+            .threads
+            .threads
+            .iter()
+            .filter(|thread| {
+                thread.phase == crate::phase::Phase::Blocked
+                    && thread.wait.kind == WaitKind::Address
+                    && thread.wait.address == addr
+            })
+            .count();
         let mut failed = false;
         if kind != 0 {
             let next = signal_value(kind, value, count, waiting);
             let mut expected = value as u32;
-            failed = !self.words.cas_u32(addr, &mut expected, next as u32);
+            failed = !self.words.cas_u32(addr, &mut expected, next as u32)?;
         }
         if !failed {
             let mut woken = 0;
             while count <= 0 || woken < count {
-                let Some(id) = self.pick(WaitKind::Address, addr) else { break };
+                let Some(id) = self.pick(WaitKind::Address, addr) else {
+                    break;
+                };
                 self.wake(id, 0)?;
                 woken += 1;
             }
         }
-        regs.x[0] = if failed { u64::from(KernelResult::BadState.code()) } else { 0 };
+        regs.x[0] = if failed {
+            u64::from(KernelResult::BadState.code())
+        } else {
+            0
+        };
         Ok(Exec::Done(SvcHandled::Kernel))
     }
 }

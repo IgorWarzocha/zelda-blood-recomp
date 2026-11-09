@@ -1,8 +1,8 @@
 //! Top-level AArch64 class decode.
 
+use crate::Unsupported;
 use crate::bits::{bits, hx};
 use crate::insn::{Insn, Lifter, SimdLowering};
-use crate::Unsupported;
 
 impl Lifter {
     /// Lift one instruction at guest address `pc`.

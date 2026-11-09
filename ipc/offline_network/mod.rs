@@ -15,11 +15,11 @@ mod types;
 
 use std::sync::{Condvar, Mutex};
 
-pub use nsd::{environment_identifier, ENVIRONMENT_IDENTIFIER_LEN, NSD_UNAVAILABLE};
-pub use ssl::{Ssl, SSL_NOT_INITIALIZED};
+pub use nsd::{ENVIRONMENT_IDENTIFIER_LEN, NSD_UNAVAILABLE, environment_identifier};
+pub use ssl::{SSL_NOT_INITIALIZED, Ssl};
 pub use types::{
-    Errno, GuestMut, GuestRef, IoResult, PollFd, AI_AGAIN, AI_FAULT, FD_BASE, FD_COUNT, NONBLOCK,
-    POLL_IN, POLL_MAX, POLL_NVAL, POLL_OUT, POLL_RDNORM,
+    AI_AGAIN, AI_FAULT, Errno, FD_BASE, FD_COUNT, GuestMut, GuestRef, IoResult, NONBLOCK, POLL_IN,
+    POLL_MAX, POLL_NVAL, POLL_OUT, POLL_RDNORM, PollFd,
 };
 
 pub const SOURCES: &[&str] = &[
@@ -76,7 +76,9 @@ impl Network {
     }
 
     pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, SocketState> {
-        self.state.lock().unwrap_or_else(|poison| poison.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
     pub(crate) fn fail_errno(&self, errno: Errno) -> IoResult {

@@ -8,7 +8,7 @@
 
 use crate::simd_view::{lane_get, lane_set};
 use crate::state::Cpu;
-use crate::tables::{AES_ISBOX, AES_SBOX, CRC32C_TAB, CRC32_TAB};
+use crate::tables::{AES_ISBOX, AES_SBOX, CRC32_TAB, CRC32C_TAB};
 
 /// `simd_crc`. `bytes` is 1, 2, 4, or 8. The low byte of `value` is consumed first.
 pub fn simd_crc(table: &[u32; 256], mut acc: u32, value: u64, bytes: i32) -> u32 {

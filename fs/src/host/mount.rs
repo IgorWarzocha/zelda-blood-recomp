@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 
 use crate::romfs::mount_name_ok;
-use crate::{AccountUid, ApplicationId, CallError, FsResult, APPLICATION_ID};
+use crate::{APPLICATION_ID, AccountUid, ApplicationId, CallError, FsResult};
 
-use super::path::{Mount, MountKind, MountName};
 use super::HostFs;
+use super::path::{Mount, MountKind, MountName};
 
 impl HostFs {
     pub fn mount_save(&mut self, name: &str, uid: AccountUid) -> Result<(), CallError> {

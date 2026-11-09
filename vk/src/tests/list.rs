@@ -1,11 +1,13 @@
-use super::{draw, one, draws, words};
+use super::{draw, draws, one, words};
 use crate::{Backend, ReplayOp};
 
 #[test]
 fn one_queue_waiting_on_a_gpu_command_list_does_not_block_another() {
     let mut backend = Backend::new();
     backend.gpu_scheduler().set_list(9, vec![1, 2, 3], true, 5);
-    backend.submit(one(1, vec![ReplayOp::GpuWritten(9)])).unwrap();
+    backend
+        .submit(one(1, vec![ReplayOp::GpuWritten(9)]))
+        .unwrap();
     backend.submit(one(2, vec![draw(4)])).unwrap();
     backend.pump().unwrap();
     assert_eq!(draws(&backend), vec![4]);

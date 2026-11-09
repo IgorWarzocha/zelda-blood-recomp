@@ -27,14 +27,14 @@ pub mod window;
 pub use envset::set as set_live;
 pub use keyboard::{CursorHold, HostEvent, KeyboardMouse, MouseButton, MouseCounts, Scancode};
 pub use map::{
-    Action, ChordLatch, InputMap, KeyBinding, KeyId, NpadButtons, PadBinding, PadFaceLabel, PadId,
-    PadLayout, Stick, StickSide, BINDING_MAX, KEY_COUNT, PAD_BINDING_MAX, PAD_COUNT,
-    PAD_LAYOUT_COUNT,
+    Action, BINDING_MAX, ChordLatch, InputMap, KEY_COUNT, KeyBinding, KeyId, NpadButtons,
+    PAD_BINDING_MAX, PAD_COUNT, PAD_LAYOUT_COUNT, PadBinding, PadFaceLabel, PadId, PadLayout,
+    Stick, StickSide,
 };
-pub use motion::{MotionFusion, MotionState, SwitchAxes, RING_LEN, STALE_NS};
-pub use sample::{rumble_motor, Capture, NpadSample, PadRead, Rumble, SampleGate, Sampler};
-pub use text::{DisabledKeys, TextEntry, TextRequest, PROMPT_LIMIT, TEXT_LIMIT};
+pub use motion::{MotionFusion, MotionState, RING_LEN, STALE_NS, SwitchAxes};
+pub use sample::{Capture, NpadSample, PadRead, Rumble, SampleGate, Sampler, rumble_motor};
+pub use text::{DisabledKeys, PROMPT_LIMIT, TEXT_LIMIT, TextEntry, TextRequest};
 pub use window::{
-    set_tick, ClientSize, Focus, GameWindow, GraphicsPtr, PixelDensity, Presenter, ProbeClick,
-    WindowEvent,
+    ClientSize, Focus, GameWindow, GraphicsPtr, PixelDensity, Presenter, ProbeClick, WindowEvent,
+    set_tick,
 };

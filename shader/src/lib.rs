@@ -18,11 +18,11 @@ mod types;
 
 pub use service::{AsyncLookup, ServiceCounts, ServiceError, ServicePaths, ShaderService};
 pub use types::{
-    AnswerError, Answers, C0Layout, CacheKey, GeometryContract, GeometryInput, GeometryOutput,
-    HostCaps, InputId, IoSlot, Locations, MeshInfo, Resource, ResourceKind, SampleClass,
-    ScalarType, ShaderRequest, Stage, SubgroupSizes, TextureAnswer, TextureShape, TranslatedShader,
-    WordOp, C0_ROOT_TABLES, C0_ROOT_WORDS, CONTROL_BYTES, FRAG_OUT_SLOTS,
-    GEOMETRY_PASSTHROUGH_VERSION, GEOMETRY_VERSION, LOCATION_SLOTS, SSBO_GUARDED, SSBO_WRITTEN,
-    STORAGE_CANDIDATES_MAX, STORAGE_CANDIDATES_VERSION, STORAGE_POINTER_DEPTH, TEX_SAMPLE_SINT,
-    TEX_SAMPLE_UINT, TEX_SHAPE_MASK, TEX_SLOTS,
+    AnswerError, Answers, C0_ROOT_TABLES, C0_ROOT_WORDS, C0Layout, CONTROL_BYTES, CacheKey,
+    FRAG_OUT_SLOTS, GEOMETRY_PASSTHROUGH_VERSION, GEOMETRY_VERSION, GeometryContract,
+    GeometryInput, GeometryOutput, HostCaps, InputId, IoSlot, LOCATION_SLOTS, Locations, MeshInfo,
+    Resource, ResourceKind, SSBO_GUARDED, SSBO_WRITTEN, STORAGE_CANDIDATES_MAX,
+    STORAGE_CANDIDATES_VERSION, STORAGE_POINTER_DEPTH, SampleClass, ScalarType, ShaderRequest,
+    Stage, SubgroupSizes, TEX_SAMPLE_SINT, TEX_SAMPLE_UINT, TEX_SHAPE_MASK, TEX_SLOTS,
+    TextureAnswer, TextureShape, TranslatedShader, WordOp,
 };

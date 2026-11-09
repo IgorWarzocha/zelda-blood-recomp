@@ -5,7 +5,7 @@
 //! until a later release or asynchronous prepare sweeps it. Copies tagged
 //! with no control memory have an empty range and are never released.
 
-use super::table::{Inner, Recordings, Slot, COPY_PAGE_SHIFT};
+use super::table::{COPY_PAGE_SHIFT, Inner, Recordings, Slot};
 use crate::record::{Body, CommandHandle, Error};
 
 impl Recordings {

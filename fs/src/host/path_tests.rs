@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use crate::FsResult;
 
-use super::path::{path_component_ok, resolve_host_path, rom_prefix, Mount, MountKind, MountName};
 use super::PATH_CAP;
+use super::path::{Mount, MountKind, MountName, path_component_ok, resolve_host_path, rom_prefix};
 
 fn mount(name: &str, kind: MountKind, root: &str) -> Mount {
     Mount {

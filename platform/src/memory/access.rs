@@ -1,6 +1,6 @@
 //! Reads that fail on unmapped memory instead of crashing, and aligned blocks.
 
-use crate::{os, Address, Result};
+use crate::{Address, Result, os};
 
 /// Copies `out.len()` bytes. Failure means the memory is unmapped, not a crash.
 pub fn read_bytes(addr: Address, out: &mut [u8]) -> Result<()> {
@@ -49,7 +49,10 @@ impl Aligned {
         if rc != 0 {
             return Err(crate::Error::Os(rc));
         }
-        Ok(Self { ptr: ptr as *mut u8, len: size })
+        Ok(Self {
+            ptr: ptr as *mut u8,
+            len: size,
+        })
     }
 
     pub fn as_mut_slice(&mut self) -> &mut [u8] {

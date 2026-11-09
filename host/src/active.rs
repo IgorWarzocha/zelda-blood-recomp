@@ -10,9 +10,11 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 use host_cb::HostRegistry;
+use kernel::{Kernel, ThreadId};
 use memory::AddressSpace;
 
 use crate::fault::BootFault;
+use crate::map::SharedSpace;
 use crate::plan::ModuleInit;
 
 thread_local! {
@@ -25,7 +27,9 @@ pub(crate) struct Boot {
 }
 
 pub(crate) struct Rest {
-    pub space: *mut AddressSpace,
+    pub space: SharedSpace,
+    pub kernel: *mut Kernel,
+    pub thread: ThreadId,
     pub bodies: HashMap<u64, cpu::GuestFn>,
     pub modules: Vec<ModuleInit>,
     pub start: u64,
@@ -33,6 +37,8 @@ pub(crate) struct Rest {
     pub error: Option<BootFault>,
     pub inits_done: bool,
     pub nnmain_entered: bool,
+    pub runner: crate::guest_run::State,
+    pub ipc: Option<ipc::SessionStore>,
 }
 
 pub(crate) struct Guard;
@@ -69,12 +75,17 @@ pub(crate) fn with_rest<R>(body: impl FnOnce(&mut Rest) -> R) -> R {
     unsafe { body(&mut (*boot).rest) }
 }
 
-pub(crate) fn with_space<R>(body: impl FnOnce(&mut AddressSpace) -> R) -> R {
-    let space = with_rest(|rest| rest.space);
-    assert!(!space.is_null(), "guest entry has no address space");
-    // SAFETY: the pointer is the caller's `AddressSpace`, exclusive for this
-    // boot. `with_rest` has already ended.
-    unsafe { body(&mut *space) }
+/// The lock is never held across a guest call or a kernel operation.
+pub(crate) fn with_space<R>(
+    body: impl FnOnce(&mut AddressSpace) -> Result<R, memory::Error>,
+) -> Result<R, memory::Error> {
+    let space = with_rest(|rest| rest.space.clone());
+    let mut space = space.lock().map_err(|_| memory::Error::Host {
+        what: "guest address-space lock poisoned",
+        addr: 0,
+        size: 0,
+    })?;
+    body(&mut space)
 }
 
 /// Registry pointer for a host dispatch that must not hold `&mut Boot`.

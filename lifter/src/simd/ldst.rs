@@ -1,8 +1,8 @@
 //! Portable C for FP and AdvSIMD loads and stores.
 
+use crate::Unsupported;
 use crate::bits::{bits, hx, ones, sext};
 use crate::gpr::{extend_expr, x, xs};
-use crate::Unsupported;
 
 pub(crate) fn ldst(word: u32, pc: u64) -> Result<String, Unsupported> {
     let rt = bits(word, 0, 5);

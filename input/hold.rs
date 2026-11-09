@@ -23,7 +23,9 @@ pub fn blocking(flag: &AtomicI32, buttons: u64) -> bool {
     }
     let released = state == 2
         && buttons == 0
-        && flag.compare_exchange(2, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+        && flag
+            .compare_exchange(2, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok();
     !released
 }
 

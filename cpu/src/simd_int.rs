@@ -3,7 +3,7 @@
 use crate::simd::Lop;
 use crate::simd_sat::{
     abs_diff, decode, ebits, lmask, lshr_s, lshr_u, lsx, pmul64, right, sat_s, sat_u, sat_uu,
-    shl_i128, shl_u128, shl_u64, shr_u64,
+    shl_i128, shl_u64, shl_u128, shr_u64,
 };
 use crate::tables::{RECIP, RSQRT};
 

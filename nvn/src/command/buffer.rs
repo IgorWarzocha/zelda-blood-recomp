@@ -4,9 +4,9 @@
 //! copy's lifetime belongs to [`crate::recording::Recordings`].
 
 use super::memory::{
-    MemoryKind, MemoryRequest, CONTROL_PER_RECORDING, MIN_COMMAND_MEMORY, MIN_CONTROL_MEMORY,
+    CONTROL_PER_RECORDING, MIN_COMMAND_MEMORY, MIN_CONTROL_MEMORY, MemoryKind, MemoryRequest,
 };
-use crate::record::{encoded_len, Body, CommandHandle, Error, GuestAddr, COMMAND_BUFFER_MAGIC};
+use crate::record::{Body, COMMAND_BUFFER_MAGIC, CommandHandle, Error, GuestAddr, encoded_len};
 use crate::recording::Recordings;
 
 /// In-progress host recording. Not an overlay of the guest object.

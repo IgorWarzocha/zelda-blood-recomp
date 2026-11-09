@@ -55,7 +55,10 @@ pub(crate) fn parse_hex32(text: &str) -> Option<[u8; 32]> {
             out[i / 2] |= v;
         }
     }
-    if bytes[64..].iter().any(|c| !matches!(c, b'\n' | b'\r' | b' ' | b'\t')) {
+    if bytes[64..]
+        .iter()
+        .any(|c| !matches!(c, b'\n' | b'\r' | b' ' | b'\t'))
+    {
         return None;
     }
     Some(out)
@@ -70,7 +73,6 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     }
     out
 }
-
 
 #[cfg(test)]
 mod tests {

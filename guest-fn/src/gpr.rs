@@ -16,11 +16,7 @@ impl Gpr {
     pub const X30: Self = Self(30);
 
     pub const fn new(index: u8) -> Option<Self> {
-        if index < 31 {
-            Some(Self(index))
-        } else {
-            None
-        }
+        if index < 31 { Some(Self(index)) } else { None }
     }
 
     pub const fn index(self) -> u8 {
@@ -86,11 +82,7 @@ impl VecReg {
     pub const V31: Self = Self(31);
 
     pub const fn new(index: u8) -> Option<Self> {
-        if index < 32 {
-            Some(Self(index))
-        } else {
-            None
-        }
+        if index < 32 { Some(Self(index)) } else { None }
     }
 
     pub const fn index(self) -> u8 {

@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::os::raw::c_int;
 
-use super::{process_vm_readv, Fail, IoVec, ST_READ, ST_RW};
+use super::{Fail, IoVec, ST_READ, ST_RW, process_vm_readv};
 use crate::PAGE_SIZE;
 
 impl super::HostMap {
@@ -117,11 +117,11 @@ impl super::HostMap {
         Some(pages)
     }
 
-    fn is_writable(&self, addr: u64, len: u64) -> bool {
+    pub(crate) fn is_writable(&self, addr: u64, len: u64) -> bool {
         self.pages_are(addr, len, true)
     }
 
-    fn is_readable(&self, addr: u64, len: u64) -> bool {
+    pub(crate) fn is_readable(&self, addr: u64, len: u64) -> bool {
         self.pages_are(addr, len, false)
     }
 
@@ -178,33 +178,41 @@ fn overlaps(a: u64, n: u64, b: u64, m: u64) -> bool {
 
 #[inline]
 pub unsafe fn load_u8(addr: u64) -> u8 {
-    std::ptr::read_unaligned(addr as *const u8)
+    unsafe { std::ptr::read_unaligned(addr as *const u8) }
 }
 #[inline]
 pub unsafe fn load_u16(addr: u64) -> u16 {
-    std::ptr::read_unaligned(addr as *const u16)
+    unsafe { std::ptr::read_unaligned(addr as *const u16) }
 }
 #[inline]
 pub unsafe fn load_u32(addr: u64) -> u32 {
-    std::ptr::read_unaligned(addr as *const u32)
+    unsafe { std::ptr::read_unaligned(addr as *const u32) }
 }
 #[inline]
 pub unsafe fn load_u64(addr: u64) -> u64 {
-    std::ptr::read_unaligned(addr as *const u64)
+    unsafe { std::ptr::read_unaligned(addr as *const u64) }
 }
 #[inline]
 pub unsafe fn store_u8(addr: u64, value: u8) {
-    std::ptr::write_unaligned(addr as *mut u8, value);
+    unsafe {
+        std::ptr::write_unaligned(addr as *mut u8, value);
+    }
 }
 #[inline]
 pub unsafe fn store_u16(addr: u64, value: u16) {
-    std::ptr::write_unaligned(addr as *mut u16, value);
+    unsafe {
+        std::ptr::write_unaligned(addr as *mut u16, value);
+    }
 }
 #[inline]
 pub unsafe fn store_u32(addr: u64, value: u32) {
-    std::ptr::write_unaligned(addr as *mut u32, value);
+    unsafe {
+        std::ptr::write_unaligned(addr as *mut u32, value);
+    }
 }
 #[inline]
 pub unsafe fn store_u64(addr: u64, value: u64) {
-    std::ptr::write_unaligned(addr as *mut u64, value);
+    unsafe {
+        std::ptr::write_unaligned(addr as *mut u64, value);
+    }
 }

@@ -11,7 +11,7 @@ use crate::record::Op;
 use crate::recording::Recordings;
 
 use super::error::Error;
-use super::gpu::{accept, Gpu};
+use super::gpu::{Gpu, accept};
 use super::load::GuestLoad;
 use super::table::Table;
 

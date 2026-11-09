@@ -1,7 +1,7 @@
 use super::super::AddressSpace;
 use crate::host::HostMap;
 use crate::{
-    GuestAddr, GuestLayout, Range, ADDRESS_LIMIT, HOSTFN_BASE, HOSTFN_SIZE, KERNEL_BASE, PAGE_SIZE,
+    ADDRESS_LIMIT, GuestAddr, GuestLayout, HOSTFN_BASE, HOSTFN_SIZE, KERNEL_BASE, PAGE_SIZE, Range,
 };
 
 pub(super) const MIB: u64 = 1 << 20;
@@ -60,10 +60,12 @@ pub(super) fn claim(host: &mut HostMap, len: u64, watch: bool) -> u64 {
 
 pub(super) fn fixture() -> Fixture {
     let mut host = HostMap::default();
-    let block = claim(&mut host, 8 * MIB, true);
-    let alias = claim(&mut host, 4 * PAGE_SIZE, true);
-    let kernel = claim(&mut host, 128 * 1024, false);
-    let module = claim(&mut host, 2 * PAGE_SIZE, false);
+    // Claim one interval: parallel fixtures must not place a module into a
+    // newly freed hole below their own ASLR base.
+    let block = claim(&mut host, 16 * MIB, true);
+    let alias = block + 8 * MIB;
+    let kernel = block + 10 * MIB;
+    let module = block + 12 * MIB;
     let layout = GuestLayout {
         aslr: Range {
             base: GuestAddr::new(block),

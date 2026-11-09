@@ -4,7 +4,7 @@
 use std::os::fd::RawFd;
 
 use super::process;
-use crate::{os, Result};
+use crate::{Result, os};
 
 #[derive(Debug)]
 pub struct Child {
@@ -34,11 +34,20 @@ impl Child {
         unsafe {
             libc::posix_spawn_file_actions_adddup2(&mut actions, input[0], 0);
             libc::posix_spawn_file_actions_adddup2(&mut actions, output[1], 1);
-            libc::posix_spawn_file_actions_addopen(&mut actions, 2, c"/dev/null".as_ptr(), libc::O_WRONLY, 0);
+            libc::posix_spawn_file_actions_addopen(
+                &mut actions,
+                2,
+                c"/dev/null".as_ptr(),
+                libc::O_WRONLY,
+                0,
+            );
         }
         let mut argv = [
             exe_c.as_ptr() as *mut libc::c_char,
-            arg_c.as_ref().map(|text| text.as_ptr() as *mut libc::c_char).unwrap_or(std::ptr::null_mut()),
+            arg_c
+                .as_ref()
+                .map(|text| text.as_ptr() as *mut libc::c_char)
+                .unwrap_or(std::ptr::null_mut()),
             std::ptr::null_mut(),
         ];
         if arg_c.is_none() {
@@ -46,7 +55,14 @@ impl Child {
         }
         let mut pid = 0;
         let spawned = unsafe {
-            libc::posix_spawn(&mut pid, exe_c.as_ptr(), &actions, std::ptr::null(), argv.as_ptr(), process::environ())
+            libc::posix_spawn(
+                &mut pid,
+                exe_c.as_ptr(),
+                &actions,
+                std::ptr::null(),
+                argv.as_ptr(),
+                process::environ(),
+            )
         };
         unsafe {
             libc::posix_spawn_file_actions_destroy(&mut actions);
@@ -54,10 +70,17 @@ impl Child {
             libc::close(output[1]);
         }
         if spawned != 0 {
-            unsafe { libc::close(input[1]); libc::close(output[0]); }
+            unsafe {
+                libc::close(input[1]);
+                libc::close(output[0]);
+            }
             return Err(crate::Error::Os(spawned));
         }
-        Ok(Self { pid, input: input[1], output: output[0] })
+        Ok(Self {
+            pid,
+            input: input[1],
+            output: output[0],
+        })
     }
 
     /// Kills the child and drops the pipes.
@@ -72,7 +95,13 @@ impl Child {
     /// Bytes read, at least one on a live pipe. `Ok(0)` means the pipe broke.
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         loop {
-            let n = unsafe { libc::read(self.output, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+            let n = unsafe {
+                libc::read(
+                    self.output,
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                )
+            };
             if n < 0 && os::errno() == libc::EINTR {
                 continue;
             }

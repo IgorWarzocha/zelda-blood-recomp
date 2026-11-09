@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::{thread, Address, Result};
+use crate::{Address, Result, thread};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FaultAccess {
@@ -61,7 +61,11 @@ fn install() {
     }
 }
 
-extern "C" fn fault_handler(sig: libc::c_int, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+extern "C" fn fault_handler(
+    sig: libc::c_int,
+    info: *mut libc::siginfo_t,
+    context: *mut libc::c_void,
+) {
     let machine = unsafe { &*(context as *const libc::ucontext_t) };
     let err = machine.uc_mcontext.gregs[libc::REG_ERR as usize];
     let fault_at = unsafe { (*info).si_addr() } as u64;

@@ -48,7 +48,8 @@ pub fn integrate(orientation: &mut [[f64; 3]; 3], gyro: [f64; 3], acc: [f64; 3],
             for mid in 0..3 {
                 product += skew[row][mid] * skew[mid][col];
             }
-            spin[row][col] = if row == col { 1.0 } else { 0.0 } + sine * skew[row][col] + complement * product;
+            spin[row][col] =
+                if row == col { 1.0 } else { 0.0 } + sine * skew[row][col] + complement * product;
         }
     }
     let previous = *orientation;
@@ -65,7 +66,9 @@ fn orthonormalize(orientation: &mut [[f64; 3]; 3]) {
     for axis in 0..3 {
         orientation[2][axis] /= up;
     }
-    let dot = (0..3).map(|axis| orientation[0][axis] * orientation[2][axis]).sum::<f64>();
+    let dot = (0..3)
+        .map(|axis| orientation[0][axis] * orientation[2][axis])
+        .sum::<f64>();
     for axis in 0..3 {
         orientation[0][axis] -= dot * orientation[2][axis];
     }

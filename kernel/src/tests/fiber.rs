@@ -1,9 +1,9 @@
 use super::boot;
+use crate::SvcStep;
 use crate::fiber::FiberInit;
 use crate::id::KernelError;
 use crate::phase::FiberRegs;
 use crate::svc::Registers;
-use crate::SvcStep;
 use crate::{Fault, PreemptMode};
 
 #[test]
@@ -20,7 +20,13 @@ fn switch_starts_a_fiber_and_returns_to_the_thread() {
         })
         .unwrap();
     assert_eq!(kernel.current_fiber(main).unwrap(), 0);
-    let from = FiberRegs { sp: 0x10, tpidr: 1, tpidrro: 2, fpcr: 3, fpsr: 4 };
+    let from = FiberRegs {
+        sp: 0x10,
+        tpidr: 1,
+        tpidrro: 2,
+        fpcr: 3,
+        fpsr: 4,
+    };
     let next = kernel.switch_fiber(main, 0x1000, from).unwrap();
     assert_eq!(next.sp, (0x3000 + 0x1000) & !15);
     assert_eq!(next.tpidr, 1);
@@ -49,8 +55,12 @@ fn exit_on_a_fiber_ends_the_thread() {
             flags: 0,
         })
         .unwrap();
-    kernel.switch_fiber(main, 0x1000, FiberRegs::default()).unwrap();
-    let step = kernel.call_svc(main, 0x0A, &mut Registers::default()).unwrap();
+    kernel
+        .switch_fiber(main, 0x1000, FiberRegs::default())
+        .unwrap();
+    let step = kernel
+        .call_svc(main, 0x0A, &mut Registers::default())
+        .unwrap();
     assert_eq!(step, SvcStep::Stopped(crate::Stop::Thread));
     assert!(kernel.thread(main).unwrap().exited);
     assert!(!kernel.fibers.fibers[0].running);

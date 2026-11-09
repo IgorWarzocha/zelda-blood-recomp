@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use super::{HostRegistry, RegistryPhase};
-use crate::addr::{slot_index, GuestAddr};
+use crate::addr::{GuestAddr, slot_index};
 use crate::error::Error;
 use crate::table::HostCallTarget;
 use cpu::{Cpu, GuestFn};
@@ -77,8 +77,8 @@ mod tests {
     use crate::addr::GuestAddr;
     use crate::error::Error;
     use crate::table::HostCallTarget;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
     fn dispatch_counts_the_slot_and_runs_its_function() {

@@ -88,7 +88,7 @@ fn find_binding(slots: &[Slot], name: &str, function: GuestFn) -> Option<usize> 
 mod tests {
     use super::super::testing::nop;
     use super::super::{HostRegistry, RegistryPhase};
-    use crate::addr::{GuestAddr, HostFnAddr, HOSTFN_BASE};
+    use crate::addr::{GuestAddr, HOSTFN_BASE, HostFnAddr};
     use crate::error::Error;
     use crate::table::HOST_CALL_LIMIT;
 

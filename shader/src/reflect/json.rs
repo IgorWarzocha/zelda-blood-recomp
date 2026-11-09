@@ -2,7 +2,7 @@
 //!
 //! `json_key` is the older raw search. `member` is the versioned object walk.
 
-use super::scan::{member, skip_ws, token_end, Member};
+use super::scan::{Member, member, skip_ws, token_end};
 
 pub(crate) fn json_slot_mask(doc: &[u8], name: &str) -> u32 {
     let Some(mut text) = json_key(doc, name) else {
@@ -27,7 +27,9 @@ pub(crate) fn json_slot_mask(doc: &[u8], name: &str) -> u32 {
         if i < text.len() && text[i].is_ascii_digit() {
             let mut value = 0i64;
             while i < text.len() && text[i].is_ascii_digit() {
-                value = value.saturating_mul(10).saturating_add((text[i] - b'0') as i64);
+                value = value
+                    .saturating_mul(10)
+                    .saturating_add((text[i] - b'0') as i64);
                 i += 1;
             }
             if negative {
@@ -72,7 +74,10 @@ pub(crate) fn json_objects<'a>(doc: &'a [u8], name: &str) -> Vec<&'a [u8]> {
 
 pub(crate) fn json_string_is(value: &[u8], text: &str) -> bool {
     let n = text.len();
-    value.len() >= n + 2 && value[0] == b'"' && &value[1..1 + n] == text.as_bytes() && value[1 + n] == b'"'
+    value.len() >= n + 2
+        && value[0] == b'"'
+        && &value[1..1 + n] == text.as_bytes()
+        && value[1 + n] == b'"'
 }
 
 pub(crate) fn json_uint(object: &[u8], name: &str) -> Option<u32> {
@@ -122,7 +127,11 @@ pub(crate) fn json_i32_bits(object: &[u8], name: &str) -> Option<u32> {
         }
         number = number * 10 + digit;
     }
-    Some(if negative { 0u32.wrapping_sub(number) } else { number })
+    Some(if negative {
+        0u32.wrapping_sub(number)
+    } else {
+        number
+    })
 }
 
 pub(crate) fn json_int(object: &[u8], name: &str, default: i64) -> i64 {
@@ -160,7 +169,9 @@ pub(crate) fn strtol(text: &[u8]) -> i64 {
     }
     let mut value = 0i64;
     while i < text.len() && text[i].is_ascii_digit() {
-        value = value.saturating_mul(10).saturating_add((text[i] - b'0') as i64);
+        value = value
+            .saturating_mul(10)
+            .saturating_add((text[i] - b'0') as i64);
         i += 1;
     }
     if negative { -value } else { value }
@@ -171,7 +182,9 @@ pub(crate) fn json_key<'a>(hay: &'a [u8], name: &str) -> Option<&'a [u8]> {
     pattern.push(b'"');
     pattern.extend_from_slice(name.as_bytes());
     pattern.extend_from_slice(b"\":");
-    let start = hay.windows(pattern.len()).position(|window| window == pattern.as_slice())?;
+    let start = hay
+        .windows(pattern.len())
+        .position(|window| window == pattern.as_slice())?;
     Some(&hay[skip_ws(hay, start + pattern.len())..])
 }
 

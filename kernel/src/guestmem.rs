@@ -1,146 +1,230 @@
-//! Guest words the kernel SVCs load and store.
-//!
-//! Lock words, condvar keys, address-arbiter values, and each thread's TLR live
-//! here until a memory crate owns the guest map. Bytes not yet stored read as
-//! zero. A span is readable when every byte sits in a marked range.
+//! Memory authority: either the explicit deterministic model or the shared guest map.
 
-use std::collections::BTreeMap;
+use crate::modelmem::ModelWords;
+use crate::{Fault, KernelError};
+use memory::{AddressSpace, GuestAddr};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-#[derive(Clone, Debug, Default)]
-pub struct GuestWords {
-    bytes: BTreeMap<u64, u8>,
-    ranges: Vec<(u64, u64)>,
+type Result<T> = std::result::Result<T, KernelError>;
+
+pub(crate) enum GuestWords {
+    Model { words: ModelWords, bump: u64 },
+    Mapped(Arc<Mutex<AddressSpace>>),
+}
+
+impl std::fmt::Debug for GuestWords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Model { words, bump } => f
+                .debug_struct("Model")
+                .field("words", words)
+                .field("bump", bump)
+                .finish(),
+            Self::Mapped(_) => f.write_str("Mapped(AddressSpace)"),
+        }
+    }
+}
+
+fn fault(addr: u64, size: u64, write: bool) -> KernelError {
+    KernelError::Fatal(Fault::Memory { addr, size, write })
+}
+
+fn lock(space: &Mutex<AddressSpace>) -> Result<MutexGuard<'_, AddressSpace>> {
+    space
+        .lock()
+        .map_err(|_| KernelError::Fatal(Fault::MemoryPoisoned))
 }
 
 impl GuestWords {
     pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn mark_readable(&mut self, addr: u64, len: u64) {
-        if len == 0 {
-            return;
-        }
-        let Some(end) = addr.checked_add(len) else {
-            return;
-        };
-        self.ranges.push((addr, end));
-    }
-
-    pub fn readable(&self, addr: u64, len: u64) -> bool {
-        if len == 0 {
-            return true;
-        }
-        let Some(end) = addr.checked_add(len) else {
-            return false;
-        };
-        (addr..end).all(|byte| self.covers(byte))
-    }
-
-    pub fn read_u8(&self, addr: u64) -> u8 {
-        self.bytes.get(&addr).copied().unwrap_or(0)
-    }
-
-    pub fn write_u8(&mut self, addr: u64, value: u8) {
-        self.bytes.insert(addr, value);
-        self.mark_readable(addr, 1);
-    }
-
-    pub fn read_u16(&self, addr: u64) -> u16 {
-        u16::from_le_bytes([self.read_u8(addr), self.read_u8(addr.wrapping_add(1))])
-    }
-
-    pub fn write_u16(&mut self, addr: u64, value: u16) {
-        let bytes = value.to_le_bytes();
-        self.write_u8(addr, bytes[0]);
-        self.write_u8(addr.wrapping_add(1), bytes[1]);
-    }
-
-    pub fn read_u32(&self, addr: u64) -> u32 {
-        let mut bytes = [0; 4];
-        for (index, byte) in bytes.iter_mut().enumerate() {
-            *byte = self.read_u8(addr.wrapping_add(index as u64));
-        }
-        u32::from_le_bytes(bytes)
-    }
-
-    pub fn write_u32(&mut self, addr: u64, value: u32) {
-        for (index, byte) in value.to_le_bytes().into_iter().enumerate() {
-            self.write_u8(addr.wrapping_add(index as u64), byte);
+        Self::Model {
+            words: ModelWords::new(),
+            bump: memory::KERNEL_BASE.get(),
         }
     }
 
-    pub fn read_u64(&self, addr: u64) -> u64 {
-        let mut bytes = [0; 8];
-        for (index, byte) in bytes.iter_mut().enumerate() {
-            *byte = self.read_u8(addr.wrapping_add(index as u64));
-        }
-        u64::from_le_bytes(bytes)
-    }
-
-    pub fn write_u64(&mut self, addr: u64, value: u64) {
-        for (index, byte) in value.to_le_bytes().into_iter().enumerate() {
-            self.write_u8(addr.wrapping_add(index as u64), byte);
+    /// Live memory GetInfo values. The model supplies its layout separately.
+    pub fn info(&self, id: u32) -> Result<Option<u64>> {
+        match self {
+            Self::Model { .. } => Ok(None),
+            Self::Mapped(space) => lock(space)?
+                .info(id)
+                .map_err(|source| KernelError::Fatal(Fault::MemoryInfo { id, source })),
         }
     }
 
-    /// Compare-and-swap of one 32-bit word. On failure `expected` becomes the word present now.
-    pub fn cas_u32(&mut self, addr: u64, expected: &mut u32, new: u32) -> bool {
-        let current = self.read_u32(addr);
-        if current == *expected {
-            self.write_u32(addr, new);
-            true
-        } else {
-            *expected = current;
-            false
+    pub fn alloc(&mut self, size: u64, align: u64) -> Result<u64> {
+        match self {
+            Self::Mapped(space) => lock(space)?
+                .kernel_alloc(size, align)
+                .map(GuestAddr::get)
+                .map_err(|source| {
+                    KernelError::Fatal(Fault::MemoryAllocation {
+                        size,
+                        align,
+                        source,
+                    })
+                }),
+            Self::Model { words, bump } => {
+                let align = align.max(1);
+                let base = bump
+                    .checked_add(align - 1)
+                    .map(|v| v / align * align)
+                    .ok_or_else(|| fault(*bump, size, true))?;
+                *bump = base
+                    .checked_add(size)
+                    .ok_or_else(|| fault(base, size, true))?;
+                words.mark_readable(base, size);
+                Ok(base)
+            }
         }
     }
 
-    pub fn read_bytes(&self, addr: u64, len: usize) -> Vec<u8> {
-        (0..len)
-            .map(|index| self.read_u8(addr.wrapping_add(index as u64)))
-            .collect()
-    }
-
-    pub fn write_bytes(&mut self, addr: u64, bytes: &[u8]) {
-        for (index, byte) in bytes.iter().copied().enumerate() {
-            self.write_u8(addr.wrapping_add(index as u64), byte);
+    /// Model-only range declaration; mapped memory must already be readable.
+    pub fn mark_readable(&mut self, addr: u64, len: u64) -> Result<()> {
+        match self {
+            Self::Model { words, .. } => {
+                words.mark_readable(addr, len);
+                Ok(())
+            }
+            Self::Mapped(_) => {
+                if self.readable(addr, len)? {
+                    Ok(())
+                } else {
+                    Err(fault(addr, len, false))
+                }
+            }
         }
     }
 
-    pub fn read_u32s(&self, addr: u64, count: usize) -> Vec<u32> {
-        (0..count)
-            .map(|index| self.read_u32(addr.wrapping_add((index as u64).wrapping_mul(4))))
-            .collect()
+    pub fn readable(&self, addr: u64, len: u64) -> Result<bool> {
+        if addr.checked_add(len).is_none() {
+            return Ok(false);
+        }
+        match self {
+            Self::Model { words, .. } => Ok(words.readable(addr, len)),
+            Self::Mapped(space) => {
+                let space = lock(space)?;
+                let mut bytes = [0; 4096];
+                let mut offset = 0;
+                while offset < len {
+                    let count = (len - offset).min(bytes.len() as u64) as usize;
+                    if space
+                        .read(GuestAddr::new(addr + offset), &mut bytes[..count])
+                        .is_err()
+                    {
+                        return Ok(false);
+                    }
+                    offset += count as u64;
+                }
+                Ok(true)
+            }
+        }
     }
 
-    fn covers(&self, addr: u64) -> bool {
-        self.ranges.iter().any(|(start, end)| addr >= *start && addr < *end)
+    pub fn read_bytes(&self, addr: u64, len: usize) -> Result<Vec<u8>> {
+        addr.checked_add(len as u64)
+            .ok_or_else(|| fault(addr, len as u64, false))?;
+        match self {
+            Self::Model { words, .. } => Ok(words.read_bytes(addr, len)),
+            Self::Mapped(space) => {
+                let mut bytes = vec![0; len];
+                lock(space)?
+                    .read(GuestAddr::new(addr), &mut bytes)
+                    .map_err(|_| fault(addr, len as u64, false))?;
+                Ok(bytes)
+            }
+        }
+    }
+
+    pub fn write_bytes(&mut self, addr: u64, bytes: &[u8]) -> Result<()> {
+        addr.checked_add(bytes.len() as u64)
+            .ok_or_else(|| fault(addr, bytes.len() as u64, true))?;
+        match self {
+            Self::Model { words, .. } => {
+                words.write_bytes(addr, bytes);
+                Ok(())
+            }
+            Self::Mapped(space) => lock(space)?
+                .write(GuestAddr::new(addr), bytes)
+                .map_err(|_| fault(addr, bytes.len() as u64, true)),
+        }
+    }
+
+    /// The map guard covers the entire read/compare/write transaction.
+    pub fn cas_u32(&mut self, addr: u64, expected: &mut u32, new: u32) -> Result<bool> {
+        match self {
+            Self::Model { words, .. } => Ok(words.cas_u32(addr, expected, new)),
+            Self::Mapped(space) => {
+                addr.checked_add(4).ok_or_else(|| fault(addr, 4, true))?;
+                let mut space = lock(space)?;
+                let mut bytes = [0; 4];
+                space
+                    .read(GuestAddr::new(addr), &mut bytes)
+                    .map_err(|_| fault(addr, 4, false))?;
+                let current = u32::from_le_bytes(bytes);
+                if current != *expected {
+                    *expected = current;
+                    return Ok(false);
+                }
+                space
+                    .write(GuestAddr::new(addr), &new.to_le_bytes())
+                    .map_err(|_| fault(addr, 4, true))?;
+                Ok(true)
+            }
+        }
+    }
+
+    pub fn read_u16(&self, addr: u64) -> Result<u16> {
+        let bytes = self.read_bytes(addr, 2)?;
+        Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+    }
+    pub fn write_u16(&mut self, addr: u64, value: u16) -> Result<()> {
+        self.write_bytes(addr, &value.to_le_bytes())
+    }
+    pub fn read_u32(&self, addr: u64) -> Result<u32> {
+        let bytes = self.read_bytes(addr, 4)?;
+        Ok(u32::from_le_bytes(bytes.try_into().expect("four bytes")))
+    }
+    pub fn write_u32(&mut self, addr: u64, value: u32) -> Result<()> {
+        self.write_bytes(addr, &value.to_le_bytes())
+    }
+    pub fn read_u64(&self, addr: u64) -> Result<u64> {
+        let bytes = self.read_bytes(addr, 8)?;
+        Ok(u64::from_le_bytes(bytes.try_into().expect("eight bytes")))
+    }
+    pub fn write_u64(&mut self, addr: u64, value: u64) -> Result<()> {
+        self.write_bytes(addr, &value.to_le_bytes())
+    }
+    pub fn read_u32s(&self, addr: u64, count: usize) -> Result<Vec<u32>> {
+        let len = count
+            .checked_mul(4)
+            .ok_or_else(|| fault(addr, u64::MAX, false))?;
+        Ok(self
+            .read_bytes(addr, len)?
+            .chunks_exact(4)
+            .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes")))
+            .collect())
     }
 }
 
 impl crate::Kernel {
-    pub fn write_u32(&mut self, addr: u64, value: u32) {
-        self.words.write_u32(addr, value);
+    pub fn write_u32(&mut self, addr: u64, value: u32) -> Result<()> {
+        self.words.write_u32(addr, value)
     }
-
-    pub fn read_u32(&self, addr: u64) -> u32 {
+    pub fn read_u32(&self, addr: u64) -> Result<u32> {
         self.words.read_u32(addr)
     }
-
-    pub fn write_u64(&mut self, addr: u64, value: u64) {
-        self.words.write_u64(addr, value);
+    pub fn write_u64(&mut self, addr: u64, value: u64) -> Result<()> {
+        self.words.write_u64(addr, value)
     }
-
-    pub fn read_u64(&self, addr: u64) -> u64 {
+    pub fn read_u64(&self, addr: u64) -> Result<u64> {
         self.words.read_u64(addr)
     }
-
-    pub fn mark_readable(&mut self, addr: u64, len: u64) {
-        self.words.mark_readable(addr, len);
+    pub fn mark_readable(&mut self, addr: u64, len: u64) -> Result<()> {
+        self.words.mark_readable(addr, len)
     }
-
-    pub fn write_bytes(&mut self, addr: u64, bytes: &[u8]) {
-        self.words.write_bytes(addr, bytes);
+    pub fn write_bytes(&mut self, addr: u64, bytes: &[u8]) -> Result<()> {
+        self.words.write_bytes(addr, bytes)
     }
 }

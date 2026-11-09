@@ -6,8 +6,8 @@
 
 use std::ffi::{c_char, c_int, c_long, c_uint, c_void};
 
-use crate::picture::I420;
 use crate::Error;
+use crate::picture::I420;
 
 const ABI: c_int = 12;
 const ROW_MT: c_int = 268;

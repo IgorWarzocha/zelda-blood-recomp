@@ -37,12 +37,19 @@ pub enum Error {
     /// `spawn_main` returned without admitting the main thread to a core.
     Unscheduled,
     Boot(crate::fault::BootFault),
+    RomFs(fs::romfs::LoadError),
+    Fsr(fsr::Error),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Usage => write!(f, "expected one ExeFS directory path"),
+            Error::Usage => {
+                write!(
+                    f,
+                    "expected an ExeFS directory, a RomFS directory, and FSR assets"
+                )
+            }
             Error::NotDirectory(path) => write!(f, "{} is not a directory", path.display()),
             Error::Missing { name, path } => {
                 write!(f, "prepared ExeFS is missing {name} ({})", path.display())
@@ -70,6 +77,8 @@ impl fmt::Display for Error {
             Error::Schedule(err) => write!(f, "main thread was not scheduled ({err:?})"),
             Error::Unscheduled => write!(f, "main thread was not admitted to a core"),
             Error::Boot(err) => write!(f, "{err}"),
+            Error::RomFs(err) => write!(f, "{err}"),
+            Error::Fsr(err) => write!(f, "{err}"),
         }
     }
 }
@@ -81,6 +90,8 @@ impl std::error::Error for Error {
             Error::Load(err) => Some(err),
             Error::Memory(err) => Some(err),
             Error::Boot(err) => Some(err),
+            Error::RomFs(err) => Some(err),
+            Error::Fsr(err) => Some(err),
             _ => None,
         }
     }

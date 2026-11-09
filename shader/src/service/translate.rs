@@ -7,8 +7,8 @@ use super::error::ServiceError;
 use super::fail::{count, fail_key, map_prepare};
 use super::input::store_input;
 use super::pair::{pair_path, path_text, read_pair, rename_pair, write_use};
-use super::resolve::{entry_matches, host_of, insert, memory_hit, reflect_flags, Outcome};
-use super::state::{lock, Shared, State};
+use super::resolve::{Outcome, entry_matches, host_of, insert, memory_hit, reflect_flags};
+use super::state::{Shared, State, lock};
 use crate::identity;
 use crate::request::{self, Prepared};
 use crate::types::Answers;
@@ -36,7 +36,11 @@ pub(crate) fn translate(
     let code_path = state.cache_dir.join(format!("{hex}.code"));
     let bytes = &code[prepared.skip as usize..];
     if fs::write(&code_path, bytes).is_err() {
-        return Err(fail_key(state, key, ServiceError::TranslationFailed("cannot write the code file".into())));
+        return Err(fail_key(
+            state,
+            key,
+            ServiceError::TranslationFailed("cannot write the code file".into()),
+        ));
     }
     let host = match host_of(state) {
         Ok(host) => host,
@@ -47,7 +51,9 @@ pub(crate) fn translate(
     };
     let cache_dir = path_text(&state.cache_dir);
     let code_text = path_text(&code_path);
-    let line = match request::translation_line(prepared, &code_text, c1, answers, control, &cache_dir, &host) {
+    let line = match request::translation_line(
+        prepared, &code_text, c1, answers, control, &cache_dir, &host,
+    ) {
         Ok(line) => line,
         Err(err) => {
             let _ = fs::remove_file(&code_path);
@@ -74,7 +80,8 @@ pub(crate) fn translate(
     }
     if !prepared.final_key {
         let mask = entry.use_mask;
-        let input = identity::input_id(&prepared.code_hash, &identity::mask_answers(answers, &mask));
+        let input =
+            identity::input_id(&prepared.code_hash, &identity::mask_answers(answers, &mask));
         let final_key = identity::cache_key(&state.identity, &input);
         let moved = rename_pair(&state.cache_dir, &key, &final_key);
         if moved {
@@ -87,7 +94,15 @@ pub(crate) fn translate(
         entry.shader.cache_key = final_key;
         entry.shader.input_id = input;
     }
-    store_input(state, &entry.shader.input_id, control, code, c1, answers, prepared);
+    store_input(
+        state,
+        &entry.shader.input_id,
+        control,
+        code,
+        c1,
+        answers,
+        prepared,
+    );
     state.translated += 1;
     state.waits.remove(&key);
     Ok(Outcome::Fresh(insert(state, entry)))
@@ -101,7 +116,10 @@ pub(crate) fn ensure_worker(shared: &Arc<Shared>, state: &mut State) -> bool {
         return false;
     }
     let shared = Arc::clone(shared);
-    match std::thread::Builder::new().name("shader-xlate".into()).spawn(move || worker(shared)) {
+    match std::thread::Builder::new()
+        .name("shader-xlate".into())
+        .spawn(move || worker(shared))
+    {
         Ok(handle) => {
             state.worker = Some(handle);
             true
@@ -115,7 +133,10 @@ pub(crate) fn worker(shared: Arc<Shared>) {
         let job = {
             let mut state = lock(&shared);
             while state.queue.is_empty() && !state.shutdown {
-                state = shared.work.wait(state).unwrap_or_else(|err| err.into_inner());
+                state = shared
+                    .work
+                    .wait(state)
+                    .unwrap_or_else(|err| err.into_inner());
             }
             if state.shutdown {
                 return;
@@ -127,7 +148,14 @@ pub(crate) fn worker(shared: Arc<Shared>) {
         };
         let key = job.prepared.key;
         let mut state = lock(&shared);
-        let outcome = translate(&mut state, &job.prepared, &job.control, &job.code, &job.c1, &job.answers);
+        let outcome = translate(
+            &mut state,
+            &job.prepared,
+            &job.control,
+            &job.code,
+            &job.c1,
+            &job.answers,
+        );
         match outcome {
             Ok(_) => {
                 state.waits.remove(&key);

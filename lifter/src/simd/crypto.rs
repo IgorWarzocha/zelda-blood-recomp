@@ -1,7 +1,7 @@
 //! AES and SHA helpers.
 
-use crate::bits::bits;
 use crate::Unsupported;
+use crate::bits::bits;
 
 pub(crate) fn aes(word: u32) -> Result<String, Unsupported> {
     if bits(word, 22, 2) != 0 {

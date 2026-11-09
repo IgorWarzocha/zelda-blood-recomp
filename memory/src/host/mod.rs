@@ -13,7 +13,7 @@ mod bytes;
 mod protect;
 
 pub(crate) use bytes::{
-    load_u16, load_u32, load_u64, load_u8, store_u16, store_u32, store_u64, store_u8,
+    load_u8, load_u16, load_u32, load_u64, store_u8, store_u16, store_u32, store_u64,
 };
 
 use std::ffi::c_void;
@@ -37,7 +37,7 @@ const ST_READ: u8 = 2;
 const ST_RW: u8 = 3;
 
 #[allow(unknown_lints, missing_unsafe_on_extern)]
-extern "C" {
+unsafe extern "C" {
     fn mmap(
         addr: *mut c_void,
         len: usize,

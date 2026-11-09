@@ -1,8 +1,8 @@
 //! A throwaway profile for journal tests.
 
+use crate::AccountUid;
 use crate::save::{SaveLayout, SaveTransaction};
 use crate::test_tmp::Scratch;
-use crate::AccountUid;
 
 pub struct Journal {
     pub scratch: Scratch,

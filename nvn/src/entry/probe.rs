@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use super::error::Error;
-use super::gpu::{accept, Gpu, KernelDriver, PciSlot};
+use super::gpu::{Gpu, KernelDriver, PciSlot, accept};
 
 /// Device from `/sys/class/drm` that [`super::gpu::accept`] would allow.
 ///

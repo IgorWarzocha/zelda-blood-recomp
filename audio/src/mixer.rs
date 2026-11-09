@@ -5,6 +5,7 @@
 //! each frame the way the C does without a device. The caller drives [`Mixer::render`]
 //! and [`Mixer::pace`]. Pace's `now_ns` is [`crate::monotonic_ns`] once a device is open.
 
+use crate::Error;
 use crate::audren::{EffectIn, MixIn, Parameter};
 use crate::fx_state::EffectSlot;
 use crate::fx_update;
@@ -13,7 +14,6 @@ use crate::mix_sink::SinkCursor;
 use crate::playback;
 use crate::route::{self, SplitDest, SplitInfo};
 use crate::voice::MAX_FRAME;
-use crate::Error;
 
 pub const RING_FRAMES: usize = 16384;
 /// Name returned for the television output device.

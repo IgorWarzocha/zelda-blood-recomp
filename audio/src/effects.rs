@@ -4,8 +4,8 @@
 //! The mixer owns aux, limiter, capture, and 3D reverb beside these records.
 //! Nothing here reads guest memory or a device.
 
-use crate::audren::{EffectKind, MIX_BUSES, VOICE_CHANNELS};
 use crate::Error;
+use crate::audren::{EffectKind, MIX_BUSES, VOICE_CHANNELS};
 
 /// `status` is at byte 52.
 #[repr(C)]

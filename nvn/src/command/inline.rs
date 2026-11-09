@@ -4,7 +4,7 @@
 //! caller holds the records themselves. An empty callee still counts as used.
 
 use super::CommandBuffer;
-use crate::record::{encoded_len, CommandHandle, Error};
+use crate::record::{CommandHandle, Error, encoded_len};
 use crate::recording::Recordings;
 
 impl CommandBuffer {

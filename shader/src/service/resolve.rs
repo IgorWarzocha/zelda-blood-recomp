@@ -23,7 +23,10 @@ impl Outcome {
     }
 }
 
-pub(crate) fn resolve(state: &mut State, request: &ShaderRequest<'_>) -> Result<Outcome, ServiceError> {
+pub(crate) fn resolve(
+    state: &mut State,
+    request: &ShaderRequest<'_>,
+) -> Result<Outcome, ServiceError> {
     let (prepared, c1) = prepare_in(state, request)?;
     resolve_prepared(state, request, prepared, c1)
 }
@@ -55,10 +58,14 @@ pub(crate) fn resolve_prepared(
     )
 }
 
-pub(crate) fn prepare_in(state: &mut State, request: &ShaderRequest<'_>) -> Result<(Prepared, Vec<u8>), ServiceError> {
+pub(crate) fn prepare_in(
+    state: &mut State,
+    request: &ShaderRequest<'_>,
+) -> Result<(Prepared, Vec<u8>), ServiceError> {
     let host = host_of(state)?;
     let identity = state.identity;
-    let (provisional, c1) = prepare_map(request, &host, &identity, None).map_err(|err| count(state, map_prepare(err)))?;
+    let (provisional, c1) = prepare_map(request, &host, &identity, None)
+        .map_err(|err| count(state, map_prepare(err)))?;
     let known = recall_use(state, &provisional.code_hash);
     if known.is_none() {
         return Ok((provisional, c1));
@@ -72,7 +79,16 @@ pub(crate) fn prepare_map(
     identity: &[u8; 32],
     known: Option<UseMask>,
 ) -> Result<(Prepared, Vec<u8>), PrepareError> {
-    request::prepare(request.stage, request.control, request.code, request.c1, request.answers, host, identity, known)
+    request::prepare(
+        request.stage,
+        request.control,
+        request.code,
+        request.c1,
+        request.answers,
+        host,
+        identity,
+        known,
+    )
 }
 
 pub(crate) fn host_of(state: &State) -> Result<HostState, ServiceError> {
@@ -86,7 +102,11 @@ pub(crate) fn host_of(state: &State) -> Result<HostState, ServiceError> {
     })
 }
 
-pub(crate) fn lookup(state: &mut State, prepared: &Prepared, read_disk: bool) -> Result<Option<TranslatedShader>, ServiceError> {
+pub(crate) fn lookup(
+    state: &mut State,
+    prepared: &Prepared,
+    read_disk: bool,
+) -> Result<Option<TranslatedShader>, ServiceError> {
     if let Some(shader) = memory_hit(state, prepared)? {
         return Ok(Some(shader));
     }
@@ -96,7 +116,10 @@ pub(crate) fn lookup(state: &mut State, prepared: &Prepared, read_disk: bool) ->
     Ok(None)
 }
 
-pub(crate) fn memory_hit(state: &mut State, prepared: &Prepared) -> Result<Option<TranslatedShader>, ServiceError> {
+pub(crate) fn memory_hit(
+    state: &mut State,
+    prepared: &Prepared,
+) -> Result<Option<TranslatedShader>, ServiceError> {
     match state.cache.get(&prepared.key) {
         None => Ok(None),
         Some(entry) if entry_matches(entry, prepared) => Ok(Some(entry.shader.clone())),
@@ -105,7 +128,12 @@ pub(crate) fn memory_hit(state: &mut State, prepared: &Prepared) -> Result<Optio
 }
 
 pub(crate) fn disk_hit(state: &mut State, prepared: &Prepared) -> Option<TranslatedShader> {
-    let entry = read_pair(state, &prepared.key, prepared.input_id, reflect_flags(prepared))?;
+    let entry = read_pair(
+        state,
+        &prepared.key,
+        prepared.input_id,
+        reflect_flags(prepared),
+    )?;
     if !entry_matches(&entry, prepared) {
         return None;
     }
@@ -113,7 +141,10 @@ pub(crate) fn disk_hit(state: &mut State, prepared: &Prepared) -> Option<Transla
 }
 
 pub(crate) fn reflect_flags(prepared: &Prepared) -> ReflectFlags {
-    ReflectFlags { require_c0: prepared.require_c0, lowered_body: prepared.lowered_body }
+    ReflectFlags {
+        require_c0: prepared.require_c0,
+        lowered_body: prepared.lowered_body,
+    }
 }
 
 pub(crate) fn entry_matches(entry: &Entry, prepared: &Prepared) -> bool {

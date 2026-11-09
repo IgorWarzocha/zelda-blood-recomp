@@ -1,14 +1,15 @@
 //! Open the first gamepad, and the virtual pad from `TOTK_TEST_PAD`.
 
 use sdl3_sys::gamepad::{
-    SDL_CloseGamepad, SDL_GamepadConnected, SDL_GamepadHasSensor, SDL_GetGamepadButtonLabel,
-    SDL_GetGamepadName, SDL_GetGamepadProperties, SDL_GetGamepads, SDL_OpenGamepad, SDL_Gamepad,
-    SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LABEL_A, SDL_GAMEPAD_BUTTON_LABEL_B,
-    SDL_GAMEPAD_BUTTON_LABEL_CIRCLE, SDL_GAMEPAD_BUTTON_LABEL_CROSS, SDL_GAMEPAD_BUTTON_LABEL_SQUARE,
-    SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE, SDL_GAMEPAD_BUTTON_LABEL_X, SDL_GAMEPAD_BUTTON_LABEL_Y,
-    SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_WEST, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN,
+    SDL_CloseGamepad, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LABEL_A,
+    SDL_GAMEPAD_BUTTON_LABEL_B, SDL_GAMEPAD_BUTTON_LABEL_CIRCLE, SDL_GAMEPAD_BUTTON_LABEL_CROSS,
+    SDL_GAMEPAD_BUTTON_LABEL_SQUARE, SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE, SDL_GAMEPAD_BUTTON_LABEL_X,
+    SDL_GAMEPAD_BUTTON_LABEL_Y, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_SOUTH,
+    SDL_GAMEPAD_BUTTON_WEST, SDL_Gamepad, SDL_GamepadConnected, SDL_GamepadHasSensor,
+    SDL_GetGamepadButtonLabel, SDL_GetGamepadName, SDL_GetGamepadProperties, SDL_GetGamepads,
+    SDL_OpenGamepad, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN,
 };
-use sdl3_sys::init::{SDL_Init, SDL_INIT_GAMEPAD};
+use sdl3_sys::init::{SDL_INIT_GAMEPAD, SDL_Init};
 use sdl3_sys::properties::SDL_GetBooleanProperty;
 use sdl3_sys::sensor::{SDL_SENSOR_ACCEL, SDL_SENSOR_GYRO};
 use sdl3_sys::stdinc::SDL_free;
@@ -32,7 +33,10 @@ pub fn ensure(pad: &mut Pad) {
     // calls below stay under the pad lock.
     let ok = unsafe { SDL_Init(SDL_INIT_GAMEPAD) };
     if !ok {
-        eprintln!("input: SDL gamepad init failed ({}), keyboard only", sdl_error());
+        eprintln!(
+            "input: SDL gamepad init failed ({}), keyboard only",
+            sdl_error()
+        );
         pad.mode = Mode::Keyboard;
         return;
     }
@@ -77,9 +81,22 @@ pub fn scan(pad: &mut Pad) {
 
 fn describe(pad: &mut Pad) {
     let raw = pad.raw as *mut SDL_Gamepad;
-    pad.rumble = unsafe { SDL_GetBooleanProperty(SDL_GetGamepadProperties(raw), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false) };
-    pad.east_a = unsafe { SDL_GetGamepadButtonLabel(raw, SDL_GAMEPAD_BUTTON_EAST) == SDL_GAMEPAD_BUTTON_LABEL_A };
-    let faces = [SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH];
+    pad.rumble = unsafe {
+        SDL_GetBooleanProperty(
+            SDL_GetGamepadProperties(raw),
+            SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN,
+            false,
+        )
+    };
+    pad.east_a = unsafe {
+        SDL_GetGamepadButtonLabel(raw, SDL_GAMEPAD_BUTTON_EAST) == SDL_GAMEPAD_BUTTON_LABEL_A
+    };
+    let faces = [
+        SDL_GAMEPAD_BUTTON_SOUTH,
+        SDL_GAMEPAD_BUTTON_EAST,
+        SDL_GAMEPAD_BUTTON_WEST,
+        SDL_GAMEPAD_BUTTON_NORTH,
+    ];
     for (index, button) in faces.into_iter().enumerate() {
         let label = unsafe { SDL_GetGamepadButtonLabel(raw, button) };
         pad.labels[index] = if label == SDL_GAMEPAD_BUTTON_LABEL_A {
@@ -102,12 +119,22 @@ fn describe(pad: &mut Pad) {
             PadFaceLabel::None
         };
     }
-    let motion = unsafe { SDL_GamepadHasSensor(raw, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(raw, SDL_SENSOR_ACCEL) };
+    let motion = unsafe {
+        SDL_GamepadHasSensor(raw, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(raw, SDL_SENSOR_ACCEL)
+    };
     eprintln!(
         "input: gamepad \"{}\" ({}, {}, east button {})",
         c_string(unsafe { SDL_GetGamepadName(raw) }),
         if pad.rumble { "rumble" } else { "no rumble" },
-        if motion { "gyro and accelerometer" } else { "no motion sensors" },
-        if pad.east_a { "labelled A" } else { "not labelled A" }
+        if motion {
+            "gyro and accelerometer"
+        } else {
+            "no motion sensors"
+        },
+        if pad.east_a {
+            "labelled A"
+        } else {
+            "not labelled A"
+        }
     );
 }

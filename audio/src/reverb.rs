@@ -3,8 +3,8 @@
 //! The record layout matches `runtime/audio_reverb.h` (MacNativeGames and Ryujinx.Audio, MIT).
 //! Processing does not touch a device or guest memory.
 
-use crate::audren::VOICE_CHANNELS;
 use crate::Error;
+use crate::audren::VOICE_CHANNELS;
 
 /// `Reverb3dParam`. `status` is at byte 72.
 #[repr(C)]

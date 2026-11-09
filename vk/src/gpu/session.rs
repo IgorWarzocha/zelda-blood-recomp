@@ -14,7 +14,7 @@ use super::logical::Logical;
 use super::pipeline::Pipelines;
 use super::shader::Shaders;
 use super::swapchain::Swapchain;
-use super::target::{ColorTarget, COLOR_FORMAT};
+use super::target::{COLOR_FORMAT, ColorTarget};
 use crate::error::Error;
 use crate::image::Image;
 
@@ -143,7 +143,7 @@ impl Session {
         let sync = match Timeline::create(&logical.device) {
             Ok(sync) => sync,
             Err(err) => {
-                return Self::abort(loaded, headless, logical, None, None, None, None, None, err)
+                return Self::abort(loaded, headless, logical, None, None, None, None, None, err);
             }
         };
         let swapchain = match Swapchain::create(&loaded, &logical, adapter.physical, headless) {
@@ -159,7 +159,7 @@ impl Session {
                     None,
                     None,
                     err,
-                )
+                );
             }
         };
         let target = match ColorTarget::create(&logical.device, &adapter.memory) {
@@ -175,7 +175,7 @@ impl Session {
                     None,
                     None,
                     err,
-                )
+                );
             }
         };
         let bytes = u64::from(target.extent.width) * u64::from(target.extent.height) * 4;
@@ -197,7 +197,7 @@ impl Session {
                     None,
                     None,
                     err,
-                )
+                );
             }
         };
         let stamp = match host_buffer(
@@ -218,7 +218,7 @@ impl Session {
                     Some(readback),
                     None,
                     err,
-                )
+                );
             }
         };
         let shaders = match Shaders::create(&logical.device) {
@@ -234,7 +234,7 @@ impl Session {
                     Some(readback),
                     Some(stamp),
                     err,
-                )
+                );
             }
         };
         let pipelines =

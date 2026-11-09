@@ -1,10 +1,10 @@
 //! Scalar floating-point data processing.
 
+use crate::Unsupported;
 use crate::bits::{bits, hx};
 use crate::gpr::{set_reg, w, x};
 use crate::simd::emit::fp_ty;
 use crate::simd::imm::vfp_expand_imm;
-use crate::Unsupported;
 
 pub(crate) fn dp3(word: u32) -> Result<String, Unsupported> {
     let t = ftype(word)?;

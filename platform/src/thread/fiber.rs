@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 
-use crate::{os, Result};
+use crate::{Result, os};
 
 struct FiberInner {
     /// Written by the thread switching off this fiber and read by the next one.
@@ -50,7 +50,10 @@ impl Fiber {
             own.as_ptr()
         });
         CUR.with(|cur| cur.set(inner));
-        Ok(Self { inner, owned: false })
+        Ok(Self {
+            inner,
+            owned: false,
+        })
     }
 
     /// The calling thread is on its own context again.
@@ -161,7 +164,7 @@ extern "C" fn fiber_start(arg: *mut libc::c_void) {
     entry();
 }
 
-extern "C" {
+unsafe extern "C" {
     fn plat_fiber_swap(save: *mut *mut u8, load: *mut u8);
     fn plat_fiber_entry();
 }

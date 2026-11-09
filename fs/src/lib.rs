@@ -24,7 +24,7 @@ pub mod save;
 
 pub use entry::DirectoryEntry;
 pub use handle::{Handle, HandleClass};
-pub use id::{AccountUid, ApplicationId, APPLICATION_ID};
+pub use id::{APPLICATION_ID, AccountUid, ApplicationId};
 pub use mode::{DirectoryMode, EntryKind, OpenMode, WriteOption};
 pub use result::{CallError, FsResult, HostFault};
 

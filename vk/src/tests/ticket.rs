@@ -1,4 +1,4 @@
-use super::{draw, one, wait, draws};
+use super::{draw, draws, one, wait};
 use crate::{Backend, GuestTicket};
 
 #[test]

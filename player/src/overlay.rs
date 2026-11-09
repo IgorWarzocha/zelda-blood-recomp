@@ -1,7 +1,7 @@
 //! FPS and the fuller frame-time lines from [`diag::perf::Timing`].
 
-use diag::perf::{FrameSummary, Overlay, Timing};
 use diag::HostNanos;
+use diag::perf::{FrameSummary, Overlay, Timing};
 
 pub fn text(timing: &Timing, window: &WindowRate) -> String {
     match timing.overlay() {

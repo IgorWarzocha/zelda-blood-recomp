@@ -8,7 +8,7 @@ mod flags;
 mod view;
 
 pub use flags::create_image;
-pub use view::{resolve_view, ResolvedView, ViewRequest, ViewType, ViewUse};
+pub use view::{ResolvedView, ViewRequest, ViewType, ViewUse, resolve_view};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeviceCaps {

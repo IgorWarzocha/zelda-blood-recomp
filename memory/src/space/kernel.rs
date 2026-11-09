@@ -87,9 +87,5 @@ fn kclass(size: u64) -> Option<usize> {
         shift += 1;
     }
     let class = (shift - KMIN_SHIFT) as usize;
-    if class < KCLASSES {
-        Some(class)
-    } else {
-        None
-    }
+    if class < KCLASSES { Some(class) } else { None }
 }

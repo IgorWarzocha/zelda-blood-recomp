@@ -2,9 +2,9 @@
 
 use cpu::Lop;
 
+use crate::Unsupported;
 use crate::bits::bits;
 use crate::simd::emit::{fp_ty, lanes, same, sl_gen, vq, vr, vs, vu, vw};
-use crate::Unsupported;
 
 pub(crate) fn shift_imm(word: u32, scalar: bool) -> Result<String, Unsupported> {
     let mut q = bits(word, 30, 1);

@@ -6,9 +6,9 @@ use crate::disk::{self, NodeKind};
 use crate::result::map_io;
 use crate::{CallError, FsResult};
 
+use super::HostFs;
 use super::mount::parse_mount;
 use super::path::MountKind;
-use super::HostFs;
 
 /// Guest `nn::fs::CacheStorageInfo`. `index` is the cache directory name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

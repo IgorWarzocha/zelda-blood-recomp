@@ -4,7 +4,9 @@
 pub(crate) fn ensure_alt_stack() {
     unsafe {
         let mut current: libc::stack_t = std::mem::zeroed();
-        if libc::sigaltstack(std::ptr::null(), &mut current) == 0 && current.ss_flags & libc::SS_DISABLE == 0 {
+        if libc::sigaltstack(std::ptr::null(), &mut current) == 0
+            && current.ss_flags & libc::SS_DISABLE == 0
+        {
             return;
         }
         let size = 64 << 10;

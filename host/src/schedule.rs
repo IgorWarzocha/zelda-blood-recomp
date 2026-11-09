@@ -4,10 +4,11 @@
 //! and sets SP. `thr_new` sets `tpidr` and `tpidrro_el0`.
 
 use cpu::Cpu;
-use kernel::{Kernel, ThreadId, MAIN_STACK_BYTES};
-use memory::{AddressSpace, GuestAddr};
+use kernel::{Kernel, MAIN_STACK_BYTES, ThreadId};
+use memory::GuestAddr;
 
 use crate::error::Error;
+use crate::map::SharedSpace;
 
 /// Main thread after `spawn_main`.
 ///
@@ -22,15 +23,23 @@ pub struct Scheduled {
 }
 
 /// Commit the main stack and schedule the main thread on a core.
-pub fn schedule(space: &mut AddressSpace) -> Result<Scheduled, Error> {
-    let layout = space.layout().map_err(Error::Memory)?;
+pub fn schedule(space: &SharedSpace) -> Result<Scheduled, Error> {
+    let mut memory = space.lock().map_err(|_| {
+        Error::Memory(memory::Error::Host {
+            what: "guest address-space lock poisoned",
+            addr: 0,
+            size: 0,
+        })
+    })?;
+    let layout = memory.layout().map_err(Error::Memory)?;
     let region = layout.stack.base.get();
     let size = layout.stack.size;
     let base = region + size - MAIN_STACK_BYTES;
-    space
+    memory
         .commit_stack(GuestAddr::new(base), MAIN_STACK_BYTES)
         .map_err(Error::Memory)?;
-    let mut kernel = Kernel::new();
+    drop(memory);
+    let mut kernel = Kernel::with_memory(space.clone());
     let main = kernel.spawn_main(region, size).map_err(Error::Schedule)?;
     let thread = kernel.thread(main).map_err(Error::Schedule)?;
     if thread.current_core.is_none() {

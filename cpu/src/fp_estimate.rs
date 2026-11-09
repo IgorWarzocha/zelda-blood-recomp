@@ -7,7 +7,7 @@ use crate::fp_class::{
     quiet_bit, sign,
 };
 use crate::fp_format::Fp;
-use crate::simd::{Vf32, Vf64, FPCR_DN, FPCR_FZ};
+use crate::simd::{FPCR_DN, FPCR_FZ, Vf32, Vf64};
 use crate::state::Cpu;
 use crate::tables::{RECIP, RSQRT};
 

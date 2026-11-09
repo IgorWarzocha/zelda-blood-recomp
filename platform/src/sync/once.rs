@@ -19,7 +19,9 @@ impl Default for Once {
 
 impl Once {
     pub const fn new() -> Self {
-        Self { state: AtomicI32::new(0) }
+        Self {
+            state: AtomicI32::new(0),
+        }
     }
 
     pub fn call<F>(&self, init: F) -> Result<()>
@@ -29,7 +31,11 @@ impl Once {
         if self.state.load(Ordering::Acquire) == 2 {
             return Ok(());
         }
-        if self.state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        if self
+            .state
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
             init();
             lock().lock()?;
             self.state.store(2, Ordering::Release);

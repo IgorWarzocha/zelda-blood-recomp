@@ -4,7 +4,7 @@ use super::action::Action;
 use super::bits::{NpadButtons, Stick, StickSide};
 use super::key::KEY_COUNT;
 use super::model::InputMap;
-use super::pad::{PadLayout, PAD_COUNT};
+use super::pad::{PAD_COUNT, PadLayout};
 
 const DIAGONAL: i32 = 23170;
 const MOUSE_FULL_CPS: f64 = 3000.0;
@@ -45,8 +45,15 @@ pub fn stick_from_keys(map: &InputMap, down: &[bool; KEY_COUNT], stick: StickSid
     }
     let dx = i32::from(dir[2]) - i32::from(dir[0]);
     let dy = i32::from(dir[1]) - i32::from(dir[3]);
-    let reach = if dx != 0 && dy != 0 { DIAGONAL } else { Stick::MAX };
-    Stick { x: dx * reach, y: dy * reach }
+    let reach = if dx != 0 && dy != 0 {
+        DIAGONAL
+    } else {
+        Stick::MAX
+    };
+    Stick {
+        x: dx * reach,
+        y: dy * reach,
+    }
 }
 
 /// Full deflection is `3000 / sens` counts per second. Up (`dy` negative) is +y.
@@ -63,7 +70,10 @@ pub fn mouse_stick(dx: i32, dy: i32, dt_s: f64, sens: f32) -> Stick {
         x *= clamp;
         y *= clamp;
     }
-    Stick { x: round_i32(x), y: round_i32(y) }
+    Stick {
+        x: round_i32(x),
+        y: round_i32(y),
+    }
 }
 
 /// Round dead zone as a fraction of full deflection. Inside the circle the stick is neutral.
@@ -94,7 +104,13 @@ mod tests {
     #[test]
     fn deadzone_rests_at_zero_and_keeps_full_deflection() {
         assert_eq!(pad_stick(1000, -1000, 0.08), Stick::NEUTRAL);
-        assert_eq!(pad_stick(Stick::MAX, 0, 0.0), Stick { x: Stick::MAX, y: 0 });
+        assert_eq!(
+            pad_stick(Stick::MAX, 0, 0.0),
+            Stick {
+                x: Stick::MAX,
+                y: 0
+            }
+        );
     }
 
     #[test]
@@ -102,7 +118,13 @@ mod tests {
         let map = defaults();
         let mut down = [false; KEY_COUNT];
         down[crate::map::KeyId::W.index()] = true;
-        assert_eq!(stick_from_keys(&map, &down, StickSide::Left), Stick { x: 0, y: Stick::MAX });
+        assert_eq!(
+            stick_from_keys(&map, &down, StickSide::Left),
+            Stick {
+                x: 0,
+                y: Stick::MAX
+            }
+        );
     }
 
     #[test]

@@ -109,17 +109,14 @@ const NAMES: [&str; PAD_COUNT] = [
 
 pub fn pad_name(pad: PadId) -> Option<&'static str> {
     let name = NAMES.get(pad.index()).copied()?;
-    if name.is_empty() {
-        None
-    } else {
-        Some(name)
-    }
+    if name.is_empty() { None } else { Some(name) }
 }
 
 pub fn pad_from_name(name: &str) -> Option<PadId> {
-    NAMES.iter().position(|known| !known.is_empty() && known.eq_ignore_ascii_case(name)).and_then(
-        |index| PadId::from_raw(u8::try_from(index).ok()?),
-    )
+    NAMES
+        .iter()
+        .position(|known| !known.is_empty() && known.eq_ignore_ascii_case(name))
+        .and_then(|index| PadId::from_raw(u8::try_from(index).ok()?))
 }
 
 /// `"nintendo"` and `"xbox_prompts"` are Nintendo. `"xbox"` is Xbox.
@@ -141,6 +138,9 @@ mod tests {
     fn auto_follows_the_east_button_label() {
         assert_eq!(pad_layout_pick(Some("auto"), true), PadLayout::Nintendo);
         assert_eq!(pad_layout_pick(None, false), PadLayout::Xbox);
-        assert_eq!(pad_layout_pick(Some("xbox_prompts"), false), PadLayout::Nintendo);
+        assert_eq!(
+            pad_layout_pick(Some("xbox_prompts"), false),
+            PadLayout::Nintendo
+        );
     }
 }

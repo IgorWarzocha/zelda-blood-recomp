@@ -1,6 +1,6 @@
 use super::linked::{self, Rel, Spec, Sym};
-use super::{load_one, Scratch};
-use crate::{GuestAddr, HostSymbol, LoadError, ModuleName, RelocationBindings, FIRST_BASE};
+use super::{Scratch, load_one};
+use crate::{FIRST_BASE, GuestAddr, HostSymbol, LoadError, ModuleName, RelocationBindings};
 
 fn fail(spec: &Spec) -> LoadError {
     let built = linked::build(spec);

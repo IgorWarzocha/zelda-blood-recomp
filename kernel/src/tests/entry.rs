@@ -1,8 +1,8 @@
 use super::boot;
-use crate::id::{KernelResult, FIRST_THREAD_ID};
-use crate::query::{clip_main_stack, QueryView, STATE_FREE, STATE_STACK};
-use crate::svc::{Registers, SvcHandled, SvcOwner};
 use crate::SvcStep;
+use crate::id::{FIRST_THREAD_ID, KernelResult};
+use crate::query::{QueryView, STATE_FREE, STATE_STACK, clip_main_stack};
+use crate::svc::{Registers, SvcHandled, SvcOwner};
 use crate::{Fault, Handle, KernelError, PreemptMode};
 
 #[test]
@@ -47,7 +47,7 @@ fn entry_svc_answers_and_stops() {
         kernel.call_svc(main, 0x26, &mut brk).unwrap_err(),
         KernelError::Fatal(Fault::Svc { imm: 0x26 })
     ));
-    kernel.write_bytes(0xE000, b"hi");
+    kernel.write_bytes(0xE000, b"hi").unwrap();
     let mut debug = Registers::default();
     debug.x[0] = 0xE000;
     debug.x[1] = 2;
@@ -62,7 +62,10 @@ fn memory_and_ipc_are_routed_and_named_gaps_stop() {
     let mut regs = Registers::default();
     regs.x[0] = 99;
     let step = kernel.call_svc(main, 0x01, &mut regs).unwrap();
-    assert_eq!(step, SvcStep::Returned(SvcHandled::Routed(SvcOwner::Memory)));
+    assert_eq!(
+        step,
+        SvcStep::Returned(SvcHandled::Routed(SvcOwner::Memory))
+    );
     assert_eq!(regs.x[0], 99);
     let step = kernel.call_svc(main, 0x21, &mut regs).unwrap();
     assert_eq!(step, SvcStep::Returned(SvcHandled::Routed(SvcOwner::Ipc)));
@@ -85,11 +88,24 @@ fn map_memory_into_the_main_stack_is_rejected() {
     assert_eq!(regs.x[0], u64::from(KernelResult::InvalidStateMem.code()));
     regs.x[0] = 0x1000;
     let step = kernel.call_svc(main, 0x04, &mut regs).unwrap();
-    assert_eq!(step, SvcStep::Returned(SvcHandled::Routed(SvcOwner::Memory)));
-    let mut info = QueryView { base: 0, size: 0x1000_0000, state: STATE_FREE, perm: 0 };
+    assert_eq!(
+        step,
+        SvcStep::Returned(SvcHandled::Routed(SvcOwner::Memory))
+    );
+    let mut info = QueryView {
+        base: 0,
+        size: 0x1000_0000,
+        state: STATE_FREE,
+        perm: 0,
+    };
     clip_main_stack(stack.base - 1, &mut info, stack.base, stack.size);
     assert!(info.base < stack.base);
-    info = QueryView { base: 0, size: 1, state: 0, perm: 0 };
+    info = QueryView {
+        base: 0,
+        size: 1,
+        state: 0,
+        perm: 0,
+    };
     clip_main_stack(stack.base, &mut info, stack.base, stack.size);
     assert_eq!(info.state, STATE_STACK);
 }
@@ -97,7 +113,9 @@ fn map_memory_into_the_main_stack_is_rejected() {
 #[test]
 fn exit_process_stops_instead_of_returning_unimplemented() {
     let (mut kernel, main) = boot(PreemptMode::Off);
-    let step = kernel.call_svc(main, 0x07, &mut Registers::default()).unwrap();
+    let step = kernel
+        .call_svc(main, 0x07, &mut Registers::default())
+        .unwrap();
     assert_eq!(step, SvcStep::Stopped(crate::Stop::Process(0)));
     let _ = Handle::CURRENT_THREAD;
 }

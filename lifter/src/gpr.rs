@@ -41,11 +41,7 @@ pub(crate) fn ws(reg: u32) -> String {
 
 pub(crate) fn r(sf: u32, reg: u32, sp: bool) -> String {
     if sf != 0 {
-        if sp {
-            xs(reg)
-        } else {
-            x(reg)
-        }
+        if sp { xs(reg) } else { x(reg) }
     } else if sp {
         ws(reg)
     } else {

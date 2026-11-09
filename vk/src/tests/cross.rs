@@ -1,4 +1,4 @@
-use super::{draw, one, draws};
+use super::{draw, draws, one};
 use crate::Backend;
 
 #[test]

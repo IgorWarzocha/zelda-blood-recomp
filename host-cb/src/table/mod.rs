@@ -6,7 +6,7 @@
 
 mod hash;
 
-pub use hash::{host_hash, HOST_CALL_CAP, HOST_CALL_LIMIT};
+pub use hash::{HOST_CALL_CAP, HOST_CALL_LIMIT, host_hash};
 
 use crate::error::Error;
 use cpu::GuestFn;

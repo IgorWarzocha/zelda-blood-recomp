@@ -1,5 +1,6 @@
 //! One rendered frame: clear, voices, submix fold, final effects, sinks, ring.
 
+use crate::Error;
 use crate::audren::{ChannelIn, EffectIn, MixIn, ServerVoice, SinkIn};
 use crate::fx_run;
 use crate::fx_state::EffectSlot;
@@ -8,7 +9,6 @@ use crate::mix_fold;
 use crate::mix_sink::{self, SinkCursor};
 use crate::mix_voice;
 use crate::route::{SplitDest, SplitInfo};
-use crate::Error;
 
 pub struct MixPass<'a> {
     pub memory: &'a mut GuestMemory,

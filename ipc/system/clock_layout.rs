@@ -28,7 +28,15 @@ pub struct CalendarTime {
 
 impl Default for CalendarTime {
     fn default() -> Self {
-        Self { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0, pad: 0 }
+        Self {
+            year: 0,
+            month: 0,
+            day: 0,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            pad: 0,
+        }
     }
 }
 
@@ -45,7 +53,14 @@ pub struct CalendarInfo {
 
 impl Default for CalendarInfo {
     fn default() -> Self {
-        Self { day_of_week: 0, day_of_year: 0, name: [0; 8], dst: 0, pad: [0; 3], utc_offset: 0 }
+        Self {
+            day_of_week: 0,
+            day_of_year: 0,
+            name: [0; 8],
+            dst: 0,
+            pad: [0; 3],
+            utc_offset: 0,
+        }
     }
 }
 

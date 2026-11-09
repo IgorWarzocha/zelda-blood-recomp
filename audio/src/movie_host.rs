@@ -1,7 +1,7 @@
 //! The process-wide list of host movie decoders.
 
-use crate::movie::{GuestFns, Movie, MAX_MOVIES};
 use crate::Error;
+use crate::movie::{GuestFns, MAX_MOVIES, Movie};
 
 /// Presenting guest supplies `now_ns` to [`MovieHost::tick`].
 #[derive(Debug)]

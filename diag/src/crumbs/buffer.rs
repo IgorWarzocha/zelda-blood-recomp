@@ -88,7 +88,6 @@ impl Breadcrumbs {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::super::code::{CrumbCode, CrumbKind};

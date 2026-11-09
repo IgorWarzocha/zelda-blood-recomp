@@ -1,6 +1,6 @@
-use super::support::{bind_word, guest, record, sync_state, with_control, Mem};
+use super::support::{Mem, bind_word, guest, record, sync_state, with_control};
 use crate::command::CommandBuffer;
-use crate::record::{encoded_len, Error};
+use crate::record::{Error, encoded_len};
 use crate::recording::Recordings;
 use std::sync::Arc;
 

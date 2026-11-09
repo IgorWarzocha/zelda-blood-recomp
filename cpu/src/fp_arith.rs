@@ -11,7 +11,7 @@ use crate::fp_class::{
     nan1, nan2, nan3, sign,
 };
 use crate::fp_format::Fp;
-use crate::simd::{fpcr_rmode, simd_directed, Fop, FPCR_FZ};
+use crate::simd::{FPCR_FZ, Fop, fpcr_rmode, simd_directed};
 use crate::state::Cpu;
 
 fn rsqrts<F: Fp>(a: F, b: F) -> F {

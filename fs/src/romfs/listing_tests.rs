@@ -7,8 +7,8 @@ use crate::sha256::Sha256;
 use crate::test_tmp::Scratch;
 use crate::{CallError, DirectoryMode, EntryKind, FsResult};
 
-use super::index::encode;
 use super::RomFs;
+use super::index::encode;
 
 fn load(bytes: &[u8], files: &[(&[u8], u64, u64)]) -> (Scratch, RomFs) {
     let scratch = Scratch::new();

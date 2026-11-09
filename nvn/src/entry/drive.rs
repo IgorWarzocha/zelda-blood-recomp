@@ -105,7 +105,7 @@ mod tests {
     use super::Front;
     use crate::command::CommandBuffer;
     use crate::entry::error::Error;
-    use crate::entry::gpu::{Gpu, KernelDriver, PciSlot, AMD, NAVI48};
+    use crate::entry::gpu::{AMD, Gpu, KernelDriver, NAVI48, PciSlot};
     use crate::entry::load::{GuestLoad, LoadError};
     use crate::record::{Barrier, Body, Draw, GuestAddr, Op};
 

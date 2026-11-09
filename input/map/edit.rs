@@ -2,7 +2,7 @@
 
 use super::action::Action;
 use super::key::KeyId;
-use super::model::{InputMap, KeyBinding, PadBinding, BINDING_MAX, PAD_BINDING_MAX};
+use super::model::{BINDING_MAX, InputMap, KeyBinding, PAD_BINDING_MAX, PadBinding};
 use super::pad::{PadId, PadLayout};
 
 pub fn keys_of(map: &InputMap, action: Action, out: &mut [KeyId]) -> usize {
@@ -81,5 +81,8 @@ pub fn same_set<T: Copy + Eq>(left: &[T], right: &[T]) -> bool {
     if left.len() != right.len() {
         return false;
     }
-    left.iter().all(|item| left.iter().filter(|candidate| *candidate == item).count() == right.iter().filter(|candidate| *candidate == item).count())
+    left.iter().all(|item| {
+        left.iter().filter(|candidate| *candidate == item).count()
+            == right.iter().filter(|candidate| *candidate == item).count()
+    })
 }

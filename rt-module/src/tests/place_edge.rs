@@ -1,5 +1,5 @@
 use super::linked::{self, Spec};
-use super::{load_one, qword, Scratch};
+use super::{Scratch, load_one, qword};
 use crate::{ADDRESS_LIMIT, BASE_ALIGN, FIRST_BASE};
 
 const PACIBSP: u32 = 0xD503_237F;

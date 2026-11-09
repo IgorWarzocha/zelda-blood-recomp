@@ -1,4 +1,4 @@
-use super::{satisfied, EventTable, SignalMode, WaitMode};
+use super::{EventTable, SignalMode, WaitMode, satisfied};
 use crate::completion::Effect;
 
 #[test]

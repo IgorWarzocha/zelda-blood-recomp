@@ -6,8 +6,8 @@ use crate::disk::{self, NodeKind};
 use crate::result::map_io;
 use crate::{CallError, FsResult, Handle, HandleClass, HostFault, OpenMode};
 
-use super::path::{resolve_host_path, MountKind};
 use super::HostFs;
+use super::path::{MountKind, resolve_host_path};
 
 /// One open host file, without its descriptor.
 #[derive(Clone, Debug, Eq, PartialEq)]

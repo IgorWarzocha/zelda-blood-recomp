@@ -113,7 +113,6 @@ impl fmt::Display for CrumbCode {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,5 +136,4 @@ mod tests {
         let numbered = CrumbCode::new(CrumbKind::Nothing, 3).unwrap();
         assert_eq!(numbered.to_string(), "nothing 3");
     }
-
 }

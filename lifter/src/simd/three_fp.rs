@@ -2,9 +2,9 @@
 
 use cpu::{Fop, Lop};
 
+use crate::Unsupported;
 use crate::bits::bits;
 use crate::simd::emit::{fp_ty, pair_idx, shuf, sl_gen, vq, vw};
-use crate::Unsupported;
 
 pub(crate) fn three_same_fp(word: u32, scalar: bool) -> Result<String, Unsupported> {
     let q = bits(word, 30, 1);

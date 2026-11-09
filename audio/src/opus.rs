@@ -4,8 +4,8 @@
 //! initialize, finalize, and decode do not run a second decoder in parallel.
 //! libopus selects the host CPU path.
 
-use crate::opus_lib;
 use crate::Error;
+use crate::opus_lib;
 
 pub const WORK_SIZE: u32 = 0x9000;
 pub const INVALID_ARGUMENT: u32 = 0x1_fcd1;

@@ -9,13 +9,19 @@ mod movie;
 mod opus;
 mod pool;
 
-pub use codec::{Video, DECODERS, FENCE_TAG, NOT_READY, QUEUED, SLOTS};
+pub use codec::{DECODERS, FENCE_TAG, NOT_READY, QUEUED, SLOTS, Video};
 pub use movie::{
-    Constructed, MediaFormat, Movies, OutputFormat, FLAG_EOS, FORMAT_NV12, IN_CAP, MODE_BUFFER,
-    ST_ERROR, ST_NOT_CONFIGURED, ST_NO_INPUT, ST_NO_OUTPUT, ST_NULL, ST_OK, ST_UNSUPPORTED, TYPE_VP9,
+    Constructed, FLAG_EOS, FORMAT_NV12, IN_CAP, MODE_BUFFER, MediaFormat, Movies, OutputFormat,
+    ST_ERROR, ST_NO_INPUT, ST_NO_OUTPUT, ST_NOT_CONFIGURED, ST_NULL, ST_OK, ST_UNSUPPORTED,
+    TYPE_VP9,
 };
-pub use opus::{finish_decode, begin_decode, DecodeError, Opus, Prepared, INVALID as CODEC_INVALID, WORK_SIZE};
-pub use pool::{calculate, init_pool, init_pool_nomode, native_image_handle, video_finalize, video_initialize, PAGE};
+pub use opus::{
+    DecodeError, INVALID as CODEC_INVALID, Opus, Prepared, WORK_SIZE, begin_decode, finish_decode,
+};
+pub use pool::{
+    PAGE, calculate, init_pool, init_pool_nomode, native_image_handle, video_finalize,
+    video_initialize,
+};
 
 pub const SOURCES: &[&str] = &[
     "runtime/ov_media.c",

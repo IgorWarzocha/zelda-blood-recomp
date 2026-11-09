@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use super::HostRegistry;
-use crate::addr::{slot_index, GuestAddr, HostFnAddr, RETURN_TO_HOST_NAME};
+use crate::addr::{GuestAddr, HostFnAddr, RETURN_TO_HOST_NAME, slot_index};
 use crate::entry::{CallCount, HostSlot};
 
 impl HostRegistry {

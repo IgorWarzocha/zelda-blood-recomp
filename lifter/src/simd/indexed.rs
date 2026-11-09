@@ -2,9 +2,9 @@
 
 use cpu::Lop;
 
+use crate::Unsupported;
 use crate::bits::bits;
 use crate::simd::emit::{fp_ty, lanes, same, shuf, sl_gen, vq, vr, vu, vw};
-use crate::Unsupported;
 
 pub(crate) fn indexed(word: u32, scalar: bool) -> Result<String, Unsupported> {
     let q = bits(word, 30, 1);

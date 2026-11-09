@@ -1,9 +1,9 @@
 //! NVN 2 compute root layout carried in reflection.
 
 use super::json::json_uint;
-use super::scan::{skip_ws, Member};
 use super::scan::member;
-use crate::types::{C0Layout, Stage, C0_ROOT_TABLES, C0_ROOT_WORDS, STORAGE_CANDIDATES_VERSION};
+use super::scan::{Member, skip_ws};
+use crate::types::{C0_ROOT_TABLES, C0_ROOT_WORDS, C0Layout, STORAGE_CANDIDATES_VERSION, Stage};
 
 const C0_BYTES: usize = 0x800;
 
@@ -14,10 +14,17 @@ pub(crate) fn c0_layout(doc: &[u8], stage: Stage, require_c0: bool) -> Option<Op
     if matches!(c0, Member::Bad) || matches!(roots, Member::Bad) || matches!(version, Member::Bad) {
         return None;
     }
-    if stage == Stage::Geometry && (require_c0 || !matches!(c0, Member::Absent) || !matches!(roots, Member::Absent) || !matches!(version, Member::Absent)) {
+    if stage == Stage::Geometry
+        && (require_c0
+            || !matches!(c0, Member::Absent)
+            || !matches!(roots, Member::Absent)
+            || !matches!(version, Member::Absent))
+    {
         return None;
     }
-    if matches!(c0, Member::Absent) && (!matches!(roots, Member::Absent) || !matches!(version, Member::Absent)) {
+    if matches!(c0, Member::Absent)
+        && (!matches!(roots, Member::Absent) || !matches!(version, Member::Absent))
+    {
         return None;
     }
     let Member::At(list) = c0 else {
@@ -68,7 +75,10 @@ pub(crate) fn c0_valid(layout: &C0Layout) -> bool {
         && layout.ssbos <= 16
         && layout.images <= 32
         && layout.textures <= 128
-        && layout.roots.iter().all(|words| *words <= C0_ROOT_WORDS as u8)
+        && layout
+            .roots
+            .iter()
+            .all(|words| *words <= C0_ROOT_WORDS as u8)
         && c0_part(layout, 5) <= C0_BYTES
 }
 
@@ -111,7 +121,9 @@ pub(crate) fn parse_u8_list(text: &[u8], count: usize) -> Option<Vec<u8>> {
         }
         let mut value = 0u32;
         while i < text.len() && text[i].is_ascii_digit() {
-            value = value.checked_mul(10)?.checked_add((text[i] - b'0') as u32)?;
+            value = value
+                .checked_mul(10)?
+                .checked_add((text[i] - b'0') as u32)?;
             if value > 255 {
                 return None;
             }

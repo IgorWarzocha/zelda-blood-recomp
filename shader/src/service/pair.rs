@@ -8,7 +8,12 @@ use crate::identity::{self, UseMask};
 use crate::reflect::{self, ReflectFlags, ReflectHost};
 use crate::types::{CacheKey, InputId, TranslatedShader};
 
-pub(crate) fn read_pair(state: &State, key: &CacheKey, input: InputId, flags: ReflectFlags) -> Option<Entry> {
+pub(crate) fn read_pair(
+    state: &State,
+    key: &CacheKey,
+    input: InputId,
+    flags: ReflectFlags,
+) -> Option<Entry> {
     let res = fs::read(pair_path(&state.cache_dir, key, "res.json")).ok()?;
     let spirv = fs::read(pair_path(&state.cache_dir, key, "spv")).ok()?;
     let host = ReflectHost {
@@ -44,7 +49,11 @@ pub(crate) fn read_pair(state: &State, key: &CacheKey, input: InputId, flags: Re
 
 pub(crate) fn rename_pair(dir: &Path, from: &CacheKey, to: &CacheKey) -> bool {
     let spv = fs::rename(pair_path(dir, from, "spv"), pair_path(dir, to, "spv")).is_ok();
-    let res = fs::rename(pair_path(dir, from, "res.json"), pair_path(dir, to, "res.json")).is_ok();
+    let res = fs::rename(
+        pair_path(dir, from, "res.json"),
+        pair_path(dir, to, "res.json"),
+    )
+    .is_ok();
     spv && res
 }
 
@@ -65,14 +74,24 @@ pub(crate) fn recall_use(state: &mut State, code_hash: &[u8; 32]) -> Option<UseM
     if word(0) != Some(identity::USE_MAGIC) || word(1) != Some(identity::USE_VERSION) {
         return None;
     }
-    let mask = UseMask { slots: word(2)?, attrs: word(3)?, fouts: word(4)? };
+    let mask = UseMask {
+        slots: word(2)?,
+        attrs: word(3)?,
+        fouts: word(4)?,
+    };
     state.uses.insert(*code_hash, mask);
     Some(mask)
 }
 
 pub(crate) fn write_use(state: &State, code_hash: &[u8; 32], mask: UseMask) {
     let mut bytes = Vec::with_capacity(20);
-    for word in [identity::USE_MAGIC, identity::USE_VERSION, mask.slots, mask.attrs, mask.fouts] {
+    for word in [
+        identity::USE_MAGIC,
+        identity::USE_VERSION,
+        mask.slots,
+        mask.attrs,
+        mask.fouts,
+    ] {
         bytes.extend_from_slice(&word.to_le_bytes());
     }
     let path = use_path(&state.cache_dir, &state.identity, code_hash);
@@ -94,11 +113,12 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> bool {
 }
 
 pub(crate) fn path_text(path: &Path) -> String {
-    path.to_str().map(str::to_string).unwrap_or_else(|| path.to_string_lossy().into_owned())
+    path.to_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
 pub(crate) fn use_path(dir: &Path, identity_bytes: &[u8; 32], code_hash: &[u8; 32]) -> PathBuf {
     let name = identity::use_name(identity_bytes, code_hash);
     dir.join(format!("{}.use", identity::hex_encode(&name)))
 }
-

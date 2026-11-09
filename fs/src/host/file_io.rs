@@ -5,8 +5,8 @@ use std::os::unix::fs::FileExt;
 use crate::result::map_io;
 use crate::{CallError, FsResult, Handle, HostFault, OpenMode, WriteOption};
 
-use super::file::file_slot;
 use super::HostFs;
+use super::file::file_slot;
 
 impl HostFs {
     pub fn read(&self, handle: Handle, offset: i64, buffer: &mut [u8]) -> Result<u64, CallError> {

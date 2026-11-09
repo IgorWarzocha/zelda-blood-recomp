@@ -1,9 +1,9 @@
 //! Splitter records and the mix-section parser. `splitters_update` and
 //! `audio_mixer_update_routing`.
 
-use crate::audren::{Biquad, BiquadFloat, MixIn, BIQUADS, MIX_BUSES};
-use crate::wire_read::{self, f32_at, i32_at, u32_at};
 use crate::Error;
+use crate::audren::{BIQUADS, Biquad, BiquadFloat, MIX_BUSES, MixIn};
+use crate::wire_read::{self, f32_at, i32_at, u32_at};
 
 pub const UNUSED: u32 = 0xffff_ffff;
 const HEAD_MAGIC: u32 = 0x4844_4e53;

@@ -1,8 +1,8 @@
 //! Copy a decoded NV12 picture out of a slot. `ov_read_nv12`.
 
+use crate::Error;
 use crate::codec::VideoDecoder;
 use crate::picture::chroma_width;
-use crate::Error;
 
 pub fn read(
     decoder: &VideoDecoder,

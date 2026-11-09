@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::addr::{align_up, GuestAddr, ADDRESS_LIMIT, FIRST_BASE};
+use crate::addr::{ADDRESS_LIMIT, FIRST_BASE, GuestAddr, align_up};
 use crate::name::ModuleName;
 
 /// One module the caller has, with its NSO image size.

@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::path::Path;
 
+use super::RomFs;
 use super::discover;
 use super::error::LoadError;
 use super::index;
@@ -10,7 +11,6 @@ use super::manifest;
 use super::options::{LoadOptions, VerifyMode};
 use super::overlay;
 use super::proof;
-use super::RomFs;
 
 impl RomFs {
     pub fn load(options: &LoadOptions<'_>) -> Result<Self, LoadError> {

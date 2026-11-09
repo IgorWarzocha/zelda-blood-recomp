@@ -58,7 +58,13 @@ impl EventTable {
 
     /// GPU release callback. The CPU epoch already on the word stays.
     pub(crate) fn apply(&mut self, effect: &Effect) {
-        let Effect::Event { id, mode, value, producer } = *effect else {
+        let Effect::Event {
+            id,
+            mode,
+            value,
+            producer,
+        } = *effect
+        else {
             return;
         };
         let word = self.words.entry(id).or_default();
@@ -66,7 +72,13 @@ impl EventTable {
         store(word, mode, value);
     }
 
-    pub(crate) fn met(&self, id: u64, mode: WaitMode, target: u32, physical_done: u64) -> (bool, u64) {
+    pub(crate) fn met(
+        &self,
+        id: u64,
+        mode: WaitMode,
+        target: u32,
+        physical_done: u64,
+    ) -> (bool, u64) {
         let word = self.words.get(&id).copied().unwrap_or_default();
         let ready = satisfied(mode, word.value, target) && word.gpu_fence <= physical_done;
         (ready, word.cpu_epoch)

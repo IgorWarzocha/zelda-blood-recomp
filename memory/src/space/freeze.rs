@@ -1,8 +1,8 @@
 use std::time::Instant;
 
-use super::{Thaw, HOLD};
+use super::{HOLD, Thaw};
 use crate::host::{HostState, Protect};
-use crate::{Error, FreezeStats, GuestAddr, ADDRESS_LIMIT, FREEZE_SIZE, PAGE_SIZE};
+use crate::{ADDRESS_LIMIT, Error, FREEZE_SIZE, FreezeStats, GuestAddr, PAGE_SIZE};
 
 impl super::AddressSpace {
     /// Make one [`FREEZE_SIZE`] region read-only until a write or [`Self::thaw`].

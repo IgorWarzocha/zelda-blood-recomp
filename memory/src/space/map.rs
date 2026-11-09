@@ -1,9 +1,9 @@
 use super::place::{contains, overlaps};
 use super::query::memory_info;
-use super::{StackMap, MAX_STACK_MAPS};
+use super::{MAX_STACK_MAPS, StackMap};
 use crate::host::Protect;
 use crate::{
-    Error, GuestAddr, MemoryAttr, MemoryInfo, MemoryState, Permission, SvcResult, PAGE_SIZE,
+    Error, GuestAddr, MemoryAttr, MemoryInfo, MemoryState, PAGE_SIZE, Permission, SvcResult,
 };
 
 impl super::AddressSpace {

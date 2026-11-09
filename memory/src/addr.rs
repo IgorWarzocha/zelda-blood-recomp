@@ -31,7 +31,7 @@ impl GuestAddr {
     #[allow(unsafe_code)]
     #[inline]
     pub unsafe fn load_u8(self) -> u8 {
-        host::load_u8(self.0)
+        unsafe { host::load_u8(self.0) }
     }
 
     /// `LD16`. Unaligned, matching the packed guest load.
@@ -42,7 +42,7 @@ impl GuestAddr {
     #[allow(unsafe_code)]
     #[inline]
     pub unsafe fn load_u16(self) -> u16 {
-        host::load_u16(self.0)
+        unsafe { host::load_u16(self.0) }
     }
 
     /// `LD32`. Unaligned, matching the packed guest load.
@@ -53,7 +53,7 @@ impl GuestAddr {
     #[allow(unsafe_code)]
     #[inline]
     pub unsafe fn load_u32(self) -> u32 {
-        host::load_u32(self.0)
+        unsafe { host::load_u32(self.0) }
     }
 
     /// `LD64`. Unaligned, matching the packed guest load.
@@ -64,7 +64,7 @@ impl GuestAddr {
     #[allow(unsafe_code)]
     #[inline]
     pub unsafe fn load_u64(self) -> u64 {
-        host::load_u64(self.0)
+        unsafe { host::load_u64(self.0) }
     }
 
     /// `ST8`. The address is the host address.
@@ -75,7 +75,9 @@ impl GuestAddr {
     #[allow(unsafe_code)]
     #[inline]
     pub unsafe fn store_u8(self, value: u8) {
-        host::store_u8(self.0, value);
+        unsafe {
+            host::store_u8(self.0, value);
+        }
     }
 
     /// `ST16`. Unaligned, matching the packed guest store.
@@ -86,7 +88,9 @@ impl GuestAddr {
     #[allow(unsafe_code)]
     #[inline]
     pub unsafe fn store_u16(self, value: u16) {
-        host::store_u16(self.0, value);
+        unsafe {
+            host::store_u16(self.0, value);
+        }
     }
 
     /// `ST32`. Unaligned, matching the packed guest store.
@@ -97,7 +101,9 @@ impl GuestAddr {
     #[allow(unsafe_code)]
     #[inline]
     pub unsafe fn store_u32(self, value: u32) {
-        host::store_u32(self.0, value);
+        unsafe {
+            host::store_u32(self.0, value);
+        }
     }
 
     /// `ST64`. Unaligned, matching the packed guest store.
@@ -108,6 +114,8 @@ impl GuestAddr {
     #[allow(unsafe_code)]
     #[inline]
     pub unsafe fn store_u64(self, value: u64) {
-        host::store_u64(self.0, value);
+        unsafe {
+            host::store_u64(self.0, value);
+        }
     }
 }

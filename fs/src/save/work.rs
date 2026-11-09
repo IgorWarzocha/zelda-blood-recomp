@@ -1,10 +1,10 @@
 //! Working copy of the newest save. The last unmount drops changes no commit took.
 
-use crate::disk;
 use crate::CallError;
+use crate::disk;
 
-use super::copy::{copy_tree, CopyStats};
-use super::{journal, SaveTransaction};
+use super::copy::{CopyStats, copy_tree};
+use super::{SaveTransaction, journal};
 
 impl SaveTransaction {
     pub fn create_working_copy(&mut self) -> Result<(), CallError> {

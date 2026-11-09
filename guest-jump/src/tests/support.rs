@@ -69,7 +69,7 @@ pub(crate) fn previous_ptr(node: &GuestJump) -> Option<NonNull<GuestJump>> {
     unsafe { std::ptr::read_volatile(std::ptr::addr_of!(node.previous)) }
 }
 
-extern "C" {
+unsafe extern "C" {
     #[link_name = "setjmp"]
     fn host_setjmp(env: *mut ()) -> i32;
 }

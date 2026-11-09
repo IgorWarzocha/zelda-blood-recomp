@@ -11,7 +11,9 @@ mod region;
 mod table;
 mod watch;
 
-pub use access::{is_readable, read_bytes, Aligned};
-pub use fault::{set_crash_hook, set_write_fault_hook, Crash, FaultAccess};
-pub use region::{alloc_permanent, commit, decommit, page_state, protect, reserve, PageRun, PageState, Protect};
+pub use access::{Aligned, is_readable, read_bytes};
+pub use fault::{Crash, FaultAccess, set_crash_hook, set_write_fault_hook};
+pub use region::{
+    PageRun, PageState, Protect, alloc_permanent, commit, decommit, page_state, protect, reserve,
+};
 pub use watch::written_pages;

@@ -3,8 +3,8 @@
 //! The library crate forbids unsafe code, so the read of `Cpu` from a
 //! `GuestFn` lives here.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cpu::Cpu;
 use host_cb::{CallArgs, GuestAddr, HostRegistry};

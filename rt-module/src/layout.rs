@@ -1,7 +1,7 @@
 //! Layout rows are a non-empty subsequence of Horizon load order.
 
 use crate::error::LoadError;
-use crate::record::{LayoutEntry, ADDRESS_LIMIT, BASE_ALIGN};
+use crate::record::{ADDRESS_LIMIT, BASE_ALIGN, LayoutEntry};
 
 pub(crate) fn validate(layout: &[LayoutEntry]) -> Result<(), LoadError> {
     if layout.is_empty() {

@@ -1,6 +1,6 @@
-use super::super::place::module_window;
 use super::super::AddressSpace;
-use crate::{Error, GuestAddr, Phase, Range, KERNEL_BASE, MODULE_WINDOW_BASE, PAGE_SIZE};
+use super::super::place::module_window;
+use crate::{Error, GuestAddr, KERNEL_BASE, MODULE_WINDOW_BASE, PAGE_SIZE, Phase, Range};
 
 #[test]
 fn read_of_unmapped_memory_fails_without_faulting() {
@@ -10,6 +10,11 @@ fn read_of_unmapped_memory_fails_without_faulting() {
         space.read(GuestAddr::new(0), &mut buf),
         Err(Error::Unreadable { addr: 0, size: 4 })
     ));
+    // A readable process pointer is not automatically guest-owned memory.
+    let host_bytes = Box::new([1u8, 2, 3, 4]);
+    let host = GuestAddr::new(host_bytes.as_ptr() as u64);
+    assert!(!space.readable(host, 4));
+    assert!(space.read(host, &mut buf).is_err());
 }
 
 #[test]
@@ -42,11 +47,13 @@ fn module_window_ends_on_a_64_kib_boundary() {
     .unwrap();
     assert_eq!(lo, MODULE_WINDOW_BASE.get());
     assert_eq!(hi, KERNEL_BASE.get());
-    assert!(module_window(&[Range {
-        base: KERNEL_BASE,
-        size: PAGE_SIZE,
-    }])
-    .is_err());
+    assert!(
+        module_window(&[Range {
+            base: KERNEL_BASE,
+            size: PAGE_SIZE,
+        }])
+        .is_err()
+    );
 }
 
 #[test]

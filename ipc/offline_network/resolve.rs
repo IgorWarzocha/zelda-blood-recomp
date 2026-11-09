@@ -1,4 +1,4 @@
-use super::{open_slot, store_errno, Errno, GuestMut, IoResult, Network, AI_AGAIN, AI_FAULT};
+use super::{AI_AGAIN, AI_FAULT, Errno, GuestMut, IoResult, Network, open_slot, store_errno};
 use crate::Error;
 
 impl Network {
@@ -44,7 +44,7 @@ impl Network {
 
 #[cfg(test)]
 mod tests {
-    use super::{Errno, GuestMut, Network, AI_AGAIN, AI_FAULT};
+    use super::{AI_AGAIN, AI_FAULT, Errno, GuestMut, Network};
 
     #[test]
     fn networking_stays_offline() {

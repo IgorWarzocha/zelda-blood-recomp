@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use kernel::{CoreId, Priority, MAIN_STACK_BYTES};
+use kernel::{CoreId, MAIN_STACK_BYTES, Priority};
 
 use crate::error::Error;
 

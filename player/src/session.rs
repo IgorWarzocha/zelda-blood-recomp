@@ -9,8 +9,8 @@ use diag::{HostNanos, PresentFrame};
 use input::{GameWindow, KeyId, KeyboardMouse, Sampler};
 
 use crate::log::PerfLog;
-use crate::menu::{apply, Controls};
-use crate::menu::{paint, Menu};
+use crate::menu::{Controls, apply};
+use crate::menu::{Menu, paint};
 use crate::overlay::{self, WindowRate};
 
 pub struct Session {

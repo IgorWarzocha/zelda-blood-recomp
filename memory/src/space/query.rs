@@ -1,7 +1,7 @@
 use super::{ALIAS_PAGE_BOOK, STACK_MAP_BOOK, SYSTEM_RESOURCE_BUDGET};
 use crate::{
-    info_id, Error, GuestAddr, MemoryAttr, MemoryInfo, MemoryState, Permission, ADDRESS_LIMIT,
-    PAGE_SIZE,
+    ADDRESS_LIMIT, Error, GuestAddr, MemoryAttr, MemoryInfo, MemoryState, PAGE_SIZE, Permission,
+    info_id,
 };
 
 impl super::AddressSpace {

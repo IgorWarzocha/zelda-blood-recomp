@@ -26,7 +26,9 @@ impl Default for Mutex {
 
 impl Mutex {
     pub const fn new() -> Self {
-        Self { word: AtomicU32::new(0) }
+        Self {
+            word: AtomicU32::new(0),
+        }
     }
 
     pub fn lock(&self) -> Result<()> {
@@ -67,7 +69,16 @@ impl Mutex {
         loop {
             let state = self.word.load(Ordering::Relaxed);
             if state & block == 0 {
-                if self.word.compare_exchange_weak(state, claim(state), Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                if self
+                    .word
+                    .compare_exchange_weak(
+                        state,
+                        claim(state),
+                        Ordering::Acquire,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok()
+                {
                     return Ok(());
                 }
                 continue;
@@ -84,7 +95,12 @@ impl Mutex {
     fn try_acquire(&self, block: u32, claim: fn(u32) -> u32) -> bool {
         let mut state = self.word.load(Ordering::Relaxed);
         while state & block == 0 {
-            match self.word.compare_exchange_weak(state, claim(state), Ordering::Acquire, Ordering::Relaxed) {
+            match self.word.compare_exchange_weak(
+                state,
+                claim(state),
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            ) {
                 Ok(_) => return true,
                 Err(current) => state = current,
             }
@@ -96,7 +112,11 @@ impl Mutex {
 /// Sets the sleeper bit and waits while the word still equals that value.
 fn sleep(word: &AtomicU32, seen: u32) {
     let mut current = seen;
-    if seen & SLEEP == 0 && word.compare_exchange(seen, seen | SLEEP, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+    if seen & SLEEP == 0
+        && word
+            .compare_exchange(seen, seen | SLEEP, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
         return;
     }
     if seen & SLEEP == 0 {
@@ -112,8 +132,8 @@ fn wake(word: &AtomicU32) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
 

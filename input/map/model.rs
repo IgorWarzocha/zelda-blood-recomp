@@ -2,7 +2,7 @@
 
 use super::action::Action;
 use super::key::KeyId;
-use super::pad::{PadId, PadLayout, PAD_LAYOUT_COUNT};
+use super::pad::{PAD_LAYOUT_COUNT, PadId, PadLayout};
 
 pub const BINDING_MAX: usize = 96;
 pub const PAD_BINDING_MAX: usize = 48;

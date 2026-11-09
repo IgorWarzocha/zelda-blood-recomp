@@ -48,7 +48,12 @@ fn write_zone_name(name: &mut [u8; 8], offset: i32) {
     let text = if offset == 0 {
         "UTC".to_string()
     } else if absolute % 3600 != 0 {
-        format!("{}{:02}{:02}", sign(offset), absolute / 3600, absolute / 60 % 60)
+        format!(
+            "{}{:02}{:02}",
+            sign(offset),
+            absolute / 3600,
+            absolute / 60 % 60
+        )
     } else {
         format!("{}{:02}", sign(offset), absolute / 3600)
     };
@@ -109,13 +114,22 @@ struct LibcTm {
 impl Default for LibcTm {
     fn default() -> Self {
         Self {
-            tm_sec: 0, tm_min: 0, tm_hour: 0, tm_mday: 0, tm_mon: 0, tm_year: 0,
-            tm_wday: 0, tm_yday: 0, tm_isdst: 0, tm_gmtoff: 0, tm_zone: std::ptr::null(),
+            tm_sec: 0,
+            tm_min: 0,
+            tm_hour: 0,
+            tm_mday: 0,
+            tm_mon: 0,
+            tm_year: 0,
+            tm_wday: 0,
+            tm_yday: 0,
+            tm_isdst: 0,
+            tm_gmtoff: 0,
+            tm_zone: std::ptr::null(),
         }
     }
 }
 
-extern "C" {
+unsafe extern "C" {
     /// Glibc `struct tm` on this host. The call is sound: `tm` is a valid out pointer
     /// and `posix` is in the range `localtime_r` accepts.
     fn localtime_r(timep: *const i64, result: *mut LibcTm) -> *mut LibcTm;

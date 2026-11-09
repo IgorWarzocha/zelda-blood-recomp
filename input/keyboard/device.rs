@@ -4,7 +4,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::event::{CursorHold, HostEvent, MouseButton, MouseCounts};
 use super::scancode::{self, key_of};
-use crate::map::{KeyId, KEY_COUNT};
+use crate::map::{KEY_COUNT, KeyId};
 use crate::view;
 
 pub struct Keys {

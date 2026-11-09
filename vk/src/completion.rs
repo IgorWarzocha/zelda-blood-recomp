@@ -10,7 +10,12 @@ use crate::event::SignalMode;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Effect {
-    Event { id: u64, mode: SignalMode, value: u32, producer: u64 },
+    Event {
+        id: u64,
+        mode: SignalMode,
+        value: u32,
+        producer: u64,
+    },
     Marker(u64),
 }
 
@@ -126,11 +131,15 @@ impl Timeline {
     fn take_due(&mut self, reached: u64) -> Vec<Effect> {
         let mut out = Vec::new();
         loop {
-            let Some(head) = self.queue.front() else { break };
+            let Some(head) = self.queue.front() else {
+                break;
+            };
             if head.fence > reached {
                 break;
             }
-            let Some(pending) = self.queue.pop_front() else { break };
+            let Some(pending) = self.queue.pop_front() else {
+                break;
+            };
             self.log.push(Ran {
                 fence: pending.fence,
                 done_before: self.done,

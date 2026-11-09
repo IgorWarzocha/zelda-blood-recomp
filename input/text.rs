@@ -50,9 +50,15 @@ pub fn answer(request: &TextRequest, test: Option<&str>) -> TextEntry {
     }
     eprintln!(
         "swkbd: no text entry window on this host yet: the {} name is taken",
-        if request.initial_is_games { "game's" } else { "default" }
+        if request.initial_is_games {
+            "game's"
+        } else {
+            "default"
+        }
     );
-    TextEntry::Accepted { units: request.initial.clone() }
+    TextEntry::Accepted {
+        units: request.initial.clone(),
+    }
 }
 
 pub fn character_allowed(unit: u16, disabled: DisabledKeys, digits_only: bool) -> bool {
@@ -90,11 +96,15 @@ mod tests {
 
     #[test]
     fn horse_name_rejects_disabled_marks_and_an_empty_answer() {
-        let disabled = DisabledKeys(DisabledKeys::AT | DisabledKeys::PERCENT | DisabledKeys::BACKSLASH);
+        let disabled =
+            DisabledKeys(DisabledKeys::AT | DisabledKeys::PERCENT | DisabledKeys::BACKSLASH);
         assert!(!character_allowed(b'@' as u16, disabled, false));
         assert!(character_allowed(b'E' as u16, disabled, false));
         assert_eq!(answer(&request(vec![]), None), TextEntry::Cancelled);
-        assert!(matches!(answer(&request(vec![b'E' as u16]), Some("cancel")), TextEntry::Cancelled));
+        assert!(matches!(
+            answer(&request(vec![b'E' as u16]), Some("cancel")),
+            TextEntry::Cancelled
+        ));
     }
 
     fn request(initial: Vec<u16>) -> TextRequest {

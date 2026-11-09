@@ -8,11 +8,11 @@ use std::mem::ManuallyDrop;
 
 use ash::vk;
 
+use crate::Request;
 use crate::assets::{self, Loaded};
 use crate::error::Error;
 use crate::facts::{self, Facts};
 use crate::reflect::Binding;
-use crate::Request;
 
 const AMD: u32 = 0x1002;
 const MIXED_STYPE: i32 = 1_000_673_000;

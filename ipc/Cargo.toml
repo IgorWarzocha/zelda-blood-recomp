@@ -1,8 +1,8 @@
 [package]
 name = "ipc"
 version = "0.0.0"
-edition = "2021"
-rust-version = "1.77"
+edition.workspace = true
+rust-version.workspace = true
 publish = false
 description = "In-process Horizon IPC and host service overrides."
 
@@ -10,3 +10,5 @@ description = "In-process Horizon IPC and host service overrides."
 path = "lib.rs"
 
 [dependencies]
+kernel = { path = "../kernel" }
+memory = { path = "../memory" }

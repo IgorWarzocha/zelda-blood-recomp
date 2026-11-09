@@ -51,8 +51,10 @@ fn replay_refuses_a_sampled_2d_view_when_the_device_cannot() {
         .unwrap();
     backend.pump().unwrap();
     assert!(samples(&backend).is_empty());
-    assert!(backend
-        .recorded()
-        .iter()
-        .any(|item| matches!(&item.call, Call::SampleMiss { image: id } if *id == image)));
+    assert!(
+        backend
+            .recorded()
+            .iter()
+            .any(|item| matches!(&item.call, Call::SampleMiss { image: id } if *id == image))
+    );
 }

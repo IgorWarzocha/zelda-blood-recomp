@@ -60,7 +60,10 @@ impl Sampler {
 
     pub fn pad_read(&mut self) -> Option<PadRead> {
         let sample = self.poll_ui();
-        state::lock().layout.map(|_| PadRead { buttons: sample.buttons, left: sample.left })
+        state::lock().layout.map(|_| PadRead {
+            buttons: sample.buttons,
+            left: sample.left,
+        })
     }
 
     pub fn pad_layout(&self) -> Option<PadLayout> {
@@ -119,4 +122,3 @@ impl From<i32> for SampleGate {
         }
     }
 }
-

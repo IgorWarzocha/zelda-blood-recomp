@@ -12,11 +12,17 @@ pub struct Notify {
 
 impl Notify {
     pub fn install() -> Self {
-        Self { messages: Mutex::new(VecDeque::new()), ready: Condvar::new() }
+        Self {
+            messages: Mutex::new(VecDeque::new()),
+            ready: Condvar::new(),
+        }
     }
 
     pub fn push(&self, message: u32) {
-        let mut queue = self.messages.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut queue = self
+            .messages
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         if queue.len() < CAPACITY {
             queue.push_back(message);
             self.ready.notify_all();
@@ -24,21 +30,33 @@ impl Notify {
     }
 
     pub fn try_pop(&self) -> Option<u32> {
-        self.messages.lock().unwrap_or_else(|poison| poison.into_inner()).pop_front()
+        self.messages
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .pop_front()
     }
 
     pub fn pop(&self) -> u32 {
-        let mut queue = self.messages.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut queue = self
+            .messages
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         loop {
             if let Some(message) = queue.pop_front() {
                 return message;
             }
-            queue = self.ready.wait(queue).unwrap_or_else(|poison| poison.into_inner());
+            queue = self
+                .ready
+                .wait(queue)
+                .unwrap_or_else(|poison| poison.into_inner());
         }
     }
 
     pub fn len(&self) -> usize {
-        self.messages.lock().unwrap_or_else(|poison| poison.into_inner()).len()
+        self.messages
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len()
     }
 }
 

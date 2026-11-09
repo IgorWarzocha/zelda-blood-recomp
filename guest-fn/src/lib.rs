@@ -18,15 +18,15 @@ mod regs;
 mod reload;
 mod signature;
 
-pub use arg::{int_arg, simd_arg, IntArg, ReturnSlot};
-pub use call::{call_guest, tail_exit, GuestCall, TailExit};
+pub use arg::{IntArg, ReturnSlot, int_arg, simd_arg};
+pub use call::{GuestCall, TailExit, call_guest, tail_exit};
 pub use fpcr::rt_fpcr_sync;
 pub use gpr::{Gpr, GprClass, HostGprDuty, VecClass, VecReg};
 pub use host_call::{CallError, HostCall};
 pub use host_to_guest::rt_call;
 pub use regs::RegisterFile;
-pub use reload::{sp_after_call, AfterCall, CalleeSavedTrust, FlagsAcrossCall, NZCV_ACROSS_CALL};
+pub use reload::{AfterCall, CalleeSavedTrust, FlagsAcrossCall, NZCV_ACROSS_CALL, sp_after_call};
 pub use signature::{
-    host_fn_address, GuestFn, HOST_FN_PRESERVES_SP, HOST_FN_PRESERVES_TPIDR, RT_CALL_MAX_ARGS,
-    RT_HOSTFN_BASE, RT_HOSTFN_SIZE, RT_HOSTFN_STRIDE, RT_RET_HOST,
+    GuestFn, HOST_FN_PRESERVES_SP, HOST_FN_PRESERVES_TPIDR, RT_CALL_MAX_ARGS, RT_HOSTFN_BASE,
+    RT_HOSTFN_SIZE, RT_HOSTFN_STRIDE, RT_RET_HOST, host_fn_address,
 };

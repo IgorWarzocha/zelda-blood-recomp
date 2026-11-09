@@ -5,8 +5,8 @@
 
 use crate::channel::Scheduler;
 
-use super::item::{Kind, ReplayPhase};
 use super::Replay;
+use super::item::{Kind, ReplayPhase};
 
 pub(crate) fn first_ready(replay: &Replay, done: u64, channels: &Scheduler) -> Option<usize> {
     let mut at = replay.head;
@@ -33,12 +33,20 @@ pub(crate) fn ready(replay: &Replay, index: usize, done: u64, channels: &Schedul
     if item.kind != Kind::Submit {
         return true;
     }
-    if item.waits.iter().any(|wait| !ticket_done(replay, *wait, done)) {
+    if item
+        .waits
+        .iter()
+        .any(|wait| !ticket_done(replay, *wait, done))
+    {
         return false;
     }
     match item.current() {
-        Some(super::ReplayOp::Wait { event, mode, value }) => replay.events.met(event, mode, value, done).0,
-        Some(super::ReplayOp::GpuWritten(list)) => !channels.list_blocked(replay.queues[queue].identity, list),
+        Some(super::ReplayOp::Wait { event, mode, value }) => {
+            replay.events.met(event, mode, value, done).0
+        }
+        Some(super::ReplayOp::GpuWritten(list)) => {
+            !channels.list_blocked(replay.queues[queue].identity, list)
+        }
         _ => true,
     }
 }
@@ -90,8 +98,17 @@ pub(crate) fn contiguous(replay: &Replay) -> u64 {
     }
 }
 
-pub(crate) fn phase(replay: &Replay, identity: u64, done: u64, channels: &Scheduler) -> ReplayPhase {
-    let Some(queue) = replay.queues.iter().position(|queue| queue.identity == identity) else {
+pub(crate) fn phase(
+    replay: &Replay,
+    identity: u64,
+    done: u64,
+    channels: &Scheduler,
+) -> ReplayPhase {
+    let Some(queue) = replay
+        .queues
+        .iter()
+        .position(|queue| queue.identity == identity)
+    else {
         return ReplayPhase::Idle;
     };
     let Some(head) = replay.queues[queue].head else {

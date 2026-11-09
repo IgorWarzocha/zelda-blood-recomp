@@ -9,12 +9,12 @@ use crate::error::Error;
 use crate::image::{DeviceCaps, ImageStore};
 use crate::record::{Call, Recorder};
 
+use super::Replay;
+use super::ReplayOp;
 use super::finish;
 use super::item::Kind;
 use super::prefix;
 use super::ready;
-use super::Replay;
-use super::ReplayOp;
 
 const PASS_LIMIT: u32 = 4096;
 

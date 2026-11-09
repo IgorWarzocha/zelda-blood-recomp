@@ -137,9 +137,5 @@ fn bitfield(word: u32, sf: u32, rd: u32, rn: u32) -> Result<Insn, Unsupported> {
 }
 
 fn width(sf: u32) -> u32 {
-    if sf == 0 {
-        32
-    } else {
-        64
-    }
+    if sf == 0 { 32 } else { 64 }
 }

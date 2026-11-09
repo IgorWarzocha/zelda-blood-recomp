@@ -4,9 +4,9 @@
 
 use crate::sha256::Sha256;
 
+use super::IndexEntry;
 use super::error::LoadError;
 use super::options::IndexExpectation;
-use super::IndexEntry;
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct ImageIndex {

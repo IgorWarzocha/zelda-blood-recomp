@@ -1,4 +1,4 @@
-use super::{draw, one, wait, draws};
+use super::{draw, draws, one, wait};
 use crate::{Backend, Error, ReplayOp, ReplayPhase};
 
 #[test]
@@ -14,7 +14,9 @@ fn a_later_submit_on_the_same_queue_waits_behind_its_head() {
 #[test]
 fn call_and_jump_are_rejected_before_any_command_is_recorded() {
     let mut backend = Backend::new();
-    backend.submit(one(1, vec![draw(1), ReplayOp::Call])).unwrap();
+    backend
+        .submit(one(1, vec![draw(1), ReplayOp::Call]))
+        .unwrap();
     assert_eq!(backend.pump(), Err(Error::NotFlat));
     assert!(draws(&backend).is_empty());
 }

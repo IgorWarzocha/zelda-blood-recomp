@@ -25,11 +25,7 @@ pub fn fail<T>() -> Result<T> {
 
 /// `rc == 0` is success. A `-1` return uses `errno`.
 pub fn posix(rc: libc::c_int) -> Result<()> {
-    if rc == 0 {
-        Ok(())
-    } else {
-        fail()
-    }
+    if rc == 0 { Ok(()) } else { fail() }
 }
 
 pub fn c_path(path: &str) -> Result<CString> {
@@ -133,7 +129,10 @@ pub fn fsync_dir(path: &str) {
         return;
     };
     unsafe {
-        let fd = libc::open(dir.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC);
+        let fd = libc::open(
+            dir.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        );
         if fd >= 0 {
             libc::fsync(fd);
             libc::close(fd);

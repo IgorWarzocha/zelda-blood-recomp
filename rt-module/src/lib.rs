@@ -41,7 +41,7 @@ mod table;
 pub use bindings::{HostSymbol, RelocationBindings};
 pub use error::{LoadError, RelocTable};
 pub use record::{
-    GuestAddr, LayoutEntry, ModuleName, RtModule, ADDRESS_LIMIT, BASE_ALIGN, FIRST_BASE,
+    ADDRESS_LIMIT, BASE_ALIGN, FIRST_BASE, GuestAddr, LayoutEntry, ModuleName, RtModule,
 };
 pub use sealed::LoadedModule;
 pub use symbols::SymbolTable;

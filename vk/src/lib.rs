@@ -22,12 +22,12 @@ pub use backend::{Backend, BackendPhase, ShutdownStep};
 pub use channel::Scheduler;
 pub use completion::{Effect, Ran, Timeline};
 pub use error::Error;
-pub use event::{satisfied, SignalMode, WaitMode};
+pub use event::{SignalMode, WaitMode, satisfied};
 pub use gpu::Presented;
 pub use ids::{CompletionFence, GuestTicket};
 pub use image::{
-    create_image, resolve_view, DeviceCaps, Image, ImageFlags, ImageKind, ResolvedView,
-    ViewRequest, ViewType, ViewUse,
+    DeviceCaps, Image, ImageFlags, ImageKind, ResolvedView, ViewRequest, ViewType, ViewUse,
+    create_image, resolve_view,
 };
 pub use record::{Call, EndOwner, Executed, Place, Recorder};
 pub use replay::{ReplayOp, ReplayPhase, Submission, UNIFORM_BUDGET};

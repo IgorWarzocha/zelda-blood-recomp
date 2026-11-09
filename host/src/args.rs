@@ -1,4 +1,4 @@
-//! The ExeFS directory on the command line.
+//! ExeFS, RomFS, and FSR asset directories on the command line.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -6,34 +6,40 @@ use std::path::PathBuf;
 use crate::error::Error;
 
 pub const USAGE: &str = "\
-Usage: host <exefs-dir>
+Usage: host <exefs-dir> <romfs-dir> <fsr-assets>
 
-Place and seal main, subsdk0, and sdk, map them into the guest window,
-schedule the main thread, and call nn::init::Start.
+exefs-dir contains prepared main, subsdk0, and sdk.
+romfs-dir contains index.json and romfs.bin. The image may be a link; it is not read.
+fsr-assets is the FSR 4.1.1 INT8 directory, with t1080_m0 and the other sets.
 
-Start's second callback runs each module's DT_INIT. Start then calls nnMain.
-Those guest addresses need lifted native bodies. This process does not open
-a window.
+This diagnostic runner loads the RomFS index, builds the FSR device, maps the
+modules and runs startup instructions. It stops on missing services or compiled
+guest bodies. It does not run the compiled game or open a game window.
 ";
 
 pub enum Command {
     Help,
-    Exefs(PathBuf),
+    Launch {
+        exefs: PathBuf,
+        romfs: PathBuf,
+        fsr: PathBuf,
+    },
 }
 
 pub fn parse<I>(args: I) -> Result<Command, Error>
 where
     I: IntoIterator<Item = OsString>,
 {
-    let mut args = args.into_iter();
-    let Some(first) = args.next() else {
-        return Err(Error::Usage);
-    };
-    if args.next().is_some() {
-        return Err(Error::Usage);
-    }
-    if first == "--help" || first == "-h" {
+    let args: Vec<OsString> = args.into_iter().collect();
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         return Ok(Command::Help);
     }
-    Ok(Command::Exefs(PathBuf::from(first)))
+    if args.len() != 3 {
+        return Err(Error::Usage);
+    }
+    Ok(Command::Launch {
+        exefs: PathBuf::from(&args[0]),
+        romfs: PathBuf::from(&args[1]),
+        fsr: PathBuf::from(&args[2]),
+    })
 }

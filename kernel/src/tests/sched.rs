@@ -1,7 +1,7 @@
 use super::{boot, create, pin, start};
+use crate::SvcStep;
 use crate::phase::Phase;
 use crate::svc::{Registers, SvcHandled};
-use crate::SvcStep;
 use crate::{CoreGate, Kernel, PreemptMode, WAITERS_BIT};
 
 #[test]
@@ -11,13 +11,22 @@ fn checkpoint_runs_the_svc_only_after_the_core_returns() {
     start(&mut kernel, main, waiter);
     assert_eq!(kernel.thread(waiter).unwrap().phase, Phase::CoreWait);
     assert_ne!(kernel.thread(main).unwrap().prefix.preempt, 0);
-    let mut regs = Registers { x: [7; 31], ..Registers::default() };
-    assert!(matches!(kernel.call_svc(main, 0x10, &mut regs).unwrap(), SvcStep::Parked));
+    let mut regs = Registers {
+        x: [7; 31],
+        ..Registers::default()
+    };
+    assert!(matches!(
+        kernel.call_svc(main, 0x10, &mut regs).unwrap(),
+        SvcStep::Parked
+    ));
     assert_eq!(regs.x[0], 7);
     assert_eq!(kernel.thread(waiter).unwrap().phase, Phase::Running);
     let mut sleep = Registers::default();
     sleep.x[0] = 1_000;
-    assert!(matches!(kernel.call_svc(waiter, 0x0B, &mut sleep).unwrap(), SvcStep::Parked));
+    assert!(matches!(
+        kernel.call_svc(waiter, 0x0B, &mut sleep).unwrap(),
+        SvcStep::Parked
+    ));
     let mut back = Registers::default();
     let step = kernel.poll(main, &mut back).unwrap();
     assert_eq!(step, SvcStep::Returned(SvcHandled::Kernel));
@@ -39,12 +48,15 @@ fn checkpoint_while_lock_is_held(mode: PreemptMode) -> SvcStep {
     let high = create(&mut kernel, main, 0x200, 28, 1);
     start(&mut kernel, main, high);
     let owner = kernel.thread(main).unwrap().handle.raw();
-    kernel.write_u32(0x9000, owner | WAITERS_BIT);
+    kernel.write_u32(0x9000, owner | WAITERS_BIT).unwrap();
     let mut lock = Registers::default();
     lock.x[0] = u64::from(owner);
     lock.x[1] = 0x9000;
     lock.x[2] = 1;
-    assert!(matches!(kernel.call_svc(high, 0x1A, &mut lock).unwrap(), SvcStep::Parked));
+    assert!(matches!(
+        kernel.call_svc(high, 0x1A, &mut lock).unwrap(),
+        SvcStep::Parked
+    ));
     let mid = create(&mut kernel, main, 0x300, 40, 0);
     start(&mut kernel, main, mid);
     let mut now = Registers::default();
@@ -57,16 +69,16 @@ fn disabled_preemption_waits_for_synchronize() {
     let waiter = create(&mut kernel, main, 0x100, 28, 0);
     start(&mut kernel, main, waiter);
     let tlr = kernel.thread(main).unwrap().tlr;
-    kernel.write_u32(tlr + 0x100, 1);
+    kernel.write_u32(tlr + 0x100, 1).unwrap();
     let mut regs = Registers::default();
     let step = kernel.call_svc(main, 0x10, &mut regs).unwrap();
     assert!(matches!(step, SvcStep::Returned(_)));
-    assert_eq!(kernel.read_u32(tlr + 0x100), 1 | (1 << 16));
+    assert_eq!(kernel.read_u32(tlr + 0x100).unwrap(), 1 | (1 << 16));
     assert_eq!(kernel.thread(main).unwrap().phase, Phase::Running);
     let step = kernel.call_svc(main, 0x36, &mut regs).unwrap();
     assert!(matches!(step, SvcStep::Parked));
     assert_eq!(kernel.thread(waiter).unwrap().phase, Phase::Running);
-    assert_eq!(kernel.read_u32(tlr + 0x100) & 0xFFFF_0000, 0);
+    assert_eq!(kernel.read_u32(tlr + 0x100).unwrap() & 0xFFFF_0000, 0);
 }
 
 #[test]

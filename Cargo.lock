@@ -490,8 +490,11 @@ name = "host"
 version = "0.0.0"
 dependencies = [
  "cpu",
+ "fs",
+ "fsr",
  "guest-fn",
  "host-cb",
+ "ipc",
  "kernel",
  "lifter",
  "memory",
@@ -526,6 +529,10 @@ dependencies = [
 [[package]]
 name = "ipc"
 version = "0.0.0"
+dependencies = [
+ "kernel",
+ "memory",
+]
 
 [[package]]
 name = "jni"
@@ -609,6 +616,9 @@ dependencies = [
 [[package]]
 name = "kernel"
 version = "0.0.0"
+dependencies = [
+ "memory",
+]
 
 [[package]]
 name = "layout"

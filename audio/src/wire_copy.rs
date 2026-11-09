@@ -5,7 +5,7 @@
 
 #![allow(unsafe_code)]
 
-use std::mem::{size_of, MaybeUninit};
+use std::mem::{MaybeUninit, size_of};
 
 use crate::Error;
 

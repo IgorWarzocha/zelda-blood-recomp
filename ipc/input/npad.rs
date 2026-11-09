@@ -53,7 +53,14 @@ pub struct Npad {
 
 impl Npad {
     pub fn install(handheld: bool) -> Self {
-        Self { handheld, styles: STYLE_FULL_KEY, enabled: false, allowed: true, sample: 0, axes: Axes::default() }
+        Self {
+            handheld,
+            styles: STYLE_FULL_KEY,
+            enabled: false,
+            allowed: true,
+            sample: 0,
+            axes: Axes::default(),
+        }
     }
 
     pub fn set_axes(&mut self, axes: Axes) {
@@ -65,7 +72,11 @@ impl Npad {
     }
 
     fn pad_style(&self) -> u32 {
-        if self.handheld { STYLE_HANDHELD } else { STYLE_FULL_KEY }
+        if self.handheld {
+            STYLE_HANDHELD
+        } else {
+            STYLE_FULL_KEY
+        }
     }
 
     pub fn initialize(&mut self) {
@@ -74,7 +85,9 @@ impl Npad {
 
     pub fn set_supported_ids(&mut self, ids: Option<&[u32]>, count: usize) -> Result<(), Error> {
         if count > 10 || (ids.is_none() && count > 0) {
-            return Err(Error::Fatal("nn::hid::SetSupportedNpadIdType: invalid id list"));
+            return Err(Error::Fatal(
+                "nn::hid::SetSupportedNpadIdType: invalid id list",
+            ));
         }
         let ids = ids.unwrap_or(&[]);
         self.allowed = ids.iter().take(count).any(|id| *id == self.pad_id());
@@ -99,7 +112,10 @@ impl Npad {
             return Ok((0, NpadState::default()));
         }
         self.sample += 1;
-        let mut state = NpadState { sampling: self.sample, ..NpadState::default() };
+        let mut state = NpadState {
+            sampling: self.sample,
+            ..NpadState::default()
+        };
         let live = want != 0
             && self.enabled
             && self.allowed
@@ -119,7 +135,9 @@ impl Npad {
 
     pub fn hold_type(&self, kind: i32) -> Result<(), Error> {
         if !(0..=1).contains(&kind) {
-            return Err(Error::Fatal("nn::hid::SetNpadJoyHoldType: invalid hold type"));
+            return Err(Error::Fatal(
+                "nn::hid::SetNpadJoyHoldType: invalid hold type",
+            ));
         }
         Ok(())
     }
@@ -131,7 +149,11 @@ impl Npad {
     }
 
     pub fn controller_support(&self) -> ControllerSupportResult {
-        ControllerSupportResult { players: 1, pad: [0; 3], selected: self.pad_id() }
+        ControllerSupportResult {
+            players: 1,
+            pad: [0; 3],
+            selected: self.pad_id(),
+        }
     }
 
     pub fn joy_assignment() -> u64 {
@@ -148,7 +170,13 @@ mod tests {
         let mut npad = Npad::install(false);
         assert_eq!(npad.style_set(0), 0);
         npad.initialize();
-        npad.set_axes(Axes { buttons: 1, lx: 2, ly: 3, rx: 4, ry: 5 });
+        npad.set_axes(Axes {
+            buttons: 1,
+            lx: 2,
+            ly: 3,
+            rx: 4,
+            ry: 5,
+        });
         assert_eq!(npad.style_set(0), STYLE_FULL_KEY);
         let (count, state) = npad.states(1, 0, STYLE_FULL_KEY).unwrap();
         assert_eq!(count, 1);

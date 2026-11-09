@@ -3,7 +3,11 @@
 use super::spirv::Interface;
 use crate::types::{GeometryContract, MeshInfo, ScalarType, Stage};
 
-pub(crate) fn passthrough_locations(interface: &Interface, skip: &[u32; 8], lowered_body: bool) -> bool {
+pub(crate) fn passthrough_locations(
+    interface: &Interface,
+    skip: &[u32; 8],
+    lowered_body: bool,
+) -> bool {
     if interface.geometry_position != 3 {
         return false;
     }
@@ -43,7 +47,11 @@ pub(crate) fn passthrough_locations(interface: &Interface, skip: &[u32; 8], lowe
     true
 }
 
-pub(crate) fn geometry_spirv(words: &[u32], stage: Stage, geometry: Option<&GeometryContract>) -> bool {
+pub(crate) fn geometry_spirv(
+    words: &[u32],
+    stage: Stage,
+    geometry: Option<&GeometryContract>,
+) -> bool {
     let gs = stage == Stage::Geometry;
     if words.len() < 5 {
         return !gs;
@@ -67,20 +75,38 @@ pub(crate) fn geometry_spirv(words: &[u32], stage: Stage, geometry: Option<&Geom
                 capability = true;
             }
         } else if op == 10 && !a.is_empty() {
-            let bytes = a.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>();
-            if bytes.windows(34).any(|window| window == b"SPV_NV_geometry_shader_passthrough\0") {
+            let bytes = a
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect::<Vec<_>>();
+            if bytes
+                .windows(34)
+                .any(|window| window == b"SPV_NV_geometry_shader_passthrough\0")
+            {
                 return false;
             }
-        } else if (op == 71 && a.len() >= 2 && a[1] == 5250) || (op == 72 && a.len() >= 3 && a[2] == 5250) {
+        } else if (op == 71 && a.len() >= 2 && a[1] == 5250)
+            || (op == 72 && a.len() >= 3 && a[2] == 5250)
+        {
             return false;
         } else if op == 15 {
             if a.len() < 3 || (!gs && a[0] == 3) {
                 return false;
             }
             if gs {
-                let name = a.get(2..).unwrap_or(&[]).iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>();
+                let name = a
+                    .get(2..)
+                    .unwrap_or(&[])
+                    .iter()
+                    .flat_map(|word| word.to_le_bytes())
+                    .collect::<Vec<_>>();
                 let contract = geometry;
-                if entry != 0 || a[0] != 3 || a[1] == 0 || contract.is_none() || name.get(..5) != Some(b"main\0") {
+                if entry != 0
+                    || a[0] != 3
+                    || a[1] == 0
+                    || contract.is_none()
+                    || name.get(..5) != Some(b"main\0")
+                {
                     return false;
                 }
                 entry = a[1];
@@ -180,11 +206,14 @@ pub(crate) fn mesh_spirv(words: &[u32], stage: Stage, mesh: &MeshInfo) -> bool {
                 if a.len() != 3 || a[2] != mesh.max_primitives {
                     return false;
                 }
-            } else if stage == Stage::Mesh && a[1] == match mesh.topology {
-                0 => 27,
-                1 => 5269,
-                _ => 5298,
-            } {
+            } else if stage == Stage::Mesh
+                && a[1]
+                    == match mesh.topology {
+                        0 => 27,
+                        1 => 5269,
+                        _ => 5298,
+                    }
+            {
                 bit = 8;
                 if a.len() != 2 {
                     return false;

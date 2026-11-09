@@ -21,11 +21,18 @@ pub fn set_thread(id: ThreadId) {
 }
 
 pub fn on_window_thread() -> bool {
-    thread().lock().unwrap_or_else(|err| err.into_inner()).as_ref() == Some(&std::thread::current().id())
+    thread()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .as_ref()
+        == Some(&std::thread::current().id())
 }
 
 pub fn thread_running() -> bool {
-    thread().lock().unwrap_or_else(|err| err.into_inner()).is_some()
+    thread()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .is_some()
 }
 
 pub fn wait_video() {
@@ -43,13 +50,19 @@ pub fn mark_video() {
 }
 
 pub fn submit(job: Box<dyn FnOnce() + Send>) {
-    jobs().lock().unwrap_or_else(|err| err.into_inner()).push_back(job);
+    jobs()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .push_back(job);
     wake::poke();
 }
 
 pub fn drain() {
     loop {
-        let next = jobs().lock().unwrap_or_else(|err| err.into_inner()).pop_front();
+        let next = jobs()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .pop_front();
         let Some(job) = next else { break };
         job();
     }
@@ -86,5 +99,8 @@ struct Gate {
 
 fn gate() -> &'static Gate {
     static GATE: OnceLock<Gate> = OnceLock::new();
-    GATE.get_or_init(|| Gate { ready: Mutex::new(false), var: Condvar::new() })
+    GATE.get_or_init(|| Gate {
+        ready: Mutex::new(false),
+        var: Condvar::new(),
+    })
 }

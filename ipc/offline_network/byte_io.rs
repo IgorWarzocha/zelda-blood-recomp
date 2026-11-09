@@ -1,4 +1,4 @@
-use super::{open_slot, store_errno, Errno, GuestMut, GuestRef, IoResult, Network};
+use super::{Errno, GuestMut, GuestRef, IoResult, Network, open_slot, store_errno};
 
 impl Network {
     /// SDK `Read` returns 0 for a zero length before it checks the descriptor.
@@ -81,7 +81,11 @@ impl Network {
                     state.fds[slot].counter = counter + value;
                     value
                 } else {
-                    let taken = if state.fds[slot].semaphore { 1 } else { counter };
+                    let taken = if state.fds[slot].semaphore {
+                        1
+                    } else {
+                        counter
+                    };
                     state.fds[slot].counter = counter - taken;
                     taken
                 };
@@ -123,6 +127,9 @@ mod tests {
         let mut out = [0u8; 8];
         assert_eq!(net.eventfd_read(sem, GuestMut::Mapped(&mut out)).value, 0);
         assert_eq!(u64::from_ne_bytes(out), 1);
-        assert_eq!(net.eventfd_write(sem, u64::MAX).errno, Some(Errno::Inval.code()));
+        assert_eq!(
+            net.eventfd_write(sem, u64::MAX).errno,
+            Some(Errno::Inval.code())
+        );
     }
 }

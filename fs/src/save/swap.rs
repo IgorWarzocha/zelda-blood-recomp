@@ -1,10 +1,10 @@
 //! Swap a finished `ready-<n>` directory in for the committed save.
 
-use crate::disk::{self, NodeKind};
 use crate::CallError;
+use crate::disk::{self, NodeKind};
 
 use super::backup::rotate_backup;
-use super::{CommitStop, SaveTransaction, MOVE_TRIES, SWAP_TRIES};
+use super::{CommitStop, MOVE_TRIES, SWAP_TRIES, SaveTransaction};
 
 pub(crate) enum SwapStatus {
     Done,

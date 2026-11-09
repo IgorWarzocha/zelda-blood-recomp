@@ -6,7 +6,11 @@ use crate::types::CONTROL_BYTES;
 pub(crate) const GEOMETRY_OFFSET: usize = 0x800;
 
 /// `1` canonical metadata, `0` absent, `-1` malformed. A failure clears `skip`.
-pub(crate) fn geometry_control_get(control: &[u8], code: &[u8], mut skip: Option<&mut [u32; 8]>) -> i32 {
+pub(crate) fn geometry_control_get(
+    control: &[u8],
+    code: &[u8],
+    mut skip: Option<&mut [u32; 8]>,
+) -> i32 {
     if let Some(words) = skip.as_mut() {
         words.fill(0);
     }

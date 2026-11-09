@@ -2,7 +2,7 @@
 
 use crate::fpcr::rt_fpcr_sync;
 use crate::gpr::ARG_GPRS;
-use crate::{Gpr, GuestFn, HostCall, RegisterFile, RT_RET_HOST};
+use crate::{Gpr, GuestFn, HostCall, RT_RET_HOST, RegisterFile};
 
 /// Writes `call`'s arguments to x0 onward, saves x30 and pc, sets x30 to
 /// [`RT_RET_HOST`] and pc to the target, syncs FPCR, calls `dispatch`,
@@ -29,8 +29,8 @@ pub fn rt_call<C: RegisterFile>(cpu: &mut C, call: HostCall, dispatch: GuestFn<C
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::regs::blank_cpu;
     use crate::HostCall;
+    use crate::regs::blank_cpu;
 
     extern "C" fn guest_body(cpu: *mut cpu::Cpu) {
         // SAFETY: `cpu` is the exclusive register file for this entry.

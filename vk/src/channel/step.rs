@@ -25,7 +25,11 @@ fn attempt(sched: &mut Scheduler, id: u64) -> StepResult {
     if pending_holds(sched, id) {
         return StepResult::Suspended;
     }
-    if sched.channels.get(&id).is_some_and(|channel| channel.acquire_waiting) {
+    if sched
+        .channels
+        .get(&id)
+        .is_some_and(|channel| channel.acquire_waiting)
+    {
         return StepResult::Suspended;
     }
     let Some(list) = current_entry(sched, id) else {
@@ -54,7 +58,10 @@ fn pending_holds(sched: &mut Scheduler, id: u64) -> bool {
     if current_entry(sched, id).is_none() {
         return false;
     }
-    let tick = sched.channels.get(&id).and_then(|channel| channel.pending_tick);
+    let tick = sched
+        .channels
+        .get(&id)
+        .and_then(|channel| channel.pending_tick);
     let Some(tick) = tick else { return false };
     if !sched.tick_done(tick) {
         return true;
@@ -89,7 +96,9 @@ pub(crate) fn read_body(sched: &mut Scheduler, id: u64, list: u64) -> ListRead {
             channel.pending_tick = Some(memory.copy_tick);
             channel.pending_list = Some(list);
         }
-        return ListRead::Pending { tick: memory.copy_tick };
+        return ListRead::Pending {
+            tick: memory.copy_tick,
+        };
     }
     ListRead::Words(memory.words)
 }

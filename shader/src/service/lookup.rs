@@ -5,12 +5,15 @@ use super::input::{input_matches, load_cached_input, read_input};
 use super::resolve::{lookup, prepare_in, resolve, resolve_prepared};
 use std::sync::Arc;
 
-use super::state::{lock, Job, Shared, State, Wait};
+use super::state::{Job, Shared, State, Wait, lock};
 use super::translate::ensure_worker;
 use crate::identity;
 use crate::types::{InputId, ShaderRequest, TranslatedShader};
 
-pub(crate) fn enqueue(shared: &Arc<Shared>, request: &ShaderRequest<'_>) -> Result<AsyncLookup, ServiceError> {
+pub(crate) fn enqueue(
+    shared: &Arc<Shared>,
+    request: &ShaderRequest<'_>,
+) -> Result<AsyncLookup, ServiceError> {
     let mut state = lock(shared);
     let (prepared, c1) = prepare_in(&mut state, request)?;
     if let Some(shader) = lookup(&mut state, &prepared, true)? {
@@ -30,7 +33,8 @@ pub(crate) fn enqueue(shared: &Arc<Shared>, request: &ShaderRequest<'_>) -> Resu
         };
     }
     if !ensure_worker(shared, &mut state) {
-        return resolve_prepared(&mut state, request, prepared, c1).map(|outcome| AsyncLookup::Ready(outcome.shader()));
+        return resolve_prepared(&mut state, request, prepared, c1)
+            .map(|outcome| AsyncLookup::Ready(outcome.shader()));
     }
     let length = prepared.length as usize;
     state.waits.insert(prepared.key, Wait { failed: false });
@@ -45,18 +49,35 @@ pub(crate) fn enqueue(shared: &Arc<Shared>, request: &ShaderRequest<'_>) -> Resu
     Ok(AsyncLookup::Pending)
 }
 
-pub(crate) fn promote(shared: &Arc<Shared>, request: &ShaderRequest<'_>) -> Result<(), ServiceError> {
+pub(crate) fn promote(
+    shared: &Arc<Shared>,
+    request: &ShaderRequest<'_>,
+) -> Result<(), ServiceError> {
     let mut state = lock(shared);
     let (prepared, _) = prepare_in(&mut state, request)?;
-    if let Some(pos) = state.queue.iter().position(|job| job.prepared.key == prepared.key) {
+    if let Some(pos) = state
+        .queue
+        .iter()
+        .position(|job| job.prepared.key == prepared.key)
+    {
         if let Some(job) = state.queue.remove(pos) {
             state.queue.push_front(job);
         }
     }
-    while state.waits.get(&prepared.key).is_some_and(|wait| !wait.failed) {
-        state = shared.done.wait(state).unwrap_or_else(|err| err.into_inner());
+    while state
+        .waits
+        .get(&prepared.key)
+        .is_some_and(|wait| !wait.failed)
+    {
+        state = shared
+            .done
+            .wait(state)
+            .unwrap_or_else(|err| err.into_inner());
     }
-    let failed = state.waits.get(&prepared.key).is_some_and(|wait| wait.failed);
+    let failed = state
+        .waits
+        .get(&prepared.key)
+        .is_some_and(|wait| wait.failed);
     if failed {
         Err(ServiceError::TranslationFailed("cached failure".into()))
     } else {
@@ -64,7 +85,11 @@ pub(crate) fn promote(shared: &Arc<Shared>, request: &ShaderRequest<'_>) -> Resu
     }
 }
 
-pub(crate) fn by_input(state: &mut State, id: InputId, translate: bool) -> Result<Option<TranslatedShader>, ServiceError> {
+pub(crate) fn by_input(
+    state: &mut State,
+    id: InputId,
+    translate: bool,
+) -> Result<Option<TranslatedShader>, ServiceError> {
     if translate && state.host.is_none() {
         return Err(ServiceError::HostUnset);
     }

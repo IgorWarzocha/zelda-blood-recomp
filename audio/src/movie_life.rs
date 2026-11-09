@@ -1,7 +1,7 @@
 //! Configure, start, stop, reset, and flush. `ov_configure` through `ov_flush`.
 
-use crate::movie::{Movie, Phase, Status, INPUT_BUFFERS, OUTPUT_BUFFERS};
 use crate::Error;
+use crate::movie::{INPUT_BUFFERS, Movie, OUTPUT_BUFFERS, Phase, Status};
 
 const INPUT_CAP: usize = 2 << 20;
 

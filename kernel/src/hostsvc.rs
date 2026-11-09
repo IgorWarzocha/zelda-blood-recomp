@@ -3,10 +3,10 @@
 //! Memory and IPC calls are routed. Named gaps and unknown immediates stop, as `svc_fatal`.
 //! `ExitProcess` records code 0. The host flushes saves and pipelines when it sees that stop.
 
+use crate::id::ThreadId;
 use crate::id::{Fault, KernelError, KernelResult};
 use crate::step::{Exec, Stop};
 use crate::svc::{Registers, SvcHandled};
-use crate::id::ThreadId;
 
 const PROGRAM_ID: u64 = 0x0400_4860_24de_c000;
 const SYSTEM_RESOURCE_BUDGET: u64 = 32 << 20;
@@ -66,8 +66,8 @@ impl crate::Kernel {
     }
 
     fn guest_break(&mut self, regs: &mut Registers) -> Result<Exec, KernelError> {
-        if regs.x[1] != 0 && regs.x[2] >= 4 && self.words.readable(regs.x[1], 4) {
-            self.last_break = Some((regs.x[0], self.words.read_u32(regs.x[1])));
+        if regs.x[1] != 0 && regs.x[2] >= 4 {
+            self.last_break = Some((regs.x[0], self.words.read_u32(regs.x[1])?));
         } else {
             self.last_break = Some((regs.x[0], 0));
         }
@@ -83,7 +83,8 @@ impl crate::Kernel {
             return Err(KernelError::Fatal(Fault::Svc { imm: 0x27 }));
         }
         if regs.x[1] > 0 {
-            self.debug_text.push(self.words.read_bytes(regs.x[0], regs.x[1] as usize));
+            self.debug_text
+                .push(self.words.read_bytes(regs.x[0], regs.x[1] as usize)?);
         }
         regs.x[0] = 0;
         Ok(Exec::Done(SvcHandled::Entry))
@@ -100,7 +101,11 @@ impl crate::Kernel {
 
     fn get_info(&mut self, regs: &mut Registers) -> Result<Exec, KernelError> {
         let id = regs.x[1] as u32;
-        let value = self.info_value(id);
+        let value = if id == 20 {
+            Some(self.exception_page()?)
+        } else {
+            self.words.info(id)?.or_else(|| self.info_value(id))
+        };
         let Some(value) = value else {
             return Err(KernelError::Fatal(Fault::Svc { imm: 0x29 }));
         };
@@ -110,7 +115,10 @@ impl crate::Kernel {
     }
 
     fn info_value(&mut self, id: u32) -> Option<u64> {
-        let layout = self.layout;
+        let layout = match self.words {
+            crate::guestmem::GuestWords::Model { .. } => self.layout,
+            crate::guestmem::GuestWords::Mapped(_) => None,
+        };
         let value = match id {
             0 => crate::id::CORE_MASK,
             1 => crate::id::PRIORITY_MASK,
@@ -129,7 +137,6 @@ impl crate::Kernel {
             16 => SYSTEM_RESOURCE_BUDGET,
             17 => layout?.system_used,
             18 => PROGRAM_ID,
-            20 => self.exception_page(),
             23 => 1,
             28 => 0,
             33 => 0x1000,
@@ -146,12 +153,12 @@ impl crate::Kernel {
         mixed ^ (mixed >> 31)
     }
 
-    fn exception_page(&mut self) -> u64 {
+    fn exception_page(&mut self) -> Result<u64, KernelError> {
         if let Some(page) = self.exception_page {
-            return page;
+            return Ok(page);
         }
-        let page = self.kalloc(0x1000, 0x1000);
+        let page = self.kalloc(0x1000, 0x1000)?;
         self.exception_page = Some(page);
-        page
+        Ok(page)
     }
 }

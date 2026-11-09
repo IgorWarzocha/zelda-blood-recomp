@@ -9,6 +9,6 @@ mod integrate;
 mod ring;
 mod state;
 
-pub use axes::{switch_frame_from_sdl, SwitchAxes};
+pub use axes::{SwitchAxes, switch_frame_from_sdl};
 pub use ring::MotionFusion;
 pub use state::{MotionState, RING_LEN, STALE_NS};

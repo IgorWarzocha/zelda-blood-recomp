@@ -1,12 +1,12 @@
 //! Commit steps. The ready rename is the point a crash can roll forward from.
 
-use crate::disk::{self, NodeKind};
 use crate::FsResult;
+use crate::disk::{self, NodeKind};
 use crate::{CallError, HostFault};
 
-use super::copy::{copy_tree, same_tree, CopyStats};
-use super::swap::{swap_in, SwapStatus};
-use super::{CommitProgress, CommitStop, SaveTransaction, MOVE_TRIES};
+use super::copy::{CopyStats, copy_tree, same_tree};
+use super::swap::{SwapStatus, swap_in};
+use super::{CommitProgress, CommitStop, MOVE_TRIES, SaveTransaction};
 
 impl SaveTransaction {
     pub fn commit(&mut self) -> Result<(), CallError> {

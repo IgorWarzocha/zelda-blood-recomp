@@ -3,7 +3,7 @@
 //! `-2` means the key is not inserted. `-1` means its section is missing, so
 //! the writer appends one. A non-negative index inserts after that line.
 
-use crate::ini_line::{line_key, line_section, line_text, IniSlot};
+use crate::ini_line::{IniSlot, line_key, line_section, line_text};
 use crate::sections;
 
 pub(crate) fn plan(

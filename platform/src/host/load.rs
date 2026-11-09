@@ -1,6 +1,6 @@
 //! CPU and GPU counters for the performance overlay. The first CPU sample has no delta.
 
-use crate::{os, Result};
+use crate::{Result, os};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CpuLoad {
@@ -41,7 +41,11 @@ impl Load {
     }
 
     pub fn cpu(&mut self) -> Result<CpuLoad> {
-        let mut load = CpuLoad { total_pct: None, process_pct: None, temp_c: None };
+        let mut load = CpuLoad {
+            total_pct: None,
+            process_pct: None,
+            temp_c: None,
+        };
         let now = super::clock::process_cpu_time()?.unwrap_or(0);
         if let Some(fields) = cpu_jiffies() {
             let idle = fields[3] + fields[4];
@@ -65,7 +69,10 @@ impl Load {
     }
 
     pub fn gpu(&self) -> Result<GpuLoad> {
-        let mut load = GpuLoad { load_pct: None, vram_used_mb: None };
+        let mut load = GpuLoad {
+            load_pct: None,
+            vram_used_mb: None,
+        };
         if self.gpu.is_empty() {
             return Ok(load);
         }
@@ -94,7 +101,9 @@ fn cpu_jiffies() -> Option<[u64; 8]> {
 }
 
 fn find_temp() -> String {
-    let Ok(entries) = std::fs::read_dir("/sys/class/hwmon") else { return String::new() };
+    let Ok(entries) = std::fs::read_dir("/sys/class/hwmon") else {
+        return String::new();
+    };
     let mut fallback = String::new();
     for entry in entries.flatten() {
         let name = std::fs::read_to_string(entry.path().join("name")).unwrap_or_default();
@@ -116,7 +125,9 @@ fn find_temp() -> String {
 }
 
 fn find_gpu(bus: Option<u32>) -> String {
-    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else { return String::new() };
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return String::new();
+    };
     let mut best = String::new();
     let mut used_best = 0u64;
     for entry in entries.flatten() {
@@ -130,15 +141,20 @@ fn find_gpu(bus: Option<u32>) -> String {
             continue;
         }
         if let Some(bus) = bus {
-            let Ok(real) = std::fs::canonicalize(&dev) else { continue };
-            let Some(base) = real.file_name().and_then(|text| text.to_str()) else { continue };
+            let Ok(real) = std::fs::canonicalize(&dev) else {
+                continue;
+            };
+            let Some(base) = real.file_name().and_then(|text| text.to_str()) else {
+                continue;
+            };
             let mut parts = base.split(':');
             let (_dom, found) = (parts.next(), parts.next());
             if found.and_then(|text| u32::from_str_radix(text, 16).ok()) != Some(bus) {
                 continue;
             }
         }
-        let used = os::read_u64_file(&dev.join("mem_info_vram_used").display().to_string()).unwrap_or(0);
+        let used =
+            os::read_u64_file(&dev.join("mem_info_vram_used").display().to_string()).unwrap_or(0);
         if best.is_empty() || used > used_best {
             best = dev.display().to_string();
             used_best = used;

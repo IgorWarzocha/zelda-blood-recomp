@@ -18,9 +18,9 @@ mod shift;
 mod three;
 mod three_fp;
 
+use crate::Unsupported;
 use crate::bits::bits;
 use crate::simd::emit::{vr, vw};
-use crate::Unsupported;
 
 pub(crate) use fp::crc;
 

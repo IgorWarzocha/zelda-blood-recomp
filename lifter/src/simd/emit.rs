@@ -5,8 +5,8 @@
 
 use std::borrow::Cow;
 
-use crate::bits::hx;
 use crate::Unsupported;
+use crate::bits::hx;
 
 pub(crate) struct FpTy {
     pub f: &'static str,

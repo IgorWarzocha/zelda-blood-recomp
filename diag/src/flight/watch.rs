@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 
 use super::sample::{
-    aftermath, FlightDump, RingCapacity, Sample, Trigger, AT_FRAME_CAP, DEFAULT_SPIKE,
-    SPIKE_ARM_RECORDS, SPIKE_GAP,
+    AT_FRAME_CAP, DEFAULT_SPIKE, FlightDump, RingCapacity, SPIKE_ARM_RECORDS, SPIKE_GAP, Sample,
+    Trigger, aftermath,
 };
 use crate::{Error, HostNanos, PresentFrame};
 

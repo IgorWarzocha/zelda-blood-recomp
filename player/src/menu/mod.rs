@@ -6,6 +6,6 @@ mod layout;
 mod model;
 mod raster;
 
-pub use drive::{apply, Controls};
+pub use drive::{Controls, apply};
 pub use model::Menu;
 pub use raster::paint;
