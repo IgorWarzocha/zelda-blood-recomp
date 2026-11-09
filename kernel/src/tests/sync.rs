@@ -16,7 +16,7 @@ fn lock_handoff_wakes_lowest_priority_then_earliest() {
     start(&mut kernel, main, late);
     start(&mut kernel, main, worse);
     let owner = 0x111u32;
-    kernel.write_u32(0xA000, owner | WAITERS_BIT);
+    kernel.write_u32(0xA000, owner | WAITERS_BIT).unwrap();
     for (id, tag) in [(early, 0xA1u32), (late, 0xA2), (worse, 0xA3)] {
         let mut regs = Registers::default();
         regs.x[0] = u64::from(owner);
@@ -31,7 +31,7 @@ fn lock_handoff_wakes_lowest_priority_then_earliest() {
         let mut regs = Registers::default();
         regs.x[0] = 0xA000;
         kernel.call_svc(main, 0x1B, &mut regs).unwrap();
-        assert_eq!(kernel.read_u32(0xA000), expected);
+        assert_eq!(kernel.read_u32(0xA000).unwrap(), expected);
     }
 }
 
@@ -40,7 +40,7 @@ fn condvar_publishes_the_key_before_the_lock_release() {
     let (mut kernel, main) = boot(PreemptMode::Off);
     let waiter = create(&mut kernel, main, 0x21, 30, 1);
     start(&mut kernel, main, waiter);
-    kernel.write_u32(0xB100, 0);
+    kernel.write_u32(0xB100, 0).unwrap();
     let mut regs = Registers::default();
     regs.x[0] = 0xB000;
     regs.x[1] = 0xB100;
@@ -51,12 +51,12 @@ fn condvar_publishes_the_key_before_the_lock_release() {
         SvcStep::Parked
     ));
     assert_eq!(kernel.probes.hooked_key, Some(1));
-    assert_eq!(kernel.read_u32(0xB000), 0);
+    assert_eq!(kernel.read_u32(0xB000).unwrap(), 0);
     kernel.probes.condvar_old_order = true;
     kernel.probes.hooked_key = None;
     let other = create(&mut kernel, main, 0x22, 30, 2);
     start(&mut kernel, main, other);
-    kernel.write_u32(0xB300, 0);
+    kernel.write_u32(0xB300, 0).unwrap();
     let mut old = Registers::default();
     old.x[0] = 0xB200;
     old.x[1] = 0xB300;
@@ -70,7 +70,7 @@ fn signal_to_address_modifies_by_the_waiter_count() {
     let (mut kernel, main) = boot(PreemptMode::Off);
     let waiter = create(&mut kernel, main, 0x31, 30, 1);
     start(&mut kernel, main, waiter);
-    kernel.write_u32(0xC000, 5);
+    kernel.write_u32(0xC000, 5).unwrap();
     let mut wait = Registers::default();
     wait.x[0] = 0xC000;
     wait.x[1] = 0;
@@ -87,7 +87,7 @@ fn signal_to_address_modifies_by_the_waiter_count() {
     signal.x[3] = 1;
     kernel.call_svc(main, 0x35, &mut signal).unwrap();
     assert_eq!(signal.x[0], 0);
-    assert_eq!(kernel.read_u32(0xC000), 4);
+    assert_eq!(kernel.read_u32(0xC000).unwrap(), 4);
     assert_eq!(kernel.thread(waiter).unwrap().phase, Phase::Running);
 }
 
@@ -99,7 +99,7 @@ fn wait_synchronization_returns_the_signaled_index_and_cancel() {
     let mut signal = Registers::default();
     signal.x[0] = created.x[1];
     kernel.call_svc(main, 0x11, &mut signal).unwrap();
-    kernel.write_u32(0xD000, created.x[2] as u32);
+    kernel.write_u32(0xD000, created.x[2] as u32).unwrap();
     let mut wait = Registers::default();
     wait.x[1] = 0xD000;
     wait.x[2] = 1;
@@ -109,7 +109,7 @@ fn wait_synchronization_returns_the_signaled_index_and_cancel() {
     assert_eq!(wait.x[1], 0);
     let waiter = create(&mut kernel, main, 0x41, 30, 1);
     start(&mut kernel, main, waiter);
-    kernel.write_u32(0xD004, created.x[2] as u32);
+    kernel.write_u32(0xD004, created.x[2] as u32).unwrap();
     let mut blocked = Registers::default();
     blocked.x[1] = 0xD004;
     blocked.x[2] = 1;

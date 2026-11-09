@@ -69,9 +69,17 @@ impl crate::Kernel {
 
     /// A readable event that is already signaled. IPC replies hand this to the guest.
     pub fn signaled_readable(&mut self) -> Result<u32, KernelError> {
+        self.readable_event(true)
+    }
+
+    /// A readable event. `signaled` is clear for an event the guest treats as a fault
+    /// when `TryWait` succeeds, such as the GPU-error event.
+    pub fn readable_event(&mut self, signaled: bool) -> Result<u32, KernelError> {
         let id = self.alloc_event(1)?;
-        if let Some(event) = self.event_mut(id) {
-            event.signaled = true;
+        if signaled {
+            if let Some(event) = self.event_mut(id) {
+                event.signaled = true;
+            }
         }
         let handle = self.handles.insert(HandleObject::Event {
             id,

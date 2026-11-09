@@ -4,16 +4,12 @@
 //! onto a core. `ExitThread` releases the core and wakes synchronization waiters.
 
 use crate::handle::Handle;
-use crate::id::{
-    AffinityMask, CORE_COUNT, CoreId, Fault, KernelError, KernelResult, Priority, ThreadId,
-};
+use crate::id::{AffinityMask, CreateCore, Fault, KernelError, KernelResult, Priority, ThreadId};
 use crate::phase::{After, Finish, Phase};
 use crate::spawn::NewThread;
 use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
 use crate::thread::{MAIN_STACK_BYTES, SchedState};
-
-pub(crate) const KERNEL_BASE: u64 = 0x70_1000_0000;
 
 impl crate::Kernel {
     pub fn spawn_main(
@@ -71,21 +67,21 @@ impl crate::Kernel {
             regs.x[0] = u64::from(KernelResult::BadState.code());
             return Ok(Exec::Done(SvcHandled::Kernel));
         };
-        if regs.x[1] == 0 || regs.x[3] == 0 || !(-3..CORE_COUNT as i32).contains(&core) {
+        if regs.x[1] == 0 || regs.x[3] == 0 {
             regs.x[0] = u64::from(KernelResult::BadState.code());
             return Ok(Exec::Done(SvcHandled::Kernel));
         }
-        let affinity = match (core >= 0, CoreId::new(core as u8)) {
-            (true, Some(core)) => AffinityMask::single(core),
-            _ => AffinityMask::new(7),
+        let Some(core) = CreateCore::from_create_arg(core) else {
+            regs.x[0] = u64::from(KernelResult::BadState.code());
+            return Ok(Exec::Done(SvcHandled::Kernel));
         };
         let id = self.insert_thread(NewThread {
             entry: regs.x[1],
             arg: regs.x[2],
             stack_top: regs.x[3] & !15,
             priority,
-            ideal: if core >= 0 { core } else { 0 },
-            affinity,
+            ideal: i32::from(core.initial_ideal().index()),
+            affinity: core.initial_affinity(),
             started: false,
             is_main: false,
         })?;

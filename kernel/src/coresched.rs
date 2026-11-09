@@ -60,7 +60,7 @@ impl crate::Kernel {
             .collect();
         let mut best = raw;
         for (prio, addr) in waiters {
-            if prio < best && self.words.read_u32(addr) & !WAITERS_BIT == handle {
+            if prio < best && self.words.read_u32(addr)? & !WAITERS_BIT == handle {
                 best = prio;
             }
         }

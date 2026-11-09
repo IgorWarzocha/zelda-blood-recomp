@@ -48,7 +48,7 @@ fn checkpoint_while_lock_is_held(mode: PreemptMode) -> SvcStep {
     let high = create(&mut kernel, main, 0x200, 28, 1);
     start(&mut kernel, main, high);
     let owner = kernel.thread(main).unwrap().handle.raw();
-    kernel.write_u32(0x9000, owner | WAITERS_BIT);
+    kernel.write_u32(0x9000, owner | WAITERS_BIT).unwrap();
     let mut lock = Registers::default();
     lock.x[0] = u64::from(owner);
     lock.x[1] = 0x9000;
@@ -69,16 +69,16 @@ fn disabled_preemption_waits_for_synchronize() {
     let waiter = create(&mut kernel, main, 0x100, 28, 0);
     start(&mut kernel, main, waiter);
     let tlr = kernel.thread(main).unwrap().tlr;
-    kernel.write_u32(tlr + 0x100, 1);
+    kernel.write_u32(tlr + 0x100, 1).unwrap();
     let mut regs = Registers::default();
     let step = kernel.call_svc(main, 0x10, &mut regs).unwrap();
     assert!(matches!(step, SvcStep::Returned(_)));
-    assert_eq!(kernel.read_u32(tlr + 0x100), 1 | (1 << 16));
+    assert_eq!(kernel.read_u32(tlr + 0x100).unwrap(), 1 | (1 << 16));
     assert_eq!(kernel.thread(main).unwrap().phase, Phase::Running);
     let step = kernel.call_svc(main, 0x36, &mut regs).unwrap();
     assert!(matches!(step, SvcStep::Parked));
     assert_eq!(kernel.thread(waiter).unwrap().phase, Phase::Running);
-    assert_eq!(kernel.read_u32(tlr + 0x100) & 0xFFFF_0000, 0);
+    assert_eq!(kernel.read_u32(tlr + 0x100).unwrap() & 0xFFFF_0000, 0);
 }
 
 #[test]

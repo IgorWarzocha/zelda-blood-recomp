@@ -47,7 +47,7 @@ fn entry_svc_answers_and_stops() {
         kernel.call_svc(main, 0x26, &mut brk).unwrap_err(),
         KernelError::Fatal(Fault::Svc { imm: 0x26 })
     ));
-    kernel.write_bytes(0xE000, b"hi");
+    kernel.write_bytes(0xE000, b"hi").unwrap();
     let mut debug = Registers::default();
     debug.x[0] = 0xE000;
     debug.x[1] = 2;

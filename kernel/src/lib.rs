@@ -22,6 +22,7 @@ pub mod id;
 mod life;
 mod lock;
 mod lookup;
+mod modelmem;
 mod object_id;
 mod phase;
 mod preempt;
@@ -38,6 +39,7 @@ mod wait;
 pub use crate::core::{
     CoreGate, CoreMaskUpdate, CoreStats, IdealCoreArg, PreemptMode, VirtualCores,
 };
+pub use close::IpcClosed;
 pub use fiber::{Fiber, FiberInit, FiberState, FiberTable};
 pub use handle::{EventEnd, Handle, HandleKind, HandleObject, HandleTable};
 pub use hostsvc::LayoutInfo;
@@ -60,7 +62,9 @@ pub use thread::{
 };
 
 /// Handle table, guest threads, fibers, and virtual cores.
-#[derive(Clone, Debug)]
+/// Use [`Kernel::with_memory`] for live guests; [`Kernel::new`] and `Default`
+/// construct the deterministic sparse-memory model.
+#[derive(Debug)]
 pub struct Kernel {
     pub threads: ThreadSet,
     pub cores: VirtualCores,
@@ -72,7 +76,6 @@ pub struct Kernel {
     pub(crate) seq: u64,
     pub(crate) acting: Option<ThreadId>,
     pub(crate) host_track: bool,
-    pub(crate) bump: u64,
     pub(crate) events: Vec<event::EventRec>,
     pub(crate) next_event: u64,
     pub(crate) process_exit: Option<u32>,
@@ -87,6 +90,7 @@ pub struct Kernel {
 }
 
 impl Kernel {
+    /// Deterministic sparse, zero-filled model for tests, not a live guest map.
     pub fn new() -> Self {
         Self {
             threads: ThreadSet::new(),
@@ -99,7 +103,6 @@ impl Kernel {
             seq: 0,
             acting: None,
             host_track: false,
-            bump: life::KERNEL_BASE,
             events: Vec::new(),
             next_event: 1,
             process_exit: None,
@@ -111,6 +114,15 @@ impl Kernel {
             last_break: None,
             spin_on: true,
             spin_handoff_ns: 50_000,
+        }
+    }
+
+    /// Live guest kernel. All memory and allocation use this exact shared map.
+    /// Mapping faults and poisoned locks are fatal; there is no model fallback.
+    pub fn with_memory(space: std::sync::Arc<std::sync::Mutex<memory::AddressSpace>>) -> Self {
+        Self {
+            words: guestmem::GuestWords::Mapped(space),
+            ..Self::new()
         }
     }
 

@@ -15,7 +15,7 @@ impl crate::Kernel {
             return Ok(false);
         }
         let tlr = self.thread(id)?.tlr;
-        Ok(self.words.read_u16(tlr + TLR_DISABLE_COUNT) != 0)
+        Ok(self.words.read_u16(tlr + TLR_DISABLE_COUNT)? != 0)
     }
 
     pub(crate) fn better_waiter(&self, id: ThreadId, core: CoreId) -> Result<bool, KernelError> {
@@ -40,7 +40,7 @@ impl crate::Kernel {
         };
         if better && self.preemption_disabled(id)? {
             let tlr = self.thread(id)?.tlr;
-            self.words.write_u16(tlr + TLR_INTERRUPT_FLAG, 1);
+            self.words.write_u16(tlr + TLR_INTERRUPT_FLAG, 1)?;
             self.thread_mut(id)?.prefix.preempt = 0;
             return Ok(());
         }
@@ -136,7 +136,7 @@ impl crate::Kernel {
     /// SVC 0x36. Returns whether the caller is running again.
     pub(crate) fn ap_sync(&mut self, id: ThreadId) -> Result<bool, KernelError> {
         let tlr = self.thread(id)?.tlr;
-        self.words.write_u16(tlr + TLR_INTERRUPT_FLAG, 0);
+        self.words.write_u16(tlr + TLR_INTERRUPT_FLAG, 0)?;
         if matches!(self.cores.preempt, Some(PreemptMode::Off)) {
             return Ok(true);
         }
@@ -175,7 +175,7 @@ impl crate::Kernel {
         }
         if self.preemption_disabled(owner)? {
             let tlr = self.thread(owner)?.tlr;
-            self.words.write_u16(tlr + TLR_INTERRUPT_FLAG, 1);
+            self.words.write_u16(tlr + TLR_INTERRUPT_FLAG, 1)?;
             return Ok(());
         }
         let last = self.thread(owner)?.ap_last;

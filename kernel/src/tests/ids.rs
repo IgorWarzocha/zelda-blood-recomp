@@ -21,13 +21,13 @@ fn core_mask_covers_every_virtual_core() {
 #[test]
 fn create_thread_core_argument() {
     assert!(CreateCore::from_create_arg(-4).is_none());
-    assert!(CreateCore::from_create_arg(3).is_none());
+    assert!(CreateCore::from_create_arg(6).is_none());
     let negative = CreateCore::from_create_arg(-1).unwrap();
     assert_eq!(negative.initial_ideal(), CoreId::MAIN);
     assert_eq!(negative.initial_affinity().bits(), 0b111);
-    let ideal = CreateCore::from_create_arg(2).unwrap();
-    assert_eq!(ideal.initial_ideal().index(), 2);
-    assert!(ideal.initial_affinity().allows(CoreId::new(2).unwrap()));
+    let ideal = CreateCore::from_create_arg(5).unwrap();
+    assert_eq!(ideal.initial_ideal().index(), 5);
+    assert!(ideal.initial_affinity().allows(CoreId::new(5).unwrap()));
     assert!(!ideal.initial_affinity().allows(CoreId::MAIN));
 }
 

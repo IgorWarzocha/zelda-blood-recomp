@@ -3,6 +3,7 @@ mod entry;
 mod fiber;
 mod ids;
 mod layout;
+mod mapped;
 mod sched;
 mod sync;
 

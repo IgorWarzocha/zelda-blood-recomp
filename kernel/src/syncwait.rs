@@ -36,7 +36,7 @@ impl crate::Kernel {
         let handles = if count == 0 {
             Vec::new()
         } else {
-            self.words.read_u32s(regs.x[1], count as usize)
+            self.words.read_u32s(regs.x[1], count as usize)?
         };
         self.thread_mut(id)?.sync = Some(SyncWait {
             handles,
