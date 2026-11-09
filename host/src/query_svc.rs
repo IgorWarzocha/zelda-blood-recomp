@@ -12,10 +12,33 @@ use crate::fault::BootFault;
 pub(crate) fn answer(regs: &mut Registers) -> Result<(), BootFault> {
     let info_out = regs.x[0];
     let addr = regs.x[2];
-    let info = active::with_space(|space| space.query(GuestAddr::new(addr)))
+    let mut info = active::with_space(|space| space.query(GuestAddr::new(addr)))
         .map_err(|_| BootFault::Lift { pc: addr })?;
-    active::with_space(|space| space.write(GuestAddr::new(info_out), &record(&info)))
-        .map_err(|_| BootFault::Lift { pc: info_out })?;
+    let kernel = active::with_rest(|rest| rest.kernel);
+    if kernel.is_null() {
+        return Err(BootFault::Lift { pc: regs.pc });
+    }
+    // SAFETY: the active boot owns the kernel, and the map guard has ended.
+    let view = unsafe { &*kernel }.finish_query(
+        addr,
+        kernel::QueryView {
+            base: info.base.get(),
+            size: info.size,
+            state: info.state as u32,
+            perm: info.perm as u32,
+        },
+    );
+    info.base = GuestAddr::new(view.base);
+    info.size = view.size;
+    if view.state == memory::MemoryState::Stack as u32 {
+        info.state = memory::MemoryState::Stack;
+        info.perm = memory::Permission::ReadWrite;
+        info.attr = memory::MemoryAttr::NONE;
+    }
+    if info_out != 0 {
+        active::with_space(|space| space.write(GuestAddr::new(info_out), &record(&info)))
+            .map_err(|detail| BootFault::Memory { detail })?;
+    }
     regs.x[0] = 0;
     regs.x[1] = 0;
     Ok(())

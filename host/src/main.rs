@@ -23,7 +23,9 @@ mod exclusive;
 mod exefs;
 mod fault;
 #[allow(unsafe_code)]
-mod guest_words;
+mod guest_run;
+#[allow(unsafe_code)]
+mod ipc_svc;
 #[allow(unsafe_code)]
 mod lifted;
 #[allow(unsafe_code)]
@@ -32,20 +34,22 @@ mod lifted_expr;
 mod lifted_op;
 mod map;
 mod memory_svc;
-mod named_port;
 mod npdm;
 mod place;
 mod plan;
+#[allow(unsafe_code)]
 mod query_svc;
 mod report;
 mod schedule;
 #[allow(unsafe_code)]
-mod sync_request;
+mod svc;
 mod ticks;
 
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod entry_test;
+#[cfg(test)]
+mod runner_test;
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -78,6 +82,9 @@ fn main() -> ExitCode {
 }
 
 fn run(exefs: &Path, romfs: &Path, fsr_assets: &Path) -> Result<(), Error> {
+    eprintln!(
+        "host: diagnostic startup runner; compiled guest execution and game rendering are not linked"
+    );
     player::install();
     let ready = content::Ready::open(romfs, fsr_assets)?;
     let mut out = io::stdout().lock();

@@ -8,12 +8,12 @@ use std::collections::HashMap;
 
 use guest_fn::{HostCall, rt_call};
 use host_cb::HostRegistry;
-use memory::AddressSpace;
 
 use crate::active::{self, Boot, Rest};
 use crate::callbacks;
 use crate::dispatch;
 use crate::fault::BootFault;
+use crate::map::SharedSpace;
 use crate::plan::Plan;
 use crate::schedule::Scheduled;
 
@@ -30,13 +30,17 @@ pub struct Outcome {
 /// game has none until a lifted function table is linked. A missing body stops
 /// the call and names the address.
 pub fn enter(
-    space: &mut AddressSpace,
+    space: &SharedSpace,
     scheduled: &mut Scheduled,
     plan: Plan,
     bodies: &[(u64, cpu::GuestFn)],
 ) -> Result<Outcome, BootFault> {
     let bodies = body_map(bodies)?;
-    if let Ok(layout) = space.layout() {
+    {
+        let memory = space.lock().map_err(|_| BootFault::MemoryLock)?;
+        let layout = memory
+            .layout()
+            .map_err(|detail| BootFault::Memory { detail })?;
         scheduled.kernel.set_layout(kernel::LayoutInfo {
             alias_base: layout.alias.base.get(),
             alias_size: layout.alias.size,
@@ -54,7 +58,7 @@ pub fn enter(
     let mut boot = Boot {
         registry: HostRegistry::new(),
         rest: Rest {
-            space,
+            space: space.clone(),
             kernel: &mut scheduled.kernel,
             thread: scheduled.main,
             bodies,
@@ -64,6 +68,8 @@ pub fn enter(
             error: None,
             inits_done: false,
             nnmain_entered: false,
+            runner: crate::guest_run::State::default(),
+            ipc: Some(ipc::SessionStore::new()),
         },
     };
     let (ready, inits, finis) = register(&boot.registry)?;

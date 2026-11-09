@@ -12,10 +12,7 @@ pub(crate) fn apply(cpu: *mut cpu::Cpu, pc: u64, code: &str) -> Result<(), BootF
     if code == "/* pac */" {
         return Ok(());
     }
-    if code.contains("hint") || code.starts_with("rt_svc(") {
-        if code.starts_with("rt_svc(") {
-            unsafe { (*cpu).x[0] = 0 };
-        }
+    if code.contains("hint") {
         return Ok(());
     }
     if code.contains("__atomic_thread_fence") {
@@ -189,18 +186,50 @@ fn compare_exchange(cpu: *mut cpu::Cpu, pc: u64, code: &str) -> Result<(), BootF
     let (Some(&expected_reg), Some(&dest)) = (regs.first(), regs.last()) else {
         return Err(BootFault::Lift { pc });
     };
-    let expected = unsafe { (*cpu).x[expected_reg] as u32 };
+    let width = atomic_width(code).ok_or(BootFault::Lift { pc })?;
+    let expected = unsafe { (*cpu).x[expected_reg] };
     let addr = atomic_addr(cpu, code).ok_or(BootFault::Lift { pc })?;
     let desired_text = code
         .split("&e, ")
         .nth(1)
         .and_then(|rest| rest.split(", 0").next())
         .ok_or(BootFault::Lift { pc })?;
-    let desired = value(cpu, pc, desired_text)? as u32;
-    let seen = crate::guest_words::compare_exchange_u32(addr, expected, desired)
-        .ok_or(BootFault::Lift { pc })?;
-    unsafe { (*cpu).x[dest] = u64::from(seen) };
+    let desired = value(cpu, pc, desired_text)?;
+    let seen = compare_exchange_width(addr, width, expected, desired)?;
+    unsafe { (*cpu).x[dest] = seen };
     Ok(())
+}
+
+/// The diagnostic runner and kernel serialize read-modify-write on one map.
+fn compare_exchange_width(
+    addr: u64,
+    width: u32,
+    expected: u64,
+    desired: u64,
+) -> Result<u64, BootFault> {
+    if !matches!(width, 1 | 2 | 4 | 8) {
+        return Err(BootFault::Lift { pc: addr });
+    }
+    let mask = if width >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (width * 8)) - 1
+    };
+    let expected = expected & mask;
+    let desired = desired & mask;
+    active::with_space(|space| {
+        let mut bytes = [0; 8];
+        space.read(GuestAddr::new(addr), &mut bytes[..width as usize])?;
+        let seen = u64::from_le_bytes(bytes) & mask;
+        if seen == expected {
+            space.write(
+                GuestAddr::new(addr),
+                &desired.to_le_bytes()[..width as usize],
+            )?;
+        }
+        Ok(seen)
+    })
+    .map_err(|detail| BootFault::Memory { detail })
 }
 
 pub(crate) fn x_list(code: &str) -> Vec<usize> {
@@ -246,14 +275,8 @@ fn block(cpu: *mut cpu::Cpu, pc: u64, code: &str) -> Result<(), BootFault> {
                     .ok_or(BootFault::Lift { pc })?;
                 let bytes = unsafe { (*cpu).v[index].to_le_bytes() };
                 let at = ea.wrapping_add(disp);
-                if crate::guest_words::in_kernel(at) {
-                    if !crate::guest_words::write(at, &bytes) {
-                        return Err(BootFault::Lift { pc });
-                    }
-                } else {
-                    active::with_space(|space| space.write(GuestAddr::new(at), &bytes))
-                        .map_err(|_| BootFault::Lift { pc })?;
-                }
+                active::with_space(|space| space.write(GuestAddr::new(at), &bytes))
+                    .map_err(|detail| BootFault::Memory { detail })?;
             } else {
                 let data = value(cpu, pc, expr)?;
                 write_width(ea.wrapping_add(disp), width, data)?;
@@ -407,13 +430,13 @@ pub(crate) fn number(text: &str) -> Option<u64> {
 }
 
 pub(crate) fn read_width(addr: u64, width: u32) -> Result<u64, BootFault> {
-    if crate::guest_words::in_kernel(addr) {
-        return crate::guest_words::read(addr, width).ok_or(BootFault::Lift { pc: addr });
+    if !matches!(width, 1 | 2 | 4 | 8) {
+        return Err(BootFault::Lift { pc: addr });
     }
     let mut buf = [0u8; 8];
     let len = width as usize;
     active::with_space(|space| space.read(GuestAddr::new(addr), &mut buf[..len]))
-        .map_err(|_| BootFault::Lift { pc: addr })?;
+        .map_err(|detail| BootFault::Memory { detail })?;
     Ok(match width {
         1 => u64::from(buf[0]),
         2 => u64::from(u16::from_le_bytes(buf[..2].try_into().unwrap())),
@@ -423,12 +446,10 @@ pub(crate) fn read_width(addr: u64, width: u32) -> Result<u64, BootFault> {
 }
 
 pub(crate) fn write_width(addr: u64, width: u32, value: u64) -> Result<(), BootFault> {
-    let bytes = &value.to_le_bytes()[..width as usize];
-    if crate::guest_words::in_kernel(addr) {
-        return crate::guest_words::write(addr, bytes)
-            .then_some(())
-            .ok_or(BootFault::Lift { pc: addr });
+    if !matches!(width, 1 | 2 | 4 | 8) {
+        return Err(BootFault::Lift { pc: addr });
     }
+    let bytes = &value.to_le_bytes()[..width as usize];
     active::with_space(|space| space.write(GuestAddr::new(addr), bytes))
-        .map_err(|_| BootFault::Lift { pc: addr })
+        .map_err(|detail| BootFault::Memory { detail })
 }

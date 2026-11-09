@@ -34,6 +34,23 @@ pub enum BootFault {
     StartReturned,
     /// A lifted instruction in Start could not be applied.
     Lift { pc: u64 },
+    /// The shared guest map could not be locked after a previous failure.
+    MemoryLock,
+    /// A guest mapping operation failed.
+    Memory { detail: memory::Error },
+    /// The guest kernel rejected an operation.
+    Kernel {
+        pc: u64,
+        detail: kernel::KernelError,
+    },
+    /// The SVC is blocked until the scheduler resumes it.
+    Parked { pc: u64 },
+    /// The kernel stopped the thread or process.
+    Stopped { pc: u64, stop: kernel::Stop },
+    /// A routed SVC has no host implementation.
+    UnsupportedSvc { pc: u64, imm: u32 },
+    /// IPC transport or a named service is not supported.
+    Ipc { detail: ipc::Error },
 }
 
 impl fmt::Display for BootFault {
@@ -66,6 +83,15 @@ impl fmt::Display for BootFault {
             }
             BootFault::StartReturned => write!(f, "nn::init::Start returned"),
             BootFault::Lift { pc } => write!(f, "lifted instruction at {pc:#x} was not applied"),
+            BootFault::MemoryLock => write!(f, "guest address-space lock poisoned"),
+            BootFault::Memory { detail } => write!(f, "guest memory: {detail}"),
+            BootFault::Kernel { pc, detail } => write!(f, "kernel at {pc:#x}: {detail:?}"),
+            BootFault::Parked { pc } => write!(f, "guest SVC at {pc:#x} is parked"),
+            BootFault::Stopped { pc, stop } => write!(f, "guest stopped at {pc:#x}: {stop:?}"),
+            BootFault::UnsupportedSvc { pc, imm } => {
+                write!(f, "SVC {imm:#x} at {pc:#x} has no host implementation")
+            }
+            BootFault::Ipc { detail } => write!(f, "IPC: {detail:?}"),
         }
     }
 }

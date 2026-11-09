@@ -2,6 +2,9 @@
 
 pub(crate) fn eval(cpu: *mut cpu::Cpu, expr: &str) -> Option<u64> {
     let expr = expr.trim();
+    if let Some(high) = mul_high(cpu, expr) {
+        return Some(high);
+    }
     if let Some((flags, primary, tail)) = peel_casts(expr) {
         let mut value = eval(cpu, primary)?;
         if flags & 1 != 0 {
@@ -102,6 +105,32 @@ pub(crate) fn eval(cpu: *mut cpu::Cpu, expr: &str) -> Option<u64> {
         return Some(unsafe { (*cpu).x[index] });
     }
     crate::lifted_op::number(expr)
+}
+
+/// High 64 bits of a 64×64 product. The lifter writes this as an `__int128` multiply.
+fn mul_high(cpu: *mut cpu::Cpu, expr: &str) -> Option<u64> {
+    if !expr.contains("__int128") || !expr.contains(">> 64") {
+        return None;
+    }
+    let signed = expr.contains("(int64_t)");
+    let mut regs = [0u64; 2];
+    let mut found = 0;
+    let mut rest = expr;
+    while found < 2 {
+        let start = rest.find("c->x[")?;
+        rest = &rest[start + 5..];
+        let end = rest.find(']')?;
+        let index: usize = rest[..end].parse().ok()?;
+        regs[found] = unsafe { (*cpu).x[index] };
+        found += 1;
+        rest = &rest[end + 1..];
+    }
+    let high = if signed {
+        ((regs[0] as i64 as i128).wrapping_mul(regs[1] as i64 as i128) >> 64) as u64
+    } else {
+        ((regs[0] as u128).wrapping_mul(regs[1] as u128) >> 64) as u64
+    };
+    Some(high)
 }
 
 fn timer(expr: &str) -> Option<u64> {

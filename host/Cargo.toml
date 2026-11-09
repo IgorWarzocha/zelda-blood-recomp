@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 license = "GPL-3.0-or-later"
-description = "Maps a prepared ExeFS and RomFS, builds FSR 4.1.1, and enters nnMain."
+description = "Diagnoses startup from prepared ExeFS, RomFS, and FSR 4.1.1 assets."
 
 [dependencies]
 cpu = { path = "../cpu" }
@@ -13,6 +13,7 @@ fs = { path = "../fs" }
 fsr = { path = "../fsr" }
 guest-fn = { path = "../guest-fn" }
 host-cb = { path = "../host-cb" }
+ipc = { path = "../ipc" }
 kernel = { path = "../kernel" }
 lifter = { path = "../lifter" }
 memory = { path = "../memory" }

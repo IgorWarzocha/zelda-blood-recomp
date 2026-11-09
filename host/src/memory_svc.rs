@@ -18,24 +18,22 @@ pub(crate) fn answer(regs: &mut Registers, imm: u32) -> Result<(), BootFault> {
         0x05 => moved(regs, true)?,
         0x2c => physical(regs, false)?,
         0x2d => physical(regs, true)?,
-        _ => return Ok(()),
+        _ => return Err(BootFault::UnsupportedSvc { pc: regs.pc, imm }),
     };
     regs.x[0] = u64::from(result);
     Ok(())
 }
 
 fn heap(regs: &mut Registers) -> Result<u32, BootFault> {
-    let out = regs.x[0];
     let size = regs.x[1];
     match active::with_space(|space| space.set_heap_size(size)) {
         Ok(base) => {
-            let bytes = base.get().to_le_bytes();
-            active::with_space(|space| space.write(GuestAddr::new(out), &bytes))
-                .map_err(|_| BootFault::Lift { pc: out })?;
+            // SVC 0x01 returns the base in x1; x0 is not an output pointer.
+            regs.x[1] = base.get();
             Ok(0)
         }
         Err(memory::Error::HeapSize(result)) => Ok(result.get()),
-        Err(_) => Err(BootFault::Lift { pc: out }),
+        Err(detail) => Err(BootFault::Memory { detail }),
     }
 }
 

@@ -494,6 +494,7 @@ dependencies = [
  "fsr",
  "guest-fn",
  "host-cb",
+ "ipc",
  "kernel",
  "lifter",
  "memory",
