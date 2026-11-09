@@ -4,11 +4,10 @@ use crate::{Error, GuestAddr};
 impl super::AddressSpace {
     /// Copy `out.len()` bytes from `addr` (`plat_mem_read`).
     ///
-    /// Uses `process_vm_readv` on this process. Failure means the host mapping
-    /// cannot be read; it does not fault. A short read can leave a prefix in `out`.
-    #[allow(clippy::unused_self)]
+    /// Refuses pages outside this address space before using `process_vm_readv`.
+    /// A failed host copy can leave a prefix in `out`, but never faults.
     pub fn read(&self, addr: GuestAddr, out: &mut [u8]) -> Result<(), Error> {
-        if HostMap::read(addr.get(), out) {
+        if self.readable(addr, out.len() as u64) && HostMap::read(addr.get(), out) {
             Ok(())
         } else {
             Err(Error::Unreadable {
@@ -16,6 +15,16 @@ impl super::AddressSpace {
                 size: out.len() as u64,
             })
         }
+    }
+
+    /// Actual owned, committed pages. This is not QueryMemory classification.
+    pub fn readable(&self, addr: GuestAddr, size: u64) -> bool {
+        self.host.is_readable(addr.get(), size)
+    }
+
+    /// Actual owned, writable pages, including committed stacks and TLS.
+    pub fn writable(&self, addr: GuestAddr, size: u64) -> bool {
+        self.host.is_writable(addr.get(), size)
     }
 
     /// Store `data` at `addr`.

@@ -10,6 +10,25 @@ fn map_read_and_write_use_the_host_address() {
     let bytes = pattern(PAGE_SIZE as usize);
     fix.space.write(heap, &bytes).unwrap();
 
+    // Readable module data is not a movable heap/alias allocation.
+    let image = crate::ModuleImage {
+        name: "main",
+        base: GuestAddr::new(fix.module),
+        size: 2 * PAGE_SIZE,
+        text_end: 0x100,
+        data_off: PAGE_SIZE,
+    };
+    fix.space
+        .install_image(image, &vec![0; (2 * PAGE_SIZE) as usize])
+        .unwrap();
+    assert_eq!(
+        fix.space
+            .map(stack, GuestAddr::new(fix.module + PAGE_SIZE), PAGE_SIZE)
+            .unwrap(),
+        SvcResult::INVALID_REGION
+    );
+    assert_eq!(fix.space.query(stack).unwrap().state, MemoryState::Free);
+
     let host_bytes = unsafe { std::slice::from_raw_parts(heap.as_host_ptr(), bytes.len()) };
     assert_eq!(host_bytes, bytes.as_slice());
     let mut out = vec![0u8; bytes.len()];

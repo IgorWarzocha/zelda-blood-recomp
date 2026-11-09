@@ -117,11 +117,11 @@ impl super::HostMap {
         Some(pages)
     }
 
-    fn is_writable(&self, addr: u64, len: u64) -> bool {
+    pub(crate) fn is_writable(&self, addr: u64, len: u64) -> bool {
         self.pages_are(addr, len, true)
     }
 
-    fn is_readable(&self, addr: u64, len: u64) -> bool {
+    pub(crate) fn is_readable(&self, addr: u64, len: u64) -> bool {
         self.pages_are(addr, len, false)
     }
 

@@ -10,6 +10,11 @@ fn read_of_unmapped_memory_fails_without_faulting() {
         space.read(GuestAddr::new(0), &mut buf),
         Err(Error::Unreadable { addr: 0, size: 4 })
     ));
+    // A readable process pointer is not automatically guest-owned memory.
+    let host_bytes = Box::new([1u8, 2, 3, 4]);
+    let host = GuestAddr::new(host_bytes.as_ptr() as u64);
+    assert!(!space.readable(host, 4));
+    assert!(space.read(host, &mut buf).is_err());
 }
 
 #[test]
