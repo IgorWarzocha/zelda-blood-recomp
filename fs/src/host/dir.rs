@@ -4,8 +4,8 @@ use crate::disk::{self, NodeKind};
 use crate::result::map_io;
 use crate::{CallError, DirectoryEntry, DirectoryMode, EntryKind, FsResult, Handle, HandleClass};
 
-use super::path::resolve_host_path;
 use super::HostFs;
+use super::path::resolve_host_path;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ListedEntry {

@@ -1,7 +1,7 @@
 //! Profile setup stays idle until a valid storage mount, then save commits are visible.
 
 use crate::test_tmp::Scratch;
-use crate::{AccountUid, ApplicationId, CallError, FsResult, OpenMode, APPLICATION_ID};
+use crate::{APPLICATION_ID, AccountUid, ApplicationId, CallError, FsResult, OpenMode};
 
 use super::HostFs;
 

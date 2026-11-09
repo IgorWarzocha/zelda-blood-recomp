@@ -30,7 +30,7 @@ mod tests {
     use super::super::address;
     use super::super::front;
     use super::super::register;
-    use super::super::{proc_address, Error, Gpu, GuestLoad, KernelDriver, PciSlot, AMD, NAVI48};
+    use super::super::{AMD, Error, Gpu, GuestLoad, KernelDriver, NAVI48, PciSlot, proc_address};
     use crate::command::CommandBuffer;
     use crate::entry::load::LoadError;
     use crate::record::{Body, Draw, GuestAddr};

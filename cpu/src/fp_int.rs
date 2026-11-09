@@ -5,7 +5,7 @@ use std::hint::black_box;
 use crate::fp_arith::with_rounding;
 use crate::fp_class::{fz, nan1};
 use crate::fp_format::Fp;
-use crate::simd::{fpcr_rmode, simd_directed, Vf32, Vf64, Vu32, Vu64};
+use crate::simd::{Vf32, Vf64, Vu32, Vu64, fpcr_rmode, simd_directed};
 use crate::state::Cpu;
 
 fn rnd<F: Fp>(value: F, rm: i32) -> F {

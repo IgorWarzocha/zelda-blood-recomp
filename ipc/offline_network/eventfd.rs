@@ -1,4 +1,4 @@
-use super::{open_slot, store_errno, Errno, FD_BASE, IoResult, Network, NONBLOCK};
+use super::{Errno, FD_BASE, IoResult, NONBLOCK, Network, open_slot, store_errno};
 
 const F_GETFL: u32 = 3;
 const F_SETFL: u32 = 4;
@@ -53,7 +53,7 @@ impl Network {
 
 #[cfg(test)]
 mod tests {
-    use super::{Errno, Network, F_GETFL, F_SETFL, NONBLOCK};
+    use super::{Errno, F_GETFL, F_SETFL, NONBLOCK, Network};
     use crate::offline_network::FD_COUNT;
 
     #[test]

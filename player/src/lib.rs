@@ -12,8 +12,8 @@ mod menu;
 mod overlay;
 mod session;
 
-pub use fsr::{Request, Upscaler, REQUIRED};
+pub use fsr::{REQUIRED, Request, Upscaler};
 pub use install::install;
-pub use session::{fsr_request, pixels, presented, Session};
+pub use session::{Session, fsr_request, pixels, presented};
 
 pub use menu::Menu;

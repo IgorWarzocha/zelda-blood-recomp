@@ -38,7 +38,9 @@ impl Nfp {
 
     pub fn availability_event(&self, event: u64) -> Result<ResultCode, Error> {
         if event == 0 {
-            return Err(Error::Fatal("nn::nfp::AttachAvailabilityChangeEvent: null event"));
+            return Err(Error::Fatal(
+                "nn::nfp::AttachAvailabilityChangeEvent: null event",
+            ));
         }
         Ok(ResultCode::OK)
     }

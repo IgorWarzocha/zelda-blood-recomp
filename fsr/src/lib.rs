@@ -19,11 +19,11 @@ mod scene;
 pub use assets::{asset_set, load};
 pub use device::Upscaler;
 pub use error::Error;
-pub use facts::{missing, Facts, REQUIRED};
-pub use passes::dispatch_groups;
+pub use facts::{Facts, REQUIRED, missing};
 pub use passes::PASSES;
+pub use passes::dispatch_groups;
 pub use record::Frame;
-pub use scene::{camera_cut, inverse_clip, jitter, validate, Camera};
+pub use scene::{Camera, camera_cut, inverse_clip, jitter, validate};
 
 /// What the desktop asks [`Upscaler::open`] to build. No device is created here.
 #[derive(Clone, Debug, Eq, PartialEq)]

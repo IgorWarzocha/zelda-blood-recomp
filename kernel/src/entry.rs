@@ -52,7 +52,12 @@ impl crate::Kernel {
         Ok(result)
     }
 
-    fn dispatch(&mut self, id: ThreadId, imm: u32, regs: &mut Registers) -> Result<Exec, KernelError> {
+    fn dispatch(
+        &mut self,
+        id: ThreadId,
+        imm: u32,
+        regs: &mut Registers,
+    ) -> Result<Exec, KernelError> {
         match imm {
             0x08 | 0x09 | 0x0A | 0x0B => self.svc_life(id, imm, regs),
             0x0C | 0x0D | 0x0E | 0x0F | 0x10 | 0x25 | 0x36 => self.svc_thread(id, imm, regs),
@@ -69,7 +74,9 @@ impl crate::Kernel {
         if !self.host_track {
             return;
         }
-        let Some(thread) = self.threads.get_mut(id) else { return };
+        let Some(thread) = self.threads.get_mut(id) else {
+            return;
+        };
         if thread.in_svc {
             return;
         }
@@ -81,7 +88,9 @@ impl crate::Kernel {
         if !self.host_track {
             return;
         }
-        let Some(thread) = self.threads.get_mut(id) else { return };
+        let Some(thread) = self.threads.get_mut(id) else {
+            return;
+        };
         if !thread.in_svc {
             return;
         }

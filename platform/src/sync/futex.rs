@@ -13,6 +13,21 @@ pub fn wake(word: *const u32, count: u32) {
     call(word, WAKE, count, std::ptr::null());
 }
 
-fn call(word: *const u32, op: libc::c_int, val: u32, timeout: *const libc::timespec) -> libc::c_long {
-    unsafe { libc::syscall(libc::SYS_futex, word, op | FUTEX_PRIVATE, val, timeout, 0usize, 0u32) }
+fn call(
+    word: *const u32,
+    op: libc::c_int,
+    val: u32,
+    timeout: *const libc::timespec,
+) -> libc::c_long {
+    unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            word,
+            op | FUTEX_PRIVATE,
+            val,
+            timeout,
+            0usize,
+            0u32,
+        )
+    }
 }

@@ -98,14 +98,16 @@ fn wide_output_and_fov_switch_their_sets() {
         &[("TOTK_OUTPUT_RES", "3440x1440"), ("TOTK_FOV", "110")],
         false,
     );
-    assert!(Resolution::wants_wide_overlay(
-        Extent {
-            width: 3440,
-            height: 1440
-        },
-        &table
-    )
-    .unwrap());
+    assert!(
+        Resolution::wants_wide_overlay(
+            Extent {
+                width: 3440,
+                height: 1440
+            },
+            &table
+        )
+        .unwrap()
+    );
     assert!(Resolution::is_16x9(1366, 768).unwrap());
     let mut res = Resolution::init(&wide, &mut table).unwrap();
     res.heapdef_served().unwrap();
@@ -124,9 +126,11 @@ fn oot_accepts_game_or_1080_and_rejects_the_rest() {
     let (game, mut table) = open(&[("TOTK_OUTPUT_RES", "game")], true);
     let res = Resolution::init(&game, &mut table).unwrap();
     assert_eq!(res.sizes().unwrap().output.width, 0);
-    assert!(!table
-        .enabled(table.id("oot_native1080").unwrap().unwrap())
-        .unwrap());
+    assert!(
+        !table
+            .enabled(table.id("oot_native1080").unwrap().unwrap())
+            .unwrap()
+    );
     let (fhd, mut fhd_table) = open(&[("TOTK_OUTPUT_RES", "1920x1080")], true);
     let fhd_res = Resolution::init(&fhd, &mut fhd_table).unwrap();
     assert_eq!(fhd_res.sizes().unwrap().scene.width, 1920);

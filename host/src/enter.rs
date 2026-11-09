@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use guest_fn::{rt_call, HostCall};
+use guest_fn::{HostCall, rt_call};
 use host_cb::HostRegistry;
 use memory::AddressSpace;
 

@@ -18,7 +18,10 @@ pub fn set_key(map: &mut InputMap, action: Action, slot: u8, key: KeyId) -> Opti
     } else {
         let previous = owner_of_key(map, action, key);
         if let Some(other) = previous {
-            let kept: Vec<_> = collected_keys(map, other).into_iter().filter(|held| *held != key).collect();
+            let kept: Vec<_> = collected_keys(map, other)
+                .into_iter()
+                .filter(|held| *held != key)
+                .collect();
             put_keys(map, other, &kept);
         }
         list.retain(|held| *held != key);
@@ -34,17 +37,29 @@ pub fn set_key(map: &mut InputMap, action: Action, slot: u8, key: KeyId) -> Opti
 }
 
 /// Writes the physical button into every layout. Returns the action that swapped.
-pub fn set_pad(map: &mut InputMap, action: Action, layout: PadLayout, pad: PadId) -> Option<Action> {
+pub fn set_pad(
+    map: &mut InputMap,
+    action: Action,
+    layout: PadLayout,
+    pad: PadId,
+) -> Option<Action> {
     let mine = collected_pads(map, action, layout);
     let other = owner_of_pad(map, action, layout, pad);
     if let Some(other_action) = other {
-        let mut list: Vec<_> = collected_pads(map, other_action, layout).into_iter().filter(|held| *held != pad).collect();
+        let mut list: Vec<_> = collected_pads(map, other_action, layout)
+            .into_iter()
+            .filter(|held| *held != pad)
+            .collect();
         if let Some(old) = mine.first().copied().filter(|old| *old != pad) {
             list.push(old);
         }
         put_pads(map, layout, other_action, &list);
     }
-    let next = if pad == PadId::NONE { Vec::new() } else { vec![pad] };
+    let next = if pad == PadId::NONE {
+        Vec::new()
+    } else {
+        vec![pad]
+    };
     put_pads(map, layout, action, &next);
     if layout_is_default(map, layout) {
         let base = defaults();
@@ -57,7 +72,11 @@ pub fn set_pad(map: &mut InputMap, action: Action, layout: PadLayout, pad: PadId
 }
 
 fn owner_of_key(map: &InputMap, action: Action, key: KeyId) -> Option<Action> {
-    map.keys.iter().take(map.key_count).find(|binding| binding.key == key && binding.action != action).map(|binding| binding.action)
+    map.keys
+        .iter()
+        .take(map.key_count)
+        .find(|binding| binding.key == key && binding.action != action)
+        .map(|binding| binding.action)
 }
 
 fn owner_of_pad(map: &InputMap, action: Action, layout: PadLayout, pad: PadId) -> Option<Action> {
@@ -65,7 +84,10 @@ fn owner_of_pad(map: &InputMap, action: Action, layout: PadLayout, pad: PadId) -
         return None;
     }
     let rows = &map.pads[layout.index()];
-    rows.iter().take(map.pad_counts[layout.index()]).find(|binding| binding.pad == pad && binding.action != action).map(|binding| binding.action)
+    rows.iter()
+        .take(map.pad_counts[layout.index()])
+        .find(|binding| binding.pad == pad && binding.action != action)
+        .map(|binding| binding.action)
 }
 
 fn copy_across(map: &mut InputMap, layout: PadLayout, action: Action, other: Option<Action>) {
@@ -87,6 +109,9 @@ fn layout_is_default(map: &InputMap, layout: PadLayout) -> bool {
     let base = defaults();
     (0..Action::StickLLeft as u8).all(|raw| {
         let action = Action::from_raw(raw).expect("button action");
-        same_set(&collected_pads(map, action, layout), &collected_pads(&base, action, layout))
+        same_set(
+            &collected_pads(map, action, layout),
+            &collected_pads(&base, action, layout),
+        )
     })
 }

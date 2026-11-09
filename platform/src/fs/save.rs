@@ -1,7 +1,7 @@
 //! Host filesystem calls under the game's save data.
 
-use super::status::{from_errno, kind, FsKind, FsStatus};
-use crate::{os, Result};
+use super::status::{FsKind, FsStatus, from_errno, kind};
+use crate::{Result, os};
 
 pub fn mkdir(path: &str) -> Result<FsStatus> {
     let path = os::c_path(path)?;
@@ -41,7 +41,14 @@ pub fn rename(from: &str, to: &str, durable: bool) -> Result<FsStatus> {
     let from_c = os::c_path(from)?;
     let to_c = os::c_path(to)?;
     let rc = unsafe {
-        libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, from_c.as_ptr(), libc::AT_FDCWD, to_c.as_ptr(), 1u32)
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from_c.as_ptr(),
+            libc::AT_FDCWD,
+            to_c.as_ptr(),
+            1u32,
+        )
     };
     if rc != 0 {
         let err = os::errno();
@@ -122,7 +129,11 @@ where
         } else {
             FsKind::File
         };
-        let size = if kind == FsKind::File { info.st_size as u64 } else { 0 };
+        let size = if kind == FsKind::File {
+            info.st_size as u64
+        } else {
+            0
+        };
         if !visit(&os::cstr_lossy(name), kind, size) {
             break;
         }
@@ -134,7 +145,11 @@ where
 /// The user's temporary directory, without a trailing separator.
 pub fn temp_dir(out: &mut [u8]) -> Result<()> {
     let raw = std::env::var_os("TMPDIR");
-    let text = raw.as_deref().and_then(|value| value.to_str()).filter(|value| !value.is_empty()).unwrap_or("/tmp");
+    let text = raw
+        .as_deref()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("/tmp");
     let mut end = text.len();
     while end > 1 && text.as_bytes()[end - 1] == b'/' {
         end -= 1;

@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use super::table;
-use crate::{os, Address, Result};
+use crate::{Address, Result, os};
 
 const WRITTEN: u64 = 1 << 1;
 const PRESENT: u64 = 1 << 3;
@@ -25,18 +25,39 @@ pub(crate) fn open() {
     if WW.load(Ordering::Acquire) >= 0 || PM.load(Ordering::Acquire) >= 0 {
         return;
     }
-    let fd = unsafe { libc::syscall(libc::SYS_userfaultfd, libc::O_CLOEXEC | libc::O_NONBLOCK | USER_MODE_ONLY) };
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_userfaultfd,
+            libc::O_CLOEXEC | libc::O_NONBLOCK | USER_MODE_ONLY,
+        )
+    };
     if fd < 0 {
         note("no asynchronous userfaultfd write protection");
         return;
     }
-    let mut api = UffdioApi { api: UFFD_API, features: WP_ASYNC | WP_UNPOPULATED, ioctls: 0 };
-    if unsafe { libc::ioctl(fd as libc::c_int, iowr(0xAA, 0x3F, std::mem::size_of::<UffdioApi>() as u64) as libc::Ioctl, &mut api) } != 0 {
+    let mut api = UffdioApi {
+        api: UFFD_API,
+        features: WP_ASYNC | WP_UNPOPULATED,
+        ioctls: 0,
+    };
+    if unsafe {
+        libc::ioctl(
+            fd as libc::c_int,
+            iowr(0xAA, 0x3F, std::mem::size_of::<UffdioApi>() as u64) as libc::Ioctl,
+            &mut api,
+        )
+    } != 0
+    {
         note("no asynchronous userfaultfd write protection");
         unsafe { libc::close(fd as libc::c_int) };
         return;
     }
-    let pm = unsafe { libc::open(c"/proc/self/pagemap".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    let pm = unsafe {
+        libc::open(
+            c"/proc/self/pagemap".as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC,
+        )
+    };
     if pm < 0 {
         unsafe { libc::close(fd as libc::c_int) };
         return;
@@ -56,7 +77,14 @@ pub(crate) fn arm(addr: u64, len: u64) {
         mode: REGISTER_WP,
         ioctls: 0,
     };
-    if unsafe { libc::ioctl(fd, iowr(0xAA, 0, std::mem::size_of::<UffdioRegister>() as u64) as libc::Ioctl, &mut reg) } != 0 {
+    if unsafe {
+        libc::ioctl(
+            fd,
+            iowr(0xAA, 0, std::mem::size_of::<UffdioRegister>() as u64) as libc::Ioctl,
+            &mut reg,
+        )
+    } != 0
+    {
         let err = std::io::Error::last_os_error();
         eprintln!("platform: write watch over {addr:#x}+{len:#x} failed ({err})");
     }
@@ -64,7 +92,12 @@ pub(crate) fn arm(addr: u64, len: u64) {
 
 /// Pages of a watched reservation written since the last reset, in address order.
 /// `Ok(None)` when writes to the range are not tracked.
-pub fn written_pages(addr: Address, len: u64, max_pages: usize, reset: bool) -> Result<Option<Vec<Address>>> {
+pub fn written_pages(
+    addr: Address,
+    len: u64,
+    max_pages: usize,
+    reset: bool,
+) -> Result<Option<Vec<Address>>> {
     if max_pages == 0 || len == 0 {
         return Ok(Some(Vec::new()));
     }
@@ -75,7 +108,11 @@ pub fn written_pages(addr: Address, len: u64, max_pages: usize, reset: bool) -> 
     let mut pages = Vec::new();
     let mut at = addr.raw();
     let end = addr.raw().saturating_add(len);
-    let mut regions = [PageRegion { start: 0, end: 0, categories: 0 }; 256];
+    let mut regions = [PageRegion {
+        start: 0,
+        end: 0,
+        categories: 0,
+    }; 256];
     while at < end && pages.len() < max_pages {
         let mut arg = PmScanArg {
             size: std::mem::size_of::<PmScanArg>() as u64,
@@ -91,7 +128,8 @@ pub fn written_pages(addr: Address, len: u64, max_pages: usize, reset: bool) -> 
             category_anyof_mask: PRESENT | SWAPPED,
             return_mask: WRITTEN,
         };
-        let count = unsafe { libc::ioctl(pm, iowr(b'f' as u64, 16, arg.size) as libc::Ioctl, &mut arg) };
+        let count =
+            unsafe { libc::ioctl(pm, iowr(b'f' as u64, 16, arg.size) as libc::Ioctl, &mut arg) };
         if count < 0 {
             return Ok(None);
         }

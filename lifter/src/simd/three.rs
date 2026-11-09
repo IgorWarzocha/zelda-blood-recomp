@@ -2,9 +2,9 @@
 
 use cpu::Lop;
 
+use crate::Unsupported;
 use crate::bits::bits;
 use crate::simd::emit::{lanes, pair_idx, same, shuf, vr, vs, vu, vw};
-use crate::Unsupported;
 
 pub(crate) fn three_same(word: u32, scalar: bool) -> Result<String, Unsupported> {
     let q = bits(word, 30, 1);
@@ -247,11 +247,7 @@ fn three_same_scalar(
 ) -> Result<String, Unsupported> {
     if opc == 1 || opc == 5 {
         let op = if opc == 1 {
-            if u != 0 {
-                Lop::Uqadd
-            } else {
-                Lop::Sqadd
-            }
+            if u != 0 { Lop::Uqadd } else { Lop::Sqadd }
         } else if u != 0 {
             Lop::Uqsub
         } else {

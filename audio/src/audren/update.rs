@@ -3,13 +3,13 @@
 use std::mem::size_of;
 
 use super::{
-    revision, revision_number, voice_apply, BiquadFloat, ChannelIn, EffectIn, PoolIn, PoolOut,
-    PoolState, Renderer, SinkIn, SinkOut, UpdateHeader, VoiceIn, VoiceOut, BEHAVIOR_OUT_BYTES,
-    RENDER_INFO_OUT_BYTES,
+    BEHAVIOR_OUT_BYTES, BiquadFloat, ChannelIn, EffectIn, PoolIn, PoolOut, PoolState,
+    RENDER_INFO_OUT_BYTES, Renderer, SinkIn, SinkOut, UpdateHeader, VoiceIn, VoiceOut, revision,
+    revision_number, voice_apply,
 };
+use crate::Error;
 use crate::fx_result;
 use crate::wire_copy::{read_wire, write_wire};
-use crate::Error;
 
 const BEHAVIOR_IN: usize = 0x10;
 const PERFORMANCE_OUT: usize = 0x10;

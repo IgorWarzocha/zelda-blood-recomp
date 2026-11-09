@@ -1,5 +1,5 @@
-use super::place::{align_up, contains};
 use super::Thaw;
+use super::place::{align_up, contains};
 use crate::host::Protect;
 use crate::{Error, PAGE_SIZE};
 

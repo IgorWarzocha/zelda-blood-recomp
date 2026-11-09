@@ -1,6 +1,6 @@
 //! Interface locations and workgroup size from the SPIR-V module.
 
-use crate::types::{IoSlot, Locations, ScalarType, Stage, LOCATION_SLOTS};
+use crate::types::{IoSlot, LOCATION_SLOTS, Locations, ScalarType, Stage};
 
 pub(crate) struct Interface {
     pub inputs: Locations,
@@ -64,12 +64,20 @@ pub(crate) fn reflect_spirv(words: &[u32], stage: Stage, portable: bool) -> Inte
         } else if op == 21 && a.len() >= 3 && id < bound {
             scalar[id] = if a[2] != 0 { 1 } else { 2 };
             comps[id] = 1;
-            width[id] = if a[1] <= u8::MAX as u32 { a[1] as u8 } else { 0 };
+            width[id] = if a[1] <= u8::MAX as u32 {
+                a[1] as u8
+            } else {
+                0
+            };
             span[id] = 1;
         } else if op == 22 && a.len() >= 2 && id < bound {
             scalar[id] = 0;
             comps[id] = 1;
-            width[id] = if a[1] <= u8::MAX as u32 { a[1] as u8 } else { 0 };
+            width[id] = if a[1] <= u8::MAX as u32 {
+                a[1] as u8
+            } else {
+                0
+            };
             span[id] = 1;
         } else if op == 23 && a.len() >= 3 && id < bound && (a[1] as usize) < bound {
             let component = a[1] as usize;
@@ -83,24 +91,27 @@ pub(crate) fn reflect_spirv(words: &[u32], stage: Stage, portable: bool) -> Inte
         } else if portable && op == 30 && id < bound && posmember[id] != 0 {
             poshas[id] = 1;
             let member = posmember[id] as usize;
-            if member < a.len() && (a[member] as usize) < bound && posdesc[a[member] as usize] == 1 {
+            if member < a.len() && (a[member] as usize) < bound && posdesc[a[member] as usize] == 1
+            {
                 posdesc[id] = 2;
             }
         } else if op == 43 && a.len() >= 3 && (a[0] as usize) < bound && (a[1] as usize) < bound {
             let ty = a[0] as usize;
             let value = a[2];
             let signed_ok = scalar[ty] == 2 || value >> 31 == 0;
-            let wide_ok = a.len() >= 4 && (scalar[ty] == 2 || a[3] >> 31 == 0) && (value != 0 || a[3] != 0);
+            let wide_ok =
+                a.len() >= 4 && (scalar[ty] == 2 || a[3] >> 31 == 0) && (value != 0 || a[3] != 0);
             if scalar[ty] != 0
                 && comps[ty] == 1
                 && ((width[ty] == 32 && a.len() == 3 && value != 0 && signed_ok)
                     || (width[ty] == 64 && a.len() == 4 && wide_ok))
             {
-                length[a[1] as usize] = if (width[ty] == 64 && a.get(3).copied().unwrap_or(0) != 0) || value > 32 {
-                    32
-                } else {
-                    value as u8
-                };
+                length[a[1] as usize] =
+                    if (width[ty] == 64 && a.get(3).copied().unwrap_or(0) != 0) || value > 32 {
+                        32
+                    } else {
+                        value as u8
+                    };
             }
         } else if op == 28 && a.len() >= 3 && id < bound && (a[1] as usize) < bound {
             let element = a[1] as usize;
@@ -114,7 +125,10 @@ pub(crate) fn reflect_spirv(words: &[u32], stage: Stage, portable: bool) -> Inte
             }
             if portable {
                 poshas[id] = poshas[element];
-                if (a[2] as usize) < bound && length[a[2] as usize] == 3 && matches!(posdesc[element], 1 | 2) {
+                if (a[2] as usize) < bound
+                    && length[a[2] as usize] == 3
+                    && matches!(posdesc[element], 1 | 2)
+                {
                     posdesc[id] = posdesc[element].saturating_mul(4);
                 }
             }
@@ -143,7 +157,12 @@ pub(crate) fn reflect_spirv(words: &[u32], stage: Stage, portable: bool) -> Inte
                     }
                 }
             }
-            if matches!(storage, 1 | 3) && var < bound && ty < bound && loc[var] > 0 && loc[var] <= 32 {
+            if matches!(storage, 1 | 3)
+                && var < bound
+                && ty < bound
+                && loc[var] > 0
+                && loc[var] <= 32
+            {
                 let location = loc[var] as usize - 1;
                 let pointed = pointee.get(ty).copied().unwrap_or(0) as usize;
                 let pointed = if pointed < bound { pointed } else { 0 };
@@ -153,7 +172,11 @@ pub(crate) fn reflect_spirv(words: &[u32], stage: Stage, portable: bool) -> Inte
                         2 => ScalarType::Uint,
                         _ => ScalarType::Float,
                     },
-                    comps: if comps[pointed] == 0 { 4 } else { comps[pointed] },
+                    comps: if comps[pointed] == 0 {
+                        4
+                    } else {
+                        comps[pointed]
+                    },
                     packed: packed[var],
                     scalar_bits: width[pointed],
                 };
@@ -164,14 +187,19 @@ pub(crate) fn reflect_spirv(words: &[u32], stage: Stage, portable: bool) -> Inte
                     } else {
                         slots != 1 || element_span[pointed] != 0
                     };
-                    let mask = if storage == 1 { interface.inputs.mask } else { interface.outputs.mask };
+                    let mask = if storage == 1 {
+                        interface.inputs.mask
+                    } else {
+                        interface.outputs.mask
+                    };
                     if bad_span || mask & (1 << location) != 0 {
                         interface.geometry_position |= 4;
                     }
                 }
                 if slots != 0
                     && element_span[pointed] != 0
-                    && ((storage == 1 && stage == Stage::Geometry) || (storage == 3 && stage == Stage::Mesh))
+                    && ((storage == 1 && stage == Stage::Geometry)
+                        || (storage == 3 && stage == Stage::Mesh))
                 {
                     slots = element_span[pointed] as u32;
                 }
@@ -194,4 +222,3 @@ pub(crate) fn reflect_spirv(words: &[u32], stage: Stage, portable: bool) -> Inte
     }
     interface
 }
-

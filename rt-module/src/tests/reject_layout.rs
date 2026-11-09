@@ -1,5 +1,5 @@
-use super::{entry, Scratch};
-use crate::{LoadError, ModuleName, RelocationBindings, ADDRESS_LIMIT, BASE_ALIGN, FIRST_BASE};
+use super::{Scratch, entry};
+use crate::{ADDRESS_LIMIT, BASE_ALIGN, FIRST_BASE, LoadError, ModuleName, RelocationBindings};
 
 fn load(layout: &[crate::LayoutEntry]) -> Result<Vec<crate::LoadedModule>, LoadError> {
     let scratch = Scratch::new("layout");

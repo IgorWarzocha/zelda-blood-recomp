@@ -3,8 +3,8 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use super::{futex, Mutex};
-use crate::{os, Result};
+use super::{Mutex, futex};
+use crate::{Result, os};
 
 /// Sequence number in the first 32 bits.
 #[derive(Debug)]
@@ -20,7 +20,9 @@ impl Default for Cond {
 
 impl Cond {
     pub const fn new() -> Self {
-        Self { seq: AtomicU32::new(0) }
+        Self {
+            seq: AtomicU32::new(0),
+        }
     }
 
     /// `mutex` is held exclusively.

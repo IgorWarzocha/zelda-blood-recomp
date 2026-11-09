@@ -42,6 +42,10 @@ impl Built {
     }
 
     pub(crate) fn pointer_count(&self) -> u32 {
-        if self.pointer_bad { 255 } else { self.pointer_offsets.len() as u32 }
+        if self.pointer_bad {
+            255
+        } else {
+            self.pointer_offsets.len() as u32
+        }
     }
 }

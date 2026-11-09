@@ -1,11 +1,11 @@
 //! Write the merged sample back as script lines.
 
-use std::io::{Write, BufWriter};
 use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::sync::{Mutex, OnceLock};
 
-use super::button_name;
 use super::Clock;
+use super::button_name;
 use crate::map::{Action, NpadButtons, Stick};
 
 const STEP: i32 = 2048;
@@ -32,13 +32,20 @@ pub fn apply(buttons: NpadButtons, left: Stick, right: Stick, clock: Clock) {
 
 pub fn flush_open() {
     let mut record = lock();
-    let clock = Clock { frames: 0, ticks: record.last_ticks.saturating_add(1), world_us: record.last_world };
+    let clock = Clock {
+        frames: 0,
+        ticks: record.last_ticks.saturating_add(1),
+        world_us: record.last_world,
+    };
     record.flush_held(clock);
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Record> {
     static RECORD: OnceLock<Mutex<Record>> = OnceLock::new();
-    RECORD.get_or_init(|| Mutex::new(Record::new())).lock().unwrap_or_else(|err| err.into_inner())
+    RECORD
+        .get_or_init(|| Mutex::new(Record::new()))
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
 }
 
 impl Record {
@@ -58,11 +65,16 @@ impl Record {
 
     fn opened(&mut self) -> bool {
         self.on = true;
-        let Some(path) = crate::envset::get("INPUT_RECORD") else { return false };
+        let Some(path) = crate::envset::get("INPUT_RECORD") else {
+            return false;
+        };
         match File::create(&path) {
             Ok(file) => {
                 let mut writer = BufWriter::new(file);
-                let _ = writeln!(writer, "# Recorded input (TOTK_INPUT_RECORD); frame = 60 Hz ticks of game time, @ms = world clock.");
+                let _ = writeln!(
+                    writer,
+                    "# Recorded input (TOTK_INPUT_RECORD); frame = 60 Hz ticks of game time, @ms = world clock."
+                );
                 self.file = Some(writer);
                 eprintln!("input: recording to {path}");
                 register_exit();
@@ -92,7 +104,12 @@ impl Record {
         }
         for index in 0..16 {
             if self.down[index] != 0 {
-                self.line(self.down[index] - 1, -1, clock.with_world(-1), button_name(index));
+                self.line(
+                    self.down[index] - 1,
+                    -1,
+                    clock.with_world(-1),
+                    button_name(index),
+                );
                 self.down[index] = clock.ticks + 1;
                 self.down_world[index] = clock.world_us;
             }
@@ -108,13 +125,20 @@ impl Record {
 
     fn buttons(&mut self, buttons: NpadButtons, clock: Clock) {
         for index in 0..16 {
-            let Some(action) = Action::from_raw(index as u8) else { continue };
+            let Some(action) = Action::from_raw(index as u8) else {
+                continue;
+            };
             let held = buttons.contains(action);
             if held && self.down[index] == 0 {
                 self.down[index] = clock.ticks + 1;
                 self.down_world[index] = clock.world_us;
             } else if !held && self.down[index] != 0 {
-                self.line(self.down[index] - 1, self.down_world[index], clock, button_name(index));
+                self.line(
+                    self.down[index] - 1,
+                    self.down_world[index],
+                    clock,
+                    button_name(index),
+                );
                 self.down[index] = 0;
             }
         }
@@ -144,14 +168,24 @@ impl Record {
     fn finish_stick(&mut self, side: usize, clock: Clock) {
         let stick = self.stick[side];
         let name = if side == 0 { "LSTICK" } else { "RSTICK" };
-        self.line(self.stick_from[side] - 1, self.stick_world[side], clock, &format!("{name} {} {}", stick.x, stick.y));
+        self.line(
+            self.stick_from[side] - 1,
+            self.stick_world[side],
+            clock,
+            &format!("{name} {} {}", stick.x, stick.y),
+        );
         self.stick_from[side] = 0;
     }
 
     fn flush_held(&mut self, clock: Clock) {
         for index in 0..16 {
             if self.down[index] != 0 {
-                self.line(self.down[index] - 1, self.down_world[index], clock, button_name(index));
+                self.line(
+                    self.down[index] - 1,
+                    self.down_world[index],
+                    clock,
+                    button_name(index),
+                );
                 self.down[index] = 0;
             }
         }
@@ -166,12 +200,27 @@ impl Record {
     }
 
     fn line(&mut self, from: u64, from_world: i64, clock: Clock, what: &str) {
-        let Some(file) = self.file.as_mut() else { return };
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
         if from_world >= 0 && clock.world_us >= from_world {
-            let hold = if clock.world_us > from_world { clock.world_us - from_world } else { 1000 };
-            let _ = writeln!(file, "@{:.1} {what} {:.1}", from_world as f64 / 1000.0, hold as f64 / 1000.0);
+            let hold = if clock.world_us > from_world {
+                clock.world_us - from_world
+            } else {
+                1000
+            };
+            let _ = writeln!(
+                file,
+                "@{:.1} {what} {:.1}",
+                from_world as f64 / 1000.0,
+                hold as f64 / 1000.0
+            );
         } else {
-            let hold = if clock.ticks > from { clock.ticks - from } else { 1 };
+            let hold = if clock.ticks > from {
+                clock.ticks - from
+            } else {
+                1
+            };
             let _ = writeln!(file, "{from} {what} {hold}");
         }
         let _ = file.flush();
@@ -194,7 +243,11 @@ fn register_exit() {
         unsafe extern "C" {
             fn atexit(cb: unsafe extern "C" fn()) -> i32;
         }
-        unsafe extern "C" fn flush() { flush_open(); }
-        unsafe { atexit(flush); }
+        unsafe extern "C" fn flush() {
+            flush_open();
+        }
+        unsafe {
+            atexit(flush);
+        }
     });
 }

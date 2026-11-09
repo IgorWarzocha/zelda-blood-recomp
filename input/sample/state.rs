@@ -2,7 +2,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use crate::map::{configure, ChordLatch, InputMap, KeyId, PadLayout, Stick, KEY_COUNT, PAD_COUNT};
+use crate::map::{ChordLatch, InputMap, KEY_COUNT, KeyId, PAD_COUNT, PadLayout, Stick, configure};
 
 pub struct Merge {
     pub map: InputMap,
@@ -48,8 +48,12 @@ impl Merge {
     pub fn refresh_binds(&mut self) {
         let mut text = String::new();
         for raw in 0..crate::map::Action::COUNT as u8 {
-            let Some(action) = crate::map::Action::from_raw(raw) else { continue };
-            let Some(name) = crate::map::action_name(action) else { continue };
+            let Some(action) = crate::map::Action::from_raw(raw) else {
+                continue;
+            };
+            let Some(name) = crate::map::action_name(action) else {
+                continue;
+            };
             text.push_str(&crate::envset::get(&format!("BIND_{name}")).unwrap_or_default());
             text.push('\n');
         }
@@ -62,11 +66,20 @@ impl Merge {
 
 pub fn lock() -> std::sync::MutexGuard<'static, Merge> {
     static MERGE: OnceLock<Mutex<Merge>> = OnceLock::new();
-    MERGE.get_or_init(|| Mutex::new(Merge::new())).lock().unwrap_or_else(|err| err.into_inner())
+    MERGE
+        .get_or_init(|| Mutex::new(Merge::new()))
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
 }
 
 pub fn ignore_mouse(state: &mut Merge, down: &mut [bool; KEY_COUNT], captured: bool) {
-    for key in [KeyId::MOUSE_L, KeyId::MOUSE_R, KeyId::MOUSE_M, KeyId::MOUSE_X1, KeyId::MOUSE_X2] {
+    for key in [
+        KeyId::MOUSE_L,
+        KeyId::MOUSE_R,
+        KeyId::MOUSE_M,
+        KeyId::MOUSE_X1,
+        KeyId::MOUSE_X2,
+    ] {
         let index = key.index();
         if captured && !state.was_captured {
             state.mouse_ignore[index] = down[index];

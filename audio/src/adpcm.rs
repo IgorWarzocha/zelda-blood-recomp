@@ -3,9 +3,9 @@
 //! History crosses samples. A new buffer restarts from its context, or from the
 //! frame boundary with the history already carried. `adpcm_next` in `audio_mixer.c`.
 
+use crate::Error;
 use crate::audren::WaveBuffer;
 use crate::guest::GuestMemory;
-use crate::Error;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Cursor {

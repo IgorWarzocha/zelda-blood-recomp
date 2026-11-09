@@ -1,5 +1,5 @@
-use super::support::{barrier, guest, record, with_control, Mem};
-use crate::command::{CommandBuffer, MemoryKind, MIN_COMMAND_MEMORY, MIN_CONTROL_MEMORY};
+use super::support::{Mem, barrier, guest, record, with_control};
+use crate::command::{CommandBuffer, MIN_COMMAND_MEMORY, MIN_CONTROL_MEMORY, MemoryKind};
 use crate::record::{Body, CommandHandle, Error, Operand};
 use crate::recording::Recordings;
 

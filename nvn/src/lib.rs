@@ -21,10 +21,10 @@ pub mod record;
 pub mod recording;
 
 pub use command::{
-    CommandBuffer, MemoryKind, MemoryRequest, CONTROL_PER_RECORDING, MIN_COMMAND_MEMORY,
-    MIN_CONTROL_MEMORY,
+    CONTROL_PER_RECORDING, CommandBuffer, MIN_COMMAND_MEMORY, MIN_CONTROL_MEMORY, MemoryKind,
+    MemoryRequest,
 };
 pub use record::{
-    encoded_len, Body, CommandHandle, Error as RecordError, GuestAddr, Op, SyncState, SYNC_MAGIC,
+    Body, CommandHandle, Error as RecordError, GuestAddr, Op, SYNC_MAGIC, SyncState, encoded_len,
 };
 pub use recording::{Recordings, SubmitIo};

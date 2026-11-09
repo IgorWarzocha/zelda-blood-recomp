@@ -154,11 +154,7 @@ fn div_call(cpu: *mut cpu::Cpu, expr: &str) -> Option<Option<u64>> {
 }
 
 fn div_u(left: u64, right: u64) -> u64 {
-    if right == 0 {
-        0
-    } else {
-        left / right
-    }
+    if right == 0 { 0 } else { left / right }
 }
 
 fn div_s64(left: u64, right: u64) -> u64 {

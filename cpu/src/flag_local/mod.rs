@@ -1,8 +1,8 @@
 //! Function-local NZCV helpers (`fsub`, `fadd`, `flogic`, `fc_*`, `fnz_*`, `adc*f`).
 
 use crate::flags::{
-    adcs_flags32, adcs_flags64, add_flags32, add_flags64, logic_flags32, logic_flags64,
-    sub_flags32, sub_flags64, Cond, Flags,
+    Cond, Flags, adcs_flags32, adcs_flags64, add_flags32, add_flags64, logic_flags32,
+    logic_flags64, sub_flags32, sub_flags64,
 };
 
 pub const fn adc64f(cin: bool, a: u64, b: u64) -> u64 {

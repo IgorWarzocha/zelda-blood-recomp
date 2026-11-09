@@ -5,11 +5,11 @@ use std::os::unix::fs::FileExt;
 
 use crate::{CallError, FsResult, Handle, HandleClass, HostFault, OpenMode};
 
+use super::RomFs;
 use super::manifest::same_identity;
-use crate::disk;
 use super::overlay::{self, find_added};
 use super::path::file_relative;
-use super::RomFs;
+use crate::disk;
 
 pub(crate) struct OpenRom {
     size: u64,

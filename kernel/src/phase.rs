@@ -26,11 +26,19 @@ pub(crate) struct Finish {
 
 impl Finish {
     pub(crate) const fn empty() -> Self {
-        Self { x0: None, x1: None, x2: None }
+        Self {
+            x0: None,
+            x1: None,
+            x2: None,
+        }
     }
 
     pub(crate) const fn x0(value: u64) -> Self {
-        Self { x0: Some(value), x1: None, x2: None }
+        Self {
+            x0: Some(value),
+            x1: None,
+            x2: None,
+        }
     }
 }
 
@@ -41,7 +49,10 @@ pub(crate) enum After {
     Finish(Finish),
     /// `WaitSynchronization` woke with this `block` result.
     Sync(u32),
-    Deferred { imm: u32, regs: Registers },
+    Deferred {
+        imm: u32,
+        regs: Registers,
+    },
 }
 
 #[derive(Clone, Debug)]

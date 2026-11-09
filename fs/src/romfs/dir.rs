@@ -4,8 +4,8 @@ use crate::{
     CallError, DirectoryEntry, DirectoryMode, EntryKind, FsResult, Handle, HandleClass, HostFault,
 };
 
-use super::path::file_relative;
 use super::RomFs;
+use super::path::file_relative;
 
 pub(crate) struct RomDir {
     entries: Vec<DirectoryEntry>,

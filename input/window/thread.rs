@@ -3,8 +3,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sdl3_sys::events::{SDL_Event, SDL_RegisterEvents, SDL_WaitEventTimeout};
-use sdl3_sys::hints::{SDL_SetHint, SDL_HINT_APP_ID, SDL_HINT_VIDEO_ALLOW_SCREENSAVER};
-use sdl3_sys::init::{SDL_Init, SDL_INIT_VIDEO};
+use sdl3_sys::hints::{SDL_HINT_APP_ID, SDL_HINT_VIDEO_ALLOW_SCREENSAVER, SDL_SetHint};
+use sdl3_sys::init::{SDL_INIT_VIDEO, SDL_Init};
 use sdl3_sys::version::{
     SDL_GetVersion, SDL_VERSIONNUM_MAJOR, SDL_VERSIONNUM_MICRO, SDL_VERSIONNUM_MINOR,
 };

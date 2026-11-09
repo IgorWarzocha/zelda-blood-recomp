@@ -23,8 +23,14 @@ pub fn from_parts(
     west_seconds: i64,
     local: LocalCivil,
 ) -> ClockSnapshot {
-    let steady = SteadyClockTimePoint { value: steady_s, source };
-    let context = SystemClockContext { offset: unix_s - steady_s, point: steady };
+    let steady = SteadyClockTimePoint {
+        value: steady_s,
+        source,
+    };
+    let context = SystemClockContext {
+        offset: unix_s - steady_s,
+        point: steady,
+    };
     ClockSnapshot {
         user: context,
         network: context,

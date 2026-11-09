@@ -1,7 +1,7 @@
 use super::place::align_up;
-use super::{Module, HEAP_QUANTUM};
+use super::{HEAP_QUANTUM, Module};
 use crate::host::Protect;
-use crate::{Error, GuestAddr, MemoryAttr, ModuleImage, Permission, SvcResult, PAGE_SIZE};
+use crate::{Error, GuestAddr, MemoryAttr, ModuleImage, PAGE_SIZE, Permission, SvcResult};
 
 impl super::AddressSpace {
     /// Publish loader records (`RtLoaded`). Call after [`Self::reserve`] and

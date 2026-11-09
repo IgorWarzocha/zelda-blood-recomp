@@ -158,7 +158,6 @@ impl Svc {
     pub const fn imm(self) -> u32 {
         self as u32
     }
-
 }
 
 pub fn known() -> &'static [Svc] {

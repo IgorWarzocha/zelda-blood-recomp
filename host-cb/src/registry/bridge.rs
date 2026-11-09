@@ -1,7 +1,7 @@
 //! `rt_call` and `rt_original`.
 
 use super::HostRegistry;
-use crate::addr::{slot_index, GuestAddr};
+use crate::addr::{GuestAddr, slot_index};
 use crate::args::CallArgs;
 use crate::error::Error;
 use cpu::Cpu;
@@ -59,8 +59,8 @@ impl HostRegistry {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{fresh_cpu, nop};
     use super::super::HostRegistry;
+    use super::super::testing::{fresh_cpu, nop};
     use crate::addr::GuestAddr;
     use crate::args::CallArgs;
     use crate::error::Error;

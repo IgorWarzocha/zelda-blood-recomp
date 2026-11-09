@@ -20,13 +20,14 @@ pub mod system;
 pub use error::Error;
 pub use hipc::HipcKind;
 pub use message::{
-    read_arg, write_out, Buffer, BufferList, Handle, HandleList, Request, Response, IPC_MAX_BUF,
-    IPC_MAX_HANDLES, IPC_MSG_BYTES,
+    Buffer, BufferList, Handle, HandleList, IPC_MAX_BUF, IPC_MAX_HANDLES, IPC_MSG_BYTES, Request,
+    Response, read_arg, write_out,
 };
-pub use name::{ServiceName, PORT_NAME_LEN, SERVICE_NAME_LEN, SM_PORT};
+pub use name::{PORT_NAME_LEN, SERVICE_NAME_LEN, SM_PORT, ServiceName};
 pub use result::ResultCode;
 pub use session::{
-    lookup_service, session_new, session_release, sessions_live, sessions_released, Domain,
-    DomainObject, Handler, Session, TransferMemory, DOMAIN_OBJECTS, SVC_CONNECT_TO_NAMED_PORT,
+    DOMAIN_OBJECTS, Domain, DomainObject, Handler, SVC_CONNECT_TO_NAMED_PORT,
     SVC_CREATE_TRANSFER_MEMORY, SVC_SEND_SYNC_REQUEST, SVC_SEND_SYNC_REQUEST_WITH_USER_BUFFER,
+    Session, TransferMemory, lookup_service, session_new, session_release, sessions_live,
+    sessions_released,
 };

@@ -3,10 +3,10 @@
 use crate::disk::{self, NodeKind};
 use crate::{CallError, HostFault};
 
-use super::backup::rotate_backup;
-use super::swap::{swap_in, SwapStatus};
-use super::SaveTransaction;
 use super::MOVE_TRIES;
+use super::SaveTransaction;
+use super::backup::rotate_backup;
+use super::swap::{SwapStatus, swap_in};
 
 /// What startup did with a journal left behind by a crash.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

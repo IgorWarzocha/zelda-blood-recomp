@@ -5,7 +5,7 @@ mod parse;
 mod play;
 mod record;
 
-use crate::map::{action_from_name, action_name, Action};
+use crate::map::{Action, action_from_name, action_name};
 
 pub use play::Script;
 pub use record::{apply as record, flush_open as flush_record};
@@ -25,5 +25,9 @@ pub(super) fn action_of(name: &str) -> Option<Action> {
 }
 
 pub(super) fn button_name(index: usize) -> &'static str {
-    u8::try_from(index).ok().and_then(Action::from_raw).and_then(action_name).unwrap_or("A")
+    u8::try_from(index)
+        .ok()
+        .and_then(Action::from_raw)
+        .and_then(action_name)
+        .unwrap_or("A")
 }

@@ -15,7 +15,11 @@ pub(crate) struct Lowerer {
 
 impl Lowerer {
     pub(crate) fn new(executable: PathBuf) -> Self {
-        Self { executable, child: None, pending: Vec::new() }
+        Self {
+            executable,
+            child: None,
+            pending: Vec::new(),
+        }
     }
 
     pub(crate) fn exchange(&mut self, line: &str) -> Result<String, ()> {

@@ -21,7 +21,9 @@ pub struct Opus {
 
 impl Opus {
     pub fn install() -> Self {
-        Self { decoders: Vec::new() }
+        Self {
+            decoders: Vec::new(),
+        }
     }
 
     pub fn work_size(rate: i32, channels: i32) -> u64 {
@@ -32,18 +34,32 @@ impl Opus {
         if guest == 0 || !valid(rate, channels) || size < WORK_SIZE {
             return INVALID;
         }
-        if let Some(found) = self.decoders.iter_mut().find(|decoder| decoder.guest == guest) {
+        if let Some(found) = self
+            .decoders
+            .iter_mut()
+            .find(|decoder| decoder.guest == guest)
+        {
             found.rate = rate;
             found.channels = channels;
         } else {
-            self.decoders.push(Decoder { guest, rate, channels });
+            self.decoders.push(Decoder {
+                guest,
+                rate,
+                channels,
+            });
         }
         ResultCode::OK
     }
 
     pub fn finalize(&mut self, guest: u64) -> Result<(), Error> {
-        let Some(index) = self.decoders.iter().position(|decoder| decoder.guest == guest) else {
-            return Err(Error::Fatal("nn::codec::FinalizeHardwareOpusDecoder: unknown decoder"));
+        let Some(index) = self
+            .decoders
+            .iter()
+            .position(|decoder| decoder.guest == guest)
+        else {
+            return Err(Error::Fatal(
+                "nn::codec::FinalizeHardwareOpusDecoder: unknown decoder",
+            ));
         };
         self.decoders.remove(index);
         Ok(())
@@ -54,7 +70,9 @@ impl Opus {
     }
 
     pub fn channel_count(&self, guest: u64) -> Result<i32, Error> {
-        Ok(self.get(guest, "GetHardwareOpusDecoderChannelCount")?.channels)
+        Ok(self
+            .get(guest, "GetHardwareOpusDecoderChannelCount")?
+            .channels)
     }
 
     /// Reset succeeds when the decoder exists. libopus `OPUS_RESET_STATE` is that path.
@@ -64,7 +82,10 @@ impl Opus {
     }
 
     fn get(&self, guest: u64, function: &'static str) -> Result<&Decoder, Error> {
-        self.decoders.iter().find(|decoder| decoder.guest == guest).ok_or(Error::Fatal(function))
+        self.decoders
+            .iter()
+            .find(|decoder| decoder.guest == guest)
+            .ok_or(Error::Fatal(function))
     }
 }
 
@@ -91,7 +112,9 @@ pub fn begin_decode<'a>(
     samples_present: bool,
     out_size: u64,
 ) -> Result<Prepared<'a>, DecodeError> {
-    let Some(input) = input else { return Err(DecodeError::Invalid) };
+    let Some(input) = input else {
+        return Err(DecodeError::Invalid);
+    };
     if !consumed_present || !samples_present || !out_present || input.len() < 8 {
         return Err(DecodeError::Invalid);
     }
@@ -116,7 +139,11 @@ pub fn begin_decode<'a>(
 
 /// Maps `opus_decode`'s return onto the C result. `got < 0` is invalid.
 pub fn finish_decode(payload_len: u32, got: i32) -> Result<(u64, i32), ResultCode> {
-    if got < 0 { Err(INVALID) } else { Ok((8 + u64::from(payload_len), got)) }
+    if got < 0 {
+        Err(INVALID)
+    } else {
+        Ok((8 + u64::from(payload_len), got))
+    }
 }
 
 fn valid(rate: i32, channels: i32) -> bool {

@@ -1,5 +1,5 @@
-use super::support::{fixture, pattern, MIB};
-use crate::{info_id, GuestAddr, MemoryAttr, MemoryState, Permission, SvcResult, PAGE_SIZE};
+use super::support::{MIB, fixture, pattern};
+use crate::{GuestAddr, MemoryAttr, MemoryState, PAGE_SIZE, Permission, SvcResult, info_id};
 
 #[test]
 fn map_read_and_write_use_the_host_address() {

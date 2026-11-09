@@ -52,7 +52,11 @@ pub(crate) fn mesh_control(control: &[u8]) -> Result<Option<MeshRaw>, ()> {
         || raw.payload_words == 0
         || raw.payload_words > 511 * 32
         || !matches!(raw.topology, 0 | 1 | 4)
-        || (raw.stage == 7 && (raw.max_vertices == 0 || raw.max_vertices > 511 || raw.max_primitives == 0 || raw.max_primitives > 1023))
+        || (raw.stage == 7
+            && (raw.max_vertices == 0
+                || raw.max_vertices > 511
+                || raw.max_primitives == 0
+                || raw.max_primitives > 1023))
         || raw.task_threads > 63
         || raw.passed_words > raw.payload_words
         || raw.local_words != raw.payload_words
@@ -63,7 +67,11 @@ pub(crate) fn mesh_control(control: &[u8]) -> Result<Option<MeshRaw>, ()> {
         } else {
             raw.task_identity != 0 || raw.passed_words != 0 || raw.payload_words != 32
         })
-        || (raw.stage == 6 && (raw.task_threads != raw.threads || raw.task_threads == 0 || raw.max_vertices != 0 || raw.max_primitives != 0))
+        || (raw.stage == 6
+            && (raw.task_threads != raw.threads
+                || raw.task_threads == 0
+                || raw.max_vertices != 0
+                || raw.max_primitives != 0))
     {
         return Err(());
     }
@@ -109,13 +117,15 @@ pub(crate) fn mesh_info(stage: Stage, raw: &MeshRaw) -> MeshInfo {
             }
         }
     }
-    let words = ((raw.max_vertices + 31) / 32) * lines[0] * 32 + ((raw.max_primitives + 31) / 32) * lines[1] * 32;
+    let words = ((raw.max_vertices + 31) / 32) * lines[0] * 32
+        + ((raw.max_primitives + 31) / 32) * lines[1] * 32;
     let indices = match raw.topology {
         0 => 1,
         1 => 2,
         _ => 3,
     };
-    info.shared_bytes = 4 * ((if words == 0 { 1 } else { words }) + 4 + indices * raw.max_primitives + 1);
+    info.shared_bytes =
+        4 * ((if words == 0 { 1 } else { words }) + 4 + indices * raw.max_primitives + 1);
     info.vertex_components = components[0];
     info.primitive_components = components[1];
     info

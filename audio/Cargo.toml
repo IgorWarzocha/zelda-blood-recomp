@@ -1,8 +1,8 @@
 [package]
 name = "audio"
 version = "0.0.0"
-edition = "2021"
-rust-version = "1.85"
+edition.workspace = true
+rust-version.workspace = true
 publish = false
 license = "GPL-3.0-or-later"
 description = "Host audio renderer, playback, capture, effects, and movie decoders."

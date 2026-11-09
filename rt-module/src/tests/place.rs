@@ -1,5 +1,5 @@
 use super::linked::{self, Rel, Spec, Sym};
-use super::{entry, load_one, qword, Scratch};
+use super::{Scratch, entry, load_one, qword};
 use crate::{GuestAddr, ModuleName, RelocationBindings};
 
 const ADRP: u32 = 0xB000_0001;

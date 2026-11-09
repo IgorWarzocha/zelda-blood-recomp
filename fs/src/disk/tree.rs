@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use super::meta::{kind, list_dir, NodeKind};
+use super::meta::{NodeKind, kind, list_dir};
 
 /// Busy rename. Linux `EBUSY` is retried. Other errors return at once.
 pub(crate) fn move_dir(from: &Path, to: &Path, tries: u32) -> io::Result<()> {

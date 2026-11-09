@@ -1,11 +1,11 @@
 //! One mix's effects, in `order`. Inline kinds follow `mix_effects` in `audio_mixer.c`.
 
-use crate::audren::{EffectIn, MixIn, MIX_BUSES};
+use crate::Error;
+use crate::audren::{EffectIn, MIX_BUSES, MixIn};
 use crate::fx_limit;
 use crate::fx_state::EffectSlot;
 use crate::guest::GuestMemory;
 use crate::wire_read::f32_at;
-use crate::Error;
 
 pub fn apply(
     buf: &mut [f32],

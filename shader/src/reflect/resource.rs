@@ -1,20 +1,26 @@
 //! Descriptor records built from `cbufs`, `sbufs`, `textures`, and `images`.
 
+use super::built::Built;
 use super::c0::c0_part;
 use super::json::{json_int, json_key, json_str, json_uint};
-use super::built::Built;
 use super::native::{native_source, native_word_code, pointer_offsets};
-use super::scan::{member, token_end, Member};
+use super::scan::{Member, member, token_end};
 use crate::request::FMT_NAMES;
 use crate::types::{
-    C0Layout, Resource, Stage, SSBO_GUARDED, STORAGE_CANDIDATES_MAX, STORAGE_CANDIDATES_VERSION, STORAGE_POINTER_DEPTH,
+    C0Layout, Resource, SSBO_GUARDED, STORAGE_CANDIDATES_MAX, STORAGE_CANDIDATES_VERSION,
+    STORAGE_POINTER_DEPTH, Stage,
 };
 
 pub(crate) fn finish(built: Vec<Built>) -> Vec<Resource> {
     built.into_iter().map(Built::into_resource).collect()
 }
 
-pub(crate) fn add_res(kind: usize, object: &[u8], stage: Stage, c0: Option<&C0Layout>) -> Option<Built> {
+pub(crate) fn add_res(
+    kind: usize,
+    object: &[u8],
+    stage: Stage,
+    c0: Option<&C0Layout>,
+) -> Option<Built> {
     let mut built = Built {
         binding: json_int(object, "binding", 0) as u16,
         slot: -1,
@@ -44,7 +50,11 @@ pub(crate) fn add_res(kind: usize, object: &[u8], stage: Stage, c0: Option<&C0La
             }
             if let Member::At(map) = member(object, "native_map") {
                 built.native_table = 255;
-                if built.slot == -1 && built.flags == 0 && !built.pointer_bad && built.pointer_offsets.is_empty() {
+                if built.slot == -1
+                    && built.flags == 0
+                    && !built.pointer_bad
+                    && built.pointer_offsets.is_empty()
+                {
                     if let Some((handle, slot)) = native_source(stage, map) {
                         built.cbuf_slot = 0;
                         built.handle = handle;
@@ -65,7 +75,11 @@ pub(crate) fn add_res(kind: usize, object: &[u8], stage: Stage, c0: Option<&C0La
                     && off < end
                     && (off - ub) % 16 == 0
                 {
-                    let bytes = if off < sb { 0x210 + (off - ub) } else { 0x310 + (off - sb) };
+                    let bytes = if off < sb {
+                        0x210 + (off - ub)
+                    } else {
+                        0x310 + (off - sb)
+                    };
                     built.handle = (bytes / 4) as u16;
                 }
             }
@@ -88,7 +102,11 @@ pub(crate) fn add_res(kind: usize, object: &[u8], stage: Stage, c0: Option<&C0La
         let source = native_source(stage, table);
         let array = json_uint(object, "array");
         let word = source.and_then(|(handle, slot)| {
-            let mut view = Built { handle, slot, ..blank_view() };
+            let mut view = Built {
+                handle,
+                slot,
+                ..blank_view()
+            };
             if !native_word_code(&mut view, table) {
                 return None;
             }
@@ -128,7 +146,11 @@ pub(crate) fn add_res(kind: usize, object: &[u8], stage: Stage, c0: Option<&C0La
             let bytes = (handle & 0x3fff) * 4;
             let part = if kind == 3 { 4 } else { 3 };
             let at = c0_part(layout, part) as i64;
-            let n = if kind == 3 { layout.images } else { layout.textures } as i64;
+            let n = if kind == 3 {
+                layout.images
+            } else {
+                layout.textures
+            } as i64;
             built.slot = if bytes >= at && bytes < at + 8 * n && (bytes - at) % 8 == 0 {
                 ((bytes - at) / 8) as i16
             } else {
@@ -165,23 +187,42 @@ pub(crate) fn handle_slot(kind: usize, cbuf_slot: i64, handle: i64, separate: bo
     }
     let bytes = (handle & 0x3fff) * 4;
     if kind == 3 {
-        return if (0x120..0x168).contains(&bytes) { ((bytes - 0x120) / 8) as i16 } else { -1 };
+        return if (0x120..0x168).contains(&bytes) {
+            ((bytes - 0x120) / 8) as i16
+        } else {
+            -1
+        };
     }
     if separate {
-        return if (0x168..0x568).contains(&bytes) { ((bytes - 0x168) / 8) as i16 } else { -1 };
+        return if (0x168..0x568).contains(&bytes) {
+            ((bytes - 0x168) / 8) as i16
+        } else {
+            -1
+        };
     }
-    if (0x20..0x120).contains(&bytes) { ((bytes - 0x20) / 8) as i16 } else { -1 }
+    if (0x20..0x120).contains(&bytes) {
+        ((bytes - 0x20) / 8) as i16
+    } else {
+        -1
+    }
 }
 
 pub(crate) fn fmt_code(name: &str) -> u8 {
-    FMT_NAMES.iter().skip(1).position(|item| *item == name).map(|index| index as u8 + 1).unwrap_or(0)
+    FMT_NAMES
+        .iter()
+        .skip(1)
+        .position(|item| *item == name)
+        .map(|index| index as u8 + 1)
+        .unwrap_or(0)
 }
 
 pub(crate) fn check_resources(kinds: &[Vec<Built>; 4], storage_version: i32) -> Option<()> {
     let mut native_slots = 0u32;
     for kind in 2..4 {
         for resource in &kinds[kind] {
-            if resource.native_table != 0 && (resource.native_table != 1 || resource.slot < 0 || resource.slot >= 16) {
+            if resource.native_table != 0
+                && (resource.native_table != 1 || resource.slot < 0 || resource.slot >= 16)
+            {
                 return None;
             }
             if resource.native_table != 0 {
@@ -205,12 +246,16 @@ pub(crate) fn check_resources(kinds: &[Vec<Built>; 4], storage_version: i32) -> 
         }
         let pointers = resource.pointer_count();
         if pointers > STORAGE_POINTER_DEPTH as u32
-            || ((resource.flags & SSBO_GUARDED) != 0 && storage_version != STORAGE_CANDIDATES_VERSION as i32)
+            || ((resource.flags & SSBO_GUARDED) != 0
+                && storage_version != STORAGE_CANDIDATES_VERSION as i32)
         {
             return None;
         }
         if pointers != 0 {
-            if resource.slot < 0 || resource.slot as usize >= STORAGE_CANDIDATES_MAX || pointer_slots[resource.slot as usize] {
+            if resource.slot < 0
+                || resource.slot as usize >= STORAGE_CANDIDATES_MAX
+                || pointer_slots[resource.slot as usize]
+            {
                 return None;
             }
             pointer_slots[resource.slot as usize] = true;
@@ -221,4 +266,3 @@ pub(crate) fn check_resources(kinds: &[Vec<Built>; 4], storage_version: i32) -> 
     }
     Some(())
 }
-

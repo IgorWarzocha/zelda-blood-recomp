@@ -84,7 +84,9 @@ impl crate::Kernel {
         let migrate = {
             let thread = self.thread(id)?;
             id == caller
-                && thread.current_core.is_some_and(|core| !thread.affinity.allows(core))
+                && thread
+                    .current_core
+                    .is_some_and(|core| !thread.affinity.allows(core))
         };
         if migrate {
             self.core_put(id)?;

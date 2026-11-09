@@ -2,8 +2,8 @@
 
 use super::built::Built;
 use super::json::json_uint;
-use super::scan::{member, skip_ws, token_end, Member};
-use crate::types::{Stage, WordOp, STORAGE_CANDIDATES_MAX, STORAGE_POINTER_DEPTH, SSBO_GUARDED};
+use super::scan::{Member, member, skip_ws, token_end};
+use crate::types::{SSBO_GUARDED, STORAGE_CANDIDATES_MAX, STORAGE_POINTER_DEPTH, Stage, WordOp};
 
 pub(crate) fn pointer_offsets(object: &[u8], flags: u8) -> Option<Vec<u32>> {
     let Member::At(mut value) = member(object, "pointer_offsets") else {
@@ -67,7 +67,10 @@ pub(crate) fn native_source(stage: Stage, table: &[u8]) -> Option<(u16, i16)> {
         Stage::Mesh => 0x770,
         _ => return None,
     };
-    if table.first() != Some(&b'{') || json_uint(table, "version") != Some(8) || json_uint(table, "cb_slot") != Some(0) {
+    if table.first() != Some(&b'{')
+        || json_uint(table, "version") != Some(8)
+        || json_uint(table, "cb_slot") != Some(0)
+    {
         return None;
     }
     let off = json_uint(table, "cb_offset")? as i32;
@@ -185,7 +188,9 @@ pub(crate) fn native_word_code(built: &mut Built, table: &[u8]) -> bool {
             } else {
                 2
             };
-            let binary = (WordOp::Add as u32..=WordOp::Select as u32).contains(&op) || op == WordOp::Min as u32 || op == WordOp::Max as u32;
+            let binary = (WordOp::Add as u32..=WordOp::Select as u32).contains(&op)
+                || op == WordOp::Min as u32
+                || op == WordOp::Max as u32;
             if !binary || depth < args {
                 return false;
             }

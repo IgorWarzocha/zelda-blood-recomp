@@ -1,5 +1,5 @@
-use super::support::{bind_word, guest, record, sync_state, with_control, Mem};
-use crate::record::{Error, SyncState, SYNC_MAGIC};
+use super::support::{Mem, bind_word, guest, record, sync_state, with_control};
+use crate::record::{Error, SYNC_MAGIC, SyncState};
 
 #[test]
 fn sync_prepare_waits_before_it_reads_deferred_operands() {

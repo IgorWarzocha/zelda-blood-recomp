@@ -4,8 +4,8 @@ use crate::handle::HandleObject;
 use crate::id::{AffinityMask, KernelError, Priority, ThreadId};
 use crate::phase::{After, FiberRegs, Phase};
 use crate::thread::{
-    GuestThread, SchedState, ThreadPrefix, Wait, THREAD_OBJECT_BYTES, TLR_BYTES, TLR_HANDLE,
-    TLR_THREAD_OBJECT, TLS_BYTES,
+    GuestThread, SchedState, THREAD_OBJECT_BYTES, TLR_BYTES, TLR_HANDLE, TLR_THREAD_OBJECT,
+    TLS_BYTES, ThreadPrefix, Wait,
 };
 
 pub(crate) struct NewThread {
@@ -35,7 +35,8 @@ impl crate::Kernel {
         self.threads.next_id = ThreadId::from_raw(id.raw() + 1);
         let handle = self.handles.insert(HandleObject::Thread(id))?;
         self.words.write_u32(tlr + TLR_HANDLE, handle.raw());
-        self.words.write_u64(tlr + TLR_THREAD_OBJECT, tlr + TLR_BYTES);
+        self.words
+            .write_u64(tlr + TLR_THREAD_OBJECT, tlr + TLR_BYTES);
         self.threads.insert(GuestThread {
             prefix: ThreadPrefix::default(),
             handle,
@@ -60,7 +61,13 @@ impl crate::Kernel {
             fiber: None,
             exit_pending: false,
             phase: Phase::Created,
-            ctx: FiberRegs { sp: spec.stack_top, tpidr: tls, tpidrro: tlr, fpcr: 0, fpsr: 0 },
+            ctx: FiberRegs {
+                sp: spec.stack_top,
+                tpidr: tls,
+                tpidrro: tlr,
+                fpcr: 0,
+                fpsr: 0,
+            },
             after: After::None,
             ready: None,
             inflight: None,

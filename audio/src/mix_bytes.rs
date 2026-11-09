@@ -1,8 +1,8 @@
 //! Mix-section bytes. Full tables and the dirty `0xCAFEBABE` header.
 
-use crate::audren::{MixIn, MIX_BUSES};
-use crate::wire_read::{f32_at, i32_at, u32_at};
 use crate::Error;
+use crate::audren::{MIX_BUSES, MixIn};
+use crate::wire_read::{f32_at, i32_at, u32_at};
 
 const DIRTY_MAGIC: u32 = 0xcafe_babe;
 

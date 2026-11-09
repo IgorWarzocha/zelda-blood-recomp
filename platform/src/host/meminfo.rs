@@ -23,7 +23,11 @@ pub struct ProcessMemory {
 }
 
 pub fn memory_load() -> Result<MemoryLoad> {
-    let mut load = MemoryLoad { used_mb: None, total_mb: None, process_mb: None };
+    let mut load = MemoryLoad {
+        used_mb: None,
+        total_mb: None,
+        process_mb: None,
+    };
     if let Ok(text) = std::fs::read_to_string("/proc/meminfo") {
         let mut total = 0u64;
         let mut avail = 0u64;
@@ -40,7 +44,11 @@ pub fn memory_load() -> Result<MemoryLoad> {
         }
     }
     if let Ok(text) = std::fs::read_to_string("/proc/self/statm") {
-        if let Some(resident) = text.split_whitespace().nth(1).and_then(|field| field.parse::<u64>().ok()) {
+        if let Some(resident) = text
+            .split_whitespace()
+            .nth(1)
+            .and_then(|field| field.parse::<u64>().ok())
+        {
             let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
             load.process_mb = Some((resident * page >> 20) as f32);
         }
@@ -49,7 +57,11 @@ pub fn memory_load() -> Result<MemoryLoad> {
 }
 
 pub fn commit_load() -> Result<CommitLoad> {
-    let mut load = CommitLoad { process_mb: None, used_mb: None, limit_mb: None };
+    let mut load = CommitLoad {
+        process_mb: None,
+        used_mb: None,
+        limit_mb: None,
+    };
     if let Ok(text) = std::fs::read_to_string("/proc/meminfo") {
         for line in text.lines() {
             if let Some(kb) = labeled(line, "CommitLimit:") {
@@ -68,8 +80,13 @@ pub fn commit_load() -> Result<CommitLoad> {
 }
 
 pub fn process_memory() -> Result<ProcessMemory> {
-    let mut memory = ProcessMemory { resident: None, private_bytes: None };
-    let Ok(text) = std::fs::read_to_string("/proc/self/status") else { return Ok(memory) };
+    let mut memory = ProcessMemory {
+        resident: None,
+        private_bytes: None,
+    };
+    let Ok(text) = std::fs::read_to_string("/proc/self/status") else {
+        return Ok(memory);
+    };
     for line in text.lines() {
         if let Some(kb) = labeled(line, "VmRSS:") {
             memory.resident = Some(kb << 10);

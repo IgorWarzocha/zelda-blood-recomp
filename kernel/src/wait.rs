@@ -2,8 +2,8 @@
 //!
 //! `ns == 0` times out without releasing the core. Any other wait releases it first.
 
-use crate::id::{KernelError, KernelResult, ThreadId};
 use crate::id::WaitKind;
+use crate::id::{KernelError, KernelResult, ThreadId};
 use crate::phase::{After, Finish, Phase};
 use crate::thread::SchedState;
 
@@ -19,7 +19,11 @@ impl crate::Kernel {
             if thread.phase != Phase::Blocked || thread.wait.kind != kind {
                 continue;
             }
-            let field = if kind == WaitKind::Condvar { thread.wait.key } else { thread.wait.address };
+            let field = if kind == WaitKind::Condvar {
+                thread.wait.key
+            } else {
+                thread.wait.address
+            };
             if field != value {
                 continue;
             }
@@ -67,7 +71,12 @@ impl crate::Kernel {
         self.park_result(id, result)
     }
 
-    pub(crate) fn begin_wait(&mut self, id: ThreadId, kind: WaitKind, ns: i64) -> Result<WaitStart, KernelError> {
+    pub(crate) fn begin_wait(
+        &mut self,
+        id: ThreadId,
+        kind: WaitKind,
+        ns: i64,
+    ) -> Result<WaitStart, KernelError> {
         if ns == 0 {
             return Ok(WaitStart::Ready(KernelResult::Timeout.code()));
         }

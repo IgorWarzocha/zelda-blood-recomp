@@ -89,24 +89,43 @@ impl Sensors {
         self.motion_available = available;
     }
 
-    pub fn initialize_mouse(&mut self) { self.mouse_ready = true; }
-    pub fn initialize_keyboard(&mut self) { self.keyboard_ready = true; }
+    pub fn initialize_mouse(&mut self) {
+        self.mouse_ready = true;
+    }
+    pub fn initialize_keyboard(&mut self) {
+        self.keyboard_ready = true;
+    }
 
     pub fn mouse_states(&mut self, max: i32) -> Result<(u64, MouseState), Error> {
-        if max <= 0 { return Ok((0, MouseState::default())); }
+        if max <= 0 {
+            return Ok((0, MouseState::default()));
+        }
         if !self.mouse_ready {
-            return Err(Error::Fatal("nn::hid::GetMouseStates before InitializeMouse"));
+            return Err(Error::Fatal(
+                "nn::hid::GetMouseStates before InitializeMouse",
+            ));
         }
         self.sample += 1;
-        Ok((1, MouseState { sampling: self.sample, ..MouseState::default() }))
+        Ok((
+            1,
+            MouseState {
+                sampling: self.sample,
+                ..MouseState::default()
+            },
+        ))
     }
 
     pub fn keyboard_state(&mut self) -> Result<KeyboardState, Error> {
         if !self.keyboard_ready {
-            return Err(Error::Fatal("nn::hid::GetKeyboardState before InitializeKeyboard"));
+            return Err(Error::Fatal(
+                "nn::hid::GetKeyboardState before InitializeKeyboard",
+            ));
         }
         self.sample += 1;
-        Ok(KeyboardState { sampling: self.sample, ..KeyboardState::default() })
+        Ok(KeyboardState {
+            sampling: self.sample,
+            ..KeyboardState::default()
+        })
     }
 
     pub fn touch_state(&mut self) -> [u8; TOUCH_BYTES] {
@@ -118,10 +137,14 @@ impl Sensors {
 
     pub fn six_axis_handles(&self, max: i32, id: u32, style: u32) -> Result<Vec<u32>, Error> {
         if max <= 0 || id >= 8 && id != 0x10 && id != 0x20 {
-            return Err(Error::Fatal("nn::hid::GetSixAxisSensorHandles: invalid arguments"));
+            return Err(Error::Fatal(
+                "nn::hid::GetSixAxisSensorHandles: invalid arguments",
+            ));
         }
         let (base, mut count) = six_base(style);
-        if count > max as u32 { count = max as u32; }
+        if count > max as u32 {
+            count = max as u32;
+        }
         Ok((0..count).map(|k| (base | id << 8) + (k << 16)).collect())
     }
 
@@ -141,16 +164,22 @@ impl Sensors {
     }
 
     pub fn start_six_axis(&mut self, handle: u32) {
-        if self.ours(handle) { self.six_running = true; }
+        if self.ours(handle) {
+            self.six_running = true;
+        }
     }
 
     pub fn stop_six_axis(&mut self, handle: u32) {
-        if self.ours(handle) { self.six_running = false; }
+        if self.ours(handle) {
+            self.six_running = false;
+        }
     }
 
     /// Fills `max` states. At rest when the sensor is not producing samples.
     pub fn six_states(&self, max: i32, handle: u32) -> Result<Vec<MotionState>, Error> {
-        if max <= 0 { return Ok(Vec::new()); }
+        if max <= 0 {
+            return Ok(Vec::new());
+        }
         // No motion samples are stored, so a running sensor still reads at rest.
         let _running = self.six_running && self.ours(handle) && self.motion_enabled;
         Ok(vec![rest(); max as usize])
@@ -164,16 +193,27 @@ impl Sensors {
 }
 
 fn six_base(style: u32) -> (u32, u32) {
-    if style & 1 != 0 { (0x20003, 1) }
-    else if style & 2 != 0 { (0x20004, 1) }
-    else if style & 4 != 0 { (0x5, 2) }
-    else if style & 8 != 0 { (0x6, 1) }
-    else if style & 0x10 != 0 { (0x10007, 1) }
-    else if style & 0x20 != 0 { (0x20003, 1) }
-    else if style & 0xe80 != 0 { (0, 0) }
-    else if style & 0x100 != 0 { (0x20004, 1) }
-    else if style & 0x6000_0040 == 0x40 { (0x20003, 1) }
-    else { (0, 0) }
+    if style & 1 != 0 {
+        (0x20003, 1)
+    } else if style & 2 != 0 {
+        (0x20004, 1)
+    } else if style & 4 != 0 {
+        (0x5, 2)
+    } else if style & 8 != 0 {
+        (0x6, 1)
+    } else if style & 0x10 != 0 {
+        (0x10007, 1)
+    } else if style & 0x20 != 0 {
+        (0x20003, 1)
+    } else if style & 0xe80 != 0 {
+        (0, 0)
+    } else if style & 0x100 != 0 {
+        (0x20004, 1)
+    } else if style & 0x6000_0040 == 0x40 {
+        (0x20003, 1)
+    } else {
+        (0, 0)
+    }
 }
 
 #[cfg(test)]

@@ -76,21 +76,13 @@ pub const fn ror32(v: u32, r: u32) -> u32 {
 /// `udiv64`. The divisor 0 returns 0.
 #[inline]
 pub const fn udiv64(a: u64, b: u64) -> u64 {
-    if b == 0 {
-        0
-    } else {
-        a / b
-    }
+    if b == 0 { 0 } else { a / b }
 }
 
 /// `udiv32`.
 #[inline]
 pub const fn udiv32(a: u32, b: u32) -> u32 {
-    if b == 0 {
-        0
-    } else {
-        a / b
-    }
+    if b == 0 { 0 } else { a / b }
 }
 
 /// `sdiv64`. Truncates toward zero. `i64::MIN / -1` returns `i64::MIN`.

@@ -8,7 +8,7 @@ use std::os::unix::fs::FileExt;
 
 use crate::sha256::Sha256;
 
-use super::meta::{identity, DiskId};
+use super::meta::{DiskId, identity};
 
 const CHUNK: usize = 64 * 1024;
 

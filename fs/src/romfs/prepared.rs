@@ -6,11 +6,11 @@ use std::path::Path;
 
 use crate::sha256::Sha256;
 
+use super::RomFs;
 use super::error::LoadError;
 use super::index;
 use super::manifest_json::{self, Listed};
 use super::options::{IndexExpectation, LoadOptions};
-use super::RomFs;
 
 impl RomFs {
     /// Open `dir/index.json` and `dir/romfs.bin`.

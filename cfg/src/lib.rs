@@ -51,8 +51,8 @@ pub use frame_rate::{FrameLimit, FrameStep, WorldClock};
 pub use patches::{ImageWord, PatchId, PatchPage, PatchSet, PatchTable};
 pub use resolution::{Extent, FrameSizes, Resolution};
 pub use settings::{
-    ActiveSetting, Apply, DeviceProfile, Section, SettingEntry, SettingMeta, Settings,
-    DECK_DEFAULTS, ENV_ALIAS_PREFIX, ENV_PREFIX, MAX_ENTRIES,
+    ActiveSetting, Apply, DECK_DEFAULTS, DeviceProfile, ENV_ALIAS_PREFIX, ENV_PREFIX, MAX_ENTRIES,
+    Section, SettingEntry, SettingMeta, Settings,
 };
 
 pub type Result<T> = error::Result<T>;

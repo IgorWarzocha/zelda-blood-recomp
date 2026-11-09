@@ -1,8 +1,8 @@
 //! Modified immediate and the immediate expanders.
 
+use crate::Unsupported;
 use crate::bits::{bits, hx};
 use crate::simd::emit::{u128_lit, vr, vw};
-use crate::Unsupported;
 
 pub(crate) fn vfp_expand_imm(imm8: u32, n: u32) -> u64 {
     let e = if n == 32 { 8 } else { 11 };

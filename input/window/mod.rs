@@ -20,7 +20,7 @@ mod types;
 mod virtual_pad;
 
 pub use api::GameWindow;
-pub use hooks::{set_tick, Presenter};
+pub use hooks::{Presenter, set_tick};
 pub use types::{ClientSize, Focus, GraphicsPtr, PixelDensity, ProbeClick, WindowEvent};
 
 impl GameWindow {

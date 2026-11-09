@@ -1,7 +1,7 @@
 //! Input and output buffer indexes. `ov_acquire_input` through `ov_release_output`.
 
-use crate::movie::{Movie, Pending, Status, FLAG_EOS, INPUT_BUFFERS, OUTPUT_BUFFERS};
 use crate::Error;
+use crate::movie::{FLAG_EOS, INPUT_BUFFERS, Movie, OUTPUT_BUFFERS, Pending, Status};
 
 pub struct InputGrant {
     pub status: Status,

@@ -22,7 +22,9 @@ impl Nifm {
 
     pub fn proxy_setting(&self, out: Option<&mut [u8; PROXY_BYTES]>) -> Result<ResultCode, Error> {
         let Some(out) = out else {
-            return Err(Error::Fatal("nifm: GetCurrentProxySetting requires an output"));
+            return Err(Error::Fatal(
+                "nifm: GetCurrentProxySetting requires an output",
+            ));
         };
         out.fill(0);
         Ok(ResultCode::OK)

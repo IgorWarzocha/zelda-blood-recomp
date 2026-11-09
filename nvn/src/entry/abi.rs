@@ -3,7 +3,7 @@
 //! The first eight arguments sit in x0–x7, as `arg_x` does. These procedures
 //! do not read stack arguments.
 
-use guest_fn::{int_arg, IntArg};
+use guest_fn::{IntArg, int_arg};
 
 use super::error::Error;
 

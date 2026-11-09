@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 
-use crate::{os, Result};
+use crate::{Result, os};
 
 pub fn thread_id() -> Result<u32> {
     thread_local! {

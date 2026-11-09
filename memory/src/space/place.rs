@@ -4,8 +4,8 @@ use super::{
 };
 use crate::host::HostMap;
 use crate::{
-    Error, GuestAddr, GuestLayout, Phase, Range, ADDRESS_LIMIT, HOSTFN_BASE, HOSTFN_SIZE,
-    KERNEL_BASE, KERNEL_SIZE, PAGE_SIZE,
+    ADDRESS_LIMIT, Error, GuestAddr, GuestLayout, HOSTFN_BASE, HOSTFN_SIZE, KERNEL_BASE,
+    KERNEL_SIZE, PAGE_SIZE, Phase, Range,
 };
 
 impl super::AddressSpace {

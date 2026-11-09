@@ -3,11 +3,11 @@
 use std::fs::File;
 use std::path::Path;
 
-use crate::disk::{self, DiskId};
 use super::error::LoadError;
 use super::index::ImageIndex;
 use super::overlay::FileIdentity;
 use super::path::relative_ok;
+use crate::disk::{self, DiskId};
 
 pub(crate) struct Draft {
     pub index: u64,

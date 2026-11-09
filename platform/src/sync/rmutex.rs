@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::Mutex;
-use crate::{thread, Result};
+use crate::{Result, thread};
 
 #[derive(Debug)]
 pub struct RMutex {

@@ -10,14 +10,14 @@ mod period;
 mod timing;
 mod wait;
 
-pub use count::{CountKind, PerfCounts, COUNT_KINDS};
+pub use count::{COUNT_KINDS, CountKind, PerfCounts};
 pub use knob::{AbBlock, Knob};
 pub use period::{
-    FrameSummary, FrameWaits, BINS, BIN_NS, OVER_100_NS, OVER_25_NS, OVER_50_NS, PERIOD_NS,
+    BIN_NS, BINS, FrameSummary, FrameWaits, OVER_25_NS, OVER_50_NS, OVER_100_NS, PERIOD_NS,
     WORST_FRAMES,
 };
 pub use timing::{Overlay, Timing};
-pub use wait::{WaitKind, WAIT_KINDS};
+pub use wait::{WAIT_KINDS, WaitKind};
 
 #[cfg(test)]
 mod timing_test;

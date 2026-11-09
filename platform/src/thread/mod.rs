@@ -11,10 +11,12 @@ mod priority;
 mod spawn;
 mod stack;
 
-pub use cpu::{cpu_count, cpu_topology, cpu_usable, set_process_affinity, thread_cpu_time, CpuTopology};
-pub use priority::{priority, set_priority, yield_now, Priority};
+pub use cpu::{
+    CpuTopology, cpu_count, cpu_topology, cpu_usable, set_process_affinity, thread_cpu_time,
+};
 pub use fiber::Fiber;
 pub use id::thread_id;
-pub use interrupt::{Interrupt, StoppedContext, INTERRUPT_WAIT_NS};
-pub use spawn::{Thread, TimedJoin, THREAD_NAME_MAX};
+pub use interrupt::{INTERRUPT_WAIT_NS, Interrupt, StoppedContext};
+pub use priority::{Priority, priority, set_priority, yield_now};
+pub use spawn::{THREAD_NAME_MAX, Thread, TimedJoin};
 pub(crate) use stack::ensure_alt_stack;

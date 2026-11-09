@@ -55,7 +55,7 @@ unsafe fn resume_host(host: HostContinuation) -> ! {
     unsafe { host_longjmp(host.as_ptr(), 1) }
 }
 
-extern "C" {
+unsafe extern "C" {
     #[link_name = "longjmp"]
     fn host_longjmp(env: *mut (), val: i32) -> !;
 }

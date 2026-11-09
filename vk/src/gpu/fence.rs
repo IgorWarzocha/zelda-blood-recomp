@@ -105,10 +105,12 @@ fn submit_fence(
     let wait = vk::SemaphoreSubmitInfo::default()
         .semaphore(timeline.acquire)
         .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS);
-    let mut signals = vec![vk::SemaphoreSubmitInfo::default()
-        .semaphore(timeline.semaphore)
-        .value(value)
-        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+    let mut signals = vec![
+        vk::SemaphoreSubmitInfo::default()
+            .semaphore(timeline.semaphore)
+            .value(value)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+    ];
     if signal_ready {
         signals.push(
             vk::SemaphoreSubmitInfo::default()

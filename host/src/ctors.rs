@@ -3,7 +3,7 @@
 //! The constructor flag must read 2 afterwards. That is the value `DT_INIT`
 //! stores after it has walked the init array.
 
-use guest_fn::{rt_call, HostCall};
+use guest_fn::{HostCall, rt_call};
 use memory::GuestAddr;
 
 use crate::active;

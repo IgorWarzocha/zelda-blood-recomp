@@ -11,7 +11,7 @@ use super::input::resolve_identity;
 use super::resolve::resolve;
 use super::state::{self, Shared, State};
 use crate::identity;
-use crate::types::{InputId, ShaderRequest, TranslatedShader, CONTROL_BYTES};
+use crate::types::{CONTROL_BYTES, InputId, ShaderRequest, TranslatedShader};
 
 /// Shader service. Host setters are recorded and, when they are not the
 /// translator defaults, folded into the cache identity.
@@ -141,7 +141,10 @@ impl ShaderService {
         super::lookup::enqueue(&self.shared, request)
     }
 
-    pub fn await_shader(&mut self, request: &ShaderRequest<'_>) -> Result<TranslatedShader, ServiceError> {
+    pub fn await_shader(
+        &mut self,
+        request: &ShaderRequest<'_>,
+    ) -> Result<TranslatedShader, ServiceError> {
         if let AsyncLookup::Ready(shader) = self.get_async(request)? {
             return Ok(shader);
         }
@@ -150,7 +153,11 @@ impl ShaderService {
     }
 
     /// Load by input id. `translate` asks for a miss to be translated from a stored `.in`.
-    pub fn load_input(&mut self, id: InputId, translate: bool) -> Result<Option<TranslatedShader>, ServiceError> {
+    pub fn load_input(
+        &mut self,
+        id: InputId,
+        translate: bool,
+    ) -> Result<Option<TranslatedShader>, ServiceError> {
         super::lookup::by_input(&mut self.guard(), id, translate)
     }
 

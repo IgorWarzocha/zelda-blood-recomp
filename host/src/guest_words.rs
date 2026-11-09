@@ -61,9 +61,5 @@ pub(crate) fn write(addr: u64, bytes: &[u8]) -> bool {
 
 fn kernel() -> Option<*mut Kernel> {
     let kernel = active::with_rest(|rest| rest.kernel);
-    if kernel.is_null() {
-        None
-    } else {
-        Some(kernel)
-    }
+    if kernel.is_null() { None } else { Some(kernel) }
 }

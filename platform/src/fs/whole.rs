@@ -1,6 +1,6 @@
 //! Whole-file reads, writes, and crash-safe replacement.
 
-use crate::{os, thread, Result};
+use crate::{Result, os, thread};
 
 const GIB: i64 = 1 << 30;
 
@@ -12,11 +12,24 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
         return os::fail();
     }
     let mut info = unsafe { std::mem::zeroed() };
-    let ok = unsafe { libc::fstat(fd, &mut info) } == 0 && os::is_reg(info.st_mode) && info.st_size > 0 && info.st_size < GIB;
-    let mut buf = if ok { vec![0u8; info.st_size as usize] } else { Vec::new() };
+    let ok = unsafe { libc::fstat(fd, &mut info) } == 0
+        && os::is_reg(info.st_mode)
+        && info.st_size > 0
+        && info.st_size < GIB;
+    let mut buf = if ok {
+        vec![0u8; info.st_size as usize]
+    } else {
+        Vec::new()
+    };
     let mut got = 0;
     while ok && got < buf.len() {
-        let n = unsafe { libc::read(fd, buf[got..].as_mut_ptr() as *mut libc::c_void, buf.len() - got) };
+        let n = unsafe {
+            libc::read(
+                fd,
+                buf[got..].as_mut_ptr() as *mut libc::c_void,
+                buf.len() - got,
+            )
+        };
         if n < 0 && os::errno() == libc::EINTR {
             continue;
         }
@@ -36,7 +49,13 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
 /// Creates or truncates. Succeeds only when every byte landed.
 pub fn write_file(path: &str, data: &[u8]) -> Result<()> {
     let path = os::c_path(path)?;
-    let fd = unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC, 0o644) };
+    let fd = unsafe {
+        libc::open(
+            path.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC,
+            0o644,
+        )
+    };
     if fd < 0 {
         return os::fail();
     }
@@ -90,11 +109,7 @@ pub fn flush_file(path: &str) -> Result<()> {
     }
     let ok = unsafe { libc::fsync(fd) } == 0;
     unsafe { libc::close(fd) };
-    if ok {
-        Ok(())
-    } else {
-        os::fail()
-    }
+    if ok { Ok(()) } else { os::fail() }
 }
 
 pub fn delete_file(path: &str) -> Result<()> {

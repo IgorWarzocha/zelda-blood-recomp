@@ -1,8 +1,8 @@
 //! Present pacing. `release_due` and `movie_tick`.
 
-use crate::movie::{Movie, MovieHost, Ready, Stats, FLAG_EOS};
-use crate::movie_worker;
 use crate::Error;
+use crate::movie::{FLAG_EOS, Movie, MovieHost, Ready, Stats};
+use crate::movie_worker;
 
 impl MovieHost {
     pub fn tick(&mut self, now_ns: u64) -> Result<(), Error> {

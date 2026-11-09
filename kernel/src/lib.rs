@@ -18,11 +18,11 @@ mod fiber;
 mod guestmem;
 mod handle;
 mod hostsvc;
-mod object_id;
 pub mod id;
 mod life;
-mod lookup;
 mod lock;
+mod lookup;
+mod object_id;
 mod phase;
 mod preempt;
 mod query;
@@ -35,26 +35,28 @@ pub mod thread;
 mod thread_svc;
 mod wait;
 
-pub use crate::core::{CoreGate, CoreMaskUpdate, CoreStats, IdealCoreArg, PreemptMode, VirtualCores};
+pub use crate::core::{
+    CoreGate, CoreMaskUpdate, CoreStats, IdealCoreArg, PreemptMode, VirtualCores,
+};
 pub use fiber::{Fiber, FiberInit, FiberState, FiberTable};
-pub use phase::FiberRegs;
 pub use handle::{EventEnd, Handle, HandleKind, HandleObject, HandleTable};
 pub use hostsvc::LayoutInfo;
 pub use id::{
-    AffinityMask, CoreId, CreateCore, EventId, Fault, FiberId, KernelError, KernelResult, Priority,
-    SessionId, ThreadId, TransferMemoryId, WaitKind, CORE_COUNT, CORE_MASK, FIRST_THREAD_ID,
-    HANDLE_CAP, PRIORITY_MASK, PRIORITY_MAX, PRIORITY_MIN, WAITERS_BIT,
+    AffinityMask, CORE_COUNT, CORE_MASK, CoreId, CreateCore, EventId, FIRST_THREAD_ID, Fault,
+    FiberId, HANDLE_CAP, KernelError, KernelResult, PRIORITY_MASK, PRIORITY_MAX, PRIORITY_MIN,
+    Priority, SessionId, ThreadId, TransferMemoryId, WAITERS_BIT, WaitKind,
 };
+pub use phase::FiberRegs;
 pub use phase::Phase;
-pub use query::{clip_main_stack, overlaps_main_stack, QueryView};
+pub use query::{QueryView, clip_main_stack, overlaps_main_stack};
 pub use step::{Stop, SvcStep};
-pub use svc::{classify, known, Registers, Svc, SvcHandled, SvcOwner};
+pub use svc::{Registers, Svc, SvcHandled, SvcOwner, classify, known};
 pub use thread::{
-    AddressSignal, AddressWait, CreateThreadArgs, GuestSpan, GuestThread, ProbeHooks, SchedState,
-    ThreadPrefix, ThreadSet, ThreadStateQuery, Wait, HOST_STACK_BYTES, MAIN_STACK_BYTES,
-    SYM_FINALIZE_FIBER, SYM_GET_CURRENT_FIBER, SYM_INITIALIZE_FIBER, SYM_SWITCH_TO_FIBER,
-    THREAD_OBJECT_BYTES, TLR_BYTES, TLR_DISABLE_COUNT, TLR_HANDLE, TLR_INTERRUPT_FLAG,
-    TLR_THREAD_OBJECT, TLS_BYTES, WAIT_SYNC_MAX,
+    AddressSignal, AddressWait, CreateThreadArgs, GuestSpan, GuestThread, HOST_STACK_BYTES,
+    MAIN_STACK_BYTES, ProbeHooks, SYM_FINALIZE_FIBER, SYM_GET_CURRENT_FIBER, SYM_INITIALIZE_FIBER,
+    SYM_SWITCH_TO_FIBER, SchedState, THREAD_OBJECT_BYTES, TLR_BYTES, TLR_DISABLE_COUNT, TLR_HANDLE,
+    TLR_INTERRUPT_FLAG, TLR_THREAD_OBJECT, TLS_BYTES, ThreadPrefix, ThreadSet, ThreadStateQuery,
+    WAIT_SYNC_MAX, Wait,
 };
 
 /// Handle table, guest threads, fibers, and virtual cores.

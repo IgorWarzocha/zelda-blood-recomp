@@ -117,22 +117,14 @@ pub fn sl_across(cpu: &mut Cpu, op: i32, unsigned: bool, q: i32, sz: i32, d: i32
             acc.wrapping_add(x)
         } else if op == 2 {
             if unsigned {
-                if (x as u64) > (acc as u64) {
-                    x
-                } else {
-                    acc
-                }
+                if (x as u64) > (acc as u64) { x } else { acc }
             } else if x > acc {
                 x
             } else {
                 acc
             }
         } else if unsigned {
-            if (x as u64) < (acc as u64) {
-                x
-            } else {
-                acc
-            }
+            if (x as u64) < (acc as u64) { x } else { acc }
         } else if x < acc {
             x
         } else {

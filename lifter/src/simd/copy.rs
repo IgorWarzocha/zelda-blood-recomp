@@ -1,9 +1,9 @@
 //! AdvSIMD copy, permute, extract, and table lookups.
 
+use crate::Unsupported;
 use crate::bits::bits;
 use crate::gpr::{set_reg, x};
 use crate::simd::emit::{shuf, vr, vu, vw};
-use crate::Unsupported;
 
 pub(crate) fn scalar_copy(word: u32) -> Result<String, Unsupported> {
     if bits(word, 29, 1) != 0 || bits(word, 11, 4) != 0 {
@@ -122,11 +122,7 @@ pub(crate) fn permute(word: u32) -> Result<String, Unsupported> {
     for i in 0..ne {
         let lane = if kind == 1 {
             let j = 2 * i + part;
-            if j < ne {
-                j
-            } else {
-                nl + j - ne
-            }
+            if j < ne { j } else { nl + j - ne }
         } else if kind == 2 {
             let p = i & !1;
             if (i & 1) == 0 {

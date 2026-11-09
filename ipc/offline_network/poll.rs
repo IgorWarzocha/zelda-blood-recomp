@@ -1,4 +1,7 @@
-use super::{open_slot, store_errno, Errno, GuestMut, IoResult, Network, PollFd, POLL_IN, POLL_MAX, POLL_NVAL, POLL_OUT, POLL_RDNORM};
+use super::{
+    Errno, GuestMut, IoResult, Network, POLL_IN, POLL_MAX, POLL_NVAL, POLL_OUT, POLL_RDNORM,
+    PollFd, open_slot, store_errno,
+};
 
 impl Network {
     /// `count` is the guest `nfds` when the pointer is null or unmapped.
@@ -29,7 +32,8 @@ impl Network {
                 .unwrap_or(0);
         }
         let deadline = (timeout_ms >= 0).then(|| {
-            std::time::Instant::now() + std::time::Duration::from_millis(u64::from(timeout_ms as u32))
+            std::time::Instant::now()
+                + std::time::Duration::from_millis(u64::from(timeout_ms as u32))
         });
         loop {
             let mut ready = 0i64;
@@ -62,9 +66,15 @@ impl Network {
                 return store_errno(&mut state, Errno::Inval);
             }
             state = match deadline {
-                None => self.changed.wait(state).unwrap_or_else(|poison| poison.into_inner()),
+                None => self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(|poison| poison.into_inner()),
                 Some(deadline) => {
-                    match self.changed.wait_timeout(state, deadline.saturating_duration_since(now)) {
+                    match self
+                        .changed
+                        .wait_timeout(state, deadline.saturating_duration_since(now))
+                    {
                         Ok((guard, _)) => guard,
                         Err(poison) => poison.into_inner().0,
                     }
@@ -76,13 +86,17 @@ impl Network {
 
 #[cfg(test)]
 mod tests {
-    use super::{Errno, GuestMut, Network, PollFd, POLL_IN, POLL_NVAL, POLL_OUT, POLL_RDNORM};
-    use crate::offline_network::{GuestRef, FD_BASE};
+    use super::{Errno, GuestMut, Network, POLL_IN, POLL_NVAL, POLL_OUT, POLL_RDNORM, PollFd};
+    use crate::offline_network::{FD_BASE, GuestRef};
 
     #[test]
     fn reports_in_out_and_nval() {
         let net = Network::install();
-        let mut idle = [PollFd { fd: FD_BASE, events: POLL_IN, revents: 0 }];
+        let mut idle = [PollFd {
+            fd: FD_BASE,
+            events: POLL_IN,
+            revents: 0,
+        }];
         assert_eq!(
             net.poll(GuestMut::Mapped(&mut idle), 1, 0).errno,
             Some(Errno::Inval.code())
@@ -90,9 +104,21 @@ mod tests {
         net.initialize();
         let fd = net.eventfd(0, 4).value as i32;
         let mut fds = [
-            PollFd { fd, events: POLL_IN | POLL_OUT, revents: 9 },
-            PollFd { fd: -1, events: POLL_IN, revents: 9 },
-            PollFd { fd: 9, events: POLL_IN, revents: 0 },
+            PollFd {
+                fd,
+                events: POLL_IN | POLL_OUT,
+                revents: 9,
+            },
+            PollFd {
+                fd: -1,
+                events: POLL_IN,
+                revents: 9,
+            },
+            PollFd {
+                fd: 9,
+                events: POLL_IN,
+                revents: 0,
+            },
         ];
         assert_eq!(net.poll(GuestMut::Mapped(&mut fds), 3, 0).value, 2);
         assert_eq!(fds[0].revents, POLL_OUT);
@@ -100,10 +126,20 @@ mod tests {
         assert_eq!(fds[2].revents, POLL_NVAL);
         let one = 1u64.to_ne_bytes();
         net.write(fd, GuestRef::Mapped(&one));
-        let mut ready = [PollFd { fd, events: POLL_IN | POLL_RDNORM, revents: 0 }];
+        let mut ready = [PollFd {
+            fd,
+            events: POLL_IN | POLL_RDNORM,
+            revents: 0,
+        }];
         assert_eq!(net.poll(GuestMut::Mapped(&mut ready), 1, 0).value, 1);
         assert_eq!(ready[0].revents, POLL_IN | POLL_RDNORM);
-        assert_eq!(net.poll(GuestMut::Null, 1, 0).errno, Some(Errno::Inval.code()));
-        assert_eq!(net.poll(GuestMut::Fault, 1, 0).errno, Some(Errno::Fault.code()));
+        assert_eq!(
+            net.poll(GuestMut::Null, 1, 0).errno,
+            Some(Errno::Inval.code())
+        );
+        assert_eq!(
+            net.poll(GuestMut::Fault, 1, 0).errno,
+            Some(Errno::Fault.code())
+        );
     }
 }

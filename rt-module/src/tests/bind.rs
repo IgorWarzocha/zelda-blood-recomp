@@ -1,6 +1,6 @@
 use super::linked::{self, Rel, Spec, Sym};
-use super::{entry, load_one, qword, Scratch};
-use crate::{GuestAddr, HostSymbol, ModuleName, RelocationBindings, BASE_ALIGN, FIRST_BASE};
+use super::{Scratch, entry, load_one, qword};
+use crate::{BASE_ALIGN, FIRST_BASE, GuestAddr, HostSymbol, ModuleName, RelocationBindings};
 
 fn host<'a>(name: &'a str, address: u64) -> HostSymbol<'a> {
     HostSymbol {

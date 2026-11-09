@@ -12,15 +12,15 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use sdl3_sys::audio::{
-    SDL_AudioSpec, SDL_AudioStream, SDL_DestroyAudioStream, SDL_GetAudioDeviceFormat,
-    SDL_GetAudioDeviceName, SDL_GetAudioStreamDevice, SDL_OpenAudioDeviceStream,
-    SDL_PutAudioStreamData, SDL_ResumeAudioStreamDevice, SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
-    SDL_AUDIO_F32,
+    SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, SDL_AUDIO_F32, SDL_AudioSpec, SDL_AudioStream,
+    SDL_DestroyAudioStream, SDL_GetAudioDeviceFormat, SDL_GetAudioDeviceName,
+    SDL_GetAudioStreamDevice, SDL_OpenAudioDeviceStream, SDL_PutAudioStreamData,
+    SDL_ResumeAudioStreamDevice,
 };
 
+use crate::Host;
 use crate::host::sdl_error;
 use crate::mixer::RING_FRAMES;
-use crate::Host;
 
 const SLACK_MS: u64 = 40;
 
@@ -228,27 +228,29 @@ unsafe extern "C" fn callback(
     additional: std::ffi::c_int,
     _total: std::ffi::c_int,
 ) {
-    if userdata.is_null() {
-        return;
-    }
-    let shared = &*userdata.cast::<Shared>();
-    shared.pulled_ns.store(monotonic_ns(), Ordering::Release);
-    let mut left = additional;
-    while left > 0 {
-        let mut frames = left / 8;
-        if frames == 0 {
-            break;
+    unsafe {
+        if userdata.is_null() {
+            return;
         }
-        if frames > 1024 {
-            frames = 1024;
+        let shared = &*userdata.cast::<Shared>();
+        shared.pulled_ns.store(monotonic_ns(), Ordering::Release);
+        let mut left = additional;
+        while left > 0 {
+            let mut frames = left / 8;
+            if frames == 0 {
+                break;
+            }
+            if frames > 1024 {
+                frames = 1024;
+            }
+            let mut tmp = [0f32; 2048];
+            pull(shared, &mut tmp[..frames as usize * 2]);
+            let bytes = frames * 8;
+            if !SDL_PutAudioStreamData(stream, tmp.as_ptr().cast(), bytes) {
+                break;
+            }
+            left -= bytes;
         }
-        let mut tmp = [0f32; 2048];
-        pull(shared, &mut tmp[..frames as usize * 2]);
-        let bytes = frames * 8;
-        if !SDL_PutAudioStreamData(stream, tmp.as_ptr().cast(), bytes) {
-            break;
-        }
-        left -= bytes;
     }
 }
 

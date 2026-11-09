@@ -1,9 +1,9 @@
 //! Load effect parameters into mixer slots. `audio_mixer_update_effects`.
 
-use crate::audren::{revision_number, EffectIn};
+use crate::Error;
+use crate::audren::{EffectIn, revision_number};
 use crate::fx_state::EffectSlot;
 use crate::wire_read::{f32_at, i32_at, u16_at};
-use crate::Error;
 
 pub fn update(revision: u32, effects: &[EffectIn], slots: &mut [EffectSlot]) -> Result<(), Error> {
     let revision = revision_number(revision);

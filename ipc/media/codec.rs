@@ -14,7 +14,10 @@ pub const QUEUED: usize = 8;
 pub const FENCE_TAG: u32 = 0xc0de_0000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SlotState { Free, Wait }
+enum SlotState {
+    Free,
+    Wait,
+}
 
 struct Slot {
     pool: u64,
@@ -41,21 +44,35 @@ pub struct Video {
 
 impl Video {
     pub fn install() -> Self {
-        Self { decoders: [None, None, None, None] }
+        Self {
+            decoders: [None, None, None, None],
+        }
     }
 
     pub fn init_vp9(&mut self, key: u64, width: u16, height: u16) -> Result<(), Error> {
         self.init(key, width, height, false)
     }
 
-    pub fn init_vp9_transfer(&mut self, key: u64, width: u16, height: u16, mode: u32) -> Result<(), Error> {
+    pub fn init_vp9_transfer(
+        &mut self,
+        key: u64,
+        width: u16,
+        height: u16,
+        mode: u32,
+    ) -> Result<(), Error> {
         if mode != 1 {
             return Err(Error::Fatal("codec: unsupported VP9 output mode"));
         }
         self.init_vp9(key, width, height)
     }
 
-    pub fn init_av1_transfer(&mut self, key: u64, width: u16, height: u16, mode: u32) -> Result<(), Error> {
+    pub fn init_av1_transfer(
+        &mut self,
+        key: u64,
+        width: u16,
+        height: u16,
+        mode: u32,
+    ) -> Result<(), Error> {
         if mode != 1 {
             return Err(Error::Fatal("codec: unsupported AV1 output mode"));
         }
@@ -63,7 +80,11 @@ impl Video {
     }
 
     fn init(&mut self, key: u64, _width: u16, _height: u16, av1: bool) -> Result<(), Error> {
-        if let Some(slot) = self.decoders.iter_mut().find(|dec| dec.as_ref().is_some_and(|dec| dec.key == key)) {
+        if let Some(slot) = self
+            .decoders
+            .iter_mut()
+            .find(|dec| dec.as_ref().is_some_and(|dec| dec.key == key))
+        {
             *slot = Some(blank(key, av1));
             return Ok(());
         }
@@ -75,7 +96,11 @@ impl Video {
     }
 
     pub fn finalize(&mut self, key: u64) -> ResultCode {
-        if let Some(slot) = self.decoders.iter_mut().find(|dec| dec.as_ref().is_some_and(|dec| dec.key == key)) {
+        if let Some(slot) = self
+            .decoders
+            .iter_mut()
+            .find(|dec| dec.as_ref().is_some_and(|dec| dec.key == key))
+        {
             *slot = None;
         }
         ResultCode::OK
@@ -98,7 +123,12 @@ impl Video {
         ResultCode::OK
     }
 
-    pub fn submit(&mut self, key: u64, pts: i64, end: bool) -> Result<(ResultCode, Option<u32>), Error> {
+    pub fn submit(
+        &mut self,
+        key: u64,
+        pts: i64,
+        end: bool,
+    ) -> Result<(ResultCode, Option<u32>), Error> {
         let Some(dec) = self.get_mut(key) else {
             return Ok((NOT_READY, None));
         };
@@ -112,19 +142,27 @@ impl Video {
             return Ok((ResultCode::OK, Some(id)));
         }
         if end && !dec.has_picture {
-            return Err(Error::Fatal("codec: end of movie without a decoded picture"));
+            return Err(Error::Fatal(
+                "codec: end of movie without a decoded picture",
+            ));
         }
         Ok((ResultCode::OK, Some(id)))
     }
 
     pub fn acquire(&mut self, key: u64) -> Result<(u32, u32), ResultCode> {
-        let Some(index) = self.decoders.iter().position(|dec| dec.as_ref().is_some_and(|dec| dec.key == key)) else {
+        let Some(index) = self
+            .decoders
+            .iter()
+            .position(|dec| dec.as_ref().is_some_and(|dec| dec.key == key))
+        else {
             return Err(NOT_READY);
         };
         let Some(dec) = self.decoders[index].as_mut() else {
             return Err(NOT_READY);
         };
-        let Some(slot) = (0..SLOTS).find(|slot| dec.slots[*slot].pool != 0 && dec.slots[*slot].state == SlotState::Free) else {
+        let Some(slot) = (0..SLOTS)
+            .find(|slot| dec.slots[*slot].pool != 0 && dec.slots[*slot].state == SlotState::Free)
+        else {
             return Err(NOT_READY);
         };
         dec.slots[slot].state = SlotState::Wait;
@@ -138,7 +176,11 @@ impl Video {
     }
 
     pub fn properties(&self, key: u64, index: u32) -> Result<(u16, u16, i64, bool), ResultCode> {
-        let Some(dec) = self.decoders.iter().find_map(|dec| dec.as_ref().filter(|dec| dec.key == key)) else {
+        let Some(dec) = self
+            .decoders
+            .iter()
+            .find_map(|dec| dec.as_ref().filter(|dec| dec.key == key))
+        else {
             return Err(NOT_READY);
         };
         let Some(slot) = dec.slots.get(index as usize) else {
@@ -157,7 +199,9 @@ impl Video {
     }
 
     fn get_mut(&mut self, key: u64) -> Option<&mut Dec> {
-        self.decoders.iter_mut().find_map(|dec| dec.as_mut().filter(|dec| dec.key == key))
+        self.decoders
+            .iter_mut()
+            .find_map(|dec| dec.as_mut().filter(|dec| dec.key == key))
     }
 }
 
@@ -167,7 +211,13 @@ fn blank(key: u64, av1: bool) -> Dec {
         av1,
         seq: 0,
         slots: std::array::from_fn(|_| Slot {
-            pool: 0, state: SlotState::Free, seq: 0, width: 0, height: 0, pts: 0, eos: false,
+            pool: 0,
+            state: SlotState::Free,
+            seq: 0,
+            width: 0,
+            height: 0,
+            pts: 0,
+            eos: false,
         }),
         queued: 0,
         has_picture: false,

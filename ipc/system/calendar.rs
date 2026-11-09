@@ -30,7 +30,11 @@ pub fn civil_from_days(day_index: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
-pub fn utc_calendar(posix: i64, calendar: &mut CalendarTime, info: Option<&mut CalendarInfo>) -> bool {
+pub fn utc_calendar(
+    posix: i64,
+    calendar: &mut CalendarTime,
+    info: Option<&mut CalendarInfo>,
+) -> bool {
     let days = floor_div(posix, 86_400);
     let sec = posix - days * 86_400;
     let (year, month, day) = civil_from_days(days);
@@ -89,8 +93,18 @@ mod tests {
         assert_eq!((calendar.year, calendar.month, calendar.day), (1970, 1, 1));
         assert_eq!((info.day_of_week, info.day_of_year), (4, 0));
         assert_eq!(posix_from_utc(calendar), 0);
-        let carried = CalendarTime { year: 1970, month: 13, day: 1, ..CalendarTime::default() };
-        let january = CalendarTime { year: 1971, month: 1, day: 1, ..CalendarTime::default() };
+        let carried = CalendarTime {
+            year: 1970,
+            month: 13,
+            day: 1,
+            ..CalendarTime::default()
+        };
+        let january = CalendarTime {
+            year: 1971,
+            month: 1,
+            day: 1,
+            ..CalendarTime::default()
+        };
         assert_eq!(posix_from_utc(carried), posix_from_utc(january));
     }
 }

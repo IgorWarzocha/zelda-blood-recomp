@@ -1,6 +1,6 @@
 //! A library loaded at run time. A bare name is searched in the system directories only.
 
-use crate::{os, Result};
+use crate::{Result, os};
 
 #[derive(Debug)]
 pub struct Library {

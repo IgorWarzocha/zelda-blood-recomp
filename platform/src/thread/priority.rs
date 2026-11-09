@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use crate::{os, Result};
+use crate::{Result, os};
 
 /// Scheduling levels. Without permission to raise nice again, every change is skipped.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -84,7 +84,9 @@ fn may_renice(nice: i32) -> bool {
 
 fn probe() -> i32 {
     let mut limit = unsafe { std::mem::zeroed() };
-    let mut lowest = if unsafe { libc::getrlimit(libc::RLIMIT_NICE, &mut limit) } == 0 && limit.rlim_cur != libc::RLIM_INFINITY {
+    let mut lowest = if unsafe { libc::getrlimit(libc::RLIMIT_NICE, &mut limit) } == 0
+        && limit.rlim_cur != libc::RLIM_INFINITY
+    {
         20 - limit.rlim_cur as i32
     } else {
         -20
@@ -92,7 +94,10 @@ fn probe() -> i32 {
     let tid = os::gettid() as libc::id_t;
     os::clear_errno();
     let current = unsafe { libc::getpriority(libc::PRIO_PROCESS, tid) };
-    if os::errno() == 0 && lowest > current - 1 && unsafe { libc::setpriority(libc::PRIO_PROCESS, tid, current - 1) } == 0 {
+    if os::errno() == 0
+        && lowest > current - 1
+        && unsafe { libc::setpriority(libc::PRIO_PROCESS, tid, current - 1) } == 0
+    {
         unsafe { libc::setpriority(libc::PRIO_PROCESS, tid, current) };
         lowest = -20;
     }

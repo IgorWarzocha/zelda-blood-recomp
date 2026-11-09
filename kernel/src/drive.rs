@@ -31,7 +31,12 @@ impl crate::Kernel {
 
     pub(crate) fn settle(&mut self) -> Result<(), KernelError> {
         for _ in 0..64 {
-            let ids: Vec<ThreadId> = self.threads.threads.iter().map(|thread| thread.id).collect();
+            let ids: Vec<ThreadId> = self
+                .threads
+                .threads
+                .iter()
+                .map(|thread| thread.id)
+                .collect();
             let mut moved = false;
             for id in ids {
                 if self.acting == Some(id) {
@@ -74,7 +79,10 @@ impl crate::Kernel {
     fn continue_core(&mut self, id: ThreadId) -> Result<bool, KernelError> {
         let before = self.thread(id)?.phase;
         if !self.core_take(id)? {
-            return Ok(self.threads.get(id).is_some_and(|thread| thread.phase != before));
+            return Ok(self
+                .threads
+                .get(id)
+                .is_some_and(|thread| thread.phase != before));
         }
         self.finish_after(id)?;
         Ok(true)
@@ -145,7 +153,11 @@ impl crate::Kernel {
         if let Some(code) = self.process_exit {
             return Ok(SvcStep::Stopped(Stop::Process(code)));
         }
-        let exited = self.threads.get(id).map(|thread| thread.phase == Phase::Exited).unwrap_or(true);
+        let exited = self
+            .threads
+            .get(id)
+            .map(|thread| thread.phase == Phase::Exited)
+            .unwrap_or(true);
         if exited {
             return Ok(SvcStep::Stopped(Stop::Thread));
         }

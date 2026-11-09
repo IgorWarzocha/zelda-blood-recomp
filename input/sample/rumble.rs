@@ -9,7 +9,11 @@ pub fn motor(amplitude: f32, curve: f32, strength: f32) -> u16 {
         return 0;
     }
     let shaped = amplitude.min(1.0).powf(curve) * strength * 65535.0 + 0.5;
-    if shaped >= 65535.0 { 65535 } else { shaped as u16 }
+    if shaped >= 65535.0 {
+        65535
+    } else {
+        shaped as u16
+    }
 }
 
 pub fn play(low: u16, high: u16, duration_ms: u32) -> bool {

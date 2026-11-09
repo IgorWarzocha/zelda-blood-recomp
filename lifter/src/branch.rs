@@ -130,7 +130,7 @@ fn system(word: u32, simd: SimdLowering) -> Result<Insn, Unsupported> {
             _ => {
                 return Err(Unsupported::new(format!(
                     "mrs ({op0}, {op1}, {crn}, {crm}, {op2})"
-                )))
+                )));
             }
         };
         return Ok(Insn::op(set_reg(1, rt, src, false)));
@@ -148,7 +148,7 @@ fn system(word: u32, simd: SimdLowering) -> Result<Insn, Unsupported> {
         _ => {
             return Err(Unsupported::new(format!(
                 "msr ({op0}, {op1}, {crn}, {crm}, {op2})"
-            )))
+            )));
         }
     };
     Ok(Insn::op(code))

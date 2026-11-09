@@ -4,9 +4,10 @@ use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use sdl3_sys::video::{
-    SDL_GetCurrentDisplayMode, SDL_GetDisplayForWindow, SDL_GetWindowDisplayScale, SDL_GetWindowFlags,
-    SDL_GetWindowPixelDensity, SDL_GetWindowSizeInPixels, SDL_SetWindowFullscreen, SDL_SetWindowSize, SDL_SyncWindow,
-    SDL_Window, SDL_WINDOW_FULLSCREEN, SDL_WINDOW_HIDDEN, SDL_WINDOW_MINIMIZED,
+    SDL_GetCurrentDisplayMode, SDL_GetDisplayForWindow, SDL_GetWindowDisplayScale,
+    SDL_GetWindowFlags, SDL_GetWindowPixelDensity, SDL_GetWindowSizeInPixels,
+    SDL_SetWindowFullscreen, SDL_SetWindowSize, SDL_SyncWindow, SDL_WINDOW_FULLSCREEN,
+    SDL_WINDOW_HIDDEN, SDL_WINDOW_MINIMIZED, SDL_Window,
 };
 
 use super::hooks;
@@ -35,7 +36,11 @@ pub fn dpi(window: *mut SDL_Window) -> u32 {
     }
     // Safety: `window` is the process window, kept for the process lifetime.
     let scale = unsafe { SDL_GetWindowDisplayScale(window) };
-    if scale > 0.0 { (scale * 96.0 + 0.5) as u32 } else { 96 }
+    if scale > 0.0 {
+        (scale * 96.0 + 0.5) as u32
+    } else {
+        96
+    }
 }
 
 pub fn client_size(window: *mut SDL_Window) -> (i32, i32) {
@@ -108,7 +113,9 @@ pub fn toggle_fullscreen() {
         let mut applied = applied();
         applied.fullscreen = on;
     }
-    eprintln!("input: TOTK_FULLSCREEN is kept for this process; totk.ini belongs to the settings crate");
+    eprintln!(
+        "input: TOTK_FULLSCREEN is kept for this process; totk.ini belongs to the settings crate"
+    );
 }
 
 pub fn set_fullscreen(window: *mut SDL_Window, on: bool) {
@@ -127,7 +134,11 @@ pub fn set_pixel_size(window: *mut SDL_Window, width: i32, height: i32) {
         scale = 1.0;
     }
     unsafe {
-        SDL_SetWindowSize(window, (width as f32 / scale + 0.5) as i32, (height as f32 / scale + 0.5) as i32);
+        SDL_SetWindowSize(
+            window,
+            (width as f32 / scale + 0.5) as i32,
+            (height as f32 / scale + 0.5) as i32,
+        );
     }
 }
 
@@ -166,7 +177,15 @@ struct Applied {
 
 fn applied() -> std::sync::MutexGuard<'static, Applied> {
     static APPLIED: OnceLock<Mutex<Applied>> = OnceLock::new();
-    APPLIED.get_or_init(|| Mutex::new(Applied { size: String::new(), fullscreen: false })).lock().unwrap_or_else(|err| err.into_inner())
+    APPLIED
+        .get_or_init(|| {
+            Mutex::new(Applied {
+                size: String::new(),
+                fullscreen: false,
+            })
+        })
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
 }
 
 pub fn remember(size: String, fullscreen: bool) {
@@ -184,5 +203,8 @@ pub fn monitor_size(window: *mut SDL_Window) -> Option<(i32, i32)> {
         return None;
     }
     let mode = unsafe { &*mode };
-    Some(((mode.w as f32 * mode.pixel_density + 0.5) as i32, (mode.h as f32 * mode.pixel_density + 0.5) as i32))
+    Some((
+        (mode.w as f32 * mode.pixel_density + 0.5) as i32,
+        (mode.h as f32 * mode.pixel_density + 0.5) as i32,
+    ))
 }

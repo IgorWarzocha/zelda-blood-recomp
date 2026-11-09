@@ -1,5 +1,5 @@
 use super::{
-    aftermath, Recorder, RingCapacity, Sample, Trigger, AT_FRAME_CAP, DEFAULT_SPIKE, SPIKE_GAP,
+    AT_FRAME_CAP, DEFAULT_SPIKE, Recorder, RingCapacity, SPIKE_GAP, Sample, Trigger, aftermath,
 };
 use crate::perf::{CountKind, PerfCounts, WAIT_KINDS};
 use crate::{Error, HostNanos, PresentFrame};

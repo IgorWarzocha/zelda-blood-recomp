@@ -5,11 +5,11 @@ mod sensor;
 mod vibration;
 
 pub use npad::{
-    Axes, ControllerSupportResult, Npad, NpadState, ATTR_CONNECTED, HANDHELD_PAD_ID, STYLE_FULL_KEY,
-    STYLE_HANDHELD,
+    ATTR_CONNECTED, Axes, ControllerSupportResult, HANDHELD_PAD_ID, Npad, NpadState,
+    STYLE_FULL_KEY, STYLE_HANDHELD,
 };
 pub use sensor::{KeyboardState, MotionState, MouseState, Sensors, TOUCH_BYTES};
-pub use vibration::{rumble_motor, Vibration, VibrationInfo, VibrationValue};
+pub use vibration::{Vibration, VibrationInfo, VibrationValue, rumble_motor};
 
 pub const SOURCES: &[&str] = &["runtime/ov_input.c"];
 

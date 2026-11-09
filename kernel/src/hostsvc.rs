@@ -3,10 +3,10 @@
 //! Memory and IPC calls are routed. Named gaps and unknown immediates stop, as `svc_fatal`.
 //! `ExitProcess` records code 0. The host flushes saves and pipelines when it sees that stop.
 
+use crate::id::ThreadId;
 use crate::id::{Fault, KernelError, KernelResult};
 use crate::step::{Exec, Stop};
 use crate::svc::{Registers, SvcHandled};
-use crate::id::ThreadId;
 
 const PROGRAM_ID: u64 = 0x0400_4860_24de_c000;
 const SYSTEM_RESOURCE_BUDGET: u64 = 32 << 20;
@@ -83,7 +83,8 @@ impl crate::Kernel {
             return Err(KernelError::Fatal(Fault::Svc { imm: 0x27 }));
         }
         if regs.x[1] > 0 {
-            self.debug_text.push(self.words.read_bytes(regs.x[0], regs.x[1] as usize));
+            self.debug_text
+                .push(self.words.read_bytes(regs.x[0], regs.x[1] as usize));
         }
         regs.x[0] = 0;
         Ok(Exec::Done(SvcHandled::Entry))

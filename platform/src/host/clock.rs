@@ -1,6 +1,6 @@
 //! Wall clock, process CPU time, and the local zone.
 
-use crate::{os, Result};
+use crate::{Result, os};
 
 /// Wall-clock fields corresponding to `struct tm`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -34,9 +34,17 @@ pub fn process_cpu_time() -> Result<Option<u64>> {
 pub fn process_uptime() -> Result<Option<u64>> {
     let text = std::fs::read("/proc/self/stat").unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
-    let Some(paren) = text.rfind(')') else { return Ok(None) };
-    let Some(rest) = text.get(paren + 2..) else { return Ok(None) };
-    let Some(start) = rest.split_whitespace().nth(19).and_then(|field| field.parse::<u64>().ok()) else {
+    let Some(paren) = text.rfind(')') else {
+        return Ok(None);
+    };
+    let Some(rest) = text.get(paren + 2..) else {
+        return Ok(None);
+    };
+    let Some(start) = rest
+        .split_whitespace()
+        .nth(19)
+        .and_then(|field| field.parse::<u64>().ok())
+    else {
         return Ok(None);
     };
     let tick = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
@@ -74,14 +82,14 @@ pub fn timezone_west() -> Result<i64> {
     }
 }
 
-extern "C" {
+unsafe extern "C" {
     fn tzset();
     #[link_name = "timezone"]
     static timezone_seconds_west: libc::c_long;
 }
 
 unsafe fn timezone_seconds() -> i64 {
-    timezone_seconds_west as i64
+    unsafe { timezone_seconds_west as i64 }
 }
 
 fn ranged(unix_s: i64, local: bool) -> Result<CivilTime> {

@@ -1,19 +1,24 @@
 //! Bind-line text. Empty when the row is still the default.
 
-use super::action::{action_name, Action};
+use super::action::{Action, action_name};
 use super::defaults::defaults;
 use super::edit::{collected_keys, collected_pads, same_set};
 use super::key::key_name;
 use super::model::InputMap;
-use super::pad::{pad_name, PadLayout};
+use super::pad::{PadLayout, pad_name};
 
 pub fn bind_line(map: &InputMap, action: Action) -> String {
     let base = defaults();
     let keys = collected_keys(map, action);
     let key_default = same_set(&keys, &collected_keys(&base, action));
-    let pad_default = [PadLayout::Nintendo, PadLayout::Xbox].into_iter().all(|layout| {
-        same_set(&collected_pads(map, action, layout), &collected_pads(&base, action, layout))
-    });
+    let pad_default = [PadLayout::Nintendo, PadLayout::Xbox]
+        .into_iter()
+        .all(|layout| {
+            same_set(
+                &collected_pads(map, action, layout),
+                &collected_pads(&base, action, layout),
+            )
+        });
     if key_default && pad_default {
         return String::new();
     }

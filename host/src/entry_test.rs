@@ -6,8 +6,8 @@
 
 use std::sync::Mutex;
 
-use guest_fn::{rt_call, HostCall};
-use memory::{AddressSpace, GuestAddr, ModuleImage, Range, MODULE_WINDOW_BASE, PAGE_SIZE};
+use guest_fn::{HostCall, rt_call};
+use memory::{AddressSpace, GuestAddr, MODULE_WINDOW_BASE, ModuleImage, PAGE_SIZE, Range};
 
 use crate::active;
 use crate::dispatch;

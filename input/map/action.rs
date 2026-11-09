@@ -68,9 +68,30 @@ impl Action {
 }
 
 const NAMES: [&str; Action::COUNT] = [
-    "A", "B", "X", "Y", "LCLICK", "RCLICK", "L", "R", "ZL", "ZR", "PLUS", "MINUS", "LEFT", "UP",
-    "RIGHT", "DOWN", "LSTICK_LEFT", "LSTICK_UP", "LSTICK_RIGHT", "LSTICK_DOWN", "RSTICK_LEFT",
-    "RSTICK_UP", "RSTICK_RIGHT", "RSTICK_DOWN",
+    "A",
+    "B",
+    "X",
+    "Y",
+    "LCLICK",
+    "RCLICK",
+    "L",
+    "R",
+    "ZL",
+    "ZR",
+    "PLUS",
+    "MINUS",
+    "LEFT",
+    "UP",
+    "RIGHT",
+    "DOWN",
+    "LSTICK_LEFT",
+    "LSTICK_UP",
+    "LSTICK_RIGHT",
+    "LSTICK_DOWN",
+    "RSTICK_LEFT",
+    "RSTICK_UP",
+    "RSTICK_RIGHT",
+    "RSTICK_DOWN",
 ];
 
 pub fn action_name(action: Action) -> Option<&'static str> {
@@ -78,7 +99,8 @@ pub fn action_name(action: Action) -> Option<&'static str> {
 }
 
 pub fn action_from_name(name: &str) -> Option<Action> {
-    NAMES.iter().position(|known| known.eq_ignore_ascii_case(name)).and_then(|index| {
-        Action::from_raw(u8::try_from(index).ok()?)
-    })
+    NAMES
+        .iter()
+        .position(|known| known.eq_ignore_ascii_case(name))
+        .and_then(|index| Action::from_raw(u8::try_from(index).ok()?))
 }

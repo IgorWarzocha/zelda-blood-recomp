@@ -61,11 +61,7 @@ pub(crate) fn sat_u(v: i128, sz: u32) -> u64 {
 
 pub(crate) fn sat_uu(v: u128, sz: u32) -> u64 {
     let mask = u128::from(lmask(sz.min(3)));
-    if v > mask {
-        lmask(sz.min(3))
-    } else {
-        v as u64
-    }
+    if v > mask { lmask(sz.min(3)) } else { v as u64 }
 }
 
 pub(crate) fn shl_i128(v: i128, shift: i32) -> i128 {
@@ -114,19 +110,11 @@ pub(crate) fn lshr_u(v: u64, shift: i32, round: bool) -> u128 {
 }
 
 pub(crate) fn shl_u64(v: u64, shift: u32) -> u64 {
-    if shift >= 64 {
-        0
-    } else {
-        v << shift
-    }
+    if shift >= 64 { 0 } else { v << shift }
 }
 
 pub(crate) fn shr_u64(v: u64, shift: u32) -> u64 {
-    if shift >= 64 {
-        0
-    } else {
-        v >> shift
-    }
+    if shift >= 64 { 0 } else { v >> shift }
 }
 
 /// Carry-less multiply. The second value is the high half. `pmul64`.

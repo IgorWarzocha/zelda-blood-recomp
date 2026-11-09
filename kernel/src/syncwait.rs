@@ -4,8 +4,8 @@
 //! scans again. Timeout zero does not release the core.
 
 use crate::handle::Handle;
-use crate::id::{KernelError, KernelResult, ThreadId};
 use crate::id::WaitKind;
+use crate::id::{KernelError, KernelResult, ThreadId};
 use crate::phase::SyncWait;
 use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
@@ -138,9 +138,14 @@ impl crate::Kernel {
                 let exited = self.threads.get(id).is_some_and(|thread| thread.exited);
                 Ok(if exited { Signal::Yes } else { Signal::No })
             }
-            crate::handle::HandleObject::Event { id, end: crate::handle::EventEnd::Readable } => {
-                Ok(if self.event_signaled(id) { Signal::Yes } else { Signal::No })
-            }
+            crate::handle::HandleObject::Event {
+                id,
+                end: crate::handle::EventEnd::Readable,
+            } => Ok(if self.event_signaled(id) {
+                Signal::Yes
+            } else {
+                Signal::No
+            }),
             _ => Ok(Signal::Bad),
         }
     }

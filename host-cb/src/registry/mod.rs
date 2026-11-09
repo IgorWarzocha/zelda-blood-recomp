@@ -13,8 +13,8 @@ mod tables;
 mod testing;
 
 use std::fmt;
-use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
 
 use crate::addr::GuestAddr;
 use crate::error::Error;

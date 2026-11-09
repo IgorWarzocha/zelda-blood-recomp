@@ -1,7 +1,7 @@
 use super::super::AddressSpace;
 use crate::host::HostMap;
 use crate::{
-    GuestAddr, GuestLayout, Range, ADDRESS_LIMIT, HOSTFN_BASE, HOSTFN_SIZE, KERNEL_BASE, PAGE_SIZE,
+    ADDRESS_LIMIT, GuestAddr, GuestLayout, HOSTFN_BASE, HOSTFN_SIZE, KERNEL_BASE, PAGE_SIZE, Range,
 };
 
 pub(super) const MIB: u64 = 1 << 20;

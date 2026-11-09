@@ -172,7 +172,11 @@ fn insert_worst(worst: &mut [Option<FrameWaits>; WORST_FRAMES], n: &mut usize, f
     if *n == WORST_FRAMES && interval <= slot_interval(worst[WORST_FRAMES - 1]) {
         return;
     }
-    let mut index = if *n < WORST_FRAMES { *n } else { WORST_FRAMES - 1 };
+    let mut index = if *n < WORST_FRAMES {
+        *n
+    } else {
+        WORST_FRAMES - 1
+    };
     if *n < WORST_FRAMES {
         *n += 1;
     }

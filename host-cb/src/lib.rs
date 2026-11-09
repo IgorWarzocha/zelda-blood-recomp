@@ -24,17 +24,17 @@ mod registry;
 mod table;
 
 pub use addr::{
-    GuestAddr, HostFnAddr, HOSTFN_BASE, HOSTFN_SIZE, HOSTFN_STRIDE, MAX_HOST_FNS,
+    GuestAddr, HOSTFN_BASE, HOSTFN_SIZE, HOSTFN_STRIDE, HostFnAddr, MAX_HOST_FNS,
     RETURN_TO_HOST_NAME,
 };
 pub use args::{CallArgs, MAX_CALL_ARGS};
 pub use entry::{
-    blocks_virtual_core, CallCount, HostEntry, HostSlot, HostTable, FS_BLOCKING_PREFIX,
-    MAX_ADDED_OVERRIDES,
+    CallCount, FS_BLOCKING_PREFIX, HostEntry, HostSlot, HostTable, MAX_ADDED_OVERRIDES,
+    blocks_virtual_core,
 };
 pub use error::Error;
 pub use registry::{HostRegistry, RegistryPhase};
-pub use table::{host_hash, HostCallTarget, HOST_CALL_CAP, HOST_CALL_LIMIT};
+pub use table::{HOST_CALL_CAP, HOST_CALL_LIMIT, HostCallTarget, host_hash};
 
 const _: () = {
     assert!(MAX_HOST_FNS == HOST_CALL_LIMIT);

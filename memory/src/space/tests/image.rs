@@ -1,5 +1,5 @@
-use super::support::{fixture, pattern, MIB};
-use crate::{GuestAddr, MemoryState, ModuleImage, Permission, PAGE_SIZE};
+use super::support::{MIB, fixture, pattern};
+use crate::{GuestAddr, MemoryState, ModuleImage, PAGE_SIZE, Permission};
 
 #[test]
 fn install_copies_the_image_and_seals_the_prefix() {
@@ -49,8 +49,9 @@ fn commit_stack_stays_inside_the_stack_region() {
     let base = GuestAddr::new(top - PAGE_SIZE);
     fix.space.commit_stack(base, PAGE_SIZE).unwrap();
     fix.space.write(base, &[1]).unwrap();
-    assert!(fix
-        .space
-        .commit_stack(GuestAddr::new(fix.heap), PAGE_SIZE)
-        .is_err());
+    assert!(
+        fix.space
+            .commit_stack(GuestAddr::new(fix.heap), PAGE_SIZE)
+            .is_err()
+    );
 }

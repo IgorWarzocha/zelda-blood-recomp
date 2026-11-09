@@ -1,4 +1,5 @@
-Keep each pull request to one crate. Do not push `main` yourself.
+Keep crate-local pull requests to one crate. Workspace-wide toolchain migrations
+land together. Do not push `main` yourself.
 
 No god files. One concern per file. Keep each Rust file well under a few hundred lines.
 

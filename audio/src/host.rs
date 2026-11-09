@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sdl3_sys::error::SDL_GetError;
-use sdl3_sys::init::{SDL_InitSubSystem, SDL_INIT_AUDIO};
+use sdl3_sys::init::{SDL_INIT_AUDIO, SDL_InitSubSystem};
 
 use crate::Error;
 

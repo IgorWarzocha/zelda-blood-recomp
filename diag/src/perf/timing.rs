@@ -2,7 +2,7 @@
 
 use super::count::{CountKind, PerfCounts};
 use super::period::{FrameSummary, FrameWaits, Period};
-use super::wait::{WaitKind, WAIT_KINDS};
+use super::wait::{WAIT_KINDS, WaitKind};
 use crate::HostNanos;
 
 /// Performance overlay mode: off, frames per second, or the full counter overlay.

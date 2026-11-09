@@ -38,4 +38,3 @@ pub struct Rumble {
     pub high: u16,
     pub duration_ms: u32,
 }
-

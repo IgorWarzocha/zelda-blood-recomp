@@ -1,5 +1,5 @@
 use super::linked::{self, HashKind, Rel, Spec, Sym};
-use super::{load_one, qword, Scratch};
+use super::{Scratch, load_one, qword};
 use crate::FIRST_BASE;
 
 fn with_hash(hash: HashKind) -> linked::Built {

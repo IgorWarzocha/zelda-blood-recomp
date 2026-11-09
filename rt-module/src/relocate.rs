@@ -3,7 +3,7 @@
 use crate::bindings::RelocationBindings;
 use crate::bytes::write_u64;
 use crate::dynamic::{
-    Dynamic, Rela, R_AARCH64_ABS64, R_AARCH64_GLOB_DAT, R_AARCH64_JUMP_SLOT, R_AARCH64_RELATIVE,
+    Dynamic, R_AARCH64_ABS64, R_AARCH64_GLOB_DAT, R_AARCH64_JUMP_SLOT, R_AARCH64_RELATIVE, Rela,
 };
 use crate::error::{LoadError, RelocTable};
 use crate::record::ModuleName;

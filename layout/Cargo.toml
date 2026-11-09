@@ -1,8 +1,8 @@
 [package]
 name = "layout"
 version = "0.0.0"
-edition = "2021"
-rust-version = "1.77"
+edition.workspace = true
+rust-version.workspace = true
 publish = false
 license = "GPL-3.0-or-later"
 description = "Guest module bases: Horizon load order, 2 MiB alignment, and the 2^39 limit."

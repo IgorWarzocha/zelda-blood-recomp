@@ -115,7 +115,9 @@ impl GuestWords {
     }
 
     fn covers(&self, addr: u64) -> bool {
-        self.ranges.iter().any(|(start, end)| addr >= *start && addr < *end)
+        self.ranges
+            .iter()
+            .any(|(start, end)| addr >= *start && addr < *end)
     }
 }
 

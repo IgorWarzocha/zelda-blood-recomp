@@ -1,14 +1,14 @@
 //! Validate one NVN program and name its cache identity.
 
 use super::bytes::{is_nvn2, magic_at, u32_at};
-use super::geometry::{geometry_control_get, geometry_lowered, GEOMETRY_OFFSET};
+use super::geometry::{GEOMETRY_OFFSET, geometry_control_get, geometry_lowered};
 use super::mesh::{mesh_control, mesh_info};
 use super::names::{GEOMETRY_NAMES, GEOMETRY_VERTICES};
 use super::{HostState, PrepareError, Prepared, stage_name};
 use crate::identity::{self, UseMask};
 use crate::types::{
-    Answers, GeometryContract, GeometryInput, GeometryOutput, InputId, Stage, CONTROL_BYTES,
-    GEOMETRY_PASSTHROUGH_VERSION, GEOMETRY_VERSION,
+    Answers, CONTROL_BYTES, GEOMETRY_PASSTHROUGH_VERSION, GEOMETRY_VERSION, GeometryContract,
+    GeometryInput, GeometryOutput, InputId, Stage,
 };
 
 const CODE_SKIP: u32 = 0x30;
@@ -29,7 +29,8 @@ pub(crate) fn prepare(
     if is_nvn2(control) {
         return Err(PrepareError::AmpereNotLowered);
     }
-    let stage_name = stage_name(stage).ok_or(PrepareError::BadProgram("stage is not translated"))?;
+    let stage_name =
+        stage_name(stage).ok_or(PrepareError::BadProgram("stage is not translated"))?;
     if stage == Stage::Compute && magic_at(control, 0x860, b"DKC0") {
         return Err(PrepareError::BadProgram("old nvn2 compute control"));
     }
@@ -43,7 +44,8 @@ pub(crate) fn prepare(
     }
 
     let mesh = if stage == Stage::Task || stage == Stage::Mesh {
-        let raw = mesh_control(control).map_err(|_| PrepareError::BadProgram("task/mesh metadata"))?;
+        let raw =
+            mesh_control(control).map_err(|_| PrepareError::BadProgram("task/mesh metadata"))?;
         let raw = raw.ok_or(PrepareError::BadProgram("task/mesh metadata"))?;
         if raw.stage != stage as u32 {
             return Err(PrepareError::BadProgram("task/mesh metadata"));
@@ -55,7 +57,11 @@ pub(crate) fn prepare(
 
     let length = u32_at(control, 0x704);
     let c1_off = u32_at(control, 0x700);
-    let skip = if stage == Stage::Compute { 0 } else { CODE_SKIP };
+    let skip = if stage == Stage::Compute {
+        0
+    } else {
+        CODE_SKIP
+    };
     if code.len() < length as usize || c1_off > length || skip >= length {
         return Err(PrepareError::BadProgram("bad program lengths"));
     }
@@ -70,20 +76,33 @@ pub(crate) fn prepare(
 
     let (geometry, geometry_skip, lowered_body, source_pass) = if stage == Stage::Geometry {
         decode_geometry(control, code, length, answers.geometry_input, host)?
-    } else if answers.geometry_input != GeometryInput::None || magic_at(control, GEOMETRY_OFFSET, b"TKGSMETA") {
+    } else if answers.geometry_input != GeometryInput::None
+        || magic_at(control, GEOMETRY_OFFSET, b"TKGSMETA")
+    {
         return Err(PrepareError::BadProgram("geometry input on another stage"));
     } else {
         (None, [0; 8], false, false)
     };
 
-    let geometry_suffix = geometry.map(|contract| (contract.version, answers.geometry_input as u32));
-    let code_hash = identity::code_hash(stage as u32, control, &code[..length as usize], &c1_bytes, geometry_suffix);
+    let geometry_suffix =
+        geometry.map(|contract| (contract.version, answers.geometry_input as u32));
+    let code_hash = identity::code_hash(
+        stage as u32,
+        control,
+        &code[..length as usize],
+        &c1_bytes,
+        geometry_suffix,
+    );
     let (key, input_id, final_key) = match known_use {
         Some(mask) => {
             let iid = identity::input_id(&code_hash, &identity::mask_answers(answers, &mask));
             (identity::cache_key(identity, &iid), iid, true)
         }
-        None => (identity::provisional_key(identity, &code_hash, answers), InputId::from([0; 32]), false),
+        None => (
+            identity::provisional_key(identity, &code_hash, answers),
+            InputId::from([0; 32]),
+            false,
+        ),
     };
     Ok((
         Prepared {
@@ -133,7 +152,11 @@ fn decode_geometry(
         *word = u32_at(code, 0x30 + i * 4);
     }
     let output = (sph[3] >> 24) & 15;
-    if (sph[0] >> 10) & 15 != 4 || sph[2] >> 24 == 0 || sph[4] & 0xfff == 0 || !matches!(output, 1 | 6 | 7) {
+    if (sph[0] >> 10) & 15 != 4
+        || sph[2] >> 24 == 0
+        || sph[4] & 0xfff == 0
+        || !matches!(output, 1 | 6 | 7)
+    {
         return Err(PrepareError::BadProgram("unsupported geometry sph"));
     }
     let mut skip = [0u32; 8];

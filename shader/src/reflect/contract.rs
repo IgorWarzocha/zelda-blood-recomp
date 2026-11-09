@@ -1,11 +1,11 @@
 //! Stage, geometry, and mesh contracts read from reflection JSON.
 
-use super::json::{json_string_is, json_uint, member_present};
-use super::scan::{member, skip_ws, token_end, Member};
 use super::ReflectHost;
+use super::json::{json_string_is, json_uint, member_present};
+use super::scan::{Member, member, skip_ws, token_end};
 use crate::request::{self, GEOMETRY_NAMES, GEOMETRY_OUTPUTS, GEOMETRY_VERTICES};
 use crate::types::{
-    GeometryContract, GeometryInput, GeometryOutput, MeshInfo, Stage, GEOMETRY_VERSION,
+    GEOMETRY_VERSION, GeometryContract, GeometryInput, GeometryOutput, MeshInfo, Stage,
 };
 
 pub(crate) fn stage_of(doc: &[u8]) -> Option<Stage> {
@@ -126,7 +126,12 @@ pub(crate) fn geometry_json(doc: &[u8]) -> Option<(Option<GeometryContract>, [u3
     let input_vertices = json_uint(body, "input_vertices")?;
     let invocations = json_uint(body, "invocations")?;
     let max_output_vertices = json_uint(body, "max_output_vertices")?;
-    if input_vertices != GEOMETRY_VERTICES[geometry_input as usize] || invocations == 0 || invocations > 255 || max_output_vertices == 0 || max_output_vertices > 4095 {
+    if input_vertices != GEOMETRY_VERTICES[geometry_input as usize]
+        || invocations == 0
+        || invocations > 255
+        || max_output_vertices == 0
+        || max_output_vertices > 4095
+    {
         return None;
     }
     let mut output = 0u8;
@@ -205,7 +210,10 @@ pub(crate) fn geometry_skip_json(doc: &[u8], skip: &mut [u32; 8]) -> bool {
             if !byte.is_ascii_digit() {
                 return false;
             }
-            let Some(next) = number.checked_mul(10).and_then(|n| n.checked_add((byte - b'0') as u32)) else {
+            let Some(next) = number
+                .checked_mul(10)
+                .and_then(|n| n.checked_add((byte - b'0') as u32))
+            else {
                 return false;
             };
             number = next;

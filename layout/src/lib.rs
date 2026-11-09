@@ -12,6 +12,6 @@ mod addr;
 mod name;
 mod place;
 
-pub use addr::{align_up, GuestAddr, ADDRESS_LIMIT, ALIGN, FIRST_BASE};
+pub use addr::{ADDRESS_LIMIT, ALIGN, FIRST_BASE, GuestAddr, align_up};
 pub use name::ModuleName;
-pub use place::{place, LayoutEntry, LayoutError, ModuleLayout, PresentModule};
+pub use place::{LayoutEntry, LayoutError, ModuleLayout, PresentModule, place};

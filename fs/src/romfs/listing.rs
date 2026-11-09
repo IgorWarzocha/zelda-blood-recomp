@@ -6,7 +6,7 @@ use crate::{CallError, DirectoryEntry, DirectoryMode, EntryKind, HostFault};
 
 use super::overlay::{self, lower_added};
 use super::path::{alias_len, relative_ok};
-use super::{guest_file_size, RomFs};
+use super::{RomFs, guest_file_size};
 
 /// `directory_prefix` in `romfs.c` writes into a 4096-byte buffer.
 const DIRECTORY_PREFIX_CAP: usize = 4096;

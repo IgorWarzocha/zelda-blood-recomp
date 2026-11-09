@@ -7,9 +7,9 @@ use crate::completion::{Effect, Timeline};
 use crate::error::Error;
 use crate::record::{Call, Recorder};
 
+use super::Replay;
 use super::item::Kind;
 use super::prefix::Prefix;
-use super::Replay;
 
 pub(crate) fn commit(
     replay: &mut Replay,

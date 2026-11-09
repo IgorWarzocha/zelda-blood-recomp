@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::command::CommandBuffer;
 use crate::record::{
-    Barrier, Body, CommandHandle, Error, GuestAddr, Operand, SyncState, SYNC_MAGIC,
+    Barrier, Body, CommandHandle, Error, GuestAddr, Operand, SYNC_MAGIC, SyncState,
 };
 use crate::recording::{Recordings, SubmitIo};
 

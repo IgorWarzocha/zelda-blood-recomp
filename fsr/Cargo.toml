@@ -1,7 +1,8 @@
 [package]
 name = "fsr"
 version = "0.0.0"
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
 publish = false
 license = "GPL-3.0-or-later"
 description = "FSR 4.1.1 INT8 upscaler. Device setup is for a discrete AMD GPU and does not present."

@@ -8,7 +8,7 @@ use crate::record::{CommandHandle, Error as RecordError, GuestAddr, SyncState};
 use crate::recording::{Recordings, SubmitIo};
 
 use super::error::Error;
-use super::load::{read_exact, read_u64s, GuestLoad};
+use super::load::{GuestLoad, read_exact, read_u64s};
 use super::reach;
 
 struct Io<'a> {

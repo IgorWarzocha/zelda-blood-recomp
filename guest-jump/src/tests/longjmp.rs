@@ -4,7 +4,7 @@ use std::ptr::NonNull;
 
 use crate::{GuestJumpChain, GuestPc, GuestSp, JumpError};
 
-use super::support::{blank, chain_words, link_site, on_setjmp, HostBuf, HOST_BUF_BYTES};
+use super::support::{HOST_BUF_BYTES, HostBuf, blank, chain_words, link_site, on_setjmp};
 
 #[test]
 fn longjmp_miss_keeps_the_chain() {

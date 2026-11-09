@@ -1,6 +1,6 @@
 use super::{
-    CountKind, FrameWaits, Overlay, Timing, WaitKind, BINS, BIN_NS, OVER_100_NS, OVER_25_NS,
-    OVER_50_NS, PERIOD_NS, WAIT_KINDS,
+    BIN_NS, BINS, CountKind, FrameWaits, OVER_25_NS, OVER_50_NS, OVER_100_NS, Overlay, PERIOD_NS,
+    Timing, WAIT_KINDS, WaitKind,
 };
 use crate::{HostNanos, PresentFrame};
 
@@ -83,13 +83,7 @@ fn slow_thresholds_are_strict_and_worst_keeps_five_descending() {
     let mut worst = Timing::new(Overlay::Off);
     arm(&mut worst);
     let intervals = [
-        30_000_000,
-        80_000_000,
-        40_000_000,
-        90_000_000,
-        26_000_000,
-        70_000_000,
-        OVER_25_NS,
+        30_000_000, 80_000_000, 40_000_000, 90_000_000, 26_000_000, 70_000_000, OVER_25_NS,
     ];
     for (index, interval) in intervals.iter().copied().enumerate() {
         worst.note_present(present((index + 1) as u64, interval));
@@ -160,7 +154,10 @@ fn a_sixty_second_period_closes_without_dropping_the_crossing_frame() {
     timing.note_present(present(3, PERIOD_NS));
     assert_eq!(timing.closed_summary().unwrap().frames, 1);
     assert_eq!(
-        timing.closed_summary().unwrap().worst[0].unwrap().frame.get(),
+        timing.closed_summary().unwrap().worst[0]
+            .unwrap()
+            .frame
+            .get(),
         3
     );
     assert_eq!(timing.summary().frames, 0);

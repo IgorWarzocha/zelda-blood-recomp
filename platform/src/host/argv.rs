@@ -20,7 +20,10 @@ impl Argv {
                 args.push(text);
             }
         }
-        let mut ptrs: Vec<*mut libc::c_char> = args.iter().map(|arg| arg.as_ptr() as *mut libc::c_char).collect();
+        let mut ptrs: Vec<*mut libc::c_char> = args
+            .iter()
+            .map(|arg| arg.as_ptr() as *mut libc::c_char)
+            .collect();
         ptrs.push(std::ptr::null_mut());
         Self { args, ptrs }
     }

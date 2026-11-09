@@ -3,8 +3,8 @@
 
 use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
-use crate::sync::Mutex;
 use crate::PAGE_SIZE;
+use crate::sync::Mutex;
 
 static LOCK: Mutex = Mutex::new();
 
@@ -55,7 +55,9 @@ pub(crate) fn set(addr: u64, len: u64, value: u8) {
     let count = pages.min(room);
     for page in 0..count {
         // Relaxed: the vm lock covers reserve, and a byte store is the record.
-        unsafe { AtomicU8::from_ptr(table.add((start + page) as usize)).store(value, Ordering::Relaxed) };
+        unsafe {
+            AtomicU8::from_ptr(table.add((start + page) as usize)).store(value, Ordering::Relaxed)
+        };
     }
 }
 

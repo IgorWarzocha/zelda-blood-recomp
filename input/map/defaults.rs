@@ -39,12 +39,33 @@ pub fn defaults() -> InputMap {
         map.keys[map.key_count] = KeyBinding { key, action };
         map.key_count += 1;
     }
-    write_layout(&mut map, PadLayout::Nintendo, Action::B, Action::A, Action::Y, Action::X);
-    write_layout(&mut map, PadLayout::Xbox, Action::A, Action::B, Action::X, Action::Y);
+    write_layout(
+        &mut map,
+        PadLayout::Nintendo,
+        Action::B,
+        Action::A,
+        Action::Y,
+        Action::X,
+    );
+    write_layout(
+        &mut map,
+        PadLayout::Xbox,
+        Action::A,
+        Action::B,
+        Action::X,
+        Action::Y,
+    );
     map
 }
 
-fn write_layout(map: &mut InputMap, layout: PadLayout, south: Action, east: Action, west: Action, north: Action) {
+fn write_layout(
+    map: &mut InputMap,
+    layout: PadLayout,
+    south: Action,
+    east: Action,
+    west: Action,
+    north: Action,
+) {
     let pads = [
         (PadId::SOUTH, south),
         (PadId::EAST, east),

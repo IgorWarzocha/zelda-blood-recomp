@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use crate::host::HostMap;
 use crate::{
-    Error, GuestAddr, GuestLayout, ModuleImage, Phase, Range, FREEZE_SIZE, HOSTFN_BASE,
-    HOSTFN_SIZE, KERNEL_BASE, KERNEL_SIZE, PAGE_SIZE,
+    Error, FREEZE_SIZE, GuestAddr, GuestLayout, HOSTFN_BASE, HOSTFN_SIZE, KERNEL_BASE, KERNEL_SIZE,
+    ModuleImage, PAGE_SIZE, Phase, Range,
 };
 
 const GIB: u64 = 1 << 30;

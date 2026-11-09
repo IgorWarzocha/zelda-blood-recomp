@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn rt_call_syncs_mxcsr_before_dispatch() {
         use crate::regs::blank_cpu;
-        use crate::{rt_call, HostCall};
+        use crate::{HostCall, rt_call};
 
         let _guard = MxcsrGuard(mxcsr());
         let mut cpu = blank_cpu();
@@ -100,7 +100,7 @@ mod tests {
     #[test]
     fn an_ordinary_call_does_not_sync_mxcsr() {
         use crate::regs::blank_cpu;
-        use crate::{call_guest, GuestCall};
+        use crate::{GuestCall, call_guest};
 
         extern "C" fn leave(cpu: *mut cpu::Cpu) {
             let _ = cpu;

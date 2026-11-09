@@ -85,7 +85,7 @@ pub fn i420_to_nv12_even(image: &I420) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{i420_to_nv12, i420_to_nv12_even, I420};
+    use super::{I420, i420_to_nv12, i420_to_nv12_even};
 
     #[test]
     fn interleaves_chroma() {

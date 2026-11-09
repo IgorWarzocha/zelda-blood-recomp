@@ -52,7 +52,9 @@ fn menu_row_env_and_default_choose_the_flag() {
     let realtime = table.id("realtime").unwrap().unwrap();
     assert!(!table.enabled(realtime).unwrap());
     assert!(table.enabled(table.id("plain").unwrap().unwrap()).unwrap());
-    assert!(table
-        .enabled(table.id("fallback").unwrap().unwrap())
-        .unwrap());
+    assert!(
+        table
+            .enabled(table.id("fallback").unwrap().unwrap())
+            .unwrap()
+    );
 }

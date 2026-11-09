@@ -12,7 +12,10 @@ fn callbacks_run_in_add_order_before_done_advances() {
     assert!(timeline.push(second, Effect::Marker(3)).is_empty());
     assert!(!timeline.is_signaled(second));
     let ran = timeline.reach(second);
-    assert_eq!(ran, vec![Effect::Marker(1), Effect::Marker(2), Effect::Marker(3)]);
+    assert_eq!(
+        ran,
+        vec![Effect::Marker(1), Effect::Marker(2), Effect::Marker(3)]
+    );
     assert!(timeline.log().iter().all(|ran| ran.done_before == 0));
     assert_eq!(timeline.done(), second);
     assert!(timeline.is_signaled(second));

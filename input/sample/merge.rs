@@ -7,7 +7,8 @@ use crate::envset;
 use crate::hold;
 use crate::keyboard::KeyboardMouse;
 use crate::map::{
-    key_buttons, pad_buttons, pad_layout_pick, pad_stick, stick_from_keys, NpadButtons, Stick, StickSide, KEY_COUNT,
+    KEY_COUNT, NpadButtons, Stick, StickSide, key_buttons, pad_buttons, pad_layout_pick, pad_stick,
+    stick_from_keys,
 };
 use crate::script::{self, Clock};
 use crate::window::pad::{self, Mode};
@@ -17,7 +18,10 @@ const STICK_DIR: i32 = 16384;
 
 pub fn poll(block_game: bool) -> super::types::NpadSample {
     let sample = merge();
-    if block_game && (hold::blocking(&hold::TEXT, sample.buttons.0) || hold::blocking(&hold::MENU, sample.buttons.0)) {
+    if block_game
+        && (hold::blocking(&hold::TEXT, sample.buttons.0)
+            || hold::blocking(&hold::MENU, sample.buttons.0))
+    {
         return neutral();
     }
     sample
@@ -29,7 +33,9 @@ fn merge() -> super::types::NpadSample {
     state.refresh_binds();
     let mode = {
         let mut pad = pad::lock();
-        pad_read::read(&mut pad).map(|physical| read_pad(&mut state, physical)).zip(Some(pad.mode))
+        pad_read::read(&mut pad)
+            .map(|physical| read_pad(&mut state, physical))
+            .zip(Some(pad.mode))
     };
     let (mut buttons, mut left, mut right, mode) = match mode {
         Some((sticks, mode)) => (sticks.0, sticks.1, sticks.2, mode),
@@ -53,11 +59,22 @@ fn merge() -> super::types::NpadSample {
             pick(&mut right, camera::sample(&mut state, &mut keys, present));
         }
     }
-    let clock = Clock { frames: present.frames, ticks: present.ticks, world_us: present.world_us };
-    state.script.apply(&mut buttons, &mut left, &mut right, clock);
+    let clock = Clock {
+        frames: present.frames,
+        ticks: present.ticks,
+        world_us: present.world_us,
+    };
+    state
+        .script
+        .apply(&mut buttons, &mut left, &mut right, clock);
     script::record(buttons, left, right, clock);
     let mut sticks = [left, right];
-    if crate::map::menu_gate(&mut state.combo, hold::MENU.load(std::sync::atomic::Ordering::SeqCst) == 1, &mut buttons, &mut sticks) {
+    if crate::map::menu_gate(
+        &mut state.combo,
+        hold::MENU.load(std::sync::atomic::Ordering::SeqCst) == 1,
+        &mut buttons,
+        &mut sticks,
+    ) {
         state.menu_edge = true;
     }
     if crate::map::overlay_gate(&mut state.overlay, &mut buttons) {
@@ -67,7 +84,11 @@ fn merge() -> super::types::NpadSample {
     right = sticks[1];
     directions(&mut buttons, left, crate::map::Action::StickLLeft);
     directions(&mut buttons, right, crate::map::Action::StickRLeft);
-    super::types::NpadSample { buttons, left, right }
+    super::types::NpadSample {
+        buttons,
+        left,
+        right,
+    }
 }
 
 fn read_pad(state: &mut Merge, physical: pad::Physical) -> (NpadButtons, Stick, Stick) {
@@ -83,8 +104,10 @@ fn read_pad(state: &mut Merge, physical: pad::Physical) -> (NpadButtons, Stick, 
 }
 
 fn pick(current: &mut Stick, candidate: Stick) {
-    let have = i64::from(current.x) * i64::from(current.x) + i64::from(current.y) * i64::from(current.y);
-    let other = i64::from(candidate.x) * i64::from(candidate.x) + i64::from(candidate.y) * i64::from(candidate.y);
+    let have =
+        i64::from(current.x) * i64::from(current.x) + i64::from(current.y) * i64::from(current.y);
+    let other = i64::from(candidate.x) * i64::from(candidate.x)
+        + i64::from(candidate.y) * i64::from(candidate.y);
     if other > have {
         *current = candidate;
     }
@@ -93,21 +116,33 @@ fn pick(current: &mut Stick, candidate: Stick) {
 fn directions(buttons: &mut NpadButtons, stick: Stick, first: crate::map::Action) {
     let base = first as u8;
     if stick.x < -STICK_DIR {
-        *buttons = buttons.union(NpadButtons::bit(crate::map::Action::from_raw(base).unwrap()));
+        *buttons = buttons.union(NpadButtons::bit(
+            crate::map::Action::from_raw(base).unwrap(),
+        ));
     }
     if stick.y > STICK_DIR {
-        *buttons = buttons.union(NpadButtons::bit(crate::map::Action::from_raw(base + 1).unwrap()));
+        *buttons = buttons.union(NpadButtons::bit(
+            crate::map::Action::from_raw(base + 1).unwrap(),
+        ));
     }
     if stick.x > STICK_DIR {
-        *buttons = buttons.union(NpadButtons::bit(crate::map::Action::from_raw(base + 2).unwrap()));
+        *buttons = buttons.union(NpadButtons::bit(
+            crate::map::Action::from_raw(base + 2).unwrap(),
+        ));
     }
     if stick.y < -STICK_DIR {
-        *buttons = buttons.union(NpadButtons::bit(crate::map::Action::from_raw(base + 3).unwrap()));
+        *buttons = buttons.union(NpadButtons::bit(
+            crate::map::Action::from_raw(base + 3).unwrap(),
+        ));
     }
 }
 
 fn neutral() -> super::types::NpadSample {
-    super::types::NpadSample { buttons: NpadButtons(0), left: Stick::NEUTRAL, right: Stick::NEUTRAL }
+    super::types::NpadSample {
+        buttons: NpadButtons(0),
+        left: Stick::NEUTRAL,
+        right: Stick::NEUTRAL,
+    }
 }
 
 pub fn edges() -> (bool, bool) {

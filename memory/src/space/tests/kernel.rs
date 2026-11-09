@@ -1,9 +1,9 @@
 use super::super::AddressSpace;
-use super::support::{claim, fixture, MIB};
+use super::support::{MIB, claim, fixture};
 use crate::host::HostMap;
 use crate::{
-    GuestAddr, GuestLayout, ModuleImage, Permission, Range, SvcResult, ADDRESS_LIMIT, HOSTFN_BASE,
-    HOSTFN_SIZE, KERNEL_BASE, KERNEL_SIZE, PAGE_SIZE,
+    ADDRESS_LIMIT, GuestAddr, GuestLayout, HOSTFN_BASE, HOSTFN_SIZE, KERNEL_BASE, KERNEL_SIZE,
+    ModuleImage, PAGE_SIZE, Permission, Range, SvcResult,
 };
 
 #[test]
@@ -22,10 +22,11 @@ fn module_permission_changes_the_host_mapping() {
     let code = fix.space.query(GuestAddr::new(fix.module)).unwrap();
     assert_eq!(code.perm, Permission::ReadExecute);
     let mut buf = [0u8; 1];
-    assert!(fix
-        .space
-        .read(GuestAddr::new(fix.module), &mut buf)
-        .is_err());
+    assert!(
+        fix.space
+            .read(GuestAddr::new(fix.module), &mut buf)
+            .is_err()
+    );
 
     assert_eq!(
         fix.space

@@ -1,8 +1,8 @@
 use super::{boot, create, pin, start};
+use crate::SvcStep;
 use crate::id::KernelResult;
 use crate::phase::Phase;
 use crate::svc::Registers;
-use crate::SvcStep;
 use crate::{PreemptMode, WAITERS_BIT};
 
 #[test]
@@ -22,7 +22,10 @@ fn lock_handoff_wakes_lowest_priority_then_earliest() {
         regs.x[0] = u64::from(owner);
         regs.x[1] = 0xA000;
         regs.x[2] = u64::from(tag);
-        assert!(matches!(kernel.call_svc(id, 0x1A, &mut regs).unwrap(), SvcStep::Parked));
+        assert!(matches!(
+            kernel.call_svc(id, 0x1A, &mut regs).unwrap(),
+            SvcStep::Parked
+        ));
     }
     for expected in [0xA1u32 | WAITERS_BIT, 0xA2 | WAITERS_BIT, 0xA3, 0] {
         let mut regs = Registers::default();
@@ -43,7 +46,10 @@ fn condvar_publishes_the_key_before_the_lock_release() {
     regs.x[1] = 0xB100;
     regs.x[2] = 7;
     regs.x[3] = -1i64 as u64;
-    assert!(matches!(kernel.call_svc(waiter, 0x1C, &mut regs).unwrap(), SvcStep::Parked));
+    assert!(matches!(
+        kernel.call_svc(waiter, 0x1C, &mut regs).unwrap(),
+        SvcStep::Parked
+    ));
     assert_eq!(kernel.probes.hooked_key, Some(1));
     assert_eq!(kernel.read_u32(0xB000), 0);
     kernel.probes.condvar_old_order = true;
@@ -70,7 +76,10 @@ fn signal_to_address_modifies_by_the_waiter_count() {
     wait.x[1] = 0;
     wait.x[2] = 6;
     wait.x[3] = -1i64 as u64;
-    assert!(matches!(kernel.call_svc(waiter, 0x34, &mut wait).unwrap(), SvcStep::Parked));
+    assert!(matches!(
+        kernel.call_svc(waiter, 0x34, &mut wait).unwrap(),
+        SvcStep::Parked
+    ));
     let mut signal = Registers::default();
     signal.x[0] = 0xC000;
     signal.x[1] = 2;
@@ -108,7 +117,10 @@ fn wait_synchronization_returns_the_signaled_index_and_cancel() {
     let mut clear = Registers::default();
     clear.x[0] = created.x[1];
     kernel.call_svc(main, 0x12, &mut clear).unwrap();
-    assert!(matches!(kernel.call_svc(waiter, 0x18, &mut blocked).unwrap(), SvcStep::Parked));
+    assert!(matches!(
+        kernel.call_svc(waiter, 0x18, &mut blocked).unwrap(),
+        SvcStep::Parked
+    ));
     let mut cancel = Registers::default();
     cancel.x[0] = u64::from(kernel.thread(waiter).unwrap().handle.raw());
     kernel.call_svc(main, 0x19, &mut cancel).unwrap();

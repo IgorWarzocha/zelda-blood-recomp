@@ -2,7 +2,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use crate::map::{PadFaceLabel, PadId, PAD_COUNT};
+use crate::map::{PAD_COUNT, PadFaceLabel, PadId};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
@@ -49,7 +49,9 @@ impl Pad {
 
 pub fn lock() -> std::sync::MutexGuard<'static, Pad> {
     static PAD: OnceLock<Mutex<Pad>> = OnceLock::new();
-    PAD.get_or_init(|| Mutex::new(Pad::new())).lock().unwrap_or_else(|err| err.into_inner())
+    PAD.get_or_init(|| Mutex::new(Pad::new()))
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
 }
 
 pub fn label(pad: PadId) -> PadFaceLabel {

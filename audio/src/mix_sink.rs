@@ -1,9 +1,9 @@
 //! Device downmix and the circular PCM16 sink. The sink half of `audio_mixer_render`.
 
+use crate::Error;
 use crate::audren::{MixIn, SinkIn, SinkKind};
 use crate::guest::GuestMemory;
 use crate::wire_read::{u32_at, u64_at};
-use crate::Error;
 
 #[derive(Clone, Debug, Default)]
 pub struct SinkCursor {

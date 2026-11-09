@@ -48,7 +48,10 @@ pub fn desired_language(
 /// The Switch language for a BCP 47 tag. A language the game does not ship is `en-US`.
 pub fn switch_language(tag: &str) -> &'static str {
     let (lang, region, script) = split_tag(tag);
-    if matches!(lang.as_str(), "ja" | "de" | "it" | "nl" | "ru" | "ko" | "pt") {
+    if matches!(
+        lang.as_str(),
+        "ja" | "de" | "it" | "nl" | "ru" | "ko" | "pt"
+    ) {
         return match lang.as_str() {
             "ja" => "ja",
             "de" => "de",

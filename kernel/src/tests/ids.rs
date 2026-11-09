@@ -1,4 +1,6 @@
-use crate::id::{CoreId, CreateCore, Priority, CORE_COUNT, CORE_MASK, PRIORITY_MASK, PRIORITY_MAX, PRIORITY_MIN};
+use crate::id::{
+    CORE_COUNT, CORE_MASK, CoreId, CreateCore, PRIORITY_MASK, PRIORITY_MAX, PRIORITY_MIN, Priority,
+};
 
 #[test]
 fn priority_mask_matches_the_accepted_range() {

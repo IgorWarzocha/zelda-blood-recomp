@@ -18,11 +18,7 @@ pub(crate) fn sext(value: u32, n: u32) -> i64 {
 }
 
 pub(crate) fn ones(n: u32) -> u64 {
-    if n >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << n) - 1
-    }
+    if n >= 64 { u64::MAX } else { (1u64 << n) - 1 }
 }
 
 /// `0x{v:x}ull`, matching `recomp/lifter.py`.

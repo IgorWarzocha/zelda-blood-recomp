@@ -12,5 +12,5 @@ mod push;
 
 pub use buffer::CommandBuffer;
 pub use memory::{
-    MemoryKind, MemoryRequest, CONTROL_PER_RECORDING, MIN_COMMAND_MEMORY, MIN_CONTROL_MEMORY,
+    CONTROL_PER_RECORDING, MIN_COMMAND_MEMORY, MIN_CONTROL_MEMORY, MemoryKind, MemoryRequest,
 };

@@ -1,5 +1,5 @@
-use super::support::{barrier, bind_word, guest, record, with_control, Mem};
-use crate::record::{encoded_len, BindHandles, Body, Error, JumpTarget, Operand, PushConstants};
+use super::support::{Mem, barrier, bind_word, guest, record, with_control};
+use crate::record::{BindHandles, Body, Error, JumpTarget, Operand, PushConstants, encoded_len};
 
 #[test]
 fn async_clone_preserves_values_already_resolved_for_an_in_flight_replay() {

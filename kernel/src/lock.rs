@@ -3,8 +3,8 @@
 //! The condvar key is published before the lock is released. The old-order probe
 //! releases first. A signalled waiter takes a free lock or becomes a lock waiter.
 
-use crate::id::{KernelError, ThreadId, WAITERS_BIT};
 use crate::id::WaitKind;
+use crate::id::{KernelError, ThreadId, WAITERS_BIT};
 use crate::phase::Phase;
 use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
@@ -74,7 +74,9 @@ impl crate::Kernel {
         let count = regs.x[1] as i32;
         let mut woken = 0;
         while count <= 0 || woken < count {
-            let Some(id) = self.pick(WaitKind::Condvar, key) else { break };
+            let Some(id) = self.pick(WaitKind::Condvar, key) else {
+                break;
+            };
             let (addr, tag) = {
                 let thread = self.thread(id)?;
                 (thread.wait.address, thread.wait.tag)
@@ -94,7 +96,13 @@ impl crate::Kernel {
         Ok(Exec::Done(SvcHandled::Kernel))
     }
 
-    fn arm_condvar(&mut self, id: ThreadId, addr: u64, key: u64, tag: u32) -> Result<(), KernelError> {
+    fn arm_condvar(
+        &mut self,
+        id: ThreadId,
+        addr: u64,
+        key: u64,
+        tag: u32,
+    ) -> Result<(), KernelError> {
         let thread = self.thread_mut(id)?;
         thread.wait.key = key;
         thread.wait.address = addr;
@@ -121,7 +129,8 @@ impl crate::Kernel {
                 && thread.wait.address == addr
         });
         let tag = self.thread(id)?.wait.tag;
-        self.words.write_u32(addr, tag | if more { WAITERS_BIT } else { 0 });
+        self.words
+            .write_u32(addr, tag | if more { WAITERS_BIT } else { 0 });
         self.wake(id, 0)
     }
 

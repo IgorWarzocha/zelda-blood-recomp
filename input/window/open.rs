@@ -2,8 +2,8 @@
 
 use sdl3_sys::mouse::SDL_SetWindowRelativeMouseMode;
 use sdl3_sys::video::{
-    SDL_CreateWindow, SDL_GetWindowFlags, SDL_SyncWindow, SDL_Window, SDL_WINDOW_HIGH_PIXEL_DENSITY,
-    SDL_WINDOW_INPUT_FOCUS, SDL_WINDOW_RESIZABLE, SDL_WINDOW_VULKAN,
+    SDL_CreateWindow, SDL_GetWindowFlags, SDL_SyncWindow, SDL_WINDOW_HIGH_PIXEL_DENSITY,
+    SDL_WINDOW_INPUT_FOCUS, SDL_WINDOW_RESIZABLE, SDL_WINDOW_VULKAN, SDL_Window,
 };
 
 use super::frame;

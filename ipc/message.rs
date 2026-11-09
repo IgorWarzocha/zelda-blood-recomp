@@ -40,8 +40,9 @@ pub struct Request<'a> {
     pub command: u32,
     /// Present when the HIPC header carries a process id.
     pub pid: Option<u64>,
+    /// Borrowed caller handles; sending does not change their ownership.
     pub copy: HandleList,
-    /// C field `move`.
+    /// C field `move`. Transport rejects these until receiver ownership exists.
     pub move_handles: HandleList,
     pub x: BufferList,
     pub a: BufferList,

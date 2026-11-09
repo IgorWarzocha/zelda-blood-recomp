@@ -47,22 +47,48 @@ pub fn resolve_view(
     }
     let level0 = request.level;
     let mut levels = limited(request.levels, image.levels - level0)?;
-    let total_layers = if image.kind == ImageKind::D3 { 1 } else { image.layers.max(1) };
+    let total_layers = if image.kind == ImageKind::D3 {
+        1
+    } else {
+        image.layers.max(1)
+    };
     let mut layer0 = request.layer.min(total_layers - 1);
     let mut layers = limited(request.layers, total_layers - layer0)?;
     let mut view_type = request.view_type;
     if use_kind == ViewUse::Attachment {
-        apply_attachment(image, level0, request.layer, &mut view_type, &mut levels, &mut layer0, &mut layers);
+        apply_attachment(
+            image,
+            level0,
+            request.layer,
+            &mut view_type,
+            &mut levels,
+            &mut layer0,
+            &mut layers,
+        );
     } else if use_kind == ViewUse::Storage {
         apply_storage(image, &mut view_type, &mut levels, &mut layer0, &mut layers);
     }
-    if !accept(image, use_kind, caps, &mut view_type, &mut levels, &mut layer0, &mut layers) {
+    if !accept(
+        image,
+        use_kind,
+        caps,
+        &mut view_type,
+        &mut levels,
+        &mut layer0,
+        &mut layers,
+    ) {
         return None;
     }
     if image.kind == ImageKind::D3 && use_kind == ViewUse::Attachment {
         view_type = ViewType::D2;
     }
-    Some(ResolvedView { view_type, level: level0, levels, layer: layer0, layers })
+    Some(ResolvedView {
+        view_type,
+        level: level0,
+        levels,
+        layer: layer0,
+        layers,
+    })
 }
 
 fn limited(requested: Option<u32>, rest: u32) -> Option<u32> {
@@ -84,14 +110,24 @@ fn apply_attachment(
 ) {
     *levels = 1;
     *layers = 1;
-    *view_type = if image.kind == ImageKind::D1 { ViewType::D1 } else { ViewType::D2 };
+    *view_type = if image.kind == ImageKind::D1 {
+        ViewType::D1
+    } else {
+        ViewType::D2
+    };
     if image.kind == ImageKind::D3 {
         let depth_at = (image.depth >> level).max(1);
         *layer0 = requested_layer.min(depth_at - 1);
     }
 }
 
-fn apply_storage(image: &Image, view_type: &mut ViewType, levels: &mut u32, layer0: &mut u32, layers: &mut u32) {
+fn apply_storage(
+    image: &Image,
+    view_type: &mut ViewType,
+    levels: &mut u32,
+    layer0: &mut u32,
+    layers: &mut u32,
+) {
     *levels = 1;
     if image.kind == ImageKind::D3 {
         *view_type = ViewType::D3;

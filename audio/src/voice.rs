@@ -2,11 +2,11 @@
 //!
 //! `voice_render` in `audio_mixer.c`. The renderer advances the voice afterwards.
 
+use crate::Error;
 use crate::adpcm::{self, Cursor};
 use crate::audren::{SampleFormat, ServerVoice, VOICE_CHANNELS};
 use crate::guest::GuestMemory;
 use crate::pcm;
-use crate::Error;
 
 pub const MAX_FRAME: usize = 1024;
 

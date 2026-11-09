@@ -190,4 +190,3 @@ pub enum WaitKind {
     Address = 3,
     Sync = 4,
 }
-

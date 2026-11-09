@@ -47,7 +47,10 @@ impl FiberTable {
     pub const CAP: usize = 1024;
 
     pub fn new() -> Self {
-        Self { fibers: Vec::new(), next: 1 }
+        Self {
+            fibers: Vec::new(),
+            next: 1,
+        }
     }
 
     pub fn initialize(&mut self, init: FiberInit) -> Result<FiberId, KernelError> {
@@ -161,13 +164,18 @@ fn switch(
     from: FiberRegs,
 ) -> Result<SwitchOut, KernelError> {
     if let Some(id) = thread.fiber {
-        let fiber = fibers.by_id_mut(id).ok_or(KernelError::Fatal(Fault::FiberMissing))?;
+        let fiber = fibers
+            .by_id_mut(id)
+            .ok_or(KernelError::Fatal(Fault::FiberMissing))?;
         fiber.ctx = from;
     } else {
         thread.ctx = from;
     }
     if addr == 0 {
-        let leaving = thread.fiber.take().ok_or(KernelError::Fatal(Fault::FiberMissing))?;
+        let leaving = thread
+            .fiber
+            .take()
+            .ok_or(KernelError::Fatal(Fault::FiberMissing))?;
         if let Some(fiber) = fibers.by_id_mut(leaving) {
             fiber.running = false;
         }
@@ -177,11 +185,21 @@ fn switch(
         thread.ctx.fpsr = from.fpsr;
         let exit_now = thread.exit_pending;
         thread.exit_pending = false;
-        return Ok(SwitchOut { regs: thread.ctx, exit_now });
+        return Ok(SwitchOut {
+            regs: thread.ctx,
+            exit_now,
+        });
     }
-    if thread.fiber.is_some_and(|id| fibers.fibers.iter().any(|fiber| fiber.id == id && fiber.addr == addr))
-    {
-        return Ok(SwitchOut { regs: from, exit_now: false });
+    if thread.fiber.is_some_and(|id| {
+        fibers
+            .fibers
+            .iter()
+            .any(|fiber| fiber.id == id && fiber.addr == addr)
+    }) {
+        return Ok(SwitchOut {
+            regs: from,
+            exit_now: false,
+        });
     }
     let (regs, dest_id) = {
         let dest = fibers
@@ -212,5 +230,8 @@ fn switch(
             fiber.running = false;
         }
     }
-    Ok(SwitchOut { regs, exit_now: false })
+    Ok(SwitchOut {
+        regs,
+        exit_now: false,
+    })
 }

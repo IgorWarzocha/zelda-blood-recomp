@@ -1,11 +1,11 @@
 //! One audren renderer and the service calls that open, start, and stop it.
 
 use super::{ChannelIn, EffectIn, MixIn, Parameter, PoolIn, ServerVoice, SinkIn};
+use crate::Error;
 use crate::clock;
 use crate::guest::GuestMemory;
 use crate::mix_pass::MixPass;
 use crate::mixer::Mixer;
-use crate::Error;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum RendererPhase {

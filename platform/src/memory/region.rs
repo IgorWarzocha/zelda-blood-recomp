@@ -2,7 +2,7 @@
 //! drops the pages with `MADV_DONTNEED` and seals them again.
 
 use super::{table, watch};
-use crate::{os, Address, Result};
+use crate::{Address, Result, os};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Protect {
@@ -50,7 +50,10 @@ fn reserve_locked(addr: u64, len: u64, watch_writes: bool) -> Result<()> {
             addr as *mut libc::c_void,
             len as usize,
             libc::PROT_NONE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED_NOREPLACE,
+            libc::MAP_PRIVATE
+                | libc::MAP_ANONYMOUS
+                | libc::MAP_NORESERVE
+                | libc::MAP_FIXED_NOREPLACE,
             -1,
             0,
         )
@@ -90,7 +93,12 @@ pub fn alloc_permanent(len: usize) -> Result<&'static mut [u8]> {
 }
 
 pub fn commit(addr: Address, len: usize) -> Result<()> {
-    protect_raw(addr.raw(), len, libc::PROT_READ | libc::PROT_WRITE, table::NONE + 2)
+    protect_raw(
+        addr.raw(),
+        len,
+        libc::PROT_READ | libc::PROT_WRITE,
+        table::NONE + 2,
+    )
 }
 
 pub fn decommit(addr: Address, len: u64) -> Result<()> {
@@ -126,7 +134,10 @@ pub fn page_state(addr: Address, limit: Address) -> Result<PageRun> {
     let raw = addr.raw();
     let asked = limit.raw();
     if table::base().is_null() || raw >= table::LIMIT {
-        return Ok(PageRun { state: PageState::Free, end: limit });
+        return Ok(PageRun {
+            state: PageState::Free,
+            end: limit,
+        });
     }
     let lim = asked.min(table::LIMIT);
     let mut page = raw / table::PAGE;

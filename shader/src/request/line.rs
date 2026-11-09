@@ -5,7 +5,10 @@ use super::mesh::mesh_control;
 use super::names::{FMT_NAMES, GEOMETRY_NAMES, TEX_NAMES};
 use super::{HostState, PrepareError, Prepared};
 use crate::identity;
-use crate::types::{Answers, Stage, C0_ROOT_TABLES, GEOMETRY_PASSTHROUGH_VERSION, GEOMETRY_VERSION, STORAGE_CANDIDATES_VERSION};
+use crate::types::{
+    Answers, C0_ROOT_TABLES, GEOMETRY_PASSTHROUGH_VERSION, GEOMETRY_VERSION,
+    STORAGE_CANDIDATES_VERSION, Stage,
+};
 
 const GEOMETRY_OFFSET: usize = 0x800;
 
@@ -37,7 +40,8 @@ pub(crate) fn translation_line(
     }
     if magic_at(control, 0x858, b"DKRBANK1") && magic_at(control, 0x874, b"OOTVIS01") {
         let mode = u32_at(control, 0x87c);
-        let ok = (mode == 1 && prepared.stage_name == "cs") || (mode == 2 && prepared.stage_name == "ps");
+        let ok = (mode == 1 && prepared.stage_name == "cs")
+            || (mode == 2 && prepared.stage_name == "ps");
         if !ok {
             return Err(PrepareError::BadProgram("oot visual workaround"));
         }
@@ -68,7 +72,11 @@ pub(crate) fn translation_line(
             return Err(PrepareError::BadProgram("incomplete geometry request"));
         }
         let pass = magic_at(control, GEOMETRY_OFFSET, b"TKGSMETA");
-        let version = if pass { GEOMETRY_PASSTHROUGH_VERSION } else { GEOMETRY_VERSION };
+        let version = if pass {
+            GEOMETRY_PASSTHROUGH_VERSION
+        } else {
+            GEOMETRY_VERSION
+        };
         out.push_str(&format!(
             ",\"geometry_version\":{version},\"gs_input\":\"{}\"",
             GEOMETRY_NAMES[input as usize]
@@ -96,7 +104,10 @@ pub(crate) fn translation_line(
                 32 => "R32Uint",
                 _ => "R32Float",
             };
-            out.push_str(&format!("{sep}\"{i}\":{{\"type\":\"{}\",\"fmt\":\"{fmt}\"}}", TEX_NAMES[shape]));
+            out.push_str(&format!(
+                "{sep}\"{i}\":{{\"type\":\"{}\",\"fmt\":\"{fmt}\"}}",
+                TEX_NAMES[shape]
+            ));
             sep = ",";
         }
     }
@@ -106,8 +117,15 @@ pub(crate) fn translation_line(
         let kind = answers.img_type[i] as usize;
         if kind != 0 && kind < TEX_NAMES.len() {
             let format = answers.img_format[i] as usize;
-            let name = if format != 0 && format < FMT_NAMES.len() { FMT_NAMES[format] } else { "R8G8B8A8Unorm" };
-            out.push_str(&format!("{sep}\"{i}\":{{\"type\":\"{}\",\"fmt\":\"{name}\"}}", TEX_NAMES[kind]));
+            let name = if format != 0 && format < FMT_NAMES.len() {
+                FMT_NAMES[format]
+            } else {
+                "R8G8B8A8Unorm"
+            };
+            out.push_str(&format!(
+                "{sep}\"{i}\":{{\"type\":\"{}\",\"fmt\":\"{name}\"}}",
+                TEX_NAMES[kind]
+            ));
             sep = ",";
         }
     }
@@ -115,7 +133,10 @@ pub(crate) fn translation_line(
     sep = "";
     for i in 0..32 {
         if answers.attr_type[i] as u8 != 0 {
-            out.push_str(&format!("{sep}\"{i}\":\"{}\"", attr_name(answers.attr_type[i] as u8)));
+            out.push_str(&format!(
+                "{sep}\"{i}\":\"{}\"",
+                attr_name(answers.attr_type[i] as u8)
+            ));
             sep = ",";
         }
     }
@@ -123,7 +144,10 @@ pub(crate) fn translation_line(
     sep = "";
     for i in 0..8 {
         if answers.frag_out_type[i] as u8 != 0 {
-            out.push_str(&format!("{sep}\"{i}\":\"{}\"", attr_name(answers.frag_out_type[i] as u8)));
+            out.push_str(&format!(
+                "{sep}\"{i}\":\"{}\"",
+                attr_name(answers.frag_out_type[i] as u8)
+            ));
             sep = ",";
         }
     }
@@ -131,11 +155,22 @@ pub(crate) fn translation_line(
     out.push_str(&format!("}},\"shared\":{shared}"));
     if prepared.stage == Stage::Compute {
         let local = if answers.local.iter().any(|n| *n != 0) {
-            [answers.local[0] as u32, answers.local[1] as u32, answers.local[2] as u32]
+            [
+                answers.local[0] as u32,
+                answers.local[1] as u32,
+                answers.local[2] as u32,
+            ]
         } else {
-            [u32_at(control, 0x748), u32_at(control, 0x74c), u32_at(control, 0x750)]
+            [
+                u32_at(control, 0x748),
+                u32_at(control, 0x74c),
+                u32_at(control, 0x750),
+            ]
         };
-        out.push_str(&format!(",\"local\":[{},{},{}]", local[0], local[1], local[2]));
+        out.push_str(&format!(
+            ",\"local\":[{},{},{}]",
+            local[0], local[1], local[2]
+        ));
         if magic_at(control, 0x860, b"DKC1") {
             let lay = &control[0x860..];
             out.push_str(&format!(
@@ -212,7 +247,11 @@ pub(crate) fn json_escape(text: &str) -> String {
             out.push(char::from_u32(c).unwrap_or('?'));
         } else if c >= 0x10000 {
             let c = c - 0x10000;
-            out.push_str(&format!("\\u{:04x}\\u{:04x}", 0xd800 + (c >> 10), 0xdc00 + (c & 0x3ff)));
+            out.push_str(&format!(
+                "\\u{:04x}\\u{:04x}",
+                0xd800 + (c >> 10),
+                0xdc00 + (c & 0x3ff)
+            ));
         } else {
             out.push_str(&format!("\\u{c:04x}"));
         }

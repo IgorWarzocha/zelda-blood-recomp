@@ -6,8 +6,9 @@
 //! task, or mesh module has to agree with its JSON contract.
 
 use crate::identity::UseMask;
-use crate::types::{C0Layout, GeometryContract, Locations, MeshInfo, Resource, Stage, STORAGE_CANDIDATES_VERSION};
-
+use crate::types::{
+    C0Layout, GeometryContract, Locations, MeshInfo, Resource, STORAGE_CANDIDATES_VERSION, Stage,
+};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ReflectFlags {
@@ -60,7 +61,12 @@ use scan::{skip_ws, token_end};
 use spirv::reflect_spirv;
 use stage_spirv::{geometry_spirv, mesh_spirv, passthrough_locations};
 
-pub(crate) fn parse_shader(res: &[u8], spirv: &[u8], host: &ReflectHost, flags: ReflectFlags) -> Option<Reflection> {
+pub(crate) fn parse_shader(
+    res: &[u8],
+    spirv: &[u8],
+    host: &ReflectHost,
+    flags: ReflectFlags,
+) -> Option<Reflection> {
     if res.contains(&0) {
         return None;
     }
@@ -94,7 +100,12 @@ fn spirv_complete(words: &[u32]) -> bool {
     i == words.len()
 }
 
-fn reflect(doc: &[u8], spirv: Vec<u32>, host: &ReflectHost, flags: ReflectFlags) -> Option<Reflection> {
+fn reflect(
+    doc: &[u8],
+    spirv: Vec<u32>,
+    host: &ReflectHost,
+    flags: ReflectFlags,
+) -> Option<Reflection> {
     let end = token_end(doc, 0)?;
     if skip_ws(doc, end) != doc.len() {
         return None;
@@ -145,14 +156,19 @@ fn reflect(doc: &[u8], spirv: Vec<u32>, host: &ReflectHost, flags: ReflectFlags)
     }
 
     let mut built = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-    for (kind, name) in ["cbufs", "sbufs", "textures", "images"].into_iter().enumerate() {
+    for (kind, name) in ["cbufs", "sbufs", "textures", "images"]
+        .into_iter()
+        .enumerate()
+    {
         for object in json_objects(doc, name) {
             built[kind].push(add_res(kind, object, stage, c0.as_ref())?);
         }
     }
     check_resources(&built, storage_version)?;
     let interface = reflect_spirv(&spirv, stage, geometry_source_passthrough);
-    if geometry_source_passthrough && !passthrough_locations(&interface, &geometry_skip, flags.lowered_body) {
+    if geometry_source_passthrough
+        && !passthrough_locations(&interface, &geometry_skip, flags.lowered_body)
+    {
         return None;
     }
 

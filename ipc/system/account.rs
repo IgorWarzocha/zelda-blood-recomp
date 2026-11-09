@@ -67,7 +67,8 @@ impl Account {
 
     /// Load `<profile>/account.uid`, or create it. The file is 16 bytes.
     pub fn load(profile: &Path) -> Result<Self, Error> {
-        std::fs::create_dir_all(profile).map_err(|_| Error::Fatal("account: cannot create profile"))?;
+        std::fs::create_dir_all(profile)
+            .map_err(|_| Error::Fatal("account: cannot create profile"))?;
         let path = profile.join("account.uid");
         let uid = match std::fs::read(&path) {
             Ok(bytes) if bytes.len() == 16 => {
@@ -185,7 +186,13 @@ mod tests {
         assert!(Account::from_uid(Uid::default()).is_err());
         let handle = account.open_preselected().unwrap().unwrap();
         assert_eq!(account.user_id(handle).unwrap(), account.uid());
-        assert_eq!(account.user_id(UserHandle { uid: account.uid(), token: 99 }), Err(INVALID));
+        assert_eq!(
+            account.user_id(UserHandle {
+                uid: account.uid(),
+                token: 99
+            }),
+            Err(INVALID)
+        );
         assert_eq!(&account.nickname(account.uid()).unwrap()[..6], b"Local\0");
         assert_eq!(account.nickname(Uid { lo: 9, hi: 9 }), Err(INVALID));
         assert!(!account.exists(Uid { lo: 9, hi: 9 }));

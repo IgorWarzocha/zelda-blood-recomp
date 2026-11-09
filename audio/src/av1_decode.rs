@@ -7,9 +7,9 @@
 use std::collections::VecDeque;
 use std::ffi::{c_int, c_void};
 
+use crate::Error;
 use crate::codec::Packet;
 use crate::picture::I420;
-use crate::Error;
 
 const EAGAIN: c_int = -11;
 const I420_LAYOUT: c_int = 1;

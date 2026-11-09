@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "audio",
     "cfg",
@@ -24,3 +24,7 @@ members = [
     "shader",
     "vk",
 ]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.99.1"

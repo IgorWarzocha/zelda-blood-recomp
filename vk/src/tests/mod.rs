@@ -5,11 +5,19 @@ fn draw(n: u32) -> ReplayOp {
 }
 
 fn wait(event: u64, value: u32) -> ReplayOp {
-    ReplayOp::Wait { event, mode: WaitMode::Equal, value }
+    ReplayOp::Wait {
+        event,
+        mode: WaitMode::Equal,
+        value,
+    }
 }
 
 fn signal(event: u64, value: u32) -> ReplayOp {
-    ReplayOp::Signal { event, mode: SignalMode::Write, value }
+    ReplayOp::Signal {
+        event,
+        mode: SignalMode::Write,
+        value,
+    }
 }
 
 fn one(queue: u64, ops: Vec<ReplayOp>) -> crate::Submission {
@@ -17,24 +25,36 @@ fn one(queue: u64, ops: Vec<ReplayOp>) -> crate::Submission {
 }
 
 fn draws(backend: &Backend) -> Vec<u32> {
-    backend.recorded().iter().filter_map(|item| match &item.call {
-        Call::Draw(n) => Some(*n),
-        _ => None,
-    }).collect()
+    backend
+        .recorded()
+        .iter()
+        .filter_map(|item| match &item.call {
+            Call::Draw(n) => Some(*n),
+            _ => None,
+        })
+        .collect()
 }
 
 fn words(backend: &Backend) -> Vec<Vec<u32>> {
-    backend.recorded().iter().filter_map(|item| match &item.call {
-        Call::Words(words) => Some(words.clone()),
-        _ => None,
-    }).collect()
+    backend
+        .recorded()
+        .iter()
+        .filter_map(|item| match &item.call {
+            Call::Words(words) => Some(words.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn samples(backend: &Backend) -> Vec<ResolvedView> {
-    backend.recorded().iter().filter_map(|item| match &item.call {
-        Call::Sampled(view) => Some(*view),
-        _ => None,
-    }).collect()
+    backend
+        .recorded()
+        .iter()
+        .filter_map(|item| match &item.call {
+            Call::Sampled(view) => Some(*view),
+            _ => None,
+        })
+        .collect()
 }
 
 mod budget;

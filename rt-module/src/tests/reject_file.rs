@@ -1,6 +1,6 @@
 use super::linked::{self, HashKind, Spec};
 use super::nso_file::{self, Payload};
-use super::{load_one, Scratch};
+use super::{Scratch, load_one};
 use crate::LoadError;
 
 fn expect(bytes: &[u8], size: u64) -> LoadError {

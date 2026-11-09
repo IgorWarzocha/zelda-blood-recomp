@@ -5,13 +5,13 @@
 
 use crate::handle::Handle;
 use crate::id::{
-    AffinityMask, CoreId, Fault, KernelError, KernelResult, Priority, ThreadId, CORE_COUNT,
+    AffinityMask, CORE_COUNT, CoreId, Fault, KernelError, KernelResult, Priority, ThreadId,
 };
 use crate::phase::{After, Finish, Phase};
 use crate::spawn::NewThread;
 use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
-use crate::thread::{SchedState, MAIN_STACK_BYTES};
+use crate::thread::{MAIN_STACK_BYTES, SchedState};
 
 pub(crate) const KERNEL_BASE: u64 = 0x70_1000_0000;
 

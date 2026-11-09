@@ -1,5 +1,5 @@
-use super::{place, LayoutEntry, LayoutError, PresentModule};
-use crate::addr::{GuestAddr, ALIGN};
+use super::{LayoutEntry, LayoutError, PresentModule, place};
+use crate::addr::{ALIGN, GuestAddr};
 use crate::name::ModuleName;
 
 fn module(name: ModuleName, size: u64) -> PresentModule {

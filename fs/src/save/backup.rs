@@ -2,10 +2,10 @@
 
 use std::path::Path;
 
-use crate::disk::{self, NodeKind};
 use crate::CallError;
+use crate::disk::{self, NodeKind};
 
-use super::{journal, SaveTransaction, MOVE_TRIES};
+use super::{MOVE_TRIES, SaveTransaction, journal};
 
 /// Committed saves retained under `save-backup`.
 pub const BACKUPS_KEPT: usize = 3;

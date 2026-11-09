@@ -5,7 +5,7 @@
 //! [`sleep_ns`] sleeps until 100 µs before the deadline, then yields until
 //! the deadline, matching `plat_sleep_ns`.
 
-use crate::{os, Result};
+use crate::{Result, os};
 
 /// How long [`sleep_ns`] spends yielding at the end of a longer sleep.
 const SPIN_NS: u64 = 100_000;

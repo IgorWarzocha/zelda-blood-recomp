@@ -4,8 +4,8 @@
 //! its target and the next instruction. An unresolved `br` has no edges;
 //! pass its table in `br_targets` when one was resolved.
 
-use crate::insn::Insn;
 use crate::FlagError;
+use crate::insn::Insn;
 
 pub fn successors(
     insns: &[Insn],

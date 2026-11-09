@@ -1,11 +1,11 @@
 //! Joinable pthreads. The stack is reserved up front and faulted in as the
 //! thread touches it. Drop detaches a thread that was neither joined nor detached.
 
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 use super::{cpu, priority, stack};
-use crate::{os, CpuMask, Result};
+use crate::{CpuMask, Result, os};
 
 /// Linux keeps 15 characters of a thread name.
 pub const THREAD_NAME_MAX: usize = 15;
@@ -92,7 +92,9 @@ impl Thread {
             .wrapping_add(timeout_ns);
         now.tv_sec = (end / 1_000_000_000) as libc::time_t;
         now.tv_nsec = (end % 1_000_000_000) as libc::c_long;
-        let rc = unsafe { libc::pthread_timedjoin_np(pthread_of(&self.shared), std::ptr::null_mut(), &now) };
+        let rc = unsafe {
+            libc::pthread_timedjoin_np(pthread_of(&self.shared), std::ptr::null_mut(), &now)
+        };
         if rc == 0 {
             let _shared = self.into_shared();
             return Ok(TimedJoin::Finished);
@@ -178,12 +180,16 @@ fn thread_name(name: Option<&str>) -> [u8; 16] {
     buf
 }
 
-extern "C" {
+unsafe extern "C" {
     fn pthread_setname_np(thread: libc::pthread_t, name: *const libc::c_char) -> libc::c_int;
 }
 
 extern "C" fn thread_main(arg: *mut libc::c_void) -> *mut libc::c_void {
-    let Start { shared, name, entry } = *unsafe { Box::from_raw(arg as *mut Start) };
+    let Start {
+        shared,
+        name,
+        entry,
+    } = *unsafe { Box::from_raw(arg as *mut Start) };
     stack::ensure_alt_stack();
     shared.tid.store(os::gettid() as i32, Ordering::Release);
     if name[0] != 0 {
@@ -203,7 +209,12 @@ mod tests {
     #[test]
     fn join_waits_for_the_entry() {
         static RAN: AtomicBool = AtomicBool::new(false);
-        let thread = Thread::start(|| RAN.store(true, Ordering::Release), Some("join-test"), None).unwrap();
+        let thread = Thread::start(
+            || RAN.store(true, Ordering::Release),
+            Some("join-test"),
+            None,
+        )
+        .unwrap();
         thread.join().unwrap();
         assert!(RAN.load(Ordering::Acquire));
     }

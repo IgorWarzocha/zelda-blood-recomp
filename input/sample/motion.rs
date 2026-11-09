@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::clock;
 use crate::envset;
-use crate::motion::{switch_frame_from_sdl, MotionFusion};
+use crate::motion::{MotionFusion, switch_frame_from_sdl};
 use crate::window::pad::{self, Mode};
 use crate::window::pad_read;
 
@@ -24,7 +24,11 @@ pub fn start() {
         if mode != Mode::Gamepad {
             return;
         }
-        if thread::Builder::new().name("motion".into()).spawn(run).is_err() {
+        if thread::Builder::new()
+            .name("motion".into())
+            .spawn(run)
+            .is_err()
+        {
             eprintln!("input: cannot start the motion thread");
         }
     });

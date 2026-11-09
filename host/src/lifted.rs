@@ -4,7 +4,7 @@
 //! Branches stay inside the function. A call the lifter cannot apply stops at
 //! that instruction. Reaching `nnMain` ends Start.
 
-use guest_fn::{rt_call, HostCall};
+use guest_fn::{HostCall, rt_call};
 use memory::GuestAddr;
 
 use lifter::{Insn, Lifter, SimdLowering};

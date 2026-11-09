@@ -52,7 +52,11 @@ fn one_line(line: &str, line_no: usize) -> Option<Event> {
     let unit = if timed { 1000.0 } else { 1.0 };
     let mut event = Event {
         at: (at * unit + 0.5) as u64,
-        hold: if timed { DEFAULT_HOLD_US } else { DEFAULT_HOLD_TICKS },
+        hold: if timed {
+            DEFAULT_HOLD_US
+        } else {
+            DEFAULT_HOLD_TICKS
+        },
         timed,
         button: None,
         stick: None,

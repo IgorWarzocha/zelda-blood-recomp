@@ -1,8 +1,6 @@
 //! Handle table. Slots start at 1. A handle is `0x1000 + slot`, matching `h_new`.
 
-use crate::id::{
-    EventId, Fault, KernelError, SessionId, ThreadId, TransferMemoryId, HANDLE_CAP,
-};
+use crate::id::{EventId, Fault, HANDLE_CAP, KernelError, SessionId, ThreadId, TransferMemoryId};
 
 /// `KERN_H_CURRENT_THREAD`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -50,8 +48,14 @@ impl HandleObject {
     pub const fn kind(&self) -> HandleKind {
         match self {
             Self::Thread(_) => HandleKind::Thread,
-            Self::Event { end: EventEnd::Readable, .. } => HandleKind::EventReadable,
-            Self::Event { end: EventEnd::Writable, .. } => HandleKind::EventWritable,
+            Self::Event {
+                end: EventEnd::Readable,
+                ..
+            } => HandleKind::EventReadable,
+            Self::Event {
+                end: EventEnd::Writable,
+                ..
+            } => HandleKind::EventWritable,
             Self::Session(_) => HandleKind::Session,
             Self::TransferMemory(_) => HandleKind::TransferMemory,
         }
@@ -66,7 +70,9 @@ pub struct HandleTable {
 
 impl HandleTable {
     pub fn new() -> Self {
-        Self { slots: vec![None; HANDLE_CAP] }
+        Self {
+            slots: vec![None; HANDLE_CAP],
+        }
     }
 
     pub fn capacity(&self) -> usize {
@@ -118,8 +124,12 @@ mod tests {
     #[test]
     fn handles_start_at_slot_one() {
         let mut table = HandleTable::new();
-        let first = table.insert(HandleObject::Session(SessionId::from_raw(1))).unwrap();
-        let second = table.insert(HandleObject::Session(SessionId::from_raw(2))).unwrap();
+        let first = table
+            .insert(HandleObject::Session(SessionId::from_raw(1)))
+            .unwrap();
+        let second = table
+            .insert(HandleObject::Session(SessionId::from_raw(2)))
+            .unwrap();
         assert_eq!(first.raw(), 0x1001);
         assert_eq!(second.raw(), 0x1002);
         assert!(table.get(Handle::from_raw(0x1000)).unwrap().is_none());

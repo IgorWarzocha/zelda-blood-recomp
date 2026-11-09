@@ -34,9 +34,5 @@ pub const fn int_arg(index: u32) -> IntArg {
 
 /// Scalar float and double arguments use v0-v7, one register each.
 pub const fn simd_arg(index: u8) -> Option<VecReg> {
-    if index < 8 {
-        Some(VecReg(index))
-    } else {
-        None
-    }
+    if index < 8 { Some(VecReg(index)) } else { None }
 }

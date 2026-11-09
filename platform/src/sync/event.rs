@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{Cond, Mutex};
-use crate::{time, Result};
+use crate::{Result, time};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EventReset {

@@ -2,7 +2,7 @@
 
 use std::sync::Mutex;
 
-use crate::{os, Result};
+use crate::{Result, os};
 
 static UI: Mutex<Option<&'static str>> = Mutex::new(None);
 static LOCALE: Mutex<Option<&'static str>> = Mutex::new(None);
@@ -32,7 +32,11 @@ fn tag(slot: &'static Mutex<Option<&'static str>>, names: &[&str]) -> Result<&'s
 }
 
 fn locale_tag(names: &[&str]) -> String {
-    let Some(value) = names.iter().find_map(|name| std::env::var(name).ok()).filter(|value| !value.is_empty()) else {
+    let Some(value) = names
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .filter(|value| !value.is_empty())
+    else {
         return String::new();
     };
     if value == "C" || value.starts_with("C.") || value == "POSIX" {
@@ -71,7 +75,9 @@ pub fn os_version(out: &mut [u8]) -> Result<()> {
     let mut name = "Linux".to_string();
     if let Ok(text) = std::fs::read_to_string("/etc/os-release") {
         for line in text.lines() {
-            let Some(value) = line.strip_prefix("PRETTY_NAME=") else { continue };
+            let Some(value) = line.strip_prefix("PRETTY_NAME=") else {
+                continue;
+            };
             let value = value.trim_matches('"').trim_end_matches('\n');
             if !value.is_empty() {
                 name = value.to_string();
@@ -95,7 +101,13 @@ pub fn stderr_path(out: &mut [u8]) -> Result<bool> {
     if unsafe { libc::fstat(2, &mut info) } != 0 || !os::is_reg(info.st_mode) || out.len() < 2 {
         return Ok(false);
     }
-    let n = unsafe { libc::readlink(c"/proc/self/fd/2".as_ptr(), out.as_mut_ptr() as *mut libc::c_char, out.len() - 1) };
+    let n = unsafe {
+        libc::readlink(
+            c"/proc/self/fd/2".as_ptr(),
+            out.as_mut_ptr() as *mut libc::c_char,
+            out.len() - 1,
+        )
+    };
     if n <= 0 || n as usize >= out.len() - 1 {
         return Ok(false);
     }

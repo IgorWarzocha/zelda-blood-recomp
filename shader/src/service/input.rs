@@ -10,7 +10,10 @@ use super::state::{Entry, State};
 use crate::identity;
 use crate::reflect::ReflectFlags;
 use crate::request::{self, Prepared};
-use crate::types::{Answers, CacheKey, InputId, Stage, TranslatedShader, CONTROL_BYTES, GEOMETRY_PASSTHROUGH_VERSION};
+use crate::types::{
+    Answers, CONTROL_BYTES, CacheKey, GEOMETRY_PASSTHROUGH_VERSION, InputId, Stage,
+    TranslatedShader,
+};
 
 pub(crate) struct StoredInput {
     pub stage: Stage,
@@ -45,7 +48,11 @@ pub(crate) fn store_input(
     let mut bytes = Vec::new();
     for word in [
         identity::IN_MAGIC,
-        if gs { identity::GS_IN_VERSION } else { identity::IN_VERSION },
+        if gs {
+            identity::GS_IN_VERSION
+        } else {
+            identity::IN_VERSION
+        },
         prepared.stage as u32,
         prepared.length,
         prepared.c1_len,
@@ -74,9 +81,17 @@ pub(crate) fn read_input(dir: &Path, input: &InputId) -> Option<StoredInput> {
     }
     let stage = stage_from(word(2)?)?;
     let gs = stage == Stage::Geometry;
-    let version_ok = if gs { word(1) == Some(identity::GS_IN_VERSION) } else { word(1) == Some(identity::IN_VERSION) };
+    let version_ok = if gs {
+        word(1) == Some(identity::GS_IN_VERSION)
+    } else {
+        word(1) == Some(identity::IN_VERSION)
+    };
     let answers_size = word(5)? as usize;
-    let expect = if gs { identity::GS_ANS_PACKED } else { identity::LEGACY_ANS_SIZE };
+    let expect = if gs {
+        identity::GS_ANS_PACKED
+    } else {
+        identity::LEGACY_ANS_SIZE
+    };
     let length = word(3)? as usize;
     let c1_len = word(4)? as usize;
     if !version_ok || answers_size != expect || c1_len > length {
@@ -106,7 +121,13 @@ pub(crate) fn read_input(dir: &Path, input: &InputId) -> Option<StoredInput> {
     let code = bytes[at..at + length].to_vec();
     at += length;
     let c1 = bytes[at..at + c1_len].to_vec();
-    Some(StoredInput { stage, control, code, c1, answers })
+    Some(StoredInput {
+        stage,
+        control,
+        code,
+        c1,
+        answers,
+    })
 }
 
 pub(crate) fn stage_from(value: u32) -> Option<Stage> {
@@ -124,13 +145,16 @@ pub(crate) fn stage_from(value: u32) -> Option<Stage> {
 }
 
 pub(crate) fn input_path(dir: &Path, input: &InputId) -> PathBuf {
-    dir.join("in").join(format!("{}.in", identity::hex_encode(input.as_bytes())))
+    dir.join("in")
+        .join(format!("{}.in", identity::hex_encode(input.as_bytes())))
 }
 
 pub(crate) fn input_matches(state: &State, entry: &Entry, input: &InputId) -> bool {
     let shader = &entry.shader;
     let portable = shader.stage == Stage::Geometry
-        && shader.geometry.is_some_and(|geometry| geometry.version == GEOMETRY_PASSTHROUGH_VERSION);
+        && shader
+            .geometry
+            .is_some_and(|geometry| geometry.version == GEOMETRY_PASSTHROUGH_VERSION);
     let mesh = matches!(shader.stage, Stage::Task | Stage::Mesh);
     let mut requires = portable || mesh;
     let Some(stored) = read_input(&state.cache_dir, input) else {
@@ -151,7 +175,9 @@ pub(crate) fn input_matches(state: &State, entry: &Entry, input: &InputId) -> bo
     );
     if mesh {
         return rebuilt.is_ok_and(|(prepared, _)| {
-            entry_matches(entry, &prepared) && prepared.input_id == *input && prepared.key == shader.cache_key
+            entry_matches(entry, &prepared)
+                && prepared.input_id == *input
+                && prepared.key == shader.cache_key
         });
     }
     let tagged = stored.control.get(0x800..0x808) == Some(b"TKGSMETA".as_slice())
@@ -182,8 +208,15 @@ pub(crate) fn input_matches(state: &State, entry: &Entry, input: &InputId) -> bo
     prepared.input_id == *input && prepared.key == shader.cache_key
 }
 
-pub(crate) fn load_cached_input(state: &mut State, key: &CacheKey, input: &InputId) -> Option<TranslatedShader> {
-    let flags = ReflectFlags { require_c0: false, lowered_body: true };
+pub(crate) fn load_cached_input(
+    state: &mut State,
+    key: &CacheKey,
+    input: &InputId,
+) -> Option<TranslatedShader> {
+    let flags = ReflectFlags {
+        require_c0: false,
+        lowered_body: true,
+    };
     let entry = read_pair(state, key, *input, flags)?;
     if !input_matches(state, &entry, input) {
         return None;

@@ -4,7 +4,7 @@
 //! and sets SP. `thr_new` sets `tpidr` and `tpidrro_el0`.
 
 use cpu::Cpu;
-use kernel::{Kernel, ThreadId, MAIN_STACK_BYTES};
+use kernel::{Kernel, MAIN_STACK_BYTES, ThreadId};
 use memory::{AddressSpace, GuestAddr};
 
 use crate::error::Error;
