@@ -1,0 +1,221 @@
+use crate::{
+    DOMAIN_OBJECTS, Error, Handle, HipcKind, IPC_MSG_BYTES, Request, Response, ResultCode,
+    ServiceName, SessionStore, encode_response, parse_message, read_arg,
+};
+use kernel::{Handle as KHandle, Kernel};
+
+impl SessionStore {
+    /// Transport result is the SVC result; service results are encoded in-place.
+    /// Host-side unsupported/malformed errors are never turned into success.
+    pub fn send_sync(
+        &mut self,
+        handle: Handle,
+        message: &mut [u8; IPC_MSG_BYTES],
+        kernel: &mut Kernel,
+    ) -> Result<ResultCode, Error> {
+        self.drain_closed(kernel);
+        let id = match self.resolve(handle, kernel) {
+            Ok(id) => id,
+            Err(Error::BadHandle) => return Ok(ResultCode::BAD_HANDLE),
+            Err(error) => return Err(error),
+        };
+        let frame = parse_message(message, self.sessions[&id].domain.is_some())?;
+        let rq = &frame.request;
+        let copies = &rq.copy.handles[..rq.copy.len as usize];
+        for (i, handle) in rq.move_handles.handles[..rq.move_handles.len as usize]
+            .iter()
+            .enumerate()
+        {
+            if copies.contains(handle) || rq.move_handles.handles[..i].contains(handle) {
+                return Err(Error::Malformed("duplicate moved handle"));
+            }
+        }
+        for handles in [&rq.copy, &rq.move_handles] {
+            for handle in &handles.handles[..handles.len as usize] {
+                if kernel
+                    .handles
+                    .get(KHandle::from_raw(handle.0))
+                    .map_err(Error::Kernel)?
+                    .is_none()
+                {
+                    return Ok(ResultCode::BAD_HANDLE);
+                }
+            }
+        }
+        // Handlers borrow the caller's table; there is no receiver-owned table
+        // to retain a moved object after invalidating its caller handle.
+        if rq.move_handles.len != 0 {
+            return Err(Error::UnsupportedRequestMoves);
+        }
+        if matches!(rq.kind, HipcKind::Close | HipcKind::TipcClose) {
+            kernel.close_handle(KHandle::from_raw(handle.0));
+            self.drain_closed(kernel);
+            return Ok(ResultCode::OK);
+        }
+        let mut rs = Response::default();
+        let mut target = id;
+        let mut dispatch = true;
+        if let Some(info) = frame.domain {
+            if info.input_count != 0 {
+                return Err(Error::UnsupportedDomainInputs);
+            }
+            let object = self.sessions[&id]
+                .domain
+                .as_ref()
+                .unwrap()
+                .objects
+                .get(&info.object)
+                .copied();
+            match object {
+                None => {
+                    rs.result = ResultCode::BAD_HANDLE;
+                    dispatch = false;
+                }
+                Some(child) if info.command == 2 => {
+                    self.sessions
+                        .get_mut(&id)
+                        .unwrap()
+                        .domain
+                        .as_mut()
+                        .unwrap()
+                        .objects
+                        .remove(&info.object);
+                    if info.object != 1 && child != id {
+                        self.release(child);
+                    }
+                    dispatch = false;
+                }
+                Some(child) => target = child,
+            }
+        }
+        if dispatch {
+            if matches!(rq.kind, HipcKind::Control | HipcKind::ControlWithContext) {
+                self.control(id, rq, &mut rs, kernel)?;
+            } else {
+                while let Some(delegate) = self.sessions[&target].delegate {
+                    target = delegate;
+                }
+                let session = self.sessions[&target].session.clone();
+                if session.name == "sm:" {
+                    self.sm(rq, &mut rs, kernel)?;
+                } else {
+                    (session.handler)(&session, rq, &mut rs).map_err(|error| match error {
+                        Error::Unimplemented => Error::UnknownCommand {
+                            service: session.name,
+                            command: rq.command,
+                        },
+                        other => other,
+                    })?;
+                }
+            }
+        }
+        self.validate_response_handles(&rs, kernel)?;
+        let mut objects = Vec::new();
+        if frame.domain.is_some() {
+            self.export_objects(id, &mut rs, &mut objects, kernel)?;
+        }
+        let tipc = matches!(rq.kind, HipcKind::Tipc(_));
+        let domain = frame.domain.is_some();
+        encode_response(message, tipc, &rs, domain.then_some(objects.as_slice()))?;
+        Ok(ResultCode::OK)
+    }
+
+    fn validate_response_handles(&self, rs: &Response, kernel: &Kernel) -> Result<(), Error> {
+        for list in [&rs.copy, &rs.move_handles] {
+            if list.len > 8 {
+                return Err(Error::Malformed("too many response handles"));
+            }
+            for (i, handle) in list.handles[..list.len as usize].iter().enumerate() {
+                if kernel
+                    .handles
+                    .get(KHandle::from_raw(handle.0))
+                    .map_err(Error::Kernel)?
+                    .is_none()
+                {
+                    return Err(Error::BadHandle);
+                }
+                if std::ptr::eq(list, &rs.move_handles)
+                    && (list.handles[..i].contains(handle)
+                        || rs.copy.handles[..rs.copy.len as usize].contains(handle))
+                {
+                    return Err(Error::Malformed("duplicate moved handle"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn sm(
+        &mut self,
+        rq: &Request<'_>,
+        rs: &mut Response,
+        kernel: &mut Kernel,
+    ) -> Result<(), Error> {
+        match rq.command {
+            0 => Ok(()), // In-process RegisterClient; no remote PID/session ownership.
+            1 => {
+                let bytes = read_arg(rq, 0, 8)?;
+                let end = bytes.iter().position(|&b| b == 0).unwrap_or(8);
+                let name =
+                    std::str::from_utf8(&bytes[..end]).map_err(|_| Error::InvalidServiceName)?;
+                let name = ServiceName::parse(name)?;
+                rs.move_handles.handles[0] = self.lookup_service(&name, kernel)?;
+                rs.move_handles.len = 1;
+                Ok(())
+            }
+            command => Err(Error::UnknownCommand {
+                service: "sm:",
+                command,
+            }),
+        }
+    }
+
+    fn export_objects(
+        &mut self,
+        id: u64,
+        rs: &mut Response,
+        objects: &mut Vec<u32>,
+        kernel: &mut Kernel,
+    ) -> Result<(), Error> {
+        if rs.move_handles.len > 8 {
+            return Err(Error::Malformed("too many response handles"));
+        }
+        let mut exported = Vec::new();
+        for &handle in &rs.move_handles.handles[..rs.move_handles.len as usize] {
+            if let Ok(child) = self.resolve(handle, kernel) {
+                if child != id && self.retains(child, id) {
+                    return Err(Error::Malformed("domain ownership cycle"));
+                }
+                exported.push((handle, child));
+            }
+        }
+        let domain = self.sessions[&id].domain.as_ref().unwrap();
+        if domain.objects.len() + exported.len() >= DOMAIN_OBJECTS
+            || domain.next.checked_add(exported.len() as u32).is_none()
+        {
+            return Err(Error::ResourceLimit);
+        }
+        let mut kept = 0;
+        for i in 0..rs.move_handles.len as usize {
+            let handle = rs.move_handles.handles[i];
+            if let Some(&(_, child)) = exported.iter().find(|&&(h, _)| h == handle) {
+                // A root alias is borrowed, like object 1, avoiding self-cycles.
+                if child != id {
+                    self.sessions.get_mut(&child).unwrap().refs += 1;
+                }
+                let domain = self.sessions.get_mut(&id).unwrap().domain.as_mut().unwrap();
+                let object = domain.next;
+                domain.next += 1;
+                domain.objects.insert(object, child);
+                objects.push(object);
+                kernel.close_handle(KHandle::from_raw(handle.0));
+            } else {
+                rs.move_handles.handles[kept] = handle;
+                kept += 1;
+            }
+        }
+        rs.move_handles.len = kept as u8;
+        self.drain_closed(kernel);
+        Ok(())
+    }
+}

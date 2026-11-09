@@ -528,6 +528,10 @@ dependencies = [
 [[package]]
 name = "ipc"
 version = "0.0.0"
+dependencies = [
+ "kernel",
+ "memory",
+]
 
 [[package]]
 name = "jni"

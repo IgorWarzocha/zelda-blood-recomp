@@ -10,3 +10,5 @@ description = "In-process Horizon IPC and host service overrides."
 path = "lib.rs"
 
 [dependencies]
+kernel = { path = "../kernel" }
+memory = { path = "../memory" }
