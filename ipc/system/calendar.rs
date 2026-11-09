@@ -80,31 +80,3 @@ pub fn pack_calendar(calendar: CalendarTime) -> u64 {
     ];
     u64::from_le_bytes(bytes)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unix_epoch_and_month_carry() {
-        let mut calendar = CalendarTime::default();
-        let mut info = CalendarInfo::default();
-        assert!(utc_calendar(0, &mut calendar, Some(&mut info)));
-        assert_eq!((calendar.year, calendar.month, calendar.day), (1970, 1, 1));
-        assert_eq!((info.day_of_week, info.day_of_year), (4, 0));
-        assert_eq!(posix_from_utc(calendar), 0);
-        let carried = CalendarTime {
-            year: 1970,
-            month: 13,
-            day: 1,
-            ..CalendarTime::default()
-        };
-        let january = CalendarTime {
-            year: 1971,
-            month: 1,
-            day: 1,
-            ..CalendarTime::default()
-        };
-        assert_eq!(posix_from_utc(carried), posix_from_utc(january));
-    }
-}

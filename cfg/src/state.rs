@@ -4,7 +4,6 @@
 //! the C lock around those three. The generation is a separate counter so a
 //! reader can notice a change with one load.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -24,25 +23,15 @@ pub(crate) struct Table {
     pub ini_path: Option<PathBuf>,
 }
 
-pub(crate) enum EnvSource {
-    Process,
-    Overlay(HashMap<String, String>),
-}
-
 pub(crate) struct Inner {
     table: Mutex<Table>,
     version: AtomicU32,
     save_ok: AtomicBool,
     oot: AtomicBool,
-    env: EnvSource,
 }
 
 impl Inner {
     pub(crate) fn process() -> Arc<Self> {
-        Self::with_env(EnvSource::Process)
-    }
-
-    pub(crate) fn with_env(env: EnvSource) -> Arc<Self> {
         Arc::new(Self {
             table: Mutex::new(Table {
                 slots: Vec::new(),
@@ -52,7 +41,6 @@ impl Inner {
             version: AtomicU32::new(0),
             save_ok: AtomicBool::new(true),
             oot: AtomicBool::new(false),
-            env,
         })
     }
 
@@ -63,12 +51,7 @@ impl Inner {
     }
 
     pub(crate) fn getenv(&self, name: &str) -> Option<String> {
-        match &self.env {
-            EnvSource::Process => {
-                std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
-            }
-            EnvSource::Overlay(map) => map.get(name).cloned(),
-        }
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
     }
 
     pub(crate) fn version(&self) -> u32 {

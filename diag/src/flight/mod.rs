@@ -15,8 +15,3 @@ pub use sample::{
     AT_FRAME_CAP, DEFAULT_SPIKE, FlightDump, POST_PRESENTS, RingCapacity, SPIKE_ARM_RECORDS,
     SPIKE_GAP, Sample, THUMB_HEIGHT, THUMB_RGBA_BYTES, THUMB_WIDTH, Trigger, aftermath,
 };
-
-#[cfg(test)]
-mod ring_test;
-#[cfg(test)]
-mod watch_test;

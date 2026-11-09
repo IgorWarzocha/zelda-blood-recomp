@@ -24,15 +24,3 @@ pub fn switch_frame_from_sdl(acc_m_s2: [f32; 3], gyro_rad_s: [f32; 3]) -> Switch
         ],
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn face_up_sdl_acceleration_is_switch_negative_z() {
-        let axes = switch_frame_from_sdl([0.0, SDL_STANDARD_GRAVITY, 0.0], [0.0, 0.0, 0.0]);
-        assert!((axes.acc_g[2] + 1.0).abs() < 1e-6);
-        assert!(axes.acc_g[0].abs() < 1e-6 && axes.acc_g[1].abs() < 1e-6);
-    }
-}

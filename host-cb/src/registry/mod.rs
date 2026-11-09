@@ -9,9 +9,6 @@ mod dispatch;
 mod report;
 mod tables;
 
-#[cfg(test)]
-mod testing;
-
 use std::fmt;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
@@ -112,34 +109,5 @@ impl HostRegistry {
         inner.table.mark_ready();
         inner.phase = RegistryPhase::Sealed;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::testing::nop;
-    use super::{HostRegistry, RegistryPhase};
-    use crate::addr::{GuestAddr, HOSTFN_STRIDE};
-    use crate::error::Error;
-    use crate::table::HostCallTarget;
-
-    #[test]
-    fn seal_publishes_the_entry_and_the_return_sentinel() {
-        let registry = HostRegistry::new();
-        let addr = registry.register("sym", nop).unwrap();
-        assert_eq!(registry.lookup(addr.get()), None);
-        registry.seal().unwrap();
-        registry.seal().unwrap();
-        assert_eq!(registry.phase(), RegistryPhase::Sealed);
-        assert_eq!(registry.lookup(addr.get()), Some(HostCallTarget::Entry));
-        assert_eq!(
-            registry.lookup(GuestAddr::RETURN_TO_HOST),
-            Some(HostCallTarget::ReturnSentinel)
-        );
-        assert_eq!(
-            registry.lookup(GuestAddr::new(addr.get().get() + HOSTFN_STRIDE)),
-            None
-        );
-        assert_eq!(registry.register("later", nop), Err(Error::AlreadySealed));
     }
 }

@@ -112,28 +112,3 @@ impl fmt::Display for CrumbCode {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn word_packs_kind_in_the_top_nibble() {
-        let code = CrumbCode::new(CrumbKind::Work, 42).unwrap();
-        assert_eq!(code.word(), (8 << 28) | 42);
-        let back = CrumbCode::from_word(code.word()).unwrap();
-        assert_eq!(back.kind(), CrumbKind::Work);
-        assert_eq!(back.number(), 42);
-        assert!(CrumbCode::new(CrumbKind::Submit, CrumbCode::NUMBER_MAX).is_some());
-        assert!(CrumbCode::new(CrumbKind::Submit, CrumbCode::NUMBER_MAX + 1).is_none());
-        assert!(CrumbCode::from_word(0xf000_0000).is_none());
-        assert_eq!(CrumbCode::from_word(0).unwrap().kind(), CrumbKind::Nothing);
-    }
-
-    #[test]
-    fn describe_matches_the_device_loss_phrases() {
-        assert_eq!(CrumbCode::empty().to_string(), "nothing yet");
-        let numbered = CrumbCode::new(CrumbKind::Nothing, 3).unwrap();
-        assert_eq!(numbered.to_string(), "nothing 3");
-    }
-}

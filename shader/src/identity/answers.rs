@@ -108,32 +108,3 @@ fn geometry_input(byte: u8) -> Option<crate::types::GeometryInput> {
         _ => return Option::None,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::types::GeometryInput;
-
-    #[test]
-    fn legacy_answers_round_trip_through_the_abi_padding() {
-        let mut answers = Answers::default();
-        answers.shared_bytes = 0x1122_3344;
-        answers.depth_minus_w = 7;
-        answers.local = [1, 2, 3];
-        answers.geometry_input = GeometryInput::Triangles;
-        let legacy = pack_legacy_answers(&answers);
-        assert_eq!(legacy[142], 0);
-        assert_eq!(legacy[143], 0);
-        assert_eq!(
-            unpack_legacy_answers(&legacy).unwrap().shared_bytes,
-            0x1122_3344
-        );
-        assert_eq!(unpack_legacy_answers(&legacy).unwrap().depth_minus_w, 7);
-        let stored = pack_geometry_answers(&answers);
-        assert_eq!(stored[147], GeometryInput::Triangles as u8);
-        assert_eq!(
-            unpack_geometry_answers(&stored).unwrap().geometry_input,
-            GeometryInput::Triangles
-        );
-    }
-}

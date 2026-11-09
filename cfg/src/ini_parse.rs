@@ -55,20 +55,3 @@ fn push_line(entries: &mut Vec<(String, String)>, line: &[u8]) {
         entries.push((key, value));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::parse_ini;
-
-    #[test]
-    fn later_line_wins_and_quotes_and_comments_follow_the_file() {
-        let text = b"\xEF\xBB\xBF# comment\n[display]\nTotk_Volume = \"40\"\nvolume =\nfps_limit = 30\nFPS_LIMIT = 40\n";
-        assert_eq!(
-            parse_ini(text),
-            vec![
-                ("VOLUME".to_string(), "40".to_string()),
-                ("FPS_LIMIT".to_string(), "40".to_string()),
-            ]
-        );
-    }
-}

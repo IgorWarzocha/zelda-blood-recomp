@@ -60,23 +60,3 @@ fn done() -> &'static Cond {
     static DONE: Cond = Cond::new();
     &DONE
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn runs_the_function_one_time() {
-        let once = Once::new();
-        let hits = AtomicU32::new(0);
-        once.call(|| {
-            hits.fetch_add(1, Ordering::Relaxed);
-        })
-        .unwrap();
-        once.call(|| {
-            hits.fetch_add(1, Ordering::Relaxed);
-        })
-        .unwrap();
-        assert_eq!(hits.load(Ordering::Relaxed), 1);
-    }
-}

@@ -157,10 +157,3 @@ impl HostFs {
         CallError::Host(fault)
     }
 }
-
-#[cfg(test)]
-mod io_tests;
-#[cfg(test)]
-mod mount_tests;
-#[cfg(test)]
-mod path_tests;

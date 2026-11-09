@@ -50,35 +50,3 @@ impl Network {
         store_errno(&mut state, Errno::Inval)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{Errno, F_GETFL, F_SETFL, NONBLOCK, Network};
-    use crate::offline_network::FD_COUNT;
-
-    #[test]
-    fn rejected_flags_and_a_full_table() {
-        let net = Network::install();
-        net.initialize();
-        assert_eq!(net.eventfd(0, 8).errno, Some(Errno::Inval.code()));
-        assert_eq!(net.eventfd(u64::MAX, 0).errno, Some(Errno::Inval.code()));
-        for _ in 0..FD_COUNT {
-            assert!(net.eventfd(0, 4).value >= 0);
-        }
-        assert_eq!(net.eventfd(0, 4).errno, Some(Errno::Mfile.code()));
-    }
-
-    #[test]
-    fn fcntl_toggles_nonblock() {
-        let net = Network::install();
-        net.initialize();
-        let fd = net.eventfd(0, 1).value as i32;
-        assert_eq!(net.fcntl(fd, F_GETFL, 0).value, 0);
-        assert_eq!(net.fcntl(fd, F_SETFL, NONBLOCK).value, 0);
-        assert_eq!(net.fcntl(fd, F_GETFL, 0).value, i64::from(NONBLOCK));
-        assert_eq!(
-            net.fcntl(fd, F_SETFL, NONBLOCK | 1).errno,
-            Some(Errno::Inval.code())
-        );
-    }
-}

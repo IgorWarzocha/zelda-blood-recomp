@@ -5,12 +5,11 @@
 //! value counts as unset. [`Settings::load`] replaces the table; nothing else
 //! should call [`Settings::get`] while it runs.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::error::Result;
 use crate::file_io::ini_beside_exe;
-use crate::state::{EnvSource, Inner};
+use crate::state::Inner;
 
 pub use crate::ini_parse::MAX_ENTRIES;
 pub use crate::menu::{Apply, SettingMeta};
@@ -68,19 +67,6 @@ impl Settings {
             let _ = settings.load(&path);
         }
         Ok(settings)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_env(pairs: &[(&str, &str)]) -> Self {
-        let env = EnvSource::Overlay(
-            pairs
-                .iter()
-                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-                .collect::<HashMap<_, _>>(),
-        );
-        Self {
-            inner: Inner::with_env(env),
-        }
     }
 
     pub fn version(&self) -> Result<u32> {

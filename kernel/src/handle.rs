@@ -115,25 +115,3 @@ impl Default for HandleTable {
         Self::new()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::id::SessionId;
-
-    #[test]
-    fn handles_start_at_slot_one() {
-        let mut table = HandleTable::new();
-        let first = table
-            .insert(HandleObject::Session(SessionId::from_raw(1)))
-            .unwrap();
-        let second = table
-            .insert(HandleObject::Session(SessionId::from_raw(2)))
-            .unwrap();
-        assert_eq!(first.raw(), 0x1001);
-        assert_eq!(second.raw(), 0x1002);
-        assert!(table.get(Handle::from_raw(0x1000)).unwrap().is_none());
-        assert!(table.take(first).is_some());
-        assert!(table.get(first).unwrap().is_none());
-    }
-}

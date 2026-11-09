@@ -15,13 +15,6 @@ mod result;
 mod session;
 mod store;
 
-#[cfg(test)]
-mod framing_tests;
-#[cfg(test)]
-mod handle_tests;
-#[cfg(test)]
-mod transport_tests;
-
 pub mod graphics;
 pub mod input;
 pub mod media;

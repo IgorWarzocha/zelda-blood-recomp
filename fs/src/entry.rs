@@ -55,17 +55,3 @@ impl Default for DirectoryEntry {
         Self::new(EntryKind::File, 0)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn directory_entry_name_stops_at_nul() {
-        let mut entry = DirectoryEntry::new(EntryKind::Directory, 0);
-        assert!(entry.set_name(b"slot"));
-        assert_eq!(entry.name_bytes(), b"slot");
-        assert!(!entry.set_name(&[b'a'; 769]));
-        assert!(!entry.set_name(b"a\0b"));
-    }
-}

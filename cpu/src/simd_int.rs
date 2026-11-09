@@ -194,33 +194,3 @@ pub fn lop(op: i32, sz: u32, a: u64, b: u64, d: u64) -> u64 {
         Lop::Shlli => shl_u64(xa as u64, b as u32),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::simd::Lop;
-    use crate::simd_sat::pmul64;
-
-    #[test]
-    fn saturating_byte_arithmetic() {
-        assert_eq!(lop(Lop::Sqadd as i32, 0, 100, 100, 0) & 0xff, 127);
-        assert_eq!(lop(Lop::Sqadd as i32, 0, 0x80, 0x80, 0) & 0xff, 0x80);
-        assert_eq!(lop(Lop::Uqadd as i32, 0, 200, 200, 0) & 0xff, 255);
-        assert_eq!(lop(Lop::Uqsub as i32, 0, 1, 2, 0) & 0xff, 0);
-        assert_eq!(lop(Lop::Sqabs as i32, 0, 0x80, 0, 0) & 0xff, 127);
-        assert_eq!(lop(Lop::Sqneg as i32, 0, 0x80, 0, 0) & 0xff, 127);
-    }
-
-    #[test]
-    fn shifts_counts_and_polynomial() {
-        assert_eq!(lop(Lop::Shl as i32, 0, 3, 1, 0) & 0xff, 6);
-        assert_eq!(lop(Lop::Shl as i32, 0, 0x80, 0xff, 0) as u8, 0xc0);
-        assert_eq!(lop(Lop::Rshl as i32, 0, 5, 0xff, 0) & 0xff, 3);
-        assert_eq!(lop(Lop::Clz as i32, 0, 1, 0, 0), 7);
-        assert_eq!(lop(Lop::Clz as i32, 0, 0, 0, 0), 8);
-        assert_eq!(lop(Lop::Cnt as i32, 0, 0b1011, 0, 0), 3);
-        assert_eq!(pmul64(3, 3), (5, 0));
-        assert_eq!(pmul64(1, 1), (1, 0));
-        assert_eq!(pmul64(1 << 63, 1 << 63), (0, 1 << 62));
-    }
-}

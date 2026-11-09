@@ -34,8 +34,6 @@ pub enum BootFault {
     StartReturned,
     /// A lifted instruction in Start could not be applied.
     Lift { pc: u64 },
-    /// The shared guest map could not be locked after a previous failure.
-    MemoryLock,
     /// A guest mapping operation failed.
     Memory { detail: memory::Error },
     /// The guest kernel rejected an operation.
@@ -83,7 +81,6 @@ impl fmt::Display for BootFault {
             }
             BootFault::StartReturned => write!(f, "nn::init::Start returned"),
             BootFault::Lift { pc } => write!(f, "lifted instruction at {pc:#x} was not applied"),
-            BootFault::MemoryLock => write!(f, "guest address-space lock poisoned"),
             BootFault::Memory { detail } => write!(f, "guest memory: {detail}"),
             BootFault::Kernel { pc, detail } => write!(f, "kernel at {pc:#x}: {detail:?}"),
             BootFault::Parked { pc } => write!(f, "guest SVC at {pc:#x} is parked"),

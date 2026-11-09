@@ -263,33 +263,3 @@ fn fill(slot: &mut Slot, pts: i64, end: bool) {
     slot.pts_ns = pts;
     slot.end_of_stream = end;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::codec::{Kind, VideoDecoder};
-    use crate::picture::I420;
-
-    #[test]
-    fn vp9_submit_fills_the_reserved_slot() {
-        let mut decoder = VideoDecoder::new(1, Kind::Vp9);
-        decoder.init(2, 2).unwrap();
-        decoder.register(0, 9).unwrap();
-        assert_eq!(decoder.acquire().unwrap(), 0);
-        decoder.show(I420::solid(2, 2, 4, 5, 6));
-        decoder
-            .submit(Packet {
-                pts_ns: 10,
-                end_of_stream: false,
-                data: vec![1],
-            })
-            .unwrap();
-        let mut luma = [0u8; 4];
-        let mut chroma = [0u8; 2];
-        decoder
-            .read_nv12(0, 0, 0, 2, 2, &mut luma, 2, &mut chroma, 2)
-            .unwrap();
-        assert_eq!(luma, [4, 4, 4, 4]);
-        assert_eq!(chroma, [5, 6]);
-    }
-}

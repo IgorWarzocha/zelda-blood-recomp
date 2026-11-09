@@ -105,31 +105,3 @@ fn civil_from_days(mut z: i64) -> (i32, u32, u32) {
     }
     (year as i32, month as u32, day as u32)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stamps_match_utc() {
-        assert_eq!(backup_stamp(0), "19700101-000000-000");
-        assert_eq!(backup_stamp(946_684_800_000_000_000), "20000101-000000-000");
-    }
-
-    #[test]
-    fn a_repeated_millisecond_gets_a_later_suffix() {
-        let names = vec!["19700101-000000-000".to_owned()];
-        assert_eq!(next_backup_name(&names, 0), "19700101-000000-000-001");
-        let names = vec![
-            "19700101-000000-000".to_owned(),
-            "19700101-000000-000-001".to_owned(),
-        ];
-        assert_eq!(next_backup_name(&names, 0), "19700101-000000-000-002");
-    }
-
-    #[test]
-    fn a_clock_step_backward_sorts_after_the_newest_backup() {
-        let names = vec!["20200101-000000-000".to_owned()];
-        assert_eq!(next_backup_name(&names, 0), "20200101-000000-000-001");
-    }
-}

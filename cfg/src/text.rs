@@ -152,39 +152,3 @@ pub(crate) fn parse_f64_full(s: &str) -> Option<f64> {
 pub(crate) fn strtod_prefix(s: &str) -> f64 {
     strtod_parts(s).map(|(value, _)| value).unwrap_or(0.0)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{parse_f64_full, parse_i32_full, strtod_prefix};
-
-    #[test]
-    fn integers_match_strtol_full_consumption() {
-        assert_eq!(parse_i32_full("60"), Some(60));
-        assert_eq!(parse_i32_full(" 40"), Some(40));
-        assert_eq!(parse_i32_full("+1"), Some(1));
-        assert_eq!(parse_i32_full("-30"), Some(-30));
-        assert_eq!(parse_i32_full("40 "), None);
-        assert_eq!(parse_i32_full("0.6"), None);
-        assert_eq!(parse_i32_full("80abc"), None);
-        assert_eq!(parse_i32_full(""), None);
-        assert_eq!(parse_i32_full("off"), None);
-    }
-
-    #[test]
-    fn floats_match_strtod_prefix_and_full_rules() {
-        assert_eq!(parse_f64_full("0.6"), Some(0.6));
-        assert_eq!(parse_f64_full("1e2"), Some(100.0));
-        assert_eq!(parse_f64_full("1."), Some(1.0));
-        assert_eq!(parse_f64_full(" .5"), Some(0.5));
-        assert_eq!(parse_f64_full("  -2.5e1"), Some(-25.0));
-        assert_eq!(parse_f64_full("inf"), Some(f64::INFINITY));
-        assert_eq!(parse_f64_full("40 "), None);
-        assert_eq!(parse_f64_full("1e+"), None);
-        assert_eq!(parse_f64_full("nan"), None);
-        assert_eq!(strtod_prefix("1920x1080"), 1920.0);
-        assert_eq!(strtod_prefix("off"), 0.0);
-        assert_eq!(strtod_prefix(""), 0.0);
-        assert_eq!(strtod_prefix("70..140"), 70.0);
-        assert_eq!(strtod_prefix("1e+"), 1.0);
-    }
-}

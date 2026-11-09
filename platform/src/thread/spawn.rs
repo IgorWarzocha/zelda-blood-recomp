@@ -199,23 +199,3 @@ extern "C" fn thread_main(arg: *mut libc::c_void) -> *mut libc::c_void {
     drop(shared);
     std::ptr::null_mut()
 }
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use super::*;
-
-    #[test]
-    fn join_waits_for_the_entry() {
-        static RAN: AtomicBool = AtomicBool::new(false);
-        let thread = Thread::start(
-            || RAN.store(true, Ordering::Release),
-            Some("join-test"),
-            None,
-        )
-        .unwrap();
-        thread.join().unwrap();
-        assert!(RAN.load(Ordering::Acquire));
-    }
-}

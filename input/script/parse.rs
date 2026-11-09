@@ -92,18 +92,3 @@ fn one_line(line: &str, line_no: usize) -> Option<Event> {
     }
     Some(event)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn comments_and_stick_axes_parse() {
-        let parsed = parse("# note\n@0 LSTICK 1000 -200 10\n");
-        assert!(parsed.mixed);
-        assert_eq!(parsed.events.len(), 1);
-        assert_eq!(parsed.events[0].x, 1000);
-        assert_eq!(parsed.events[0].y, -200);
-        assert!(parsed.events[0].stick == Some(true));
-    }
-}

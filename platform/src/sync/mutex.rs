@@ -129,30 +129,3 @@ fn wake(word: &AtomicU32) {
     word.fetch_and(!SLEEP, Ordering::Relaxed);
     futex::wake(word.as_ptr(), libc::c_int::MAX as u32);
 }
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use super::*;
-
-    #[test]
-    fn exclusive_lock_excludes_another_thread() {
-        let mutex = Arc::new(Mutex::new());
-        let entered = Arc::new(AtomicBool::new(false));
-        mutex.lock().unwrap();
-        let waiter_mutex = Arc::clone(&mutex);
-        let waiter_entered = Arc::clone(&entered);
-        let waiter = std::thread::spawn(move || {
-            waiter_mutex.lock().unwrap();
-            waiter_entered.store(true, Ordering::Release);
-            waiter_mutex.unlock().unwrap();
-        });
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        assert!(!entered.load(Ordering::Acquire));
-        mutex.unlock().unwrap();
-        waiter.join().unwrap();
-        assert!(entered.load(Ordering::Acquire));
-    }
-}

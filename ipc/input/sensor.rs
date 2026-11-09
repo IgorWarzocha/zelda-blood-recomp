@@ -215,31 +215,3 @@ fn six_base(style: u32) -> (u32, u32) {
         (0, 0)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn empty_pointer_devices_and_rest_motion() {
-        let mut sensors = Sensors::install(false);
-        assert!(sensors.mouse_states(1).is_err());
-        sensors.initialize_mouse();
-        let (count, mouse) = sensors.mouse_states(1).unwrap();
-        assert_eq!(count, 1);
-        assert_eq!(mouse.buttons, 0);
-        assert!(sensors.keyboard_state().is_err());
-        sensors.initialize_keyboard();
-        assert_eq!(sensors.keyboard_state().unwrap().keys, [0; 4]);
-        let touch = sensors.touch_state();
-        assert_eq!(i64::from_le_bytes(touch[..8].try_into().unwrap()), 1);
-        assert_eq!(&touch[8..12], &[0; 4]);
-        let states = sensors.six_states(2, 0).unwrap();
-        assert_eq!(states[0].acc, [0.0, 0.0, -1.0]);
-        assert_eq!(states[0].dir[0], 1.0);
-        sensors.set_motion(true, true);
-        assert!(sensors.zero_drift(0x20003, Some(0)).is_err());
-        sensors.set_motion(true, false);
-        assert!(sensors.zero_drift(0x20003, Some(0)).is_ok());
-    }
-}

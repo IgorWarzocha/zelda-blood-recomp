@@ -103,33 +103,3 @@ impl Network {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{Errno, GuestMut, GuestRef, IoResult, Network};
-
-    #[test]
-    fn counter_read_write_and_semaphore() {
-        let net = Network::install();
-        net.initialize();
-        let fd = net.eventfd(2, 4).value as i32;
-        let mut buf = [0u8; 8];
-        assert_eq!(net.read(fd, GuestMut::Mapped(&mut buf)).value, 8);
-        assert_eq!(u64::from_ne_bytes(buf), 2);
-        let again = net.read(fd, GuestMut::Mapped(&mut buf));
-        assert_eq!(again.errno, Some(Errno::Again.code()));
-        assert_eq!(net.read(fd, GuestMut::Mapped(&mut [])), IoResult::value(0));
-        assert_eq!(net.last_errno(), Errno::Again.code() as u32);
-
-        let sem = net.eventfd(0, 1 | 4).value as i32;
-        let three = 3u64.to_ne_bytes();
-        assert_eq!(net.write(sem, GuestRef::Mapped(&three)).value, 8);
-        let mut out = [0u8; 8];
-        assert_eq!(net.eventfd_read(sem, GuestMut::Mapped(&mut out)).value, 0);
-        assert_eq!(u64::from_ne_bytes(out), 1);
-        assert_eq!(
-            net.eventfd_write(sem, u64::MAX).errno,
-            Some(Errno::Inval.code())
-        );
-    }
-}

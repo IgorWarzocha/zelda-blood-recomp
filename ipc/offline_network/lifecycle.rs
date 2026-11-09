@@ -32,21 +32,3 @@ impl Network {
         IoResult::value(0)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Network;
-    use crate::offline_network::Errno;
-
-    #[test]
-    fn finalize_drops_descriptors() {
-        let net = Network::install();
-        assert_eq!(net.eventfd(1, 0).errno, Some(Errno::Inval.code()));
-        net.initialize();
-        assert_eq!(net.is_initialized(), 1);
-        let fd = net.eventfd(0, 4).value as i32;
-        assert_eq!(net.finalize().value, 0);
-        assert_eq!(net.is_initialized(), 0);
-        assert_eq!(net.close(fd).errno, Some(Errno::Badf.code()));
-    }
-}

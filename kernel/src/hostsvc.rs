@@ -11,27 +11,7 @@ use crate::svc::{Registers, SvcHandled};
 const PROGRAM_ID: u64 = 0x0400_4860_24de_c000;
 const SYSTEM_RESOURCE_BUDGET: u64 = 32 << 20;
 
-/// Layout values `mem_info` answers. Ids 16 and 28 do not need it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LayoutInfo {
-    pub alias_base: u64,
-    pub alias_size: u64,
-    pub heap_base: u64,
-    pub heap_size: u64,
-    pub pool: u64,
-    pub used: u64,
-    pub aslr_base: u64,
-    pub aslr_size: u64,
-    pub stack_base: u64,
-    pub stack_size: u64,
-    pub system_used: u64,
-}
-
 impl crate::Kernel {
-    pub fn set_layout(&mut self, info: LayoutInfo) {
-        self.layout = Some(info);
-    }
-
     pub fn debug_text(&self) -> &[Vec<u8>] {
         &self.debug_text
     }
@@ -91,10 +71,6 @@ impl crate::Kernel {
     }
 
     fn exit_process(&mut self) -> Result<Exec, KernelError> {
-        if let Some(hook) = self.probes.exit_process {
-            hook(0);
-            return Ok(Exec::Done(SvcHandled::Entry));
-        }
         self.process_exit = Some(0);
         Ok(Exec::Stop(Stop::Process(0)))
     }
@@ -115,27 +91,12 @@ impl crate::Kernel {
     }
 
     fn info_value(&mut self, id: u32) -> Option<u64> {
-        let layout = match self.words {
-            crate::guestmem::GuestWords::Model { .. } => self.layout,
-            crate::guestmem::GuestWords::Mapped(_) => None,
-        };
         let value = match id {
             0 => crate::id::CORE_MASK,
             1 => crate::id::PRIORITY_MASK,
-            2 => layout?.alias_base,
-            3 => layout?.alias_size,
-            4 => layout?.heap_base,
-            5 => layout?.heap_size,
-            6 | 21 => layout?.pool,
-            7 | 22 => layout?.used,
             8 | 10 | 29 | 30 | 31 | 32 => 0,
             11 => self.entropy_word(),
-            12 => layout?.aslr_base,
-            13 => layout?.aslr_size,
-            14 => layout?.stack_base,
-            15 => layout?.stack_size,
             16 => SYSTEM_RESOURCE_BUDGET,
-            17 => layout?.system_used,
             18 => PROGRAM_ID,
             23 => 1,
             28 => 0,

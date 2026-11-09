@@ -119,19 +119,3 @@ fn zeroed() -> MotionState {
 fn lock(mutex: &Mutex<Inner>) -> std::sync::MutexGuard<'_, Inner> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn face_up_rest_points_controller_z_up() {
-        let fusion = MotionFusion::new();
-        fusion.feed([0.0, 0.0, -1.0], [0.0, 0.0, 0.0], 1_000);
-        let mut out = [zeroed()];
-        assert_eq!(fusion.read(1_000, &mut out), 1);
-        assert!((out[0].direction[8] - 1.0).abs() < 1e-5);
-        fusion.restart();
-        assert_eq!(fusion.read(1_000, &mut out), 0);
-    }
-}

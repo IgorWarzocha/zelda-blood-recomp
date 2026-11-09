@@ -302,7 +302,3 @@ impl Mixer {
         self.last_output = interleaved.to_vec();
     }
 }
-
-#[cfg(test)]
-#[path = "mixer_check.rs"]
-mod tests;

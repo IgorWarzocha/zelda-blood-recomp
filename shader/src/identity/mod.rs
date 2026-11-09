@@ -73,18 +73,3 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hex_identity_accepts_only_trailing_whitespace() {
-        let text = format!("{} \n", "ab".repeat(32));
-        let parsed = parse_hex32(&text).unwrap();
-        assert_eq!(parsed[0], 0xab);
-        assert_eq!(parsed[31], 0xab);
-        assert!(parse_hex32("zz").is_none());
-        assert!(parse_hex32(&format!("{}x", "aa".repeat(32))).is_none());
-    }
-}

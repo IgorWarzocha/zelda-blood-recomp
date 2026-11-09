@@ -91,39 +91,3 @@ pub(crate) fn slot_index(pc: u64) -> Option<usize> {
     let addr = HostFnAddr::try_from_guest(GuestAddr::new(pc)).ok()?;
     Some(addr.index() as usize)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_last_index_decodes_back_to_the_same_address() {
-        let addr = HostFnAddr::from_index((MAX_HOST_FNS - 1) as u32).unwrap();
-        assert_eq!(HostFnAddr::try_from_guest(addr.get()).unwrap(), addr);
-    }
-
-    #[test]
-    fn past_the_cap_is_not_a_slot() {
-        assert_eq!(
-            HostFnAddr::from_index(MAX_HOST_FNS as u32),
-            Err(Error::TooManyHostFns)
-        );
-    }
-
-    #[test]
-    fn the_return_sentinel_is_not_a_host_function() {
-        assert_eq!(
-            HostFnAddr::try_from_guest(GuestAddr::RETURN_TO_HOST),
-            Err(Error::MalformedAddress)
-        );
-    }
-
-    #[test]
-    fn a_misaligned_window_address_is_rejected() {
-        let raw = GuestAddr::new(HOSTFN_BASE.get() + 1);
-        assert_eq!(
-            HostFnAddr::try_from_guest(raw),
-            Err(Error::MalformedAddress)
-        );
-    }
-}

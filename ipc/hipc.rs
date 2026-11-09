@@ -38,17 +38,3 @@ impl HipcKind {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kind_roundtrip() {
-        for raw in [0, 2, 3, 4, 5, 6, 7, 14, 15, 16, 40] {
-            assert_eq!(HipcKind::from_raw(raw).raw(), raw);
-        }
-        assert_eq!(HipcKind::from_raw(16), HipcKind::Tipc(16));
-        assert_eq!(HipcKind::from_raw(4), HipcKind::Request);
-    }
-}

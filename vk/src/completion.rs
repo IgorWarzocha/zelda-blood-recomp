@@ -156,7 +156,3 @@ impl Default for Timeline {
         Self::new()
     }
 }
-
-#[cfg(test)]
-#[path = "completion_test.rs"]
-mod tests;

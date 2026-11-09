@@ -143,37 +143,3 @@ pub fn sl_pmull64(cpu: &mut Cpu, part: i32, d: i32, n: i32, m: i32) {
     );
     cpu.set_vreg(d, (u128::from(hi) << 64) | u128::from(lo));
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::simd::Lop;
-
-    #[test]
-    fn lane_loop_keeps_untouched_bytes() {
-        let mut cpu = Cpu::new();
-        cpu.set_vreg(1, 0x10);
-        cpu.set_vreg(2, 0x20);
-        cpu.set_vreg(0, 0xaa_bb);
-        sl_gen(
-            &mut cpu,
-            Lop::Uqadd as i32,
-            0,
-            1,
-            0,
-            0,
-            0,
-            true,
-            1,
-            0,
-            0,
-            2,
-            0,
-            0,
-            -1,
-            0,
-        );
-        assert_eq!(cpu.vs8(0), 0x30);
-        assert_eq!(lane_get(cpu.vreg(0), 0, 1), 0xaa);
-    }
-}

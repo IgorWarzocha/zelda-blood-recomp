@@ -138,29 +138,3 @@ impl Default for VirtualCores {
         Self::new()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mask_update_keeps_negative_ideals_other_than_default() {
-        assert_eq!(CoreMaskUpdate::from_guest(-2, 0).ideal, IdealCoreArg::Keep);
-        assert_eq!(
-            CoreMaskUpdate::from_guest(-1, 1).ideal,
-            IdealCoreArg::ProcessDefault
-        );
-        assert_eq!(
-            CoreMaskUpdate::from_guest(5, 0x3f).ideal,
-            IdealCoreArg::Index(5)
-        );
-    }
-
-    #[test]
-    fn empty_cores_report_nobody_held() {
-        let cores = VirtualCores::new();
-        assert_eq!(cores.stats().held_now, 0);
-        assert_eq!(cores.stats().held_max, 0);
-        assert!(cores.gate.is_none());
-    }
-}

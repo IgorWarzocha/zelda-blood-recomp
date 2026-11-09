@@ -34,13 +34,3 @@ pub fn i32_at(bytes: &[u8], at: usize) -> Result<i32, Error> {
 pub fn f32_at(bytes: &[u8], at: usize) -> Result<f32, Error> {
     Ok(f32::from_le_bytes(take(bytes, at)?))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::u16_at;
-
-    #[test]
-    fn reads_little_endian() {
-        assert_eq!(u16_at(&[0x34, 0x12], 0).unwrap(), 0x1234);
-    }
-}

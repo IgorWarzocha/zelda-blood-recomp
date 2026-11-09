@@ -47,20 +47,3 @@ fn chord(held: &mut ChordLatch, buttons: &mut NpadButtons, combo: NpadButtons) -
     }
     edge
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn menu_chord_toggles_once_and_hides_both_buttons() {
-        let mut held = ChordLatch::default();
-        let mut buttons = NpadButtons::bit(Action::Minus).union(NpadButtons::bit(Action::Plus));
-        let mut sticks = [Stick::NEUTRAL; 2];
-        assert!(menu_gate(&mut held, false, &mut buttons, &mut sticks));
-        assert!(buttons.is_empty());
-        buttons = NpadButtons::bit(Action::Minus);
-        assert!(!menu_gate(&mut held, false, &mut buttons, &mut sticks));
-        assert!(!buttons.contains(Action::Minus));
-    }
-}

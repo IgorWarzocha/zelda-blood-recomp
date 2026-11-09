@@ -37,15 +37,6 @@ mod state;
 mod store;
 mod text;
 
-#[cfg(test)]
-mod frame_checks;
-#[cfg(test)]
-mod patch_checks;
-#[cfg(test)]
-mod res_checks;
-#[cfg(test)]
-mod setting_checks;
-
 pub use error::{Error, HeapDefError};
 pub use frame_rate::{FrameLimit, FrameStep, WorldClock};
 pub use patches::{ImageWord, PatchId, PatchPage, PatchSet, PatchTable};

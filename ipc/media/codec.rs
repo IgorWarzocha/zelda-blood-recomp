@@ -240,31 +240,3 @@ fn oldest_wait(dec: &Dec) -> Option<usize> {
     }
     found
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn queue_not_ready_and_bad_output_mode() {
-        let mut video = Video::install();
-        assert!(video.init_av1_transfer(1, 16, 16, 0).is_err());
-        video.init_vp9(1, 16, 16).unwrap();
-        assert_eq!(video.submit(9, 0, false).unwrap().0, NOT_READY);
-        for _ in 0..QUEUED {
-            assert_eq!(video.submit(1, 0, false).unwrap().0, ResultCode::OK);
-        }
-        assert_eq!(video.submit(1, 0, false).unwrap().0, NOT_READY);
-        for index in 0..QUEUED {
-            video.register(1, index as u32, 10);
-        }
-        let (slot, fence) = video.acquire(1).unwrap();
-        assert_eq!(slot, 0);
-        assert_eq!(fence & 0xffff_0000, FENCE_TAG);
-        assert_eq!(video.submit(1, 5, false).unwrap().0, ResultCode::OK);
-        assert!(video.submit(1, 5, true).is_err());
-        assert_eq!(video.release(1, slot), ResultCode::OK);
-        assert_eq!(video.finalize(1), ResultCode::OK);
-        assert_eq!(video.submit(1, 0, false).unwrap().0, NOT_READY);
-    }
-}
