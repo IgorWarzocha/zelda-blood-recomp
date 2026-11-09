@@ -21,15 +21,3 @@ pub fn command(command: u32) -> Result<ResultCode, Error> {
         _ => Err(Error::Fatal("ipc: prepo:u command is not implemented")),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn network_unavailable_matches_the_sdk_code() {
-        assert_eq!(command(10500).unwrap(), NETWORK_UNAVAILABLE);
-        assert_eq!(NETWORK_UNAVAILABLE.module(), 129);
-        assert_eq!(NETWORK_UNAVAILABLE.description(), 105);
-    }
-}

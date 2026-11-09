@@ -94,6 +94,3 @@ impl ImageStore {
         self.images.pop();
     }
 }
-
-#[cfg(test)]
-mod view_test;

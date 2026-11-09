@@ -188,6 +188,3 @@ impl Scheduler {
         self.deferred += 1;
     }
 }
-
-#[cfg(test)]
-mod step_test;

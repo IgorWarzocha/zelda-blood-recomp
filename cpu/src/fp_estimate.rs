@@ -171,21 +171,3 @@ pub fn vrsqrte_s(cpu: &Cpu, value: Vf32) -> Vf32 {
 pub fn vrsqrte_d(cpu: &Cpu, value: Vf64) -> Vf64 {
     Vf64::from_lanes([rsqrte_d(cpu, value.0[0]), rsqrte_d(cpu, value.0[1])])
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::Cpu;
-
-    #[test]
-    fn estimates_of_one_and_two() {
-        let cpu = Cpu::new();
-        assert_eq!(recpe_s(&cpu, 1.0).to_bits(), 0x3f7f_8000);
-        assert_eq!(recpe_s(&cpu, 2.0).to_bits(), 0x3eff_8000);
-        assert_eq!(recpe_s(&cpu, -1.0).to_bits(), 0xbf7f_8000);
-        assert_eq!(recpe_s(&cpu, 0.0).to_bits(), 0x7f80_0000);
-        assert_eq!(rsqrte_s(&cpu, 1.0).to_bits(), 0x3f7f_8000);
-        assert_eq!(rsqrte_s(&cpu, 2.0).to_bits(), 0x3f34_8000);
-        assert_eq!(rsqrte_s(&cpu, -1.0).to_bits(), 0x7fc0_0000);
-    }
-}

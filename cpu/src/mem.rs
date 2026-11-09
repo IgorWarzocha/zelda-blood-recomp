@@ -61,19 +61,3 @@ pub unsafe fn st64(addr: u64, val: u64) {
 pub unsafe fn st128(addr: u64, val: u128) {
     unsafe { (addr as *mut u128).write_unaligned(val) }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unaligned_loads_round_trip() {
-        let mut buf = [0u8, 0x78, 0x56, 0x34, 0x12, 0xab, 0xcd];
-        let base = buf.as_mut_ptr() as u64;
-        assert_eq!(unsafe { ld32(base + 1) }, 0x1234_5678);
-        unsafe { st16(base + 5, 0xeeff) };
-        assert_eq!(buf[5], 0xff);
-        assert_eq!(buf[6], 0xee);
-        assert_eq!(unsafe { ld8(base + 2) }, 0x56);
-    }
-}

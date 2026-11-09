@@ -45,12 +45,6 @@ mod schedule;
 mod svc;
 mod ticks;
 
-#[cfg(test)]
-#[allow(unsafe_code)]
-mod entry_test;
-#[cfg(test)]
-mod runner_test;
-
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;

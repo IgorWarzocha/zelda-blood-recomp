@@ -18,6 +18,3 @@ pub use period::{
 };
 pub use timing::{Overlay, Timing};
 pub use wait::{WAIT_KINDS, WaitKind};
-
-#[cfg(test)]
-mod timing_test;

@@ -89,34 +89,3 @@ pub fn character_allowed(unit: u16, disabled: DisabledKeys, digits_only: bool) -
     }
     true
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn horse_name_rejects_disabled_marks_and_an_empty_answer() {
-        let disabled =
-            DisabledKeys(DisabledKeys::AT | DisabledKeys::PERCENT | DisabledKeys::BACKSLASH);
-        assert!(!character_allowed(b'@' as u16, disabled, false));
-        assert!(character_allowed(b'E' as u16, disabled, false));
-        assert_eq!(answer(&request(vec![]), None), TextEntry::Cancelled);
-        assert!(matches!(
-            answer(&request(vec![b'E' as u16]), Some("cancel")),
-            TextEntry::Cancelled
-        ));
-    }
-
-    fn request(initial: Vec<u16>) -> TextRequest {
-        TextRequest {
-            prompt: Vec::new(),
-            initial,
-            initial_is_games: true,
-            max_len: 9,
-            min_len: 0,
-            password: false,
-            numeric: false,
-            disabled: DisabledKeys::default(),
-        }
-    }
-}

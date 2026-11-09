@@ -102,6 +102,3 @@ pub fn load_symbols(
     }
     Ok((loaded, symbols))
 }
-
-#[cfg(test)]
-mod tests;

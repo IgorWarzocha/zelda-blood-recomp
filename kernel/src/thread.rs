@@ -204,13 +204,3 @@ impl Default for ThreadSet {
         Self::new()
     }
 }
-
-/// Probe hooks from `kernel.h`.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ProbeHooks {
-    pub condvar_old_order: bool,
-    pub condvar_after_release: Option<fn()>,
-    pub exit_process: Option<fn(u32)>,
-    /// Key word observed at the condvar hook.
-    pub hooked_key: Option<u32>,
-}

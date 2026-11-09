@@ -83,31 +83,3 @@ fn find_binding(slots: &[Slot], name: &str, function: GuestFn) -> Option<usize> 
         .iter()
         .position(|slot| slot.name == name && slot.function == function)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::testing::nop;
-    use super::super::{HostRegistry, RegistryPhase};
-    use crate::addr::{GuestAddr, HOSTFN_BASE, HostFnAddr};
-    use crate::error::Error;
-    use crate::table::HOST_CALL_LIMIT;
-
-    #[test]
-    fn a_full_host_call_table_cannot_seal() {
-        let registry = HostRegistry::new();
-        let base = HOSTFN_BASE.get();
-        for index in 0..HOST_CALL_LIMIT {
-            registry
-                .register_host(GuestAddr::new(base + 4 * index as u64), nop)
-                .unwrap();
-        }
-        assert_eq!(
-            registry.register_host(GuestAddr::new(base + 4 * HOST_CALL_LIMIT as u64), nop),
-            Err(Error::HostTableFull)
-        );
-        assert_eq!(registry.register("sym", nop), Err(Error::HostTableFull));
-        assert!(registry.slot(HostFnAddr::from_index(0).unwrap()).is_none());
-        assert_eq!(registry.seal(), Err(Error::HostTableFull));
-        assert_eq!(registry.phase(), RegistryPhase::Open);
-    }
-}

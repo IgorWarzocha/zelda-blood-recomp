@@ -5,7 +5,7 @@ use crate::save::{SaveLayout, SaveTransaction};
 use crate::test_tmp::Scratch;
 
 pub struct Journal {
-    pub scratch: Scratch,
+    _scratch: Scratch,
     pub save: SaveTransaction,
 }
 
@@ -17,5 +17,8 @@ pub fn journal() -> Journal {
     std::fs::create_dir_all(&layout.backup_root).unwrap();
     let mut save = SaveTransaction::new(layout);
     save.set_backup_clock_ns(Some(0));
-    Journal { scratch, save }
+    Journal {
+        _scratch: scratch,
+        save,
+    }
 }

@@ -1,7 +1,7 @@
 //! Mutex and process-wide condvar SVCs.
 //!
-//! The condvar key is published before the lock is released. The old-order probe
-//! releases first. A signalled waiter takes a free lock or becomes a lock waiter.
+//! The condvar key is published before the lock is released.
+//! A signalled waiter takes a free lock or becomes a lock waiter.
 
 use crate::id::WaitKind;
 use crate::id::{KernelError, ThreadId, WAITERS_BIT};
@@ -54,17 +54,9 @@ impl crate::Kernel {
         let key = regs.x[1];
         let tag = regs.x[2] as u32;
         let timeout = regs.x[3] as i64;
-        if !self.probes.condvar_old_order {
-            self.words.write_u32(key, 1)?;
-            self.arm_condvar(id, addr, key, tag)?;
-            self.lock_handoff(addr)?;
-            self.condvar_hook(key)?;
-        } else {
-            self.lock_handoff(addr)?;
-            self.condvar_hook(key)?;
-            self.words.write_u32(key, 1)?;
-            self.arm_condvar(id, addr, key, tag)?;
-        }
+        self.words.write_u32(key, 1)?;
+        self.arm_condvar(id, addr, key, tag)?;
+        self.lock_handoff(addr)?;
         self.thread_mut(id)?.wait.object = key;
         self.finish_wait(id, WaitKind::Condvar, timeout, regs)
     }
@@ -107,14 +99,6 @@ impl crate::Kernel {
         thread.wait.key = key;
         thread.wait.address = addr;
         thread.wait.tag = tag;
-        Ok(())
-    }
-
-    fn condvar_hook(&mut self, key: u64) -> Result<(), KernelError> {
-        self.probes.hooked_key = Some(self.words.read_u32(key)?);
-        if let Some(hook) = self.probes.condvar_after_release {
-            hook();
-        }
         Ok(())
     }
 

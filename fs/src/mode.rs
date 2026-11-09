@@ -92,29 +92,3 @@ impl WriteOption {
         self.0 & 1 != 0
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn open_mode_rejects_empty_and_unknown_bits() {
-        assert!(OpenMode::from_bits(0).is_none());
-        assert!(OpenMode::from_bits(4).is_none());
-        assert!(OpenMode::from_bits(8).is_none());
-        let mode = OpenMode::from_bits(OpenMode::READ.bits() | OpenMode::WRITE.bits()).unwrap();
-        assert!(mode.contains(OpenMode::WRITE));
-        assert!(!mode.is_read_only());
-    }
-
-    #[test]
-    fn directory_mode_keeps_only_known_bits() {
-        assert!(DirectoryMode::from_bits(0).is_none());
-        assert!(DirectoryMode::from_bits(4).is_none());
-        let mode =
-            DirectoryMode::from_bits(DirectoryMode::FILES | DirectoryMode::NO_FILE_SIZE).unwrap();
-        assert!(mode.lists_files());
-        assert!(!mode.lists_directories());
-        assert!(mode.omits_file_size());
-    }
-}

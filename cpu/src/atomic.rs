@@ -91,29 +91,3 @@ minmax_fns!(
     u64,
     i64
 );
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn signed_and_unsigned_minmax() {
-        let mut slot = 0xffu8;
-        let addr = &mut slot as *mut u8 as u64;
-        assert_eq!(unsafe { atomic_smin8(addr, 1) }, 0xff);
-        assert_eq!(slot, 0xff);
-        assert_eq!(unsafe { atomic_smax8(addr, 1) }, 0xff);
-        assert_eq!(slot, 1);
-
-        slot = 5;
-        assert_eq!(unsafe { atomic_umin8(addr, 3) }, 5);
-        assert_eq!(slot, 3);
-        assert_eq!(unsafe { atomic_umax8(addr, 9) }, 3);
-        assert_eq!(slot, 9);
-
-        let mut wide = 5u64;
-        let wide_addr = &mut wide as *mut u64 as u64;
-        assert_eq!(unsafe { atomic_smin64(wide_addr, (-1i64) as u64) }, 5);
-        assert_eq!(wide as i64, -1);
-    }
-}

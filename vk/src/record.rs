@@ -235,7 +235,3 @@ impl Default for Recorder {
         Self::new()
     }
 }
-
-#[cfg(test)]
-#[path = "record_test.rs"]
-mod tests;

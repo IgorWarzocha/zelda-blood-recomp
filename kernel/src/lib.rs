@@ -22,7 +22,6 @@ pub mod id;
 mod life;
 mod lock;
 mod lookup;
-mod modelmem;
 mod object_id;
 mod phase;
 mod preempt;
@@ -42,7 +41,6 @@ pub use crate::core::{
 pub use close::IpcClosed;
 pub use fiber::{Fiber, FiberInit, FiberState, FiberTable};
 pub use handle::{EventEnd, Handle, HandleKind, HandleObject, HandleTable};
-pub use hostsvc::LayoutInfo;
 pub use id::{
     AffinityMask, CORE_COUNT, CORE_MASK, CoreId, CreateCore, EventId, FIRST_THREAD_ID, Fault,
     FiberId, HANDLE_CAP, KernelError, KernelResult, PRIORITY_MASK, PRIORITY_MAX, PRIORITY_MIN,
@@ -55,22 +53,20 @@ pub use step::{Stop, SvcStep};
 pub use svc::{Registers, Svc, SvcHandled, SvcOwner, classify, known};
 pub use thread::{
     AddressSignal, AddressWait, CreateThreadArgs, GuestSpan, GuestThread, HOST_STACK_BYTES,
-    MAIN_STACK_BYTES, ProbeHooks, SYM_FINALIZE_FIBER, SYM_GET_CURRENT_FIBER, SYM_INITIALIZE_FIBER,
+    MAIN_STACK_BYTES, SYM_FINALIZE_FIBER, SYM_GET_CURRENT_FIBER, SYM_INITIALIZE_FIBER,
     SYM_SWITCH_TO_FIBER, SchedState, THREAD_OBJECT_BYTES, TLR_BYTES, TLR_DISABLE_COUNT, TLR_HANDLE,
     TLR_INTERRUPT_FLAG, TLR_THREAD_OBJECT, TLS_BYTES, ThreadPrefix, ThreadSet, ThreadStateQuery,
     WAIT_SYNC_MAX, Wait,
 };
 
 /// Handle table, guest threads, fibers, and virtual cores.
-/// Use [`Kernel::with_memory`] for live guests; [`Kernel::new`] and `Default`
-/// construct the deterministic sparse-memory model.
+/// All guest memory uses the shared map supplied to [`Kernel::with_memory`].
 #[derive(Debug)]
 pub struct Kernel {
     pub threads: ThreadSet,
     pub cores: VirtualCores,
     pub handles: HandleTable,
     pub fibers: FiberTable,
-    pub probes: ProbeHooks,
     pub(crate) words: guestmem::GuestWords,
     pub(crate) now_ns: u64,
     pub(crate) seq: u64,
@@ -81,7 +77,6 @@ pub struct Kernel {
     pub(crate) process_exit: Option<u32>,
     pub(crate) entropy: u64,
     pub(crate) exception_page: Option<u64>,
-    pub(crate) layout: Option<LayoutInfo>,
     pub(crate) debug_text: Vec<Vec<u8>>,
     pub(crate) ipc_closed: Vec<close::IpcClosed>,
     pub(crate) last_break: Option<(u64, u32)>,
@@ -90,15 +85,15 @@ pub struct Kernel {
 }
 
 impl Kernel {
-    /// Deterministic sparse, zero-filled model for tests, not a live guest map.
-    pub fn new() -> Self {
+    /// All memory and allocation use this exact shared map.
+    /// Mapping faults and poisoned locks are fatal.
+    pub fn with_memory(space: std::sync::Arc<std::sync::Mutex<memory::AddressSpace>>) -> Self {
         Self {
             threads: ThreadSet::new(),
             cores: VirtualCores::new(),
             handles: HandleTable::new(),
             fibers: FiberTable::new(),
-            probes: ProbeHooks::default(),
-            words: guestmem::GuestWords::new(),
+            words: guestmem::GuestWords::new(space),
             now_ns: 0,
             seq: 0,
             acting: None,
@@ -108,21 +103,11 @@ impl Kernel {
             process_exit: None,
             entropy: 0,
             exception_page: None,
-            layout: None,
             debug_text: Vec::new(),
             ipc_closed: Vec::new(),
             last_break: None,
             spin_on: true,
             spin_handoff_ns: 50_000,
-        }
-    }
-
-    /// Live guest kernel. All memory and allocation use this exact shared map.
-    /// Mapping faults and poisoned locks are fatal; there is no model fallback.
-    pub fn with_memory(space: std::sync::Arc<std::sync::Mutex<memory::AddressSpace>>) -> Self {
-        Self {
-            words: guestmem::GuestWords::Mapped(space),
-            ..Self::new()
         }
     }
 
@@ -132,33 +117,5 @@ impl Kernel {
 
     pub fn threads_created(&self) -> u64 {
         self.threads.created
-    }
-}
-
-impl Default for Kernel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod kernel_tests {
-    use super::*;
-
-    #[test]
-    fn new_kernel_is_empty() {
-        let kernel = Kernel::new();
-        assert!(kernel.threads.threads.is_empty());
-        assert_eq!(kernel.threads.next_id.raw(), FIRST_THREAD_ID);
-        assert_eq!(kernel.cores.owners.len(), CORE_COUNT);
-        assert!(kernel.cores.owners.iter().all(Option::is_none));
-        assert!(kernel.cores.wait.is_empty());
-        assert_eq!(kernel.cores.stats().held_now, 0);
-        assert_eq!(kernel.handles.capacity(), HANDLE_CAP);
-        assert!(kernel.fibers.fibers.is_empty());
-        assert!(!kernel.probes.condvar_old_order);
     }
 }

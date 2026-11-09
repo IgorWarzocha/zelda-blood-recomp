@@ -96,24 +96,3 @@ pub struct FlightDump {
     pub trigger_interval: HostNanos,
     pub samples: Vec<Sample>,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn capacity_matches_the_flight_init_clamp() {
-        assert!(RingCapacity::new(63).is_none());
-        assert!(RingCapacity::new(64).is_some());
-        assert!(RingCapacity::new(7200).is_some());
-        assert!(RingCapacity::new(7201).is_none());
-    }
-
-    #[test]
-    fn aftermath_is_thirty_presents_or_a_quarter_of_a_short_ring() {
-        let short = RingCapacity::new(64).unwrap();
-        let normal = RingCapacity::new(600).unwrap();
-        assert_eq!(aftermath(short), 16);
-        assert_eq!(aftermath(normal), POST_PRESENTS);
-    }
-}

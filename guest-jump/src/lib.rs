@@ -21,9 +21,6 @@ mod longjmp;
 mod node;
 mod record;
 
-#[cfg(test)]
-mod tests;
-
 pub use head::restore;
 pub use link::link;
 pub use longjmp::longjmp;

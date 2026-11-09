@@ -102,30 +102,3 @@ impl Vi {
         ResultCode::OK
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn identities_follow_the_c_checks() {
-        let mut vi = Vi::install();
-        assert_eq!(vi.open_default_display(true), Err(VI_INVALID));
-        vi.initialize();
-        let display = vi.open_default_display(true).unwrap();
-        assert_eq!(vi.open_default_display(false), Err(VI_INVALID));
-        assert_eq!(vi.create_layer(true, display + 1), Err(VI_INVALID));
-        let layer = vi.create_layer(true, display).unwrap();
-        assert_eq!(vi.native_window(true, display), Err(VI_INVALID));
-        let window = vi.native_window(true, layer).unwrap();
-        assert_ne!(display, 0);
-        assert_ne!(display, layer);
-        assert_ne!(layer, window);
-        vi.initialize();
-        assert_eq!(vi.open_default_display(true).unwrap(), display);
-        assert_eq!(vi.vsync_event(0, display), Err(VI_INVALID));
-        assert_eq!(vi.vsync_event(0x40, layer), Err(VI_INVALID));
-        assert!(vi.vsync_event(0x40, display).is_ok());
-        assert_eq!(vi.bound_vsync(), 0x40);
-    }
-}

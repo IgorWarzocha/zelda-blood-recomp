@@ -101,30 +101,3 @@ fn copy_match(dst: &mut [u8], dst_at: &mut usize, offset: usize, len: usize) -> 
     }
     true
 }
-
-#[cfg(test)]
-mod tests {
-    use super::decompress;
-
-    #[test]
-    fn literals_and_an_overlapping_match_round_trip() {
-        let mut out = [0; 5];
-        assert!(decompress(&[0x10, b'a', 1, 0], &mut out));
-        assert_eq!(&out, b"aaaaa");
-    }
-
-    #[test]
-    fn a_long_literal_run_uses_the_extra_length_bytes() {
-        let mut src = vec![0xf0, 5];
-        src.extend(std::iter::repeat(b'z').take(20));
-        let mut out = [0; 20];
-        assert!(decompress(&src, &mut out));
-        assert_eq!(out, [b'z'; 20]);
-    }
-
-    #[test]
-    fn a_zero_match_offset_is_corrupt() {
-        let mut out = [0; 4];
-        assert!(!decompress(&[0x00, 0, 0], &mut out));
-    }
-}

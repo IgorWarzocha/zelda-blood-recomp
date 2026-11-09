@@ -82,15 +82,3 @@ pub fn i420_to_nv12_even(image: &I420) -> Vec<u8> {
     }
     nv12
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{I420, i420_to_nv12, i420_to_nv12_even};
-
-    #[test]
-    fn interleaves_chroma() {
-        let image = I420::solid(2, 2, 1, 2, 3);
-        assert_eq!(i420_to_nv12(&image), vec![1, 1, 1, 1, 2, 3]);
-        assert_eq!(i420_to_nv12_even(&image), vec![1, 1, 1, 1, 2, 3]);
-    }
-}

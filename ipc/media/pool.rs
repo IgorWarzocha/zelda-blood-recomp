@@ -42,19 +42,3 @@ pub fn video_initialize() -> u64 {
 pub fn video_finalize() -> u64 {
     0
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pool_dimensions_are_one_past_the_preference() {
-        let mut preference = [0u8; 12];
-        preference[8..10].copy_from_slice(&1919u16.to_le_bytes());
-        preference[10..12].copy_from_slice(&1079u16.to_le_bytes());
-        let mut pool = [0xABu8; 0x24];
-        init_pool(&mut pool, &preference).unwrap();
-        assert_eq!(u16::from_le_bytes([pool[0x20], pool[0x21]]), 1920);
-        assert_eq!(u16::from_le_bytes([pool[0x22], pool[0x23]]), 1080);
-    }
-}

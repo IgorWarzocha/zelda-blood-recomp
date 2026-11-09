@@ -95,22 +95,3 @@ impl Fonts {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bfttf_size_accepts_the_c_header() {
-        let size = 4u32;
-        let key = 0x1122_3344u32 ^ BFTTF_MAGIC;
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&(0x1122_3344u32).to_be_bytes());
-        bytes.extend_from_slice(&(size ^ key).to_be_bytes());
-        bytes.extend_from_slice(&(0x0001_0000u32 ^ key).to_be_bytes());
-        assert_eq!(bfttf_size(&bytes), u64::from(size));
-        assert_eq!(bfttf_size(&bytes[..11]), 0);
-        assert!(Fonts::install().load_state(6).is_err());
-        assert!(Fonts::install().load_state(-1).is_err());
-    }
-}

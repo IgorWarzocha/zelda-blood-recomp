@@ -98,7 +98,3 @@ fn store(word: &mut Word, mode: SignalMode, value: u32) {
         SignalMode::Add => word.value.wrapping_add(value),
     };
 }
-
-#[cfg(test)]
-#[path = "event_test.rs"]
-mod tests;

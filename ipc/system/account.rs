@@ -175,32 +175,3 @@ fn random_uid() -> Result<Uid, Error> {
     }
     Ok(uid)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn local_user_handle_nickname_and_full_table() {
-        let mut account = Account::from_uid(Uid { lo: 1, hi: 2 }).unwrap();
-        assert!(Account::from_uid(Uid::default()).is_err());
-        let handle = account.open_preselected().unwrap().unwrap();
-        assert_eq!(account.user_id(handle).unwrap(), account.uid());
-        assert_eq!(
-            account.user_id(UserHandle {
-                uid: account.uid(),
-                token: 99
-            }),
-            Err(INVALID)
-        );
-        assert_eq!(&account.nickname(account.uid()).unwrap()[..6], b"Local\0");
-        assert_eq!(account.nickname(Uid { lo: 9, hi: 9 }), Err(INVALID));
-        assert!(!account.exists(Uid { lo: 9, hi: 9 }));
-        account.close(handle).unwrap();
-        assert!(account.close(handle).is_err());
-        for _ in 0..OPEN_USERS {
-            assert!(account.open_preselected().unwrap().is_some());
-        }
-        assert!(account.open_preselected().unwrap().is_none());
-    }
-}

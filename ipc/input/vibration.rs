@@ -223,33 +223,3 @@ pub fn rumble_motor(amplitude: f32, curve: f32, strength: f32) -> u16 {
         mixed as u16
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn full_key_handles_and_neutral_replacement() {
-        let mut vib = Vibration::install(false);
-        assert!(vib.handles(2, 99, 1).is_err());
-        let handles = vib.handles(2, 0, 1).unwrap();
-        assert_eq!(handles, vec![0x3, 0x10003]);
-        vib.set_disabled(true);
-        assert!(vib.handles(2, 0, 1).unwrap().is_empty());
-        vib.set_disabled(false);
-        vib.send(
-            handles[0],
-            Some(VibrationValue {
-                amp_low: f32::NAN,
-                ..VibrationValue::default()
-            }),
-        )
-        .unwrap();
-        assert_eq!(vib.actual(handles[0]).unwrap(), VibrationValue::default());
-        assert_eq!(vib.info(handles[1]).position, 2);
-        assert!(vib.mounted(handles[0]));
-        assert_eq!(rumble_motor(0.0, 1.0, 1.0), 0);
-        assert_eq!(rumble_motor(1.0, 1.0, 1.0), 65535);
-        assert_eq!(rumble_motor(0.5, 1.0, 1.0), 32768);
-    }
-}

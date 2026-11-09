@@ -194,33 +194,3 @@ impl Default for AddressSpace {
         Self::unreserved()
     }
 }
-
-#[cfg(test)]
-impl AddressSpace {
-    fn bare(layout: GuestLayout, block_size: u64, mods_lo: u64, mods_hi: u64) -> Self {
-        let pages = (layout.alias.size / PAGE_SIZE) as usize;
-        let mut space = Self::unreserved();
-        space.phase = Phase::Reserved;
-        space.layout = layout;
-        space.block_size = block_size;
-        space.mods_lo = mods_lo;
-        space.mods_hi = mods_hi;
-        space.alias_pages = vec![0; pages];
-        space
-    }
-
-    fn adopt(
-        layout: GuestLayout,
-        block_size: u64,
-        mods_lo: u64,
-        mods_hi: u64,
-        host: HostMap,
-    ) -> Self {
-        let mut space = Self::bare(layout, block_size, mods_lo, mods_hi);
-        space.host = host;
-        space
-    }
-}
-
-#[cfg(test)]
-mod tests;

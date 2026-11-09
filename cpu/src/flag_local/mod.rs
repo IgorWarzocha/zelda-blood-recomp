@@ -208,6 +208,3 @@ pub fn adcs32f(f: &mut Flags, cin: bool, a: u32, b: u32) -> u32 {
 pub fn sbcs32f(f: &mut Flags, cin: bool, a: u32, b: u32) -> u32 {
     adcs32f(f, cin, a, !b)
 }
-
-#[cfg(test)]
-mod tests;

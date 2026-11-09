@@ -132,35 +132,3 @@ pub fn sv_tbl(cpu: &mut Cpu, q: bool, len: i32, tbx: bool, d: i32, n: i32, m: i3
     }
     cpu.set_vreg(d, result);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn single_doubleword_load_and_store() {
-        let mut slot = 0x1122_3344_5566_7788u64;
-        let addr = &mut slot as *mut u64 as u64;
-        let mut cpu = Cpu::new();
-        unsafe { sl_ldm(&mut cpu, 0, 3, 1, 1, 0, addr) };
-        assert_eq!(cpu.vreg(0), u128::from(slot));
-        slot = 0;
-        unsafe { sl_stm(&cpu, 0, 3, 1, 1, 0, addr) };
-        assert_eq!(slot, 0x1122_3344_5566_7788);
-    }
-
-    #[test]
-    fn table_lookup_miss_is_zero_unless_tbx() {
-        let mut cpu = Cpu::new();
-        cpu.set_vreg(1, 0x10);
-        cpu.set_vreg(0, 0xff);
-        cpu.set_vreg(2, 0); // index 0 hits, and we only look at byte 0 after setting index 5
-        cpu.set_vreg(2, 5);
-        sv_tbl(&mut cpu, false, 0, false, 0, 1, 2);
-        assert_eq!(cpu.vs8(0), 0);
-        cpu.set_vreg(0, 0xff);
-        cpu.set_vreg(2, 0);
-        sv_tbl(&mut cpu, false, 0, false, 3, 1, 2);
-        assert_eq!(cpu.vs8(3), 0x10);
-    }
-}

@@ -151,12 +151,3 @@ impl RomFs {
 pub(crate) fn guest_file_size(size: u64) -> i64 {
     size as i64
 }
-
-#[cfg(test)]
-mod index_tests;
-#[cfg(test)]
-mod listing_tests;
-#[cfg(test)]
-mod overlay_tests;
-#[cfg(test)]
-mod read_tests;

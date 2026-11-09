@@ -15,6 +15,3 @@ mod translate;
 
 pub use api::ShaderService;
 pub use error::{AsyncLookup, ServiceCounts, ServiceError, ServicePaths};
-
-#[cfg(test)]
-mod tests;

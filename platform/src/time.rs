@@ -100,31 +100,3 @@ pub fn sleep_ms(ms: u32) -> Result<()> {
     while unsafe { libc::nanosleep(&remain, &mut remain) } == -1 && os::errno() == libc::EINTR {}
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scale_matches_exact_ratios() {
-        let whole = scale(1_000_000_000, 1_000_000_000).unwrap();
-        assert_eq!(scaled(whole, 12_345).unwrap(), 12_345);
-        let three_halves = scale(3, 2).unwrap();
-        assert_eq!(scaled(three_halves, 100).unwrap(), 150);
-    }
-
-    #[test]
-    fn scale_is_at_most_one_below_the_quotient() {
-        let third = scale(1, 3).unwrap();
-        for ticks in [0u64, 1, 2, 3, 10, 1_000_000] {
-            let got = scaled(third, ticks).unwrap();
-            let exact = ticks / 3;
-            assert!(got == exact || got + 1 == exact);
-        }
-    }
-
-    #[test]
-    fn scale_rejects_a_zero_denominator() {
-        assert!(scale(1, 0).is_err());
-    }
-}

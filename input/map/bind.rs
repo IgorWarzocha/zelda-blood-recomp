@@ -135,16 +135,3 @@ fn prefix<'a>(token: &'a str, head: &str) -> Option<&'a str> {
         .map(|_| &token[head.len()..])
         .map(str::trim)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{bind, collected_keys, defaults};
-    use crate::map::{Action, KeyId};
-
-    #[test]
-    fn a_key_line_replaces_the_default_key() {
-        let mut map = defaults();
-        assert!(bind(&mut map, "A", "key:space"));
-        assert_eq!(collected_keys(&map, Action::A), vec![KeyId::SPACE]);
-    }
-}

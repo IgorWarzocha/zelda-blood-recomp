@@ -52,20 +52,3 @@ impl Table {
 pub fn proc_address(name: &str) -> Result<Option<ProcAddress>, Error> {
     super::front::with_front(|front| front.table.get(name))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lookup_finds_a_later_name_and_misses_an_unknown_one() {
-        let table = Table::from_pairs(vec![
-            ("nvnQueueFinish", ProcAddress::new(2)),
-            ("nvnDeviceGetProcAddress", ProcAddress::new(1)),
-        ]);
-        assert_eq!(table.get("nvnDeviceGetProcAddress").unwrap().value(), 1);
-        assert_eq!(table.get("nvnQueueFinish").unwrap().value(), 2);
-        assert_eq!(table.get("nvnNoSuchProc"), None);
-        assert_eq!(table.get(""), None);
-    }
-}

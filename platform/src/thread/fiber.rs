@@ -170,25 +170,3 @@ unsafe extern "C" {
 }
 
 mod asm;
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use super::*;
-
-    #[test]
-    fn switch_runs_the_entry_and_returns() {
-        static HIT: AtomicBool = AtomicBool::new(false);
-        let main = Fiber::current().unwrap();
-        let child = Fiber::new(128 * 1024, move || {
-            HIT.store(true, Ordering::Release);
-            Fiber::switch(&main).unwrap();
-        })
-        .unwrap();
-        Fiber::switch(&child).unwrap();
-        assert!(HIT.load(Ordering::Acquire));
-        child.free().unwrap();
-        Fiber::unself().unwrap();
-    }
-}

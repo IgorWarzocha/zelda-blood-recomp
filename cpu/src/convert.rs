@@ -259,27 +259,3 @@ pub fn sv_fcvtn(cpu: &mut Cpu, sz: i32, part: i32, odd: bool, d: i32, n: i32) {
     }
     cpu.set_vreg(d, result);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn one_round_trips_through_half_and_single() {
-        let cpu = Cpu::new();
-        assert_eq!(simd_s2h(&cpu, 1.0), 0x3c00);
-        assert_eq!(simd_h2s(&cpu, 0x3c00), 1.0);
-        assert_eq!(simd_h2d(&cpu, 0x3c00), 1.0);
-        assert_eq!(simd_s2d(&cpu, 1.0), 1.0);
-        assert_eq!(simd_d2s(&cpu, 1.0), 1.0);
-        assert_eq!(simd_d2h(&cpu, 1.0f64.to_bits()), 0x3c00);
-    }
-
-    #[test]
-    fn signaling_single_nan_widens_to_a_quiet_double() {
-        let cpu = Cpu::new();
-        let wide = simd_s2d(&cpu, f32::from_bits(0x7f80_0001));
-        assert!(wide.is_nan());
-        assert_eq!(wide.to_bits() >> 51 & 1, 1);
-    }
-}

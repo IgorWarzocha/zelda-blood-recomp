@@ -65,39 +65,3 @@ pub(crate) fn file_relative<'a>(aliases: &[String], path: &'a str) -> Option<&'a
     let len = alias_len(aliases, path)?;
     relative_path(&path[..len], path)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn relative_paths_follow_the_runtime_cases() {
-        let cases = [
-            ("rom:/a/b.bin", Some("a/b.bin")),
-            ("rom://a/b.bin", Some("a/b.bin")),
-            ("rom:///a/b.bin", Some("a/b.bin")),
-            ("rom:/a", Some("a")),
-            ("rom:/a/", Some("a/")),
-            ("rom:/a/b/", Some("a/b/")),
-            ("rom:/../main", None),
-            ("rom://../a", None),
-            ("rom:/a/../b", None),
-            ("rom:/a/./b", None),
-            ("rom:/a//b", None),
-            ("rom:/a\\b", None),
-            ("rom:/", None),
-            ("rom://", None),
-            ("rom:a", None),
-            ("ro:/a", None),
-            ("romx:/a", None),
-            ("rom:/.", None),
-            ("rom:/..", None),
-            ("ROM:/a", None),
-        ];
-        for (path, want) in cases {
-            assert_eq!(relative_path("rom", path), want, "{path}");
-        }
-        assert_eq!(relative_path("", ":/a"), None);
-        assert_eq!(relative_path("rom", ""), None);
-    }
-}

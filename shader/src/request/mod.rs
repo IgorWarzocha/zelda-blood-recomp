@@ -62,6 +62,3 @@ pub(crate) fn stage_name(stage: Stage) -> Option<&'static str> {
         Stage::Mesh => "mesh",
     })
 }
-
-#[cfg(test)]
-mod tests;

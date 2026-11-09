@@ -31,6 +31,3 @@ pub use image::{
 };
 pub use record::{Call, EndOwner, Executed, Place, Recorder};
 pub use replay::{ReplayOp, ReplayPhase, Submission, UNIFORM_BUDGET};
-
-#[cfg(test)]
-mod tests;

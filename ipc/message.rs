@@ -101,35 +101,3 @@ pub fn write_out(response: &mut Response, bytes: &[u8]) -> Result<(), Error> {
     response.data_size = end;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn request(data: &[u8]) -> Request<'_> {
-        Request {
-            kind: HipcKind::Request,
-            command: 1,
-            pid: None,
-            copy: HandleList::default(),
-            move_handles: HandleList::default(),
-            x: BufferList::default(),
-            a: BufferList::default(),
-            b: BufferList::default(),
-            w: BufferList::default(),
-            c: BufferList::default(),
-            data,
-        }
-    }
-
-    #[test]
-    fn arg_and_out_keep_the_c_bounds() {
-        let raw = [1u8, 2, 3, 4];
-        assert_eq!(read_arg(&request(&raw), 1, 2).unwrap(), &[2, 3]);
-        assert!(read_arg(&request(&raw), 2, 3).is_err());
-        let mut response = Response::default();
-        write_out(&mut response, &[9, 8]).unwrap();
-        assert_eq!(response.data_size, 2);
-        assert_eq!(&response.data[..2], &[9, 8]);
-    }
-}

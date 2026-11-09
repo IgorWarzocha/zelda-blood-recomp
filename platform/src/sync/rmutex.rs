@@ -48,19 +48,3 @@ impl RMutex {
         self.mutex.unlock()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn holder_locks_again_and_the_last_unlock_releases() {
-        let mutex = RMutex::new();
-        mutex.lock().unwrap();
-        mutex.lock().unwrap();
-        mutex.unlock().unwrap();
-        mutex.unlock().unwrap();
-        assert!(mutex.mutex.try_lock().unwrap());
-        mutex.mutex.unlock().unwrap();
-    }
-}

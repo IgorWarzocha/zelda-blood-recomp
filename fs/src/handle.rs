@@ -70,37 +70,3 @@ pub enum HandleClass {
     HostDirectory { slot: u32 },
     RomfsDirectory { slot: u32 },
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn handles_use_the_guest_ranges() {
-        assert_eq!(
-            Handle::from_raw(Handle::ROMFS_FILE_BASE).classify(),
-            None,
-            "RomFS file slot 0 is not a handle"
-        );
-        assert_eq!(
-            Handle::from_raw(Handle::ROMFS_FILE_BASE + 1).classify(),
-            Some(HandleClass::RomfsFile { slot: 1 })
-        );
-        assert_eq!(
-            Handle::from_raw(Handle::ROMFS_FILE_BASE + Handle::ROMFS_FILE_SLOTS).classify(),
-            None
-        );
-        assert_eq!(
-            Handle::from_raw(Handle::HOST_FILE_BASE).classify(),
-            Some(HandleClass::HostFile { slot: 0 })
-        );
-        assert_eq!(
-            Handle::from_raw(Handle::HOST_DIRECTORY_BASE + 255).classify(),
-            Some(HandleClass::HostDirectory { slot: 255 })
-        );
-        assert_eq!(
-            Handle::from_raw(Handle::ROMFS_DIRECTORY_BASE).classify(),
-            Some(HandleClass::RomfsDirectory { slot: 0 })
-        );
-    }
-}

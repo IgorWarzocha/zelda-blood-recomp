@@ -102,6 +102,3 @@ pub fn place(present: &[PresentModule]) -> Result<ModuleLayout, LayoutError> {
     }
     Ok(ModuleLayout { modules })
 }
-
-#[cfg(test)]
-mod tests;

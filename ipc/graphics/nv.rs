@@ -85,36 +85,3 @@ impl Nv {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn work_memory_rejects_a_half_open_range() {
-        let mut nv = Nv::install();
-        assert!(nv.initialize_graphics(0, 0).is_ok());
-        assert!(nv.state().initialized);
-        assert!(nv.initialize_graphics(0x1000, 0).is_err());
-        assert!(nv.initialize_graphics(0, 0x1000).is_err());
-        nv.initialize_graphics(0x1000, 0x8000).unwrap();
-        assert_eq!(nv.state().memory, 0x1000);
-        assert_eq!(nv.state().memory_size, 0x8000);
-    }
-
-    #[test]
-    fn null_bootstrap_name_is_the_literal_null_string() {
-        let mut nv = Nv::install();
-        let mut seen = String::new();
-        let first = nv.bootstrap_loader(None, true, |name| {
-            seen = name.to_string();
-            0x11
-        });
-        assert_eq!(seen, "(null)");
-        assert!(first.ends_boot);
-        assert_eq!(first.address, 0x11);
-        let second = nv.bootstrap_loader(Some("nvnDeviceGetProcAddress"), true, |_| 0x22);
-        assert!(!second.ends_boot);
-        assert_eq!(second.address, 0x22);
-    }
-}

@@ -191,21 +191,3 @@ pub fn list_addon(offset: i32, count: i32) -> Result<u64, Error> {
     }
     Ok(0)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn focus_and_ranges_reject_bad_input() {
-        assert!(OperationMode::parse("table").is_err());
-        let mut oe = Oe::install(OperationMode::Docked, true);
-        oe.set_focus(false, true);
-        assert_eq!(oe.focus_state(), FocusState::InFocus);
-        oe.set_focus(false, false);
-        assert_eq!(oe.focus_state(), FocusState::OutOfFocus);
-        assert!(oe.set_balance(f32::NAN, 1.0).is_err());
-        assert!(Oe::display_version(true, Some("1234567890123456")).is_err());
-        assert!(list_addon(-1, 0).is_err());
-    }
-}

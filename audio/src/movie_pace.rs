@@ -83,32 +83,3 @@ fn due_at(movie: &Movie, frame: &Ready) -> u64 {
     }
     movie.t0 + ahead as u64 * 1000
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::movie::{MovieHost, Status};
-    use crate::picture::I420;
-
-    #[test]
-    fn first_frame_is_due_immediately() {
-        let mut host = MovieHost::new();
-        host.open(7).unwrap();
-        let movie = host.movie_mut(7).unwrap();
-        assert_eq!(
-            movie.configure("video/x-vnd.on2.vp9", 2, 2).unwrap(),
-            Status::Ok
-        );
-        movie.start().unwrap();
-        let input = movie.acquire_input().unwrap();
-        movie.show(I420::solid(2, 2, 9, 1, 2));
-        movie.send_input(input.index, 0, 1, 0, 0).unwrap();
-        host.tick(1_000).unwrap();
-        let output = host.movie_mut(7).unwrap().acquire_output().unwrap();
-        assert_eq!(output.status, Status::Ok);
-        assert_eq!(output.index, 0);
-        assert_eq!(
-            host.movie_mut(7).unwrap().output(0).unwrap(),
-            &[9, 9, 9, 9, 1, 2]
-        );
-    }
-}

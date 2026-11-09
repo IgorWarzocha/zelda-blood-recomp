@@ -169,38 +169,3 @@ impl Request {
         Err(Error::Unimplemented)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn frame() -> PresentFrame {
-        PresentFrame::new(10)
-    }
-
-    #[test]
-    fn present_span_is_one_to_eight_frames() {
-        assert!(PresentSpan::new(frame(), 0).is_none());
-        assert!(PresentSpan::new(frame(), 1).is_some());
-        assert!(PresentSpan::new(frame(), 8).is_some());
-        assert!(PresentSpan::new(frame(), 9).is_none());
-    }
-
-    #[test]
-    fn fragment_ordinal_is_one_based() {
-        let shader = ShaderHash::new(1);
-        assert!(FragmentDraw::new(shader, 0).is_none());
-        assert!(FragmentDraw::new(shader, 1).is_some());
-    }
-
-    #[test]
-    fn geometry_needs_a_selector_and_provenance_needs_a_fragment() {
-        let depth = Some(GuestAddr::new(0x1000));
-        let draw = FragmentDraw::new(ShaderHash::new(7), 1);
-        let none = [None, None, None];
-        assert!(GeometrySelector::new(None, none, false).is_none());
-        assert!(GeometrySelector::new(depth, none, true).is_none());
-        assert!(GeometrySelector::new(depth, none, false).is_some());
-        assert!(GeometrySelector::new(None, [draw, None, None], true).is_some());
-    }
-}

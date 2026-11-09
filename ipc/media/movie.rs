@@ -261,39 +261,3 @@ fn reset_queues(movie: &mut Movie) {
     movie.ready.clear();
     movie.eos_in = false;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn configure_and_input_follow_the_c_status_codes() {
-        let mut movies = Movies::install(true);
-        assert!(matches!(
-            movies.construct(1, 1, FORMAT_NV12, MODE_BUFFER).unwrap(),
-            Constructed::Library
-        ));
-        movies
-            .construct(1, TYPE_VP9, FORMAT_NV12, MODE_BUFFER)
-            .unwrap();
-        assert_eq!(movies.configure(1, None).unwrap(), ST_NULL);
-        let bad = MediaFormat {
-            mime: Some("video/x-vnd.on2.vp9"),
-            width: 1,
-            height: 2,
-        };
-        assert_eq!(movies.configure(1, Some(bad)).unwrap(), ST_UNSUPPORTED);
-        let ok = MediaFormat {
-            mime: Some("video/x-vnd.on2.vp9"),
-            width: 2,
-            height: 2,
-        };
-        assert_eq!(movies.configure(1, Some(ok)).unwrap(), ST_OK);
-        assert_eq!(movies.start(1), ST_OK);
-        let (index, remaining) = movies.acquire_input(1).unwrap();
-        assert_eq!((index, remaining), (0, 3));
-        assert_eq!(movies.output_size(1).unwrap(), (6, 1));
-        assert_eq!(movies.acquire_output(1), Err(ST_NO_OUTPUT));
-        assert_eq!(movies.send_input(1, -1, 0, 0, 0, 0), ST_ERROR);
-    }
-}

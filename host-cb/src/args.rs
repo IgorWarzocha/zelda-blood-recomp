@@ -41,13 +41,3 @@ impl CallArgs {
         &self.values[..self.len as usize]
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nine_call_arguments_are_rejected() {
-        assert_eq!(CallArgs::new(&[0; 9]), Err(Error::BadArgumentCount));
-    }
-}

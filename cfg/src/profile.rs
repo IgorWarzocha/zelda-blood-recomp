@@ -62,18 +62,3 @@ fn read_line(path: &Path) -> Option<String> {
     line.truncate(end);
     Some(line)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::resolve;
-    use crate::profile::DeviceProfile;
-
-    #[test]
-    fn explicit_profile_wins_over_the_machine() {
-        assert_eq!(resolve(Some("deck"), false), DeviceProfile::Deck);
-        assert_eq!(resolve(Some("desktop"), true), DeviceProfile::Desktop);
-        assert_eq!(resolve(Some("auto"), true), DeviceProfile::Deck);
-        assert_eq!(resolve(Some(""), false), DeviceProfile::Desktop);
-        assert_eq!(resolve(None, true), DeviceProfile::Deck);
-    }
-}

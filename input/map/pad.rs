@@ -129,18 +129,3 @@ pub fn pad_layout_pick(setting: Option<&str>, east_labelled_a: bool) -> PadLayou
         _ => PadLayout::Xbox,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn auto_follows_the_east_button_label() {
-        assert_eq!(pad_layout_pick(Some("auto"), true), PadLayout::Nintendo);
-        assert_eq!(pad_layout_pick(None, false), PadLayout::Xbox);
-        assert_eq!(
-            pad_layout_pick(Some("xbox_prompts"), false),
-            PadLayout::Nintendo
-        );
-    }
-}

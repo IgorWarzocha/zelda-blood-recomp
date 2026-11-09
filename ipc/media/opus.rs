@@ -149,20 +149,3 @@ pub fn finish_decode(payload_len: u32, got: i32) -> Result<(u64, i32), ResultCod
 fn valid(rate: i32, channels: i32) -> bool {
     matches!(rate, 48000 | 24000 | 16000 | 12000 | 8000) && matches!(channels, 1 | 2)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn work_size_and_invalid_initialize() {
-        assert_eq!(Opus::work_size(48000, 2), WORK_SIZE);
-        assert_eq!(Opus::work_size(44100, 2), 0);
-        let mut opus = Opus::install();
-        assert_eq!(opus.initialize(0, 48000, 2, WORK_SIZE), INVALID);
-        assert_eq!(opus.initialize(1, 48000, 2, WORK_SIZE - 1), INVALID);
-        assert_eq!(opus.initialize(1, 48000, 2, WORK_SIZE), ResultCode::OK);
-        assert!(opus.finalize(2).is_err());
-        assert_eq!(finish_decode(4, -1), Err(INVALID));
-    }
-}

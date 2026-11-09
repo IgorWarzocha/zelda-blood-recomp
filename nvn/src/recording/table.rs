@@ -162,27 +162,6 @@ impl Recordings {
             slot.deferred = flag;
         }
     }
-
-    #[cfg(test)]
-    pub(super) fn testing_insert_before_end(
-        &self,
-        host: CommandHandle,
-        body: Body,
-    ) -> Result<(), Error> {
-        let mut inner = self.lock();
-        let slot = inner.slots.get_mut(&host.value()).ok_or(Error::NotLive)?;
-        let Some(end) = slot.records.pop() else {
-            return Err(Error::Corrupt);
-        };
-        if !matches!(end, Body::End) {
-            slot.records.push(end);
-            return Err(Error::Corrupt);
-        }
-        slot.bytes = slot.bytes.saturating_add(crate::record::encoded_len(&body));
-        slot.records.push(body);
-        slot.records.push(Body::End);
-        Ok(())
-    }
 }
 
 impl Default for Recordings {

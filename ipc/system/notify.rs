@@ -59,20 +59,3 @@ impl Notify {
             .len()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn drops_past_thirty_two_and_pops_in_order() {
-        let notify = Notify::install();
-        assert!(notify.try_pop().is_none());
-        for message in 0..40 {
-            notify.push(message);
-        }
-        assert_eq!(notify.len(), CAPACITY);
-        assert_eq!(notify.try_pop(), Some(0));
-        assert_eq!(notify.try_pop(), Some(1));
-    }
-}

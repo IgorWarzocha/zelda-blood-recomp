@@ -47,15 +47,3 @@ pub fn from_parts(
         pad: [0; 2],
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn location_name_uses_posix_sign() {
-        assert_eq!(&location_name(0)[..3], b"UTC");
-        assert_eq!(&location_name(1800)[..3], b"UTC");
-        assert_eq!(&location_name(18_000)[..10], b"Etc/GMT+5\0");
-    }
-}

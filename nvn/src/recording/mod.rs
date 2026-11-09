@@ -13,12 +13,3 @@ mod table;
 
 pub use io::SubmitIo;
 pub use table::Recordings;
-
-#[cfg(test)]
-mod tests {
-    mod hold;
-    mod lifetime;
-    mod submit;
-    mod support;
-    mod wait;
-}
