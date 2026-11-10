@@ -13,7 +13,17 @@ impl super::HostMap {
     }
 
     pub fn decommit(&mut self, addr: u64, len: u64) -> Result<(), Fail> {
+        if self.pinned_overlap(addr, len) {
+            return Err(Fail { addr, size: len });
+        }
         let (index, start, count) = self.find_span(addr, len)?;
+        self.maps[index].change_cpu_topology();
+        self.harvest(index, addr, len)?;
+        // MADV_DONTNEED can discard bytes even if the following mprotect
+        // fails. Invalidate observations before that first destructive call.
+        for page in start..start + count {
+            self.maps[index].cpu_written(page);
+        }
         let ptr = addr as *mut c_void;
         let bytes = len as usize;
         // `madvise` then `mprotect`, and skip the protect when the advice fails.
@@ -74,12 +84,32 @@ impl super::HostMap {
         if len == 0 {
             return Ok(());
         }
+        if state != ST_RW && self.pinned_overlap(addr, len) {
+            return Err(Fail { addr, size: len });
+        }
         let (index, start, count) = self.find_span(addr, len)?;
+        self.maps[index].change_cpu_topology();
+        self.harvest(index, addr, len)?;
         if unsafe { mprotect(addr as *mut c_void, len as usize, prot) } != 0 {
             return Err(Fail { addr, size: len });
         }
         for slot in &mut self.maps[index].state[start..start + count] {
             *slot = state;
+        }
+        // Permission/remap changes invalidate old observations, even if the
+        // bytes happen to be unchanged. Account stores before re-arming so a
+        // native store racing this transition cannot resurrect an old stamp.
+        self.mark_cpu_dirty(addr, len);
+        if self.maps[index].native {
+            self.native_watch
+                .as_ref()
+                .expect("registered native write watch")
+                .arm(addr, len)
+                .map_err(|error| {
+                    self.maps[index].watch_failed = true;
+                    eprintln!("memory: write watch re-arm {addr:#x}+{len:#x} failed: {error}");
+                    Fail { addr, size: len }
+                })?;
         }
         Ok(())
     }

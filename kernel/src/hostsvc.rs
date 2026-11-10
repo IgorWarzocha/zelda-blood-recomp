@@ -16,6 +16,10 @@ impl crate::Kernel {
         &self.debug_text
     }
 
+    pub fn take_debug_text(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.debug_text)
+    }
+
     pub fn last_break(&self) -> Option<(u64, u32)> {
         self.last_break
     }
@@ -46,16 +50,25 @@ impl crate::Kernel {
     }
 
     fn guest_break(&mut self, regs: &mut Registers) -> Result<Exec, KernelError> {
-        if regs.x[1] != 0 && regs.x[2] >= 4 {
-            self.last_break = Some((regs.x[0], self.words.read_u32(regs.x[1])?));
+        // Break's payload is diagnostic, not an obligatory guest-memory load.
+        // The reference still aborts/notifies when this optional word is unreadable.
+        let result = if regs.x[1] != 0 && regs.x[2] >= 4 {
+            self.words.read_u32(regs.x[1]).ok()
         } else {
-            self.last_break = Some((regs.x[0], 0));
-        }
+            None
+        };
+        self.last_break = Some((regs.x[0], result.unwrap_or(0)));
         if regs.x[0] & 0x8000_0000 != 0 {
             regs.x[0] = 0;
             return Ok(Exec::Done(SvcHandled::Entry));
         }
-        Err(KernelError::Fatal(Fault::Svc { imm: 0x26 }))
+        Err(KernelError::Fatal(Fault::GuestBreak {
+            reason: regs.x[0],
+            info: regs.x[1],
+            size: regs.x[2],
+            result,
+            lr: regs.x[30],
+        }))
     }
 
     fn debug_string(&mut self, regs: &mut Registers) -> Result<Exec, KernelError> {

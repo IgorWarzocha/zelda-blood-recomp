@@ -61,7 +61,17 @@ pub(crate) fn translate(
         }
     };
     state.activity = true;
+    let started = std::time::Instant::now();
+    eprintln!(
+        "shader: SPIR-V translation start key={hex} stage={:?} bytes={:#x}",
+        prepared.stage, prepared.length
+    );
     let reply = state.lowerer.exchange(&line);
+    eprintln!(
+        "shader: SPIR-V translator reply key={hex} elapsed_ms={} transport_ok={}",
+        started.elapsed().as_millis(),
+        reply.is_ok()
+    );
     let _ = fs::remove_file(&code_path);
     let reply = match reply {
         Ok(reply) => reply,
@@ -104,6 +114,11 @@ pub(crate) fn translate(
         prepared,
     );
     state.translated += 1;
+    eprintln!(
+        "shader: SPIR-V validated key={hex} words={} elapsed_ms={}",
+        entry.shader.spirv.len(),
+        started.elapsed().as_millis()
+    );
     state.waits.remove(&key);
     Ok(Outcome::Fresh(insert(state, entry)))
 }

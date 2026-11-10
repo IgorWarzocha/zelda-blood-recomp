@@ -1,0 +1,346 @@
+use super::super::Runtime;
+use super::*;
+
+impl Runtime {
+    pub(in crate::native) fn pool_catalog(
+        &self,
+    ) -> Result<std::sync::RwLockReadGuard<'_, Pools>, Error> {
+        self.virtual_pools
+            .read()
+            .map_err(|_| Error::Unsupported("pool catalog poisoned".into()))
+    }
+    pub(in crate::native) fn pool_catalog_mut(
+        &self,
+    ) -> Result<std::sync::RwLockWriteGuard<'_, Pools>, Error> {
+        self.virtual_pools
+            .write()
+            .map_err(|_| Error::Unsupported("pool catalog poisoned".into()))
+    }
+    /// CPU imports can wrap overlapping native bytes with different physical
+    /// serials. A DMA write invalidates source proofs for every such wrapper.
+    pub(in crate::native) fn gpu_write_alias_spans(
+        &self,
+        serial: u64,
+        offset: u64,
+        size: u64,
+    ) -> Result<Vec<Span>, Error> {
+        let span = self.pool_catalog()?.storage_span(serial, offset, size)?;
+        let Some(base) = span.cpu_address else {
+            return Ok(vec![span]);
+        };
+        let end = base.checked_add(size).ok_or(Error::Argument)?;
+        Ok(self
+            .pool_catalog()?
+            .entries
+            .iter()
+            .filter_map(|(&object, pool)| {
+                let Storage::Guest(other) = pool.storage else {
+                    return None;
+                };
+                let lo = base.max(other);
+                let hi = end.min(other.saturating_add(pool.info.size));
+                (lo < hi).then_some(Span {
+                    serial: pool.info.serial,
+                    pool: object,
+                    offset: lo - other,
+                    size: hi.saturating_sub(lo),
+                    storage_size: pool.info.size,
+                    cpu_address: Some(lo),
+                })
+            })
+            .collect())
+    }
+
+    pub(in crate::native) fn gpu_cpu_word_spans(
+        &self,
+        address: u64,
+        size: u64,
+    ) -> Result<Vec<Span>, Error> {
+        let catalog = self.pool_catalog()?;
+        let mut spans = Vec::new();
+        for pool in catalog.entries.values().map(|pool| pool.info) {
+            if let Some(base) = pool.cpu_base {
+                if address >= base
+                    && address
+                        .checked_add(size)
+                        .is_some_and(|end| end <= base.saturating_add(pool.size))
+                {
+                    spans.push(catalog.storage_span(pool.serial, address - base, size)?);
+                }
+            }
+        }
+        Ok(spans)
+    }
+    /// Deferred operand classification includes CPU-only pools and partial
+    /// overlap, unlike the canonical GPU-visible address lookup.
+    pub(in crate::native) fn cpu_pool_overlap(&self, address: u64, size: u64) -> bool {
+        if size == 0 {
+            return false;
+        }
+        let Some(end) = address.checked_add(size) else {
+            return true;
+        };
+        self.pool_catalog().map_or(true, |catalog| {
+            catalog.entries.values().any(|p| {
+                p.info
+                    .cpu_base
+                    .is_some_and(|base| address < base.saturating_add(p.info.size) && base < end)
+            })
+        })
+    }
+    pub(in crate::native) fn gpu_contiguous(&self, address: u64) -> Result<Span, Error> {
+        self.pool_catalog()?
+            .contiguous(address)
+            .map_err(|error| error.context(format!("resolve unsized GPU buffer at {address:#x}")))
+    }
+
+    pub(in crate::native) fn live_pool_serials(
+        &self,
+    ) -> Result<std::collections::HashSet<u64>, Error> {
+        Ok(self
+            .pool_catalog()?
+            .entries
+            .values()
+            .filter_map(|pool| {
+                (!matches!(pool.storage, Storage::Virtual(_))).then_some(pool.info.serial)
+            })
+            .collect())
+    }
+
+    pub(in crate::native) fn pool_info(&self, object: u64) -> Result<PoolInfo, Error> {
+        self.pool_catalog()?.info(object)
+    }
+
+    pub(in crate::native) fn gpu_pool(&self, address: u64) -> Result<PoolInfo, Error> {
+        self.pool_catalog()?.find(address).map(|(_, info)| info)
+    }
+
+    pub(in crate::native) fn gpu_spans(&self, address: u64, size: u64) -> Result<Vec<Span>, Error> {
+        self.pool_catalog()?
+            .spans(address, size)
+            .map_err(|error| error.context(format!("resolve GPU range {address:#x}+{size:#x}")))
+    }
+
+    pub(in crate::native) fn gpu_read(&self, address: u64, size: usize) -> Result<Vec<u8>, Error> {
+        self.counter_address_dependency(address, size as u64)?;
+        self.gpu_access(address, size, None, None)
+            .map_err(|error| error.context(format!("GPU read {address:#x}+{size:#x}")))
+    }
+
+    pub(in crate::native) fn gpu_write(&self, address: u64, bytes: &[u8]) -> Result<(), Error> {
+        self.counter_address_dependency(address, bytes.len() as u64)?;
+        self.gpu_access(address, bytes.len(), None, Some(bytes))
+            .map(|_| ())
+            .map_err(|error| error.context(format!("GPU write {address:#x}+{:#x}", bytes.len())))
+    }
+
+    pub(in crate::native) fn gpu_write_if_unchanged(
+        &self,
+        address: u64,
+        expected: &[u8],
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        if expected.len() != bytes.len() {
+            return Err(Error::Argument);
+        }
+        self.gpu_access(address, bytes.len(), Some(expected), Some(bytes))
+            .map(|_| ())
+    }
+
+    /// Atomically compare and replace only declared GPU texel bytes. Independent
+    /// CPU mips/layers/padding are neither compared nor written back.
+    pub(in crate::native) fn gpu_write_ranges_if_unchanged(
+        &self,
+        address: u64,
+        expected: &[u8],
+        bytes: &[u8],
+        ranges: &[std::ops::Range<usize>],
+    ) -> Result<(), Error> {
+        if expected.len() != bytes.len() {
+            return Err(Error::Argument);
+        }
+        let spans = self.gpu_spans(address, bytes.len() as u64)?;
+        self.storage_access_ranges(
+            address,
+            bytes.len(),
+            &spans,
+            Some(expected),
+            Some(bytes),
+            Some(ranges),
+        )
+        .map(|_| ())
+    }
+
+    /// Backing access for executor mirrors, including physical GPU_NO_ACCESS
+    /// storage reachable only through a virtual pool. A retired serial fails.
+    pub(in crate::native) fn gpu_storage_read(
+        &self,
+        serial: u64,
+        offset: u64,
+        size: usize,
+    ) -> Result<Vec<u8>, Error> {
+        let span = self
+            .pool_catalog()?
+            .storage_span(serial, offset, size as u64)?;
+        self.counter_span_dependency(&[span])?;
+        self.storage_access(span.offset, size, &[span], None, None)
+    }
+
+    fn gpu_access(
+        &self,
+        address: u64,
+        size: usize,
+        expected: Option<&[u8]>,
+        data: Option<&[u8]>,
+    ) -> Result<Vec<u8>, Error> {
+        let spans = self.gpu_spans(address, size as u64)?;
+        self.storage_access(address, size, &spans, expected, data)
+    }
+
+    fn storage_access(
+        &self,
+        address: u64,
+        size: usize,
+        spans: &[Span],
+        expected: Option<&[u8]>,
+        data: Option<&[u8]>,
+    ) -> Result<Vec<u8>, Error> {
+        self.storage_access_ranges(address, size, spans, expected, data, None)
+    }
+
+    fn storage_access_ranges(
+        &self,
+        address: u64,
+        size: usize,
+        spans: &[Span],
+        expected: Option<&[u8]>,
+        data: Option<&[u8]>,
+        ranges: Option<&[std::ops::Range<usize>]>,
+    ) -> Result<Vec<u8>, Error> {
+        if expected.is_some_and(|b| b.len() != size) || data.is_some_and(|b| b.len() != size) {
+            return Err(Error::Argument);
+        }
+        if let Some(ranges) = ranges {
+            let mut previous = 0;
+            for range in ranges {
+                if range.start < previous || range.start >= range.end || range.end > size {
+                    return Err(Error::Argument);
+                }
+                previous = range.end;
+            }
+        }
+        if data.is_some() && !self.canonical_completion {
+            // CPU transfers and eager image/buffer writebacks mutate these
+            // exact canonical spans under AddressSpace, not their whole pools.
+            self.pending_gpu_spans(spans)?;
+        }
+        // Resolve every page and acquire every backing before reading/writing.
+        // An unmapped suffix must not leave a successfully modified prefix.
+        let mut backing = BTreeMap::new();
+        for span in spans {
+            if span.cpu_address.is_none() && !backing.contains_key(&span.serial) {
+                let catalog = self.pool_catalog()?;
+                let pool = catalog.entries.get(&span.pool).ok_or(Error::Argument)?;
+                let Storage::Physical(bytes) = &pool.storage else {
+                    return Err(Error::Argument);
+                };
+                backing.insert(span.serial, bytes.clone());
+            }
+        }
+        let mut physical = BTreeMap::new();
+        for (serial, bytes) in &backing {
+            physical.insert(
+                *serial,
+                bytes.lock().map_err(|_| missing(address, size as u64))?,
+            );
+        }
+        let mut memory = self
+            .memory
+            .lock()
+            .map_err(|_| missing(address, size as u64))?;
+        for span in spans {
+            if let Some(base) = span.cpu_address {
+                if !memory.readable(::memory::GuestAddr::new(base), span.size)
+                    || data.is_some() && !memory.writable(::memory::GuestAddr::new(base), span.size)
+                {
+                    return Err(missing(base, span.size));
+                }
+            }
+        }
+        let mut current = vec![0; size];
+        let mut at = 0;
+        for span in spans {
+            let length = usize::try_from(span.size).map_err(|_| Error::Argument)?;
+            let out = &mut current[at..at + length];
+            if let Some(base) = span.cpu_address {
+                memory
+                    .read(::memory::GuestAddr::new(base), out)
+                    .map_err(|_| missing(base, span.size))?;
+            } else {
+                let start = usize::try_from(span.offset).map_err(|_| Error::Argument)?;
+                out.copy_from_slice(&physical[&span.serial][start..start + length]);
+            }
+            at += length;
+        }
+        if let Some(expected) = expected {
+            if let Some(ranges) = ranges {
+                for range in ranges {
+                    if expected[range.clone()] != current[range.clone()] {
+                        return Err(Error::ConcurrentWrite {
+                            address: address
+                                .checked_add(range.start as u64)
+                                .ok_or(Error::Argument)?,
+                            size: range.len(),
+                        });
+                    }
+                }
+            } else if expected != current {
+                return Err(Error::ConcurrentWrite { address, size });
+            }
+        }
+        if let Some(data) = data {
+            let mut at = 0;
+            let mut written = Vec::new();
+            for span in spans {
+                let length = span.size as usize;
+                let full = [at..at + length];
+                for range in ranges.unwrap_or(&full) {
+                    let lo = range.start.max(at);
+                    let hi = range.end.min(at + length);
+                    if lo >= hi {
+                        continue;
+                    }
+                    let offset = (lo - at) as u64;
+                    let bytes = &data[lo..hi];
+                    if let Some(base) = span.cpu_address {
+                        let base = base.checked_add(offset).ok_or(Error::Argument)?;
+                        memory
+                            .write(::memory::GuestAddr::new(base), bytes)
+                            .map_err(|_| missing(base, bytes.len() as u64))?;
+                    } else {
+                        let start = usize::try_from(
+                            span.offset.checked_add(offset).ok_or(Error::Argument)?,
+                        )
+                        .map_err(|_| Error::Argument)?;
+                        physical.get_mut(&span.serial).unwrap()[start..start + bytes.len()]
+                            .copy_from_slice(bytes);
+                    }
+                    written.push((
+                        span.serial,
+                        span.offset.checked_add(offset).ok_or(Error::Argument)?,
+                        bytes.len() as u64,
+                    ));
+                }
+                at += length;
+            }
+            // No AddressSpace/backing guard may cross visibility publication:
+            // acquired uniform refresh also reads canonical memory.
+            drop(memory);
+            drop(physical);
+            for (serial, offset, size) in written {
+                self.note_gpu_write(serial, offset, size)?;
+            }
+        }
+        Ok(current)
+    }
+}

@@ -168,6 +168,7 @@ impl crate::Kernel {
     }
 
     pub(crate) fn thread_finish(&mut self, id: ThreadId) -> Result<(), KernelError> {
+        self.native_wake(id);
         self.cores.dequeue(id);
         self.core_put(id)?;
         if let Ok(thread) = self.thread_mut(id) {

@@ -1,0 +1,218 @@
+//! Linux 6.7 async userfaultfd write watch. No handler thread or guest views.
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::raw::{c_int, c_long, c_ulong};
+
+const FEATURES: u64 = (1 << 15) | (1 << 13); // WP_ASYNC | WP_UNPOPULATED
+const WRITTEN: u64 = 1 << 1;
+const PRESENT: u64 = 1 << 3;
+const SWAPPED: u64 = 1 << 4;
+const ZERO: u64 = 1 << 5;
+const fn iowr(kind: u64, number: u64, size: usize) -> c_ulong {
+    ((3 << 30) | ((size as u64) << 16) | (kind << 8) | number) as c_ulong
+}
+#[repr(C)]
+struct Api {
+    api: u64,
+    features: u64,
+    ioctls: u64,
+}
+#[repr(C)]
+struct Register {
+    start: u64,
+    len: u64,
+    mode: u64,
+    ioctls: u64,
+}
+#[repr(C)]
+struct WriteProtect {
+    start: u64,
+    len: u64,
+    mode: u64,
+}
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub(super) struct Region {
+    pub start: u64,
+    pub end: u64,
+    categories: u64,
+}
+#[derive(Default)]
+#[repr(C)]
+struct Scan {
+    size: u64,
+    flags: u64,
+    start: u64,
+    end: u64,
+    walk_end: u64,
+    vec: u64,
+    vec_len: u64,
+    max_pages: u64,
+    category_inverted: u64,
+    category_mask: u64,
+    category_anyof_mask: u64,
+    return_mask: u64,
+}
+// ioctl request numbers encode these exact Linux UAPI layout sizes.
+const _: () = {
+    assert!(size_of::<Api>() == 24);
+    assert!(size_of::<Register>() == 32);
+    assert!(size_of::<WriteProtect>() == 24);
+    assert!(size_of::<Region>() == 24);
+    assert!(size_of::<Scan>() == 96);
+};
+unsafe extern "C" {
+    fn syscall(number: c_long, ...) -> c_long;
+    fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+}
+
+pub(super) struct NativeWatch {
+    uffd: OwnedFd,
+    pagemap: File,
+}
+impl NativeWatch {
+    pub fn open() -> io::Result<Self> {
+        // This host mapping implementation targets Linux x86-64, like the
+        // compiled guest. Never borrow an architecture-dependent syscall ID.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let fd = unsafe { syscall(323, 0x80000 | 0x800 | 1) }; // CLOEXEC | NONBLOCK | USER_MODE_ONLY
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        let fd: c_long = -1;
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let uffd = unsafe { OwnedFd::from_raw_fd(fd as c_int) };
+        let mut api = Api {
+            api: 0xaa,
+            features: FEATURES,
+            ioctls: 0,
+        };
+        if unsafe {
+            ioctl(
+                uffd.as_raw_fd(),
+                iowr(0xaa, 0x3f, size_of::<Api>()),
+                &mut api,
+            )
+        } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if api.features & FEATURES != FEATURES {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "kernel lacks async/unpopulated WP",
+            ));
+        }
+        let pagemap = OpenOptions::new().read(true).open("/proc/self/pagemap")?;
+        Ok(Self { uffd, pagemap })
+    }
+    pub fn register(&self, addr: u64, len: u64) -> io::Result<()> {
+        let mut reg = Register {
+            start: addr,
+            len,
+            mode: 1 << 1,
+            ioctls: 0,
+        };
+        if unsafe {
+            ioctl(
+                self.uffd.as_raw_fd(),
+                iowr(0xaa, 0, size_of::<Register>()),
+                &mut reg,
+            )
+        } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        self.arm(addr, len)?;
+        // This is the actual new PROT_NONE reservation, before guest use.
+        // Verify scan availability now, when an unsupported kernel can still
+        // select eager operation without invalidating any issued observation.
+        self.scan(addr, len, 3, &mut |_| Ok(()))
+    }
+    pub fn arm(&self, addr: u64, len: u64) -> io::Result<()> {
+        let mut wp = WriteProtect {
+            start: addr,
+            len,
+            mode: 1,
+        };
+        if unsafe {
+            ioctl(
+                self.uffd.as_raw_fd(),
+                iowr(0xaa, 6, size_of::<WriteProtect>()),
+                &mut wp,
+            )
+        } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    /// Observe without changing protections first. A WP scan sends an MMU
+    /// invalidation for its entire range even when no pages are written;
+    /// imported GPU host memory can therefore wait for GPU use on a clean scan.
+    /// Re-arm only written ranges, recording every reset before proceeding.
+    pub fn harvest(&self, addr: u64, len: u64, mut record: impl FnMut(Region)) -> io::Result<()> {
+        self.scan(addr, len, 0, &mut |dirty| {
+            self.scan(dirty.start, dirty.end - dirty.start, 3, &mut |reset| {
+                record(reset);
+                Ok(())
+            })
+        })
+    }
+
+    fn scan(
+        &self,
+        addr: u64,
+        len: u64,
+        flags: u64,
+        record: &mut impl FnMut(Region) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let end = addr
+            .checked_add(len)
+            .ok_or_else(|| io::Error::other("write watch range overflow"))?;
+        let mut at = addr;
+        let mut regions = [Region::default(); 256];
+        while at < end {
+            let mut scan = Scan {
+                size: size_of::<Scan>() as u64,
+                flags,
+                start: at,
+                end,
+                vec: regions.as_mut_ptr() as u64,
+                vec_len: regions.len() as u64,
+                category_inverted: ZERO,
+                category_mask: WRITTEN | ZERO,
+                category_anyof_mask: PRESENT | SWAPPED,
+                return_mask: WRITTEN,
+                ..Scan::default()
+            };
+            let count = unsafe {
+                ioctl(
+                    self.pagemap.as_raw_fd(),
+                    iowr(b'f' as u64, 16, size_of::<Scan>()),
+                    &mut scan,
+                )
+            };
+            if count < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if count as usize > regions.len() || scan.walk_end <= at || scan.walk_end > end {
+                return Err(io::Error::other("write watch scan made invalid progress"));
+            }
+            for region in &regions[..count as usize] {
+                if region.start < at
+                    || region.end > scan.walk_end
+                    || region.start >= region.end
+                    || region.start % super::PAGE_SIZE != 0
+                    || region.end % super::PAGE_SIZE != 0
+                {
+                    return Err(io::Error::other("write watch scan returned invalid region"));
+                }
+                record(*region)?;
+            }
+            at = scan.walk_end;
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,51 @@
+//! Current GPU mutation versions for actual byte intervals, not whole pools or
+//! an ever-growing history. Unrelated pool neighbours do not invalidate sources.
+use super::Error;
+use std::collections::BTreeMap;
+#[derive(Default)]
+pub(super) struct Versions(BTreeMap<u64, (u64, u64)>);
+impl Versions {
+    pub(super) fn write(&mut self, start: u64, size: u64, version: u64) -> Result<(), Error> {
+        let end = start.checked_add(size).ok_or(Error::Argument)?;
+        if start == end {
+            return Ok(());
+        }
+        let mut old: Vec<_> = self.0.range(start..end).map(|(&lo, &v)| (lo, v)).collect();
+        if let Some((&lo, &v)) = self
+            .0
+            .range(..start)
+            .next_back()
+            .filter(|(_, v)| v.0 > start)
+        {
+            old.push((lo, v));
+        }
+        for (lo, (hi, epoch)) in old {
+            self.0.remove(&lo);
+            if lo < start {
+                self.0.insert(lo, (start, epoch));
+            }
+            if hi > end {
+                self.0.insert(end, (hi, epoch));
+            }
+        }
+        self.0.insert(start, (end, version));
+        Ok(())
+    }
+    pub(super) fn version(&self, start: u64, size: u64) -> Result<u64, Error> {
+        let end = start.checked_add(size).ok_or(Error::Argument)?;
+        if start == end {
+            return Ok(0);
+        }
+        let before = self
+            .0
+            .range(..start)
+            .next_back()
+            .filter(|(_, v)| v.0 > start)
+            .map_or(0, |(_, v)| v.1);
+        Ok(self
+            .0
+            .range(start..end)
+            .map(|(_, v)| v.1)
+            .fold(before, u64::max))
+    }
+}

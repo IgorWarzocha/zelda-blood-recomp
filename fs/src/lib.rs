@@ -12,6 +12,7 @@ compile_error!("host file IO uses Linux positional reads");
 
 mod disk;
 mod entry;
+mod filesystem;
 mod handle;
 mod id;
 mod mode;
@@ -23,10 +24,12 @@ pub mod romfs;
 pub mod save;
 
 pub use entry::DirectoryEntry;
+pub use filesystem::FileSystem;
 pub use handle::{Handle, HandleClass};
 pub use id::{APPLICATION_ID, AccountUid, ApplicationId};
 pub use mode::{DirectoryMode, EntryKind, OpenMode, WriteOption};
 pub use result::{CallError, FsResult, HostFault};
+pub use sha256::hash_file;
 
 #[cfg(test)]
 mod test_tmp;

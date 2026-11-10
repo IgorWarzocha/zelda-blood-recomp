@@ -1,62 +1,47 @@
-//! Guest bytes the mixer and the decoders read and write.
-//!
-//! The C runtime treats a guest address as a host pointer. Callers map those
-//! ranges here before a mix or a picture copy. Addresses do not alias a host
-//! pointer in this crate.
+//! Access to the runtime's owned guest mappings, not a second copy of guest RAM.
+
+use std::sync::{Arc, Mutex};
+
+use memory::{AddressSpace, GuestAddr};
 
 use crate::Error;
 
-#[derive(Clone, Debug)]
-struct Region {
-    base: u64,
-    bytes: Vec<u8>,
-}
-
-/// Mapped guest ranges keyed by base address.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone)]
 pub struct GuestMemory {
-    regions: Vec<Region>,
+    space: Arc<Mutex<AddressSpace>>,
 }
 
 impl GuestMemory {
-    pub fn new() -> Self {
-        Self {
-            regions: Vec::new(),
-        }
+    pub fn new(space: Arc<Mutex<AddressSpace>>) -> Self {
+        Self { space }
     }
 
-    /// Replace or insert the bytes at `base`.
-    pub fn map(&mut self, base: u64, bytes: impl Into<Vec<u8>>) {
-        let bytes = bytes.into();
-        if let Some(region) = self.regions.iter_mut().find(|region| region.base == base) {
-            region.bytes = bytes;
-        } else {
-            self.regions.push(Region { base, bytes });
-        }
-    }
-
-    pub fn read(&self, address: u64, len: usize) -> Result<&[u8], Error> {
-        let region = self.region(address, len)?;
-        let offset = (address - region.base) as usize;
-        Ok(&region.bytes[offset..offset + len])
+    pub fn read_into(&self, address: u64, out: &mut [u8]) -> Result<(), Error> {
+        self.space
+            .lock()
+            .map_err(|_| Error::Rejected("guest memory lock poisoned"))?
+            .read(GuestAddr::new(address), out)
+            .map_err(|_| Error::Rejected("audio guest range is not readable"))
     }
 
     pub fn write(&mut self, address: u64, src: &[u8]) -> Result<(), Error> {
-        let index = self.index(address, src.len())?;
-        let region = &mut self.regions[index];
-        let offset = (address - region.base) as usize;
-        region.bytes[offset..offset + src.len()].copy_from_slice(src);
-        Ok(())
+        self.space
+            .lock()
+            .map_err(|_| Error::Rejected("guest memory lock poisoned"))?
+            .write(GuestAddr::new(address), src)
+            .map_err(|_| Error::Rejected("audio guest range is not writable"))
     }
 
     pub fn read_i16(&self, address: u64) -> Result<i16, Error> {
-        let bytes = self.read(address, 2)?;
-        Ok(i16::from_le_bytes([bytes[0], bytes[1]]))
+        let mut bytes = [0; 2];
+        self.read_into(address, &mut bytes)?;
+        Ok(i16::from_le_bytes(bytes))
     }
 
     pub fn read_i32(&self, address: u64) -> Result<i32, Error> {
-        let bytes = self.read(address, 4)?;
-        Ok(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        let mut bytes = [0; 4];
+        self.read_into(address, &mut bytes)?;
+        Ok(i32::from_le_bytes(bytes))
     }
 
     pub fn read_u32(&self, address: u64) -> Result<u32, Error> {
@@ -64,24 +49,48 @@ impl GuestMemory {
     }
 
     pub fn read_f32(&self, address: u64) -> Result<f32, Error> {
-        let bytes = self.read(address, 4)?;
-        Ok(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        Ok(f32::from_bits(self.read_u32(address)?))
     }
 
-    fn region(&self, address: u64, len: usize) -> Result<&Region, Error> {
-        Ok(&self.regions[self.index(address, len)?])
+    pub(crate) fn check_readable(&self, address: u64, bytes: u64) -> Result<(), Error> {
+        if address == 0 || address.checked_add(bytes).is_none() {
+            return Err(Error::Rejected("audio guest ring range overflows"));
+        }
+        let space = self
+            .space
+            .lock()
+            .map_err(|_| Error::Rejected("guest memory lock poisoned"))?;
+        if !space.readable(GuestAddr::new(address), bytes) {
+            return Err(Error::Rejected("audio guest ring is not readable"));
+        }
+        Ok(())
     }
 
-    fn index(&self, address: u64, len: usize) -> Result<usize, Error> {
-        let end = address
-            .checked_add(len as u64)
-            .ok_or(Error::Rejected("guest range wraps"))?;
-        self.regions
-            .iter()
-            .position(|region| {
-                let region_end = region.base + region.bytes.len() as u64;
-                address >= region.base && end <= region_end
-            })
-            .ok_or(Error::Rejected("guest address is not mapped"))
+    pub(crate) fn write_prepared(&mut self, address: u64, bytes: &[u8]) -> Result<(), Error> {
+        let mut space = self
+            .space
+            .lock()
+            .map_err(|_| Error::Rejected("guest memory lock poisoned"))?;
+        let addr = GuestAddr::new(address);
+        space
+            .thaw(addr, bytes.len() as u64)
+            .and_then(|()| space.write(addr, bytes))
+            .map_err(|_| Error::Rejected("audio guest ring is not writable"))
+    }
+
+    pub(crate) fn atomic_load_u32(&self, address: u64) -> Result<u32, Error> {
+        self.space
+            .lock()
+            .map_err(|_| Error::Rejected("guest memory lock poisoned"))?
+            .atomic_load_u32(GuestAddr::new(address))
+            .map_err(|_| Error::Rejected("audio guest counter is not readable or aligned"))
+    }
+
+    pub(crate) fn atomic_store_u32(&mut self, address: u64, value: u32) -> Result<(), Error> {
+        self.space
+            .lock()
+            .map_err(|_| Error::Rejected("guest memory lock poisoned"))?
+            .atomic_store_u32(GuestAddr::new(address), value)
+            .map_err(|_| Error::Rejected("audio guest counter is not writable or aligned"))
     }
 }

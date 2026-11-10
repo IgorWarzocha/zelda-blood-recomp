@@ -28,6 +28,17 @@ pub struct MemoryRequest {
 }
 
 impl CommandBuffer {
+    /// A host bridge must run this callback without holding its runtime lock,
+    /// then finish the recording after the guest supplied control memory.
+    pub fn missing_control_memory(&self) -> Option<MemoryRequest> {
+        (self.control_size == 0 && self.callback.is_some() && self.control_callback).then_some(
+            MemoryRequest {
+                kind: MemoryKind::Control,
+                min_size: MIN_CONTROL_MEMORY,
+            },
+        )
+    }
+
     pub fn set_memory_callback(&mut self, callback: Option<GuestAddr>) {
         self.callback = callback;
     }

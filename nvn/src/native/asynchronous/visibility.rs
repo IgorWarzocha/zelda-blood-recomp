@@ -1,0 +1,218 @@
+//! SDK visibility is an owned renderer loan, never a device wait under State.
+use super::*;
+use crate::native::{memory::u64_at, texture, texture_layout};
+
+enum Scope {
+    All,
+    Range(u64, u64),
+    CpuPrefix,
+}
+
+#[must_use]
+pub enum CpuVisibilityAdmission {
+    Ready,
+    /// Only an actual replay/physical-completion/visibility owner can make
+    /// progress; its normal commit wakes the host. Taking Busy queues nothing.
+    Busy,
+    Work(VisibilityWork),
+}
+#[must_use]
+pub struct VisibilityWork {
+    runtime: Runtime,
+    epoch: ReplayEpoch,
+    scope: Scope,
+}
+#[must_use]
+pub struct VisibilityCompletion {
+    work: VisibilityWork,
+    result: Result<(), Error>,
+}
+
+impl VisibilityWork {
+    pub fn execute(mut self) -> VisibilityCompletion {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match self.scope {
+            Scope::All => self.runtime.materialize_canonical_prefix(true),
+            Scope::Range(address, size) => self
+                .runtime
+                .materialize_canonical_prefix(true)
+                .and_then(|_| self.runtime.materialize_gpu_textures(address, size)),
+            Scope::CpuPrefix => self.runtime.materialize_canonical_prefix(false),
+        }))
+        .unwrap_or_else(|_| {
+            Err(Error::Unsupported(
+                "GPU visibility materialization panicked".into(),
+            ))
+        });
+        if result.is_err() {
+            self.runtime.fault_pending_writes();
+        }
+        VisibilityCompletion { work: self, result }
+    }
+}
+
+impl Runtime {
+    pub fn take_cpu_visibility_work(
+        &mut self,
+        access: &CpuAccess,
+    ) -> Result<CpuVisibilityAdmission, Error> {
+        self.ensure_replay_healthy()?;
+        // The live reservation excludes newer overlapping GPU producers. This
+        // check is valid even when another renderer loan is waiting for it.
+        if self.cpu_access_ready(access)? {
+            return Ok(CpuVisibilityAdmission::Ready);
+        }
+        if self.replay_in_flight() || self.completion_pending() {
+            return Ok(CpuVisibilityAdmission::Busy);
+        }
+        Ok(CpuVisibilityAdmission::Work(
+            self.loan_visibility_work(Scope::CpuPrefix)?,
+        ))
+    }
+
+    pub fn take_preparation_visibility_work(
+        &mut self,
+        id: u64,
+    ) -> Result<CpuVisibilityAdmission, Error> {
+        self.ensure_replay_healthy()?;
+        let preparation = self
+            .asynchronous
+            .preparing
+            .get(&id)
+            .ok_or(Error::Argument)?;
+        if preparation
+            .cpu_waits
+            .iter()
+            .any(|&ticket| !self.ticket_done(ticket))
+        {
+            return Ok(CpuVisibilityAdmission::Busy);
+        }
+        if preparation.access.is_none() {
+            let ranges = preparation.cpu_ranges.clone();
+            let access = self.reserve_cpu_access(&ranges)?;
+            self.asynchronous
+                .preparing
+                .get_mut(&id)
+                .ok_or(Error::Argument)?
+                .access = Some(access);
+        }
+        let access = self
+            .asynchronous
+            .preparing
+            .get_mut(&id)
+            .ok_or(Error::Argument)?
+            .access
+            .take()
+            .ok_or(Error::Argument)?;
+        let result = self.take_cpu_visibility_work(&access);
+        self.asynchronous
+            .preparing
+            .get_mut(&id)
+            .ok_or(Error::Argument)?
+            .access = Some(access);
+        result
+    }
+
+    fn loan_visibility_work(&mut self, scope: Scope) -> Result<VisibilityWork, Error> {
+        let epoch = ReplayEpoch(
+            self.asynchronous
+                .next_replay_epoch
+                .checked_add(1)
+                .ok_or(Error::Argument)?,
+        );
+        if self.renderer.is_none() {
+            return Err(Error::Unsupported(
+                "CPU visibility has no renderer owner".into(),
+            ));
+        }
+        if !self.begin_pending_writes(epoch, &[])? {
+            return Err(Error::Argument);
+        }
+        let mut runtime = self.replay_facade();
+        runtime.canonical_completion = true;
+        runtime.renderer = self.renderer.take();
+        self.asynchronous.next_replay_epoch = epoch.0;
+        self.asynchronous.in_flight = Some(epoch);
+        Ok(VisibilityWork {
+            runtime,
+            epoch,
+            scope,
+        })
+    }
+
+    pub fn take_visibility_work(
+        &mut self,
+        name: &str,
+        cpu: &cpu::Cpu,
+    ) -> Result<Option<VisibilityWork>, Error> {
+        if self.replay_in_flight() || self.completion_pending() {
+            return Ok(None);
+        }
+        let scope = match name {
+            "nvnMemoryPoolInitialize" | "nvnMemoryPoolFinalize" | "nvnMemoryPoolMapVirtual" => {
+                Scope::All
+            }
+            "nvnTextureInitialize" => {
+                let builder = self.read(cpu.x[1], 88)?;
+                if u64_at(&builder, 80) == 0 {
+                    return Ok(None);
+                }
+                let desc = texture::description(&builder[8..48]);
+                let layout = texture_layout::layout(&desc)
+                    .map_err(|e| Error::Unsupported(format!("texture visibility layout: {e:?}")))?;
+                let (base, _) = self.pool(u64_at(&builder, 48))?;
+                Scope::Range(
+                    base.checked_add(u64_at(&builder, 56))
+                        .ok_or(Error::Argument)?,
+                    layout.size,
+                )
+            }
+            "nvnTextureReadTexels"
+            | "nvnTextureReadTexelsStrided"
+            | "nvnTextureWriteTexels"
+            | "nvnTextureWriteTexelsStrided"
+            | "nvnTextureFlushTexels"
+            | "nvnTextureInvalidateTexels" => {
+                let object = self.read(cpu.x[0], 128)?;
+                let texture = self
+                    .textures
+                    .get(&u64_at(&object, 120))
+                    .ok_or(Error::Object(cpu.x[0]))?;
+                let size = texture_layout::layout(&texture.desc)
+                    .map_err(|e| Error::Unsupported(format!("texture visibility layout: {e:?}")))?
+                    .size;
+                Scope::Range(texture.storage, size)
+            }
+            _ => return Ok(None),
+        };
+        if !self
+            .renderer
+            .as_ref()
+            .is_some_and(|r| r.has_dirty_textures() || r.has_dirty_buffers())
+        {
+            return Ok(None);
+        }
+        Ok(Some(self.loan_visibility_work(scope)?))
+    }
+
+    pub fn commit_visibility_work(
+        &mut self,
+        completion: VisibilityCompletion,
+    ) -> Result<(), Error> {
+        let VisibilityCompletion { mut work, result } = completion;
+        if self.asynchronous.in_flight != Some(work.epoch) {
+            self.fault_replay();
+            return Err(Error::Argument);
+        }
+        self.renderer = work.runtime.renderer.take();
+        self.asynchronous.in_flight = None;
+        if let Err(error) = result {
+            self.fault_replay();
+            return Err(error);
+        }
+        self.finish_recording_writes(work.epoch)?;
+        self.complete_pending_writes_through(work.epoch)?;
+        self.asynchronous.completed_replay_epoch =
+            self.asynchronous.completed_replay_epoch.max(work.epoch.0);
+        Ok(())
+    }
+}

@@ -23,7 +23,14 @@ pub use channel::Scheduler;
 pub use completion::{Effect, Ran, Timeline};
 pub use error::Error;
 pub use event::{SignalMode, WaitMode, satisfied};
-pub use gpu::Presented;
+pub use gpu::graphics;
+pub use gpu::{
+    BufferBinding, BufferPublication, BufferReadback, BufferReadbackTicket, BufferUpload,
+    Completed, CompletionWaiter, ComputeBinding, ComputeBindingKind, ComputeCaps, CounterClock,
+    CounterCommand, CounterResult, GameRenderer, PresentOutcome, PresentOverlay, PresentTimings,
+    PresentUnavailable, Recorded, RecordedBufferReadback, RecordedCounters, Submitted,
+    SubmittedBatch, SubmittedCounters,
+};
 pub use ids::{CompletionFence, GuestTicket};
 pub use image::{
     DeviceCaps, Image, ImageFlags, ImageKind, ResolvedView, ViewRequest, ViewType, ViewUse,

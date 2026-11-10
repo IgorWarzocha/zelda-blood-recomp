@@ -13,8 +13,11 @@ use crate::recording::Recordings;
 #[derive(Clone, Debug)]
 pub struct CommandBuffer {
     pub(super) magic: u32,
+    pub(super) texture_owners: crate::texture_lifetime::Owners,
+    pub(super) texture_leases: crate::texture_lifetime::Leases,
     pub(super) device: GuestAddr,
     pub(super) recording: bool,
+    pub(super) recording_mode: u32,
     pub(super) buffer_open: bool,
     pub(super) records: Vec<Body>,
     pub(super) buffer_bytes: u64,
@@ -39,8 +42,11 @@ impl CommandBuffer {
     pub fn new() -> Self {
         Self {
             magic: 0,
+            texture_owners: Default::default(),
+            texture_leases: Default::default(),
             device: GuestAddr::new(0),
             recording: false,
+            recording_mode: 0,
             buffer_open: false,
             records: Vec::new(),
             buffer_bytes: 0,
@@ -58,8 +64,15 @@ impl CommandBuffer {
 
     /// Clears a previous host buffer. Copies already finished stay with their
     /// control memory; this does not free them.
+    pub(crate) fn set_texture_owners(&mut self, owners: crate::texture_lifetime::Owners) {
+        self.texture_leases = owners.records(&self.records);
+        self.texture_owners = owners;
+    }
+
     pub fn initialize(&mut self, device: GuestAddr) {
+        let owners = self.texture_owners.clone();
         *self = Self::new();
+        self.texture_owners = owners;
         self.magic = COMMAND_BUFFER_MAGIC;
         self.device = device;
     }
@@ -68,6 +81,7 @@ impl CommandBuffer {
     /// stay: the C finalizer frees `seg` and leaves `recording` as it was.
     pub fn finalize(&mut self) {
         self.records.clear();
+        self.texture_leases = Default::default();
         self.buffer_bytes = 0;
         self.buffer_open = false;
         self.magic = 0;
@@ -97,10 +111,12 @@ impl CommandBuffer {
     pub fn begin_recording(&mut self, mut on_memory: impl FnMut(&mut Self, MemoryRequest)) {
         self.recording = true;
         self.records.clear();
+        self.texture_leases = Default::default();
         self.buffer_bytes = 0;
         let begin = encoded_len(&Body::Begin);
         self.push_record(Body::Begin, None);
         self.hw_used -= begin;
+        self.capture_recording_mode();
         if self.command_size == 0 {
             self.memory_event(MemoryKind::Command, MIN_COMMAND_MEMORY, &mut on_memory);
         }
@@ -168,6 +184,8 @@ impl CommandBuffer {
 
     pub(super) fn push_record(&mut self, body: Body, hardware: Option<u64>) {
         let size = encoded_len(&body);
+        self.texture_leases
+            .extend_records(&self.texture_owners, std::slice::from_ref(&body));
         self.records.push(body);
         self.buffer_bytes += size;
         self.hw_used += size;

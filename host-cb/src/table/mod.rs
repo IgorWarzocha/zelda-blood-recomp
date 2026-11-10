@@ -55,6 +55,17 @@ impl HostCallTable {
         self.ready = true;
     }
 
+    pub(crate) fn addresses(&self) -> Vec<u64> {
+        let mut addresses: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|slot| slot.target.is_some())
+            .map(|slot| slot.addr)
+            .collect();
+        addresses.sort_unstable();
+        addresses
+    }
+
     /// `rt_register_host`.
     ///
     /// A full table reports [`Error::HostTableFull`] before the duplicate

@@ -1,0 +1,197 @@
+use super::*;
+
+impl Pools {
+    pub(in crate::native) fn info(&self, object: u64) -> Result<PoolInfo, Error> {
+        self.entries
+            .get(&object)
+            .map(|p| p.info)
+            .ok_or(Error::Object(object))
+    }
+
+    fn allocate_address(&self, size: u64) -> Result<u64, Error> {
+        let mut ranges: Vec<_> = self
+            .entries
+            .values()
+            .filter(|p| p.info.base >= GPU_BASE)
+            .map(|p| (p.info.base, p.info.size))
+            .collect();
+        ranges.sort_unstable();
+        let mut at = GPU_BASE;
+        for (base, length) in ranges {
+            if size <= base - at {
+                return Ok(at);
+            }
+            at = base.checked_add(length).ok_or(Error::Argument)?;
+        }
+        if size <= GPU_BASE + GPU_SIZE - at {
+            Ok(at)
+        } else {
+            Err(Error::Unsupported("GPU address window exhausted".into()))
+        }
+    }
+
+    // Prepare without changing allocator state: publishing the guest object
+    // may fail, in which case the old allocation and all its mappings survive.
+    pub(super) fn prepare(&self, guest: u64, size: u64, flags: u32) -> Result<Pool, Error> {
+        if size == 0 || guest.checked_add(size).is_none() || flags & 0x300 == 0x300 {
+            return Err(Error::Argument);
+        }
+        let physical = flags & PHYSICAL != 0;
+        let virtual_ = flags & VIRTUAL != 0;
+        if (physical || virtual_) && size % PAGE != 0 {
+            return Err(Error::Argument);
+        }
+        if virtual_ && (guest != 0 || flags & CPU_NO_ACCESS == 0) {
+            return Err(Error::Argument);
+        }
+        if !virtual_ && (guest == 0 || guest + size > GPU_BASE) {
+            return Err(Error::Argument);
+        }
+        let base = if (physical || virtual_) && flags & CPU_NO_ACCESS != 0 {
+            self.allocate_address(size)?
+        } else {
+            guest
+        };
+        let serial = self.serial.checked_add(1).ok_or(Error::Argument)?;
+        let generation = self.generation.checked_add(1).ok_or(Error::Argument)?;
+        let storage = if virtual_ {
+            Storage::Virtual(BTreeMap::new())
+        } else if physical {
+            // This is a real allocation, initially zeroed once, not an unmapped
+            // page fallback. CPU-invisible game_mem is never dereferenced.
+            let length = usize::try_from(size).map_err(|_| Error::Argument)?;
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(length).map_err(|_| {
+                Error::Unsupported(format!(
+                    "physical pool allocation of {size:#x} bytes failed"
+                ))
+            })?;
+            bytes.resize(length, 0);
+            Storage::Physical(std::sync::Arc::new(Mutex::new(bytes)))
+        } else {
+            Storage::Guest(guest)
+        };
+        Ok(Pool {
+            info: PoolInfo {
+                serial,
+                generation,
+                base,
+                size,
+                flags,
+                cpu_base: (flags & CPU_NO_ACCESS == 0).then_some(guest),
+            },
+            storage,
+        })
+    }
+
+    pub(super) fn install(&mut self, object: u64, pool: Pool) {
+        self.remove_at(object, pool.info.generation);
+        self.serial = pool.info.serial;
+        self.generation = pool.info.generation;
+        self.entries.insert(object, pool);
+        self.rebuild_indexes();
+    }
+
+    pub(super) fn remove_at(&mut self, object: u64, generation: u64) {
+        let Some(old) = self.entries.remove(&object) else {
+            return;
+        };
+        // Retirement cannot leave a page attached to a new allocation at the
+        // same object address. C vk_pool_fini likewise unmaps these aliases.
+        for pool in self.entries.values_mut() {
+            if let Storage::Virtual(pages) = &mut pool.storage {
+                let before = pages.len();
+                pages.retain(|_, page| page.serial != old.info.serial);
+                if before != pages.len() {
+                    pool.info.generation = generation;
+                }
+            }
+        }
+        self.generation = generation;
+        self.rebuild_indexes();
+    }
+
+    fn rebuild_indexes(&mut self) {
+        self.address_ranges.clear();
+        self.serial_objects.clear();
+        for (&object, pool) in &self.entries {
+            let info = pool.info;
+            self.serial_objects.insert(info.serial, object);
+            if info.flags & GPU_NO_ACCESS == 0 {
+                self.address_ranges.push(AddressRange {
+                    base: info.base,
+                    end: info.base + info.size,
+                    object,
+                    prefix_end: 0,
+                });
+            }
+        }
+        self.address_ranges.sort_unstable_by_key(|range| range.base);
+        let mut end = 0;
+        for range in &mut self.address_ranges {
+            end = end.max(range.end);
+            range.prefix_end = end;
+        }
+    }
+
+    pub(in crate::native) fn find(&self, address: u64) -> Result<(u64, PoolInfo), Error> {
+        let mut selected = None;
+        // Binary search the live GPU ranges, then inspect only possible
+        // overlaps. An enclosing earlier range must still make an ambiguous
+        // address fail, rather than silently selecting its smaller neighbour.
+        let mut index = self
+            .address_ranges
+            .partition_point(|range| range.base <= address);
+        while index != 0 {
+            index -= 1;
+            let range = &self.address_ranges[index];
+            if range.prefix_end <= address {
+                break;
+            }
+            if address < range.end {
+                if selected.is_some() {
+                    return Err(Error::Unsupported("overlapping GPU pool ranges".into()));
+                }
+                selected = Some((range.object, self.entries[&range.object].info));
+            }
+        }
+        selected.ok_or_else(|| {
+            let describe=|entry:Option<(&u64,&Pool)>|entry.map(|(&object,pool)| {
+                let p=pool.info;
+                format!("object={object:#x}, serial={}, base={:#x}, size={:#x}, flags={:#x}, cpu={:?}",p.serial,p.base,p.size,p.flags,p.cpu_base)
+            });
+            let covering=self.entries.iter().find(|(_,p)|address>=p.info.base && address-p.info.base<p.info.size);
+            let lower=self.entries.iter().filter(|(_,p)|p.info.base<=address).max_by_key(|(_,p)|p.info.base);
+            let upper=self.entries.iter().filter(|(_,p)|p.info.base>address).min_by_key(|(_,p)|p.info.base);
+            missing(address,1).context(format!("no GPU-visible pool; live={}, covering={:?}, nearest_lower={:?}, nearest_upper={:?}",
+                self.entries.len(),describe(covering),describe(lower),describe(upper)))
+        })
+    }
+
+    pub(in crate::native) fn storage_span(
+        &self,
+        serial: u64,
+        offset: u64,
+        size: u64,
+    ) -> Result<Span, Error> {
+        let &object = self
+            .serial_objects
+            .get(&serial)
+            .ok_or_else(|| Error::Unsupported(format!("retired pool backing {serial}")))?;
+        let pool = &self.entries[&object];
+        bounds(offset, size, pool.info.size)?;
+        let cpu_address = match pool.storage {
+            Storage::Guest(base) => Some(base + offset),
+            Storage::Physical(_) => None,
+            Storage::Virtual(_) => return Err(Error::Argument),
+        };
+        Ok(Span {
+            serial,
+            pool: object,
+            offset,
+            size,
+            storage_size: pool.info.size,
+            cpu_address,
+        })
+    }
+}

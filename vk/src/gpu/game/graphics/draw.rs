@@ -1,0 +1,145 @@
+pub(super) mod preflight;
+mod record;
+mod target;
+use super::{super::GameRenderer, DrawPacket, MeshDispatch, MeshPacket, texture::View};
+use crate::Error;
+use ash::vk;
+
+impl GameRenderer {
+    pub fn draw(&mut self, packet: &DrawPacket<'_>) -> Result<(), Error> {
+        self.draw_packet(packet, None)
+    }
+
+    pub fn draw_mesh(&mut self, packet: &MeshPacket<'_>) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        let dispatch = self
+            .validate_mesh(packet.graphics.pipeline, packet.dispatch)
+            .map_err(|error| {
+                self.report_draw_failure(
+                    &packet.graphics,
+                    Some(packet.dispatch),
+                    "mesh_validation",
+                    error,
+                );
+                error
+            })?;
+        if matches!(dispatch, MeshDispatch::Direct(groups) if groups.contains(&0))
+            || matches!(dispatch, MeshDispatch::Indirect { count: 0, .. })
+        {
+            return Ok(());
+        }
+        self.draw_packet(&packet.graphics, Some(dispatch))
+    }
+
+    fn draw_packet(
+        &mut self,
+        packet: &DrawPacket<'_>,
+        mesh: Option<MeshDispatch>,
+    ) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        if mesh.is_none() && (packet.count == 0 || packet.instances == 0) {
+            return Ok(());
+        }
+        let preflight::ResolvedDraw {
+            colors,
+            depth,
+            stencil,
+            written,
+            descriptors,
+            set_layout,
+            mut validation,
+        } = self.preflight_draw(packet, mesh)?;
+        let (pool, set) = self
+            .allocate_descriptors(set_layout, descriptors)
+            .map_err(|error| {
+                self.report_validated_draw_failure(
+                    packet,
+                    mesh,
+                    "descriptor_allocation",
+                    error,
+                    &mut validation,
+                );
+                error
+            })?;
+        validation.descriptor_allocation = Some((pool, set));
+        let result = self.record_draw(packet, &colors, depth.as_ref(), stencil.as_ref(), set, mesh);
+        self.defer_release(move |device| unsafe { device.destroy_descriptor_pool(pool, None) });
+        result.map_err(|error| {
+            self.report_validated_draw_failure(
+                packet,
+                mesh,
+                "record_or_submit",
+                error,
+                &mut validation,
+            );
+            error
+        })?;
+        self.note_buffer_ranges(
+            packet
+                .buffers
+                .iter()
+                .map(|b| (b.buffer, b.offset, b.size))
+                .chain(packet.vertices.iter().map(|b| (b.buffer, b.offset, b.size)))
+                .chain(packet.index.iter().map(|b| (b.buffer, b.offset, b.size))),
+        )?;
+        match mesh {
+            Some(MeshDispatch::Indirect {
+                buffer,
+                offset,
+                count,
+                stride,
+            }) => {
+                let size = u64::from(count.saturating_sub(1))
+                    .checked_mul(u64::from(stride))
+                    .and_then(|n| n.checked_add(12))
+                    .ok_or(Error::Memory)?;
+                self.note_buffer_ranges([(buffer, offset, size)])?;
+            }
+            Some(MeshDispatch::IndirectCount {
+                buffer,
+                offset,
+                count_buffer,
+                count_offset,
+                max_count,
+                stride,
+            }) => {
+                let size = u64::from(max_count.saturating_sub(1))
+                    .checked_mul(u64::from(stride))
+                    .and_then(|n| n.checked_add(12))
+                    .ok_or(Error::Memory)?;
+                self.note_buffer_ranges([(buffer, offset, size), (count_buffer, count_offset, 4)])?;
+            }
+            _ => {}
+        }
+        let declared = self.graphics.pipelines[&packet.pipeline].bindings.clone();
+        self.compute_written_images(packet.images, &declared)
+            .map_err(|error| {
+                self.report_validated_draw_failure(
+                    packet,
+                    mesh,
+                    "storage_write_tracking",
+                    error,
+                    &mut validation,
+                );
+                error
+            })?;
+        for (id, level, layer, aspects) in written {
+            let image = self.graphics.images.get_mut(&id).ok_or(Error::Missing)?;
+            // Only a full attachment render area establishes defined contents for a new image.
+            if packet.area.offset == vk::Offset2D::default()
+                // A 2D attachment is only one Z slice of a 3D mip. Preserve
+                // an existing whole-volume proof, never invent one here.
+                && image.kind != vk::ImageType::TYPE_3D
+                && packet.area.extent.width == (image.extent.width >> level).max(1)
+                && packet.area.extent.height == (image.extent.height >> level).max(1)
+            {
+                image.initialized[(layer * image.levels + level) as usize] |= aspects;
+            }
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,172 @@
+//! The player UI is composited over an already-rendered guest image.
+//! Shader assets are built from the adjacent sources with glslc --target-env=vulkan1.3.
+mod create;
+use super::super::super::{buffer::Buffer, memory};
+use super::{super::GameRenderer, PresentOverlay, pipeline::Pipeline};
+use crate::Error;
+use ash::vk;
+
+pub(super) struct Overlay {
+    width: u32,
+    height: u32,
+    format: vk::Format,
+    pipeline: Option<Pipeline>,
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    view: vk::ImageView,
+    sampler: vk::Sampler,
+    staging: Option<Buffer>,
+    pool: vk::DescriptorPool,
+    set: vk::DescriptorSet,
+    initialized: bool,
+}
+impl Overlay {
+    pub(super) fn destroy(self, device: &ash::Device) {
+        unsafe {
+            device.destroy_descriptor_pool(self.pool, None);
+            device.destroy_sampler(self.sampler, None);
+            device.destroy_image_view(self.view, None);
+            device.destroy_image(self.image, None);
+            device.free_memory(self.memory, None);
+        }
+        if let Some(staging) = self.staging {
+            staging.destroy(device);
+        }
+        if let Some(pipeline) = self.pipeline {
+            pipeline.destroy(device);
+        }
+    }
+}
+impl GameRenderer {
+    pub(in super::super) fn prepare_overlay(
+        &mut self,
+        pixels: &PresentOverlay,
+        format: vk::Format,
+    ) -> Result<(), Error> {
+        let size = u64::from(pixels.width)
+            .checked_mul(u64::from(pixels.height))
+            .and_then(|n| n.checked_mul(4))
+            .ok_or(Error::Memory)?;
+        let limits = unsafe {
+            self.loaded
+                .instance()
+                .get_physical_device_properties(self.adapter.physical)
+        }
+        .limits;
+        if size == 0
+            || size != pixels.rgba.len() as u64
+            || pixels.width > limits.max_image_dimension2_d
+            || pixels.height > limits.max_image_dimension2_d
+        {
+            return Err(Error::Memory);
+        }
+        if self
+            .graphics
+            .overlay
+            .as_ref()
+            .is_some_and(|o| (o.width, o.height, o.format) != (pixels.width, pixels.height, format))
+        {
+            if let Some(overlay) = self.graphics.overlay.take() {
+                self.defer_release(move |device| overlay.destroy(device));
+            }
+        }
+        if self.graphics.overlay.is_none() {
+            self.graphics.overlay =
+                Some(Overlay::create(self, pixels.width, pixels.height, format)?);
+        }
+        self.graphics
+            .overlay
+            .as_ref()
+            .and_then(|o| o.staging.as_ref())
+            .ok_or(Error::Memory)?
+            .upload(&self.logical.device, 0, &pixels.rgba)
+    }
+
+    pub(in super::super) fn record_overlay(
+        &mut self,
+        command: vk::CommandBuffer,
+        target: vk::ImageView,
+        extent: vk::Extent2D,
+    ) -> Result<(), Error> {
+        let overlay = self.graphics.overlay.as_mut().ok_or(Error::Missing)?;
+        let pipeline = overlay.pipeline.as_ref().ok_or(Error::Pipeline)?;
+        let device = &self.logical.device;
+        super::command::image_barrier(
+            device,
+            command,
+            overlay.image,
+            vk::ImageAspectFlags::COLOR,
+            1,
+            1,
+            if overlay.initialized {
+                vk::ImageLayout::GENERAL
+            } else {
+                vk::ImageLayout::UNDEFINED
+            },
+            vk::ImageLayout::GENERAL,
+        );
+        let copy = vk::BufferImageCopy::default()
+            .image_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .layer_count(1),
+            )
+            .image_extent(vk::Extent3D {
+                width: overlay.width,
+                height: overlay.height,
+                depth: 1,
+            });
+        super::command::memory_barrier(device, command);
+        unsafe {
+            device.cmd_copy_buffer_to_image(
+                command,
+                overlay.staging.as_ref().ok_or(Error::Missing)?.buffer,
+                overlay.image,
+                vk::ImageLayout::GENERAL,
+                &[copy],
+            )
+        };
+        super::command::memory_barrier(device, command);
+        let colors = [vk::RenderingAttachmentInfo::default()
+            .image_view(target)
+            .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .load_op(vk::AttachmentLoadOp::LOAD)
+            .store_op(vk::AttachmentStoreOp::STORE)];
+        let area = vk::Rect2D::default().extent(extent);
+        unsafe {
+            device.cmd_begin_rendering(
+                command,
+                &vk::RenderingInfo::default()
+                    .render_area(area)
+                    .layer_count(1)
+                    .color_attachments(&colors),
+            );
+            device.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, pipeline.handle);
+            device.cmd_bind_descriptor_sets(
+                command,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.layout,
+                0,
+                &[overlay.set],
+                &[],
+            );
+            device.cmd_set_viewport(
+                command,
+                0,
+                &[vk::Viewport {
+                    x: 0.,
+                    y: 0.,
+                    width: extent.width as f32,
+                    height: extent.height as f32,
+                    min_depth: 0.,
+                    max_depth: 1.,
+                }],
+            );
+            device.cmd_set_scissor(command, 0, &[area]);
+            device.cmd_draw(command, 4, 1, 0, 0);
+            device.cmd_end_rendering(command);
+        }
+        overlay.initialized = true;
+        Ok(())
+    }
+}

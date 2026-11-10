@@ -7,7 +7,7 @@ use crate::channel::Scheduler;
 use crate::completion::Timeline;
 use crate::error::Error;
 use crate::event::SignalMode;
-use crate::gpu::{Presented, Session};
+use crate::gpu::Session;
 use crate::ids::GuestTicket;
 use crate::image::{DeviceCaps, ImageFlags, ImageKind, ImageStore};
 use crate::record::{Executed, Recorder};
@@ -89,12 +89,6 @@ impl Backend {
             }
         }
         Ok(id)
-    }
-
-    pub fn render_frame(&mut self) -> Result<Presented, Error> {
-        self.ensure_live()?;
-        let gpu = self.gpu.as_mut().ok_or(Error::Device)?;
-        gpu.frame(0)
     }
 
     pub fn device_name(&self) -> Option<&str> {

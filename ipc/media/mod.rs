@@ -5,6 +5,8 @@
 //! linked; the result codes around those calls follow the C override.
 
 mod codec;
+pub mod audio_runtime;
+pub mod audio_input;
 mod movie;
 mod opus;
 mod pool;

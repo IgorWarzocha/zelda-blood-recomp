@@ -13,17 +13,17 @@ pub struct PerfLog {
     lines: Vec<String>,
     path: PathBuf,
     status: String,
-    seen_frames: Option<u64>,
+    seen_summary: Option<FrameSummary>,
 }
 
 impl PerfLog {
-    pub fn new() -> Self {
+    pub fn new(path: PathBuf) -> Self {
         Self {
             active: false,
             lines: Vec::new(),
-            path: log_path(),
+            path,
             status: "idle".into(),
-            seen_frames: None,
+            seen_summary: None,
         }
     }
 
@@ -34,7 +34,8 @@ impl PerfLog {
     pub fn start(&mut self) {
         self.active = true;
         self.lines.clear();
-        self.seen_frames = None;
+        self.lines.push("Measured: swapchain acquisition + presentation, GPU completion, command replay. Other wait categories are not instrumented.".into());
+        self.seen_summary = None;
         self.status = "recording".into();
     }
 
@@ -43,17 +44,18 @@ impl PerfLog {
             return;
         }
         if let Some(closed) = timing.closed_summary() {
-            if self.seen_frames != Some(closed.frames) {
-                self.seen_frames = Some(closed.frames);
+            if self.seen_summary != Some(closed) {
+                self.seen_summary = Some(closed);
                 self.push_summary("60 s", &closed);
             }
         }
     }
 
     pub fn stop(&mut self, timing: &Timing) -> bool {
-        if self.active {
-            self.push_summary("stop", &timing.summary());
+        if !self.active {
+            return false;
         }
+        self.push_summary("stop", &timing.summary());
         self.active = false;
         match write_log(&self.path, &self.lines) {
             Ok(()) => {
@@ -71,13 +73,6 @@ impl PerfLog {
         self.lines.push(overlay::summary_line(tag, summary));
         self.lines.extend(overlay::worst_lines(summary));
     }
-}
-
-fn log_path() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("perf-log.txt")))
-        .unwrap_or_else(|| PathBuf::from("perf-log.txt"))
 }
 
 fn write_log(path: &Path, lines: &[String]) -> Result<(), ()> {

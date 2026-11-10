@@ -1,0 +1,32 @@
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+@@ -1517,6 +1517,13 @@
+                     dimensions++;
+                 }
+ 
++                // Maxwell dimension queries zero-fill components absent from the image type.
++                // See Lichii EmitImageQueryDimensions; never extract beyond the SPIR-V query vector.
++                if (texOp.Index >= dimensions)
++                {
++                    return new OperationResult(AggregateType.S32, context.Constant(context.TypeS32(), 0));
++                }
++
+                 SpvInstruction resultType = dimensions == 1 ? context.TypeS32() : context.TypeVector(context.TypeS32(), dimensions);
+ 
+                 SpvInstruction result;
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
+@@ -174,6 +174,13 @@
+                         SamplerType.TextureBuffer => Dim.Buffer,
+                         _ => throw new InvalidOperationException($"Invalid sampler type \"{sampler.Type & SamplerType.Mask}\"."),
+                     };
++
++                    if (dim == Dim.Dim1D)
++                        context.AddCapability(Capability.Sampled1D);
++                    if (dim == Dim.Cube && sampler.Type.HasFlag(SamplerType.Array))
++                        context.AddCapability(Capability.SampledCubeArray);
++                    if (sampler.Type.HasFlag(SamplerType.Multisample) && sampler.Type.HasFlag(SamplerType.Array))
++                        context.AddCapability(Capability.ImageMSArray);
+ 
+                     imageType = context.TypeImage(
+                         context.TypeFP32(),

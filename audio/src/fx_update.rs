@@ -10,8 +10,9 @@ pub fn update(revision: u32, effects: &[EffectIn], slots: &mut [EffectSlot]) -> 
     for (effect, slot) in effects.iter().zip(slots.iter_mut()) {
         let reset = effect.is_new != 0 || slot.kind != effect.kind;
         if reset {
-            slot.biquad_z = [[0.0; 2]; 6];
+            *slot = EffectSlot::new();
         }
+        crate::effects::lifecycle::update(effect, slot, revision)?;
         if effect.kind == 6 {
             load_biquad(revision, effect, slot)?;
         }

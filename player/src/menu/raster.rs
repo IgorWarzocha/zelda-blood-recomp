@@ -100,10 +100,7 @@ fn row_text<'a>(row: &'a Row, settings: &Settings, log_status: &'a str) -> (&'a 
 
 fn dim(pixels: &mut [u8]) {
     for pixel in pixels.chunks_exact_mut(4) {
-        pixel[0] /= 3;
-        pixel[1] /= 3;
-        pixel[2] /= 3;
-        pixel[3] = 255;
+        pixel.copy_from_slice(&[0, 0, 0, 170]);
     }
 }
 

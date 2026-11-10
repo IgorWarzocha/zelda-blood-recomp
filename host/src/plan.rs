@@ -59,18 +59,3 @@ impl Plan {
         })
     }
 }
-
-pub(crate) fn label(start: u64, nnmain: u64, modules: &[ModuleInit], pc: u64) -> String {
-    if pc == start {
-        return "nn::init::Start".to_string();
-    }
-    if pc == nnmain {
-        return "nnMain".to_string();
-    }
-    for module in modules {
-        if pc == module.init {
-            return format!("{} DT_INIT", module.name);
-        }
-    }
-    "guest function".to_string()
-}

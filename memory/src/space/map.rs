@@ -34,6 +34,10 @@ impl super::AddressSpace {
         if n == 0 || (dst | src | n) & (PAGE_SIZE - 1) != 0 {
             return Ok(SvcResult::INVALID_ADDRESS);
         }
+        // Reject before copying or changing any mapping bookkeeping.
+        if self.host.pinned_overlap(dst, n) || self.host.pinned_overlap(src, n) {
+            return Ok(SvcResult::INVALID_STATE);
+        }
         if !contains(self.layout.stack.base.get(), self.layout.stack.size, dst, n) {
             return Ok(SvcResult::INVALID_REGION);
         }
@@ -92,6 +96,9 @@ impl super::AddressSpace {
         self.ready()?;
         if n == 0 || (addr | n) & (PAGE_SIZE - 1) != 0 {
             return Ok(SvcResult::INVALID_ADDRESS);
+        }
+        if self.host.pinned_overlap(addr, n) {
+            return Ok(SvcResult::INVALID_STATE);
         }
         if !contains(
             self.layout.alias.base.get(),

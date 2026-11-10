@@ -9,6 +9,4 @@ description = "Discrete RADV replay, command recording, and presentation."
 
 [dependencies]
 ash = "0.38"
-ash-window = "0.13"
-raw-window-handle = "0.6"
-winit = "0.30"
+memory = { path = "../memory" }

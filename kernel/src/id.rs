@@ -76,6 +76,13 @@ pub enum Fault {
     FiberMissing,
     FiberFinished,
     FiberLimit,
+    GuestBreak {
+        reason: u64,
+        info: u64,
+        size: u64,
+        result: Option<u32>,
+        lr: u64,
+    },
     Svc {
         imm: u32,
     },

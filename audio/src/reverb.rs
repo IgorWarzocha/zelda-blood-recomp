@@ -1,10 +1,14 @@
 //! 3D reverb. The mixer calls this for effect kind 5.
 //!
 //! The record layout matches `runtime/audio_reverb.h` (MacNativeGames and Ryujinx.Audio, MIT).
+//! Algorithm attribution and permission are in `effects/LICENSE-MIT`.
 //! Processing does not touch a device or guest memory.
 
 use crate::Error;
 use crate::audren::VOICE_CHANNELS;
+
+mod delay;
+mod network;
 
 /// `Reverb3dParam`. `status` is at byte 72.
 #[repr(C)]
@@ -35,25 +39,32 @@ const _: () = {
     assert!(std::mem::offset_of!(Param, status) == 72);
 };
 
-/// One 3D reverb instance. Delay lines are allocated by [`Reverb3d::create`], which is unimplemented.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// One persistent 3D reverb network, owning its delay storage.
+#[derive(Clone, Debug)]
 pub struct Reverb3d {
-    pub param: Param,
+    param: Param,
+    state: network::Network,
 }
 
 impl Reverb3d {
-    pub const fn create(param: &Param) -> Result<Self, Error> {
-        let _param = param.status;
-        Err(Error::Unimplemented)
+    pub fn create(param: &Param) -> Result<Self, Error> {
+        Ok(Self {
+            param: *param,
+            state: network::Network::new(param)?,
+        })
     }
 
-    pub const fn update(self, param: &Param) -> Result<Self, Error> {
-        let _param = (self.param.channels, param.channels);
-        Err(Error::Unimplemented)
+    pub fn update(&mut self, param: &Param) -> Result<(), Error> {
+        if param.sample_rate != self.param.sample_rate {
+            return Err(Error::Rejected("reverb3d sample rate requires reset"));
+        }
+        self.state.update(param)?;
+        self.param = *param;
+        Ok(())
     }
 
-    pub const fn process(self, frames: i32) -> Result<(), Error> {
-        let _frames = (self.param.sample_rate, frames);
-        Err(Error::Unimplemented)
+    /// `output` preserves the reference's additive surround center channel.
+    pub fn process(&mut self, input: &[f32; 6], output: &mut [f32; 6]) {
+        self.state.process(&self.param, input, output);
     }
 }

@@ -13,21 +13,18 @@ pub(crate) fn answer(regs: &mut Registers) -> Result<(), BootFault> {
     let info_out = regs.x[0];
     let addr = regs.x[2];
     let mut info = active::with_space(|space| space.query(GuestAddr::new(addr)))
-        .map_err(|_| BootFault::Lift { pc: addr })?;
-    let kernel = active::with_rest(|rest| rest.kernel);
-    if kernel.is_null() {
-        return Err(BootFault::Lift { pc: regs.pc });
-    }
-    // SAFETY: the active boot owns the kernel, and the map guard has ended.
-    let view = unsafe { &*kernel }.finish_query(
-        addr,
-        kernel::QueryView {
-            base: info.base.get(),
-            size: info.size,
-            state: info.state as u32,
-            perm: info.perm as u32,
-        },
-    );
+        .map_err(|detail| BootFault::Memory { detail })?;
+    let view = active::with_kernel(|kernel| {
+        Ok(kernel.finish_query(
+            addr,
+            kernel::QueryView {
+                base: info.base.get(),
+                size: info.size,
+                state: info.state as u32,
+                perm: info.perm as u32,
+            },
+        ))
+    })?;
     info.base = GuestAddr::new(view.base);
     info.size = view.size;
     if view.state == memory::MemoryState::Stack as u32 {

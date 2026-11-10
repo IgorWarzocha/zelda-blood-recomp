@@ -1,11 +1,19 @@
-//! Delay, standard reverb, compressor, buffer-mix, and biquad effect records.
+//! Owned delay, standard reverb and compressor DSP, plus effect wire records.
 //!
 //! Layouts follow Ryujinx.Audio (MIT), as checked in `runtime/audio_effects.h`.
-//! The mixer owns aux, limiter, capture, and 3D reverb beside these records.
-//! Nothing here reads guest memory or a device.
+//! DSP is adapted from Ryujinx.Audio/MacNativeGames; see `effects/LICENSE-MIT`.
+//! The mixer owns aux, limiter, capture, and 3D reverb beside these effects.
+//! DSP processing does not read guest memory or a device.
 
 use crate::Error;
 use crate::audren::{EffectKind, MIX_BUSES, VOICE_CHANNELS};
+
+mod compressor;
+mod delay;
+pub(crate) mod lifecycle;
+mod line;
+pub(crate) mod mix;
+mod standard;
 
 /// `status` is at byte 52.
 #[repr(C)]
@@ -120,66 +128,93 @@ const _: () = {
     assert!(size_of::<BiquadV2>() == 40);
 };
 
-/// Delay, standard reverb, or compressor state. Kinds 3, 4, and 9.
-///
-/// Biquad, buffer mix, aux, limiter, and capture stay on the mixer. 3D reverb is [`crate::Reverb3d`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+/// Persistent, owned delay lines and dynamics history. Dropping releases all storage.
+#[derive(Clone, Debug)]
 pub struct EffectDsp {
-    kind: EffectKind,
     revision: u32,
-    channels: u16,
+    state: State,
+}
+
+#[derive(Clone, Debug)]
+enum State {
+    Delay(delay::Delay),
+    Reverb(standard::Reverb),
+    Compressor(compressor::Compressor),
 }
 
 impl EffectDsp {
-    pub const fn delay(param: &DelayParam, revision: u32) -> Result<Self, Error> {
-        let _kept = (param.channels, param.sample_rate, param.status, revision);
-        Err(Error::Unimplemented)
+    pub fn delay(param: &DelayParam, revision: u32) -> Result<Self, Error> {
+        Ok(Self {
+            revision,
+            state: State::Delay(delay::Delay::new(*param)?),
+        })
     }
-
-    pub const fn reverb(param: &ReverbParam, revision: u32) -> Result<Self, Error> {
-        let _kept = (param.channels, param.sample_rate, param.status, revision);
-        Err(Error::Unimplemented)
+    pub fn reverb(param: &ReverbParam, revision: u32) -> Result<Self, Error> {
+        Ok(Self {
+            revision,
+            state: State::Reverb(standard::Reverb::new(*param, revision)?),
+        })
     }
-
-    pub const fn compressor(param: &CompressorParam, revision: u32) -> Result<Self, Error> {
-        let _kept = (param.channels, param.sample_rate, param.status, revision);
-        Err(Error::Unimplemented)
+    pub fn compressor(param: &CompressorParam, revision: u32) -> Result<Self, Error> {
+        Ok(Self {
+            revision,
+            state: State::Compressor(compressor::Compressor::new(*param)?),
+        })
     }
-
-    pub const fn kind(self) -> EffectKind {
-        self.kind
+    pub fn kind(&self) -> EffectKind {
+        match self.state {
+            State::Delay(_) => EffectKind::Delay,
+            State::Reverb(_) => EffectKind::Reverb,
+            State::Compressor(_) => EffectKind::Compressor,
+        }
     }
-
-    pub const fn revision(self) -> u32 {
+    pub const fn revision(&self) -> u32 {
         self.revision
     }
-
-    pub const fn channels(self) -> u16 {
-        self.channels
+    pub fn channels(&self) -> u16 {
+        match &self.state {
+            State::Delay(s) => s.param.channels,
+            State::Reverb(s) => s.param.channels,
+            State::Compressor(s) => s.param.channels,
+        }
     }
-
-    pub const fn update_delay(self, param: &DelayParam) -> Result<Self, Error> {
-        let _kept = (self.kind, self.channels, param.channels);
-        Err(Error::Unimplemented)
+    pub fn update_delay(&mut self, param: &DelayParam) -> Result<(), Error> {
+        match &mut self.state {
+            State::Delay(s) => s.update(*param),
+            _ => Err(Error::Rejected("delay state kind")),
+        }
     }
-
-    pub const fn update_reverb(self, param: &ReverbParam) -> Result<Self, Error> {
-        let _kept = (self.kind, self.channels, param.channels);
-        Err(Error::Unimplemented)
+    pub fn update_reverb(&mut self, param: &ReverbParam) -> Result<(), Error> {
+        match &mut self.state {
+            State::Reverb(s) => s.update(*param),
+            _ => Err(Error::Rejected("reverb state kind")),
+        }
     }
-
-    pub const fn update_compressor(self, param: &CompressorParam) -> Result<Self, Error> {
-        let _kept = (self.kind, self.channels, param.channels);
-        Err(Error::Unimplemented)
+    pub fn update_compressor(&mut self, param: &CompressorParam) -> Result<(), Error> {
+        match &mut self.state {
+            State::Compressor(s) => s.update(*param),
+            _ => Err(Error::Rejected("compressor state kind")),
+        }
     }
-
-    pub const fn process(self, frames: i32) -> Result<(), Error> {
-        let _frames = (self.kind, frames);
-        Err(Error::Unimplemented)
+    pub fn process(&mut self, input: &[f32; 6]) -> [f32; 6] {
+        match &mut self.state {
+            State::Delay(s) => s.process(input),
+            State::Reverb(s) => s.process(input),
+            State::Compressor(s) => s.process(input),
+        }
     }
-
-    pub const fn statistics(self, bytes: u32) -> Result<(), Error> {
-        let _bytes = (self.kind, bytes);
-        Err(Error::Unimplemented)
+    pub fn begin_frame(&mut self) {
+        if let State::Compressor(s) = &mut self.state {
+            s.begin_frame();
+        }
     }
+    pub fn statistics(&self, output: &mut [u8]) {
+        if let State::Compressor(s) = &self.state {
+            s.statistics(output);
+        }
+    }
+}
+
+fn channel_ok(n: u16, max: u16) -> bool {
+    matches!(n, 1 | 2 | 4 | 6) && max >= n
 }

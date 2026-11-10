@@ -19,12 +19,18 @@ pub mod map;
 pub mod motion;
 pub mod sample;
 mod script;
+pub mod sdk;
 pub mod text;
 mod view;
 mod wake;
 pub mod window;
 
 pub use envset::set as set_live;
+
+/// Current focus policy, including the player's live profile/menu override.
+pub fn assume_focus() -> bool {
+    envset::boolean("ASSUME_FOCUS")
+}
 pub use keyboard::{CursorHold, HostEvent, KeyboardMouse, MouseButton, MouseCounts, Scancode};
 pub use map::{
     Action, BINDING_MAX, ChordLatch, InputMap, KEY_COUNT, KeyBinding, KeyId, NpadButtons,

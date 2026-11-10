@@ -5,17 +5,19 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 license = "GPL-3.0-or-later"
-description = "Diagnoses startup from prepared ExeFS, RomFS, and FSR 4.1.1 assets."
+description = "Native compiled guest host with Rust services and Vulkan rendering."
 
 [dependencies]
 cpu = { path = "../cpu" }
+compiled-guest = { path = "../compiled-guest" }
+audio = { path = "../audio" }
 fs = { path = "../fs" }
-fsr = { path = "../fsr" }
-guest-fn = { path = "../guest-fn" }
 host-cb = { path = "../host-cb" }
 ipc = { path = "../ipc" }
+input = { path = "../input" }
 kernel = { path = "../kernel" }
 lifter = { path = "../lifter" }
 memory = { path = "../memory" }
+nvn = { path = "../nvn" }
 player = { path = "../player" }
 rt-module = { path = "../rt-module" }

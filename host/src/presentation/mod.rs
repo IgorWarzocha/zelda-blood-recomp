@@ -1,0 +1,53 @@
+//! Player UI hooks for the native guest's real present path.
+
+mod focus;
+mod vsync;
+
+use std::path::Path;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use crate::fault::BootFault;
+
+pub(crate) use focus::bind_system;
+pub(crate) use vsync::{Vsync, event_id};
+
+pub(crate) fn install(profile: &Path, fsr_assets: &Path) -> Result<(), BootFault> {
+    let _ = now_ns();
+    player::install(profile, fsr_assets).map_err(|error| BootFault::Media {
+        detail: error.to_string(),
+    })
+}
+
+pub(crate) fn before() -> Result<Option<nvn::native::PresentOverlay>, String> {
+    focus::check()?;
+    player::prepare_frame()
+        .map(|frame| {
+            frame.map(|frame| nvn::native::PresentOverlay {
+                width: frame.width,
+                height: frame.height,
+                rgba: frame.rgba,
+            })
+        })
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn after(timings: nvn::native::PresentTimings) -> Result<(), String> {
+    player::presented(player::PresentSample {
+        now_ns: now_ns(),
+        acquire_ns: timings.acquire_ns,
+        gpu_ns: timings.gpu_ns,
+        present_ns: timings.present_ns,
+        replay_ns: timings.replay_ns,
+    })
+    .map_err(|error| error.to_string())
+}
+
+fn now_ns() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_nanos()
+        .min(u64::MAX as u128) as u64
+}

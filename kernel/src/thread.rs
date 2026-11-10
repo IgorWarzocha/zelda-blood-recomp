@@ -182,11 +182,31 @@ impl ThreadSet {
     }
 
     pub fn get(&self, id: ThreadId) -> Option<&GuestThread> {
-        self.threads.iter().find(|thread| thread.id == id)
+        self.threads.get(self.index_of(id)?)
     }
 
     pub fn get_mut(&mut self, id: ThreadId) -> Option<&mut GuestThread> {
-        self.threads.iter_mut().find(|thread| thread.id == id)
+        let index = self.index_of(id)?;
+        self.threads.get_mut(index)
+    }
+
+    fn index_of(&self, id: ThreadId) -> Option<usize> {
+        // IDs follow append order until reaping shifts records. Validate the
+        // direct slot; a shifted record still uses the original ID search.
+        if let Some(index) = id
+            .raw()
+            .checked_sub(crate::id::FIRST_THREAD_ID)
+            .and_then(|index| usize::try_from(index).ok())
+        {
+            if self
+                .threads
+                .get(index)
+                .is_some_and(|thread| thread.id == id)
+            {
+                return Some(index);
+            }
+        }
+        self.threads.iter().position(|thread| thread.id == id)
     }
 
     pub(crate) fn insert(&mut self, thread: GuestThread) {

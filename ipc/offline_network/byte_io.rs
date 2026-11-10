@@ -1,4 +1,4 @@
-use super::{Errno, GuestMut, GuestRef, IoResult, Network, open_slot, store_errno};
+use super::{Errno, GuestMut, GuestRef, IoResult, Network};
 
 impl Network {
     /// SDK `Read` returns 0 for a zero length before it checks the descriptor.
@@ -57,44 +57,13 @@ impl Network {
 
     /// `Some` adds that value. `None` reads. `Ok` is the value moved.
     pub(crate) fn transfer(&self, fd: i32, write: Option<u64>) -> Result<u64, IoResult> {
-        if write == Some(u64::MAX) {
-            return Err(self.fail_errno(Errno::Inval));
-        }
+        let operation = self.begin_transfer(fd, write);
         let mut state = self.lock();
-        let generation = open_slot(&state, fd)
-            .map(|slot| state.fds[slot].generation)
-            .unwrap_or(0);
         loop {
-            let Some(slot) = open_slot(&state, fd) else {
-                return Err(store_errno(&mut state, Errno::Badf));
-            };
-            if state.fds[slot].generation != generation || !state.fds[slot].open {
-                return Err(store_errno(&mut state, Errno::Badf));
-            }
-            let counter = state.fds[slot].counter;
-            let can = match write {
-                Some(value) => value <= (u64::MAX - 1).saturating_sub(counter),
-                None => counter != 0,
-            };
-            if can {
-                let moved = if let Some(value) = write {
-                    state.fds[slot].counter = counter + value;
-                    value
-                } else {
-                    let taken = if state.fds[slot].semaphore {
-                        1
-                    } else {
-                        counter
-                    };
-                    state.fds[slot].counter = counter - taken;
-                    taken
-                };
+            if let Some(moved) = operation.step(&mut state)? {
                 drop(state);
                 self.changed.notify_all();
                 return Ok(moved);
-            }
-            if state.fds[slot].flags & super::NONBLOCK != 0 {
-                return Err(store_errno(&mut state, Errno::Again));
             }
             state = self
                 .changed

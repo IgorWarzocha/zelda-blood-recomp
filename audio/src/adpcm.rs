@@ -25,7 +25,8 @@ pub fn sample(
 ) -> Result<f32, Error> {
     let mut coef = [0i16; 16];
     {
-        let bytes = memory.read(extra, 32)?;
+        let mut bytes = [0; 32];
+        memory.read_into(extra, &mut bytes)?;
         for (slot, chunk) in coef.iter_mut().zip(bytes.chunks_exact(2)) {
             *slot = i16::from_le_bytes([chunk[0], chunk[1]]);
         }
@@ -33,7 +34,8 @@ pub fn sample(
     if cursor.buffer != buffer_index as i32 || cursor.at > index + 1 {
         cursor.buffer = buffer_index as i32;
         if buffer.context_address != 0 && buffer.context_size >= 6 {
-            let context = memory.read(buffer.context_address, 6)?;
+            let mut context = [0; 6];
+            memory.read_into(buffer.context_address, &mut context)?;
             cursor.h1 = i16::from_le_bytes([context[2], context[3]]);
             cursor.h2 = i16::from_le_bytes([context[4], context[5]]);
             cursor.at = buffer.start as u64;
@@ -45,26 +47,30 @@ pub fn sample(
             cursor.at = index;
         }
     }
-    let wave = memory.read(buffer.address, buffer.size as usize)?.to_vec();
     while cursor.at <= index {
         let at = cursor.at;
-        decode_one(cursor, &wave, &coef, at);
+        let offset = (at / 14) * 8;
+        if offset.checked_add(8).is_none_or(|end| end > buffer.size) {
+            return Err(Error::Rejected("ADPCM sample outside wave buffer"));
+        }
+        let address = buffer
+            .address
+            .checked_add(offset)
+            .ok_or(Error::Rejected("ADPCM wave address wraps"))?;
+        let mut frame = [0; 8];
+        memory.read_into(address, &mut frame)?;
+        decode_one(cursor, &frame, &coef, at % 14);
         cursor.at += 1;
     }
     Ok(cursor.h1 as f32 / 32768.0)
 }
 
 fn decode_one(cursor: &mut Cursor, data: &[u8], coef: &[i16], index: u64) {
-    let frame = index / 14;
     let nibble = index % 14;
-    if (frame + 1) * 8 > data.len() as u64 {
-        return;
-    }
-    let at = (frame * 8) as usize;
-    let predictor = data[at];
+    let predictor = data[0];
     let scale = 1i32 << (predictor & 15);
     let which = ((predictor >> 4) & 7) as usize;
-    let packed = data[at + 1 + nibble as usize / 2];
+    let packed = data[1 + nibble as usize / 2];
     let shift = if nibble & 1 == 1 { 0 } else { 4 };
     let mut code = ((packed >> shift) & 15) as i32;
     if code >= 8 {

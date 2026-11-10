@@ -89,6 +89,10 @@ pub struct Engine {
     live: bool,
 }
 
+// SAFETY: owns the libvpx context. Registry access is serialized and no borrowed
+// codec image survives decode(), so transferring ownership between threads is safe.
+unsafe impl Send for Engine {}
+
 impl Engine {
     pub fn open(width: u32, height: u32, threads: u32) -> Result<Self, Error> {
         let mut engine = Self {

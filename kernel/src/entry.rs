@@ -96,5 +96,13 @@ impl crate::Kernel {
         }
         thread.prefix.host_depth -= 1;
         thread.in_svc = false;
+        if thread.prefix.host_depth == 0 && thread.prefix.preempt != 0 {
+            let waiters: Vec<_> = self.cores.wait.iter().copied()
+                .filter(|waiter| self.threads.get(*waiter).is_some_and(|t| t.target == Some(id)))
+                .collect();
+            for waiter in waiters {
+                self.native_wake(waiter);
+            }
+        }
     }
 }

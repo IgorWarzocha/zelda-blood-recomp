@@ -1,6 +1,5 @@
 //! FPS and the fuller frame-time lines from [`diag::perf::Timing`].
 
-use diag::HostNanos;
 use diag::perf::{FrameSummary, Overlay, Timing};
 
 pub fn text(timing: &Timing, window: &WindowRate) -> String {
@@ -16,16 +15,17 @@ pub struct WindowRate {
     pub line: String,
     frames: u32,
     span_ns: u64,
-    last_ns: u64,
+    last_ns: Option<u64>,
 }
 
 impl WindowRate {
     pub fn push(&mut self, now_ns: u64) {
-        if self.last_ns == 0 || now_ns.saturating_sub(self.last_ns) > 2_000_000_000 {
+        let interval = self.last_ns.map(|last| now_ns.saturating_sub(last));
+        if interval.is_none_or(|interval| interval > 2_000_000_000) {
             self.frames = 0;
             self.span_ns = 0;
         } else {
-            self.span_ns = self.span_ns.saturating_add(now_ns - self.last_ns);
+            self.span_ns = self.span_ns.saturating_add(interval.unwrap_or(0));
             self.frames = self.frames.saturating_add(1);
             if self.span_ns >= 500_000_000 {
                 let fps = self.frames as f64 * 1e9 / self.span_ns as f64;
@@ -34,7 +34,7 @@ impl WindowRate {
                 self.span_ns = 0;
             }
         }
-        self.last_ns = now_ns;
+        self.last_ns = Some(now_ns);
     }
 }
 
@@ -67,9 +67,12 @@ pub fn worst_lines(summary: &FrameSummary) -> Vec<String> {
         .flatten()
         .map(|frame| {
             format!(
-                "frametime:   worst frame {}: {:.1} ms",
+                "frametime:   worst frame {}: {:.1} ms, acquire+present {:.1} ms, GPU wait {:.1} ms, replay {:.1} ms",
                 frame.frame.get(),
-                frame.interval.get() as f64 / 1e6
+                frame.interval.get() as f64 / 1e6,
+                frame.waits[diag::perf::WaitKind::Pace.index()].get() as f64 / 1e6,
+                frame.waits[diag::perf::WaitKind::Fence.index()].get() as f64 / 1e6,
+                frame.replay.get() as f64 / 1e6
             )
         })
         .collect()
@@ -81,8 +84,4 @@ pub fn overlay_mode(value: &str) -> Overlay {
         "full" => Overlay::Full,
         _ => Overlay::Off,
     }
-}
-
-pub fn zero_waits() -> [HostNanos; diag::perf::WAIT_KINDS] {
-    [HostNanos::new(0); diag::perf::WAIT_KINDS]
 }

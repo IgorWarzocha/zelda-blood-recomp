@@ -75,6 +75,7 @@ pub fn value(name: &str) -> String {
     }
     match bare(name).as_str() {
         "FULLSCREEN" => "0",
+        "ASSUME_FOCUS" => "1",
         "WINDOW_SIZE" => "1920x1080",
         "MOTION" => "1",
         "RUMBLE_TRIGGERS" => "0",

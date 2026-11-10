@@ -12,6 +12,8 @@ mod hipc;
 mod message;
 mod name;
 mod result;
+mod runtime;
+mod service;
 mod session;
 mod store;
 
@@ -31,6 +33,7 @@ pub use message::{
 };
 pub use name::{PORT_NAME_LEN, SERVICE_NAME_LEN, SM_PORT, ServiceName};
 pub use result::ResultCode;
+pub use service::{Service, ServiceContext, ServiceFactory};
 pub use session::{
     DOMAIN_OBJECTS, Handler, SVC_CONNECT_TO_NAMED_PORT, SVC_CREATE_TRANSFER_MEMORY,
     SVC_SEND_SYNC_REQUEST, SVC_SEND_SYNC_REQUEST_WITH_USER_BUFFER, Session, TransferMemory,

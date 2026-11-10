@@ -9,8 +9,7 @@ const WAIT_NS: u64 = 5_000_000_000;
 pub(super) struct Timeline {
     pub(super) semaphore: vk::Semaphore,
     pub(super) acquire: vk::Semaphore,
-    pub(super) ready: vk::Semaphore,
-    pub(super) signaled: u64,
+    pub(super) signaled: std::sync::atomic::AtomicU64,
 }
 
 impl Timeline {
@@ -28,59 +27,58 @@ impl Timeline {
                 return Err(err);
             }
         };
-        let ready = match binary(device) {
-            Ok(semaphore) => semaphore,
-            Err(err) => {
-                unsafe {
-                    device.destroy_semaphore(acquire, None);
-                    device.destroy_semaphore(semaphore, None);
-                }
-                return Err(err);
-            }
-        };
         Ok(Self {
             semaphore,
             acquire,
-            ready,
-            signaled: 0,
+            signaled: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
-    pub(super) fn value(&mut self, requested: u64) -> u64 {
-        let value = requested.max(self.signaled.saturating_add(1));
-        self.signaled = value;
+    pub(super) fn value(&self, requested: u64) -> u64 {
+        let old = self.signaled.load(std::sync::atomic::Ordering::Relaxed);
+        let value = requested.max(old.saturating_add(1));
+        self.signaled
+            .store(value, std::sync::atomic::Ordering::Relaxed);
         value
     }
 
-    pub(super) fn submit(
+    /// Queue acceptance only. A timeline value is not completion evidence.
+    pub(super) fn enqueue(
         &self,
         device: &ash::Device,
         queue: vk::Queue,
-        command: vk::CommandBuffer,
+        commands: &[vk::CommandBuffer],
         value: u64,
         wait_acquire: bool,
-        signal_ready: bool,
+        signal_ready: Option<vk::Semaphore>,
     ) -> Result<(), Error> {
-        let fence = unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }
-            .map_err(sync_err)?;
-        let result = submit_fence(
+        submit_fence(
             device,
             queue,
-            command,
+            commands,
             self,
             value,
             wait_acquire,
             signal_ready,
-            fence,
-        );
-        let waited = result.and_then(|_| wait(device, fence, self.semaphore, value));
-        unsafe { device.destroy_fence(fence, None) };
-        waited
+            vk::Fence::null(),
+        )
+    }
+
+    pub(super) fn completed(&self, device: &ash::Device) -> Result<u64, Error> {
+        unsafe { device.get_semaphore_counter_value(self.semaphore) }.map_err(fence_err)
+    }
+
+    pub(super) fn wait_value(&self, device: &ash::Device, value: u64) -> Result<(), Error> {
+        let semaphores = [self.semaphore];
+        let values = [value];
+        let info = vk::SemaphoreWaitInfo::default()
+            .semaphores(&semaphores)
+            .values(&values);
+        unsafe { device.wait_semaphores(&info, WAIT_NS) }.map_err(fence_err)
     }
 
     pub(super) fn destroy(&self, device: &ash::Device) {
         unsafe {
-            device.destroy_semaphore(self.ready, None);
             device.destroy_semaphore(self.acquire, None);
             device.destroy_semaphore(self.semaphore, None);
         }
@@ -94,14 +92,17 @@ fn binary(device: &ash::Device) -> Result<vk::Semaphore, Error> {
 fn submit_fence(
     device: &ash::Device,
     queue: vk::Queue,
-    command: vk::CommandBuffer,
+    commands: &[vk::CommandBuffer],
     timeline: &Timeline,
     value: u64,
     wait_acquire: bool,
-    signal_ready: bool,
+    signal_ready: Option<vk::Semaphore>,
     fence: vk::Fence,
 ) -> Result<(), Error> {
-    let command_info = vk::CommandBufferSubmitInfo::default().command_buffer(command);
+    let commands: Vec<_> = commands
+        .iter()
+        .map(|&command| vk::CommandBufferSubmitInfo::default().command_buffer(command))
+        .collect();
     let wait = vk::SemaphoreSubmitInfo::default()
         .semaphore(timeline.acquire)
         .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS);
@@ -111,17 +112,16 @@ fn submit_fence(
             .value(value)
             .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
     ];
-    if signal_ready {
+    if let Some(ready) = signal_ready {
         signals.push(
             vk::SemaphoreSubmitInfo::default()
-                .semaphore(timeline.ready)
+                .semaphore(ready)
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
         );
     }
     let mut info = vk::SubmitInfo2::default().signal_semaphore_infos(&signals);
     let waits = [wait];
-    let commands = [command_info];
-    if command != vk::CommandBuffer::null() {
+    if !commands.is_empty() {
         info = info.command_buffer_infos(&commands);
     }
     if wait_acquire {
@@ -131,20 +131,6 @@ fn submit_fence(
         eprintln!("vk submit: {result:?}");
         Error::Submit
     })
-}
-
-fn wait(
-    device: &ash::Device,
-    fence: vk::Fence,
-    timeline: vk::Semaphore,
-    value: u64,
-) -> Result<(), Error> {
-    unsafe { device.wait_for_fences(std::slice::from_ref(&fence), true, WAIT_NS) }
-        .map_err(fence_err)?;
-    let wait = vk::SemaphoreWaitInfo::default()
-        .semaphores(std::slice::from_ref(&timeline))
-        .values(std::slice::from_ref(&value));
-    unsafe { device.wait_semaphores(&wait, WAIT_NS) }.map_err(fence_err)
 }
 
 fn sync_err(result: vk::Result) -> Error {

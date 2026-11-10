@@ -19,7 +19,7 @@ pub enum RendererPhase {
 ///
 /// `request_update`, `start`, and `stop` take the renderer lock in the C service.
 /// Mixer calls other than open, close, and set-running run while that lock is held.
-/// This scaffold does not start the thread or take a lock.
+/// [`crate::runtime::Runtime`] owns the lock and render thread for service use.
 #[derive(Clone, Debug)]
 pub struct Renderer {
     pub parameter: Parameter,
@@ -127,9 +127,9 @@ impl Renderer {
         &mut self,
         input: &[u8],
         output: &mut [u8],
-        performance: &[u8],
+        performance_size: usize,
     ) -> Result<(), Error> {
-        super::update::apply(self, input, output, performance)
+        super::update::apply(self, input, output, performance_size)
     }
 
     pub fn start(&mut self) -> Result<(), Error> {

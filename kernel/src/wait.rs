@@ -55,6 +55,7 @@ impl crate::Kernel {
         if self.thread(id)?.phase != Phase::Blocked {
             return Ok(());
         }
+        self.native_wake(id);
         let waker = self
             .acting
             .and_then(|actor| self.threads.get(actor).map(|thread| thread.handle.raw()))

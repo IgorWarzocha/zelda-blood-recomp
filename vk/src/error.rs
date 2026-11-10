@@ -1,6 +1,10 @@
 /// Recoverable replay, record, and completion failures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
+    /// Guest work cannot be represented by the connected renderer yet.
+    Unsupported,
+    /// Linear RGBA capture only accepts explicit eight-bit RGBA/BGRA formats.
+    ReadbackFormat { format: i32 },
     /// The backend has shut down.
     ShutDown,
     /// A recorder or queue call does not match its phase.
@@ -37,6 +41,6 @@ pub enum Error {
     Fence,
     /// A presentable surface or swapchain is missing.
     Surface,
-    /// Queue presentation failed.
-    Present,
+    /// A presentation operation failed; preserve its exact Vulkan result.
+    Present { stage: &'static str, result: i32 },
 }

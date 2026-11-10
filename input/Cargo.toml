@@ -11,4 +11,5 @@ description = "Switch pad, bindings, SDL keyboard and cursor, six-axis fusion, a
 path = "mod.rs"
 
 [dependencies]
+memory = { path = "../memory" }
 sdl3-sys = "0.7"

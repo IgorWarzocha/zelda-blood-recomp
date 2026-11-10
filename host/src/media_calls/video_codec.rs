@@ -1,0 +1,248 @@
+use audio::codec::{Kind, NOT_READY, Packet, Registry};
+
+use super::video::{arg, blocking, fault, read, result, run, state, write};
+use super::video_audit::Phase;
+use super::video_events::{event_for, signal, wake_ready};
+
+pub(super) extern "C" fn video_initialize(cpu: *mut cpu::Cpu) {
+    run(cpu, |_| {
+        state(|state| {
+            state.initialized = true;
+            Ok(0)
+        })
+    });
+}
+
+pub(super) extern "C" fn video_finalize(cpu: *mut cpu::Cpu) {
+    run(cpu, |cpu| {
+        blocking(cpu, || {
+            state(|state| {
+                state.decoders = Registry::new();
+                state.waiters.clear();
+                state.initialized = false;
+                Ok(0)
+            })
+        })
+    });
+}
+
+pub(super) extern "C" fn initialize_av1(cpu: *mut cpu::Cpu) {
+    run(cpu, |cpu| {
+        if arg(cpu, 9)? as u32 != 1 {
+            return Err(fault(
+                "codec: unsupported AV1 output mode (requires NV12 buffer mode)",
+            ));
+        }
+        let (key, width, height) = (cpu.x[0], cpu.x[4] as u16, cpu.x[5] as u16);
+        blocking(cpu, || {
+            state(|state| {
+                if !state.initialized {
+                    return Err(fault("codec: InitializeAv1Decoder before video Initialize"));
+                }
+                state
+                    .decoders
+                    .initialize(key, Kind::Av1, width, height)
+                    .map_err(fault)?;
+                let token = state.decoders.get(key).map_err(fault)?.fence(0);
+                state
+                    .waiters
+                    .retain(|pending, _| pending & 0xffffff00 != token & 0xffffff00);
+                Ok(0)
+            })
+        })
+    });
+}
+
+pub(super) extern "C" fn finalize(cpu: *mut cpu::Cpu) {
+    run(cpu, |cpu| {
+        let key = cpu.x[0];
+        blocking(cpu, || {
+            state(|state| {
+                let index = state
+                    .decoders
+                    .decoders
+                    .iter()
+                    .position(|decoder| decoder.as_ref().is_some_and(|decoder| decoder.key == key))
+                    .ok_or_else(|| fault("codec: unknown decoder"))?;
+                state
+                    .waiters
+                    .retain(|token, _| ((token >> 8) & 0xff) as usize != index);
+                state.decoders.finalize(key).map_err(fault)?;
+                Ok(0)
+            })
+        })
+    });
+}
+
+pub(super) extern "C" fn flush(cpu: *mut cpu::Cpu) {
+    run(cpu, |cpu| {
+        let key = cpu.x[0];
+        blocking(cpu, || {
+            state(|state| {
+                // Completed pictures and their fences survive flush until the guest releases them.
+                result(state.decoders.get_mut(key).map_err(fault)?.flush())
+            })
+        })
+    });
+}
+
+pub(super) extern "C" fn start_stop(cpu: *mut cpu::Cpu) {
+    run(cpu, |cpu| {
+        state(|state| {
+            // Decoding is demand-driven inside Submit/Acquire; there is no codec worker to suspend.
+            state.decoders.get(cpu.x[0]).map_err(fault)?;
+            Ok(0)
+        })
+    });
+}
+
+pub(super) extern "C" fn register(cpu: *mut cpu::Cpu) {
+    run(cpu, |cpu| {
+        state(|state| {
+            if !state.pools.contains(&cpu.x[2]) {
+                return Err(fault("codec: register uses an uninitialized image pool"));
+            }
+            let decoder = state.decoders.get_mut(cpu.x[0]).map_err(fault)?;
+            decoder.register(cpu.x[1] as u32, cpu.x[2]).map_err(fault)?;
+            state.waiters.remove(&decoder.fence(cpu.x[1] as u32));
+            Ok(0)
+        })
+    });
+}
+
+pub(super) extern "C" fn ready(cpu: *mut cpu::Cpu) {
+    run(cpu, |cpu| {
+        let key = cpu.x[0];
+        let ready = state(|state| {
+            state
+                .decoders
+                .get(key)
+                .map(|decoder| decoder.can_submit())
+                .map_err(fault)
+        })?;
+        let (address, event) = event_for(cpu, key)?;
+        if ready {
+            signal(event)?;
+        }
+        Ok(address)
+    });
+}
+
+pub(super) extern "C" fn submit(cpu: *mut cpu::Cpu) {
+    run(cpu, |cpu| {
+        let (out, key, address, size, pts, end) = (
+            cpu.x[0],
+            cpu.x[1],
+            cpu.x[2],
+            cpu.x[3],
+            cpu.x[4] as i64,
+            cpu.x[5] & 1 != 0,
+        );
+        let size = usize::try_from(size).map_err(|_| fault("codec: packet size overflows host"))?;
+        if size > 64 * 1024 * 1024 {
+            return Err(fault("codec: packet exceeds 64 MiB limit"));
+        }
+        let data = if size != 0 {
+            read(address, size)?
+        } else {
+            Vec::new()
+        };
+        let (submitted, sequence, wakes) = blocking(cpu, || {
+            state(|state| {
+                let decoder = state.decoders.get_mut(key).map_err(fault)?;
+                // Packet guest-memory read and state/scheduler waits are outside this interval.
+                let timing = state
+                    .audit
+                    .as_mut()
+                    .and_then(|audit| audit.begin(Phase::Submit, key));
+                let submitted = decoder.submit(Packet {
+                    pts_ns: pts,
+                    end_of_stream: end,
+                    data,
+                });
+                let elapsed = timing.map(|started| started.elapsed());
+                if let (Some(audit), Some(elapsed)) = (&mut state.audit, elapsed) {
+                    audit.codec(
+                        Phase::Submit,
+                        elapsed,
+                        decoder,
+                        Some((size, pts, end)),
+                        None,
+                        &submitted,
+                    )?;
+                }
+                let sequence = decoder.sequence();
+                Ok((submitted, sequence, wake_ready(state)))
+            })
+        })?;
+        let code = result(submitted)?;
+        if code == 0 && out != 0 {
+            write(out, &u64::from(sequence).to_le_bytes())?;
+        }
+        for event in wakes {
+            signal(event)?;
+        }
+        Ok(code)
+    });
+}
+
+pub(super) extern "C" fn acquire(cpu: *mut cpu::Cpu) {
+    run(cpu, |cpu| {
+        let (out, fence, key) = (cpu.x[0], cpu.x[1], cpu.x[2]);
+        let (acquired, wakes) = blocking(cpu, || {
+            state(|state| {
+                let decoder = state.decoders.get_mut(key).map_err(fault)?;
+                let timing = state
+                    .audit
+                    .as_mut()
+                    .and_then(|audit| audit.begin(Phase::Acquire, key));
+                let acquired = decoder.acquire();
+                let elapsed = timing.map(|started| started.elapsed());
+                if let (Some(audit), Some(elapsed)) = (&mut state.audit, elapsed) {
+                    audit.codec(
+                        Phase::Acquire,
+                        elapsed,
+                        decoder,
+                        None,
+                        acquired.as_ref().ok().copied(),
+                        &acquired,
+                    )?;
+                }
+                let acquired = acquired.map(|index| (index, decoder.fence(index)));
+                if let Ok((_, token)) = acquired {
+                    state.waiters.remove(&token);
+                }
+                Ok((acquired, wake_ready(state)))
+            })
+        })?;
+        let (index, token) = match acquired {
+            Ok(value) => value,
+            Err(audio::Error::NotReady) => return Ok(u64::from(NOT_READY)),
+            Err(error) => return Err(fault(error)),
+        };
+        write(out, &index.to_le_bytes())?;
+        if fence != 0 {
+            write(fence, &token.to_le_bytes())?;
+        }
+        for event in wakes {
+            signal(event)?;
+        }
+        let (_, ready) = event_for(cpu, key)?;
+        signal(ready)?;
+        Ok(0)
+    });
+}
+
+pub(super) extern "C" fn release(cpu: *mut cpu::Cpu) {
+    run(cpu, |cpu| {
+        state(|state| {
+            result(
+                state
+                    .decoders
+                    .get_mut(cpu.x[0])
+                    .map_err(fault)?
+                    .release(cpu.x[1] as u32),
+            )
+        })
+    });
+}

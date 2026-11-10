@@ -1,5 +1,6 @@
 //! `nn::time` service replies: ready flag, current time, and snapshot spans.
 
+use std::io::Read;
 use std::sync::Mutex;
 
 use super::calendar::{pack_calendar, posix_from_utc, utc_calendar};
@@ -22,10 +23,10 @@ impl Time {
         }
     }
 
-    pub fn initialize(&mut self) -> ResultCode {
-        self.ensure_source();
+    pub fn initialize(&mut self) -> Result<ResultCode, Error> {
+        self.ensure_source()?;
         self.ready = true;
-        ResultCode::OK
+        Ok(ResultCode::OK)
     }
 
     pub fn finalize(&mut self) -> ResultCode {
@@ -37,28 +38,24 @@ impl Time {
         u64::from(self.ready)
     }
 
-    pub fn source_id(&self) -> [u8; 16] {
+    pub fn source_id(&self) -> Result<[u8; 16], Error> {
         self.ensure_source()
     }
 
-    fn ensure_source(&self) -> [u8; 16] {
+    fn ensure_source(&self) -> Result<[u8; 16], Error> {
         let mut slot = self
             .source
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+            .map_err(|_| Error::Fatal("time: source lock poisoned"))?;
         if let Some(id) = *slot {
-            return id;
+            return Ok(id);
         }
         let mut id = [0u8; 16];
-        if let Ok(bytes) = std::fs::read("/dev/urandom") {
-            let n = bytes.len().min(16);
-            id[..n].copy_from_slice(&bytes[..n]);
-        }
-        if id == [0; 16] {
-            id[0] = 1;
-        }
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut file| file.read_exact(&mut id))
+            .map_err(|_| Error::Fatal("time: source id"))?;
         *slot = Some(id);
-        id
+        Ok(id)
     }
 
     pub fn current_time(&self, out: Option<&mut i64>, unix_s: i64) -> ResultCode {
@@ -105,7 +102,15 @@ impl Time {
         if earlier.steady.source != later.steady.source {
             return TIME_SOURCE_MISMATCH;
         }
-        *out = (later.steady.value - earlier.steady.value) * 1_000_000_000;
+        let Some(span) = later
+            .steady
+            .value
+            .checked_sub(earlier.steady.value)
+            .and_then(|seconds| seconds.checked_mul(1_000_000_000))
+        else {
+            return TIME_INVALID;
+        };
+        *out = span;
         ResultCode::OK
     }
 
@@ -122,6 +127,13 @@ impl Time {
         if earlier.user.point.source != later.user.point.source {
             return Ok(0);
         }
-        Ok((later.user.offset - earlier.user.offset) * 1_000_000_000)
+        later
+            .user
+            .offset
+            .checked_sub(earlier.user.offset)
+            .and_then(|seconds| seconds.checked_mul(1_000_000_000))
+            .ok_or(Error::Fatal(
+                "time: user clock difference overflows TimeSpan",
+            ))
     }
 }

@@ -8,6 +8,7 @@ mod bind;
 mod buffer;
 mod inline;
 mod memory;
+mod mode;
 mod push;
 
 pub use buffer::CommandBuffer;

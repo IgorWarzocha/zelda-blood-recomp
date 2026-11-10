@@ -8,6 +8,7 @@
 
 mod address;
 mod away;
+mod buffer;
 mod close;
 pub mod core;
 mod coresched;
@@ -22,6 +23,7 @@ pub mod id;
 mod life;
 mod lock;
 mod lookup;
+mod native;
 mod object_id;
 mod phase;
 mod preempt;
@@ -69,6 +71,7 @@ pub struct Kernel {
     pub fibers: FiberTable,
     pub(crate) words: guestmem::GuestWords,
     pub(crate) now_ns: u64,
+    pub(crate) native_wakes: Vec<ThreadId>,
     pub(crate) seq: u64,
     pub(crate) acting: Option<ThreadId>,
     pub(crate) host_track: bool,
@@ -95,6 +98,7 @@ impl Kernel {
             fibers: FiberTable::new(),
             words: guestmem::GuestWords::new(space),
             now_ns: 0,
+            native_wakes: Vec::new(),
             seq: 0,
             acting: None,
             host_track: false,

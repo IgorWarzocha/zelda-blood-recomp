@@ -1,43 +1,43 @@
-//! RomFS and the FSR 4.1.1 device opened before guest entry.
-//!
-//! The asset directory is the upscaler. A settings flag does not choose it.
+//! Real content and a separate persistent profile for the Rust runtime.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crate::error::Error;
 
-/// Display size the launch builds. This selects the `t1080_m0` asset set.
-const OUTPUT_WIDTH: u32 = 1920;
-const OUTPUT_HEIGHT: u32 = 1080;
-
 pub struct Ready {
-    rom: fs::romfs::RomFs,
-    fsr: fsr::Upscaler,
+    pub files: Arc<Mutex<fs::FileSystem>>,
+    pub system: Arc<Mutex<crate::system_calls::State>>,
+    pub fsr_assets: PathBuf,
+    rom_files: u64,
 }
 
 impl Ready {
-    pub fn open(romfs: &Path, assets: &Path) -> Result<Self, Error> {
+    pub fn open(romfs: &Path, assets: &Path, profile: &Path) -> Result<Self, Error> {
         let rom = fs::romfs::RomFs::open_prepared(romfs).map_err(Error::RomFs)?;
-        let mut fsr = fsr::Upscaler::open().map_err(Error::Fsr)?;
-        fsr.build(&fsr::Request {
-            assets: assets.to_path_buf(),
-            ultra_performance: false,
-            output_width: OUTPUT_WIDTH,
-            output_height: OUTPUT_HEIGHT,
+        let rom_files = rom.file_count();
+        let account = ipc::system::Account::load(profile)
+            .map_err(|detail| Error::Boot(crate::fault::BootFault::Ipc { detail }))?;
+        let uid = account.uid();
+        let mut host = fs::host::HostFs::default();
+        host.set_profile(profile)
+            .map_err(|err| Error::Report(format!("profile: {err:?}")))?;
+        host.set_account(fs::AccountUid {
+            low: uid.lo,
+            high: uid.hi,
         })
-        .map_err(Error::Fsr)?;
-        Ok(Self { rom, fsr })
+        .map_err(|err| Error::Report(format!("profile account: {err:?}")))?;
+        let mut system = crate::system_calls::State::new(account);
+        system.set_font_dir(romfs);
+        Ok(Self {
+            files: Arc::new(Mutex::new(fs::FileSystem::new(rom, host))),
+            system: Arc::new(Mutex::new(system)),
+            fsr_assets: assets.to_path_buf(),
+            rom_files,
+        })
     }
 
     pub fn rom_files(&self) -> u64 {
-        self.rom.file_count()
-    }
-
-    pub fn device(&self) -> &str {
-        self.fsr.device_name()
-    }
-
-    pub fn asset_set(&self) -> String {
-        fsr::asset_set(OUTPUT_WIDTH, OUTPUT_HEIGHT, false)
+        self.rom_files
     }
 }

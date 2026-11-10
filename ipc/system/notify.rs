@@ -52,6 +52,23 @@ impl Notify {
         }
     }
 
+    /// Bounded blocking dequeue so a scheduler can check process cancellation.
+    /// The caller must release its virtual core before waiting.
+    pub fn pop_timeout(&self, timeout: std::time::Duration) -> Option<u32> {
+        let mut queue = self
+            .messages
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(message) = queue.pop_front() {
+            return Some(message);
+        }
+        let (mut queue, _) = self
+            .ready
+            .wait_timeout_while(queue, timeout, |q| q.is_empty())
+            .unwrap_or_else(|poison| poison.into_inner());
+        queue.pop_front()
+    }
+
     pub fn len(&self) -> usize {
         self.messages
             .lock()

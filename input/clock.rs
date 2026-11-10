@@ -30,6 +30,10 @@ pub fn set(frames: u64, ticks: u64, world_us: i64) {
     WORLD_US.store(world_us, Ordering::Relaxed);
 }
 
+pub fn set_frame(frames: u64) {
+    FRAMES.store(frames, Ordering::Relaxed);
+}
+
 pub fn monotonic_ns() -> u64 {
     static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     BASE.get_or_init(std::time::Instant::now)

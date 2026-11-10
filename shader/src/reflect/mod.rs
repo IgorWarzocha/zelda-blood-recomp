@@ -46,6 +46,7 @@ pub(crate) struct Reflection {
 mod built;
 mod c0;
 mod contract;
+mod interlock;
 mod json;
 mod native;
 mod resource;
@@ -78,13 +79,14 @@ fn spirv_words(bytes: &[u8]) -> Option<Vec<u32>> {
     if bytes.len() < 20 || bytes.len() % 4 != 0 {
         return None;
     }
-    let words: Vec<u32> = bytes
+    let mut words: Vec<u32> = bytes
         .chunks_exact(4)
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect();
     if words[0] != 0x0723_0203 || !spirv_complete(&words) {
         return None;
     }
+    interlock::strip_unused(&mut words);
     Some(words)
 }
 

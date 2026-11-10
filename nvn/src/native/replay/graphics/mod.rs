@@ -1,0 +1,141 @@
+//! NVN graphics records, translated without inventing a host render workload.
+mod device;
+mod diagnostic;
+mod draw;
+mod enums;
+mod mesh;
+mod mesh_shaders;
+mod pipeline;
+mod record;
+mod shaders;
+mod state;
+mod targets;
+mod vertex;
+
+use super::{Error, Executor, Runtime};
+use crate::record::Body;
+use std::collections::HashMap;
+use vk::graphics::api as v;
+
+pub(super) struct Attachment {
+    pub view: u64,
+    pub format: v::Format,
+    pub extent: v::Extent2D,
+    pub aspect: v::ImageAspectFlags,
+}
+pub(super) struct State {
+    _texture_leases: crate::texture_lifetime::Leases,
+    snapshot: state::Snapshot,
+    pipelines: HashMap<Vec<u8>, u64>,
+    base_instance: u32,
+    mesh_first: u32,
+    mesh_index: u32,
+    mesh_dim: [u32; 3],
+    mesh_initial_stage: usize,
+    // A canonical indirect-argument dependency can cut between launches of
+    // one guest command. Queue-state swapping retains the exact next launch.
+    mesh_indirect: Option<(crate::record::DrawMeshIndirect, u32, u32)>,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            _texture_leases: Default::default(),
+            snapshot: state::Snapshot::default(),
+            pipelines: HashMap::new(),
+            base_instance: 0,
+            mesh_first: 0,
+            mesh_index: 0,
+            mesh_dim: [0; 3],
+            mesh_initial_stage: 7,
+            mesh_indirect: None,
+        }
+    }
+}
+
+impl Executor {
+    pub(super) fn note_draw_recorded(&mut self, mesh: bool) {
+        if !self.reported_draw {
+            self.reported_draw = true;
+            eprintln!(
+                "nvn: first guest graphics draw recorded (mesh={mesh}); not completion or presentation proof"
+            );
+        }
+    }
+    pub(super) fn graphics_command(
+        &mut self,
+        runtime: &Runtime,
+        body: &Body,
+    ) -> Result<bool, Error> {
+        match body {
+            Body::BindProgram(binding) => {
+                if binding.stages < 0 || binding.stages & !0xff != 0 {
+                    return Err(Error::Argument);
+                }
+                let program = runtime
+                    .programs
+                    .get(&binding.program.value())
+                    .ok_or(Error::Object(binding.program.value()))?;
+                for stage in 0..8 {
+                    if binding.stages & (1 << stage) != 0 {
+                        let present = program
+                            .stages
+                            .iter()
+                            .any(|s| super::descriptors::nvn_stage(s.stage) == stage);
+                        self.graphics.snapshot.programs[stage] =
+                            present.then_some(binding.program.value());
+                        if stage == 5 {
+                            self.program = present.then_some(binding.program.value());
+                        }
+                    }
+                }
+                Ok(true)
+            }
+            Body::Draw(_) | Body::DrawIdx(_) | Body::DrawIdxInd(_) => {
+                self.draw_graphics(runtime, body)?;
+                Ok(true)
+            }
+            Body::ClearColor(clear) => {
+                self.graphics_clear_color(runtime, clear)?;
+                Ok(true)
+            }
+            Body::ClearDs(clear) => {
+                self.graphics_clear_depth(runtime, clear)?;
+                Ok(true)
+            }
+            Body::DrawMesh(draw) => {
+                self.graphics_mesh(runtime, draw)?;
+                Ok(true)
+            }
+            Body::DrawMeshInd(draw) => {
+                self.graphics_mesh_indirect(runtime, draw)?;
+                Ok(true)
+            }
+            _ => self.graphics_record(body),
+        }
+    }
+
+    pub(super) fn mesh_driver(&self, stage: usize, bytes: &mut Vec<u8>) {
+        if stage == 5 {
+            return;
+        }
+        bytes.resize(bytes.len().max(0x1000), 0);
+        bytes[0x610..0x614].copy_from_slice(&2047f32.to_le_bytes());
+        bytes[0x644..0x648].copy_from_slice(&self.graphics.base_instance.to_le_bytes());
+        bytes[0x648..0x64c].copy_from_slice(&self.graphics.mesh_index.to_le_bytes());
+        for (i, dimension) in self.graphics.mesh_dim.iter().enumerate() {
+            bytes[0x8e0 + i * 4..0x8e4 + i * 4].copy_from_slice(&dimension.to_le_bytes());
+        }
+        let first = if stage == self.graphics.mesh_initial_stage {
+            self.graphics.mesh_first
+        } else {
+            0
+        };
+        bytes[0x8f0..0x8f4].copy_from_slice(&first.to_le_bytes());
+    }
+}
+
+impl State {
+    pub(super) fn pipeline_ids(&self) -> Vec<u64> {
+        self.pipelines.values().copied().collect()
+    }
+}

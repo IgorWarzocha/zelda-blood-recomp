@@ -124,12 +124,25 @@ pub enum LoadError {
         expected: u64,
     },
     IdentityAbsent,
+    ImagePatch {
+        address: u64,
+        expected: u32,
+        actual: Option<u32>,
+    },
 }
 
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyLayout => write!(f, "layout is empty"),
+            Self::ImagePatch {
+                address,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "image patch at {address:#x} expected {expected:#010x}, found {actual:?}"
+            ),
             Self::OutOfOrder { name } => write!(f, "{name} is out of load order"),
             Self::Duplicate { name } => write!(f, "{name} is listed twice"),
             Self::UnalignedBase { name } => write!(f, "{name} base is not 2 MiB aligned"),

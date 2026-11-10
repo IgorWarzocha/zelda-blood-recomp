@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "audio",
     "cfg",
+    "compiled-guest",
     "cpu",
     "diag",
     "fs",

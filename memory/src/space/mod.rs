@@ -6,15 +6,19 @@
 //! `lock` across the same critical sections.
 
 mod access;
+mod atomic;
 mod backing;
 mod freeze;
 mod heap;
 mod image;
 mod kernel;
 mod map;
+mod pinned;
 mod place;
 mod query;
 mod stack;
+
+pub use pinned::PinnedHostRange;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};

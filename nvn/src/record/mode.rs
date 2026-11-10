@@ -44,6 +44,9 @@ pub enum BindStateKind {
     DepthStencil = 5,
     PointSize = 6,
     AlphaRef = 7,
+    SampleMask = 8,
+    LineWidth = 9,
+    RecordingMode = 10,
 }
 
 /// Which stencil field a `Stencil` record writes.

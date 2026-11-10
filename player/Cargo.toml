@@ -8,7 +8,7 @@ license = "GPL-3.0-or-later"
 description = "In-game settings, the performance overlay, and FSR 4.1.1 selection."
 
 [dependencies]
+audio = { path = "../audio" }
 cfg = { path = "../cfg" }
 diag = { path = "../diag" }
-fsr = { path = "../fsr" }
 input = { path = "../input" }

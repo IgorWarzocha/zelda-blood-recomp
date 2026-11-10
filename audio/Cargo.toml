@@ -8,4 +8,5 @@ license = "GPL-3.0-or-later"
 description = "Host audio renderer, playback, capture, effects, and movie decoders."
 
 [dependencies]
+memory = { path = "../memory" }
 sdl3-sys = "0.7"

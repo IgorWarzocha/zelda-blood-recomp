@@ -2,7 +2,7 @@
 //!
 //! The loader stays alive until the instance handle has been destroyed.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 
 use ash::vk;
 
@@ -17,20 +17,37 @@ pub(super) struct Loaded {
 
 impl Loaded {
     pub(super) fn open() -> Result<Self, Error> {
+        Self::open_extensions(&[])
+    }
+
+    pub(super) fn open_extensions(required: &[&str]) -> Result<Self, Error> {
         let entry = unsafe { ash::Entry::load() }.map_err(|_| Error::Device)?;
         let supported =
             unsafe { entry.enumerate_instance_extension_properties(None) }.map_err(fail)?;
-        if !has(&supported, ash::khr::surface::NAME)
-            || !has(&supported, ash::ext::headless_surface::NAME)
-        {
+        if !has(&supported, ash::khr::surface::NAME) {
             return Err(Error::Surface);
         }
-        let mut names = vec![
-            ash::khr::surface::NAME.as_ptr(),
-            ash::ext::headless_surface::NAME.as_ptr(),
-        ];
+        let mut names = vec![ash::khr::surface::NAME.as_ptr()];
+        if has(&supported, ash::ext::headless_surface::NAME) {
+            names.push(ash::ext::headless_surface::NAME.as_ptr());
+        }
         if has(&supported, ash::khr::wayland_surface::NAME) {
             names.push(ash::khr::wayland_surface::NAME.as_ptr());
+        }
+        let required: Vec<_> = required
+            .iter()
+            .map(|name| CString::new(*name).map_err(|_| Error::Surface))
+            .collect::<Result<_, _>>()?;
+        for name in &required {
+            if !has(&supported, name) {
+                return Err(Error::Surface);
+            }
+            if !names
+                .iter()
+                .any(|&pointer| unsafe { CStr::from_ptr(pointer) } == name.as_c_str())
+            {
+                names.push(name.as_ptr());
+            }
         }
         let app = vk::ApplicationInfo::default()
             .application_name(c"zelda-rust")
@@ -68,10 +85,6 @@ impl Loaded {
     }
 
     pub(super) fn destroy(self) {
-        unsafe { self.instance.destroy_instance(None) };
-    }
-
-    pub(super) fn destroy_in_place(&mut self) {
         unsafe { self.instance.destroy_instance(None) };
     }
 }

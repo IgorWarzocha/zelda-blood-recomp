@@ -1,0 +1,156 @@
+//! Host callbacks return to C before the compiled island unwinds guest frames.
+
+use compiled_guest::{CallbackError, Event, Host, RunError};
+
+use crate::{active, fault::BootFault};
+
+pub(crate) fn call(cpu: &mut cpu::Cpu, entry: u64, args: &[u64]) -> Result<u64, BootFault> {
+    if args.len() > 8 {
+        return Err(BootFault::Arguments);
+    }
+    cpu.x[..args.len()].copy_from_slice(args);
+    let (native, overrides) =
+        active::with_rest(|rest| (rest.native.clone(), rest.overrides.clone()));
+    // SAFETY: the process owns the mappings until every native worker joins.
+    // Each worker has its own CPU; callbacks never jump to an outer C root.
+    let result = unsafe { native.enter(cpu, entry, &overrides, &mut Callbacks) };
+    if let Some(error) = active::with_rest(|rest| rest.error.take()) {
+        return Err(error);
+    }
+    result.map_err(|error| {
+        if !matches!(error, RunError::Stopped(_)) {
+            active::with_rest(|rest| rest.workers.clone()).remember_fault(
+                cpu,
+                "native failure after C entry returned; pc/lr may have been restored".into(),
+            );
+        }
+        match error {
+            RunError::Stopped(code) => BootFault::Stopped {
+                pc: cpu.pc,
+                stop: kernel::Stop::Process(code),
+            },
+            error => BootFault::Native {
+                detail: error.to_string(),
+            },
+        }
+    })
+}
+
+struct Callbacks;
+
+impl Host for Callbacks {
+    fn callback(&mut self, event: Event, cpu: &mut cpu::Cpu) -> Result<u64, CallbackError> {
+        let workers = active::with_rest(|rest| rest.workers.clone());
+        let result = (|| {
+            if input::GameWindow::attached().close_requested() {
+                return Err(BootFault::Stopped {
+                    pc: cpu.pc,
+                    stop: kernel::Stop::Process(0),
+                });
+            }
+            active::with_rest(|rest| {
+                if cpu.pc == rest.nnmain {
+                    rest.nnmain_entered = true;
+                }
+            });
+            workers.checkpoint(cpu)?;
+            match event {
+                Event::HostCall { address } => {
+                    cpu.pc = address;
+                    let registry = active::with_boot(|boot| boot.registry.clone());
+                    let blocking = registry
+                        .name_at(host_cb::GuestAddr::new(address))
+                        .is_some_and(host_cb::blocks_virtual_core);
+                    let thread = active::with_rest(|rest| rest.thread);
+                    let away = if blocking {
+                        active::with_kernel(|kernel| {
+                            kernel
+                                .core_away(thread)
+                                .map_err(|detail| BootFault::Kernel {
+                                    pc: address,
+                                    detail,
+                                })
+                        })?
+                    } else {
+                        false
+                    };
+                    let called = registry.dispatch(cpu).map_err(BootFault::Host);
+                    let resumed = if away {
+                        active::with_kernel(|kernel| {
+                            kernel
+                                .core_back(thread)
+                                .map_err(|detail| BootFault::Kernel {
+                                    pc: address,
+                                    detail,
+                                })
+                        })
+                    } else {
+                        Ok(())
+                    };
+                    called?;
+                    resumed?;
+                    if let Some(error) = active::with_rest(|rest| rest.error.clone()) {
+                        return Err(error);
+                    }
+                    workers.checkpoint(cpu)?;
+                    Ok(cpu.x[0])
+                }
+                Event::Svc { imm, pc } => {
+                    crate::svc::execute(cpu, pc, imm)?;
+                    Ok(cpu.x[0])
+                }
+                Event::Spin { head } => {
+                    let thread = active::with_rest(|rest| rest.thread);
+                    active::with_kernel(|kernel| {
+                        kernel
+                            .spin_gate(thread, head)
+                            .map_err(|detail| BootFault::Kernel { pc: cpu.pc, detail })
+                    })?;
+                    workers.checkpoint(cpu)?;
+                    Ok(0)
+                }
+                Event::Ticks => Ok(crate::ticks::now()),
+                Event::TickHz => Ok(crate::ticks::HZ),
+                Event::Pacga { data, modifier } => Ok(compiled_guest::pacga(data, modifier)),
+                Event::Checkpoint => Ok(0),
+                Event::FiberReturned { address, next } => {
+                    crate::native_fibers::returned(address, next)?;
+                    Ok(0)
+                }
+            }
+        })();
+        let error = match result {
+            Ok(value) => {
+                return match crate::native_fibers::take_switch() {
+                    Some(target) => Err(CallbackError::Switch(target)),
+                    None => Ok(value),
+                };
+            }
+            Err(error) => error,
+        };
+        crate::native_fibers::cancel_switch();
+        if !matches!(error, BootFault::Stopped { .. }) {
+            workers.remember_fault(cpu, format!("before C unwind: {event:?}"));
+        }
+        let stop = match error {
+            BootFault::Stopped {
+                stop: kernel::Stop::Thread,
+                ..
+            } => Some(0),
+            BootFault::Stopped {
+                stop: kernel::Stop::Process(code),
+                ..
+            } => Some(code),
+            _ => None,
+        };
+        active::with_rest(|rest| {
+            if rest.error.is_none() {
+                rest.error = Some(error.clone());
+            }
+        });
+        Err(match stop {
+            Some(code) => CallbackError::Stop(code),
+            None => CallbackError::Fault(error.to_string()),
+        })
+    }
+}

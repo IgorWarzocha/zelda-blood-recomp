@@ -3,11 +3,9 @@
 //! The constructor flag must read 2 afterwards. That is the value `DT_INIT`
 //! stores after it has walked the init array.
 
-use guest_fn::{HostCall, rt_call};
 use memory::GuestAddr;
 
 use crate::active;
-use crate::dispatch;
 use crate::fault::BootFault;
 
 const CTOR_DONE: u32 = 2;
@@ -28,16 +26,12 @@ pub(crate) fn run(cpu: *mut cpu::Cpu) {
     }
     let modules = active::with_rest(|rest| rest.modules.clone());
     for module in modules {
-        let call = match HostCall::new(module.init, &[]) {
-            Ok(call) => call,
-            Err(_) => {
-                active::with_rest(|rest| rest.error = Some(BootFault::Arguments));
-                return;
-            }
-        };
-        // SAFETY: `cpu` is the register file of the host callback, exclusive
-        // until `rt_call` returns.
-        unsafe { rt_call(&mut *cpu, call, dispatch::dispatch) };
+        // SAFETY: the callback owns this CPU. Nested native entry installs a
+        // separate C jump root, so it cannot unwind this live Rust frame.
+        if let Err(error) = crate::native::call(unsafe { &mut *cpu }, module.init, &[]) {
+            active::with_rest(|rest| rest.error = Some(error));
+            return;
+        }
         if active::with_rest(|rest| rest.error.is_some()) {
             return;
         }

@@ -19,7 +19,8 @@ mod space;
 
 pub use addr::GuestAddr;
 pub use error::Error;
-pub use space::AddressSpace;
+pub use host::{CpuWriteObservation, CpuWriteStamp};
+pub use space::{AddressSpace, PinnedHostRange};
 
 /// Every guest-visible region lies below this (`RT_ADDRESS_LIMIT`, 2^39).
 pub const ADDRESS_LIMIT: u64 = 1 << 39;

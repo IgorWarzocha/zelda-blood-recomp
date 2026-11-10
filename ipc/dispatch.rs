@@ -16,7 +16,10 @@ impl SessionStore {
         self.drain_closed(kernel);
         let id = match self.resolve(handle, kernel) {
             Ok(id) => id,
-            Err(Error::BadHandle) => return Ok(ResultCode::BAD_HANDLE),
+            Err(Error::BadHandle) => {
+                eprintln!("ipc: invalid session handle {:#x}", handle.0);
+                return Ok(ResultCode::BAD_HANDLE);
+            }
             Err(error) => return Err(error),
         };
         let frame = parse_message(message, self.sessions[&id].domain.is_some())?;
@@ -30,14 +33,24 @@ impl SessionStore {
                 return Err(Error::Malformed("duplicate moved handle"));
             }
         }
-        for handles in [&rq.copy, &rq.move_handles] {
+        for (kind, handles) in [("copy", &rq.copy), ("move", &rq.move_handles)] {
             for handle in &handles.handles[..handles.len as usize] {
+                // Services run in this same process and borrow copy handles.
+                // Its process pseudo-handle is valid without a table slot;
+                // it is not a movable resource or a blanket pseudo-handle bypass.
+                if kind == "copy" && handle.0 == KHandle::CURRENT_PROCESS.raw() {
+                    continue;
+                }
                 if kernel
                     .handles
                     .get(KHandle::from_raw(handle.0))
                     .map_err(Error::Kernel)?
                     .is_none()
                 {
+                    eprintln!(
+                        "ipc: {} command {}: invalid {kind} handle {:#x}",
+                        self.sessions[&id].session.name, rq.command, handle.0
+                    );
                     return Ok(ResultCode::BAD_HANDLE);
                 }
             }
@@ -48,8 +61,8 @@ impl SessionStore {
             return Err(Error::UnsupportedRequestMoves);
         }
         if matches!(rq.kind, HipcKind::Close | HipcKind::TipcClose) {
-            kernel.close_handle(KHandle::from_raw(handle.0));
-            self.drain_closed(kernel);
+            // This protocol close does not consume the client's kernel handle.
+            // As in runtime/ipc.c, CloseHandle releases its owned session later.
             return Ok(ResultCode::OK);
         }
         let mut rs = Response::default();
@@ -68,6 +81,10 @@ impl SessionStore {
                 .copied();
             match object {
                 None => {
+                    eprintln!(
+                        "ipc: {} command {}: invalid domain object {:#x}",
+                        self.sessions[&id].session.name, rq.command, info.object
+                    );
                     rs.result = ResultCode::BAD_HANDLE;
                     dispatch = false;
                 }
@@ -98,6 +115,23 @@ impl SessionStore {
                 let session = self.sessions[&target].session.clone();
                 if session.name == "sm:" {
                     self.sm(rq, &mut rs, kernel)?;
+                } else if let Some(mut object) = self.objects.remove(&target) {
+                    let result = object.dispatch(
+                        rq,
+                        &mut rs,
+                        &mut crate::ServiceContext {
+                            store: self,
+                            kernel,
+                        },
+                    );
+                    self.objects.insert(target, object);
+                    result.map_err(|error| match error {
+                        Error::Unimplemented => Error::UnknownCommand {
+                            service: session.name,
+                            command: rq.command,
+                        },
+                        other => other,
+                    })?;
                 } else {
                     (session.handler)(&session, rq, &mut rs).map_err(|error| match error {
                         Error::Unimplemented => Error::UnknownCommand {

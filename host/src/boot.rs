@@ -16,19 +16,17 @@ use crate::schedule;
 pub fn run(
     loaded: &[LoadedModule],
     symbols: &SymbolTable,
+    process: enter::Process,
     progress: &mut Progress,
 ) -> Result<(), Error> {
     let plan = Plan::from_loaded(loaded, symbols).map_err(Error::Boot)?;
-    let space = map::map_modules(loaded)?;
+    map::install(&process.space, loaded)?;
     progress.mapped = true;
-    let mut scheduled = schedule::schedule(&space)?;
+    let scheduled = schedule::schedule(&process.space)?;
     progress.scheduled = true;
     progress.handle = scheduled.handle;
-    let start = plan.start;
-    let mut bodies = vec![(start, crate::lifted::enter as cpu::GuestFn)];
-    bodies.extend(crate::lifted::required(crate::lifted::enter));
-    let outcome = enter::enter(&space, &mut scheduled, plan, &bodies).map_err(Error::Boot)?;
+    let outcome = enter::enter(scheduled, plan, process).map_err(Error::Boot)?;
     progress.inits_done = outcome.inits_done;
     progress.nnmain_entered = outcome.nnmain_entered;
-    Err(Error::Boot(outcome.fault))
+    outcome.result.map_err(Error::Boot)
 }

@@ -1,0 +1,105 @@
+//! Resident GPU dirtiness outlives a physical prefix. Only a frozen publication
+//! acquires immutable staging and may later release canonical ownership.
+use super::{Error, Publication, Shadow, State, Writer, union};
+use std::ops::Range;
+
+impl Shadow {
+    pub(in crate::native::replay::pools) fn dirty_ranges(
+        &self,
+    ) -> Result<Vec<Range<usize>>, Error> {
+        let state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        let mut ranges = state
+            .writers
+            .iter()
+            .filter(|w| w.publication.is_none())
+            .map(|w| w.range.clone())
+            .collect();
+        union(&mut ranges);
+        Ok(ranges)
+    }
+
+    pub(in crate::native::replay::pools) fn freeze(
+        &self,
+        range: Range<usize>,
+        recorded: vk::Recorded,
+    ) -> Result<u64, Error> {
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        state.next_publication = state
+            .next_publication
+            .checked_add(1)
+            .ok_or(Error::Argument)?;
+        let id = state.next_publication;
+        let mut writers = Vec::new();
+        let mut covered = false;
+        for writer in std::mem::take(&mut state.writers) {
+            let lo = range.start.max(writer.range.start);
+            let hi = range.end.min(writer.range.end);
+            if writer.publication.is_some() || lo >= hi {
+                writers.push(writer);
+                continue;
+            }
+            covered = true;
+            if writer.range.start < lo {
+                writers.push(Writer {
+                    range: writer.range.start..lo,
+                    ..writer.clone()
+                });
+            }
+            writers.push(Writer {
+                range: lo..hi,
+                publication: Some(id),
+                ..writer.clone()
+            });
+            if hi < writer.range.end {
+                writers.push(Writer {
+                    range: hi..writer.range.end,
+                    ..writer
+                });
+            }
+        }
+        state.writers = writers;
+        if !covered {
+            return Err(Error::Argument);
+        }
+        // Keep each old producer's submitted flag: freezing a copy must not
+        // turn already GPU-owned bytes into CPU-upload inputs in its prologue.
+        state.publications.insert(
+            id,
+            Publication {
+                range,
+                recorded,
+                submitted: false,
+            },
+        );
+        Ok(id)
+    }
+}
+
+pub(super) fn coalesce_submitted(state: &mut State) {
+    let (mut resident, mut others): (Vec<_>, Vec<_>) = std::mem::take(&mut state.writers)
+        .into_iter()
+        .partition(|w| w.submitted && w.publication.is_none());
+    resident.sort_unstable_by_key(|w| w.range.start);
+    let mut merged: Vec<Writer> = Vec::new();
+    for writer in resident {
+        if let Some(last) = merged
+            .last_mut()
+            .filter(|last| writer.range.start <= last.range.end)
+        {
+            last.range.end = last.range.end.max(writer.range.end);
+            if writer.epoch.0 > last.epoch.0 {
+                last.epoch = writer.epoch;
+            }
+        } else {
+            merged.push(writer);
+        }
+    }
+    others.extend(merged);
+    state.writers = others;
+}

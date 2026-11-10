@@ -18,7 +18,7 @@ pub fn open() -> bool {
     // Safety: called on the video thread. The title is a static C string.
     let window = unsafe {
         SDL_CreateWindow(
-            c"DKB Recomp".as_ptr(),
+            c"Zelda Rust Recomp".as_ptr(),
             width,
             height,
             SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY,
@@ -42,6 +42,11 @@ pub fn open() -> bool {
     unsafe { SDL_SyncWindow(window) };
     let focused = (unsafe { SDL_GetWindowFlags(window) } & SDL_WINDOW_INPUT_FOCUS).0 != 0;
     view::set_focus(Some(focused));
+    super::hooks::focus(if focused {
+        super::types::Focus::In
+    } else {
+        super::types::Focus::Out
+    });
     keyboard::install_relative(set_relative);
     let mut keys = KeyboardMouse;
     keys.attach_window();

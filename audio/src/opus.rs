@@ -4,6 +4,8 @@
 //! initialize, finalize, and decode do not run a second decoder in parallel.
 //! libopus selects the host CPU path.
 
+#![allow(unsafe_code)]
+
 use crate::Error;
 use crate::opus_lib;
 
@@ -24,6 +26,10 @@ pub struct OpusDecoder {
     pub phase: Phase,
     raw: *mut std::ffi::c_void,
 }
+
+// SAFETY: the decoder owns this libopus allocation. Moving it to another thread is
+// supported by libopus; all access requires &mut Registry or an external lock.
+unsafe impl Send for OpusDecoder {}
 
 pub const fn accepted_format(rate: i32, channels: i32) -> bool {
     matches!(rate, 48000 | 24000 | 16000 | 12000 | 8000) && matches!(channels, 1 | 2)
@@ -57,6 +63,11 @@ impl Registry {
 
     pub fn is_empty(&self) -> bool {
         self.decoders.is_empty()
+    }
+
+    pub fn format(&self, guest: u64) -> Result<(i32, i32), Error> {
+        let decoder = self.decoder(guest, "nn::codec: unknown Opus decoder")?;
+        Ok((decoder.rate, decoder.channels))
     }
 
     pub fn initialize(

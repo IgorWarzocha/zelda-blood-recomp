@@ -1,0 +1,70 @@
+//! Process session ownership; window input and completed-frame callbacks share it.
+
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use crate::{Error, OverlayFrame, PresentSample, Session};
+
+struct Runtime {
+    session: Option<Session>,
+    failure: Option<Error>,
+}
+
+fn lock() -> Result<MutexGuard<'static, Runtime>, Error> {
+    static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            Mutex::new(Runtime {
+                session: None,
+                failure: None,
+            })
+        })
+        .lock()
+        .map_err(|_| Error::Poisoned)
+}
+
+pub(crate) fn install(session: Session) -> Result<(), Error> {
+    let mut runtime = lock()?;
+    if runtime.session.is_some() {
+        return Err(Error::AlreadyInstalled);
+    }
+    runtime.session = Some(session);
+    Ok(())
+}
+
+pub(crate) fn tick() {
+    let result = (|| {
+        let mut runtime = lock()?;
+        if runtime.failure.is_some() {
+            return Ok(());
+        }
+        let session = runtime.session.as_mut().ok_or(Error::NotInstalled)?;
+        if let Err(error) = session.tick() {
+            eprintln!("player: {error}");
+            runtime.failure = Some(error);
+        }
+        Ok::<(), Error>(())
+    })();
+    if let Err(error) = result {
+        eprintln!("player: {error}");
+    }
+}
+
+fn with_session<T>(body: impl FnOnce(&mut Session) -> Result<T, Error>) -> Result<T, Error> {
+    let mut runtime = lock()?;
+    if let Some(error) = &runtime.failure {
+        return Err(error.clone());
+    }
+    body(runtime.session.as_mut().ok_or(Error::NotInstalled)?)
+}
+
+pub fn prepare_frame() -> Result<Option<OverlayFrame>, Error> {
+    with_session(|session| session.overlay_frame())
+}
+
+pub fn presented(sample: PresentSample) -> Result<(), Error> {
+    with_session(|session| session.presented(sample))
+}
+
+pub fn validate_consumer() -> Result<(), Error> {
+    with_session(|session| session.validate_consumer())
+}

@@ -83,6 +83,7 @@ impl Inner {
         self.slots.insert(
             id,
             Slot {
+                _texture_leases: self.texture_owners.records(&records),
                 records,
                 bytes,
                 used_at,

@@ -4,14 +4,10 @@
 //! rtld callbacks. Its second callback runs `DT_INIT`. Start then calls
 //! `nnMain`. A return from Start is the guest leaving main.
 
-use std::collections::HashMap;
-
-use guest_fn::{HostCall, rt_call};
-use host_cb::HostRegistry;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use crate::active::{self, Boot, Rest};
-use crate::callbacks;
-use crate::dispatch;
 use crate::fault::BootFault;
 use crate::map::SharedSpace;
 use crate::plan::Plan;
@@ -21,73 +17,137 @@ use crate::schedule::Scheduled;
 pub struct Outcome {
     pub inits_done: bool,
     pub nnmain_entered: bool,
-    pub fault: BootFault,
+    pub result: Result<(), BootFault>,
 }
 
-/// Register the rtld callbacks, seal the host table, and call Start.
-///
-/// `bodies` supplies native `GuestFn` values for guest addresses. The prepared
-/// game has none until a lifted function table is linked. A missing body stops
-/// the call and names the address.
-pub fn enter(
-    space: &SharedSpace,
-    scheduled: &mut Scheduled,
-    plan: Plan,
-    bodies: &[(u64, cpu::GuestFn)],
-) -> Result<Outcome, BootFault> {
-    let bodies = body_map(bodies)?;
+pub(crate) struct Process {
+    pub incident_dir: PathBuf,
+    pub space: SharedSpace,
+    pub content: crate::content::Ready,
+    pub native: Arc<compiled_guest::NativeGuest>,
+    pub bindings: crate::bindings::Bindings,
+    pub graphics: Arc<Mutex<crate::graphics::State>>,
+    pub media: crate::media_calls::State,
+    pub network: Arc<crate::network_calls::State>,
+}
+
+/// Keep all process owners alive until native workers have stopped and joined.
+pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outcome, BootFault> {
+    let Process {
+        incident_dir,
+        space,
+        content,
+        native,
+        bindings,
+        graphics,
+        media,
+        network,
+    } = process;
+    let crate::bindings::Bindings { registry, rtld, .. } = bindings;
+    registry.seal().map_err(BootFault::Host)?;
+    let overrides = Arc::new(registry.addresses());
+    let Scheduled {
+        kernel,
+        main,
+        handle,
+        mut cpu,
+    } = scheduled;
+    let workers = crate::native_threads::Workers::new()?;
+    let mut ipc = ipc::SessionStore::new();
+    ipc.register_runtime_services()
+        .map_err(|detail| BootFault::Ipc { detail })?;
+    let signal = workers.notifier();
+    let close = workers.notifier();
+    let signal: ipc::media::audio_runtime::Signal = Arc::new(move |id| signal.signal(id));
+    let close: ipc::media::audio_runtime::Close = Arc::new(move |handle| close.close(handle));
+    ipc::media::audio_runtime::register(&mut ipc, space.clone(), signal.clone(), close.clone())
+        .map_err(|detail| BootFault::Ipc { detail })?;
+    ipc::media::audio_input::register(&mut ipc, space.clone(), signal, close)
+        .map_err(|detail| BootFault::Ipc { detail })?;
+    let failure = Arc::new(Mutex::new(None));
+    let replay =
+        crate::graphics::ReplayWorker::start(graphics.clone(), failure.clone(), workers.wake())?;
     let mut boot = Boot {
-        registry: HostRegistry::new(),
+        registry: Arc::new(registry),
         rest: Rest {
-            space: space.clone(),
-            kernel: &mut scheduled.kernel,
-            thread: scheduled.main,
-            bodies,
+            space,
+            kernel: Arc::new(Mutex::new(kernel)),
+            thread: main,
             modules: plan.modules,
             start: plan.start,
             nnmain: plan.nnmain,
             error: None,
             inits_done: false,
             nnmain_entered: false,
-            runner: crate::guest_run::State::default(),
-            ipc: Some(ipc::SessionStore::new()),
+            ipc: Arc::new(Mutex::new(ipc)),
+            files: content.files,
+            system: content.system,
+            media: Arc::new(Mutex::new(media)),
+            network,
+            graphics,
+            fibers: Arc::new(Mutex::new(crate::native_fibers::State::default())),
+            native,
+            overrides,
+            workers: workers.clone(),
+            failure,
         },
     };
-    let (ready, inits, finis) = register(&boot.registry)?;
-    let call = HostCall::new(
-        boot.rest.start,
-        &[u64::from(scheduled.handle), 0, ready, inits, finis],
-    )
-    .map_err(|_| BootFault::Arguments)?;
+    let start = boot.rest.start;
     let _guard = active::install(&mut boot);
-    rt_call(&mut scheduled.cpu, call, dispatch::dispatch);
+    let call = crate::native::call(
+        &mut cpu,
+        start,
+        &[u64::from(handle), 0, rtld.ready, rtld.inits, rtld.finis],
+    );
+    let joined = workers.join();
+    // Guest continuations cannot outlive their renderer. Join it before any
+    // graphics/window/mapping owner is released, without holding its mutex.
+    drop(replay);
+    // Service destruction joins audio producers. Keep the kernel alive, but
+    // hold neither its lock nor the session-store lock across those joins.
+    let (services, ipc_poisoned) = {
+        let (mut ipc, poisoned) = match boot.rest.ipc.lock() {
+            Ok(ipc) => (ipc, false),
+            Err(error) => (error.into_inner(), true),
+        };
+        (std::mem::take(&mut *ipc), poisoned)
+    };
+    drop(services);
+    let delivery = workers.event_result();
+    let failure = boot
+        .rest
+        .failure
+        .lock()
+        .map_err(|_| BootFault::Poisoned {
+            what: "guest failure",
+        })?
+        .clone();
+    let result = match failure
+        .or_else(|| joined.err())
+        .or_else(|| delivery.err())
+        .or_else(|| ipc_poisoned.then_some(BootFault::Poisoned { what: "IPC" }))
+        .or_else(|| call.err())
+    {
+        Some(BootFault::Stopped {
+            stop: kernel::Stop::Process(0),
+            ..
+        }) => Ok(()),
+        Some(error) => Err(error),
+        None => Err(BootFault::StartReturned),
+    };
+    if let Err(error) = &result {
+        match workers.write_incident(&incident_dir, error, &boot.rest.kernel) {
+            Ok(path) => eprintln!("host: runtime incident saved to {}", path.display()),
+            Err(detail) => eprintln!("host: runtime incident could not be saved: {detail}"),
+        }
+    }
     Ok(Outcome {
         inits_done: boot.rest.inits_done,
         nnmain_entered: boot.rest.nnmain_entered,
-        fault: boot.rest.error.unwrap_or(BootFault::StartReturned),
+        result,
     })
 }
 
-fn register(registry: &HostRegistry) -> Result<(u64, u64, u64), BootFault> {
-    let ready = registry
-        .register("<rtld loader_ready>", callbacks::loader_ready)
-        .map_err(BootFault::Host)?;
-    let inits = registry
-        .register("<rtld module_inits>", callbacks::module_inits)
-        .map_err(BootFault::Host)?;
-    let finis = registry
-        .register("<rtld module_finis>", callbacks::module_finis)
-        .map_err(BootFault::Host)?;
-    registry.seal().map_err(BootFault::Host)?;
-    Ok((ready.get().get(), inits.get().get(), finis.get().get()))
-}
-
-fn body_map(bodies: &[(u64, cpu::GuestFn)]) -> Result<HashMap<u64, cpu::GuestFn>, BootFault> {
-    let mut map = HashMap::with_capacity(bodies.len());
-    for (addr, function) in bodies {
-        if map.insert(*addr, *function).is_some() {
-            return Err(BootFault::DuplicateBody { addr: *addr });
-        }
-    }
-    Ok(map)
+pub(crate) fn call_guest(cpu: &mut cpu::Cpu, address: u64, args: &[u64]) -> Result<(), BootFault> {
+    crate::native::call(cpu, address, args).map(|_| ())
 }

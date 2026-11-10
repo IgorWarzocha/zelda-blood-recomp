@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Build generated guest code plus the continuation island; never link a C runtime."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+
+def run(args):
+    subprocess.run([str(arg) for arg in args], check=True)
+
+
+def glue(layout, manifests, hashes, tick_hz):
+    lines = ['#include "bridge.h"', '#include "patches.h"',
+             '#ifndef RT_IMAGE_PATCH_COUNT', '#define RT_IMAGE_PATCH_COUNT 0', '#endif',
+             'static const CgImagePatch image_patches[] = {',
+             '#if RT_IMAGE_PATCH_COUNT', '#define X(a, o, r) {a, o, r},',
+             'RT_IMAGE_PATCHES(X)', '#undef X', '#else', '{0, 0, 0}', '#endif', '};',
+             '_Static_assert(RT_IMAGE_PATCH_COUNT == 0 ||',
+             'sizeof(image_patches)/sizeof(*image_patches) == RT_IMAGE_PATCH_COUNT,',
+             '"image patch count");']
+    for module in layout:
+        name = module['name']
+        lines += [f'extern const uint64_t {name}_fn_addrs[], {name}_fn_count;',
+                  f'extern const GuestFn {name}_fn_ptrs[];']
+    lines += ['static const CgModule modules[] = {']
+    for module, manifest in zip(layout, manifests):
+        lines.append('{%s, %sull, %sull, %d},' % (
+            json.dumps(module['name']), module['base'], module['size'],
+            manifest['function_count']))
+    lines += ['};', 'static const CgHash hashes[] = {']
+    for name, sha in sorted(hashes.items()):
+        lines.append('{%s, %s},' % (json.dumps(name), json.dumps(sha)))
+    lines += ['};', 'static const CgDescriptor descriptor = {',
+              '3, sizeof(Cpu), _Alignof(Cpu), sizeof(modules)/sizeof(*modules),',
+              'modules, sizeof(hashes)/sizeof(*hashes), hashes,',
+              f'RT_IMAGE_PATCH_COUNT, image_patches, {tick_hz}ull}};',
+              'const CgDescriptor *cg_describe(void) {']
+    for module, manifest in zip(layout, manifests):
+        name = module['name']
+        lines += [f'if ({name}_fn_count != {manifest["function_count"]}) return NULL;',
+                  f'for (uint64_t i = 0; i < {name}_fn_count; ++i) {{',
+                  f'uint64_t pc = {name}_fn_addrs[i];',
+                  f'if (!{name}_fn_ptrs[i] || pc < {module["base"]}ull ||',
+                  f'pc >= {module["base"]}ull + {module["size"]}ull ||',
+                  f'(i && pc <= {name}_fn_addrs[i-1])) return NULL;', '}']
+    lines += ['return &descriptor;', '}', 'GuestFn cg_lookup(uint64_t pc) {',
+              'const uint64_t *addresses = NULL; const GuestFn *functions = NULL;',
+              'uint64_t count = 0;']
+    for module in layout:
+        name = module['name']
+        lines += [f'if (pc >= {module["base"]}ull &&',
+                  f'pc < {module["base"]}ull + {module["size"]}ull) {{',
+                  f'addresses = {name}_fn_addrs; functions = {name}_fn_ptrs;',
+                  f'count = {name}_fn_count;', '}']
+    lines += ['uint64_t lo = 0, hi = count;', 'while (lo < hi) {',
+              'uint64_t mid = lo + (hi-lo)/2;',
+              'if (addresses[mid] < pc) lo = mid+1; else hi = mid;', '}',
+              'return lo < count && addresses[lo] == pc ? functions[lo] : NULL;', '}']
+    return '\n'.join(lines) + '\n'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('generated', 'exefs', 'expected', 'out'):
+        parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--objects', type=Path,
+                        help='trusted matching generated-only object tree (module/*.o)')
+    parser.add_argument('--clang', default='clang')
+    parser.add_argument('--jobs', type=int, default=1,
+                        help='maximum concurrent generated C compilations (default: 1)')
+    parser.add_argument('--tick-hz', type=int, required=True,
+                        help='guest counter frequency, pinned into the library metadata')
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
+    if not 1 <= args.tick_hz <= 0xffffffff:
+        raise ValueError('guest counter frequency must fit a nonzero uint32')
+    root = Path(__file__).resolve().parents[1]
+    generated = args.generated.resolve()
+    layout = json.loads((generated / 'layout.json').read_text())
+    hashes = json.loads(args.expected.read_text())['exefs_sha256']
+    if not layout or not hashes:
+        raise ValueError('empty layout or expected hashes')
+    for name, sha in hashes.items():
+        if Path(name).name != name or not re.fullmatch('[a-f0-9]{64}', sha):
+            raise ValueError('invalid ExeFS hash entry')
+        if hashlib.sha256((args.exefs / name).read_bytes()).hexdigest() != sha:
+            raise ValueError(f'ExeFS hash mismatch: {name}')
+    out = args.out.resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    work = out.parent / (out.stem + '-objects')
+    work.mkdir(exist_ok=True)
+    objects, manifests, compilations = [], [], []
+    flags = ['-O1', '-fPIC', '-fno-strict-aliasing', '-march=x86-64-v3',
+             '-fvisibility=hidden', '-Wno-unused-label', '-Wno-return-type',
+             '-I', root / 'native/include', '-I', generated, '-I', root / 'native']
+    for module in layout:
+        name = module['name']
+        if not re.fullmatch('[a-z][a-z0-9_]*', name) or name not in hashes:
+            raise ValueError('invalid or unhashed module name')
+        manifest = json.loads((generated / name / 'manifest.json').read_text())
+        if int(manifest['base'], 0) != int(module['base'], 0):
+            raise ValueError(f'layout/manifest base mismatch: {name}')
+        manifests.append(manifest)
+        for source in [*manifest['chunks'], name + '_table.c']:
+            if Path(source).name != source or not source.endswith('.c'):
+                raise ValueError('invalid generated source name')
+            if args.objects:
+                obj = args.objects.resolve() / name / Path(source).with_suffix('.o')
+                if not obj.is_file():
+                    raise ValueError(f'missing generated object: {obj}')
+            else:
+                obj = work / Path(source).with_suffix('.o')
+                compilations.append([args.clang, *flags, '-c', generated / name / source, '-o', obj])
+            objects.append(obj)
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        for index, _ in enumerate(pool.map(run, compilations), 1):
+            if index % 50 == 0 or index == len(compilations):
+                print(f'compiled {index}/{len(compilations)} generated sources', flush=True)
+    generated_glue = work / 'tables.c'
+    generated_glue.write_text('// TOTK_RECOMP_GENERATED_FROM_GAME_CODE\n' +
+                              glue(layout, manifests, hashes, args.tick_hz))
+    for source in [root / 'native/island.c', root / 'native/services.c',
+                   root / 'native/fiber.c', root / 'native/fiber.S',
+                   root / 'native/jump.S', generated_glue]:
+        obj = work / (source.name.replace('.', '_') + '.o')
+        run([args.clang, *flags, '-Wall', '-Wextra', '-Werror', '-c', source, '-o', obj])
+        objects.append(obj)
+    exports = work / 'exports.map'
+    exports.write_text('{ global: cg_enter; cg_describe; cg_fiber_new; cg_fiber_finalize; '
+                       'cg_fiber_unref; cg_fiber_claim; cg_fiber_release; '
+                       'cg_fiber_status; cg_fiber_current; local: *; };\n')
+    response = work / 'link.rsp'
+    response.write_text('\n'.join(json.dumps(str(obj)) for obj in objects) + '\n')
+    # Reject unresolved helper symbols. No C runtime/host objects are inputs.
+    temporary = out.with_suffix(out.suffix + '.tmp')
+    run([args.clang, '-fuse-ld=lld', '-shared', '-Wl,-Bsymbolic', '-Wl,-z,defs',
+         '-Wl,--wrap=_setjmp', '-Wl,--wrap=longjmp',
+         '-Wl,-z,noexecstack', '-Wl,--version-script=' + str(exports),
+         '@' + str(response), '-lm', '-o', temporary])
+    temporary.replace(out)
+    print(out)
+
+
+if __name__ == '__main__':
+    main()

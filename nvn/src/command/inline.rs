@@ -35,6 +35,8 @@ impl CommandBuffer {
                 continue;
             }
             let bytes: u64 = body.iter().map(encoded_len).sum();
+            self.texture_leases
+                .extend_records(&self.texture_owners, &body);
             self.records.extend(body);
             self.buffer_bytes += bytes;
             self.hw_used += bytes;

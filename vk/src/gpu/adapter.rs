@@ -97,12 +97,13 @@ fn present_family(
         let graphics = family
             .queue_flags
             .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE);
-        let present = unsafe {
-            loaded
-                .surface
-                .get_physical_device_surface_support(physical, index as u32, surface)
-        }
-        .unwrap_or(false);
+        let present = surface == vk::SurfaceKHR::null()
+            || unsafe {
+                loaded
+                    .surface
+                    .get_physical_device_surface_support(physical, index as u32, surface)
+            }
+            .unwrap_or(false);
         (graphics && present).then_some(index as u32)
     })
 }

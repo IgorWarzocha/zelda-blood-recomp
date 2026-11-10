@@ -5,7 +5,7 @@ use super::fail::{count, map_prepare};
 use super::pair::{read_pair, recall_use};
 use super::state::{Entry, State};
 use super::translate::translate;
-use crate::identity::UseMask;
+use crate::identity::{self, UseMask};
 use crate::reflect::ReflectFlags;
 use crate::request::{self, HostState, PrepareError, Prepared};
 use crate::types::{ShaderRequest, Stage, TranslatedShader};
@@ -64,13 +64,19 @@ pub(crate) fn prepare_in(
 ) -> Result<(Prepared, Vec<u8>), ServiceError> {
     let host = host_of(state)?;
     let identity = state.identity;
-    let (provisional, c1) = prepare_map(request, &host, &identity, None)
+    let (mut prepared, c1) = prepare_map(request, &host, &identity, None)
         .map_err(|err| count(state, map_prepare(err)))?;
-    let known = recall_use(state, &provisional.code_hash);
-    if known.is_none() {
-        return Ok((provisional, c1));
+    if let Some(mask) = recall_use(state, &prepared.code_hash) {
+        // Preparation already validated and hashed these exact source bytes.
+        // A recalled use mask changes only the final input/cache identity.
+        prepared.input_id = identity::input_id(
+            &prepared.code_hash,
+            &identity::mask_answers(request.answers, &mask),
+        );
+        prepared.key = identity::cache_key(&identity, &prepared.input_id);
+        prepared.final_key = true;
     }
-    prepare_map(request, &host, &identity, known).map_err(|err| count(state, map_prepare(err)))
+    Ok((prepared, c1))
 }
 
 pub(crate) fn prepare_map(
