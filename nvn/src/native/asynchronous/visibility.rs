@@ -4,6 +4,7 @@ use crate::native::{memory::u64_at, texture, texture_layout};
 
 enum Scope {
     All,
+    Pool(u64),
     Range(u64, u64),
     CpuPrefix,
     CpuRanges(Vec<(u64, u64)>),
@@ -33,6 +34,7 @@ impl VisibilityWork {
     pub fn execute(mut self) -> VisibilityCompletion {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &self.scope {
             Scope::All => self.runtime.materialize_canonical_prefix(true),
+            Scope::Pool(object) => self.runtime.materialize_pool_visibility(*object),
             Scope::Range(address, size) => self
                 .runtime
                 .materialize_canonical_prefix(!self.runtime.experiment_c_texture_fence_policy())
@@ -177,7 +179,15 @@ impl Runtime {
         }
         let scope = match name {
             "nvnMemoryPoolInitialize" | "nvnMemoryPoolFinalize" | "nvnMemoryPoolMapVirtual" => {
-                Scope::All
+                if self.experiment_c_texture_fence_policy() {
+                    match self.pool_info(cpu.x[0]) {
+                        Ok(_) => Scope::Pool(cpu.x[0]),
+                        Err(Error::Object(_)) => return Ok(None),
+                        Err(error) => return Err(error),
+                    }
+                } else {
+                    Scope::All
+                }
             }
             "nvnTextureInitialize" => {
                 let builder = self.read(cpu.x[1], 88)?;

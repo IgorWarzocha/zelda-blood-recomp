@@ -108,6 +108,12 @@ impl Runtime {
         name: &str,
         cpu: &cpu::Cpu,
     ) -> Result<Option<ReplayEpoch>, Error> {
+        if name == "nvnMemoryPoolInitialize"
+            && self.experiment_c_texture_fence_policy()
+            && matches!(self.pool_info(cpu.x[0]), Err(Error::Object(_)))
+        {
+            return Ok(None);
+        }
         if name == "nvnTextureInitialize" {
             let pointer = cpu.x[1].checked_add(80).ok_or(Error::Argument)?;
             let packaged = u64::from_le_bytes(self.read(pointer, 8)?.try_into().unwrap());

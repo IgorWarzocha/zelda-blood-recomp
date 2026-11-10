@@ -37,7 +37,7 @@ impl Runtime {
                 ) as u64)
             }
             "nvnMemoryPoolInitialize" => {
-                self.materialize_textures()?;
+                self.materialize_pool_textures(object)?;
                 let builder = self.read(x[1], 32)?;
                 let guest = u64_at(&builder, 8);
                 let size = u64_at(&builder, 16);
@@ -73,7 +73,7 @@ impl Runtime {
                 result = Some(1);
             }
             "nvnMemoryPoolFinalize" => {
-                self.materialize_textures()?;
+                self.materialize_pool_textures(object)?;
                 // Finalize is idempotent, including a never-initialized pool.
                 if self.read(object, 4)? != b"POOL" {
                     return Ok(Some(Outcome::Done));
@@ -94,7 +94,7 @@ impl Runtime {
                 self.objects.remove(&object);
             }
             "nvnMemoryPoolMapVirtual" => {
-                self.materialize_textures()?;
+                self.materialize_pool_textures(object)?;
                 let count = x[1] as u32 as i32;
                 let virtual_target = self.pool_info(object).is_ok_and(|p| p.flags & VIRTUAL != 0);
                 if !virtual_target || count < 0 || count != 0 && x[2] == 0 {

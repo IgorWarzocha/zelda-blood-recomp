@@ -50,4 +50,5 @@ fn span_overlaps(a: &Span, b: &Span) -> bool {
 
 mod materialize;
 mod ownership;
+mod pool;
 mod runtime;
