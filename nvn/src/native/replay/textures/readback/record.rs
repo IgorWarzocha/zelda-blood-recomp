@@ -1,7 +1,7 @@
 //! Record image downloads and their exact mip/layer/slice coverage.
 use super::*;
 impl Executor {
-    pub(in super::super) fn texture_written(
+    pub(in crate::native::replay) fn texture_written(
         &mut self,
         runtime: &Runtime,
         attached: AttachedTexture,
@@ -10,7 +10,7 @@ impl Executor {
         self.texture_writes(runtime, serial, std::slice::from_ref(&attached))
     }
 
-    pub(in super::super) fn textures_written(
+    pub(in crate::native::replay) fn textures_written(
         &mut self,
         runtime: &Runtime,
         writes: &[AttachedTexture],
