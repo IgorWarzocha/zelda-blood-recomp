@@ -58,6 +58,26 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Load one explicitly owned profile file. Unlike `init`, this never looks
+    /// beside the executable or silently ignores an unreadable existing file.
+    pub fn at_path(path: &std::path::Path) -> Result<Self> {
+        let mut settings = Self {
+            inner: Inner::process(),
+        };
+        settings.inner.lock().ini_path = Some(path.to_path_buf());
+        match std::fs::metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(settings),
+            Err(_) => return Err(crate::Error::LoadFailed),
+            Ok(meta) if !meta.is_file() => return Err(crate::Error::LoadFailed),
+            Ok(meta) if meta.len() == 0 => return Ok(settings),
+            Ok(_) => {}
+        }
+        if !settings.load(path)? {
+            return Err(crate::Error::LoadFailed);
+        }
+        Ok(settings)
+    }
+
     pub fn init() -> Result<Self> {
         let mut settings = Self {
             inner: Inner::process(),

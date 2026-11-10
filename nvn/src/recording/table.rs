@@ -14,10 +14,12 @@ pub struct Recordings {
     pub(super) replayed: AtomicU64,
     pub(super) preparing: AtomicBool,
     inner: Mutex<Inner>,
+    pub(crate) texture_owners: crate::texture_lifetime::Owners,
 }
 
 pub(super) struct Inner {
     next_id: u64,
+    pub(super) texture_owners: crate::texture_lifetime::Owners,
     pub(super) slots: HashMap<u64, Slot>,
     pub(super) pages: HashMap<u64, Vec<u64>>,
     pub(super) zombies: Vec<u64>,
@@ -25,6 +27,8 @@ pub(super) struct Inner {
 
 pub(super) struct Slot {
     pub(super) records: Vec<Body>,
+    /// Exact references in records, refreshed together by write_records.
+    pub(super) _texture_leases: crate::texture_lifetime::Leases,
     pub(super) bytes: u64,
     pub(super) used_at: u64,
     /// 0 unknown, 1 no deferred operands, 2 some. Only asynchronous prepare sets 1 or 2.
@@ -42,12 +46,15 @@ pub(super) struct Snap {
 
 impl Recordings {
     pub fn new() -> Self {
+        let texture_owners = crate::texture_lifetime::Owners::default();
         Self {
+            texture_owners: texture_owners.clone(),
             submits: AtomicU64::new(0),
             replayed: AtomicU64::new(0),
             preparing: AtomicBool::new(false),
             inner: Mutex::new(Inner {
                 next_id: 1,
+                texture_owners,
                 slots: HashMap::new(),
                 pages: HashMap::new(),
                 zombies: Vec::new(),
@@ -61,7 +68,8 @@ impl Recordings {
 
     /// Newest submit number the replay thread has finished.
     pub fn note_replayed(&self, submit: u64) {
-        self.replayed.store(submit, Ordering::Relaxed)
+        self.replayed.store(submit, Ordering::Relaxed);
+        self.lock().sweep(submit);
     }
 
     pub(super) fn replayed(&self) -> u64 {
@@ -110,6 +118,7 @@ impl Recordings {
         inner.slots.insert(
             id,
             Slot {
+                _texture_leases: self.texture_owners.records(&records),
                 records,
                 bytes,
                 used_at: 0,
@@ -153,6 +162,7 @@ impl Recordings {
     ) -> Result<(), Error> {
         let mut inner = self.lock();
         let slot = inner.slots.get_mut(&handle.value()).ok_or(Error::NotLive)?;
+        slot._texture_leases = self.texture_owners.records(&records);
         slot.records = records;
         Ok(())
     }

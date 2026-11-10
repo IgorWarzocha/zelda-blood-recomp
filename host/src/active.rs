@@ -7,7 +7,7 @@
 //! registry call is still on the stack.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use host_cb::HostRegistry;
 use kernel::{Kernel, ThreadId};
@@ -22,23 +22,32 @@ thread_local! {
 }
 
 pub(crate) struct Boot {
-    pub registry: HostRegistry,
+    pub registry: Arc<HostRegistry>,
     pub rest: Rest,
 }
 
+#[derive(Clone)]
 pub(crate) struct Rest {
     pub space: SharedSpace,
-    pub kernel: *mut Kernel,
+    pub kernel: Arc<Mutex<Kernel>>,
     pub thread: ThreadId,
-    pub bodies: HashMap<u64, cpu::GuestFn>,
     pub modules: Vec<ModuleInit>,
     pub start: u64,
     pub nnmain: u64,
     pub error: Option<BootFault>,
     pub inits_done: bool,
     pub nnmain_entered: bool,
-    pub runner: crate::guest_run::State,
-    pub ipc: Option<ipc::SessionStore>,
+    pub ipc: Arc<Mutex<ipc::SessionStore>>,
+    pub files: Arc<Mutex<fs::FileSystem>>,
+    pub media: Arc<Mutex<crate::media_calls::State>>,
+    pub network: Arc<crate::network_calls::State>,
+    pub system: Arc<Mutex<crate::system_calls::State>>,
+    pub graphics: Arc<Mutex<crate::graphics::State>>,
+    pub fibers: Arc<Mutex<crate::native_fibers::State>>,
+    pub native: Arc<compiled_guest::NativeGuest>,
+    pub overrides: Arc<Vec<u64>>,
+    pub workers: Arc<crate::native_threads::Workers>,
+    pub failure: Arc<Mutex<Option<BootFault>>>,
 }
 
 pub(crate) struct Guard;
@@ -64,7 +73,7 @@ pub(crate) fn install(boot: &mut Boot) -> Guard {
 pub(crate) fn with_boot<R>(body: impl FnOnce(&mut Boot) -> R) -> R {
     let boot = current();
     // SAFETY: `install` holds the exclusive `Boot` for this thread until `Guard`
-    // drops. `body` must not call `with_boot`, `with_rest`, or `registry_ptr`.
+    // drops. `body` must not call `with_boot` or `with_rest`.
     unsafe { body(&mut *boot) }
 }
 
@@ -73,6 +82,36 @@ pub(crate) fn with_rest<R>(body: impl FnOnce(&mut Rest) -> R) -> R {
     // SAFETY: same exclusive `Boot` as `with_boot`. `body` must return before
     // another `with_rest` or `with_boot` on this thread.
     unsafe { body(&mut (*boot).rest) }
+}
+
+/// Give a native worker its own TLS record, sharing only synchronized state.
+pub(crate) fn fork(thread: ThreadId) -> Boot {
+    with_boot(|boot| {
+        let mut rest = boot.rest.clone();
+        rest.thread = thread;
+        rest.error = None;
+        Boot {
+            registry: boot.registry.clone(),
+            rest,
+        }
+    })
+}
+
+pub(crate) fn with_kernel<R>(
+    body: impl FnOnce(&mut Kernel) -> Result<R, BootFault>,
+) -> Result<R, BootFault> {
+    let (kernel, workers) = with_rest(|rest| (rest.kernel.clone(), rest.workers.clone()));
+    workers.with_kernel(&kernel, body)
+}
+
+pub(crate) fn with_files<R>(
+    body: impl FnOnce(&mut fs::FileSystem) -> Result<R, BootFault>,
+) -> Result<R, BootFault> {
+    let files = with_rest(|rest| rest.files.clone());
+    let mut files = files
+        .lock()
+        .map_err(|_| BootFault::Poisoned { what: "filesystem" })?;
+    body(&mut files)
 }
 
 /// The lock is never held across a guest call or a kernel operation.
@@ -86,14 +125,6 @@ pub(crate) fn with_space<R>(
         size: 0,
     })?;
     body(&mut space)
-}
-
-/// Registry pointer for a host dispatch that must not hold `&mut Boot`.
-pub(crate) fn registry_ptr() -> *const HostRegistry {
-    let boot = current();
-    // SAFETY: the registry field outlives the guard. The caller uses it as a
-    // shared reference and does not mutably borrow `Boot` at the same time.
-    unsafe { std::ptr::addr_of!((*boot).registry) }
 }
 
 fn current() -> *mut Boot {

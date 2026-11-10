@@ -88,6 +88,34 @@ impl crate::Kernel {
         Ok(handle.raw())
     }
 
+    /// Give the guest a distinct readable reference; the service retains its
+    /// own handle until its event producer has joined.
+    pub fn copy_readable_event(&mut self, id: EventId) -> Result<u32, KernelError> {
+        let event = self
+            .event_mut(id)
+            .ok_or(KernelError::Guest(KernelResult::BadHandle))?;
+        let refs = event
+            .refs
+            .checked_add(1)
+            .ok_or(KernelError::Guest(KernelResult::OutOfResource))?;
+        let handle = self.handles.insert(HandleObject::Event {
+            id,
+            end: EventEnd::Readable,
+        })?;
+        self.event_mut(id)
+            .expect("event retained during handle insertion")
+            .refs = refs;
+        Ok(handle.raw())
+    }
+
+    /// Wake guest waiters when a real host producer completes work.
+    pub fn signal_event(&mut self, id: EventId) -> Result<(), KernelError> {
+        self.event_mut(id)
+            .ok_or(KernelError::Guest(KernelResult::BadHandle))?
+            .signaled = true;
+        self.wake_sync_waiters()
+    }
+
     pub(crate) fn alloc_event(&mut self, refs: u32) -> Result<EventId, KernelError> {
         let id = EventId::from_raw(self.next_event);
         self.next_event += 1;

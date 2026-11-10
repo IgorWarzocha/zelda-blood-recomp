@@ -1,0 +1,95 @@
+//! Process-owned progress, independent of guest TLS and virtual-core permits.
+
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::Duration;
+
+#[derive(Default)]
+pub(crate) struct Wake {
+    state: Mutex<State>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    generation: u64,
+    next_subscription: u64,
+    subscribers: Vec<(u64, Weak<Wake>)>,
+    stop_subscribers: Vec<Weak<Wake>>,
+}
+
+/// Forward graphics progress only while this guest is waiting on graphics.
+pub(super) struct Subscription {
+    source: Arc<Wake>,
+    id: u64,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.source.state.lock().unwrap_or_else(|e| e.into_inner())
+            .subscribers.retain(|(id, _)| *id != self.id);
+    }
+}
+
+impl Wake {
+    /// Take this before inspecting the producer's state, not after it.
+    pub(crate) fn snapshot(&self) -> u64 {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).generation
+    }
+
+    /// Publish state before calling this. Notification grants no guest result.
+    pub(crate) fn notify(&self) {
+        self.publish(false);
+    }
+
+    /// Rare process fault/stop: also wake scheduler-parked continuations.
+    pub(crate) fn notify_stop(&self) {
+        self.publish(true);
+    }
+
+    pub(super) fn register_stop(&self, guest: &Arc<Wake>) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+            .stop_subscribers.push(Arc::downgrade(guest));
+    }
+
+    fn publish(&self, stopping: bool) {
+        let subscribers: Vec<_> = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.generation = state.generation.wrapping_add(1);
+            self.ready.notify_all();
+            let active = state.subscribers.iter().map(|(_, wake)| wake);
+            let stopped = state.stop_subscribers.iter().filter(|_| stopping);
+            active.chain(stopped).filter_map(Weak::upgrade).collect()
+        };
+        // Never nest source and destination locks. A racing unsubscribe may
+        // forward one harmless extra wake, never a fabricated ready result.
+        for subscriber in subscribers {
+            subscriber.notify();
+        }
+    }
+
+    pub(super) fn subscribe(self: &Arc<Self>, guest: &Arc<Wake>) -> Subscription {
+        assert!(!Arc::ptr_eq(self, guest), "wake cannot subscribe to itself");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let id = state.next_subscription;
+        state.next_subscription = id.checked_add(1).expect("wake subscription IDs exhausted");
+        state.subscribers.push((id, Arc::downgrade(guest)));
+        Subscription { source: self.clone(), id }
+    }
+
+    pub(crate) fn wait(&self, observed: u64, timeout: Option<Duration>) {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(timeout) = timeout {
+            drop(
+                self.ready
+                    .wait_timeout_while(state, timeout, |s| s.generation == observed)
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
+        } else {
+            drop(
+                self.ready
+                    .wait_while(state, |s| s.generation == observed)
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
+        }
+    }
+}

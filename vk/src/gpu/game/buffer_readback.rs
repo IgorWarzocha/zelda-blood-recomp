@@ -1,0 +1,184 @@
+//! Immutable buffer snapshots, owned by a recording until real completion.
+use super::super::buffer::Buffer;
+use super::submission::{Completed, DeviceLifetime, Submitted};
+use super::{GameRenderer, Recorded, SubmittedBatch};
+use crate::Error;
+use ash::vk;
+use std::sync::{Arc, Mutex};
+
+struct Storage {
+    buffer: Mutex<Option<Buffer>>,
+    lifetime: Arc<DeviceLifetime>,
+}
+impl Drop for Storage {
+    fn drop(&mut self) {
+        if let Some(buffer) = self
+            .buffer
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            buffer.destroy(&self.lifetime.logical.device);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BufferReadback {
+    pub buffer: u64,
+    pub offset: u64,
+    pub size: u64,
+}
+
+pub struct RecordedBufferReadback {
+    storage: Arc<Storage>,
+    recorded: Recorded,
+    ranges: Vec<(u64, u64)>,
+}
+impl RecordedBufferReadback {
+    pub fn recorded(&self) -> Recorded {
+        self.recorded
+    }
+}
+
+pub struct BufferReadbackTicket {
+    storage: Arc<Storage>,
+    submitted: Submitted,
+    ranges: Vec<(u64, u64)>,
+}
+impl SubmittedBatch {
+    pub fn bind_buffer_readback(
+        self,
+        recorded: RecordedBufferReadback,
+    ) -> Result<BufferReadbackTicket, Error> {
+        if !self.covers(recorded.recorded) {
+            return Err(Error::Phase);
+        }
+        Ok(BufferReadbackTicket {
+            storage: recorded.storage,
+            submitted: self.submitted(),
+            ranges: recorded.ranges,
+        })
+    }
+}
+impl BufferReadbackTicket {
+    pub fn submitted(&self) -> Submitted {
+        self.submitted
+    }
+    pub fn retained_bytes(&self) -> u64 {
+        self.ranges.iter().map(|r| r.1).sum()
+    }
+    /// Borrow the exact recorded ranges while completed staging stays mapped.
+    /// No slice can escape the callback; its result is independent of the borrow.
+    pub fn with_ranges<R>(
+        &self,
+        completed: &Completed,
+        read: impl FnOnce(&[&[u8]]) -> R,
+    ) -> Result<R, Error> {
+        if !completed.covers(self.submitted) {
+            return Err(Error::Phase);
+        }
+        let owner = &self.storage.lifetime;
+        if owner.faulted.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Error::Device);
+        }
+        let result: Result<R, Error> = (|| {
+            let guard = self.storage.buffer.lock().map_err(|_| Error::Device)?;
+            let buffer = guard.as_ref().ok_or(Error::Missing)?;
+            buffer.with_mapped_bytes_range(&owner.logical.device, 0, buffer.size, |bytes| {
+                let ranges: Result<Vec<&[u8]>, Error> = self
+                    .ranges
+                    .iter()
+                    .map(|&(offset, size)| {
+                        let start = usize::try_from(offset).map_err(|_| Error::Memory)?;
+                        let size = usize::try_from(size).map_err(|_| Error::Memory)?;
+                        let end = start.checked_add(size).ok_or(Error::Memory)?;
+                        bytes.get(start..end).ok_or(Error::Memory)
+                    })
+                    .collect();
+                Ok(read(&ranges?))
+            })?
+        })();
+        if result.is_err() {
+            owner
+                .faulted
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        result
+    }
+}
+
+impl GameRenderer {
+    /// Copy after the producer, before any later operation can change its data.
+    /// Buffer copies are byte-granular (unlike buffer/image copies or updates).
+    pub fn record_buffer_readbacks(
+        &mut self,
+        requests: &[BufferReadback],
+    ) -> Result<RecordedBufferReadback, Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        if requests.is_empty() {
+            return Err(Error::Memory);
+        }
+        let mut total = 0u64;
+        let mut copies = Vec::with_capacity(requests.len());
+        let mut ranges = Vec::with_capacity(requests.len());
+        for request in requests {
+            let source = self.buffers.get(&request.buffer).ok_or(Error::Missing)?;
+            if request.size == 0
+                || request
+                    .offset
+                    .checked_add(request.size)
+                    .is_none_or(|end| end > source.size)
+            {
+                return Err(Error::Memory);
+            }
+            copies.push((
+                source.buffer,
+                vk::BufferCopy::default()
+                    .src_offset(request.offset)
+                    .dst_offset(total)
+                    .size(request.size),
+            ));
+            ranges.push((total, request.size));
+            total = total.checked_add(request.size).ok_or(Error::Memory)?;
+        }
+        // A replay slice has a smaller soft budget; one operation is bounded
+        // here before allocating, including pathological unsized descriptors.
+        if total > 256 * 1024 * 1024 {
+            eprintln!("vk: buffer snapshot {total} bytes exceeds the 256 MiB operation budget");
+            return Err(Error::Memory);
+        }
+        let staging = Buffer::readback(&self.logical.device, &self.adapter.memory, total)?;
+        let result = (|| {
+            let command = self.recording_command()?;
+            super::graphics::command::memory_barrier(&self.logical.device, command);
+            for (source, region) in &copies {
+                unsafe {
+                    self.logical.device.cmd_copy_buffer(
+                        command,
+                        *source,
+                        staging.buffer,
+                        std::slice::from_ref(region),
+                    );
+                }
+            }
+            super::graphics::command::memory_barrier(&self.logical.device, command);
+            self.record_operation()?;
+            self.note_buffer_ranges(requests.iter().map(|r| (r.buffer, r.offset, r.size)))?;
+            self.recorded().ok_or(Error::Phase)
+        })();
+        let storage = Arc::new(Storage {
+            buffer: Mutex::new(Some(staging)),
+            lifetime: self.lifetime.clone(),
+        });
+        let retained = storage.clone();
+        self.defer_release(move |_| drop(retained));
+        Ok(RecordedBufferReadback {
+            storage,
+            recorded: result?,
+            ranges,
+        })
+    }
+}

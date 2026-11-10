@@ -1,0 +1,41 @@
+use super::{Error, Executor, Runtime};
+use crate::record::{Body, WaitEvent};
+
+pub(super) enum EventStep {
+    NotEvent,
+    Done,
+    /// Release the runtime mutex and retain the replay cursor before waiting.
+    /// Retrying may not replay the already physically completed prefix.
+    Wait(WaitEvent),
+}
+
+impl Executor {
+    pub(super) fn replay_event(
+        &mut self,
+        runtime: &Runtime,
+        body: &Body,
+    ) -> Result<EventStep, Error> {
+        match body {
+            Body::SignalEvent(signal) => {
+                self.release_events.push(*signal);
+                Ok(EventStep::Done)
+            }
+            Body::WaitEvent(wait) => {
+                // Event storage is a canonical CPU word; a report through any
+                // physical/import alias must publish before it is inspected.
+                let spans = runtime.gpu_cpu_word_spans(wait.storage.value(), 4)?;
+                runtime.counter_span_dependency(&spans)?;
+                self.buffer_span_read_barrier(runtime, &spans)?;
+                let snapshot = runtime.event_snapshot(wait.storage.value())?;
+                if wait.satisfied(snapshot.value) && runtime.event_producer_done(&snapshot)? {
+                    runtime.acquire_uniforms(snapshot.cpu_epoch)?;
+                    self.begin_source_observation(runtime);
+                    Ok(EventStep::Done)
+                } else {
+                    Ok(EventStep::Wait(*wait))
+                }
+            }
+            _ => Ok(EventStep::NotEvent),
+        }
+    }
+}

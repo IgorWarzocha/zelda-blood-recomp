@@ -1,0 +1,248 @@
+--- a/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
++++ b/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
+@@ -8,7 +8,9 @@
+     /// </summary>
+     public interface IGpuAccessor : ILogger
+     {
+         MeshShaderInfo QueryMeshShaderInfo() => null;
++        bool QueryNativeCooperativeMatrix() => false;
++
+         bool QueryNativeRegisterBanks() => false;
+ 
+         /// <summary>
+--- a/src/Ryujinx.Graphics.Shader/Translation/HostCapabilities.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/HostCapabilities.cs
+@@ -2,6 +2,7 @@
+ {
+     class HostCapabilities
+     {
++        public readonly bool NativeCooperativeMatrix;
+         public readonly bool ReducedPrecision;
+         public readonly bool SupportsFragmentShaderInterlock;
+         public readonly bool SupportsFragmentShaderOrderingIntel;
+@@ -25,8 +26,10 @@
+             bool supportsShaderFloat64,
+             bool supportsShaderNonUniformIndexing,
+             bool supportsTextureShadowLod,
+-            bool supportsViewportMask)
++            bool supportsViewportMask,
++            bool nativeCooperativeMatrix = false)
+         {
++            NativeCooperativeMatrix = nativeCooperativeMatrix;
+             ReducedPrecision = reducedPrecision;
+             SupportsFragmentShaderInterlock = supportsFragmentShaderInterlock;
+             SupportsFragmentShaderOrderingIntel = supportsFragmentShaderOrderingIntel;
+--- a/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
+@@ -369,7 +369,8 @@
+                 GpuAccessor.QueryHostSupportsShaderFloat64(),
+                 GpuAccessor.QueryHostSupportsShaderNonUniformIndexing(),
+                 GpuAccessor.QueryHostSupportsTextureShadowLod(),
+-                GpuAccessor.QueryHostSupportsViewportMask());
++                GpuAccessor.QueryHostSupportsViewportMask(),
++                GpuAccessor.QueryNativeCooperativeMatrix());
+ 
+             CodeGenParameters parameters = new CodeGenParameters(attributeUsage, definitions, resourceManager.Properties, hostCapabilities, GpuAccessor, Options.TargetApi);
+ 
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs
+@@ -122,7 +122,8 @@
+ 
+             Declarations.DeclareAll(context, info);
+             if (context.Definitions.IsMesh) context.DeclareMesh();
++            context.DeclareNativeMatrix();
+ 
+             for (int funcIndex = 0; funcIndex < info.Functions.Count; funcIndex++)
+             {
+                 StructuredFunction function = info.Functions[funcIndex];
+@@ -170,6 +172,12 @@
+ 
+             context.EnterBlock(function.MainBlock);
+ 
++            if (context.EmitNativeMatrix(function.Name))
++            {
++                context.FunctionEnd();
++                return;
++            }
++
+             Declarations.DeclareLocals(context, function);
+ 
+             Generate(context, function.MainBlock);
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/CodeGenContext.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/CodeGenContext.cs
+@@ -155,7 +155,8 @@
+             mainInterface.AddRange(Outputs.Values);
+             mainInterface.AddRange(InputsPerPatch.Values);
+             mainInterface.AddRange(OutputsPerPatch.Values);
++            if (_matrixSubgroup != null) mainInterface.Add(_matrixSubgroup);
+ 
+             if (UsesSpirv14) return GetGlobalVariables();
+             return mainInterface.ToArray();
+         }
+--- /dev/null
++++ b/src/Spv.Generator/CooperativeMatrixKHR.cs
+@@ -0,0 +1,41 @@
++// KHR cooperative matrix instructions absent from the pinned SPIR-V grammar.
++namespace Spv.Generator
++{
++    public partial class Module
++    {
++        public Instruction TypeCooperativeMatrixKHR(Instruction component, Instruction scope,
++            Instruction rows, Instruction columns, Instruction use)
++        {
++            Instruction result = NewInstruction((Specification.Op)4456);
++            result.AddOperand(new[] { component, scope, rows, columns, use });
++            AddTypeDeclaration(result, false);
++            return result;
++        }
++
++        public Instruction CooperativeMatrixLoadKHR(Instruction type, Instruction pointer,
++            Instruction layout, Instruction stride)
++        {
++            Instruction result = NewInstruction((Specification.Op)4457, GetNewId(), type);
++            result.AddOperand(new[] { pointer, layout, stride });
++            AddToFunctionDefinitions(result);
++            return result;
++        }
++
++        public void CooperativeMatrixStoreKHR(Instruction pointer, Instruction value,
++            Instruction layout, Instruction stride)
++        {
++            Instruction result = NewInstruction((Specification.Op)4458);
++            result.AddOperand(new[] { pointer, value, layout, stride });
++            AddToFunctionDefinitions(result);
++        }
++
++        public Instruction CooperativeMatrixMulAddKHR(Instruction type, Instruction a,
++            Instruction b, Instruction c)
++        {
++            Instruction result = NewInstruction((Specification.Op)4459, GetNewId(), type);
++            result.AddOperand(new[] { a, b, c });
++            AddToFunctionDefinitions(result);
++            return result;
++        }
++    }
++}
+--- /dev/null
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/NativeCooperativeMatrix.cs
+@@ -0,0 +1,120 @@
++using Ryujinx.Graphics.Shader.IntermediateRepresentation;
++using Ryujinx.Graphics.Shader.StructuredIr;
++using Ryujinx.Graphics.Shader.Translation;
++using Spv.Generator;
++using System;
++using System.Linq;
++using static Spv.Specification;
++using Instruction = Spv.Generator.Instruction;
++
++namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
++{
++    partial class CodeGenContext
++    {
++        private Instruction _matrixScratch, _matrixSubgroup, _matrixHalf;
++        private Instruction[] _matrixTypes;
++
++        public void DeclareNativeMatrix()
++        {
++            if (!HostCapabilities.NativeCooperativeMatrix ||
++                !Info.Functions.Any(f => f.Name is "NativeMatrix8" or "NativeMatrix16")) return;
++            int threads = checked(Definitions.ComputeLocalSizeX * Definitions.ComputeLocalSizeY * Definitions.ComputeLocalSizeZ);
++            if (Definitions.Stage != ShaderStage.Compute || Definitions.ComputeLocalSizeX % 32 != 0)
++                throw new NotSupportedException("Cooperative HMMA requires complete 32-lane compute subgroups");
++            AddExtension("SPV_KHR_cooperative_matrix");
++            AddCapability((Capability)6022); // CooperativeMatrixKHR.
++            AddExtension("SPV_KHR_vulkan_memory_model");
++            AddCapability(Capability.VulkanMemoryModel);
++            // Guest memory barriers and atomics can use device scope.
++            AddCapability(Capability.VulkanMemoryModelDeviceScope);
++            SetMemoryModel(AddressingModel.Logical, MemoryModel.Vulkan);
++            AddCapability(Capability.Float16);
++            _matrixHalf = TypeFloat((LiteralInteger)16);
++            Instruction array = TypeArray(_matrixHalf, MatrixConstant(checked(threads / 32 * 768)));
++            _matrixScratch = Variable(TypePointer(StorageClass.Workgroup, array), StorageClass.Workgroup);
++            AddGlobalVariable(_matrixScratch);
++            _matrixSubgroup = Variable(TypePointer(StorageClass.Input, TypeU32()), StorageClass.Input);
++            AddGlobalVariable(_matrixSubgroup);
++            Decorate(_matrixSubgroup, Decoration.BuiltIn, (LiteralInteger)BuiltIn.SubgroupId);
++            _matrixTypes = Enumerable.Range(0, 3).Select(use =>
++                TypeCooperativeMatrixKHR(_matrixHalf, MatrixConstant(3), MatrixConstant(16), MatrixConstant(16), MatrixConstant(use))).ToArray();
++        }
++
++        private Instruction MatrixConstant(int value) => Constant(TypeU32(), value);
++        private Instruction MatrixAdd(Instruction x, int y) => IAdd(TypeU32(), x, MatrixConstant(y));
++        private Instruction MatrixAdd(Instruction x, Instruction y) => IAdd(TypeU32(), x, y);
++        private Instruction MatrixMul(Instruction x, int y) => IMul(TypeU32(), x, MatrixConstant(y));
++        private Instruction MatrixPointer(Instruction index) => AccessChain(TypePointer(StorageClass.Workgroup, _matrixHalf), _matrixScratch, index);
++        private void MatrixBarrier() => ControlBarrier(MatrixConstant(3), MatrixConstant(3), MatrixConstant(0x108));
++
++        // Each existing row helper has 8 rows x 8 columns distributed over a
++        // NVIDIA warp. Duplicate rows to fill a 16x16 tile and zero columns 8..15.
++        // Shared tiles avoid assuming anything about the host's fragment layout.
++        public bool EmitNativeMatrix(string name)
++        {
++            if (_matrixScratch == null || name is not ("NativeMatrix8" or "NativeMatrix16")) return false;
++            int depth = name == "NativeMatrix8" ? 8 : 16;
++            Instruction Arg(int i) => GetArgument(AggregateType.S32, new AstOperand(IntermediateRepresentation.OperandType.Argument, i));
++            Instruction[] args = Enumerable.Range(0, 5).Select(Arg).ToArray();
++            Instruction lane = Load(TypeU32(), Inputs[new IoDefinition(StorageKind.Input, IoVariable.SubgroupLaneId)]);
++            Instruction row = ShiftRightLogical(TypeU32(), lane, MatrixConstant(2));
++            Instruction pair = BitwiseAnd(TypeU32(), lane, MatrixConstant(3));
++            Instruction baseIndex = MatrixMul(Load(TypeU32(), _matrixSubgroup), 768);
++            Instruction aBase = baseIndex, bBase = MatrixAdd(baseIndex, 256), cBase = MatrixAdd(baseIndex, 512);
++            Instruction aIndex = MatrixAdd(aBase, MatrixAdd(MatrixMul(row, 16), MatrixMul(pair, 2)));
++            Instruction bIndex = MatrixAdd(bBase, MatrixAdd(MatrixMul(pair, 32), row));
++            Instruction cIndex = MatrixAdd(cBase, MatrixAdd(MatrixMul(row, 16), MatrixMul(pair, 2)));
++            Instruction zero = Constant(_matrixHalf, 0);
++            Instruction[] HalfPair(Instruction packed)
++            {
++                Instruction v = GlslUnpackHalf2x16(TypeVector(TypeFP32(), 2), Bitcast(TypeU32(), packed));
++                return new[] { FConvert(_matrixHalf, CompositeExtract(TypeFP32(), v, (LiteralInteger)0)),
++                               FConvert(_matrixHalf, CompositeExtract(TypeFP32(), v, (LiteralInteger)1)) };
++            }
++            void Put(Instruction index, int offset, Instruction value) => Store(MatrixPointer(MatrixAdd(index, offset)), value);
++            Instruction[] initial = HalfPair(args[4]);
++            for (int j = 0; j < 2; j++)
++            {
++                Put(cIndex, j, initial[j]);
++                Put(cIndex, j + 128, initial[j]);
++                Put(cIndex, j + 8, zero);
++                Put(cIndex, j + 136, zero);
++            }
++            Instruction accumulator = null;
++            for (int k = 0; k < depth / 8; k++)
++            {
++                Instruction[] a = HalfPair(args[k]), b = HalfPair(args[k + 2]);
++                for (int j = 0; j < 2; j++)
++                {
++                    // A[row, 2*pair+j], duplicated at row+8; upper K=8 is zero.
++                    Put(aIndex, j, a[j]);
++                    Put(aIndex, j + 128, a[j]);
++                    Put(aIndex, j + 8, zero);
++                    Put(aIndex, j + 136, zero);
++                    // B[2*pair+j, row]; extra columns and upper K are zero.
++                    Put(bIndex, j * 16, b[j]);
++                    Put(bIndex, j * 16 + 8, zero);
++                    Put(bIndex, j * 16 + 128, zero);
++                    Put(bIndex, j * 16 + 136, zero);
++                }
++                MatrixBarrier();
++                Instruction ma = CooperativeMatrixLoadKHR(_matrixTypes[0], MatrixPointer(aBase), MatrixConstant(0), MatrixConstant(16));
++                Instruction mb = CooperativeMatrixLoadKHR(_matrixTypes[1], MatrixPointer(bBase), MatrixConstant(0), MatrixConstant(16));
++                accumulator ??= CooperativeMatrixLoadKHR(_matrixTypes[2], MatrixPointer(cBase), MatrixConstant(0), MatrixConstant(16));
++                // The F16 accumulator enforces the guest K=8 rounding boundary.
++                // Native matrix summation order is hardware-defined, not scalar FMA order.
++                accumulator = CooperativeMatrixMulAddKHR(_matrixTypes[2], ma, mb, accumulator);
++                // No lane may overwrite scratch while another lane still loads it.
++                MatrixBarrier();
++            }
++            CooperativeMatrixStoreKHR(MatrixPointer(cBase), accumulator, MatrixConstant(0), MatrixConstant(16));
++            MatrixBarrier();
++            Instruction lo = FConvert(TypeFP32(), Load(_matrixHalf, MatrixPointer(cIndex)));
++            Instruction hi = FConvert(TypeFP32(), Load(_matrixHalf, MatrixPointer(MatrixAdd(cIndex, 1))));
++            Instruction packed = GlslPackHalf2x16(TypeU32(), CompositeConstruct(TypeVector(TypeFP32(), 2), lo, hi));
++            MatrixBarrier();
++            ReturnValue(Bitcast(TypeS32(), packed));
++            return true;
++        }
++    }
++}

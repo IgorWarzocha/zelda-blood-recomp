@@ -84,6 +84,15 @@ impl GameWindow {
         slot::call((), frame::apply_settings);
     }
 
+    /// Reapply a live focus policy without inventing an SDL focus transition.
+    pub fn notify_focus(&self) {
+        slot::call((), || {
+            if let Some(focus) = GameWindow::attached().focus() {
+                hooks::focus(focus);
+            }
+        });
+    }
+
     pub fn request_close(&self) {
         slot::call((), || {
             CLOSED.store(true, Ordering::SeqCst);

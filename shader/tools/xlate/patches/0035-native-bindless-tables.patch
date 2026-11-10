@@ -1,0 +1,700 @@
+--- a/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
++++ b/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
+@@ -14,9 +14,12 @@
+         MeshShaderInfo QueryMeshShaderInfo() => null;
+         bool QueryNativeCooperativeMatrix() => false;
+
+-        bool QueryNativeRegisterBanks() => false;
+-
+-        /// <summary>
++        bool QueryNativeRegisterBanks() => false;
++        bool QueryNativeBindlessTables() => false;
++        void RegisterNativeBindlessTable(int binding, int cbufSlot, int cbufOffset, uint[] wordCode, uint byteMask, uint byteResidue) { }
++        void RegisterNativeBindlessMap(int binding, int cbufSlot, int cbufOffset) { }
++
++        /// <summary>
+         /// Reads data from the constant buffer 1.
+         /// </summary>
+         /// <param name="offset">Offset in bytes to read from</param>
+--- a/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
+@@ -30,9 +30,35 @@
+         private readonly Dictionary<int, uint[]> _sbPaths = [];
+         public int GetStorageBufferSlot(int binding) => Array.FindIndex(_sbSlotToBindingMap, pair => pair.Binding == binding);
+
+-        private readonly HashSet<int> _usedConstantBufferBindings;
+-
+-        private readonly record struct TextureInfo(int CbufSlot, int Handle, int ArrayLength, bool Separate, SamplerType Type, TextureFormat Format);
++        public readonly Dictionary<Operand, Optimizations.NativeBindlessTable.Source> NativeBindlessLoads = new();
++        public BasicBlock[] NativeBindlessBlocks = [];
++        public HelperFunctionManager NativeBindlessHelpers;
++        private readonly Dictionary<int, int> _nativeBindlessLookups = new();
++        public int GetNativeBindlessLookup(int binding)
++        {
++            if (!_nativeBindlessLookups.TryGetValue(binding, out int function))
++            {
++                function = NativeBindlessHelpers.AddFunction(Optimizations.NativeBindlessTable.GenerateLookup(binding));
++                _nativeBindlessLookups.Add(binding, function);
++            }
++            return function;
++        }
++        private readonly Dictionary<(int Slot, int Offset), SetBindingPair> _nativeBindlessMaps = new();
++
++        public int GetNativeBindlessMapBinding(int slot, int offset)
++        {
++            if (!_nativeBindlessMaps.TryGetValue((slot, offset), out SetBindingPair binding))
++            {
++                binding = _gpuAccessor.CreateStorageBufferBinding(-1);
++                AddNewStorageBuffer(binding.SetIndex, binding.Binding, $"{_stagePrefix}_native_map{binding.Binding}");
++                _nativeBindlessMaps.Add((slot, offset), binding);
++                _gpuAccessor.RegisterNativeBindlessMap(binding.Binding, slot, offset);
++            }
++            return binding.Binding;
++        }
++        private readonly HashSet<int> _usedConstantBufferBindings;
++
++        private readonly record struct TextureInfo(int CbufSlot, int Handle, int ArrayLength, bool Separate, SamplerType Type, TextureFormat Format);
+
+         private struct TextureMeta
+         {
+--- a/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
+@@ -347,8 +347,8 @@
+
+             // For array textures, we also want to use type as key,
+             // since we may have texture handles stores in the same buffer, but for textures with different types.
+-            SamplerType keyType = arrayLength > 1 ? type : SamplerType.None;
+-            TextureInfo info = new TextureInfo(cbufSlot, handle, arrayLength, separate, keyType, format);
++            SamplerType keyType = arrayLength != 1 ? type : SamplerType.None;
++            TextureInfo info = new TextureInfo(cbufSlot, handle, arrayLength, separate, keyType, format);
+             TextureMeta meta = new TextureMeta()
+             {
+                 AccurateType = accurateType,
+--- a/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
+@@ -524,6 +524,6 @@
+         public BufferDescriptor[] GetStorageBufferDescriptors()
+         {
+-            BufferDescriptor[] descriptors = new BufferDescriptor[_sbSlots.Count];
++            BufferDescriptor[] descriptors = new BufferDescriptor[_sbSlots.Count + _nativeBindlessMaps.Count];
+
+             int descriptorIndex = 0;
+
+@@ -545,6 +545,10 @@
+                         (key >> 25 & 63) != 0 ? _sbPaths[key >> 25 & 63] : null);
+                 }
+             }
++            foreach (var (source, binding) in _nativeBindlessMaps)
++                descriptors[descriptorIndex++] = new BufferDescriptor(binding.SetIndex, binding.Binding, -1,
++                    source.Slot, source.Offset, BufferUsageFlags.None);
++
+
+             if (descriptors.Length != descriptorIndex)
+             {
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+@@ -229,7 +229,9 @@
+             {
+                 throw new NotSupportedException("Storage candidates require the SPIR-V array-length backend.");
+             }
++            resourceManager.NativeBindlessBlocks = blocks;
++            resourceManager.NativeBindlessHelpers = hfm;
+             GtsContext gtsContext = new(hfm);
+             if (gpuAccessor.QueryStorageBufferRuntimeCandidates())
+                 gtsContext.Addresses = new StorageAddressAnalysis(blocks, resourceManager, gpuAccessor);
+
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+@@ -445,8 +445,14 @@
+                 throw new NotSupportedException($"No bounded pointer provenance found for global operation at +0x{operation.GuestAddress:x}.");
+             if (!gpuAccessor.QueryStorageBufferPointerPaths() && candidates.Any(p => p.Path.Length != 0))
+                 throw new NotSupportedException("Indirect storage pointers require storage_candidates_version 2.");
+-            string key = operation.Inst + "/" + operation.StorageKind + "/" + string.Join(";", candidates);
+-            if (gtsContext.GuardedFunctions.TryGetValue(key, out int functionId)) return functionId;
++            if (gpuAccessor.QueryNativeBindlessTables() && candidates.Count == 1 && candidates[0].Path.Length == 0 &&
++                operation.Inst == Instruction.Load && operation.StorageKind == StorageKind.GlobalMemory)
++            {
++                resourceManager.NativeBindlessLoads[operation.Dest] = new(operation.GetSource(0), operation.GetSource(1),
++                    candidates[0].Slot, candidates[0].Offset);
++            }
++            string key = operation.Inst + "/" + operation.StorageKind + "/" + string.Join(";", candidates);
++            if (gtsContext.GuardedFunctions.TryGetValue(key, out int functionId)) return functionId;
+
+             int arguments = operation.Inst == Instruction.AtomicCompareAndSwap ? 4 :
+                 operation.Inst == Instruction.Store || operation.Inst.IsAtomic() ? 3 : 2;
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs
+@@ -32,8 +32,9 @@
+                     continue;
+                 }
+
+-                if (!TryConvertBindless(block, resourceManager, gpuAccessor, texOp) &&
+-                    !GenerateBindlessAccess(block, resourceManager, gpuAccessor, texOp, node))
++                if (!TryConvertBindless(block, resourceManager, gpuAccessor, texOp) &&
++                    !NativeBindlessTable.TryConvert(block, resourceManager, gpuAccessor, texOp, node) &&
++                    !GenerateBindlessAccess(block, resourceManager, gpuAccessor, texOp, node))
+                 {
+                     // If we can't do bindless elimination, remove the texture operation.
+                     // Set any destination variables to zero.
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
+@@ -205,9 +205,11 @@
+                 SpvInstruction sampledImagePointerType = context.TypePointer(StorageClass.UniformConstant, sampledOrSeparateImageType);
+                 SpvInstruction sampledImageArrayPointerType = sampledImagePointerType;
+
+-                if (sampler.ArrayLength == 0)
+-                {
+-                    SpvInstruction sampledImageArrayType = context.TypeRuntimeArray(sampledOrSeparateImageType);
++                if (sampler.ArrayLength == 0)
++                {
++                    context.AddExtension("SPV_EXT_descriptor_indexing");
++                    context.AddCapability(Capability.RuntimeDescriptorArray);
++                    SpvInstruction sampledImageArrayType = context.TypeRuntimeArray(sampledOrSeparateImageType);
+                     sampledImageArrayPointerType = context.TypePointer(StorageClass.UniformConstant, sampledImageArrayType);
+                 }
+                 else if (sampler.ArrayLength != 1)
+--- /dev/null
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/NativeBindlessTable.cs
+@@ -0,0 +1,269 @@
++using Ryujinx.Graphics.Shader.IntermediateRepresentation;
++using System;
++using System.Collections.Generic;
++using static Ryujinx.Graphics.Shader.IntermediateRepresentation.OperandHelper;
++
++namespace Ryujinx.Graphics.Shader.Translation.Optimizations
++{
++    // Native descriptors are selected by the exact word that supplied the handle.
++    // Word indices follow the same control-flow and lane selection as those handles.
++    static class NativeBindlessTable
++    {
++        public readonly record struct Source(Operand Low, Operand High, int Slot, int Offset);
++
++        private static bool IsShuffle(Operation op) =>
++            op.Inst is Instruction.Shuffle or Instruction.ShuffleUp or Instruction.ShuffleDown or Instruction.ShuffleXor;
++
++        // Congruences are modulo a power of two, so uint32 address wrapping cannot invalidate them.
++        // Keep the source base symbolic; arbitrary inputs contribute no known low bits.
++        private readonly record struct Congruence(uint Base, uint Value, int Bits);
++        private static (uint Mask, uint Value) AddressResidue(Source source)
++        {
++            var cache = new Dictionary<Operand, Congruence>();
++            var active = new HashSet<Operand>();
++            Congruence Scale(Congruence x, uint scale) => new(unchecked(x.Base * scale),
++                unchecked(x.Value * scale), Math.Min(32, x.Bits + System.Numerics.BitOperations.TrailingZeroCount(scale)));
++            Congruence Visit(Operand value)
++            {
++                if (value.Type == OperandType.Constant) return new(0, (uint)value.Value, 32);
++                if (value.Type == OperandType.ConstantBuffer && value.GetCbufSlot() == source.Slot &&
++                    value.GetCbufOffset() == source.Offset) return new(1, 0, 32);
++                if (cache.TryGetValue(value, out var known)) return known;
++                if (!active.Add(value)) return default;
++                Congruence result = default;
++                if (value.AsgOp is Operation op && op.GetDest(0) == value && op.SourcesCount != 0)
++                {
++                    Operand a = op.GetSource(0);
++                    if (op.Inst == Instruction.Copy) result = Visit(a);
++                    else if (op.Inst is Instruction.Add or Instruction.Subtract)
++                    {
++                        Congruence x = Visit(a), y = Visit(op.GetSource(1));
++                        result = op.Inst == Instruction.Add
++                            ? new(unchecked(x.Base + y.Base), unchecked(x.Value + y.Value), Math.Min(x.Bits, y.Bits))
++                            : new(unchecked(x.Base - y.Base), unchecked(x.Value - y.Value), Math.Min(x.Bits, y.Bits));
++                    }
++                    else if (op.Inst == Instruction.Multiply)
++                    {
++                        Operand b = op.GetSource(1);
++                        if (a.Type == OperandType.Constant) result = Scale(Visit(b), (uint)a.Value);
++                        else if (b.Type == OperandType.Constant) result = Scale(Visit(a), (uint)b.Value);
++                    }
++                    else if (op.Inst == Instruction.ShiftLeft && op.GetSource(1) is Operand shift &&
++                        shift.Type == OperandType.Constant && (uint)shift.Value < 32)
++                        result = Scale(Visit(a), 1u << shift.Value);
++                }
++                active.Remove(value);
++                cache[value] = result;
++                return result;
++            }
++            Congruence delta = Visit(source.Low);
++            uint mask = delta.Base != 1 ? 0 : delta.Bits == 32 ? uint.MaxValue : (1u << delta.Bits) - 1;
++            return (mask, delta.Value & mask);
++        }
++
++        public static Function GenerateLookup(int binding)
++        {
++            EmitterContext context = new();
++            Operand word = Argument(0), lower = Local(), upper = Local();
++            Operand loop = Label(), next = Label(), missing = Label();
++            context.BranchIfTrue(missing, context.ICompareEqual(word, Const(-1)));
++            context.Copy(lower, Const(0));
++            // The first word is reserved so an empty map still has a valid Vulkan buffer range.
++            context.Copy(upper, context.ISubtract(context.StorageBufferLength(binding), Const(1)));
++            context.MarkLabel(loop);
++            context.BranchIfFalse(missing, context.ICompareLessUnsigned(lower, upper));
++            Operand middle = context.IAdd(lower, context.ShiftRightU32(context.ISubtract(upper, lower), Const(1)));
++            Operand key = context.Load(StorageKind.StorageBuffer, binding, Const(0), context.IAdd(middle, Const(1)));
++            context.BranchIfFalse(next, context.ICompareEqual(key, word));
++            context.Return(middle);
++            context.MarkLabel(next);
++            Operand below = context.ICompareLessUnsigned(key, word);
++            context.Copy(lower, context.ConditionalSelect(below, context.IAdd(middle, Const(1)), lower));
++            context.Copy(upper, context.ConditionalSelect(below, upper, middle));
++            context.Branch(loop);
++            context.MarkLabel(missing);
++            context.Return(Const(-1));
++            return new Function(ControlFlowGraph.Create(context.GetOperations()).Blocks, $"NativeMap_{binding}", true, 1, 0);
++        }
++
++        // Postfix uint32 address expressions, evaluated from the same draw's uniform snapshots by the host.
++        // Unknown/per-invocation inputs retain the complete table, never a guessed finite subset.
++        private static uint[] UniformAddress(Source source)
++        {
++            var code = new List<uint>();
++            var active = new HashSet<Operand>();
++            bool Emit(Operand value)
++            {
++                if (value.Type == OperandType.Constant)
++                {
++                    code.Add(0); code.Add((uint)value.Value);
++                    return true;
++                }
++                if (value.Type == OperandType.ConstantBuffer)
++                {
++                    int slot = value.GetCbufSlot(), offset = value.GetCbufOffset();
++                    // Driver bank: only the exact typed source base. User banks: the normal bound UBOs.
++                    if ((slot != source.Slot || offset != source.Offset) && (slot < 3 || slot > 20 || slot == 17))
++                        return false;
++                    code.Add(1); code.Add((uint)slot); code.Add((uint)offset);
++                    return true;
++                }
++                if (!active.Add(value)) return false;
++                if (value.AsgOp is not Operation op || op.GetDest(0) != value) return false;
++                if (op.Inst == Instruction.Copy)
++                {
++                    bool copied = Emit(op.GetSource(0)); active.Remove(value); return copied;
++                }
++                uint opcode = op.Inst switch
++                {
++                    Instruction.Add => 2, Instruction.Subtract => 3, Instruction.Multiply => 4,
++                    Instruction.ShiftLeft => 5, Instruction.ShiftRightU32 => 6,
++                    Instruction.BitwiseAnd => 7, Instruction.BitwiseOr => 8, Instruction.BitwiseExclusiveOr => 9,
++                    Instruction.BitwiseNot => 10, Instruction.CompareEqual => 11, Instruction.CompareNotEqual => 12,
++                    Instruction.ConditionalSelect => 13, _ => uint.MaxValue,
++                };
++                if (opcode == uint.MaxValue) return false;
++                for (int i = 0; i < op.SourcesCount; i++) if (!Emit(op.GetSource(i))) return false;
++                code.Add(opcode); active.Remove(value); return true;
++            }
++            if (!Emit(source.Low)) return null;
++            code.Add(14); // Finish one low-address expression; the shader retains its original high-address check.
++            return code.ToArray();
++        }
++
++        public static bool TryConvert(BasicBlock block, ResourceManager resources, IGpuAccessor gpu,
++            TextureOperation texture, LinkedListNode<INode> node)
++        {
++            int tableBase = gpu.QueryStorageBufferRuntimeStage() switch
++            {
++                0 => 0x110, 1 => 0x510, 2 => 0x410, 6 => 0x670, 7 => 0x770,
++                _ => -1,
++            };
++            if (!gpu.QueryNativeBindlessTables() || tableBase < 0 ||
++                texture.Inst != Instruction.TextureSample ||
++                (texture.Type & ~(SamplerType.Array | SamplerType.Shadow)) != SamplerType.Texture2D)
++                return false;
++
++            Source? table = null;
++            var addressSources = new HashSet<Source>();
++            var visited = new HashSet<Operand>();
++            bool Validate(Operand value)
++            {
++                if (!visited.Add(value) || value.Type == OperandType.Undefined) return true;
++                if (resources.NativeBindlessLoads.TryGetValue(value, out Source source))
++                {
++                    // Use this stage's direct typed storage descriptors, not unbounded user pointers.
++                    if (source.Slot != 0 || source.Offset < tableBase / 4 || source.Offset >= (tableBase + 0x100) / 4 ||
++                        (source.Offset - tableBase / 4) % 4 != 0) return false;
++                    if (table is Source previous && (previous.Slot != source.Slot || previous.Offset != source.Offset))
++                        return false;
++                    table = source;
++                    addressSources.Add(source);
++                    if (Environment.GetEnvironmentVariable("DKB_NATIVE_TABLE_DIAG") == "1")
++                        Console.Error.WriteLine($"native-table {texture.Type} C{source.Slot}+{source.Offset * 4:X} low: {BindlessElimination.DescribeHandle(source.Low)}");
++                    return true;
++                }
++                if (value.AsgOp is PhiNode phi)
++                {
++                    for (int i = 0; i < phi.SourcesCount; i++)
++                        if (!Validate(phi.GetSource(i))) return false;
++                    return phi.SourcesCount != 0;
++                }
++                if (value.AsgOp is Operation op && op.GetDest(0) == value &&
++                    (op.Inst == Instruction.Copy || IsShuffle(op)))
++                    return Validate(op.GetSource(0));
++                return false;
++            }
++
++            Operand root = texture.GetSource(0);
++            if (!Validate(root) || table is not Source descriptor) return false;
++
++            LinkedListNode<INode> Locate(INode instruction)
++            {
++                foreach (BasicBlock b in resources.NativeBindlessBlocks)
++                    if (b.Operations.Find(instruction) is LinkedListNode<INode> found) return found;
++                throw new InvalidOperationException("Native bindless producer is outside the current function.");
++            }
++
++            var indices = new Dictionary<Operand, Operand>();
++            Operand Index(Operand value)
++            {
++                if (value.Type == OperandType.Undefined) return value;
++                if (indices.TryGetValue(value, out Operand existing)) return existing;
++                Operand result = Local();
++                indices.Add(value, result); // Phi cycles refer to this destination.
++                LinkedListNode<INode> at = Locate(value.AsgOp);
++                Operand Emit(Instruction instruction, params Operand[] args)
++                {
++                    Operand dest = Local();
++                    at.List.AddBefore(at, new Operation(instruction, dest, args));
++                    return dest;
++                }
++                if (resources.NativeBindlessLoads.TryGetValue(value, out Source source))
++                {
++                    // Compute at the load site, before any lane shuffle or control-flow merge.
++                    Operand lowBase = Cbuf(source.Slot, source.Offset);
++                    Operand delta = Emit(Instruction.Subtract, source.Low, lowBase);
++                    Operand borrow = Emit(Instruction.BitwiseAnd,
++                        Emit(Instruction.CompareLessU32, source.Low, lowBase), Const(1));
++                    Operand high = Emit(Instruction.Subtract,
++                        Emit(Instruction.Subtract, source.High, Cbuf(source.Slot, source.Offset + 1)), borrow);
++                    Operand aligned = Emit(Instruction.CompareEqual,
++                        Emit(Instruction.BitwiseAnd, delta, Const(3)), Const(0));
++                    Operand valid = Emit(Instruction.BitwiseAnd, aligned, Emit(Instruction.CompareEqual, high, Const(0)));
++                    Operand index = Emit(Instruction.ConditionalSelect, valid,
++                        Emit(Instruction.ShiftRightU32, delta, Const(2)), Const(-1));
++                    at.List.AddBefore(at, new Operation(Instruction.Copy, result, index));
++                }
++                else if (value.AsgOp is PhiNode phi)
++                {
++                    PhiNode replacement = new(result);
++                    at.List.AddBefore(at, replacement);
++                    for (int i = 0; i < phi.SourcesCount; i++)
++                        replacement.AddSource(phi.GetBlock(i), Index(phi.GetSource(i)));
++                }
++                else
++                {
++                    Operation op = (Operation)value.AsgOp;
++                    Operand[] sources = new Operand[op.SourcesCount];
++                    for (int i = 0; i < sources.Length; i++) sources[i] = i == 0 ? Index(op.GetSource(i)) : op.GetSource(i);
++                    Operand[] dests = new Operand[op.DestsCount];
++                    for (int i = 0; i < dests.Length; i++) dests[i] = i == 0 ? result : Local();
++                    // Keep the original lane, mask, validity result shape and evaluation block.
++                    at.List.AddBefore(at, new Operation(op.Inst, op.Index, dests, sources));
++                }
++                return result;
++            }
++
++            Operand selectedIndex = Index(root);
++            int mapBinding = resources.GetNativeBindlessMapBinding(descriptor.Slot, descriptor.Offset);
++            Operand denseIndex = Local();
++            block.Operations.AddBefore(node, new Operation(Instruction.Call, denseIndex,
++                Const(resources.GetNativeBindlessLookup(mapBinding)), selectedIndex));
++            // The source-word map preserves lookup semantics while only real handles consume image descriptors.
++            int handle = TextureHandle.PackOffsets(descriptor.Offset, 0, (TextureHandleType)5);
++            SetBindingPair binding = resources.GetTextureOrImageBinding(texture.Inst, texture.Type, texture.Format,
++                texture.Flags & ~TextureFlags.Bindless, descriptor.Slot, handle, 0);
++            var wordCode = new List<uint>();
++            uint byteMask = uint.MaxValue, byteResidue = 0;
++            bool firstResidue = true;
++            foreach (Source source in addressSources)
++            {
++                var residue = AddressResidue(source);
++                uint common = byteMask & residue.Mask;
++                uint different = (byteResidue ^ residue.Value) & common;
++                if (!firstResidue && different != 0) common &= (1u << System.Numerics.BitOperations.TrailingZeroCount(different)) - 1;
++                byteMask = firstResidue ? residue.Mask : common;
++                byteResidue = residue.Value & byteMask;
++                firstResidue = false;
++                uint[] expression = UniformAddress(source) ?? NativeBindlessBounds.Address(source, resources, tableBase);
++                wordCode.AddRange(expression);
++            }
++            gpu.RegisterNativeBindlessTable(binding.Binding, descriptor.Slot, descriptor.Offset,
++                wordCode.ToArray(), byteMask, byteResidue);
++            texture.SetSource(0, denseIndex);
++            texture.TurnIntoArray(binding);
++            return true;
++        }
++    }
++}
+--- /dev/null
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/NativeBindlessBounds.cs
+@@ -0,0 +1,270 @@
++using Ryujinx.Graphics.Shader.IntermediateRepresentation;
++using System;
++using System.Collections.Generic;
++
++namespace Ryujinx.Graphics.Shader.Translation.Optimizations
++{
++    // Conservative uint32 address intervals. Unsupported producers widen, never remove a possible handle.
++    // Guarded storage loads include zero (the out-of-range result), and retain their typed source identity.
++    static class NativeBindlessBounds
++    {
++        public static uint[] Address(NativeBindlessTable.Source source, ResourceManager resources, int tableBase)
++        {
++            var code = new List<uint>();
++            var active = new HashSet<Operand>();
++            var owners = new Dictionary<INode, BasicBlock>();
++            foreach (BasicBlock block in resources.NativeBindlessBlocks)
++                foreach (INode node in block.Operations) owners[node] = block;
++
++            Operand CopySource(Operand value)
++            {
++                while (value.AsgOp is Operation op && op.Inst == Instruction.Copy && op.StorageKind == StorageKind.None)
++                    value = op.GetSource(0);
++                return value;
++            }
++
++            bool Reachable(BasicBlock start, BasicBlock target, BasicBlock cutFrom = null, BasicBlock cutTo = null,
++                BasicBlock stop = null)
++            {
++                var seen = new HashSet<BasicBlock>();
++                var pending = new Stack<BasicBlock>();
++                pending.Push(start);
++                while (pending.TryPop(out BasicBlock block))
++                {
++                    if (block == null || block == stop || !seen.Add(block)) continue;
++                    if (block == target) return true;
++                    if (block != cutFrom || block.Next != cutTo) pending.Push(block.Next);
++                    if (block != cutFrom || block.Branch != cutTo) pending.Push(block.Branch);
++                }
++                return false;
++            }
++
++            // A zero-based +1 induction is bounded only when EVERY backedge traverses the false edge of
++            // increment >= limit. That edge must be the backedge itself or disconnect its latch from the header.
++            // This also prevents signed overflow: even INT_MAX exits before the increment can wrap.
++            Operand LoopLimit(PhiNode phi)
++            {
++                if (phi.SourcesCount != 2 || !owners.TryGetValue(phi, out BasicBlock header) ||
++                    header.Predecessors.Count != 2) return null;
++                Operand Incoming(BasicBlock edge)
++                {
++                    // Phi sources name defining blocks, not CFG predecessors (Ssa.FindDefinition).
++                    // Resolve the nearest defining dominator for this actual incoming edge.
++                    for (BasicBlock def = edge; def != null; def = def.ImmediateDominator)
++                    {
++                        for (int j = 0; j < phi.SourcesCount; j++)
++                            if (phi.GetBlock(j) == def) return CopySource(phi.GetSource(j));
++                        if (def == def.ImmediateDominator) break;
++                    }
++                    return null;
++                }
++                for (int i = 0; i < 2; i++)
++                {
++                    Operand initial = Incoming(header.Predecessors[i]), next = Incoming(header.Predecessors[1 - i]);
++                    if (initial == null || next == null || initial.Type != OperandType.Constant || initial.Value != 0 ||
++                        next.AsgOp is not Operation add || add.Inst != Instruction.Add ||
++                        CopySource(add.GetSource(0)) != phi.Dest || add.GetSource(1).Type != OperandType.Constant ||
++                        add.GetSource(1).Value != 1 || Reachable(header, header.Predecessors[i])) continue;
++                    BasicBlock latch = header.Predecessors[1 - i];
++                    if (!Reachable(header, latch)) continue;
++                    foreach (BasicBlock block in resources.NativeBindlessBlocks)
++                    {
++                        if (block.GetLastOp() is not Operation branch ||
++                            branch.Inst is not (Instruction.BranchIfTrue or Instruction.BranchIfFalse)) continue;
++                        Operand condition = CopySource(branch.GetSource(0));
++                        bool inverted = false;
++                        while (condition.AsgOp is Operation not && not.Inst == Instruction.BitwiseNot)
++                        {
++                            inverted = !inverted;
++                            condition = CopySource(not.GetSource(0));
++                        }
++                        if (condition.AsgOp is not Operation compare || compare.Inst != Instruction.CompareGreaterOrEqual ||
++                            CopySource(compare.GetSource(0)) != next) continue;
++                        BasicBlock continuing = (branch.Inst == Instruction.BranchIfTrue) != inverted ? block.Next : block.Branch;
++                        if (continuing != null && block.Next != block.Branch && Reachable(header, block) &&
++                            ((block == latch && continuing == header) ||
++                             !Reachable(header, latch, block, continuing))) return compare.GetSource(1);
++                    }
++                }
++                return null;
++            }
++
++            bool Dominates(BasicBlock definition, BasicBlock block)
++            {
++                for (; block != null; block = block.ImmediateDominator)
++                {
++                    if (block == definition) return true;
++                    if (block == block.ImmediateDominator) break;
++                }
++                return false;
++            }
++
++            bool PositiveGuard(Operand count, BasicBlock use)
++            {
++                for (BasicBlock child = use, parent = child?.ImmediateDominator; parent != null;
++                    child = parent, parent = parent.ImmediateDominator)
++                {
++                    if (parent.GetLastOp() is Operation branch &&
++                        branch.Inst is Instruction.BranchIfTrue or Instruction.BranchIfFalse)
++                    {
++                        bool taken = parent.Branch == child, next = parent.Next == child;
++                        if (taken != next && !Reachable(taken ? parent.Next : parent.Branch, child, stop: parent))
++                        {
++                            bool truth = taken == (branch.Inst == Instruction.BranchIfTrue);
++                            Operand condition = CopySource(branch.GetSource(0));
++                            while (condition.AsgOp is Operation not && not.Inst == Instruction.BitwiseNot)
++                            {
++                                truth = !truth;
++                                condition = CopySource(not.GetSource(0));
++                            }
++                            if (condition.AsgOp is Operation compare && compare.SourcesCount == 2 &&
++                                CopySource(compare.GetSource(0)) == count && compare.GetSource(1).Type == OperandType.Constant &&
++                                compare.GetSource(1).Value == 0 &&
++                                ((compare.Inst == Instruction.CompareGreater && truth) ||
++                                 (compare.Inst == Instruction.CompareLessOrEqual && !truth))) return true;
++                        }
++                    }
++                    if (parent == parent.ImmediateDominator) break;
++                }
++                return false;
++            }
++
++            bool Same(Operand a, Operand b) => a == b || (a.Type == b.Type &&
++                (a.Type is OperandType.ConstantBuffer or OperandType.Constant) && a.Value == b.Value);
++
++            List<Operand> Sum(Operand value, out uint constant)
++            {
++                var terms = new List<Operand>();
++                uint sum = 0;
++                void Visit(Operand x)
++                {
++                    x = CopySource(x);
++                    if (x.Type == OperandType.Constant) sum = unchecked(sum + (uint)x.Value);
++                    else if (x.AsgOp is Operation op && op.Inst == Instruction.Add)
++                    {
++                        Visit(op.GetSource(0)); Visit(op.GetSource(1));
++                    }
++                    else terms.Add(x);
++                }
++                Visit(value);
++                constant = sum;
++                return terms;
++            }
++
++            // Recognise an invariant count/start pair feeding a proven positive-count list loop.
++            // Matching the complete address sums retains their shared row; no table offsets or record sizes are guessed.
++            bool ListLoad(Operand value, NativeBindlessTable.Source load,
++                out Operand countAddress, out Operand listBase, out uint startDelta)
++            {
++                countAddress = listBase = null; startDelta = 0;
++                if (!owners.TryGetValue(value.AsgOp, out BasicBlock use)) return false;
++                var outer = Sum(load.Low, out uint outerConstant);
++                if (outerConstant != 0 || outer.Count != 2) return false;
++                int root = outer.FindIndex(x => x.Type == OperandType.ConstantBuffer &&
++                    x.GetCbufSlot() == load.Slot && x.GetCbufOffset() == load.Offset);
++                if (root < 0 || outer[1 - root].AsgOp is not Operation shift || shift.Inst != Instruction.ShiftLeft ||
++                    shift.GetSource(1).Type != OperandType.Constant || shift.GetSource(1).Value != 2) return false;
++                var index = Sum(shift.GetSource(0), out uint indexConstant);
++                if (indexConstant != 0 || index.Count != 3) return false;
++                foreach (Operand iterator in index)
++                {
++                    if (iterator.AsgOp is not PhiNode phi || LoopLimit(phi) is not Operand limit) continue;
++                    Operand count = CopySource(limit);
++                    if (!resources.NativeBindlessLoads.TryGetValue(count, out var countLoad) ||
++                        countLoad.Slot != load.Slot || countLoad.Offset != load.Offset || !PositiveGuard(count, use) ||
++                        !owners.TryGetValue(phi, out BasicBlock header) ||
++                        !owners.TryGetValue(count.AsgOp, out BasicBlock countBlock) || countBlock == header ||
++                        !Dominates(countBlock, header)) continue;
++                    foreach (Operand start in index)
++                    {
++                        if (start == iterator || !resources.NativeBindlessLoads.TryGetValue(start, out var startLoad) ||
++                            startLoad.Slot != load.Slot || startLoad.Offset != load.Offset ||
++                            !owners.TryGetValue(start.AsgOp, out BasicBlock startBlock) || startBlock == header ||
++                            !Dominates(startBlock, header)) continue;
++                        Operand offset = index.Find(x => x != start && x != iterator);
++                        if (offset.Type != OperandType.ConstantBuffer || offset.GetCbufSlot() < 3 ||
++                            offset.GetCbufSlot() > 20 || offset.GetCbufSlot() == 17) continue;
++                        List<Operand> counts = Sum(countLoad.Low, out uint c), starts = Sum(startLoad.Low, out uint s);
++                        if (counts.Count != starts.Count || counts.Count == 0) continue;
++                        bool matched = true;
++                        foreach (Operand term in counts)
++                        {
++                            int match = starts.FindIndex(x => Same(term, x));
++                            if (match < 0) { matched = false; break; }
++                            starts.RemoveAt(match);
++                        }
++                        if (!matched || starts.Count != 0 || ((s - c) & 3) != 0) continue;
++                        countAddress = countLoad.Low; listBase = offset; startDelta = unchecked(s - c);
++                        return true;
++                    }
++                }
++                return false;
++            }
++
++            void Emit(Operand value)
++            {
++                if (value.Type == OperandType.Constant)
++                {
++                    code.Add(0); code.Add((uint)value.Value);
++                    return;
++                }
++                if (value.Type == OperandType.ConstantBuffer)
++                {
++                    int slot = value.GetCbufSlot(), offset = value.GetCbufOffset();
++                    if ((slot == 0 && offset >= tableBase / 4 && offset < (tableBase + 0x100) / 4 &&
++                        (offset - tableBase / 4) % 4 == 0) || (slot >= 3 && slot <= 20 && slot != 17))
++                    {
++                        code.Add(1); code.Add((uint)slot); code.Add((uint)offset);
++                        return;
++                    }
++                }
++                if (!active.Add(value)) { code.Add(15); return; }
++                if (resources.NativeBindlessLoads.TryGetValue(value, out var load) && load.Slot == 0 &&
++                    load.Offset >= tableBase / 4 && load.Offset < (tableBase + 0x100) / 4 &&
++                    (load.Offset - tableBase / 4) % 4 == 0)
++                {
++                    if (ListLoad(value, load, out Operand countAddress, out Operand listBase, out uint delta))
++                    {
++                        Emit(countAddress); Emit(listBase);
++                        code.Add(20); code.Add((uint)load.Offset); code.Add(delta);
++                    }
++                    else
++                    {
++                        Emit(load.Low);
++                        code.Add(16); code.Add((uint)load.Offset);
++                    }
++                }
++                else if (value.AsgOp is PhiNode phi && LoopLimit(phi) is Operand limit)
++                {
++                    Emit(limit);
++                    code.Add(17);
++                }
++                else if (value.AsgOp is Operation op && op.GetDest(0) == value)
++                {
++                    uint opcode = op.Inst switch
++                    {
++                        Instruction.Add => 2, Instruction.Subtract => 3, Instruction.Multiply => 4,
++                        Instruction.ShiftLeft => 5, Instruction.ShiftRightU32 => 6, Instruction.BitwiseAnd => 7,
++                        Instruction.BitwiseOr => 8, Instruction.BitwiseExclusiveOr => 9, Instruction.BitwiseNot => 10,
++                        Instruction.CompareEqual => 11, Instruction.CompareNotEqual => 12, Instruction.ConditionalSelect => 13,
++                        Instruction.Minimum => 18, Instruction.Maximum => 19,
++                        _ => uint.MaxValue,
++                    };
++                    if (op.Inst == Instruction.Copy) Emit(op.GetSource(0));
++                    else if (opcode != uint.MaxValue)
++                    {
++                        for (int i = 0; i < op.SourcesCount; i++) Emit(op.GetSource(i));
++                        code.Add(opcode);
++                    }
++                    else code.Add(15);
++                }
++                else code.Add(15);
++                active.Remove(value);
++            }
++
++            Emit(source.Low);
++            code.Add(14);
++            return code.ToArray();
++        }
++    }
++}

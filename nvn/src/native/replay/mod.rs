@@ -1,0 +1,350 @@
+//! GPU recording and submission behind asynchronous guest queues. Physical and
+//! canonical completion is owned independently; ordinary operations do not wait.
+mod answers;
+mod audit;
+mod bindings;
+mod blit;
+mod buffer_transfer;
+mod buffer_visibility;
+mod compute;
+mod compute_source;
+pub(in crate::native) mod counter;
+mod descriptors;
+mod events;
+mod graphics;
+mod images;
+pub(in crate::native) mod pools;
+mod preflight;
+mod present;
+mod progress;
+mod queue_state;
+mod retire;
+mod storage;
+mod texels;
+pub(super) mod textures;
+mod transfer;
+pub use progress::ReplayProgress;
+
+use super::{Error, Runtime};
+use crate::record::Body;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Range {
+    pub address: u64,
+    pub size: u64,
+}
+
+pub(super) struct Executor {
+    audit: audit::Audit,
+    texture_owners: crate::texture_lifetime::Owners,
+    gpu: vk::GameRenderer,
+    shaders: shader::ShaderService,
+    compute_sources: compute_source::Sources,
+    installed: HashMap<shader::CacheKey, u64>,
+    pools: HashMap<u64, pools::Pool>,
+    next_id: u64,
+    program: Option<u64>,
+    ubos: [[Range; 18]; 8],
+    ssbos: [[Range; 16]; 8],
+    roots: [[[u32; 64]; 8]; 8],
+    storage_alignment: u32,
+    faulted: bool,
+    textures: HashMap<u64, textures::Texture>,
+    // Only eligible physical image owners, so source binds need not scan the
+    // entire sampled-texture catalog to resolve deferred aliases.
+    texture_residents: HashSet<u64>,
+    graphics: graphics::State,
+    viewport_size: [f32; 2],
+    point_size: f32,
+    storage_addresses: Vec<u8>,
+    images: images::Images,
+    window_origin_upper: bool,
+    depth_minus_w: bool,
+    queues: HashMap<u64, queue_state::QueueState>,
+    pending: HashMap<u64, progress::Pending>,
+    copy_strides: [u64; 2],
+    counter_reports: std::collections::VecDeque<counter::Report>,
+    submitted_counters: Option<counter::Submitted>,
+    release_events: Vec<crate::record::SignalEvent>,
+    release_epoch: Option<crate::native::ReplayEpoch>,
+    recording_mode: u32,
+    reported_draw: bool,
+    reported_dispatch: bool,
+    recorded_buffer_writebacks: Vec<pools::RecordedBufferWriteback>,
+    image_writebacks: Vec<textures::ImageWriteback>,
+    recorded_image_writebacks: Vec<textures::RecordedImageWriteback>,
+    buffer_writebacks: Vec<pools::BufferWriteback>,
+    operation_textures: Vec<u64>,
+    source_observation: ::memory::CpuWriteObservation,
+    source_epoch: u64,
+    cpu_materialization_required: bool,
+    cpu_buffer_reads: Vec<crate::native::virtual_pool::Span>,
+    canonical_release_pending: bool,
+    recording_budget_yield: bool,
+}
+
+impl Runtime {
+    /// Called by the host during the real game run, never by a model check.
+    pub fn open_renderer(&mut self, translator: &Path, cache: &Path) -> Result<(), Error> {
+        self.open_renderer_on(translator, cache, &[], |_| 0)
+    }
+
+    pub fn open_renderer_on(
+        &mut self,
+        translator: &Path,
+        cache: &Path,
+        extensions: &[&str],
+        create_surface: impl FnOnce(u64) -> u64,
+    ) -> Result<(), Error> {
+        if self.renderer.is_some() {
+            return Err(Error::Argument);
+        }
+        self.frame_dump = super::frame_dump::FrameDump::from_env()?;
+        if !shader::ampere::available() {
+            return Err(Error::Ampere(shader::ampere::Error::Unavailable));
+        }
+        if !translator.is_file() {
+            return Err(Error::Shader(shader::ServiceError::TranslatorUnavailable));
+        }
+        let gpu = vk::GameRenderer::open_with_surface(extensions, create_surface)
+            .map_err(Error::Renderer)?;
+        self.renderer = Some(Executor::open(
+            gpu,
+            translator,
+            cache,
+            self.texture_owners.clone(),
+        )?);
+        Ok(())
+    }
+
+    pub fn finish(&self) -> Result<(), Error> {
+        self.ensure_replay_healthy()?;
+        if !self.order_done(self.issued_ticket()) {
+            return Err(Error::Unsupported("GPU work remains queued".into()));
+        }
+        match &self.renderer {
+            Some(executor) if !executor.faulted && executor.pending.is_empty() => Ok(()),
+            _ => Err(Error::Unsupported("no completed GPU replay".into())),
+        }
+    }
+
+    pub fn finish_queue(&self, queue: u64) -> Result<(), Error> {
+        self.ensure_replay_healthy()?;
+        self.device_modes(queue)?;
+        if !self.ticket_done(self.last_ticket(queue)) {
+            return Err(Error::Unsupported("GPU queue work remains queued".into()));
+        }
+        self.renderer
+            .as_ref()
+            .ok_or_else(|| Error::Unsupported("GPU replay is not initialized".into()))?
+            .queue_idle(queue)
+    }
+
+    pub(super) fn reset_queue(&mut self, queue: u64) -> Result<(), Error> {
+        if let Some(mut renderer) = self.renderer.take() {
+            let result = renderer.reset_queue(queue);
+            self.renderer = Some(renderer);
+            result?;
+        }
+        self.reset_counter_queue(queue)?;
+        self.reset_async_queue(queue);
+        self.retire_texture_candidates()
+    }
+}
+
+impl Executor {
+    fn open(
+        gpu: vk::GameRenderer,
+        translator: &Path,
+        cache: &Path,
+        texture_owners: crate::texture_lifetime::Owners,
+    ) -> Result<Self, Error> {
+        let caps = gpu.compute_caps();
+        let mut shaders = shader::ShaderService::open(shader::ServicePaths {
+            translator: translator.into(),
+            cache_dir: cache.into(),
+            identity: None,
+        });
+        shaders.set_host(shader::HostCaps {
+            float64: caps.float64,
+            storage_align: caps.storage_alignment,
+            subgroup: shader::SubgroupSizes {
+                vertex: caps.subgroup_size,
+                fragment: caps.subgroup_size,
+                compute: caps.subgroup_size,
+            },
+            gather_bits: caps.gather_bits,
+        });
+        Ok(Self {
+            texture_owners,
+            audit: audit::Audit::from_env()?,
+            gpu,
+            shaders,
+            compute_sources: Default::default(),
+            installed: HashMap::new(),
+            pools: HashMap::new(),
+            next_id: 0,
+            program: None,
+            ubos: [[Range::default(); 18]; 8],
+            ssbos: [[Range::default(); 16]; 8],
+            roots: [[[0; 64]; 8]; 8],
+            storage_alignment: caps.storage_alignment,
+            faulted: false,
+            textures: HashMap::new(),
+            texture_residents: HashSet::new(),
+            graphics: graphics::State::default(),
+            viewport_size: [0.; 2],
+            point_size: 1.,
+            storage_addresses: vec![0; 8 * 48 * 16],
+            images: images::Images::default(),
+            window_origin_upper: false,
+            depth_minus_w: true,
+            queues: HashMap::new(),
+            pending: HashMap::new(),
+            copy_strides: [0; 2],
+            counter_reports: Default::default(),
+            submitted_counters: None,
+            release_events: Vec::new(),
+            release_epoch: None,
+            recording_mode: 0,
+            reported_draw: false,
+            reported_dispatch: false,
+            recorded_buffer_writebacks: Vec::new(),
+            image_writebacks: Vec::new(),
+            recorded_image_writebacks: Vec::new(),
+            buffer_writebacks: Vec::new(),
+            operation_textures: Vec::new(),
+            source_observation: Default::default(),
+            source_epoch: 0,
+            cpu_materialization_required: false,
+            cpu_buffer_reads: Vec::new(),
+            canonical_release_pending: false,
+            recording_budget_yield: false,
+        })
+    }
+
+    fn id(&mut self) -> Result<u64, Error> {
+        self.next_id = self.next_id.checked_add(1).ok_or(Error::Argument)?;
+        Ok(self.next_id)
+    }
+
+    fn command(&mut self, runtime: &Runtime, command: &Body) -> Result<(), Error> {
+        self.operation_textures.clear();
+        if matches!(
+            command,
+            Body::Barrier(_)
+                | Body::CopyB2B(_)
+                | Body::ClearBuf(_)
+                | Body::UpdateUb(_)
+                | Body::CopyB2T(_)
+                | Body::CopyT2B(_)
+                | Body::ClearTex(_)
+        ) {
+            self.begin_source_observation(runtime);
+        }
+        // These operations consume or mutate canonical bytes outside image
+        // resolution / buffer range exposure. Preserve completed image owners
+        // before their existing CPU-side reads, without draining queued jobs.
+        match command {
+            Body::DispatchInd(d) => {
+                self.materialize_texture_address(runtime, d.indirect.value(), 12)?
+            }
+            Body::DrawIdxInd(d) => {
+                self.materialize_texture_address(runtime, d.indirect.value(), 20)?
+            }
+            _ => {}
+        }
+        if let Body::BindState(bind) = command {
+            if bind.kind == crate::record::BindStateKind::RecordingMode {
+                let mode = u32::from_le_bytes(bind.bytes[..4].try_into().unwrap());
+                if mode > 4 {
+                    return Err(Error::Argument);
+                }
+                if mode != self.recording_mode {
+                    // Engine transitions order GPU work without a host wait.
+                    self.gpu.synchronize_engines().map_err(Error::Renderer)?;
+                    self.recording_mode = mode;
+                }
+                return Ok(());
+            }
+        }
+        if self.counter_command(runtime, command)? {
+            return Ok(());
+        }
+        if self.buffer_transfer_command(runtime, command)? {
+            return Ok(());
+        }
+        if self.transfer_command(runtime, command)? {
+            return Ok(());
+        }
+        if self.graphics_command(runtime, command)? {
+            return Ok(());
+        }
+        match command {
+            Body::Begin | Body::End | Body::Barrier(_) => {}
+            Body::BindProgram(binding) => {
+                if binding.stages & (1 << 5) != 0 {
+                    self.program = Some(binding.program.value());
+                }
+                if binding.stages & !(1 << 5) != 0 {
+                    return Err(Error::Unsupported("graphics stage binding".into()));
+                }
+            }
+            Body::BindUbo(binding) => self.bind(binding, false)?,
+            Body::BindSsbo(binding) => self.bind(binding, true)?,
+            Body::SetTexPool(pool) => self.images.texture_pool = Some(pool.pool),
+            Body::SetSampPool(pool) => self.images.sampler_pool = Some(pool.pool),
+            Body::BindTex(binding) => self.bind_handles(binding, false, false)?,
+            Body::BindImg(binding) => self.bind_handles(binding, true, false)?,
+            Body::BindSamp(binding) => self.bind_handles(binding, false, true)?,
+            Body::Dispatch(dispatch) => {
+                let groups = [dispatch.x, dispatch.y, dispatch.z].map(u32::try_from);
+                let _step = self.compute(
+                    runtime,
+                    [
+                        groups[0].map_err(|_| Error::Argument)?,
+                        groups[1].map_err(|_| Error::Argument)?,
+                        groups[2].map_err(|_| Error::Argument)?,
+                    ],
+                )?;
+            }
+            Body::DispatchInd(dispatch) => {
+                let bytes = runtime.gpu_read(dispatch.indirect.value(), 12)?;
+                let mut groups = [0; 3];
+                for (group, bytes) in groups.iter_mut().zip(bytes.chunks_exact(4)) {
+                    *group = u32::from_le_bytes(bytes.try_into().unwrap());
+                }
+                let _step = self.compute(runtime, groups)?;
+            }
+            Body::PushConst(push) => {
+                let table = usize::try_from(push.table).map_err(|_| Error::Argument)?;
+                let offset = usize::try_from(push.offset).map_err(|_| Error::Argument)? / 4;
+                let count = usize::try_from(push.bytes).map_err(|_| Error::Argument)? / 4;
+                let crate::record::Operand::Immediate(words) = &push.words else {
+                    return Err(Error::Unsupported("deferred push was not prepared".into()));
+                };
+                let stages: &[usize] = if push.compute {
+                    &[5]
+                } else {
+                    &[0, 1, 2, 3, 4, 6, 7]
+                };
+                for &stage in stages {
+                    self.roots[stage]
+                        .get_mut(table)
+                        .and_then(|root| root.get_mut(offset..offset + count))
+                        .ok_or(Error::Argument)?
+                        .copy_from_slice(&words[..count]);
+                }
+            }
+            other => {
+                return Err(Error::Unsupported(format!(
+                    "GPU opcode {}",
+                    other.op().name()
+                )));
+            }
+        }
+        Ok(())
+    }
+}

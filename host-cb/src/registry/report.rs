@@ -7,6 +7,11 @@ use crate::addr::{GuestAddr, HostFnAddr, RETURN_TO_HOST_NAME, slot_index};
 use crate::entry::{CallCount, HostSlot};
 
 impl HostRegistry {
+    /// Immutable dispatch addresses passed to the compiled guest boundary.
+    pub fn addresses(&self) -> Vec<u64> {
+        self.lock().table.addresses()
+    }
+
     /// `hostfn_name`. [`GuestAddr::RETURN_TO_HOST`] is [`RETURN_TO_HOST_NAME`].
     /// Any other address that is not a live slot is `None`.
     pub fn name_at(&self, addr: GuestAddr) -> Option<&'static str> {

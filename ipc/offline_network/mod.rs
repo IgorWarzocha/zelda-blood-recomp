@@ -11,12 +11,15 @@ mod nsd;
 mod poll;
 mod resolve;
 mod ssl;
+mod transfer;
 mod types;
 
 use std::sync::{Condvar, Mutex};
 
 pub use nsd::{ENVIRONMENT_IDENTIFIER_LEN, NSD_UNAVAILABLE, environment_identifier};
+pub use poll::Poll;
 pub use ssl::{SSL_NOT_INITIALIZED, Ssl};
+pub use transfer::Transfer;
 pub use types::{
     AI_AGAIN, AI_FAULT, Errno, FD_BASE, FD_COUNT, GuestMut, GuestRef, IoResult, NONBLOCK, POLL_IN,
     POLL_MAX, POLL_NVAL, POLL_OUT, POLL_RDNORM, PollFd,

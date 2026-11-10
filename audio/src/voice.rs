@@ -8,6 +8,8 @@ use crate::audren::{SampleFormat, ServerVoice, VOICE_CHANNELS};
 use crate::guest::GuestMemory;
 use crate::pcm;
 
+mod pcm_reads;
+
 pub const MAX_FRAME: usize = 1024;
 
 #[derive(Clone, Copy)]
@@ -27,6 +29,11 @@ pub fn render(
     frames: usize,
     out: &mut [[f32; MAX_FRAME]; VOICE_CHANNELS],
 ) -> Result<(), Error> {
+    if frames > MAX_FRAME {
+        return Err(Error::Rejected(
+            "audio voice frame exceeds scratch capacity",
+        ));
+    }
     let pitch = if voice.input.pitch > 0.0 {
         voice.input.pitch
     } else {
@@ -37,12 +44,13 @@ pub fn render(
     skip_empty(&mut walk, voice);
     let channels = voice.input.channel_count as usize;
     let mut fraction = voice.fraction;
+    let reads = pcm_reads::Reads::capture(voice, memory, walk, frames, fraction, advance)?;
     for frame in 0..frames {
         let mut next = walk;
         step(&mut next, voice);
         for channel in 0..channels.min(VOICE_CHANNELS) {
-            let first = sample_at(&mut walk, voice, memory, channel)?;
-            let second = sample_at(&mut next, voice, memory, channel)?;
+            let first = sample_at(&mut walk, voice, memory, channel, reads.as_ref())?;
+            let second = sample_at(&mut next, voice, memory, channel, reads.as_ref())?;
             let mixed = f64::from(first) + (f64::from(second) - f64::from(first)) * fraction;
             out[channel][frame] = mixed as f32;
         }
@@ -81,6 +89,7 @@ fn sample_at(
     voice: &ServerVoice,
     memory: &GuestMemory,
     channel: usize,
+    reads: Option<&pcm_reads::Reads>,
 ) -> Result<f32, Error> {
     if walk.ended || walk.index >= 4 || !walk.valid[walk.index] {
         return Ok(0.0);
@@ -102,16 +111,51 @@ fn sample_at(
             voice.input.extra_address,
         );
     }
-    let bytes = pcm::width(format);
+    let Some((address, bytes)) = pcm_address(walk, voice, channel)? else {
+        return Ok(0.0);
+    };
+    let mut sample = [0; 4];
+    if let Some(reads) = reads {
+        sample = reads.sample(address, bytes)?;
+    } else {
+        memory.read_into(address, &mut sample[..bytes])?;
+    }
+    Ok(pcm::normalize(format, &sample[..bytes]))
+}
+
+fn pcm_address(
+    walk: &Walk,
+    voice: &ServerVoice,
+    channel: usize,
+) -> Result<Option<(u64, usize)>, Error> {
+    if walk.ended || walk.index >= 4 || !walk.valid[walk.index] {
+        return Ok(None);
+    }
+    let buffer = &voice.buffers[walk.index];
+    let bytes = pcm::width(voice.input.sample_format);
+    let channels = voice.input.channel_count as usize;
     if bytes == 0 || channel >= channels {
-        return Ok(0.0);
+        return Ok(None);
     }
-    let at = (index * channels as u64 + channel as u64) * bytes as u64;
-    if at + bytes as u64 > buffer.size {
-        return Ok(0.0);
+    let start = u64::try_from(buffer.start)
+        .map_err(|_| Error::Rejected("negative PCM wave sample start"))?;
+    let at = start
+        .checked_add(walk.offset)
+        .and_then(|index| index.checked_mul(channels as u64))
+        .and_then(|index| index.checked_add(channel as u64))
+        .and_then(|index| index.checked_mul(bytes as u64))
+        .ok_or(Error::Rejected("PCM wave sample offset wraps"))?;
+    if at
+        .checked_add(bytes as u64)
+        .is_none_or(|end| end > buffer.size)
+    {
+        return Ok(None);
     }
-    let sample = memory.read(buffer.address + at, bytes)?;
-    Ok(pcm::normalize(format, sample))
+    let address = buffer
+        .address
+        .checked_add(at)
+        .ok_or(Error::Rejected("PCM wave address wraps"))?;
+    Ok(Some((address, bytes)))
 }
 
 fn skip_empty(walk: &mut Walk, voice: &ServerVoice) {

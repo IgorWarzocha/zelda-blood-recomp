@@ -2,6 +2,10 @@
 
 #[derive(Clone, Debug)]
 pub struct EffectSlot {
+    pub dsp: Option<crate::effects::EffectDsp>,
+    pub reverb: Option<crate::reverb::Reverb3d>,
+    pub reverb_param: Option<crate::reverb::Param>,
+    pub reverb_pending: bool,
     pub delay: Vec<f32>,
     pub detector: [f32; 6],
     pub compression: [f32; 6],
@@ -21,6 +25,10 @@ pub struct EffectSlot {
 impl EffectSlot {
     pub fn new() -> Self {
         Self {
+            dsp: None,
+            reverb: None,
+            reverb_param: None,
+            reverb_pending: false,
             delay: Vec::new(),
             detector: [0.0; 6],
             compression: [1.0; 6],

@@ -1,0 +1,178 @@
+//! The guest demuxes AV1; host dav1d owns packet decoding and completed pictures.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+use audio::codec::Registry;
+use kernel::EventId;
+use memory::GuestAddr;
+
+use crate::{active, fault::BootFault};
+
+#[derive(Clone, Copy)]
+pub(super) struct Functions {
+    pub create: u64,
+    pub writable: u64,
+    pub clear: u64,
+    pub try_wait: u64,
+    pub holder: u64,
+}
+
+pub(super) struct Binding {
+    pub address: u64,
+    pub event: Option<EventId>,
+}
+
+pub(super) struct State {
+    pub decoders: Registry,
+    pub functions: Option<Functions>,
+    pub events: HashMap<u64, Binding>,
+    pub waiters: HashMap<u32, Vec<u64>>,
+    pub pools: HashSet<u64>,
+    pub initialized: bool,
+    pub audit: Option<super::video_audit::Audit>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            decoders: Registry::new(),
+            functions: None,
+            events: HashMap::new(),
+            waiters: HashMap::new(),
+            pools: HashSet::new(),
+            initialized: false,
+            audit: None,
+        }
+    }
+}
+
+impl State {
+    pub(super) fn with_symbols(symbols: &rt_module::SymbolTable) -> Result<Self, BootFault> {
+        let get = |name| {
+            symbols
+                .get(name)
+                .map(|address| address.get())
+                .ok_or(BootFault::NoSymbol { name })
+        };
+        Ok(Self {
+            audit: super::video_audit::Audit::from_env()?,
+            functions: Some(Functions {
+                create: get(
+                    "_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb",
+                )?,
+                writable: get(
+                    "_ZN2nn2os30GetWritableHandleOfSystemEventEPKNS0_15SystemEventTypeE",
+                )?,
+                clear: get("_ZN2nn2os16ClearSystemEventEPNS0_15SystemEventTypeE")?,
+                try_wait: get("_ZN2nn2os18TryWaitSystemEventEPNS0_15SystemEventTypeE")?,
+                holder: get(
+                    "_ZN2nn2os25InitializeMultiWaitHolderEPNS0_19MultiWaitHolderTypeEPNS0_15SystemEventTypeE",
+                )?,
+            }),
+            ..Self::default()
+        })
+    }
+}
+
+pub(super) fn shared() -> Result<Arc<Mutex<State>>, BootFault> {
+    let media = active::with_rest(|rest| rest.media.clone());
+    let media = media.lock().map_err(|_| fault("media lock poisoned"))?;
+    Ok(media.video.clone())
+}
+
+pub(super) fn state<T>(
+    body: impl FnOnce(&mut State) -> Result<T, BootFault>,
+) -> Result<T, BootFault> {
+    let state = shared()?;
+    let mut state = state
+        .lock()
+        .map_err(|_| fault("video decoder lock poisoned"))?;
+    body(&mut state)
+}
+
+pub(super) fn read(address: u64, size: usize) -> Result<Vec<u8>, BootFault> {
+    active::with_space(|space| {
+        if !space.readable(GuestAddr::new(address), size as u64) {
+            return Err(memory::Error::Unreadable {
+                addr: address,
+                size: size as u64,
+            });
+        }
+        let mut bytes = vec![0; size];
+        space.read(GuestAddr::new(address), &mut bytes)?;
+        Ok(bytes)
+    })
+    .map_err(|detail| BootFault::Memory { detail })
+}
+
+pub(super) fn write(address: u64, bytes: &[u8]) -> Result<(), BootFault> {
+    active::with_space(|space| space.write(GuestAddr::new(address), bytes))
+        .map_err(|detail| BootFault::Memory { detail })
+}
+
+pub(super) fn arg(cpu: &cpu::Cpu, index: usize) -> Result<u64, BootFault> {
+    if index < 8 {
+        return Ok(cpu.x[index]);
+    }
+    let address = cpu
+        .sp
+        .checked_add(((index - 8) * 8) as u64)
+        .ok_or_else(|| fault("codec argument stack overflow"))?;
+    Ok(u64::from_le_bytes(read(address, 8)?.try_into().unwrap()))
+}
+
+pub(super) fn run(cpu: *mut cpu::Cpu, body: impl FnOnce(&mut cpu::Cpu) -> Result<u64, BootFault>) {
+    // SAFETY: native dispatch lends its live register file exclusively to this wrapper.
+    let Some(cpu) = (unsafe { cpu.as_mut() }) else {
+        return;
+    };
+    if active::with_rest(|rest| rest.error.is_some()) {
+        return;
+    }
+    match body(cpu) {
+        Ok(result) => cpu.x[0] = result,
+        Err(error) => active::with_rest(|rest| {
+            if rest.error.is_none() {
+                rest.error = Some(error);
+            }
+        }),
+    }
+}
+
+pub(super) fn blocking<T>(
+    cpu: &mut cpu::Cpu,
+    body: impl FnOnce() -> Result<T, BootFault>,
+) -> Result<T, BootFault> {
+    let thread = active::with_rest(|rest| rest.thread);
+    let away = active::with_kernel(|kernel| {
+        kernel
+            .core_away(thread)
+            .map_err(|detail| BootFault::Kernel { pc: cpu.pc, detail })
+    })?;
+    let result = body();
+    if away {
+        active::with_kernel(|kernel| {
+            kernel
+                .core_back(thread)
+                .map_err(|detail| BootFault::Kernel { pc: cpu.pc, detail })
+        })?;
+        let workers = active::with_rest(|rest| rest.workers.clone());
+        workers.checkpoint(cpu)?;
+    }
+    result
+}
+
+pub(super) fn fault(detail: impl ToString) -> BootFault {
+    BootFault::Media {
+        detail: detail.to_string(),
+    }
+}
+
+pub(super) fn result(value: Result<(), audio::Error>) -> Result<u64, BootFault> {
+    match value {
+        Ok(()) => Ok(0),
+        Err(audio::Error::NotReady) => Ok(u64::from(audio::codec::NOT_READY)),
+        Err(error) => Err(fault(error)),
+    }
+}

@@ -9,12 +9,17 @@
 
 #![allow(unsafe_code)]
 
+mod atomic;
 mod bytes;
+mod cpu_watch;
+mod native_watch;
+mod pinned;
 mod protect;
 
 pub(crate) use bytes::{
     load_u8, load_u16, load_u32, load_u64, store_u8, store_u16, store_u32, store_u64,
 };
+pub use cpu_watch::{CpuWriteObservation, CpuWriteStamp};
 
 use std::ffi::c_void;
 use std::os::raw::{c_int, c_ulong};
@@ -91,12 +96,21 @@ struct Mapping {
     watch: bool,
     state: Vec<u8>,
     dirty: Vec<u64>,
+    native: bool,
+    watch_failed: bool,
+    identity: std::sync::Arc<()>,
+    observation_topology: u64,
+    cpu_epochs: std::collections::HashMap<usize, u64>,
 }
 
 /// Reservations owned by one address space. Drop releases them.
 #[derive(Default)]
 pub struct HostMap {
     maps: Vec<Mapping>,
+    pins: std::collections::HashMap<u64, (u64, u64)>,
+    next_pin: u64,
+    native_watch: Option<native_watch::NativeWatch>,
+    watch_attempted: bool,
 }
 
 impl Drop for HostMap {
@@ -130,6 +144,33 @@ impl HostMap {
         if watch {
             unsafe { madvise(mapped, len as usize, MADV_NOHUGEPAGE) };
         }
+        if watch && !self.watch_attempted {
+            self.watch_attempted = true;
+            match native_watch::NativeWatch::open() {
+                Ok(watcher) => {
+                    eprintln!(
+                        "memory: native CPU write watch uses Linux async userfaultfd + PAGEMAP_SCAN"
+                    );
+                    self.native_watch = Some(watcher);
+                }
+                Err(error) => eprintln!(
+                    "memory: native CPU write watch unavailable ({error}); untracked ranges remain eager"
+                ),
+            }
+        }
+        let native = if watch && let Some(watcher) = &self.native_watch {
+            match watcher.register(addr, len) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!(
+                        "memory: native write watch registration {addr:#x}+{len:#x} failed ({error}); range remains eager"
+                    );
+                    false
+                }
+            }
+        } else {
+            false
+        };
         let pages = (len / PAGE_SIZE) as usize;
         let dirty_words = if watch { pages.div_ceil(64) } else { 0 };
         self.maps.push(Mapping {
@@ -138,6 +179,11 @@ impl HostMap {
             watch,
             state: vec![ST_RESERVED; pages],
             dirty: vec![0; dirty_words],
+            native,
+            watch_failed: false,
+            identity: std::sync::Arc::new(()),
+            observation_topology: 0,
+            cpu_epochs: std::collections::HashMap::new(),
         });
         Ok(())
     }

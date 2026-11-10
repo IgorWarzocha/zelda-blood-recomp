@@ -11,7 +11,31 @@ pub const MAX_ADDED_OVERRIDES: usize = 64;
 pub const FS_BLOCKING_PREFIX: &str = "_ZN2nn2fs";
 
 pub fn blocks_virtual_core(symbol: &str) -> bool {
-    symbol.starts_with(FS_BLOCKING_PREFIX)
+    if symbol.starts_with(FS_BLOCKING_PREFIX) {
+        return true;
+    }
+    // The working runtime releases the core around these NVN host waits and
+    // resource operations. GPU fences and shader translation must not pin a
+    // virtual core while another native guest worker is runnable.
+    matches!(
+        symbol.strip_prefix("nvn:").unwrap_or(symbol),
+        "nvnMemoryPoolInitialize"
+            | "nvnMemoryPoolFinalize"
+            | "nvnMemoryPoolMapVirtual"
+            | "nvnQueueSubmitCommands"
+            | "nvnQueuePresentTexture"
+            | "nvnQueueFinish"
+            | "nvnQueueWaitSync"
+            | "nvnSyncWait"
+            | "nvnProgramSetShaders"
+            | "nvnProgramSetShadersExt"
+            | "nvnProgramInitializeFromBuilder"
+            | "nvnWindowAcquireTexture"
+            | "nvnTextureReadTexels"
+            | "nvnTextureReadTexelsStrided"
+            | "nvnTextureWriteTexels"
+            | "nvnTextureWriteTexelsStrided"
+    )
 }
 
 /// One linker-table record (`RtHostEntry`): symbol plus [`GuestFn`].

@@ -1,0 +1,192 @@
+//! Suspend at the unsatisfied event, never replaying already recorded work.
+use super::{Body, Error, Executor, Runtime, events::EventStep};
+use crate::record::WaitEvent;
+
+#[derive(Debug)]
+pub enum ReplayProgress {
+    /// All logical commands recorded; the owned loan still flushes their
+    /// actual submission before returning. Not physical/canonical completion.
+    Complete,
+    Waiting(WaitEvent),
+    Yielded,
+    Blocked(crate::native::ReplayEpoch),
+}
+
+pub(super) struct Pending {
+    sequence: u64,
+    commands: Vec<Body>,
+    cursor: usize,
+    reported_wait: bool,
+    blocked: Option<crate::native::ReplayEpoch>,
+}
+
+impl Runtime {
+    pub(in crate::native) fn execute_replay(
+        &mut self,
+        queue: u64,
+        sequence: u64,
+        commands: &[Body],
+        modes: (bool, bool),
+    ) -> Result<ReplayProgress, Error> {
+        let (origin, depth) = modes;
+        let mut executor = self
+            .renderer
+            .take()
+            .ok_or_else(|| Error::Unsupported("GPU replay is not initialized".into()))?;
+        executor.begin_source_observation(self);
+        executor.window_origin_upper = origin;
+        executor.depth_minus_w = depth;
+        let started = std::time::Instant::now();
+        let result = executor.resume_submission(self, queue, sequence, commands);
+        self.replay_ns = self
+            .replay_ns
+            .saturating_add(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        if result.is_err() {
+            executor.faulted = true;
+        }
+        self.renderer = Some(executor);
+        result
+    }
+
+    pub(in crate::native) fn commit_recording_progress(&mut self, sequence: u64) {
+        self.replayed_submissions.insert(sequence);
+        while self
+            .replayed_submissions
+            .remove(&(self.replay_frontier + 1))
+        {
+            self.replay_frontier += 1;
+        }
+        self.recordings.note_replayed(self.replay_frontier);
+    }
+}
+
+impl Executor {
+    pub(in crate::native) fn submission_ready(
+        &self,
+        runtime: &Runtime,
+        queue: u64,
+    ) -> Result<bool, Error> {
+        let Some(pending) = self.pending.get(&queue) else {
+            return Ok(true);
+        };
+        if let Some(epoch) = pending.blocked {
+            if !runtime.canonical_epoch_done(epoch)? {
+                return Ok(false);
+            }
+        }
+        match pending.commands.get(pending.cursor) {
+            Some(Body::WaitEvent(wait)) => {
+                if let Some(epoch) = self
+                    .queues
+                    .get(&queue)
+                    .and_then(|state| state.release_epoch)
+                {
+                    if !runtime.canonical_epoch_done(epoch)? {
+                        return Ok(false);
+                    }
+                }
+                runtime.event_wait_ready(wait)
+            }
+            _ => Ok(true),
+        }
+    }
+    fn resume_submission(
+        &mut self,
+        runtime: &Runtime,
+        queue: u64,
+        sequence: u64,
+        commands: &[Body],
+    ) -> Result<ReplayProgress, Error> {
+        if self.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        let mut pending = match self.pending.remove(&queue) {
+            Some(pending) if pending.sequence == sequence => pending,
+            Some(pending) => {
+                self.pending.insert(queue, pending);
+                return Err(Error::Unsupported(
+                    "submission overtakes a waiting queue".into(),
+                ));
+            }
+            None => Pending {
+                sequence,
+                commands: commands.to_vec(),
+                cursor: 0,
+                reported_wait: false,
+                blocked: None,
+            },
+        };
+        let mut state = self.queues.remove(&queue).unwrap_or_default();
+        state.swap(self);
+        pending.blocked = None;
+        let result = (|| {
+            self.retire_pools(runtime)?;
+            while let Some(command) = pending.commands.get(pending.cursor) {
+                runtime.ensure_replay_healthy()?;
+                let release = matches!(command, Body::SignalEvent(_));
+                if matches!(command, Body::WaitEvent(_)) {
+                    if let Some(epoch) = self.release_epoch {
+                        if !runtime.canonical_epoch_done(epoch)? {
+                            return Err(Error::ReplayDependency(epoch));
+                        }
+                    }
+                }
+                self.counter_command_boundary(runtime, command)?;
+                let context = |error: Error| {
+                    error.context(format!(
+                        "queue {queue:#x}, submit {sequence}, command {} ({})",
+                        pending.cursor,
+                        command.op().name()
+                    ))
+                };
+                match self.replay_event(runtime, command).map_err(context)? {
+                    EventStep::Wait(wait) => {
+                        if !pending.reported_wait {
+                            pending.reported_wait = true;
+                            eprintln!(
+                                "nvn: async queue {queue:#x}, submit {sequence} suspended at command {}, event {:#x}, mode {:?}, target {}, current {} (asynchronous CPU submission)",
+                                pending.cursor,
+                                wait.storage.value(),
+                                wait.mode,
+                                wait.value,
+                                runtime.event_read(wait.storage.value())?
+                            );
+                        }
+                        return Ok(ReplayProgress::Waiting(wait));
+                    }
+                    EventStep::Done => {}
+                    EventStep::NotEvent => self.command(runtime, command).map_err(context)?,
+                }
+                pending.cursor += 1;
+                if release {
+                    self.release_epoch = Some(runtime.active_replay_epoch()?);
+                }
+                if release
+                    || pending.cursor % 256 == 0
+                    || self.pending_readback_bytes() >= 32 * 1024 * 1024
+                {
+                    return Ok(ReplayProgress::Yielded);
+                }
+            }
+            Ok(ReplayProgress::Complete)
+        })();
+        let result = match result {
+            Err(error) if error.replay_dependency().is_some() => {
+                let epoch = error.replay_dependency().unwrap();
+                if std::mem::take(&mut self.recording_budget_yield) {
+                    Ok(ReplayProgress::Yielded)
+                } else {
+                    pending.blocked = Some(epoch);
+                    Ok(ReplayProgress::Blocked(epoch))
+                }
+            }
+            other => other,
+        };
+        state.swap(self);
+        self.queues.insert(queue, state);
+        if !matches!(result, Ok(ReplayProgress::Complete)) {
+            self.pending.insert(queue, pending);
+        }
+        result
+    }
+}

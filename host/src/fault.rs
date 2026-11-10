@@ -6,15 +6,22 @@ use std::fmt;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BootFault {
     /// `ldr_symbol` found no definition.
-    NoSymbol { name: &'static str },
-    /// The guest address has no lifted native body.
-    NoBody { what: String, addr: u64 },
+    NoSymbol {
+        name: &'static str,
+    },
     /// The module has no `DT_INIT`.
-    MissingInit { module: &'static str },
+    MissingInit {
+        module: &'static str,
+    },
     /// The constructor flag could not be decoded.
-    MissingFlag { module: &'static str },
+    MissingFlag {
+        module: &'static str,
+    },
     /// `DT_INIT` left the constructor flag at some value other than 2.
-    CtorState { module: &'static str, state: u32 },
+    CtorState {
+        module: &'static str,
+        state: u32,
+    },
     /// The constructor flag could not be read.
     FlagRead {
         module: &'static str,
@@ -28,37 +35,63 @@ pub enum BootFault {
     Host(host_cb::Error),
     /// `rt_call` rejected the argument list.
     Arguments,
-    /// Two native bodies were registered at one guest address.
-    DuplicateBody { addr: u64 },
+    /// Two backends attempted to own the same relocated symbol.
+    DuplicateOverride {
+        name: &'static str,
+    },
     /// `nn::init::Start` returned. The C boot treats that as the guest exiting.
     StartReturned,
-    /// A lifted instruction in Start could not be applied.
-    Lift { pc: u64 },
     /// A guest mapping operation failed.
-    Memory { detail: memory::Error },
+    Memory {
+        detail: memory::Error,
+    },
     /// The guest kernel rejected an operation.
     Kernel {
         pc: u64,
         detail: kernel::KernelError,
     },
-    /// The SVC is blocked until the scheduler resumes it.
-    Parked { pc: u64 },
     /// The kernel stopped the thread or process.
-    Stopped { pc: u64, stop: kernel::Stop },
+    Stopped {
+        pc: u64,
+        stop: kernel::Stop,
+    },
     /// A routed SVC has no host implementation.
-    UnsupportedSvc { pc: u64, imm: u32 },
+    UnsupportedSvc {
+        pc: u64,
+        imm: u32,
+    },
     /// IPC transport or a named service is not supported.
-    Ipc { detail: ipc::Error },
+    Ipc {
+        detail: ipc::Error,
+    },
+    FileSystem {
+        detail: fs::CallError,
+    },
+    Media {
+        detail: String,
+    },
+    Graphics {
+        detail: String,
+    },
+    Native {
+        detail: String,
+    },
+    NativeThread {
+        detail: String,
+    },
+    /// An explicitly configured diagnostic run budget expired, not a game fault.
+    RunLimit {
+        limit_ms: u64,
+    },
+    Poisoned {
+        what: &'static str,
+    },
 }
 
 impl fmt::Display for BootFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             BootFault::NoSymbol { name } => write!(f, "{name} is not exported"),
-            BootFault::NoBody { what, addr } => write!(
-                f,
-                "no native body for {what} at {addr:#x}; the lifted function table is not linked"
-            ),
             BootFault::MissingInit { module } => write!(f, "{module} has no DT_INIT"),
             BootFault::MissingFlag { module } => {
                 write!(f, "{module} constructor flag was not decoded")
@@ -76,19 +109,29 @@ impl fmt::Display for BootFault {
             }
             BootFault::Host(err) => write!(f, "{err}"),
             BootFault::Arguments => write!(f, "rt_call rejected the guest arguments"),
-            BootFault::DuplicateBody { addr } => {
-                write!(f, "two native bodies are registered at {addr:#x}")
+            BootFault::DuplicateOverride { name } => {
+                write!(f, "two host overrides are registered for {name}")
             }
             BootFault::StartReturned => write!(f, "nn::init::Start returned"),
-            BootFault::Lift { pc } => write!(f, "lifted instruction at {pc:#x} was not applied"),
             BootFault::Memory { detail } => write!(f, "guest memory: {detail}"),
-            BootFault::Kernel { pc, detail } => write!(f, "kernel at {pc:#x}: {detail:?}"),
-            BootFault::Parked { pc } => write!(f, "guest SVC at {pc:#x} is parked"),
+            BootFault::Kernel { pc, detail } => write!(f, "kernel at {pc:#x}: {detail:#x?}"),
             BootFault::Stopped { pc, stop } => write!(f, "guest stopped at {pc:#x}: {stop:?}"),
             BootFault::UnsupportedSvc { pc, imm } => {
                 write!(f, "SVC {imm:#x} at {pc:#x} has no host implementation")
             }
             BootFault::Ipc { detail } => write!(f, "IPC: {detail:?}"),
+            BootFault::FileSystem { detail } => write!(f, "filesystem: {detail}"),
+            BootFault::Media { detail } => write!(f, "media: {detail}"),
+            BootFault::Graphics { detail } => write!(f, "graphics: {detail}"),
+            BootFault::Native { detail } => write!(f, "compiled guest: {detail}"),
+            BootFault::NativeThread { detail } => write!(f, "native guest thread: {detail}"),
+            BootFault::RunLimit { limit_ms } => {
+                write!(
+                    f,
+                    "diagnostic run limit reached after {limit_ms} ms (not a game fault)"
+                )
+            }
+            BootFault::Poisoned { what } => write!(f, "{what} lock poisoned"),
         }
     }
 }

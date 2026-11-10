@@ -83,6 +83,10 @@ pub struct Engine {
     held: Option<Held>,
 }
 
+// SAFETY: owns the context, pending dav1d data and copied picture. The guest
+// registry serializes access; dav1d permits using a context from another thread.
+unsafe impl Send for Engine {}
+
 impl Engine {
     pub fn open() -> Result<Self, Error> {
         let mut settings = [0u8; 96];

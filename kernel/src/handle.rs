@@ -2,12 +2,13 @@
 
 use crate::id::{EventId, Fault, HANDLE_CAP, KernelError, SessionId, ThreadId, TransferMemoryId};
 
-/// `KERN_H_CURRENT_THREAD`.
+/// A table entry or Horizon's current-thread/current-process pseudo-handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Handle(u32);
 
 impl Handle {
     pub const CURRENT_THREAD: Self = Self(0xFFFF_8000);
+    pub const CURRENT_PROCESS: Self = Self(0xFFFF_8001);
 
     pub const fn from_raw(raw: u32) -> Self {
         Self(raw)

@@ -1,0 +1,15 @@
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitMemory.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitMemory.cs
+@@ -134,7 +134,11 @@
+         {
+             InstRed op = context.GetOp<InstRed>();
+ 
+-            (Operand addrLow, Operand addrHigh) = Get40BitsAddress(context, new Register(op.SrcA, RegisterType.Gpr), op.E, op.Imm20);
++            // Register-relative RED offsets are signed; RZ retains an unsigned absolute address.
++            // The mesh count writer uses [counter - 12] to publish its indirect launch count.
++            int offset = op.SrcA == RegisterConsts.RegisterZeroIndex ? op.Imm20 : (op.Imm20 << 12) >> 12;
++
++            (Operand addrLow, Operand addrHigh) = Get40BitsAddress(context, new Register(op.SrcA, RegisterType.Gpr), op.E, offset);
+ 
+             EmitAtomicOp(context, StorageKind.GlobalMemory, (AtomOp)op.RedOp, op.RedSize, addrLow, addrHigh, GetDest(op.SrcB));
+         }

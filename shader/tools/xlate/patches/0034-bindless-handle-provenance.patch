@@ -1,0 +1,48 @@
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs
+@@ -42,7 +42,7 @@
+                         ? texOp.Type.GetGlslImageTypeName(texOp.Format.GetComponentType())
+                         : texOp.Type.GlslTextureTypeName;
+ 
+-                    gpuAccessor.Log($"Failed to find handle source for bindless access of type \"{typeName}\".");
++                    gpuAccessor.Log($"Failed to find handle source for bindless access of type \"{typeName}\" ({texOp.Inst}, {texOp.Type}, {texOp.Flags}): {DescribeHandle(texOp.GetSource(0))}");
+ 
+                     for (int destIndex = 0; destIndex < texOp.DestsCount; destIndex++)
+                     {
+@@ -54,6 +54,36 @@
+             }
+         }
+ 
++        // A failed bindless operation must identify its handle producers, not just its texture type.
++        internal static string DescribeHandle(Operand root)
++        {
++            var ids = new Dictionary<Operand, int> { [root] = 0 };
++            var pending = new List<Operand> { root };
++            var descriptions = new List<string>();
++            for (int i = 0; i < pending.Count && i < 48; i++)
++            {
++                Operand value = pending[i];
++                INode node = value.AsgOp;
++                string kind = node is Operation op ? $"{op.Inst}/{op.StorageKind}" :
++                    node is PhiNode ? "Phi" : $"{value.Type}:{value.Value:X}";
++                var sources = new List<string>();
++                for (int j = 0; node != null && j < node.SourcesCount; j++)
++                {
++                    Operand source = node.GetSource(j);
++                    if (!ids.TryGetValue(source, out int id))
++                    {
++                        id = pending.Count;
++                        ids.Add(source, id);
++                        pending.Add(source);
++                    }
++                    sources.Add($"#{id}");
++                }
++                descriptions.Add($"#{i}={kind}({string.Join(",", sources)})");
++            }
++            if (pending.Count > 48) descriptions.Add("producer list truncated");
++            return string.Join("; ", descriptions);
++        }
++
+         private static bool GenerateBindlessAccess(
+             BasicBlock block,
+             ResourceManager resourceManager,

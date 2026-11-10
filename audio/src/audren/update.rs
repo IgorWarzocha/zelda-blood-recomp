@@ -18,7 +18,7 @@ pub fn apply(
     renderer: &mut Renderer,
     input: &[u8],
     output: &mut [u8],
-    performance: &[u8],
+    performance_size: usize,
 ) -> Result<(), Error> {
     if input.len() < size_of::<UpdateHeader>() {
         return Err(Error::Rejected("update input too small"));
@@ -95,7 +95,7 @@ pub fn apply(
             header.render_info,
             header.total,
             output.len(),
-            performance.len()
+            performance_size
         );
     }
     renderer.revision = header.revision;

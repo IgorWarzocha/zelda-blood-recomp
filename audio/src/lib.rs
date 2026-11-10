@@ -12,8 +12,10 @@ mod clock;
 pub mod codec;
 mod codec_flow;
 mod codec_nv12;
+mod codec_registry;
 mod device;
 pub mod effects;
+mod fx_guest;
 mod fx_limit;
 mod fx_result;
 mod fx_run;
@@ -41,7 +43,9 @@ mod picture;
 mod playback;
 pub mod reverb;
 mod route;
+pub mod runtime;
 mod voice;
+mod volume;
 mod vp9_decode;
 mod wire_copy;
 mod wire_read;
@@ -58,6 +62,7 @@ pub use movie::{Movie, MovieHost};
 pub use opus::OpusDecoder;
 pub use picture::I420;
 pub use reverb::Reverb3d;
+pub use volume::set_master_volume;
 
 /// Failure from a mixer, movie, or codec transition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

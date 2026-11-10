@@ -1,53 +1,62 @@
 //! Host entry for a prepared ExeFS, its RomFS, and FSR 4.1.1 assets.
 //!
 //! The lifter assigns bases. `rt-module` relocates and seals `main`, `subsdk0`,
-//! and `sdk`. This process loads the RomFS, builds the FSR device, maps those
-//! images, schedules the main thread, and calls `nn::init::Start`.
+//! and `sdk`. A matching native guest library executes against Rust-owned
+//! memory, scheduling, services and graphics. Unsupported operations stop.
 
 #![deny(unsafe_code)]
 
 #[allow(unsafe_code)]
 mod active;
 mod args;
+mod bindings;
 mod boot;
 mod callbacks;
 mod content;
 #[allow(unsafe_code)]
-mod ctors;
+mod copy_calls;
 #[allow(unsafe_code)]
-mod dispatch;
+mod ctors;
 mod enter;
 mod error;
-#[allow(unsafe_code)]
-mod exclusive;
 mod exefs;
 mod fault;
 #[allow(unsafe_code)]
-mod guest_run;
+mod fs_calls;
 #[allow(unsafe_code)]
+mod graphics;
 mod ipc_svc;
-#[allow(unsafe_code)]
-mod lifted;
-#[allow(unsafe_code)]
-mod lifted_expr;
-#[allow(unsafe_code)]
-mod lifted_op;
 mod map;
+#[allow(unsafe_code)]
+mod media_calls;
 mod memory_svc;
+#[allow(unsafe_code)]
+mod native;
+#[allow(unsafe_code)]
+mod native_fibers;
+#[allow(unsafe_code)]
+mod native_load;
+mod native_threads;
+#[allow(unsafe_code)]
+mod network_calls;
 mod npdm;
 mod place;
 mod plan;
+mod presentation;
 #[allow(unsafe_code)]
 mod query_svc;
 mod report;
 mod schedule;
 #[allow(unsafe_code)]
 mod svc;
+#[allow(unsafe_code)]
+mod system_calls;
 mod ticks;
 
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
 
 use error::Error;
 
@@ -57,11 +66,22 @@ fn main() -> ExitCode {
             print!("{}", args::USAGE);
             ExitCode::SUCCESS
         }
-        Ok(args::Command::Launch { exefs, romfs, fsr }) => match run(&exefs, &romfs, &fsr) {
+        Ok(args::Command::Launch {
+            exefs,
+            romfs,
+            fsr,
+            native,
+            profile,
+            translator,
+        }) => match run(&exefs, &romfs, &fsr, &native, &profile, &translator) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("host: {err}");
-                ExitCode::from(1)
+                if matches!(err, Error::Boot(fault::BootFault::RunLimit { .. })) {
+                    ExitCode::from(124)
+                } else {
+                    ExitCode::from(1)
+                }
             }
         },
         Err(Error::Usage) => {
@@ -75,12 +95,37 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(exefs: &Path, romfs: &Path, fsr_assets: &Path) -> Result<(), Error> {
-    eprintln!(
-        "host: diagnostic startup runner; compiled guest execution and game rendering are not linked"
-    );
-    player::install();
-    let ready = content::Ready::open(romfs, fsr_assets)?;
+fn run(
+    exefs: &Path,
+    romfs: &Path,
+    fsr_assets: &Path,
+    native: &Path,
+    profile: &Path,
+    translator: &Path,
+) -> Result<(), Error> {
+    let modules = exefs::prepared(exefs)?;
+    npdm::check(exefs)?;
+    let layout = place::layout(&modules)?;
+    let native = native_load::open(native, exefs, &layout)?;
+    if !translator.is_file() {
+        return Err(Error::Read {
+            name: "shader translator",
+            path: translator.to_path_buf(),
+            detail: "not a file; provide --translator".into(),
+        });
+    }
+    presentation::install(profile, fsr_assets).map_err(Error::Boot)?;
+    let audio = audio::host::Host::uninitialized().init().map_err(|error| {
+        Error::Boot(fault::BootFault::Media {
+            detail: error.to_string(),
+        })
+    })?;
+    if !audio.ready() {
+        return Err(Error::Boot(fault::BootFault::Media {
+            detail: "SDL audio initialization failed".into(),
+        }));
+    }
+    let ready = content::Ready::open(romfs, fsr_assets, profile)?;
     let mut out = io::stdout().lock();
     writeln!(
         out,
@@ -91,22 +136,70 @@ fn run(exefs: &Path, romfs: &Path, fsr_assets: &Path) -> Result<(), Error> {
     .map_err(|err| Error::Report(err.to_string()))?;
     writeln!(
         out,
-        "fsr {} {} {}",
-        ready.device(),
-        ready.asset_set(),
-        fsr_assets.display()
+        "profile {} (FSR assets {})",
+        profile.display(),
+        ready.fsr_assets.display()
     )
     .map_err(|err| Error::Report(err.to_string()))?;
     out.flush().map_err(|err| Error::Report(err.to_string()))?;
     drop(out);
-    let modules = exefs::prepared(exefs)?;
-    npdm::check(exefs)?;
-    let layout = place::layout(&modules)?;
+    let space = map::reserve(&layout)?;
+    let mut entries = Vec::new();
+    entries.extend_from_slice(copy_calls::OVERRIDES);
+    entries.extend_from_slice(fs_calls::OVERRIDES);
+    entries.extend_from_slice(media_calls::OVERRIDES);
+    entries.extend_from_slice(media_calls::VIDEO_OVERRIDES);
+    entries.extend_from_slice(system_calls::OVERRIDES);
+    entries.extend_from_slice(graphics::OVERRIDES);
+    entries.extend_from_slice(native_fibers::OVERRIDES);
+    entries.extend_from_slice(network_calls::OVERRIDES);
+    let bindings = bindings::Bindings::new(&entries).map_err(Error::Boot)?;
+    let procedures = graphics::register_procs(&bindings.registry).map_err(Error::Boot)?;
+    let mut graphics = graphics::State::new(space.clone());
+    graphics.set_procedures(procedures);
+    graphics.set_present_hooks(presentation::before, presentation::after);
+    let _window = input::GameWindow::open();
+    presentation::bind_system(ready.system.clone()).map_err(Error::Boot)?;
+    graphics
+        .open_renderer(translator, &profile.join("shader-cache"))
+        .map_err(Error::Boot)?;
+    let graphics = Arc::new(Mutex::new(graphics));
+    let patches: Vec<_> = native
+        .image_patches()
+        .iter()
+        .map(|patch| rt_module::ImagePatch {
+            address: patch.address,
+            original: patch.original,
+            replacement: patch.replacement,
+        })
+        .collect();
     let (loaded, symbols) =
-        rt_module::load_symbols(exefs, &layout, rt_module::RelocationBindings::NONE)?;
+        rt_module::load_patched_symbols(exefs, &layout, bindings.relocations(), &patches)?;
+    eprintln!("host: {} generated image patches validated", patches.len());
+    ready
+        .system
+        .lock()
+        .map_err(|_| Error::Boot(fault::BootFault::Poisoned { what: "system" }))?
+        .set_symbols(&symbols);
+    graphics
+        .lock()
+        .map_err(|_| Error::Boot(fault::BootFault::Poisoned { what: "graphics" }))?
+        .set_symbols(&symbols)
+        .map_err(Error::Boot)?;
+    bindings.registry.mark_modules_loaded();
     let mut progress = report::Progress::default();
-    let result = boot::run(&loaded, &symbols, &mut progress);
+    let process = enter::Process {
+        // Guest temporary storage is cleared at startup; host evidence is not.
+        incident_dir: profile.join("incidents"),
+        space,
+        content: ready,
+        native,
+        bindings,
+        graphics,
+        media: media_calls::State::with_symbols(&symbols).map_err(Error::Boot)?,
+        network: Arc::new(network_calls::State::with_symbols(&symbols).map_err(Error::Boot)?),
+    };
+    let result = boot::run(&loaded, &symbols, process, &mut progress);
     report::write(&mut io::stdout(), exefs, &loaded, &progress)?;
-    drop(ready);
     result
 }

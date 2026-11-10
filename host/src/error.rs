@@ -38,7 +38,6 @@ pub enum Error {
     Unscheduled,
     Boot(crate::fault::BootFault),
     RomFs(fs::romfs::LoadError),
-    Fsr(fsr::Error),
 }
 
 impl fmt::Display for Error {
@@ -67,9 +66,6 @@ impl fmt::Display for Error {
                 write!(f, "{name} at {} is not an NSO", path.display())
             }
             Error::Place(err) => write!(f, "{err}"),
-            Error::Load(err @ rt_module::LoadError::Unresolved { .. }) => {
-                write!(f, "{err}; this host installs no overrides")
-            }
             Error::Load(err) => write!(f, "{err}"),
             Error::Report(detail) => write!(f, "cannot write the seal report: {detail}"),
             Error::Npdm(detail) => write!(f, "{detail}"),
@@ -78,7 +74,6 @@ impl fmt::Display for Error {
             Error::Unscheduled => write!(f, "main thread was not admitted to a core"),
             Error::Boot(err) => write!(f, "{err}"),
             Error::RomFs(err) => write!(f, "{err}"),
-            Error::Fsr(err) => write!(f, "{err}"),
         }
     }
 }
@@ -91,7 +86,6 @@ impl std::error::Error for Error {
             Error::Memory(err) => Some(err),
             Error::Boot(err) => Some(err),
             Error::RomFs(err) => Some(err),
-            Error::Fsr(err) => Some(err),
             _ => None,
         }
     }

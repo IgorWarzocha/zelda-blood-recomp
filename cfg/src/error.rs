@@ -15,6 +15,8 @@ pub enum Error {
     NoMenuRow,
     /// `totk.ini` was not written. Memory is unchanged.
     SaveFailed,
+    /// The requested settings file exists but could not be loaded safely.
+    LoadFailed,
     /// The HeapDef table was not rewritten.
     HeapDef(HeapDefError),
     /// The loaded instruction at `address` is not the original word.
@@ -45,6 +47,7 @@ impl fmt::Display for Error {
         match self {
             Self::NoMenuRow => f.write_str("setting has no menu row"),
             Self::SaveFailed => f.write_str("totk.ini was not written"),
+            Self::LoadFailed => f.write_str("totk.ini could not be loaded"),
             Self::HeapDef(reason) => write!(f, "HeapDef table was not rewritten ({reason})"),
             Self::ImageConflict { address } => write!(f, "loaded image conflicts at {address:#x}"),
             Self::OutputRes => f.write_str("OoT output resolution is not game or 1920x1080"),

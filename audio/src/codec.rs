@@ -1,8 +1,7 @@
 //! `nn::codec` VP9 and AV1 buffer decoders.
 //!
 //! OoT movies are AV1. The guest demuxer stays in guest code. Submit, acquire,
-//! and NV12 reads follow `ov_codec.c`. A staged [`VideoDecoder::show`] picture
-//! is the frame libvpx or dav1d would have returned.
+//! and NV12 reads follow `ov_codec.c`; pictures come from libvpx or dav1d.
 
 pub const SLOTS: usize = 16;
 pub const DECODERS: usize = 4;
@@ -73,8 +72,7 @@ pub enum Phase {
 
 /// One guest `Vp9DecoderType` or `Av1DecoderType`.
 ///
-/// A staged [`VideoDecoder::show`] picture is used as-is. Otherwise the packet
-/// bytes go through libvpx or dav1d, which choose the host CPU path themselves.
+/// Packet bytes go through libvpx or dav1d, which choose the host CPU path.
 #[derive(Debug)]
 pub struct VideoDecoder {
     pub key: u64,
@@ -83,7 +81,6 @@ pub struct VideoDecoder {
     pub slots: [Slot; SLOTS],
     pub(crate) last: Slot,
     pub(crate) queue: std::collections::VecDeque<Packet>,
-    pub(crate) staged: std::collections::VecDeque<crate::picture::I420>,
     pub(crate) sequence: u32,
     pub width: u16,
     pub height: u16,
@@ -101,7 +98,6 @@ impl VideoDecoder {
             slots: std::array::from_fn(|_| Slot::empty()),
             last: Slot::empty(),
             queue: std::collections::VecDeque::new(),
-            staged: std::collections::VecDeque::new(),
             sequence: 0,
             width: 0,
             height: 0,
@@ -111,9 +107,12 @@ impl VideoDecoder {
         }
     }
 
-    /// Picture that `vpx_codec_get_frame` or dav1d would show for the next packet.
-    pub fn show(&mut self, picture: crate::picture::I420) {
-        self.staged.push_back(picture);
+    pub fn can_submit(&self) -> bool {
+        self.queue.len() < QUEUED
+    }
+
+    pub fn sequence(&self) -> u32 {
+        self.sequence
     }
 }
 

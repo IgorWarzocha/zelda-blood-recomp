@@ -10,14 +10,77 @@ pub(super) fn allocate(
     requirements: vk::MemoryRequirements,
     flags: vk::MemoryPropertyFlags,
 ) -> Result<vk::DeviceMemory, Error> {
-    let index = memory_type(props, requirements.memory_type_bits, flags).ok_or(Error::Memory)?;
+    allocate_preferred(
+        device,
+        props,
+        requirements,
+        flags,
+        vk::MemoryPropertyFlags::empty(),
+        "image",
+    )
+}
+
+pub(super) fn allocate_preferred(
+    device: &ash::Device,
+    props: &vk::PhysicalDeviceMemoryProperties,
+    requirements: vk::MemoryRequirements,
+    flags: vk::MemoryPropertyFlags,
+    preferred: vk::MemoryPropertyFlags,
+    resource: &str,
+) -> Result<vk::DeviceMemory, Error> {
+    // Fall back only during compatible-type selection, never after allocation fails.
+    let index = memory_type(props, requirements.memory_type_bits, flags | preferred)
+        .or_else(|| memory_type(props, requirements.memory_type_bits, flags))
+        .ok_or(Error::Memory)?;
     let info = vk::MemoryAllocateInfo::default()
         .allocation_size(requirements.size)
         .memory_type_index(index);
-    unsafe { device.allocate_memory(&info, None) }.map_err(|result| {
+    let memory = unsafe { device.allocate_memory(&info, None) }.map_err(|result| {
         eprintln!("vk allocate: {result:?}");
         Error::Memory
-    })
+    })?;
+    // Log actual selected properties, not an inference from aggregate VRAM use.
+    // Once per type/class keeps the audit bounded even for transient uploads.
+    if std::env::var_os("ZELDA_GPU_MEMORY_AUDIT").is_some_and(|value| value == "1") {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static DEVICE_BUFFER: AtomicU32 = AtomicU32::new(0);
+        static DEVICE_IMAGE: AtomicU32 = AtomicU32::new(0);
+        static UPLOAD: AtomicU32 = AtomicU32::new(0);
+        static DOWNLOAD: AtomicU32 = AtomicU32::new(0);
+        let (class, seen) = if flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL) {
+            (
+                "device-local",
+                if resource == "buffer" { &DEVICE_BUFFER } else { &DEVICE_IMAGE },
+            )
+        } else if preferred.contains(vk::MemoryPropertyFlags::HOST_CACHED) {
+            ("download", &DOWNLOAD)
+        } else {
+            ("upload", &UPLOAD)
+        };
+        if seen.fetch_or(1u32 << index, Ordering::Relaxed) & (1u32 << index) == 0 {
+            let kind = props.memory_types[index as usize];
+            let heap = props.memory_heaps[kind.heap_index as usize];
+            eprintln!("vk allocation: resource={resource} class={class} type={index} heap={} flags={:?} heap_flags={:?} heap_size={:#x} allocation_size={:#x}",
+                kind.heap_index, kind.property_flags, heap.flags, heap.size, requirements.size);
+        }
+    }
+    if !preferred.is_empty() {
+        let selected = props.memory_types[index as usize].property_flags;
+        let fallback = !selected.contains(preferred);
+        if fallback || std::env::var_os("ZELDA_GPU_MEMORY_AUDIT").is_some_and(|value| value == "1") {
+            static READBACK_SELECTION: std::sync::Once = std::sync::Once::new();
+            static READBACK_FALLBACK: std::sync::Once = std::sync::Once::new();
+            let once = if fallback {
+                &READBACK_FALLBACK
+            } else {
+                &READBACK_SELECTION
+            };
+            once.call_once(|| eprintln!(
+                "vk readback memory: type={index} flags={selected:?} required={flags:?} preferred={preferred:?} fallback={fallback}"
+            ));
+        }
+    }
+    Ok(memory)
 }
 
 fn memory_type(

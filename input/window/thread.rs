@@ -40,7 +40,7 @@ fn main() {
     // Safety: this is the thread that owns SDL video. Hints are set before init.
     // The event is a local SDL_Event; WaitEventTimeout writes into it.
     unsafe {
-        SDL_SetHint(SDL_HINT_APP_ID, c"totk-recomp".as_ptr());
+        SDL_SetHint(SDL_HINT_APP_ID, c"zelda-rust-recomp".as_ptr());
         SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, c"0".as_ptr());
         if !SDL_Init(SDL_INIT_VIDEO) {
             eprintln!("gfx: SDL video init failed ({})", sdl_error());

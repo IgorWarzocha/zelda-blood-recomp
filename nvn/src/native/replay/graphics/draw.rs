@@ -1,0 +1,409 @@
+use super::super::Range;
+use super::{Error, Executor, Runtime, enums};
+use crate::record::{Body, CounterCompare};
+use vk::graphics::{self as g, api as v};
+
+#[derive(Debug)]
+struct Draw {
+    primitive: i32,
+    count: u32,
+    instances: u32,
+    first: u32,
+    base_vertex: i32,
+    first_instance: u32,
+    index: Option<(u64, i32)>,
+}
+fn nonnegative(value: i32) -> Result<u32, Error> {
+    u32::try_from(value).map_err(|_| Error::Argument)
+}
+impl Executor {
+    pub(super) fn draw_graphics(&mut self, runtime: &Runtime, body: &Body) -> Result<(), Error> {
+        let mut phase = "decode-draw";
+        let mut stage = None;
+        let result = self.draw_graphics_inner(runtime, body, &mut phase, &mut stage);
+        if let Err(error) = &result {
+            self.graphics_failure(runtime, body, phase, stage, error);
+        }
+        result
+    }
+
+    fn draw_graphics_inner(
+        &mut self,
+        runtime: &Runtime,
+        body: &Body,
+        phase: &mut &'static str,
+        stage_index: &mut Option<usize>,
+    ) -> Result<(), Error> {
+        let cpu_started = self.audit.readback_start();
+        let draw = match body {
+            Body::Draw(d) => Draw {
+                primitive: d.primitive,
+                count: nonnegative(d.count)?,
+                instances: nonnegative(d.instances)?.max(1),
+                first: nonnegative(d.first)?,
+                base_vertex: 0,
+                first_instance: nonnegative(d.base_instance)?,
+                index: None,
+            },
+            Body::DrawIdx(d) => Draw {
+                primitive: d.primitive,
+                count: nonnegative(d.count)?,
+                instances: nonnegative(d.instances)?.max(1),
+                first: 0,
+                base_vertex: d.base_vertex,
+                first_instance: nonnegative(d.base_instance)?,
+                index: Some((d.index_buffer.value(), d.index_type)),
+            },
+            Body::DrawIdxInd(d) => {
+                let bytes = runtime.gpu_read(d.indirect.value(), 20)?;
+                let u = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+                let (_, stride) = enums::index(d.index_type)?;
+                Draw {
+                    primitive: d.primitive,
+                    count: u(0),
+                    instances: u(4),
+                    first: 0,
+                    base_vertex: u(12) as i32,
+                    first_instance: u(16),
+                    index: Some((
+                        d.index_buffer
+                            .value()
+                            .checked_add(u64::from(u(8)) * stride)
+                            .ok_or(Error::Argument)?,
+                        d.index_type,
+                    )),
+                }
+            }
+            _ => return Err(Error::Argument),
+        };
+        if draw.count == 0 || draw.instances == 0 {
+            return Ok(());
+        }
+        let state = self.graphics.snapshot.clone();
+        self.graphics.base_instance = draw.first_instance;
+        if !state.render {
+            return Ok(());
+        }
+        if let Some(condition) = state.condition {
+            *phase = "conditional-render-read";
+            self.materialize_texture_address(runtime, condition.address.value(), 24)?;
+            let a = runtime.gpu_read(condition.address.value(), 8)?;
+            let b = runtime.gpu_read(
+                condition
+                    .address
+                    .value()
+                    .checked_add(16)
+                    .ok_or(Error::Argument)?,
+                8,
+            )?;
+            let enabled = match condition.compare {
+                CounterCompare::Equal => a == b,
+                CounterCompare::NotEqual => a != b,
+            };
+            if !enabled {
+                return Ok(());
+            }
+        }
+        if state.restart.is_some() && draw.index.is_none() {
+            *phase = "nonindexed-primitive-restart";
+            return Err(Error::Unsupported(
+                "NVN nonindexed primitive restart".into(),
+            ));
+        }
+        let mut transients = Vec::new();
+        let result = (|| {
+            *phase = "render-targets";
+            let targets = self.graphics_targets(runtime, &state)?;
+            let default = crate::record::Viewport {
+                x: 0.,
+                y: 0.,
+                width: targets.area.extent.width as f32,
+                height: targets.area.extent.height as f32,
+                near: state.depth_range[0],
+                far: state.depth_range[1],
+            };
+            let viewport = state.viewport.unwrap_or(default);
+            self.viewport_size = [viewport.width, viewport.height];
+            self.point_size = state.point_size;
+            *phase = "shader-translation-preflight";
+            let shaders = self.graphics_shaders(runtime, &state, &targets.color_formats)?;
+            *phase = "vertex-resources";
+            let vertices = self.graphics_vertices(
+                runtime,
+                &state,
+                &shaders.stages[0].shader,
+                &mut transients,
+            )?;
+            *phase = "graphics-pipeline";
+            let pipeline =
+                self.graphics_pipeline(&state, draw.primitive, &shaders, &targets, &vertices)?;
+            let mut buffers = Vec::new();
+            let mut images = Vec::new();
+            let mut written = Vec::new();
+            let mut support = None;
+            for stage in &shaders.stages {
+                *stage_index = Some(super::super::descriptors::nvn_stage(stage.shader.stage));
+                *phase = "buffer-descriptors";
+                let (mut stage_buffers, stage_written) = self
+                    .descriptors(
+                        runtime,
+                        &stage.shader,
+                        &stage.control,
+                        &stage.code,
+                        &mut transients,
+                    )
+                    .map_err(|error| {
+                        if error.replay_dependency().is_none() {
+                            super::diagnostic::shader_resources(
+                                &stage.shader,
+                                stage.binding_offset,
+                            );
+                        }
+                        error
+                    })?;
+                for binding in stage_buffers.drain(..) {
+                    if binding.binding == 0 {
+                        support = Some(binding);
+                    } else {
+                        let mut binding = binding;
+                        binding.binding += stage.binding_offset;
+                        buffers.push(binding);
+                    }
+                }
+                *phase = "image-descriptors";
+                let mut stage_images =
+                    self.image_bindings(runtime, &stage.shader)
+                        .map_err(|error| {
+                            if error.replay_dependency().is_none() {
+                                super::diagnostic::shader_resources(
+                                    &stage.shader,
+                                    stage.binding_offset,
+                                );
+                            }
+                            error
+                        })?;
+                for binding in &mut stage_images {
+                    binding.binding += stage.binding_offset;
+                }
+                images.extend(stage_images);
+                written.extend(stage_written);
+            }
+            *stage_index = None;
+            *phase = "support-descriptor";
+            buffers.push(support.ok_or(Error::Argument)?);
+            *phase = "index-resource";
+            let index = if let Some((address, kind)) = draw.index {
+                let (ty, stride) = enums::index(kind)?;
+                if state.restart.is_some_and(|restart| {
+                    restart
+                        != match stride {
+                            1 => 255,
+                            2 => 65535,
+                            _ => u32::MAX,
+                        }
+                }) {
+                    return Err(Error::Unsupported(
+                        "NVN custom primitive restart index".into(),
+                    ));
+                }
+                let size = u64::from(draw.count)
+                    .checked_mul(stride)
+                    .ok_or(Error::Argument)?;
+                let (buffer, offset, size) = if stride == 1 {
+                    self.materialize_texture_address(runtime, address, size)?;
+                    let bytes = runtime
+                        .gpu_read(address, usize::try_from(size).map_err(|_| Error::Argument)?)?;
+                    let expanded: Vec<_> = bytes
+                        .iter()
+                        .flat_map(|&b| {
+                            if b == 255 && state.restart.is_some() {
+                                u16::MAX.to_le_bytes()
+                            } else {
+                                u16::from(b).to_le_bytes()
+                            }
+                        })
+                        .collect();
+                    self.transient(&expanded, &mut transients)?
+                } else {
+                    self.range(runtime, Range { address, size })?
+                };
+                Some(g::IndexBuffer {
+                    buffer,
+                    offset,
+                    size,
+                    kind: ty,
+                })
+            } else {
+                None
+            };
+            *phase = "device-scissor";
+            self.buffer_operation_aliases(
+                buffers
+                    .iter()
+                    .map(|b| (b.buffer, b.offset, b.size))
+                    .chain(
+                        vertices
+                            .buffers
+                            .iter()
+                            .map(|b| (b.buffer, b.offset, b.size)),
+                    )
+                    .chain(index.iter().map(|b| (b.buffer, b.offset, b.size))),
+                &written,
+            )?;
+            let scissor = self.device_scissor(&state, targets.area)?;
+            *phase = "draw-input-audit";
+            let audit = self.audit.begin(pipeline, || format!("op=draw programs={:?} primitive={} count={} instances={} first={} base_vertex={} first_instance={} index={:?} area={:?} viewport={viewport:?} scissor={scissor:?} channel_mask={:#x} discard={}", state.programs, draw.primitive, draw.count, draw.instances, draw.first, draw.base_vertex, draw.first_instance, draw.index, targets.area, state.channel_mask, state.discard));
+            self.audit.bindings(&buffers, &images);
+            self.audit_images(runtime, &images);
+            if self.audit.enabled() {
+                for vertex in &vertices.buffers {
+                    let Some(range) = state.vertices.get(vertex.binding as usize) else {
+                        // Replay's fixed default attribute uses transient binding 16.
+                        continue;
+                    };
+                    self.audit_buffer_input(
+                        runtime,
+                        &format!(
+                            "vertex-binding-{}-gpu-{}-offset-{}-stream-{:?}",
+                            vertex.binding,
+                            vertex.buffer,
+                            vertex.offset,
+                            state.streams[vertex.binding as usize]
+                        ),
+                        range.address.value(),
+                        range.size,
+                    );
+                }
+                if let Some((address, kind)) = draw.index {
+                    let (_, stride) = enums::index(kind)?;
+                    self.audit_buffer_input(
+                        runtime,
+                        "index",
+                        address,
+                        u64::from(draw.count) * stride,
+                    );
+                }
+            }
+            for stage in &shaders.stages {
+                let index = super::super::descriptors::nvn_stage(stage.shader.stage);
+                self.audit_shader(
+                    runtime,
+                    state.programs[index].unwrap_or(0),
+                    &stage.shader,
+                    &stage.control,
+                    &stage.code,
+                );
+            }
+            if !self.reported_draw {
+                eprintln!(
+                    "nvn: first graphics draw submit pipeline={pipeline}, count={}, instances={}",
+                    draw.count, draw.instances
+                );
+            }
+            let physical = self.audit.readback_start();
+            *phase = "physical-draw";
+            let drawn = self
+                .gpu
+                .draw(&g::DrawPacket {
+                    pipeline,
+                    buffers: &buffers,
+                    images: &images,
+                    vertices: &vertices.buffers,
+                    index,
+                    colors: &targets.colors,
+                    depth: targets.depth,
+                    area: targets.area,
+                    viewport: self.device_viewport(viewport, targets.area),
+                    scissor,
+                    count: draw.count,
+                    instances: draw.instances,
+                    first: draw.first,
+                    vertex_offset: draw.base_vertex,
+                    first_instance: draw.first_instance,
+                })
+                .map_err(Error::Renderer);
+            self.audit
+                .phase(audit.and(physical), "draw-record", drawn.is_ok());
+            drawn?;
+            let readback = self.audit.readback_start();
+            *phase = "buffer-writeback";
+            self.record_buffer_writes(runtime, &written)?;
+            if self.audit.enabled() {
+                self.complete_gpu_prefix(runtime)?;
+            }
+            self.audit_written_buffers(runtime, &written);
+            for stage in &shaders.stages {
+                *phase = "storage-image-writeback";
+                *stage_index = Some(super::super::descriptors::nvn_stage(stage.shader.stage));
+                self.image_written(runtime, &stage.shader)?;
+            }
+            *stage_index = None;
+            *phase = "attachment-writeback";
+            self.textures_written(runtime, &targets.written)
+                .map_err(|error| {
+                    eprintln!(
+                        "nvn.draw_failure writeback_attachments={:?} error={error:?}",
+                        targets.written
+                    );
+                    error
+                })?;
+            self.audit
+                .phase(audit.and(readback), "writeback-including-textures", true);
+            self.audit.phase(
+                audit.and(cpu_started),
+                "cpu-operation-total-including-preparation",
+                true,
+            );
+            Ok(())
+        })();
+        if result
+            .as_ref()
+            .is_err_and(|error: &Error| error.replay_dependency().is_none())
+        {
+            eprintln!("nvn.draw_failure decoded_draw={draw:?}");
+        }
+        if !result
+            .as_ref()
+            .is_err_and(|error: &Error| error.renderer_failure())
+        {
+            for id in transients {
+                if let Err(error) = self.gpu.destroy_buffer(id) {
+                    eprintln!(
+                        "nvn.draw_failure cleanup_buffer={id} prior_result={result:?} error={error:?}"
+                    );
+                    *phase = "transient-buffer-cleanup";
+                    return Err(Error::Renderer(error));
+                }
+            }
+        }
+        if result.is_ok() {
+            self.note_draw_recorded(false);
+        }
+        result
+    }
+}
+
+pub(super) fn scissor(state: &super::state::Snapshot, area: v::Rect2D) -> Result<v::Rect2D, Error> {
+    let Some(scissor) = state.scissor else {
+        return Ok(area);
+    };
+    if scissor.width < 0 || scissor.height < 0 {
+        return Err(Error::Argument);
+    }
+    let x = i64::from(scissor.x).clamp(0, i64::from(area.extent.width));
+    let y = i64::from(scissor.y).clamp(0, i64::from(area.extent.height));
+    let right =
+        (i64::from(scissor.x) + i64::from(scissor.width)).clamp(x, i64::from(area.extent.width));
+    let bottom =
+        (i64::from(scissor.y) + i64::from(scissor.height)).clamp(y, i64::from(area.extent.height));
+    Ok(v::Rect2D {
+        offset: v::Offset2D {
+            x: x as i32,
+            y: y as i32,
+        },
+        extent: v::Extent2D {
+            width: (right - x) as u32,
+            height: (bottom - y) as u32,
+        },
+    })
+}

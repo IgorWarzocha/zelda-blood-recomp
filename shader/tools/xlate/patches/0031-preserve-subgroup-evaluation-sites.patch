@@ -1,0 +1,35 @@
+--- a/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs
++++ b/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs
+@@ -28,7 +28,8 @@
+                         // lost its atomicMin on 2026-10-13; every translation ran in DebugMode since, to avoid this).
+                         bool sideEffects = HasSideEffects(assignment.Source);
+                         bool memorySnapshot = ReadsMutableMemory(assignment.Source);
+-                        bool isWorthPropagating = !sideEffects && !memorySnapshot &&
++                        bool subgroupSnapshot = ReadsActiveLanes(assignment.Source);
++                        bool isWorthPropagating = !sideEffects && !memorySnapshot && !subgroupSnapshot &&
+                             (propVar.Uses.Count == 1 || IsWorthPropagating(assignment.Source));
+ 
+                         // TOTK: SPIR-V passes call arguments by pointer to a variable (StructuredProgram copies them
+@@ -67,6 +68,22 @@
+             return inst == Instruction.ImageLoad || inst == Instruction.TextureSample ||
+                 (inst == Instruction.Load && op.StorageKind is not
+                     (StorageKind.ConstantBuffer or StorageKind.Input or StorageKind.InputPerPatch));
++        }
++
++        private static bool ReadsActiveLanes(IAstNode source)
++        {
++            if (source is not AstOperation op)
++            {
++                return false;
++            }
++
++            // Collectives capture the active lanes at their original control-flow location.
++            // Moving a ballot into an elected-lane branch changes even ballot(true), and can
++            // turn a subgroup-sized output reservation into a single slot shared by all lanes.
++            return (op.Inst & Instruction.Mask) is
++                Instruction.Ballot or Instruction.VoteAll or Instruction.VoteAny or Instruction.VoteAllEqual or
++                Instruction.Shuffle or Instruction.ShuffleUp or Instruction.ShuffleDown or Instruction.ShuffleXor or
++                Instruction.SwizzleAdd;
+         }
+ 
+         private static bool HasSideEffects(IAstNode source)

@@ -1,5 +1,6 @@
 //! `nn::pl` shared-font replies from `runtime/ov_system.c`.
 
+use std::io::Read;
 use std::path::Path;
 
 use crate::Error;
@@ -66,6 +67,14 @@ impl Fonts {
         Ok(self.sizes[font_type as usize])
     }
 
+    /// Complete checked BFTTF image, including its eight-byte header.
+    pub fn file(&mut self, dir: &Path, font_type: i32) -> Result<&[u8], Error> {
+        self.load(dir, font_type, "GetSharedFontAddress")?;
+        self.files[font_type as usize]
+            .as_deref()
+            .ok_or(Error::Fatal("nn::pl: shared font is not a BFTTF font"))
+    }
+
     fn check_type(&self, font_type: i32, function: &'static str) -> Result<usize, Error> {
         if font_type < 0 || font_type as usize >= TYPES {
             let _ = function;
@@ -80,11 +89,22 @@ impl Fonts {
             return Ok(());
         }
         let path = dir.join(FILES[index]);
-        let bytes = std::fs::read(&path).map_err(|_| {
+        let file = std::fs::File::open(&path).map_err(|_| {
             Error::Fatal("nn::pl: no shared font (needed for Chinese and Korean text)")
         })?;
-        if bytes.len() < 12 || bytes.len() > (64 << 20) {
+        let len = file
+            .metadata()
+            .map_err(|_| Error::Fatal("nn::pl: shared font size"))?
+            .len();
+        if !(12..=(64 << 20)).contains(&len) {
             return Err(Error::Fatal("nn::pl: shared font size"));
+        }
+        let mut bytes = Vec::with_capacity(len as usize);
+        file.take((64 << 20) + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error::Fatal("nn::pl: shared font read failed"))?;
+        if bytes.len() as u64 != len {
+            return Err(Error::Fatal("nn::pl: shared font changed while loading"));
         }
         let size = bfttf_size(&bytes);
         if size == 0 {

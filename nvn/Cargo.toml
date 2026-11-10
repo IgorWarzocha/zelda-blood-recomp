@@ -12,4 +12,5 @@ cpu = { path = "../cpu" }
 guest-fn = { path = "../guest-fn" }
 host-cb = { path = "../host-cb" }
 memory = { path = "../memory" }
+shader = { path = "../shader" }
 vk = { path = "../vk" }

@@ -40,6 +40,12 @@ pub fn schedule(space: &SharedSpace) -> Result<Scheduled, Error> {
         .map_err(Error::Memory)?;
     drop(memory);
     let mut kernel = Kernel::with_memory(space.clone());
+    // The native path rendezvous at indirect calls, SVCs and spin gates.
+    // Do not transfer a live owner's core without an OS-thread stop handshake.
+    kernel.set_preempt_mode(kernel::PreemptMode::InheritOnly);
+    eprintln!(
+        "host: cooperative virtual-core preemption; native interrupt handoff is not connected"
+    );
     let main = kernel.spawn_main(region, size).map_err(Error::Schedule)?;
     let thread = kernel.thread(main).map_err(Error::Schedule)?;
     if thread.current_core.is_none() {

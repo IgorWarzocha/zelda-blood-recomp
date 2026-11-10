@@ -30,6 +30,7 @@ mod identity;
 mod layout;
 mod lz4;
 mod nso;
+mod patch;
 mod read;
 mod record;
 mod relocate;
@@ -40,6 +41,7 @@ mod table;
 
 pub use bindings::{HostSymbol, RelocationBindings};
 pub use error::{LoadError, RelocTable};
+pub use patch::ImagePatch;
 pub use record::{
     ADDRESS_LIMIT, BASE_ALIGN, FIRST_BASE, GuestAddr, LayoutEntry, ModuleName, RtModule,
 };
@@ -71,6 +73,17 @@ pub fn load_symbols(
     layout: &[LayoutEntry],
     bindings: RelocationBindings<'_>,
 ) -> Result<(Vec<LoadedModule>, SymbolTable), LoadError> {
+    load_patched_symbols(exefs_dir, layout, bindings, &[])
+}
+
+/// Load and relocate, validate every original patch word, then replace the
+/// instructions before sealing. Compiled code and guest-readable bytes agree.
+pub fn load_patched_symbols(
+    exefs_dir: &Path,
+    layout: &[LayoutEntry],
+    bindings: RelocationBindings<'_>,
+    patches: &[ImagePatch],
+) -> Result<(Vec<LoadedModule>, SymbolTable), LoadError> {
     layout::validate(layout)?;
     let mut images = Vec::with_capacity(layout.len());
     let mut dynamics = Vec::with_capacity(layout.len());
@@ -95,6 +108,7 @@ pub fn load_symbols(
         )?;
     }
     identity::check(layout, &images, &dynamics, &defs)?;
+    patch::apply(layout, &mut images, patches)?;
     let symbols = defs.into_table();
     let mut loaded = Vec::with_capacity(images.len());
     for (index, image) in images.into_iter().enumerate() {

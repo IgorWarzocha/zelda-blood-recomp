@@ -2,11 +2,13 @@
 //!
 //! Callers submit an NVN program and the translator's answers, then read cache
 //! identities and reflection. Numbers follow `runtime/gfx.h`. A translation
-//! request is executed by `totk_xlate --serve`. Ampere lowering stays in
-//! `nvn2_lower` and Eglantine; this crate does not contain that lowerer or
-//! stored shader inputs.
+//! request is executed by `totk_xlate --serve`. Native Ampere lowering uses
+//! the bundled Eglantine headers through this crate's small C++ adapter.
+//! Neither compiler links the C game's host runtime.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+
+pub mod ampere;
 
 mod identity;
 mod lowerer;

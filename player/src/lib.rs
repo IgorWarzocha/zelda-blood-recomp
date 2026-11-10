@@ -1,19 +1,20 @@
 //! Player-facing tools on the real settings, input, and frame-timing crates.
 //!
-//! [`install`] registers the window-thread tick. That tick reads the keyboard,
-//! mouse, and gamepad and draws the menu into a CPU buffer. It does not present
-//! a swapchain image and it does not open the FSR device. [`Session::presented`]
-//! is the present-path hook the Radeon desktop calls; FSR 4.1.1 device setup is
-//! [`fsr::Upscaler::open`].
+//! The SDL thread samples controls. The native renderer consumes straight-alpha
+//! overlay pixels and reports completed presents with measured waits. Settings
+//! and performance logs belong to the explicitly supplied isolated profile.
 
+mod frame;
 mod install;
 mod log;
 mod menu;
 mod overlay;
+mod runtime;
 mod session;
 
-pub use fsr::{REQUIRED, Request, Upscaler};
+pub use frame::{Error, OverlayFrame, PresentSample};
 pub use install::install;
-pub use session::{Session, fsr_request, pixels, presented};
+pub use runtime::{prepare_frame, presented, validate_consumer};
+pub use session::Session;
 
 pub use menu::Menu;

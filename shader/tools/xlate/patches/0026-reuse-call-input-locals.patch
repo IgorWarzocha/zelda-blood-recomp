@@ -1,0 +1,46 @@
+--- a/src/Ryujinx.Graphics.Shader/StructuredIr/StructuredProgramContext.cs
++++ b/src/Ryujinx.Graphics.Shader/StructuredIr/StructuredProgramContext.cs
+@@ -14,6 +14,7 @@
+         private Stack<(AstBlock Block, int CurrEndIndex, int LoopEndIndex)> _blockStack;
+ 
+         private Dictionary<Operand, AstOperand> _localsMap;
++        private Dictionary<(int, AggregateType), AstOperand> _callInputTemps;
+ 
+         private Dictionary<int, AstAssignment> _gotoTempAsgs;
+ 
+@@ -74,6 +75,7 @@
+             _blockStack = new Stack<(AstBlock, int, int)>();
+ 
+             _localsMap = new Dictionary<Operand, AstOperand>();
++            _callInputTemps = [];
+ 
+             _gotoTempAsgs = new Dictionary<int, AstAssignment>();
+ 
+@@ -300,6 +302,14 @@
+             return newTemp;
+         }
+ 
++        public AstOperand CallInputTemp(int index, AggregateType type)
++        {
++            var key = (index, type);
++            if (!_callInputTemps.TryGetValue(key, out AstOperand temp))
++                _callInputTemps.Add(key, temp = NewTemp(type));
++            return temp;
++        }
++
+         public IAstNode GetOperandOrCbLoad(Operand operand)
+         {
+             if (operand.Type == OperandType.ConstantBuffer)
+--- a/src/Ryujinx.Graphics.Shader/StructuredIr/StructuredProgram.cs
++++ b/src/Ryujinx.Graphics.Shader/StructuredIr/StructuredProgram.cs
+@@ -140,7 +140,9 @@
+ 
+                     if (index - 1 < inArgsCount)
+                     {
+-                        AstOperand argTemp = context.NewTemp(FuncParameterType);
++                        // Each call copies its inputs before it executes. These
++                        // dedicated slots never alias guest values or out args.
++                        AstOperand argTemp = context.CallInputTemp(index - 1, FuncParameterType);
+                         context.AddNode(new AstAssignment(argTemp, source));
+                         sources[index] = argTemp;
+                     }

@@ -39,7 +39,6 @@ impl VideoDecoder {
 
     pub fn flush(&mut self) -> Result<(), Error> {
         self.queue.clear();
-        self.staged.clear();
         if let Some(engine) = self.av1.as_mut() {
             engine.flush();
         }
@@ -90,11 +89,11 @@ impl VideoDecoder {
     }
 
     pub fn release(&mut self, buffer: u32) -> Result<(), Error> {
-        if let Some(slot) = self.slots.get_mut(buffer as usize) {
-            if slot.state != SlotState::Free {
-                slot.state = SlotState::Free;
-            }
-        }
+        let slot = self
+            .slots
+            .get_mut(buffer as usize)
+            .ok_or(Error::Rejected("codec slot"))?;
+        slot.state = SlotState::Free;
         Ok(())
     }
 
@@ -144,20 +143,11 @@ fn oldest_wait(decoder: &VideoDecoder) -> Option<usize> {
 }
 
 fn pump(decoder: &mut VideoDecoder) -> Result<(), Error> {
-    if decoder.kind == crate::codec::Kind::Av1 && decoder.staged.is_empty() {
-        return pump_av1(decoder);
+    if decoder.kind == crate::codec::Kind::Av1 {
+        pump_av1(decoder)
+    } else {
+        drain_vp9(decoder)
     }
-    while let Some(slot) = oldest_wait(decoder) {
-        let Some(packet) = decoder.queue.pop_front() else {
-            break;
-        };
-        if decoder.staged.is_empty() && !packet.end_of_stream {
-            decoder.queue.push_front(packet);
-            break;
-        }
-        decode_into(decoder, slot, packet)?;
-    }
-    Ok(())
 }
 
 fn drain_vp9(decoder: &mut VideoDecoder) -> Result<(), Error> {
@@ -195,19 +185,10 @@ fn pump_av1(decoder: &mut VideoDecoder) -> Result<(), Error> {
 }
 
 fn decode_into(decoder: &mut VideoDecoder, slot: usize, packet: Packet) -> Result<(), Error> {
-    if let Some(picture) = decoder.staged.pop_front() {
-        return publish(
-            decoder,
-            slot,
-            Some(&picture),
-            packet.pts_ns,
-            packet.end_of_stream,
-        );
-    }
     if decoder.kind == crate::codec::Kind::Vp9 && !packet.data.is_empty() {
         let shown = match decoder.vp9.as_mut() {
             Some(engine) => engine.decode(&packet.data)?,
-            None => crate::vp9_decode::Shown::Empty,
+            None => return Err(Error::Rejected("codec: VP9 decoder is not live")),
         };
         return match shown {
             crate::vp9_decode::Shown::Picture(picture) => publish(
@@ -234,12 +215,16 @@ fn publish(
 ) -> Result<(), Error> {
     if let Some(picture) = shown {
         let nv12 = i420_to_nv12(picture);
-        decoder.slots[slot].nv12 = nv12.clone();
+        // AV1 already holds display-order lookahead inside dav1d. Only VP9
+        // needs a second copy for an EOS packet that shows no new picture.
+        if decoder.kind == crate::codec::Kind::Vp9 {
+            decoder.last.nv12 = nv12.clone();
+            decoder.last.width = picture.width;
+            decoder.last.height = picture.height;
+        }
+        decoder.slots[slot].nv12 = nv12;
         decoder.slots[slot].width = picture.width;
         decoder.slots[slot].height = picture.height;
-        decoder.last.nv12 = nv12;
-        decoder.last.width = picture.width;
-        decoder.last.height = picture.height;
         fill(&mut decoder.slots[slot], pts, end);
         return Ok(());
     }

@@ -1,0 +1,59 @@
+//! A frame is counted only after the renderer completes and presents it.
+
+use std::path::PathBuf;
+
+/// Tightly packed window-size RGBA8, with straight (not premultiplied) alpha.
+pub struct OverlayFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Measured by the actual renderer, never by the SDL event-loop tick.
+pub struct PresentSample {
+    pub now_ns: u64,
+    pub acquire_ns: u64,
+    pub gpu_ns: u64,
+    pub present_ns: u64,
+    pub replay_ns: u64,
+}
+
+#[derive(Clone, Debug)]
+pub enum Error {
+    Audio(audio::Error),
+    Settings(cfg::Error),
+    Storage { path: PathBuf, detail: String },
+    AlreadyInstalled,
+    NotInstalled,
+    Poisoned,
+    Dimensions,
+    Clock,
+    FsrUnavailable { assets: PathBuf },
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Audio(error) => write!(f, "audio: {error}"),
+            Self::Settings(error) => write!(f, "settings: {error}"),
+            Self::Storage { path, detail } => write!(f, "{}: {detail}", path.display()),
+            Self::AlreadyInstalled => f.write_str("player session is already installed"),
+            Self::NotInstalled => f.write_str("player session is not installed"),
+            Self::Poisoned => f.write_str("player session lock poisoned"),
+            Self::Dimensions => f.write_str("player overlay dimensions exceed host limits"),
+            Self::Clock => f.write_str("present completion timestamps are not monotonic"),
+            Self::FsrUnavailable { assets } => write!(
+                f,
+                "FSR 4.1.1 is enabled (assets {}), but the native game renderer has no FSR frame consumer; disable FSR411 to run without it",
+                assets.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+impl From<cfg::Error> for Error {
+    fn from(error: cfg::Error) -> Self {
+        Self::Settings(error)
+    }
+}

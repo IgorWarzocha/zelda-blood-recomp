@@ -5,7 +5,7 @@
 
 use crate::core::{CoreGate, PreemptMode};
 use crate::id::WaitKind;
-use crate::id::{CORE_MASK, CoreId, Fault, KernelError, ThreadId, WAITERS_BIT};
+use crate::id::{CoreId, Fault, KernelError, ThreadId, CORE_MASK, WAITERS_BIT};
 use crate::phase::Phase;
 use crate::thread::SchedState;
 
@@ -46,28 +46,24 @@ impl crate::Kernel {
             return Ok(raw);
         }
         let handle = self.thread(id)?.handle.raw();
-        let waiters: Vec<(u8, u64)> = self
-            .threads
-            .threads
-            .iter()
-            .filter(|thread| {
-                thread.phase == Phase::Blocked
-                    && thread.wait.kind == WaitKind::Lock
-                    && thread.wait.address != 0
-                    && thread.priority.raw() < raw
-            })
-            .map(|thread| (thread.priority.raw(), thread.wait.address))
-            .collect();
         let mut best = raw;
-        for (prio, addr) in waiters {
-            if prio < best && self.words.read_u32(addr)? & !WAITERS_BIT == handle {
-                best = prio;
+        for thread in &self.threads.threads {
+            if thread.phase == Phase::Blocked
+                && thread.wait.kind == WaitKind::Lock
+                && thread.wait.address != 0
+                && thread.priority.raw() < best
+                && self.words.read_u32(thread.wait.address)? & !WAITERS_BIT == handle
+            {
+                best = thread.priority.raw();
             }
         }
         Ok(best)
     }
 
     pub(crate) fn mark_running(&mut self, id: ThreadId) -> Result<(), KernelError> {
+        if self.thread(id)?.phase != Phase::Running {
+            self.native_wake(id);
+        }
         self.cores.dequeue(id);
         let thread = self.thread_mut(id)?;
         thread.phase = Phase::Running;
@@ -90,7 +86,7 @@ impl crate::Kernel {
 
     pub(crate) fn core_grant(&mut self, core: CoreId) -> Result<(), KernelError> {
         let mut best: Option<(u8, u64, ThreadId)> = None;
-        for id in self.cores.wait.clone() {
+        for &id in &self.cores.wait {
             if !self.thread(id)?.affinity.allows(core) {
                 continue;
             }
@@ -109,6 +105,7 @@ impl crate::Kernel {
         let Some((_, _, id)) = best else {
             return Ok(());
         };
+        self.native_wake(id);
         self.cores.dequeue(id);
         self.cores.assign(core, id);
         self.thread_mut(id)?.current_core = Some(core);

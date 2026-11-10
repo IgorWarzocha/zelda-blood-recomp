@@ -7,25 +7,20 @@
 
 mod adapter;
 mod buffer;
-mod dispatch;
-mod draw;
-mod execute;
 mod fence;
-mod frame;
-mod images;
+mod game;
 mod instance;
 mod logical;
 mod memory;
-mod pipeline;
-mod present;
-mod shader;
-mod surface;
-mod swapchain;
-mod sync;
-mod target;
-mod window;
 
 mod session;
 
-pub use present::Presented;
+pub use game::graphics;
+pub use game::{
+    BufferBinding, BufferPublication, BufferReadback, BufferReadbackTicket, BufferUpload,
+    Completed, CompletionWaiter, ComputeBinding, ComputeBindingKind, ComputeCaps, CounterClock,
+    CounterCommand, CounterResult, GameRenderer, PresentOutcome, PresentOverlay, PresentTimings,
+    PresentUnavailable, Recorded, RecordedBufferReadback, RecordedCounters, Submitted,
+    SubmittedBatch, SubmittedCounters,
+};
 pub(crate) use session::Session;

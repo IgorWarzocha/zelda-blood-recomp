@@ -1,0 +1,11 @@
+[package]
+name = "compiled-guest"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Compiled guest code with a C-only continuation boundary"
+
+[dependencies]
+cpu = { path = "../cpu" }
+libc = "0.2.191"

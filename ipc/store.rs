@@ -4,13 +4,27 @@ use kernel::{Handle as KHandle, HandleObject, IpcClosed, Kernel, SessionId};
 use std::collections::BTreeMap;
 
 /// One process's server objects. Keep it alongside (not inside) its Kernel.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct SessionStore {
     pub(crate) sessions: BTreeMap<u64, Stored>,
     services: BTreeMap<Vec<u8>, (&'static str, Handler)>,
+    pub(crate) factories: BTreeMap<Vec<u8>, (&'static str, crate::ServiceFactory)>,
+    pub(crate) objects: BTreeMap<u64, Box<dyn crate::Service>>,
     pub(crate) next: u64,
     released: u64,
     transfers: BTreeMap<u64, TransferMemory>,
+}
+
+impl std::fmt::Debug for SessionStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionStore")
+            .field("sessions", &self.sessions)
+            .field("services", &self.services.keys().collect::<Vec<_>>())
+            .field("factories", &self.factories.keys().collect::<Vec<_>>())
+            .field("objects", &self.objects)
+            .field("transfers", &self.transfers)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SessionStore {
@@ -48,6 +62,9 @@ impl SessionStore {
         name: &ServiceName,
         kernel: &mut Kernel,
     ) -> Result<Handle, Error> {
+        if let Some((name, factory)) = self.factories.get(name.as_bytes()).cloned() {
+            return self.session_new_service(name, factory(), kernel);
+        }
         let &(name, handler) = self
             .services
             .get(name.as_bytes())
@@ -118,6 +135,7 @@ impl SessionStore {
             return;
         }
         let entry = self.sessions.remove(&id).unwrap();
+        self.objects.remove(&id);
         self.released += 1;
         if let Some(domain) = entry.domain {
             for (object, child) in domain.objects {

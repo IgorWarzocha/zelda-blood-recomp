@@ -1,0 +1,242 @@
+//! Issued tickets are distinct from physical completion and recording retirement.
+mod completion;
+mod prepare;
+mod pump;
+mod shutdown;
+mod snapshots;
+mod source_versions;
+mod visibility;
+mod work;
+mod writers;
+use super::{Error, Runtime};
+use crate::record::Body;
+pub use completion::{CompletionResult, CompletionWork};
+pub use shutdown::{ShutdownCompletion, ShutdownWork};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Mutex;
+pub use visibility::{CpuVisibilityAdmission, VisibilityCompletion, VisibilityWork};
+pub use work::{ReplayCompletion, ReplayEpoch, ReplayWork};
+pub use writers::CpuAccess;
+
+enum BarrierScope {
+    Queue,
+    Ordered,
+    ReplacedPool,
+}
+
+fn barrier_scope(name: &str) -> Option<BarrierScope> {
+    match name {
+        "nvnQueueFinalize" | "nvnQueueInitialize" => Some(BarrierScope::Queue),
+        "nvnMemoryPoolInitialize" => Some(BarrierScope::ReplacedPool),
+        "nvnMemoryPoolFinalize"
+        | "nvnMemoryPoolMapVirtual"
+        | "nvnWindowFinalize"
+        | "nvnDeviceFinalize"
+        | "nvnTextureWriteTexels"
+        | "nvnTextureWriteTexelsStrided" => Some(BarrierScope::Ordered),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Scheduler {
+    issued: u64,
+    frontier: u64,
+    done: BTreeSet<u64>,
+    queues: HashMap<u64, VecDeque<Job>>,
+    last: HashMap<u64, u64>,
+    preparing: HashMap<u64, prepare::Preparation>,
+    next_prepare: u64,
+    bindings: HashMap<u64, [[super::replay::Range; 18]; 8]>,
+    visibility: std::sync::Arc<Mutex<snapshots::Visibility>>,
+    queued_bytes: usize,
+    next_replay_epoch: u64,
+    completed_replay_epoch: u64,
+    in_flight: Option<ReplayEpoch>,
+    in_flight_present: bool,
+    recording_packet_epoch: Option<u64>,
+    submitted: VecDeque<completion::SubmittedReplay>,
+    submitted_bytes: u64,
+    completion_in_flight: Option<ReplayEpoch>,
+    completion_present: bool,
+    writers: std::sync::Arc<writers::Coordinator>,
+    pub(in crate::native) counters: std::sync::Arc<Mutex<super::replay::counter::Ledger>>,
+    replay_faulted: bool,
+    stopped: bool,
+    pub(super) present_result: Option<super::present::Pending>,
+}
+
+struct Job {
+    _texture_leases: crate::texture_lifetime::Leases,
+    ticket: u64,
+    kind: Kind,
+    packet: snapshots::Packet,
+    // Descriptor registrations are live pool bytes, resolved at actual use.
+    // A CPU release may legitimately publish a slot after this job enqueues.
+    modes: (bool, bool),
+}
+enum Kind {
+    Commands {
+        sequence: u64,
+        commands: Vec<Body>,
+        waits: Vec<u64>,
+    },
+    Present(super::present::Presentation),
+}
+
+impl Runtime {
+    pub fn ticket_done(&self, ticket: u64) -> bool {
+        ticket <= self.asynchronous.frontier || self.asynchronous.done.contains(&ticket)
+    }
+    pub fn last_ticket(&self, queue: u64) -> u64 {
+        self.asynchronous.last.get(&queue).copied().unwrap_or(0)
+    }
+    pub fn issued_ticket(&self) -> u64 {
+        self.asynchronous.issued
+    }
+    fn issue(&mut self, queue: u64, kind: Kind, packet: snapshots::Packet) -> Result<u64, Error> {
+        self.publish_cpu_sources();
+        let modes = self.device_modes(queue)?;
+        let future = match &kind {
+            Kind::Commands { waits, .. } => waits.iter().any(|&t| t > self.asynchronous.issued),
+            Kind::Present(_) => false,
+        };
+        if future {
+            return Err(Error::Unsupported(
+                "queue dependency is not an earlier issued ticket".into(),
+            ));
+        }
+        let ticket = self
+            .asynchronous
+            .issued
+            .checked_add(1)
+            .ok_or(Error::Argument)?;
+        if ticket <= 8 || ticket % 128 == 0 {
+            let kind_name = match &kind {
+                Kind::Commands { .. } => "commands",
+                Kind::Present(_) => "present",
+            };
+            eprintln!(
+                "nvn: async enqueue queue={queue:#x}, ticket={ticket}, kind={kind_name}, uniform_bytes={}",
+                packet.len()
+            );
+        }
+        self.asynchronous.issued = ticket;
+        self.asynchronous.last.insert(queue, ticket);
+        self.asynchronous.queued_bytes = self
+            .asynchronous
+            .queued_bytes
+            .checked_add(packet.len())
+            .ok_or(Error::Argument)?;
+        self.asynchronous
+            .queues
+            .entry(queue)
+            .or_default()
+            .push_back(Job {
+                _texture_leases: match &kind {
+                    Kind::Commands { commands, .. } => self.texture_owners.records(commands),
+                    Kind::Present(p) => self.texture_owners.lease([p.texture.serial.value()]),
+                },
+                ticket,
+                kind,
+                packet,
+                modes,
+            });
+        self.write(
+            queue.checked_add(24).ok_or(Error::Argument)?,
+            &ticket.to_le_bytes(),
+        )?;
+        Ok(ticket)
+    }
+    pub(super) fn enqueue_present(
+        &mut self,
+        queue: u64,
+        present: super::present::Presentation,
+    ) -> Result<(), Error> {
+        self.issue(queue, Kind::Present(present), Default::default())?;
+        Ok(())
+    }
+    pub(super) fn reset_async_queue(&mut self, queue: u64) {
+        self.asynchronous.bindings.remove(&queue);
+        self.asynchronous.last.remove(&queue);
+        self.asynchronous.queues.remove(&queue);
+    }
+    /// A bounded queued-byte limit is backpressure only while some head can
+    /// progress. Never deny the CPU that must publish an event release.
+    pub fn replay_backpressure(&self) -> Result<bool, Error> {
+        Ok(self.asynchronous.queued_bytes > 64 * 1024 * 1024
+            && (self.completion_pending() || self.any_ready()?))
+    }
+    pub fn present_backpressure(&self) -> Result<bool, Error> {
+        let presents = self
+            .asynchronous
+            .queues
+            .values()
+            .flat_map(|q| q.iter())
+            .filter(|j| matches!(j.kind, Kind::Present(_)))
+            .count();
+        let presents = presents
+            + usize::from(self.asynchronous.in_flight_present)
+            + usize::from(self.asynchronous.completion_present)
+            + self
+                .asynchronous
+                .submitted
+                .iter()
+                .filter(|s| s.present)
+                .count();
+        Ok(presents > 1 && (self.completion_pending() || self.any_ready()?))
+    }
+    pub fn cancel_replay(&mut self) {
+        assert!(
+            self.asynchronous.in_flight.is_none(),
+            "commit owned replay work before cancelling"
+        );
+        assert!(
+            !self.completion_pending(),
+            "drain submitted work before cancelling"
+        );
+        self.asynchronous.queues.clear();
+        self.asynchronous.preparing.clear();
+        self.asynchronous.queued_bytes = 0;
+        self.asynchronous.in_flight_present = false;
+        // No ticket/frontier, event word, or guest fence advances on stop.
+    }
+    /// Stop new recording admission and release deferred operand reservations.
+    /// Already submitted writers still belong to the completion worker.
+    pub fn stop_replay(&mut self) {
+        self.asynchronous.stopped = true;
+        self.asynchronous.preparing.clear();
+    }
+    /// Explicit lifecycle/CPU visibility operations wait on the order already
+    /// issued at entry, never on an ever-growing queue.
+    pub fn needs_visibility_barrier(name: &str) -> bool {
+        barrier_scope(name).is_some()
+    }
+
+    pub fn visibility_barrier(&self, name: &str, queue: u64) -> Option<u64> {
+        match barrier_scope(name)? {
+            BarrierScope::Queue => Some(self.last_ticket(queue)),
+            BarrierScope::Ordered => Some(self.issued_ticket()),
+            BarrierScope::ReplacedPool => {
+                self.pool_info(queue).is_ok().then(|| self.issued_ticket())
+            }
+        }
+    }
+    pub fn order_done(&self, ticket: u64) -> bool {
+        self.asynchronous.frontier >= ticket
+    }
+
+    /// Acquire for mapped Invalidate after renderer admission, not a memory
+    /// access reservation. Imported CPU copies must use a live CpuAccess token.
+    pub(super) fn cpu_read_completed(&mut self, address: u64, size: u64) -> Result<(), Error> {
+        address.checked_add(size).ok_or(Error::Argument)?;
+        if self.asynchronous.replay_faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        if self.renderer.as_ref().is_some_and(|r| !r.healthy()) {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        Ok(())
+    }
+}

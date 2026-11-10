@@ -1,0 +1,181 @@
+//! Owned audren render thread. The service supplies its real kernel event signal.
+
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::audren::{Parameter, RendererPhase};
+use crate::mixer::Pace;
+use crate::{Error, GuestMemory, Renderer};
+
+struct State {
+    renderer: Renderer,
+    closing: bool,
+    failure: Option<Error>,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    wake: Condvar,
+}
+
+/// Dropping the service stops and joins the worker before closing its playback stream.
+pub struct Runtime {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Runtime {
+    /// `signal` must never wait for the kernel lock: session teardown can hold
+    /// it while joining this worker. The host notifier tries the lock and defers
+    /// delivery to its owner's unlock handoff when it is busy.
+    pub fn open(
+        parameter: Parameter,
+        memory: GuestMemory,
+        signal: impl Fn() + Send + 'static,
+    ) -> Result<Self, Error> {
+        let mut renderer = Renderer::from_parameter(parameter);
+        renderer.start_service()?;
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                renderer,
+                closing: false,
+                failure: None,
+            }),
+            wake: Condvar::new(),
+        });
+        let worker = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("audren".into())
+            .spawn(move || run(worker, memory, signal))
+            .map_err(|_| Error::Rejected("cannot start audren worker"))?;
+        Ok(Self {
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn request_update(
+        &self,
+        input: &[u8],
+        output: &mut [u8],
+        performance_size: usize,
+    ) -> Result<(), Error> {
+        self.lock()?
+            .renderer
+            .request_update(input, output, performance_size)
+    }
+
+    pub fn start(&self) -> Result<(), Error> {
+        self.lock()?.renderer.start()?;
+        self.shared.wake.notify_all();
+        Ok(())
+    }
+
+    pub fn stop(&self) -> Result<(), Error> {
+        self.lock()?.renderer.stop()
+    }
+
+    pub fn phase(&self) -> Result<RendererPhase, Error> {
+        Ok(self.lock()?.renderer.phase())
+    }
+
+    pub fn time_limit(&self) -> Result<u32, Error> {
+        Ok(self.lock()?.renderer.time_limit())
+    }
+
+    pub fn set_time_limit(&self, limit: u32) -> Result<(), Error> {
+        self.lock()?.renderer.set_time_limit(limit);
+        Ok(())
+    }
+
+    pub fn voice_drop(&self) -> Result<f32, Error> {
+        Ok(self.lock()?.renderer.voice_drop())
+    }
+
+    pub fn set_voice_drop(&self, value: f32) -> Result<(), Error> {
+        self.lock()?.renderer.set_voice_drop(value);
+        Ok(())
+    }
+
+    pub fn set_volume(&self, value: f32) -> Result<(), Error> {
+        self.lock()?.renderer.mixer.set_volume(value);
+        Ok(())
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, State>, Error> {
+        let state = self
+            .shared
+            .state
+            .lock()
+            .map_err(|_| Error::Rejected("audren worker lock poisoned"))?;
+        if let Some(error) = state.failure {
+            return Err(error);
+        }
+        if state.closing {
+            return Err(Error::Rejected("audren worker closed"));
+        }
+        Ok(state)
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        {
+            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.closing = true;
+            self.shared.wake.notify_all();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
+    let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+    let frame = Duration::from_nanos(
+        state.renderer.sample_count() as u64 * 1_000_000_000 / state.renderer.sample_rate() as u64,
+    );
+    let mut next = Instant::now();
+    while !state.closing {
+        let now = Instant::now();
+        let pace = state.renderer.mixer.pace(crate::monotonic_ns());
+        let wait = match pace {
+            Ok(Pace::Now) => {
+                next = now + frame;
+                Duration::ZERO
+            }
+            Ok(Pace::WaitNs(ns)) => Duration::from_nanos(ns),
+            Ok(Pace::Timer) => next.saturating_duration_since(now),
+            Err(error) => {
+                state.failure = Some(error);
+                break;
+            }
+        };
+        if !wait.is_zero() {
+            state = shared
+                .wake
+                .wait_timeout(state, wait)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+            continue;
+        }
+        if matches!(pace, Ok(Pace::Timer)) {
+            if now.saturating_duration_since(next) > Duration::from_millis(100) {
+                next = now;
+            }
+            next += frame;
+        }
+        if let Err(error) = state.renderer.mix(&mut memory) {
+            state.failure = Some(error);
+            drop(state);
+            // Wake the guest so its next service call observes the actual failure.
+            signal();
+            return;
+        }
+        drop(state);
+        signal();
+        state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+    }
+}

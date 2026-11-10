@@ -7,8 +7,11 @@
 
 mod io;
 mod lifetime;
+mod owned;
 mod prepare;
 mod resolve;
+mod resources;
+pub use resources::texture_references;
 mod table;
 
 pub use io::SubmitIo;

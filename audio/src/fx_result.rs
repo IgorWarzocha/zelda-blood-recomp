@@ -1,12 +1,15 @@
-//! Limiter statistics copied into an effect status record.
-//!
-//! `audio_mixer_effect_result` for a limiter. Compressor statistics stay zero:
-//! that DSP is not built.
+//! Limiter and compressor statistics copied into the SDK effect status record.
 
 use crate::fx_state::EffectSlot;
 
 pub fn write(slot: Option<&EffectSlot>, output: &mut [u8]) {
     let Some(slot) = slot else { return };
+    if slot.kind == 9 {
+        if let Some(dsp) = &slot.dsp {
+            dsp.statistics(output);
+        }
+        return;
+    }
     if slot.kind != 7 || output.len() < 48 {
         return;
     }

@@ -87,23 +87,12 @@ impl GuestWords {
             .map_err(|_| fault(addr, bytes.len() as u64, true))
     }
 
-    /// The map guard covers the entire read/compare/write transaction.
+    /// Hardware CAS also serializes against generated guest C atomics.
     pub fn cas_u32(&mut self, addr: u64, expected: &mut u32, new: u32) -> Result<bool> {
         addr.checked_add(4).ok_or_else(|| fault(addr, 4, true))?;
-        let mut space = lock(&self.0)?;
-        let mut bytes = [0; 4];
-        space
-            .read(GuestAddr::new(addr), &mut bytes)
-            .map_err(|_| fault(addr, 4, false))?;
-        let current = u32::from_le_bytes(bytes);
-        if current != *expected {
-            *expected = current;
-            return Ok(false);
-        }
-        space
-            .write(GuestAddr::new(addr), &new.to_le_bytes())
-            .map_err(|_| fault(addr, 4, true))?;
-        Ok(true)
+        lock(&self.0)?
+            .compare_exchange_u32(GuestAddr::new(addr), expected, new)
+            .map_err(|_| fault(addr, 4, true))
     }
 
     pub fn read_u16(&self, addr: u64) -> Result<u16> {
@@ -114,11 +103,14 @@ impl GuestWords {
         self.write_bytes(addr, &value.to_le_bytes())
     }
     pub fn read_u32(&self, addr: u64) -> Result<u32> {
-        let bytes = self.read_bytes(addr, 4)?;
-        Ok(u32::from_le_bytes(bytes.try_into().expect("four bytes")))
+        lock(&self.0)?
+            .atomic_load_u32(GuestAddr::new(addr))
+            .map_err(|_| fault(addr, 4, false))
     }
     pub fn write_u32(&mut self, addr: u64, value: u32) -> Result<()> {
-        self.write_bytes(addr, &value.to_le_bytes())
+        lock(&self.0)?
+            .atomic_store_u32(GuestAddr::new(addr), value)
+            .map_err(|_| fault(addr, 4, true))
     }
     pub fn read_u64(&self, addr: u64) -> Result<u64> {
         let bytes = self.read_bytes(addr, 8)?;

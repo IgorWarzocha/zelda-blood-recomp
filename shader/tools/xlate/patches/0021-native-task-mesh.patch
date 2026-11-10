@@ -1,0 +1,510 @@
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/CodeGenContext.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/CodeGenContext.cs
+@@ -88,7 +88,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+             StructuredProgramInfo info,
+             CodeGenParameters parameters,
+             GeneratorPool<Instruction> instPool,
+-            GeneratorPool<LiteralInteger> integerPool) : base(SpirvVersionPacked, instPool, integerPool)
++            GeneratorPool<LiteralInteger> integerPool) : base(RequiresSpirv14(parameters.Definitions) ? 0x10400u : SpirvVersionPacked, instPool, integerPool)
+         {
+             WasNonUniformAccessDeclared = false;
+ 
+@@ -147,3 +147,10 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
++        // Cached fragment shaders also feed mesh pipelines, whose linkage needs SPIR-V 1.4.
++        // Keep version selection, global interfaces and storage-buffer pointers on one contract.
++        private static bool RequiresSpirv14(ShaderDefinitions definitions) =>
++            definitions.IsMesh || definitions.Stage == ShaderStage.Fragment;
++
++        public bool UsesSpirv14 => RequiresSpirv14(Definitions);
++
+         public Instruction[] GetMainInterface()
+         {
+             List<Instruction> mainInterface = [];
+@@ -156,6 +156,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+             mainInterface.AddRange(InputsPerPatch.Values);
+             mainInterface.AddRange(OutputsPerPatch.Values);
+ 
++            if (UsesSpirv14) return GetGlobalVariables();
+             return mainInterface.ToArray();
+         }
+ 
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
+@@ -60,8 +60,9 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+         {
+             foreach ((int id, MemoryDefinition memory) in memories)
+             {
+-                SpvInstruction pointerType = context.TypePointer(storage, context.GetType(memory.Type, memory.ArrayLength));
+-                SpvInstruction variable = context.Variable(pointerType, storage);
++                StorageClass actualStorage = memory.Name == "mesh_payload" ? (StorageClass)5402 : storage;
++                SpvInstruction pointerType = context.TypePointer(actualStorage, context.GetType(memory.Type, memory.ArrayLength));
++                SpvInstruction variable = context.Variable(pointerType, actualStorage);
+ 
+                 context.AddGlobalVariable(variable);
+ 
+@@ -127,7 +128,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+ 
+                 if (decoratedTypes.Add(structType))
+                 {
+-                    context.Decorate(structType, isBuffer ? Decoration.BufferBlock : Decoration.Block);
++                    context.Decorate(structType, isBuffer && !context.UsesSpirv14 ? Decoration.BufferBlock : Decoration.Block);
+ 
+                     for (int fieldIndex = 0; fieldIndex < structFieldOffsets.Length; fieldIndex++)
+                     {
+@@ -135,8 +136,9 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+                     }
+                 }
+ 
+-                SpvInstruction pointerType = context.TypePointer(StorageClass.Uniform, structType);
+-                SpvInstruction variable = context.Variable(pointerType, StorageClass.Uniform);
++                StorageClass storage = isBuffer && context.UsesSpirv14 ? StorageClass.StorageBuffer : StorageClass.Uniform;
++                SpvInstruction pointerType = context.TypePointer(storage, structType);
++                SpvInstruction variable = context.Variable(pointerType, storage);
+ 
+                 context.Name(variable, buffer.Name);
+                 context.Decorate(variable, Decoration.DescriptorSet, (LiteralInteger)setIndex);
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+@@ -240,6 +240,9 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+ 
+         private static OperationResult GenerateBarrier(CodeGenContext context, AstOperation operation)
+         {
++            if (context.Definitions.IsMesh &&
++                (context.CurrentBlock.Type != AstBlockType.Main || context.MayHaveReturned || !context.IsMainFunction))
++                throw new NotSupportedException("task/mesh barrier requires a proven uniform guest path");
+             // Barrier on divergent control flow paths may cause the GPU to hang,
+             // so skip emitting the barrier for those cases.
+             if (!context.HostCapabilities.SupportsShaderBarrierDivergence &&
+@@ -1748,7 +1751,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+                         : context.Properties.StorageBuffers[bindingIndex.Value];
+                     StructureField field = buffer.Type.Fields[fieldIndex.Value];
+ 
+-                    storageClass = StorageClass.Uniform;
++                    storageClass = storageKind == StorageKind.StorageBuffer && context.UsesSpirv14 ? StorageClass.StorageBuffer : StorageClass.Uniform;
+                     varType = field.Type & AggregateType.ElementTypeMask;
+                     baseObj = storageKind == StorageKind.ConstantBuffer
+                         ? context.ConstantBuffers[bindingIndex.Value]
+@@ -1771,7 +1774,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+                     }
+                     else
+                     {
+-                        storageClass = StorageClass.Workgroup;
++                        storageClass = context.Properties.SharedMemories[bindingId.Value].Name == "mesh_payload" ? (StorageClass)5402 : StorageClass.Workgroup;
+                         varType = context.Properties.SharedMemories[bindingId.Value].Type & AggregateType.ElementTypeMask;
+                         baseObj = context.SharedMemories[bindingId.Value];
+                         memoryLength = context.Properties.SharedMemories[bindingId.Value].ArrayLength;
+--- /dev/null
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Mesh.cs
+@@ -0,0 +1,140 @@
++// Stage-buffer layout and lifecycle adapted from Eden/Lichii emit_spirv_mesh.cpp,
++// commit 8813b44794fd3bd1833165f9f8802925a09e3861.
++// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
++// SPDX-License-Identifier: GPL-3.0-or-later
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using Ryujinx.Graphics.Shader.IntermediateRepresentation;
++using Spv.Generator;
++using static Spv.Specification;
++using I = Spv.Generator.Instruction;
++
++namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
++{
++    partial class CodeGenContext
++    {
++        private readonly Dictionary<(bool, int), I> _meshOutputs = new();
++        private I _meshIndices, _meshLocal;
++        private I U(int n) => Constant(TypeU32(), (uint)n);
++        private I MeshMemory(string name) => SharedMemories[Properties.SharedMemories.Single(x => x.Value.Name == name).Key];
++        private I Word(I array, I index, StorageClass storage = StorageClass.Workgroup) => AccessChain(TypePointer(storage, TypeU32()), array, index);
++        private I Read(I array, I index, StorageClass storage = StorageClass.Workgroup) => Load(TypeU32(), Word(array, index, storage));
++        private void MeshBarrier() => ControlBarrier(U(2), U(2), U(0x108));
++        private void MeshIf(I condition, Action body)
++        {
++            I yes = Label(), merge = Label();
++            SelectionMerge(merge, SelectionControlMask.MaskNone);
++            BranchConditional(condition, yes, merge);
++            AddLabel(yes); body(); Branch(merge); AddLabel(merge);
++        }
++        private I MeshGlobal(I type, StorageClass storage)
++        {
++            I v = Variable(TypePointer(storage, type), storage);
++            AddGlobalVariable(v); return v;
++        }
++        public void DeclareMesh()
++        {
++            MeshShaderInfo m = Definitions.Mesh;
++            AddExtension("SPV_EXT_mesh_shader");
++            AddCapability((Capability)5283);
++            // The wrapper needs a local invocation ID even if the guest body never reads it.
++            _meshLocal = MeshGlobal(TypeVector(TypeU32(), 3), StorageClass.Input);
++            Decorate(_meshLocal, Decoration.BuiltIn, (Spv.Generator.LiteralInteger)27);
++            if (m.Task) return;
++            I indexType = m.Indices == 1 ? TypeU32() : TypeVector(TypeU32(), (Spv.Generator.LiteralInteger)m.Indices);
++            _meshIndices = MeshGlobal(TypeArray(indexType, U(m.MaxPrimitives)), StorageClass.Output);
++            Decorate(_meshIndices, Decoration.BuiltIn, (Spv.Generator.LiteralInteger)(5294 + m.Indices - 1));
++            foreach (bool primitive in new[] {false, true})
++            foreach (int line in primitive ? m.PrimitiveLines : m.VertexLines)
++            {
++                int group = line >= 32 ? 32 + (line - 32) / 4 : line >= 28 ? 28 : line;
++                if (_meshOutputs.ContainsKey((primitive, group))) continue;
++                if (primitive && group is 27 or 28 || !primitive && group is 24 or 25 or 26)
++                    throw new NotSupportedException("mesh builtin in wrong output region");
++                if (group >= 32 && _meshOutputs.ContainsKey((!primitive, group)))
++                    throw new NotSupportedException("mesh vertex/primitive output Location collision");
++                bool integer = group is 24 or 25 or 26;
++                I scalar = integer ? TypeU32() : TypeFP32();
++                I type = group >= 28 ? TypeVector(scalar, 4) : scalar;
++                I variable = MeshGlobal(TypeArray(type, U(primitive ? m.MaxPrimitives : m.MaxVertices)), StorageClass.Output);
++                if (group >= 32) Decorate(variable, Decoration.Location, (Spv.Generator.LiteralInteger)(group - 32));
++                else Decorate(variable, Decoration.BuiltIn, (Spv.Generator.LiteralInteger)(group switch {24 => 7, 25 => 9, 26 => 10, 27 => 1, 28 => 0, _ => throw new NotSupportedException("mesh builtin")}));
++                if (primitive) Decorate(variable, (Decoration)5271);
++                if (integer) Decorate(variable, Decoration.Flat);
++                _meshOutputs[(primitive, group)] = variable;
++            }
++        }
++        private void CopyMeshLines(I index, bool primitive)
++        {
++            MeshShaderInfo m = Definitions.Mesh;
++            int[] lines = primitive ? m.PrimitiveLines : m.VertexLines;
++            I first = IAdd(TypeU32(), IMul(TypeU32(), ShiftRightLogical(TypeU32(), index, U(5)), U(lines.Length * 32)),
++                IAdd(TypeU32(), BitwiseAnd(TypeU32(), index, U(31)), U(primitive ? m.PrimitiveBase : 0)));
++            for (int line = 0; line < lines.Length; line++)
++            {
++                int attr = lines[line], group = attr >= 32 ? 32 + (attr - 32) / 4 : attr >= 28 ? 28 : attr;
++                bool integer = group is 24 or 25 or 26;
++                I scalar = integer ? TypeU32() : TypeFP32();
++                I word = Read(MeshMemory("mesh_attributes"), IAdd(TypeU32(), first, U(line * 32)));
++                I pointer = group >= 28 ? AccessChain(TypePointer(StorageClass.Output, scalar), _meshOutputs[(primitive, group)], index, U((attr - 28) % 4)) :
++                    AccessChain(TypePointer(StorageClass.Output, scalar), _meshOutputs[(primitive, group)], index);
++                Store(pointer, integer ? word : Bitcast(scalar, word));
++            }
++        }
++        public void GenerateMeshEntry()
++        {
++            MeshShaderInfo m = Definitions.Mesh;
++            I voidType = TypeVoid(), functionType = TypeFunction(voidType, false);
++            I entry = Function(voidType, FunctionControlMask.MaskNone, functionType);
++            AddFunction(entry); AddLabel(Label());
++            I local = CompositeExtract(TypeU32(), Load(TypeVector(TypeU32(), 3), _meshLocal), (Spv.Generator.LiteralInteger)0);
++            if (!m.Task)
++            {
++                // Only the primitive count has a defined default; unwritten attributes remain unwritten.
++                MeshIf(IEqual(TypeBool(), local, U(0)), () => Store(Word(MeshMemory("mesh_count"), U(0)), U(0)));
++                MeshBarrier();
++            }
++            // Guest returns (including divergent ones) return here, never past the uniform epilogue.
++            FunctionCall(voidType, GetFunction(0).Item2);
++            MeshBarrier();
++            if (m.Task)
++            {
++                I count = Read(MeshMemory("mesh_payload"), U(1), (StorageClass)5402);
++                EmitMeshTasksEXT(count, U(1), U(1), MeshMemory("mesh_payload"));
++            }
++            else
++            {
++                I count = Delegates.GlslUMin(TypeU32(), Read(MeshMemory("mesh_count"), U(0)), U(m.MaxPrimitives));
++                SetMeshOutputsEXT(U(m.MaxVertices), count);
++                for (int first = 0; first < m.MaxVertices; first += m.Threads)
++                {
++                    I vertex = IAdd(TypeU32(), local, U(first));
++                    MeshIf(ULessThan(TypeBool(), vertex, U(m.MaxVertices)), () => CopyMeshLines(vertex, false));
++                }
++                for (int first = 0; first < m.MaxPrimitives; first += m.Threads)
++                {
++                    I primitive = IAdd(TypeU32(), local, U(first));
++                    MeshIf(ULessThan(TypeBool(), primitive, count), () => {
++                        I[] indices = new I[m.Indices];
++                        for (int i = 0; i < indices.Length; i++)
++                            indices[i] = Delegates.GlslUMin(TypeU32(), Read(MeshMemory("mesh_map"), IAdd(TypeU32(), IMul(TypeU32(), primitive, U(m.Indices)), U(4 + i))), U(m.MaxVertices - 1));
++                        I type = m.Indices == 1 ? TypeU32() : TypeVector(TypeU32(), (Spv.Generator.LiteralInteger)m.Indices);
++                        Store(AccessChain(TypePointer(StorageClass.Output, type), _meshIndices, primitive), m.Indices == 1 ? indices[0] : CompositeConstruct(type, indices));
++                        CopyMeshLines(primitive, true);
++                    });
++                }
++                Return();
++            }
++            FunctionEnd();
++            AddEntryPoint((ExecutionModel)(m.Task ? 5364 : 5365), entry, "main", GetMainInterface());
++            AddExecutionMode(entry, ExecutionMode.LocalSize, (Spv.Generator.LiteralInteger)m.Threads, (Spv.Generator.LiteralInteger)1, (Spv.Generator.LiteralInteger)1);
++            if (!m.Task)
++            {
++                AddExecutionMode(entry, ExecutionMode.OutputVertices, (Spv.Generator.LiteralInteger)m.MaxVertices);
++                AddExecutionMode(entry, (ExecutionMode)5270, (Spv.Generator.LiteralInteger)m.MaxPrimitives);
++                AddExecutionMode(entry, (ExecutionMode)(m.Topology == 0 ? 27 : m.Topology == 1 ? 5269 : 5298));
++            }
++        }
++    }
++}
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs
+@@ -121,6 +121,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+             }
+ 
+             Declarations.DeclareAll(context, info);
++            if (context.Definitions.IsMesh) context.DeclareMesh();
+ 
+             for (int funcIndex = 0; funcIndex < info.Functions.Count; funcIndex++)
+             {
+@@ -147,6 +148,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+                 Generate(context, info, funcIndex);
+             }
+ 
++            if (context.Definitions.IsMesh) context.GenerateMeshEntry();
+             byte[] result = context.Generate();
+ 
+             lock (_poolLock)
+@@ -183,7 +185,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+ 
+             context.FunctionEnd();
+ 
+-            if (funcIndex == 0)
++            if (funcIndex == 0 && !context.Definitions.IsMesh)
+             {
+                 context.AddEntryPoint(context.Definitions.Stage.Convert(), spvFunc, "main", context.GetMainInterface());
+ 
+--- a/src/Ryujinx.Graphics.Shader/Decoders/InstName.cs
++++ b/src/Ryujinx.Graphics.Shader/Decoders/InstName.cs
+@@ -184,5 +184,6 @@ namespace Ryujinx.Graphics.Shader.Decoders
+         Vshl,
+         Vshr,
+         Xmad,
++        IsbeNative,
+     }
+ }
+--- a/src/Ryujinx.Graphics.Shader/Decoders/InstTable.cs
++++ b/src/Ryujinx.Graphics.Shader/Decoders/InstTable.cs
+@@ -31,6 +31,7 @@ namespace Ryujinx.Graphics.Shader.Decoders
+             _opCodes = new TableEntry[1 << EncodingBits];
+ 
+             #region Instructions
++            Add("111011111100000xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", InstName.IsbeNative, InstEmit.IsbeNative, InstProps.Rd | InstProps.Ra);
+ #pragma warning disable IDE0055 // Disable formatting
+             Add("1110111110100xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", InstName.Al2p,        InstEmit.Al2p,        InstProps.Rd  | InstProps.Ra);
+             Add("1110111111011xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", InstName.Ald,         InstEmit.Ald,         InstProps.Rd  | InstProps.Ra);
+--- a/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
++++ b/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
+@@ -8,6 +8,7 @@ namespace Ryujinx.Graphics.Shader
+     /// </summary>
+     public interface IGpuAccessor : ILogger
+     {
++        MeshShaderInfo QueryMeshShaderInfo() => null;
+         bool QueryNativeRegisterBanks() => false;
+ 
+         /// <summary>
+--- /dev/null
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitMesh.cs
+@@ -0,0 +1,57 @@
++// ISBE contract derived from Eden/Lichii, commit 8813b44794fd3bd1833165f9f8802925a09e3861.
++// SPDX-License-Identifier: GPL-3.0-or-later
++using System;
++using Ryujinx.Graphics.Shader.IntermediateRepresentation;
++using Ryujinx.Graphics.Shader.Translation;
++using static Ryujinx.Graphics.Shader.Instructions.InstEmitHelper;
++using static Ryujinx.Graphics.Shader.IntermediateRepresentation.OperandHelper;
++
++namespace Ryujinx.Graphics.Shader.Instructions
++{
++    static partial class InstEmit
++    {
++        public static void IsbeNative(EmitterContext context)
++        {
++            MeshShaderInfo mesh = context.TranslatorContext.Definitions.Mesh ??
++                throw new NotSupportedException("ISBE requires explicit task/mesh metadata");
++            ulong raw = context.CurrOp.RawOpCode;
++            int reg = (int)(raw & 255), ra = (int)((raw >> 8) & 255);
++            int offset = (int)((raw >> 20) & 0xffffff);
++            bool wide = (raw & (1ul << 44)) != 0, attr = (raw & (1ul << 45)) != 0;
++            bool skew = (raw & (1ul << 46)) != 0, output = (raw & (1ul << 47)) != 0;
++            bool write = (raw & (1ul << 48)) != 0;
++            if (write != output || (!write && !attr)) throw new NotSupportedException("ISBE input/output region");
++            Operand address = context.IAdd(GetSrcReg(context, ra), Const(offset));
++            // Native stage-buffer addresses already include the vertex/lane offset.
++            // Match Lichii's ISBE_nx2 linear-byte contract: adding a subgroup lane
++            // again overwrites other position components and leaves vertices unwritten.
++            ResourceManager rm = context.ResourceManager;
++            if (!write)
++            {
++                Operand group = context.Load(StorageKind.Input, IoVariable.CtaId, null, Const(0));
++                // Private version-2 host driver word. A child mesh group is relative to its task,
++                // so only the initial stage applies the guest DrawMeshTasks first argument.
++                if (mesh.Task || mesh.TaskThreads == 0) group = context.IAdd(group, Cbuf(0, 0x8f0 / 4));
++                Operand value = mesh.Task ? group : context.ConditionalSelect(context.ICompareEqual(address, Const(0)), group,
++                    context.Load(StorageKind.SharedMemory, rm.MeshPayloadId, context.ShiftRightU32(address, Const(2))));
++                if (!wide) value = context.BitwiseAnd(context.ShiftRightU32(value,
++                    context.ShiftLeft(context.BitwiseAnd(address, Const(3)), Const(3))), Const(255));
++                context.Copy(GetDest(reg), value);
++            }
++            else if (attr)
++            {
++                if (!wide) throw new NotSupportedException("ISBE byte attribute store");
++                context.Store(StorageKind.SharedMemory, mesh.Task ? rm.MeshPayloadId : rm.MeshAttributesId,
++                    context.ShiftRightU32(address, Const(2)), GetSrcReg(context, reg));
++            }
++            else if (mesh.Task) throw new NotSupportedException("task map store");
++            else if (wide)
++            {
++                if (ra != 255 || offset != 3 || skew) throw new NotSupportedException("ISBE map32 requires primitive-count byte 3");
++                context.Store(StorageKind.SharedMemory, rm.MeshCountId, Const(0), GetSrcReg(context, reg));
++            }
++            else context.Store(StorageKind.SharedMemory, rm.MeshMapId, address,
++                context.BitwiseAnd(GetSrcReg(context, reg), Const(255)));
++        }
++    }
++}
+--- /dev/null
++++ b/src/Ryujinx.Graphics.Shader/MeshShaderInfo.cs
+@@ -0,0 +1,43 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++
++namespace Ryujinx.Graphics.Shader
++{
++    // Explicit host contract; an SPH stage number alone never selects task/mesh.
++    public sealed class MeshShaderInfo
++    {
++        public bool Task { get; init; }
++        public int Threads { get; init; }
++        public int PayloadWords { get; init; }
++        public int Topology { get; init; }
++        public int MaxVertices { get; init; }
++        public int MaxPrimitives { get; init; }
++        public int TaskThreads { get; init; }
++        public int[] VertexLines { get; init; } = [];
++        public int[] PrimitiveLines { get; init; } = [];
++        public int Indices => Topology == 0 ? 1 : Topology == 1 ? 2 : 3;
++        public int PrimitiveBase => ((MaxVertices + 31) / 32) * VertexLines.Length * 32;
++        public int AttributeWords => Math.Max(PrimitiveBase + ((MaxPrimitives + 31) / 32) * PrimitiveLines.Length * 32, 1);
++        public int MapBytes => 4 + Indices * MaxPrimitives;
++        public int SharedBytes => Task ? 0 : (AttributeWords + MapBytes + 1) * 4;
++        public int VertexComponents => OutputComponents(VertexLines);
++        public int PrimitiveComponents => OutputComponents(PrimitiveLines);
++        private static int OutputComponents(int[] lines) => lines.Select(x => x >= 32 ? 32 + (x - 32) / 4 : x >= 28 ? 28 : x)
++            .Distinct().Sum(x => x >= 28 ? 4 : 1);
++
++        // Component order is Lichii AddMeshLines: system-B followed by generic scalars.
++        // Values use hardware attribute word indices (Position=28..31, user=32..159).
++        public static int[] OutputLines(byte[] sph)
++        {
++            if (sph.Length != 80) throw new ArgumentException("mesh SPH must be 80 bytes");
++            if ((BitConverter.ToUInt16(sph, 72) & 0xf7ff) != 0)
++                throw new NotSupportedException("mesh system-C output components");
++            List<int> lines = [];
++            for (int bit = 0; bit < 8; bit++) if ((sph[53] & (1 << bit)) != 0) lines.Add(24 + bit);
++            for (int component = 0; component < 128; component++)
++                if ((sph[54 + component / 8] & (1 << (component % 8))) != 0) lines.Add(32 + component);
++            return lines.ToArray();
++        }
++    }
++}
+--- a/src/Ryujinx.Graphics.Shader/ShaderStage.cs
++++ b/src/Ryujinx.Graphics.Shader/ShaderStage.cs
+@@ -9,6 +9,9 @@ namespace Ryujinx.Graphics.Shader
+         Geometry,
+         Fragment,
+ 
++        Task,
++        Mesh,
++
+         Count,
+     }
+ 
+--- a/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
+@@ -43,6 +43,10 @@ namespace Ryujinx.Graphics.Shader.Translation
+         private readonly Dictionary<TextureInfo, TextureMeta> _usedTextures;
+         private readonly Dictionary<TextureInfo, TextureMeta> _usedImages;
+ 
++        public int MeshPayloadId { get; private set; }
++        public int MeshAttributesId { get; private set; }
++        public int MeshMapId { get; private set; }
++        public int MeshCountId { get; private set; }
+         public int LocalMemoryId { get; private set; }
+         public int GeometryViewportMaskMemoryId { get; private set; } = -1;
+         public int SharedMemoryId { get; private set; }
+@@ -85,6 +89,16 @@ namespace Ryujinx.Graphics.Shader.Translation
+ 
+             LocalMemoryId = -1;
+             SharedMemoryId = -1;
++            if (gpuAccessor.QueryMeshShaderInfo() is MeshShaderInfo mesh)
++            {
++                MeshPayloadId = Properties.AddSharedMemory(new("mesh_payload", AggregateType.Array | AggregateType.U32, mesh.PayloadWords));
++                if (!mesh.Task)
++                {
++                    MeshAttributesId = Properties.AddSharedMemory(new("mesh_attributes", AggregateType.Array | AggregateType.U32, mesh.AttributeWords));
++                    MeshMapId = Properties.AddSharedMemory(new("mesh_map", AggregateType.Array | AggregateType.U32, mesh.MapBytes));
++                    MeshCountId = Properties.AddSharedMemory(new("mesh_count", AggregateType.Array | AggregateType.U32, 1));
++                }
++            }
+         }
+ 
+         public void SetGeometryViewportMaskMemory()
+--- a/src/Ryujinx.Graphics.Shader/Translation/ShaderDefinitions.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/ShaderDefinitions.cs
+@@ -10,6 +10,8 @@ namespace Ryujinx.Graphics.Shader.Translation
+         private readonly GpuGraphicsState _graphicsState;
+ 
+         public ShaderStage Stage { get; }
++        public MeshShaderInfo Mesh { get; set; }
++        public bool IsMesh => Stage is ShaderStage.Task or ShaderStage.Mesh;
+ 
+         public int ComputeLocalSizeX { get; }
+         public int ComputeLocalSizeY { get; }
+--- a/src/Ryujinx.Graphics.Shader/Translation/Translator.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Translator.cs
+@@ -43,7 +43,9 @@ namespace Ryujinx.Graphics.Shader.Translation
+             {
+                 ShaderHeader header = new(gpuAccessor, address);
+ 
+-                definitions = CreateGraphicsDefinitions(gpuAccessor, header);
++                MeshShaderInfo mesh = gpuAccessor.QueryMeshShaderInfo();
++                definitions = mesh == null ? CreateGraphicsDefinitions(gpuAccessor, header) :
++                    new ShaderDefinitions(mesh.Task ? ShaderStage.Task : ShaderStage.Mesh, mesh.Threads, 1, 1) { Mesh = mesh };
+                 localMemorySize = GetLocalMemorySize(header);
+ 
+                 program = Decoder.Decode(definitions, gpuAccessor, address + HeaderSize);
+--- a/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
+@@ -235,6 +235,8 @@ namespace Ryujinx.Graphics.Shader.Translation
+ 
+         public ShaderProgram Translate(bool asCompute = false)
+         {
++            if (Definitions.IsMesh && _program.UsedFeatures.HasFlag(FeatureFlags.SharedMemory))
++                throw new NotSupportedException("task/mesh ordinary shared memory requires a verified allocation size");
+             ResourceManager resourceManager = CreateResourceManager(asCompute);
+ 
+             bool usesLocalMemory = _program.UsedFeatures.HasFlag(FeatureFlags.LocalMemory);
+--- /dev/null
++++ b/src/Spv.Generator/MeshExtensions.cs
+@@ -0,0 +1,19 @@
++using static Spv.Specification;
++namespace Spv.Generator
++{
++    public partial class Module
++    {
++        public void EmitMeshTasksEXT(Instruction x, Instruction y, Instruction z, Instruction payload)
++        {
++            Instruction op = NewInstruction((Op)5294);
++            op.AddOperand(x); op.AddOperand(y); op.AddOperand(z); op.AddOperand(payload);
++            AddToFunctionDefinitions(op);
++        }
++        public void SetMeshOutputsEXT(Instruction vertices, Instruction primitives)
++        {
++            Instruction op = NewInstruction((Op)5295);
++            op.AddOperand(vertices); op.AddOperand(primitives);
++            AddToFunctionDefinitions(op);
++        }
++    }
++}
+--- a/src/Spv.Generator/Module.cs
++++ b/src/Spv.Generator/Module.cs
+@@ -73,6 +73,8 @@ namespace Spv.Generator
+             return _bound++;
+         }
+ 
++        public Instruction[] GetGlobalVariables() => _globals.ToArray();
++
+         public void AddCapability(Capability capability)
+         {
+             _capabilities.Add(capability);

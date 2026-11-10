@@ -62,18 +62,18 @@ fn dispatch(
     match effect.kind {
         1 => buffer_mix(buf, frame, offset, mix_id, mixes, effect),
         6 => biquad(buf, frame, offset, mix_id, mixes, effect, slot),
-        3 | 4 | 5 | 9 => dsp_or_copy(buf, frame, offset, mix_id, mixes, effect, revision),
+        3 | 4 | 5 | 9 => crate::effects::mix::apply(
+            buf,
+            frame,
+            offset,
+            mix_id,
+            mixes,
+            effect,
+            slot,
+            crate::audren::revision_number(revision),
+        ),
         7 => fx_limit::process(buf, frame, offset, mix_id, mixes, effect, slot),
-        2 | 8 => {
-            let _memory = memory;
-            if effect.enabled == 0 {
-                copy_mapped(buf, frame, offset, mix_id, mixes, effect)
-            } else {
-                Err(Error::Rejected(
-                    "audio effect is enabled before its state is built",
-                ))
-            }
-        }
+        2 | 8 => crate::fx_guest::apply(buf, frame, offset, mix_id, mixes, effect, memory),
         kind => {
             if effect.enabled != 0 && kind < 32 {
                 *reported |= 1 << kind;
@@ -81,21 +81,6 @@ fn dispatch(
             Ok(())
         }
     }
-}
-
-fn dsp_or_copy(
-    buf: &mut [f32],
-    frame: usize,
-    offset: &[i32],
-    mix_id: i32,
-    mixes: &[MixIn],
-    effect: &EffectIn,
-    _revision: u32,
-) -> Result<(), Error> {
-    if effect.enabled == 0 {
-        return copy_mapped(buf, frame, offset, mix_id, mixes, effect);
-    }
-    Err(Error::Rejected("audio DSP effect state missing"))
 }
 
 fn buffer_mix(
@@ -175,33 +160,6 @@ fn biquad(
             slot.biquad_z[channel][1] = slot.numerator[2] * *sample + slot.denominator[1] * y;
             buf[start + sample_index] = y;
         }
-    }
-    Ok(())
-}
-
-fn copy_mapped(
-    buf: &mut [f32],
-    frame: usize,
-    offset: &[i32],
-    mix_id: i32,
-    mixes: &[MixIn],
-    effect: &EffectIn,
-) -> Result<(), Error> {
-    let channels = effect.specific.get(14).copied().unwrap_or(0) as usize;
-    let channels = channels.min(6);
-    let base = offset.get(mix_id as usize).copied().unwrap_or(0);
-    let limit = mixes
-        .get(mix_id as usize)
-        .map(|mix| mix.buffer_count)
-        .unwrap_or(0);
-    for channel in 0..channels {
-        let input = effect.specific[channel] as i32;
-        let output = effect.specific[6 + channel] as i32;
-        if input >= limit || output >= limit || input == output {
-            continue;
-        }
-        let source = channel_owned(buf, frame, base + input);
-        buf[(base + output) as usize * frame..][..frame].copy_from_slice(&source);
     }
     Ok(())
 }

@@ -1,5 +1,6 @@
 //! One offline local user, from `nn::account` in `runtime/ov_system.c`.
 
+use std::io::Read;
 use std::path::Path;
 
 use crate::Error;
@@ -87,7 +88,7 @@ impl Account {
                     "account: account.uid is not a local account identity (16 bytes)",
                 ));
             }
-            Err(_) => {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let uid = random_uid()?;
                 let tmp = profile.join("account.uid.tmp");
                 std::fs::write(&tmp, uid.to_bytes())
@@ -95,6 +96,7 @@ impl Account {
                     .map_err(|_| Error::Fatal("account: persist the local account identity"))?;
                 uid
             }
+            Err(_) => return Err(Error::Fatal("account: cannot read account.uid")),
         };
         Self::from_uid(uid)
     }
@@ -109,7 +111,7 @@ impl Account {
             return Ok(None);
         };
         let token = self.next_token;
-        self.next_token = self.next_token.saturating_add(1);
+        self.next_token = self.next_token.checked_add(1).ok_or(Error::ResourceLimit)?;
         self.tokens[slot] = token;
         Ok(Some(UserHandle {
             uid: self.uid,
@@ -163,12 +165,10 @@ impl Account {
 }
 
 fn random_uid() -> Result<Uid, Error> {
-    let bytes = std::fs::read("/dev/urandom").map_err(|_| Error::Fatal("account: random uid"))?;
-    if bytes.len() < 16 {
-        return Err(Error::Fatal("account: random uid"));
-    }
     let mut raw = [0u8; 16];
-    raw.copy_from_slice(&bytes[..16]);
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut raw))
+        .map_err(|_| Error::Fatal("account: random uid"))?;
     let uid = Uid::from_bytes(raw);
     if uid.is_empty() {
         return Err(Error::Fatal("account: random uid"));

@@ -36,6 +36,12 @@ impl Sampler {
         clock::set(frames, ticks, world_us);
     }
 
+    /// Refresh mouse sampling after a physical present without inventing game
+    /// ticks or a world-clock start from the host's wall clock.
+    pub fn set_present_frame(&self, frames: u64) {
+        clock::set_frame(frames);
+    }
+
     pub fn block(&mut self, on: bool) {
         hold::set_text(if on { 1 } else { 2 });
         KeyboardMouse.cursor_update();

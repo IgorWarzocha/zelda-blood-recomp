@@ -38,7 +38,62 @@ impl super::HostMap {
         unsafe {
             std::ptr::copy_nonoverlapping(data.as_ptr(), addr as *mut u8, data.len());
         }
-        self.mark_dirty(addr, len);
+        self.mark_cpu_dirty(addr, len);
+        Ok(())
+    }
+
+    /// Publish sorted, disjoint byte runs without charging each small run as
+    /// another write to the same watched page. Validate every run before stores.
+    pub fn write_ranges(
+        &mut self,
+        addr: u64,
+        data: &[u8],
+        ranges: &[std::ops::Range<usize>],
+    ) -> Result<(), Fail> {
+        let failure = || Fail {
+            addr,
+            size: data.len() as u64,
+        };
+        let mut previous_end = 0;
+        for range in ranges {
+            if range.start < previous_end || range.start >= range.end || range.end > data.len() {
+                return Err(failure());
+            }
+            let start = addr.checked_add(range.start as u64).ok_or_else(failure)?;
+            if !self.is_writable(start, range.len() as u64) {
+                return Err(failure());
+            }
+            previous_end = range.end;
+        }
+        for range in ranges {
+            // SAFETY: all destinations were checked while the caller owns the
+            // address-space guard; only the requested bytes are overwritten.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    data.as_ptr().add(range.start),
+                    (addr + range.start as u64) as *mut u8,
+                    range.len(),
+                );
+            }
+        }
+        // Merge page coverage, not byte coverage. Holes retain their bytes;
+        // the existing write watch already has page-granular precision.
+        let mut pages: Option<(u64, u64)> = None;
+        for range in ranges {
+            let start = (addr + range.start as u64) & !(PAGE_SIZE - 1);
+            let end = ((addr + (range.end - 1) as u64) & !(PAGE_SIZE - 1)) + PAGE_SIZE;
+            match pages {
+                Some((lo, hi)) if start <= hi => pages = Some((lo, hi.max(end))),
+                Some((lo, hi)) => {
+                    self.mark_cpu_dirty(lo, hi - lo);
+                    pages = Some((start, end));
+                }
+                None => pages = Some((start, end)),
+            }
+        }
+        if let Some((lo, hi)) = pages {
+            self.mark_cpu_dirty(lo, hi - lo);
+        }
         Ok(())
     }
 
@@ -47,22 +102,32 @@ impl super::HostMap {
     /// `dst` is committed read-write. `src` is readable. The ranges do not overlap:
     /// stack destinations and heap or alias sources are different regions.
     pub fn copy(&mut self, dst: u64, src: u64, len: u64) -> Result<(), Fail> {
-        if len == 0 {
-            return Ok(());
-        }
-        if overlaps(dst, len, src, len)
-            || !self.is_writable(dst, len)
-            || !self.is_readable(src, len)
-        {
+        if len != 0 && overlaps(dst, len, src, len) {
             return Err(Fail {
                 addr: dst,
                 size: len,
             });
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, len as usize);
+        self.move_bytes(dst, src, len)
+    }
+
+    /// Checked guest `memmove`, including overlapping ranges.
+    pub fn move_bytes(&mut self, dst: u64, src: u64, len: u64) -> Result<(), Fail> {
+        if len == 0 {
+            return Ok(());
         }
-        self.mark_dirty(dst, len);
+        if !self.is_writable(dst, len) || !self.is_readable(src, len) {
+            return Err(Fail {
+                addr: dst,
+                size: len,
+            });
+        }
+        // SAFETY: both spans are committed with the checked permissions. The
+        // address-space guard prevents unmapping; `copy` permits overlap.
+        unsafe {
+            std::ptr::copy(src as *const u8, dst as *mut u8, len as usize);
+        }
+        self.mark_cpu_dirty(dst, len);
         Ok(())
     }
 
@@ -76,7 +141,7 @@ impl super::HostMap {
         unsafe {
             std::ptr::write_bytes(addr as *mut u8, 0, len as usize);
         }
-        self.mark_dirty(addr, len);
+        self.mark_cpu_dirty(addr, len);
         Ok(())
     }
 
@@ -84,17 +149,33 @@ impl super::HostMap {
     ///
     /// `None` when that span is not one watched reservation. A page past `max`
     /// stays dirty.
-    pub fn written(&mut self, addr: u64, len: u64, max: usize, reset: bool) -> Option<Vec<u64>> {
+    pub fn written(
+        &mut self,
+        addr: u64,
+        len: u64,
+        max: usize,
+        reset: bool,
+    ) -> Result<Option<Vec<u64>>, Fail> {
         if len == 0 {
-            return Some(Vec::new());
+            return Ok(Some(Vec::new()));
         }
-        let end = addr.checked_add(len)?;
-        let index = self.maps.iter().position(|mapping| {
+        let end = addr.checked_add(len).ok_or(Fail { addr, size: len })?;
+        let Some(index) = self.maps.iter().position(|mapping| {
             mapping.watch && addr >= mapping.addr && end <= mapping.addr + mapping.len
-        })?;
+        }) else {
+            return Ok(None);
+        };
+        if !self.maps[index].native {
+            return Ok(None);
+        }
         let base = self.maps[index].addr;
         let first = ((addr - base) / PAGE_SIZE) as usize;
         let last = ((end - 1 - base) / PAGE_SIZE) as usize;
+        self.harvest(
+            index,
+            base + first as u64 * PAGE_SIZE,
+            (last - first + 1) as u64 * PAGE_SIZE,
+        )?;
         let mut pages = Vec::new();
         for page in first..=last {
             let dirty = {
@@ -114,7 +195,7 @@ impl super::HostMap {
                 mapping.dirty[page / 64] &= !(1u64 << (page % 64));
             }
         }
-        Some(pages)
+        Ok(Some(pages))
     }
 
     pub(crate) fn is_writable(&self, addr: u64, len: u64) -> bool {
@@ -126,6 +207,9 @@ impl super::HostMap {
     }
 
     fn pages_are(&self, addr: u64, len: u64, write: bool) -> bool {
+        if len == 0 {
+            return true;
+        }
         let Some(last) = addr.checked_add(len - 1) else {
             return false;
         };
@@ -151,7 +235,10 @@ impl super::HostMap {
         }
     }
 
-    fn mark_dirty(&mut self, addr: u64, len: u64) {
+    pub(crate) fn mark_dirty(&mut self, addr: u64, len: u64) {
+        if len == 0 {
+            return;
+        }
         let Some(last) = addr.checked_add(len - 1) else {
             return;
         };

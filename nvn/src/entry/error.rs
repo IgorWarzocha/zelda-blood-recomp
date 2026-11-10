@@ -17,6 +17,8 @@ pub enum Error {
     NotTargetGpu,
     /// A guest argument is outside the contract of that procedure.
     BadArgument,
+    /// A record is not implemented by the connected game renderer.
+    Unsupported(crate::record::Op),
     /// The procedure name is not a short UTF-8 C string.
     Name,
     /// Guest memory for an argument could not be read.
@@ -47,6 +49,7 @@ impl fmt::Display for Error {
                 )
             }
             Self::BadArgument => write!(f, "nvn procedure argument is not valid"),
+            Self::Unsupported(op) => write!(f, "nvn replay does not implement {}", op.name()),
             Self::Name => write!(f, "nvn procedure name is not a short UTF-8 string"),
             Self::Unreadable { addr, len } => {
                 write!(

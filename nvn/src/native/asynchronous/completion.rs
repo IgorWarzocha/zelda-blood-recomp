@@ -1,0 +1,214 @@
+//! Physical proof and canonical publication run independently of the renderer.
+//! Returning a recording loan never retires a guest ticket or a CPU lease.
+use super::*;
+
+pub(super) struct SubmittedReplay {
+    pub epoch: ReplayEpoch,
+    pub job: Option<Job>,
+    pub present: bool,
+    pub token: Option<vk::Submitted>,
+    pub waiter: vk::CompletionWaiter,
+    pub writes: Vec<crate::native::replay::pools::BufferWriteback>,
+    pub images: Vec<crate::native::replay::textures::ImageWriteback>,
+    pub counters: Option<crate::native::replay::counter::Submitted>,
+    pub events: Vec<crate::record::SignalEvent>,
+    pub presentation: Option<crate::native::present::Pending>,
+    pub retained_bytes: u64,
+    pub canonical: bool,
+}
+
+#[must_use]
+pub struct CompletionWork {
+    runtime: Runtime,
+    submitted: SubmittedReplay,
+    wait: bool,
+}
+
+#[must_use]
+pub struct CompletionResult {
+    work: CompletionWork,
+    result: Result<bool, Error>,
+}
+
+impl CompletionWork {
+    pub fn execute(mut self) -> CompletionResult {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let hardware_wait_started = std::time::Instant::now();
+            let completed = if let Some(token) = self.submitted.token {
+                let completed = if self.wait {
+                    Some(self.submitted.waiter.wait(token).map_err(Error::Renderer)?)
+                } else {
+                    self.submitted.waiter.poll().map_err(Error::Renderer)?
+                };
+                if !completed.is_some_and(|completed| completed.covers(token)) {
+                    return Ok(false);
+                }
+                completed
+            } else {
+                None
+            };
+            // The player's fence field is actual completion-worker host wait,
+            // not queue residence, canonical retile time or hardware GPU busy.
+            let hardware_wait_ns = if self.submitted.token.is_some() {
+                hardware_wait_started
+                    .elapsed()
+                    .as_nanos()
+                    .min(u64::MAX as u128) as u64
+            } else {
+                0
+            };
+            self.runtime.ensure_replay_healthy()?;
+            if !self.submitted.canonical
+                && (!self.submitted.writes.is_empty()
+                    || !self.submitted.images.is_empty()
+                    || !self.submitted.events.is_empty()
+                    || self.submitted.job.is_some()
+                    || self.submitted.presentation.is_some())
+            {
+                return Err(Error::Argument);
+            }
+            if completed.is_none()
+                && (!self.submitted.writes.is_empty() || !self.submitted.images.is_empty())
+            {
+                return Err(Error::Argument);
+            }
+            if let Some(completed) = completed {
+                for buffer in &self.submitted.writes {
+                    buffer.apply(&self.runtime, &completed)?;
+                }
+                for image in &self.submitted.images {
+                    image.apply(&self.runtime, &completed)?;
+                }
+            }
+            if let Some(counters) = self.submitted.counters.take() {
+                counters.apply(&self.runtime, &completed.ok_or(Error::Argument)?)?;
+            }
+            // Release words follow all physical and canonical effects of this
+            // prefix. Failed proof never exposes a ready-looking semaphore.
+            for signal in &self.submitted.events {
+                self.runtime.event_release(signal, self.submitted.epoch)?;
+            }
+            if let Some(presentation) = self.submitted.presentation {
+                presentation
+                    .with_completion_wait(hardware_wait_ns)
+                    .apply(&mut self.runtime)?;
+            }
+            Ok(true)
+        }))
+        .unwrap_or_else(|_| {
+            Err(Error::Unsupported(
+                "GPU completion panicked; canonical/frontier publication withheld".into(),
+            ))
+        });
+        if result.is_err() {
+            self.runtime.fault_pending_writes();
+        }
+        CompletionResult { work: self, result }
+    }
+}
+
+impl Runtime {
+    pub(super) fn replay_facade(&self) -> Runtime {
+        let mut runtime = Runtime::new(self.memory.clone());
+        runtime.texture_owners = self.texture_owners.clone();
+        runtime.programs = self.programs.clone();
+        runtime.textures = self.textures.clone();
+        runtime.descriptors = self.descriptors.clone();
+        runtime.descriptor_epoch = self.descriptor_epoch.clone();
+        runtime.virtual_pools = self.virtual_pools.clone();
+        runtime.asynchronous.visibility = self.asynchronous.visibility.clone();
+        runtime.asynchronous.writers = self.asynchronous.writers.clone();
+        runtime.asynchronous.counters = self.asynchronous.counters.clone();
+        runtime
+    }
+
+    pub fn fault_replay(&mut self) {
+        self.asynchronous.replay_faulted = true;
+        self.fault_pending_writes();
+    }
+
+    pub fn completion_pending(&self) -> bool {
+        self.asynchronous.completion_in_flight.is_some() || !self.asynchronous.submitted.is_empty()
+    }
+
+    pub fn take_completion_work(&mut self, wait: bool) -> Result<Option<CompletionWork>, Error> {
+        if self.asynchronous.completion_in_flight.is_some() {
+            return Ok(None);
+        }
+        let Some(submitted) = self.asynchronous.submitted.pop_front() else {
+            return Ok(None);
+        };
+        self.asynchronous.completion_in_flight = Some(submitted.epoch);
+        self.asynchronous.completion_present = submitted.present;
+        let mut runtime = self.replay_facade();
+        runtime.canonical_completion = true;
+        Ok(Some(CompletionWork {
+            runtime,
+            submitted,
+            wait,
+        }))
+    }
+
+    pub fn commit_completion_work(&mut self, completion: CompletionResult) -> Result<bool, Error> {
+        let CompletionResult { work, result } = completion;
+        let submitted = work.submitted;
+        if self.asynchronous.completion_in_flight != Some(submitted.epoch) {
+            self.fault_replay();
+            return Err(Error::Argument);
+        }
+        self.asynchronous.completion_in_flight = None;
+        self.asynchronous.completion_present = false;
+        match result {
+            Ok(false) => {
+                self.asynchronous.submitted.push_front(submitted);
+                return Ok(false);
+            }
+            Err(error) => {
+                self.asynchronous.submitted.push_front(submitted);
+                self.fault_replay();
+                return Err(error);
+            }
+            Ok(true) => {}
+        }
+        // A sticky failure from recording must never be laundered by a later
+        // successful physical wait. It retains all writer/frontier ownership.
+        if submitted.canonical {
+            if let Err(error) = self.complete_pending_writes_through(submitted.epoch) {
+                self.asynchronous.submitted.push_front(submitted);
+                self.fault_replay();
+                return Err(error);
+            }
+        }
+        self.asynchronous.submitted_bytes = self
+            .asynchronous
+            .submitted_bytes
+            .saturating_sub(submitted.retained_bytes);
+        if let Some(job) = submitted.job {
+            if let Kind::Commands { sequence, .. } = job.kind {
+                self.commit_recording_progress(sequence);
+            }
+            self.asynchronous.queued_bytes = self
+                .asynchronous
+                .queued_bytes
+                .saturating_sub(job.packet.len());
+            self.asynchronous.done.insert(job.ticket);
+            while self
+                .asynchronous
+                .done
+                .remove(&(self.asynchronous.frontier + 1))
+            {
+                self.asynchronous.frontier += 1;
+            }
+        }
+        if submitted.canonical {
+            self.asynchronous.completed_replay_epoch = self
+                .asynchronous
+                .completed_replay_epoch
+                .max(submitted.epoch.0);
+        }
+        // Catalog reclamation needs the renderer. The replay worker performs
+        // it at admission, never from this independent completion path.
+        self.prune_writes()?;
+        Ok(true)
+    }
+}

@@ -126,19 +126,9 @@ pub fn run(buffers: &mut MixBuffers<'_>, pass: &mut MixPass<'_>) -> Result<Vec<f
             buffers.nbuf,
             sink,
             mix_volume,
-            host_volume(),
+            crate::volume::gain(),
             buffers.volume,
         ),
         None => vec![0.0; frame * 2],
     })
-}
-
-fn host_volume() -> f32 {
-    let Ok(text) = std::env::var("TOTK_VOLUME") else {
-        return 1.0;
-    };
-    let Ok(percent) = text.parse::<f64>() else {
-        return 1.0;
-    };
-    (percent.clamp(0.0, 100.0) / 100.0) as f32
 }

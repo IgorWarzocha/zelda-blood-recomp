@@ -8,57 +8,53 @@ use kernel::{Registers, SvcHandled, SvcOwner, SvcStep};
 use crate::active;
 use crate::fault::BootFault;
 
-pub(crate) fn invoke(cpu: *mut cpu::Cpu, pc: u64, text: &str) -> Result<(), BootFault> {
-    let text = text.split(',').next().ok_or(BootFault::Lift { pc })?;
-    let text = text.trim().trim_end_matches("ull");
-    let imm = if let Some(hex) = text.strip_prefix("0x") {
-        u32::from_str_radix(hex, 16)
-    } else {
-        text.parse()
-    }
-    .map_err(|_| BootFault::Lift { pc })?;
-    execute(cpu, pc, imm)
-}
-
 pub(crate) fn execute(cpu: *mut cpu::Cpu, pc: u64, imm: u32) -> Result<(), BootFault> {
-    let (kernel, thread) = active::with_rest(|rest| (rest.kernel, rest.thread));
-    if kernel.is_null() || cpu.is_null() {
-        return Err(BootFault::Lift { pc });
+    if cpu.is_null() {
+        return Err(BootFault::Native {
+            detail: format!("null CPU in SVC {imm:#x} at {pc:#x}"),
+        });
     }
+    let (thread, workers) = active::with_rest(|rest| (rest.thread, rest.workers.clone()));
     let mut regs = Registers { x: [0; 31], pc };
-    // SAFETY: the caller owns the CPU register file and the active boot kernel.
-    // No address-space lock or kernel borrow survives the SVC call.
-    let mut step = unsafe {
-        regs.x.copy_from_slice(&(&(*cpu).x)[..31]);
-        (*kernel).call_svc(thread, imm, &mut regs)
-    }
-    .map_err(|detail| BootFault::Kernel { pc, detail })?;
-    // The native main call stack is its continuation. Keep it live while
-    // workers run and time advances, rather than unwinding a blocked SVC.
-    while matches!(step, SvcStep::Parked) && !crate::guest_run::flat() {
-        crate::guest_run::slice()?;
-        step = unsafe { (*kernel).poll(thread, &mut regs) }
-            .map_err(|detail| BootFault::Kernel { pc, detail })?;
-        if matches!(step, SvcStep::Parked) {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
-    match step {
-        SvcStep::Returned(handled) => {
-            // SAFETY: `cpu` remains the caller's live register file.
-            let tls = unsafe { (*cpu).tpidrro };
-            route(handled, imm, &mut regs, tls, pc)?;
-            unsafe { (&mut (*cpu).x)[..31].copy_from_slice(&regs.x) };
-            if crate::guest_run::flat() {
-                crate::guest_run::request_yield();
-                Ok(())
-            } else {
-                crate::guest_run::slice()
+    // SAFETY: the native callback exclusively owns this thread's register file.
+    let cpu = unsafe { &mut *cpu };
+    regs.x.copy_from_slice(&cpu.x[..31]);
+    let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3]];
+    let lr = regs.x[30];
+    let step = loop {
+        workers.checkpoint(cpu)?;
+        let step = active::with_kernel(|kernel| {
+            if kernel
+                .thread(thread)
+                .map_err(|detail| BootFault::Kernel { pc, detail })?
+                .phase
+                != kernel::Phase::Running
+            {
+                return Ok(None);
             }
+            kernel
+                .call_svc(thread, imm, &mut regs)
+                .map(Some)
+                .map_err(|detail| BootFault::Kernel { pc, detail })
+        })?;
+        if let Some(step) = step {
+            break step;
         }
-        SvcStep::Parked => Err(BootFault::Parked { pc }),
-        SvcStep::Stopped(stop) => Err(BootFault::Stopped { pc, stop }),
+    };
+    let handled = match step {
+        SvcStep::Returned(handled) => handled,
+        SvcStep::Parked => workers.wait_gate(cpu, &mut regs)?,
+        SvcStep::Stopped(stop) => return Err(BootFault::Stopped { pc, stop }),
+    };
+    route(handled, imm, &mut regs, cpu.tpidrro, pc)?;
+    if regs.x[0] == u64::from(kernel::KernelResult::BadHandle.code()) {
+        eprintln!("host: SVC {imm:#x} at {pc:#x}, lr={lr:#x}, args={args:#x?}: BadHandle");
     }
+    cpu.x[..31].copy_from_slice(&regs.x);
+    // Admit a newly started child before this caller can park behind it.
+    // Worker creation follows SVC completion, not every indirect guest call.
+    workers.start_runnable()?;
+    workers.checkpoint(cpu)
 }
 
 /// Deferred SVCs returned by `Kernel::poll` use the same routing as immediate calls.
@@ -69,6 +65,16 @@ pub(crate) fn route(
     tls: u64,
     pc: u64,
 ) -> Result<(), BootFault> {
+    if imm == 0x27 {
+        use std::io::Write;
+        let messages = active::with_kernel(|kernel| Ok(kernel.take_debug_text()))?;
+        let mut out = std::io::stderr().lock();
+        for message in messages {
+            out.write_all(&message).map_err(|error| BootFault::Native {
+                detail: format!("guest debug output: {error}"),
+            })?;
+        }
+    }
     crate::ipc_svc::drain_closed()?;
     match handled {
         SvcHandled::Routed(SvcOwner::Memory) if imm == 0x06 => crate::query_svc::answer(regs),

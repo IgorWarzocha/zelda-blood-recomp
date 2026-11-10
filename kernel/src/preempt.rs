@@ -5,8 +5,8 @@
 //! SVC 0x36 performs the switch. Interrupt mode can also yield an owner in guest code
 //! after it has been waited on for [`crate::core::PREEMPT_FIRST_WAIT_NS`].
 
-use crate::core::{PREEMPT_FIRST_WAIT_NS, PREEMPT_RETRY_GAP_NS, PreemptMode};
-use crate::id::{CORE_COUNT, CoreId, KernelError, ThreadId};
+use crate::core::{PreemptMode, PREEMPT_FIRST_WAIT_NS, PREEMPT_RETRY_GAP_NS};
+use crate::id::{CoreId, KernelError, ThreadId, CORE_COUNT};
 use crate::thread::{TLR_DISABLE_COUNT, TLR_INTERRUPT_FLAG};
 
 impl crate::Kernel {
@@ -20,7 +20,7 @@ impl crate::Kernel {
 
     pub(crate) fn better_waiter(&self, id: ThreadId, core: CoreId) -> Result<bool, KernelError> {
         let mine = self.effective_priority(id)?;
-        for waiter in self.cores.wait.clone() {
+        for &waiter in &self.cores.wait {
             let allows = self.thread(waiter)?.affinity.allows(core);
             if allows && self.effective_priority(waiter)? < mine {
                 return Ok(true);
@@ -67,7 +67,7 @@ impl crate::Kernel {
             ));
         }
         let mut waiters = Vec::new();
-        for id in self.cores.wait.clone() {
+        for &id in &self.cores.wait {
             if waiters.len() == 64 {
                 break;
             }
@@ -89,10 +89,14 @@ impl crate::Kernel {
             };
             claimed |= 1 << index;
             let (owner, prio, already) = owners[index].unwrap();
-            self.thread_mut(waiter.0)?.target = Some(owner);
+            if self.thread(waiter.0)?.target != Some(owner) {
+                self.thread_mut(waiter.0)?.target = Some(owner);
+                self.native_wake(waiter.0);
+            }
             if already {
                 continue;
             }
+            self.native_wake(waiter.0);
             self.thread_mut(owner)?.prefix.preempt = 1;
             owners[index] = Some((owner, prio, true));
         }

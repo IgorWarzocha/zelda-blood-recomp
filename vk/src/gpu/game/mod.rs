@@ -1,0 +1,428 @@
+//! Persistent guest compute resources on the selected discrete RADV device.
+//! There is no embedded shader, synthetic output, or owned desktop window.
+mod buffer_publication;
+mod buffer_readback;
+mod buffer_transfer;
+mod recording;
+mod submission;
+pub use buffer_publication::{BufferPublication, BufferUpload};
+pub use buffer_readback::{BufferReadback, BufferReadbackTicket, RecordedBufferReadback};
+pub use recording::{Recorded, SubmittedBatch};
+pub use submission::{Completed, CompletionWaiter, Submitted};
+mod counter;
+pub use counter::{
+    CounterClock, CounterCommand, CounterResult, RecordedCounters, SubmittedCounters,
+};
+mod dispatch;
+pub mod graphics;
+mod pipeline;
+mod present;
+pub use present::{PresentOutcome, PresentUnavailable};
+
+use super::{adapter, buffer::Buffer, fence::Timeline, instance::Loaded, logical::Logical};
+use crate::Error;
+use ash::vk;
+use ash::vk::Handle;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ComputeBindingKind {
+    Uniform,
+    Storage,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ComputeBinding {
+    pub binding: u32,
+    pub kind: ComputeBindingKind,
+    pub count: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BufferBinding {
+    pub binding: u32,
+    pub element: u32,
+    pub buffer: u64,
+    pub offset: u64,
+    pub size: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ComputeCaps {
+    pub float64: bool,
+    pub storage_alignment: u32,
+    pub subgroup_size: u32,
+    pub gather_bits: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct PresentOverlay {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PresentTimings {
+    pub acquire_ns: u64,
+    /// Host time spent waiting for physical completion, not GPU busy time.
+    /// Async submission leaves this zero for the completion owner to fill.
+    pub gpu_ns: u64,
+    pub present_ns: u64,
+    pub replay_ns: u64,
+}
+
+pub struct GameRenderer {
+    loaded: Arc<Loaded>,
+    adapter: adapter::Adapter,
+    logical: Arc<Logical>,
+    timeline: Arc<Timeline>,
+    lifetime: Arc<submission::DeviceLifetime>,
+    command: vk::CommandBuffer,
+    buffers: HashMap<u64, Buffer>,
+    buffer_publications: HashMap<u64, Arc<dyn BufferPublication>>,
+    programs: HashMap<u64, pipeline::Program>,
+    graphics: graphics::Graphics,
+    surface: vk::SurfaceKHR,
+    counters: counter::Counters,
+    counter_actions: Vec<counter::RecordedAction>,
+    submissions: submission::Submissions,
+}
+
+impl GameRenderer {
+    /// Creates only a device. Presentation must consume the host's existing
+    /// SDL window, not launch another event loop or draw an invented frame.
+    pub fn open() -> Result<Self, Error> {
+        Self::open_with_surface(&[], |_| 0)
+    }
+
+    /// The host retains its SDL window until this renderer is dropped. The
+    /// callback creates the surface on SDL's video thread using this instance.
+    pub fn open_with_surface(
+        required_extensions: &[&str],
+        create_surface: impl FnOnce(u64) -> u64,
+    ) -> Result<Self, Error> {
+        let loaded = Loaded::open_extensions(required_extensions)?;
+        let surface = vk::SurfaceKHR::from_raw(create_surface(loaded.instance().handle().as_raw()));
+        if surface == vk::SurfaceKHR::null() && !required_extensions.is_empty() {
+            loaded.destroy();
+            return Err(Error::Surface);
+        }
+        let adapter = match adapter::select(&loaded, surface) {
+            Ok(adapter) => adapter,
+            Err(error) => {
+                loaded.destroy_surface(surface);
+                loaded.destroy();
+                return Err(error);
+            }
+        };
+        let logical = match Logical::open(&loaded, &adapter) {
+            Ok(logical) => logical,
+            Err(error) => {
+                loaded.destroy_surface(surface);
+                loaded.destroy();
+                return Err(error);
+            }
+        };
+        let timeline = match Timeline::create(&logical.device) {
+            Ok(timeline) => timeline,
+            Err(error) => {
+                logical.destroy();
+                loaded.destroy_surface(surface);
+                loaded.destroy();
+                return Err(error);
+            }
+        };
+        let command = vk::CommandBuffer::null();
+        let loaded = Arc::new(loaded);
+        let logical = Arc::new(logical);
+        let timeline = Arc::new(timeline);
+        let lifetime = Arc::new(submission::DeviceLifetime::new(
+            loaded.clone(),
+            logical.clone(),
+            timeline.clone(),
+            surface,
+        ));
+        Ok(Self {
+            loaded,
+            adapter,
+            logical,
+            timeline,
+            lifetime,
+            command,
+            buffers: HashMap::new(),
+            buffer_publications: HashMap::new(),
+            programs: HashMap::new(),
+            graphics: graphics::Graphics::default(),
+            surface,
+            counters: Default::default(),
+            counter_actions: Vec::new(),
+            submissions: Default::default(),
+        })
+    }
+
+    pub fn device_name(&self) -> &str {
+        &self.adapter.name
+    }
+    pub fn supports_provoking_last(&self) -> bool {
+        self.logical.provoking_last
+    }
+    pub fn supports_mesh(&self) -> bool {
+        self.logical.mesh.is_some()
+    }
+    pub fn supports_task(&self) -> bool {
+        self.logical.task
+    }
+    pub(crate) fn supports_view_2d(&self) -> bool {
+        self.logical.view_2d
+    }
+    pub(crate) fn wait_idle(&self) -> Result<(), Error> {
+        if self.submissions.recording.is_some() {
+            return Err(Error::Phase);
+        }
+        unsafe { self.logical.device.device_wait_idle() }.map_err(|_| {
+            self.lifetime
+                .faulted
+                .store(true, std::sync::atomic::Ordering::Release);
+            Error::Fence
+        })
+    }
+
+    /// Order a typed NVN engine transition on the shared hardware queue.
+    pub fn synchronize_engines(&mut self) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        let command = self.begin_graphics()?;
+        graphics::command::memory_barrier(&self.logical.device, command);
+        self.finish_graphics()
+    }
+
+    pub fn compute_caps(&self) -> ComputeCaps {
+        let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
+        let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
+        unsafe {
+            self.loaded
+                .instance()
+                .get_physical_device_properties2(self.adapter.physical, &mut properties)
+        };
+        let limits = properties.properties.limits;
+        let features = unsafe {
+            self.loaded
+                .instance()
+                .get_physical_device_features(self.adapter.physical)
+        };
+        ComputeCaps {
+            float64: features.shader_float64 != 0,
+            storage_alignment: limits.min_storage_buffer_offset_alignment as u32,
+            subgroup_size: subgroup.subgroup_size,
+            gather_bits: limits.sub_texel_precision_bits,
+        }
+    }
+
+    pub fn create_buffer(&mut self, id: u64, size: u64) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        if size == 0 || self.buffers.contains_key(&id) {
+            return Err(Error::Memory);
+        }
+        let buffer = Buffer::device_local(
+            &self.logical.device,
+            &self.adapter.memory,
+            size,
+            vk::BufferUsageFlags::UNIFORM_BUFFER
+                | vk::BufferUsageFlags::STORAGE_BUFFER
+                | vk::BufferUsageFlags::TRANSFER_SRC
+                | vk::BufferUsageFlags::TRANSFER_DST
+                | vk::BufferUsageFlags::INDIRECT_BUFFER
+                | vk::BufferUsageFlags::VERTEX_BUFFER
+                | vk::BufferUsageFlags::INDEX_BUFFER,
+        )?;
+        self.buffers.insert(id, buffer);
+        Ok(())
+    }
+
+    /// Required physical host-page alignment, absent when importing is unavailable.
+    pub fn host_import_alignment(&self) -> Option<u64> {
+        self.logical.host_import_alignment
+    }
+
+    /// Imports pinned writable host pages without copying or reinitializing them.
+    pub fn import_host_buffer(
+        &mut self,
+        id: u64,
+        range: memory::PinnedHostRange,
+    ) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        if self.buffers.contains_key(&id) {
+            return Err(Error::Memory);
+        }
+        let host = self
+            .logical
+            .host_import
+            .as_ref()
+            .ok_or(Error::Unsupported)?;
+        let alignment = self.host_import_alignment().ok_or(Error::Unsupported)?;
+        let buffer = Buffer::import_host(
+            &self.logical.device,
+            host,
+            &self.adapter.memory,
+            alignment,
+            range,
+            vk::BufferUsageFlags::UNIFORM_BUFFER
+                | vk::BufferUsageFlags::STORAGE_BUFFER
+                | vk::BufferUsageFlags::TRANSFER_SRC
+                | vk::BufferUsageFlags::TRANSFER_DST
+                | vk::BufferUsageFlags::INDIRECT_BUFFER
+                | vk::BufferUsageFlags::VERTEX_BUFFER
+                | vk::BufferUsageFlags::INDEX_BUFFER,
+        )?;
+        self.buffers.insert(id, buffer);
+        Ok(())
+    }
+
+    pub fn upload(&mut self, id: u64, offset: u64, bytes: &[u8]) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        let target = self.buffers.get(&id).ok_or(Error::Missing)?;
+        if offset
+            .checked_add(bytes.len() as u64)
+            .is_none_or(|end| end > target.size)
+        {
+            return Err(Error::Memory);
+        }
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        // VkBufferCopy is byte-granular. Unlike vkCmdUpdateBuffer or image
+        // copies, partial words and allocation tails need no CPU wait.
+        let target = target.buffer;
+        let staging = Buffer::upload_staging(
+            &self.logical.device,
+            &self.adapter.memory,
+            bytes.len() as u64,
+        )?;
+        let result = (|| {
+            staging.upload(&self.logical.device, 0, bytes)?;
+            let command = self.begin_graphics()?;
+            graphics::command::memory_barrier(&self.logical.device, command);
+            unsafe {
+                self.logical.device.cmd_copy_buffer(
+                    command,
+                    staging.buffer,
+                    target,
+                    &[vk::BufferCopy::default()
+                        .dst_offset(offset)
+                        .size(bytes.len() as u64)],
+                )
+            };
+            graphics::command::memory_barrier(&self.logical.device, command);
+            self.finish_graphics()
+        })();
+        self.defer_release(move |device| staging.destroy(device));
+        if result.is_ok() {
+            self.note_buffer_ranges([(id, offset, bytes.len() as u64)])?;
+        }
+        result
+    }
+
+    /// An explicit CPU byte consumer copies through download staging and
+    /// waits for the prefix containing that immutable copy.
+    pub fn download(&mut self, id: u64) -> Result<Vec<u8>, Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        let size = self.buffers.get(&id).ok_or(Error::Missing)?.size;
+        self.download_buffer_range(id, 0, size)
+    }
+
+    /// Read the written storage span through coherent, preferably cached staging.
+    pub fn download_range(&mut self, id: u64, offset: u64, size: u64) -> Result<Vec<u8>, Error> {
+        self.download_buffer_range(id, offset, size)
+    }
+
+    pub fn destroy_buffer(&mut self, id: u64) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        let buffer = self.buffers.remove(&id).ok_or(Error::Missing)?;
+        let source = self.buffer_publications.remove(&id);
+        self.forget_buffer_use(id);
+        self.defer_release(move |device| {
+            buffer.destroy(device);
+            drop(source);
+        });
+        Ok(())
+    }
+
+    pub fn install_compute(
+        &mut self,
+        id: u64,
+        spirv: &[u32],
+        bindings: &[ComputeBinding],
+    ) -> Result<(), Error> {
+        let bindings: Vec<_> = bindings
+            .iter()
+            .map(|binding| graphics::DescriptorBinding {
+                binding: binding.binding,
+                count: binding.count,
+                stages: vk::ShaderStageFlags::COMPUTE,
+                kind: match binding.kind {
+                    ComputeBindingKind::Uniform => vk::DescriptorType::UNIFORM_BUFFER,
+                    ComputeBindingKind::Storage => vk::DescriptorType::STORAGE_BUFFER,
+                },
+            })
+            .collect();
+        self.install_compute_resources(id, spirv, &bindings)
+    }
+
+    pub fn install_compute_resources(
+        &mut self,
+        id: u64,
+        spirv: &[u32],
+        bindings: &[graphics::DescriptorBinding],
+    ) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        if self.programs.contains_key(&id) {
+            return Err(Error::Phase);
+        }
+        let program = pipeline::Program::create(&self.logical.device, spirv, bindings)?;
+        self.programs.insert(id, program);
+        Ok(())
+    }
+}
+
+impl Drop for GameRenderer {
+    fn drop(&mut self) {
+        if unsafe { self.logical.device.device_wait_idle() }.is_err() {
+            // In particular, imported host pages cannot be unpinned on a
+            // failed idle. Leak their owning resources rather than free DMA.
+            std::mem::forget(std::mem::take(&mut self.buffers));
+            std::mem::forget(std::mem::take(&mut self.buffer_publications));
+            std::mem::forget(std::mem::take(&mut self.submissions));
+            return;
+        }
+        self.lifetime
+            .idle_proven
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.destroy_submissions();
+        self.counters.destroy(&self.logical.device);
+        self.graphics.destroy(&self.logical.device);
+        for (_, program) in self.programs.drain() {
+            program.destroy(&self.logical.device);
+        }
+        for (_, buffer) in self.buffers.drain() {
+            buffer.destroy(&self.logical.device);
+        }
+        self.lifetime.destroy_surface();
+        // Device/instance/timeline outlive independent completion/readback
+        // handles. Their shared owner performs final teardown.
+    }
+}

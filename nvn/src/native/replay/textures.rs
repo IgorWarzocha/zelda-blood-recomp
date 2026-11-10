@@ -1,0 +1,292 @@
+mod attachment;
+pub(in crate::native) use attachment::attachment_write;
+mod description;
+use description::{components, shape, texture_error};
+mod readback;
+pub(in crate::native) use readback::{ImageWriteback, RecordedImageWriteback};
+mod resident;
+mod source;
+mod upload;
+use super::{Error, Executor, Runtime};
+use crate::native::texture_layout as layout;
+use crate::record::{AttachedTexture, TextureView};
+use std::collections::HashMap;
+use vk::graphics::{self as g, api as v};
+
+pub(super) struct Texture {
+    pub(super) id: u64,
+    shadow: std::sync::Arc<std::sync::Mutex<readback::Canonical>>,
+    progress: std::sync::Arc<readback::CanonicalProgress>,
+    coverage: HashMap<(u32, u32, u32, u32), std::sync::Arc<[std::ops::Range<usize>]>>,
+    pub(super) views: HashMap<Vec<u8>, u64>,
+    resident: Option<resident::Resident>,
+    source: Option<source::Proof>,
+}
+
+impl Executor {
+    pub(super) fn texture_view(
+        &mut self,
+        runtime: &Runtime,
+        attached: AttachedTexture,
+        storage: bool,
+    ) -> Result<(u64, v::Format, v::Extent3D), Error> {
+        self.resolve_texture_view(runtime, attached, storage, false)
+    }
+
+    pub(super) fn resolve_texture_view(
+        &mut self,
+        runtime: &Runtime,
+        attached: AttachedTexture,
+        storage: bool,
+        attachment: bool,
+    ) -> Result<(u64, v::Format, v::Extent3D), Error> {
+        let serial = attached.serial.value();
+        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let desc = texture.desc;
+        if desc.samples > 1 || desc.target == 10 {
+            return Err(Error::Unsupported("multisample/buffer texture".into()));
+        }
+        let info = layout::format_info(desc.format).map_err(texture_error)?;
+        let astc = (0x79..=0x94).contains(&desc.format);
+        let backend_format = if astc {
+            if desc.format >= 0x87 {
+                v::Format::R8G8B8A8_SRGB
+            } else {
+                v::Format::R8G8B8A8_UNORM
+            }
+        } else {
+            info.format
+        };
+        let geometry = layout::layout(&desc).map_err(texture_error)?;
+        self.prepare_texture_residency(runtime, serial, geometry.size)?;
+        self.refresh_mapped_owner(runtime, serial)?;
+        let resident_dirty = self
+            .textures
+            .get(&serial)
+            .is_some_and(|t| t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty()));
+        if !resident_dirty {
+            self.materialize_buffer_address(runtime, texture.storage, geometry.size)?;
+        }
+        let source = if resident_dirty {
+            source::Prepared::default()
+        } else {
+            self.prepare_texture_source(runtime, serial, geometry.size)?
+        };
+        let bytes = if resident_dirty || source.reuse {
+            None
+        } else {
+            Some(runtime.gpu_read(
+                texture.storage,
+                usize::try_from(geometry.size).map_err(|_| Error::Argument)?,
+            )?)
+        };
+        let (kind, view_kind) = shape(desc.target)?;
+        let extent = v::Extent3D {
+            width: desc.width,
+            height: if matches!(desc.target, 0 | 3) {
+                1
+            } else {
+                desc.height
+            },
+            depth: if desc.target == 2 {
+                desc.depth.max(1)
+            } else {
+                1
+            },
+        };
+        let aspect = if info.depth && info.stencil && !attachment {
+            match attached
+                .view
+                .filter(|view| view.set_depth_stencil_mode)
+                .map_or(0, |view| view.depth_stencil_mode)
+            {
+                0 => v::ImageAspectFlags::DEPTH,
+                1 => v::ImageAspectFlags::STENCIL,
+                _ => return Err(Error::Argument),
+            }
+        } else if info.depth {
+            v::ImageAspectFlags::DEPTH
+                | if info.stencil {
+                    v::ImageAspectFlags::STENCIL
+                } else {
+                    v::ImageAspectFlags::empty()
+                }
+        } else if info.stencil {
+            v::ImageAspectFlags::STENCIL
+        } else {
+            v::ImageAspectFlags::COLOR
+        };
+        let compressed = info.block.width != 1 || info.block.height != 1;
+        let mut usage = v::ImageUsageFlags::SAMPLED
+            | v::ImageUsageFlags::TRANSFER_SRC
+            | v::ImageUsageFlags::TRANSFER_DST;
+        if info.depth || info.stencil {
+            usage |= v::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
+        } else if !compressed {
+            usage |= v::ImageUsageFlags::COLOR_ATTACHMENT | v::ImageUsageFlags::STORAGE;
+        }
+        if !self.textures.contains_key(&serial) {
+            let id = self.id()?;
+            let formats = match backend_format {
+                v::Format::R8G8B8A8_SRGB | v::Format::R8G8B8A8_UNORM => {
+                    vec![v::Format::R8G8B8A8_SRGB, v::Format::R8G8B8A8_UNORM]
+                }
+                _ => vec![backend_format],
+            };
+            self.gpu
+                .create_texture(
+                    id,
+                    &g::TextureSpec {
+                        format: backend_format,
+                        extent,
+                        levels: desc.level_count(),
+                        layers: geometry.layers,
+                        kind,
+                        view_kind,
+                        usage,
+                        view_formats: &formats,
+                    },
+                )
+                .map_err(Error::Renderer)?;
+            self.textures.insert(
+                serial,
+                Texture {
+                    id,
+                    shadow: Default::default(),
+                    progress: Default::default(),
+                    coverage: Default::default(),
+                    views: HashMap::new(),
+                    resident: None,
+                    source: None,
+                },
+            );
+        }
+        let id = self.textures[&serial].id;
+        if let Some(bytes) = bytes {
+            self.upload_texture_storage(serial, id, desc, geometry, extent, info, astc, bytes)?;
+        }
+        // Retain only the proof captured before a successful source upload (or
+        // the unchanged proof that justified reusing that exact image).
+        self.textures.get_mut(&serial).unwrap().source = source.proof;
+        if storage || attachment {
+            self.stage_texture_residency(runtime, serial, geometry.size)?;
+        }
+        let view = attached.view;
+        let format = if view.is_some_and(|view| view.set_format) {
+            let format = u32::from(view.unwrap().format);
+            if astc {
+                if format != desc.format {
+                    return Err(Error::Unsupported("ASTC reinterpretation view".into()));
+                }
+                backend_format
+            } else {
+                layout::format_info(format).map_err(texture_error)?.format
+            }
+        } else {
+            backend_format
+        };
+        let base_level = view
+            .filter(|view| view.set_levels)
+            .map_or(0, |view| u32::from(view.base_level));
+        let levels = view
+            .filter(|view| view.set_levels)
+            .map_or(if storage { 1 } else { desc.level_count() }, |view| {
+                u32::from(view.levels)
+            });
+        let base_layer = view
+            .filter(|view| view.set_layers)
+            .map_or(0, |view| u32::from(view.min_layer));
+        let layers = view
+            .filter(|view| view.set_layers)
+            .map_or(geometry.layers, |view| u32::from(view.layers));
+        let mut view_kind = match view.filter(|view| view.set_target) {
+            Some(view) => shape(u32::from(view.target))?.1,
+            None => view_kind,
+        };
+        // NVN attachment min_layer selects Z in a 3D texture's selected mip.
+        // The canonical image remains 3D for upload, sampling and readback.
+        if attachment && kind == v::ImageType::TYPE_3D {
+            if levels != 1 || layers != 1 || aspect != v::ImageAspectFlags::COLOR {
+                return Err(Error::Unsupported(
+                    "3D attachment requires one color Z slice at one mip".into(),
+                ));
+            }
+            view_kind = v::ImageViewType::TYPE_2D;
+        }
+        // Rendering/copying cube faces addresses layers, not sampled cubes.
+        if attachment
+            && matches!(
+                view_kind,
+                v::ImageViewType::CUBE | v::ImageViewType::CUBE_ARRAY
+            )
+        {
+            view_kind = if layers == 1 {
+                v::ImageViewType::TYPE_2D
+            } else {
+                v::ImageViewType::TYPE_2D_ARRAY
+            };
+        }
+        let swizzle = if attachment || storage {
+            v::ComponentMapping::default()
+        } else {
+            components(info, texture.swizzle, view)?
+        };
+        let usage = if storage {
+            v::ImageUsageFlags::STORAGE
+        } else if attachment {
+            if info.depth || info.stencil {
+                v::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+            } else {
+                v::ImageUsageFlags::COLOR_ATTACHMENT
+            }
+        } else {
+            v::ImageUsageFlags::SAMPLED
+        };
+        if storage && (compressed || info.depth || info.stencil) {
+            return Err(Error::Unsupported("storage view format".into()));
+        }
+        let mut key = format!("{format:?}/{view_kind:?}/{base_level}/{levels}/{base_layer}/{layers}/{swizzle:?}/{storage}").into_bytes();
+        key.extend_from_slice(&aspect.as_raw().to_le_bytes());
+        key.extend_from_slice(&usage.as_raw().to_le_bytes());
+        let view_id = if let Some(&id) = self.textures[&serial].views.get(&key) {
+            id
+        } else {
+            let view_id = self.id()?;
+            self.gpu
+                .create_texture_view(
+                    view_id,
+                    id,
+                    &g::TextureView {
+                        format,
+                        kind: view_kind,
+                        aspect,
+                        base_level,
+                        levels,
+                        base_layer,
+                        layers,
+                        components: swizzle,
+                        usage,
+                    },
+                )
+                .map_err(Error::Renderer)?;
+            self.textures
+                .get_mut(&serial)
+                .unwrap()
+                .views
+                .insert(key, view_id);
+            view_id
+        };
+        if !self.operation_textures.contains(&serial) {
+            self.operation_textures.push(serial);
+        }
+        Ok((
+            view_id,
+            format,
+            v::Extent3D {
+                width: (extent.width >> base_level).max(1),
+                height: (extent.height >> base_level).max(1),
+                depth: (extent.depth >> base_level).max(1),
+            },
+        ))
+    }
+}

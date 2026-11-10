@@ -89,6 +89,15 @@ impl HostFs {
         &self.recovered
     }
 
+    /// Exit wait point. This never publishes dirty work as an implicit commit.
+    pub fn flush_save(&self) -> Result<(), CallError> {
+        self.sync_open_writers()?;
+        if let Some(save) = &self.save {
+            save.flush()?;
+        }
+        Ok(())
+    }
+
     pub fn set_profile(&mut self, dir: &Path) -> Result<(), ProfileError> {
         if self.storage_ready {
             return Err(ProfileError::AlreadyInUse);

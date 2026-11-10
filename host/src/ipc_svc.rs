@@ -17,11 +17,50 @@ pub(crate) fn answer(regs: &mut Registers, tls: u64, imm: u32) -> Result<(), Boo
             regs.x[0] = u64::from(ipc::ResultCode::INVALID_SIZE.0);
             Ok(())
         }
-        // The store can retain transfer metadata, but guest ownership and
-        // protection have not been integrated with the memory owner yet.
-        0x15 => Err(BootFault::UnsupportedSvc { pc: regs.pc, imm }),
+        0x15 => transfer(regs),
         _ => Err(BootFault::UnsupportedSvc { pc: regs.pc, imm }),
     }
+}
+
+fn transfer(regs: &mut Registers) -> Result<(), BootFault> {
+    let (addr, size, perm) = (regs.x[1], regs.x[2], regs.x[3]);
+    let invalid =
+        if addr & 0xfff != 0 || addr.checked_add(size).is_none_or(|end| end > ADDRESS_LIMIT) {
+            Some(ipc::ResultCode::INVALID_ADDRESS.0)
+        } else if size == 0 || size & 0xfff != 0 {
+            Some(ipc::ResultCode::INVALID_SIZE.0)
+        } else if !matches!(perm, 0 | 1 | 3) {
+            Some(memory::SvcResult::INVALID_NEW_PERMISSION.get())
+        } else {
+            None
+        };
+    if let Some(result) = invalid {
+        regs.x[0] = u64::from(result);
+        return Ok(());
+    }
+    let backed = active::with_space(|space| Ok(space.writable(GuestAddr::new(addr), size)))
+        .map_err(|detail| BootFault::Memory { detail })?;
+    if !backed {
+        regs.x[0] = u64::from(ipc::ResultCode::INVALID_ADDRESS.0);
+        return Ok(());
+    }
+    // As in runtime/ipc.c, in-process services borrow validated host-visible
+    // memory, not a second virtual mapping. The process owns these pages;
+    // Kernel CloseHandle retires the store's metadata through IpcClosed.
+    // Audio consumes only the work-buffer description, never a retained pointer.
+    let handle = with_store(|store, kernel| {
+        store.create_transfer_memory(
+            ipc::TransferMemory {
+                addr,
+                size,
+                perm: perm as u32,
+            },
+            kernel,
+        )
+    })?;
+    regs.x[0] = 0;
+    regs.x[1] = u64::from(handle.0);
+    Ok(())
 }
 
 fn connect(regs: &mut Registers) -> Result<(), BootFault> {
@@ -93,19 +132,13 @@ pub(crate) fn drain_closed() -> Result<(), BootFault> {
 fn with_store<R>(
     body: impl FnOnce(&mut ipc::SessionStore, &mut kernel::Kernel) -> Result<R, ipc::Error>,
 ) -> Result<R, BootFault> {
-    // Do not retain an active Rest borrow across a service handler.
-    let (store, kernel) = active::with_rest(|rest| (rest.ipc.take(), rest.kernel));
-    let Some(mut store) = store else {
-        return Err(BootFault::Ipc {
-            detail: ipc::Error::Fatal("IPC handler re-entered"),
-        });
-    };
-    let result = if kernel.is_null() {
-        Err(ipc::Error::Fatal("IPC has no active kernel"))
-    } else {
-        // SAFETY: active boot owns the kernel; no address-space guard is held.
-        body(&mut store, unsafe { &mut *kernel })
-    };
-    active::with_rest(|rest| rest.ipc = Some(store));
-    result.map_err(|detail| BootFault::Ipc { detail })
+    // Kernel -> IPC is the process-wide lock order. Handlers must not call
+    // guest code, acquire another kernel guard, or retain borrowed requests.
+    let store = active::with_rest(|rest| rest.ipc.clone());
+    active::with_kernel(|kernel| {
+        let mut store = store
+            .lock()
+            .map_err(|_| BootFault::Poisoned { what: "IPC" })?;
+        body(&mut store, kernel).map_err(|detail| BootFault::Ipc { detail })
+    })
 }

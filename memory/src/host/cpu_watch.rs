@@ -1,0 +1,229 @@
+use super::{Fail, HostMap, Mapping};
+use crate::PAGE_SIZE;
+use std::sync::Arc;
+
+/// Page-level observation, not a lock or permission to defer CPU visibility.
+/// Native stores after the observation can still race a consumer.
+#[derive(Clone)]
+pub struct CpuWriteStamp {
+    identity: Arc<()>,
+    addr: u64,
+    len: u64,
+    first: usize,
+    epochs: Vec<u64>,
+}
+
+/// First-touch native-store observations within a caller-owned source period.
+/// This is not a freshness check against native stores after a page's scan.
+/// Start a new period at every CPU publication or ownership boundary.
+#[derive(Default)]
+pub struct CpuWriteObservation {
+    mappings: Vec<ObservedMapping>,
+}
+
+struct ObservedMapping {
+    identity: Arc<()>,
+    topology: u64,
+    covered: Vec<(u64, u64)>,
+}
+
+impl Mapping {
+    pub(super) fn change_cpu_topology(&mut self) {
+        self.observation_topology = self
+            .observation_topology
+            .checked_add(1)
+            .expect("CPU observation topology exhausted");
+    }
+
+    pub(super) fn cpu_written(&mut self, page: usize) {
+        if self.native {
+            let epoch = self.cpu_epochs.entry(page).or_default();
+            *epoch = epoch.checked_add(1).expect("CPU write epoch exhausted");
+        }
+    }
+}
+impl HostMap {
+    /// Every kernel reset records both guest dirty bits and independent CPU
+    /// epochs. Guest `written_pages` reset cannot erase a CpuWriteStamp update.
+    pub(super) fn harvest(&mut self, index: usize, addr: u64, len: u64) -> Result<(), Fail> {
+        if self.maps[index].watch_failed {
+            return Err(Fail { addr, size: len });
+        }
+        if !self.maps[index].native {
+            return Ok(());
+        }
+        let watcher = self
+            .native_watch
+            .as_ref()
+            .expect("registered native write watch");
+        let mapping = &mut self.maps[index];
+        watcher
+            .harvest(addr, len, |region| {
+                for at in (region.start..region.end).step_by(PAGE_SIZE as usize) {
+                    let page = ((at - mapping.addr) / PAGE_SIZE) as usize;
+                    mapping.cpu_written(page);
+                    mapping.dirty[page / 64] |= 1 << (page % 64);
+                }
+            })
+            .map_err(|error| {
+                // Never turn a live kernel I/O failure into an assumed-clean stamp.
+                // An ioctl may have reset pages before failing. Poison this
+                // reservation permanently rather than permit a clean retry.
+                mapping.watch_failed = true;
+                eprintln!("memory: native write watch scan {addr:#x}+{len:#x} failed: {error}");
+                Fail { addr, size: len }
+            })
+    }
+
+    pub fn cpu_write_stamp(&mut self, addr: u64, len: u64) -> Result<Option<CpuWriteStamp>, Fail> {
+        self.cpu_write_stamp_observed(addr, len, &mut CpuWriteObservation::default())
+    }
+
+    pub fn cpu_write_stamp_observed(
+        &mut self,
+        addr: u64,
+        len: u64,
+        observation: &mut CpuWriteObservation,
+    ) -> Result<Option<CpuWriteStamp>, Fail> {
+        if len == 0 || !self.is_readable(addr, len) {
+            return Ok(None);
+        }
+        let Some(end) = addr
+            .checked_add(len)
+            .and_then(|v| v.checked_add(PAGE_SIZE - 1))
+        else {
+            return Err(Fail { addr, size: len });
+        };
+        let start = addr & !(PAGE_SIZE - 1);
+        let size = (end & !(PAGE_SIZE - 1)) - start;
+        let Ok((index, first, count)) = self.find_span(start, size) else {
+            return Ok(None);
+        };
+        if !self.maps[index].native {
+            return Ok(None);
+        }
+        self.observe_cpu_range(index, start, size, observation)?;
+        let mapping = &self.maps[index];
+        Ok(Some(CpuWriteStamp {
+            identity: mapping.identity.clone(),
+            addr: start,
+            len: size,
+            first,
+            epochs: (first..first + count)
+                .map(|page| mapping.cpu_epochs.get(&page).copied().unwrap_or(0))
+                .collect(),
+        }))
+    }
+
+    pub fn cpu_write_unchanged(&mut self, stamp: &CpuWriteStamp) -> Result<bool, Fail> {
+        self.cpu_write_unchanged_observed(stamp, &mut CpuWriteObservation::default())
+    }
+
+    pub fn cpu_write_unchanged_observed(
+        &mut self,
+        stamp: &CpuWriteStamp,
+        observation: &mut CpuWriteObservation,
+    ) -> Result<bool, Fail> {
+        let Ok((index, _, _)) = self.find_span(stamp.addr, stamp.len) else {
+            return Ok(false);
+        };
+        if !self.maps[index].native
+            || !Arc::ptr_eq(&self.maps[index].identity, &stamp.identity)
+            || !self.is_readable(stamp.addr, stamp.len)
+        {
+            return Ok(false);
+        }
+        self.observe_cpu_range(index, stamp.addr, stamp.len, observation)?;
+        let mapping = &self.maps[index];
+        Ok(stamp.epochs.iter().enumerate().all(|(offset, epoch)| {
+            mapping
+                .cpu_epochs
+                .get(&(stamp.first + offset))
+                .copied()
+                .unwrap_or(0)
+                == *epoch
+        }))
+    }
+
+    fn observe_cpu_range(
+        &mut self,
+        index: usize,
+        addr: u64,
+        len: u64,
+        observation: &mut CpuWriteObservation,
+    ) -> Result<(), Fail> {
+        let mapping = &self.maps[index];
+        // A different consumer can poison the backend after this token scanned
+        // its pages. Cached coverage must not hide that failure.
+        if mapping.watch_failed {
+            return Err(Fail { addr, size: len });
+        }
+        let position = observation
+            .mappings
+            .iter()
+            .position(|entry| Arc::ptr_eq(&entry.identity, &mapping.identity));
+        let position = position.unwrap_or_else(|| {
+            observation.mappings.push(ObservedMapping {
+                identity: mapping.identity.clone(),
+                topology: mapping.observation_topology,
+                covered: Vec::new(),
+            });
+            observation.mappings.len() - 1
+        });
+        let entry = &mut observation.mappings[position];
+        if entry.topology != mapping.observation_topology {
+            entry.covered.clear();
+            entry.topology = mapping.observation_topology;
+        }
+        let end = addr.checked_add(len).ok_or(Fail { addr, size: len })?;
+        let mut at = addr;
+        // Scan only requested gaps, never a whole heap or alias reservation.
+        // Tracked host writes still advance the page epochs checked below.
+        for &(lo, hi) in &entry.covered {
+            if hi <= at {
+                continue;
+            }
+            if lo >= end {
+                break;
+            }
+            if lo > at {
+                self.harvest(index, at, lo - at)?;
+            }
+            at = hi.min(end);
+            if at == end {
+                break;
+            }
+        }
+        if at < end {
+            self.harvest(index, at, end - at)?;
+        }
+        let first = entry.covered.partition_point(|&(_, hi)| hi < addr);
+        let mut last = first;
+        let (mut lo, mut hi) = (addr, end);
+        while let Some(&(start, stop)) = entry.covered.get(last) {
+            if start > hi {
+                break;
+            }
+            lo = lo.min(start);
+            hi = hi.max(stop);
+            last += 1;
+        }
+        entry.covered.splice(first..last, [(lo, hi)]);
+        Ok(())
+    }
+
+    pub(crate) fn mark_cpu_dirty(&mut self, addr: u64, len: u64) {
+        let Some(end) = addr.checked_add(len).filter(|_| len != 0) else {
+            return;
+        };
+        for at in ((addr & !(PAGE_SIZE - 1))..end).step_by(PAGE_SIZE as usize) {
+            if let Some((index, page)) = self.locate(at) {
+                let mapping = &mut self.maps[index];
+                if mapping.watch {
+                    mapping.dirty[page / 64] |= 1 << (page % 64);
+                }
+                mapping.cpu_written(page);
+            }
+        }
+    }
+}
