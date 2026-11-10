@@ -304,6 +304,25 @@ impl Runtime {
             for span in spans {
                 let length = span.size as usize;
                 let full = [at..at + length];
+                if let (Some(base), Some(ranges)) = (span.cpu_address, ranges) {
+                    let local: Vec<_> = ranges
+                        .iter()
+                        .filter_map(|range| {
+                            let lo = range.start.max(at);
+                            let hi = range.end.min(at + length);
+                            (lo < hi).then(|| lo - at..hi - at)
+                        })
+                        .collect();
+                    // Preserve exact texel holes while publishing the touched
+                    // watch pages once, rather than once per tiled byte run.
+                    memory
+                        .write_ranges(
+                            ::memory::GuestAddr::new(base),
+                            &data[at..at + length],
+                            &local,
+                        )
+                        .map_err(|_| missing(base, span.size))?;
+                }
                 for range in ranges.unwrap_or(&full) {
                     let lo = range.start.max(at);
                     let hi = range.end.min(at + length);
@@ -313,10 +332,12 @@ impl Runtime {
                     let offset = (lo - at) as u64;
                     let bytes = &data[lo..hi];
                     if let Some(base) = span.cpu_address {
-                        let base = base.checked_add(offset).ok_or(Error::Argument)?;
-                        memory
-                            .write(::memory::GuestAddr::new(base), bytes)
-                            .map_err(|_| missing(base, bytes.len() as u64))?;
+                        if ranges.is_none() {
+                            let base = base.checked_add(offset).ok_or(Error::Argument)?;
+                            memory
+                                .write(::memory::GuestAddr::new(base), bytes)
+                                .map_err(|_| missing(base, bytes.len() as u64))?;
+                        }
                     } else {
                         let start = usize::try_from(
                             span.offset.checked_add(offset).ok_or(Error::Argument)?,
