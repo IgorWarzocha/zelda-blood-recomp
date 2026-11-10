@@ -1,5 +1,6 @@
 use super::{Error, Executor, Runtime};
 use crate::record::*;
+mod resident;
 
 impl Executor {
     pub(super) fn transfer_command(
@@ -17,6 +18,16 @@ impl Executor {
             }
             Body::CopyB2T(copy) => {
                 transfer_flags(copy.flags)?;
+                if self.resident_texture_buffer_copy(
+                    runtime,
+                    copy.texture,
+                    copy.view,
+                    copy.region,
+                    copy.source.value(),
+                    true,
+                )? {
+                    return Ok(true);
+                }
                 self.transfer_texture_cpu_write_boundary(runtime, copy.texture.value())?;
                 runtime.pending_texture_write(copy.texture.value())?;
                 self.materialize_transfer_texture(runtime, copy.texture.value())?;
@@ -39,6 +50,16 @@ impl Executor {
             }
             Body::CopyT2B(copy) => {
                 transfer_flags(copy.flags)?;
+                if self.resident_texture_buffer_copy(
+                    runtime,
+                    copy.texture,
+                    copy.view,
+                    copy.region,
+                    copy.destination.value(),
+                    false,
+                )? {
+                    return Ok(true);
+                }
                 for (address, size) in runtime.texture_copy_buffer_ranges(
                     copy.texture.value(),
                     copy.view,

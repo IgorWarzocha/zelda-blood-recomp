@@ -1,4 +1,5 @@
 mod sampler;
+mod transfer;
 mod view;
 use super::super::GameRenderer;
 use super::{TextureSpec, TextureView};
