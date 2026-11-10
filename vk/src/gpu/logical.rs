@@ -21,6 +21,7 @@ pub(super) struct Logical {
     pub(super) calibrated_timestamps: bool,
     pub(super) host_import: Option<ash::ext::external_memory_host::Device>,
     pub(super) host_import_alignment: Option<u64>,
+    pub(super) cooperative_matrix: bool,
 }
 
 impl Logical {
@@ -38,7 +39,15 @@ impl Logical {
         let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
         let mut clip = vk::PhysicalDeviceDepthClipControlFeaturesEXT::default();
         let mut supported12 = vk::PhysicalDeviceVulkan12Features::default();
-        let mut query = vk::PhysicalDeviceFeatures2::default().push_next(&mut supported12);
+        let mut supported13 = vk::PhysicalDeviceVulkan13Features::default();
+        let mut matrix = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
+        let has_matrix = has(ash::khr::cooperative_matrix::NAME);
+        let mut query = vk::PhysicalDeviceFeatures2::default()
+            .push_next(&mut supported12)
+            .push_next(&mut supported13);
+        if has_matrix {
+            query = query.push_next(&mut matrix);
+        }
         let has_provoking = has(ash::ext::provoking_vertex::NAME);
         let has_mesh = has(ash::ext::mesh_shader::NAME);
         let has_clip = has(ash::ext::depth_clip_control::NAME);
@@ -75,7 +84,22 @@ impl Logical {
         let mesh_enabled = has_mesh && mesh.mesh_shader != 0;
         let task = mesh_enabled && mesh.task_shader != 0;
         let depth_clip_control = has_clip && clip.depth_clip_control != 0;
+        let cooperative_matrix = has_matrix
+            && matrix.cooperative_matrix != 0
+            && super::cooperative::compatible(loaded, adapter, &supported12, &supported13);
+        if cooperative_matrix {
+            eprintln!(
+                "vk: native F16 cooperative matrix enabled (16x16x16, full subgroup 32); hardware accumulation order is not bit-identical to software FMA"
+            );
+        } else {
+            eprintln!(
+                "vk: native F16 cooperative matrix unavailable; using software matrix lowering"
+            );
+        }
         let mut extensions = vec![ash::khr::swapchain::NAME.as_ptr()];
+        if cooperative_matrix {
+            extensions.push(ash::khr::cooperative_matrix::NAME.as_ptr());
+        }
         if host_import_alignment.is_some() {
             extensions.push(ash::ext::external_memory_host::NAME.as_ptr());
         }
@@ -96,11 +120,15 @@ impl Logical {
         }
         let mut rendering = vk::PhysicalDeviceVulkan13Features::default()
             .dynamic_rendering(true)
-            .synchronization2(true);
+            .synchronization2(true)
+            .subgroup_size_control(cooperative_matrix)
+            .compute_full_subgroups(cooperative_matrix);
         let mut timeline = vk::PhysicalDeviceVulkan12Features::default()
             .timeline_semaphore(true)
             .draw_indirect_count(supported12.draw_indirect_count != 0)
             .shader_float16(supported12.shader_float16 != 0)
+            .vulkan_memory_model(cooperative_matrix)
+            .vulkan_memory_model_device_scope(cooperative_matrix)
             .shader_int8(supported12.shader_int8 != 0)
             .storage_buffer8_bit_access(supported12.storage_buffer8_bit_access != 0)
             .uniform_and_storage_buffer8_bit_access(
@@ -127,6 +155,11 @@ impl Logical {
             .features(supported)
             .push_next(&mut rendering)
             .push_next(&mut timeline);
+        let mut matrix_features = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default()
+            .cooperative_matrix(cooperative_matrix);
+        if cooperative_matrix {
+            features = features.push_next(&mut matrix_features);
+        }
         if adapter.view_2d {
             features = features.push_next(&mut view);
         }
@@ -175,6 +208,7 @@ impl Logical {
             calibrated_timestamps,
             host_import,
             host_import_alignment,
+            cooperative_matrix,
         })
     }
 

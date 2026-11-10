@@ -56,6 +56,8 @@ pub struct ComputeCaps {
     pub storage_alignment: u32,
     pub subgroup_size: u32,
     pub gather_bits: u32,
+    /// Zero means the native matrix contract is unavailable.
+    pub matrix_max_shared_memory: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -230,6 +232,11 @@ impl GameRenderer {
             storage_alignment: limits.min_storage_buffer_offset_alignment as u32,
             subgroup_size: subgroup.subgroup_size,
             gather_bits: limits.sub_texel_precision_bits,
+            matrix_max_shared_memory: if self.logical.cooperative_matrix {
+                limits.max_compute_shared_memory_size
+            } else {
+                0
+            },
         }
     }
 
@@ -385,13 +392,75 @@ impl GameRenderer {
         spirv: &[u32],
         bindings: &[graphics::DescriptorBinding],
     ) -> Result<(), Error> {
+        self.install_compute_resources_inner(id, spirv, bindings, false)
+    }
+
+    /// Only matrix-using shaders require full 32-lane subgroups. Advertising
+    /// the translator capability must not restrict ordinary compute shapes.
+    pub fn validate_cooperative_compute(&self, local_size: [u32; 3]) -> Result<(), Error> {
+        if !self.logical.cooperative_matrix
+            || local_size[0] == 0
+            || local_size[0] % 32 != 0
+            || local_size[1] == 0
+            || local_size[2] == 0
+        {
+            return Err(Error::Unsupported);
+        }
+        let mut subgroup = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
+        let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
+        unsafe {
+            self.loaded
+                .instance()
+                .get_physical_device_properties2(self.adapter.physical, &mut properties)
+        };
+        let limits = properties.properties.limits;
+        let invocations = local_size
+            .into_iter()
+            .try_fold(1u32, u32::checked_mul)
+            .ok_or(Error::Unsupported)?;
+        if invocations > limits.max_compute_work_group_invocations
+            || invocations / 32 > subgroup.max_compute_workgroup_subgroups
+            || local_size
+                .iter()
+                .zip(limits.max_compute_work_group_size)
+                .any(|(&n, max)| n > max)
+        {
+            return Err(Error::Unsupported);
+        }
+        Ok(())
+    }
+
+    pub fn install_cooperative_compute_resources(
+        &mut self,
+        id: u64,
+        spirv: &[u32],
+        bindings: &[graphics::DescriptorBinding],
+        local_size: [u32; 3],
+    ) -> Result<(), Error> {
+        self.validate_cooperative_compute(local_size)?;
+        self.install_compute_resources_inner(id, spirv, bindings, true)
+    }
+
+    fn install_compute_resources_inner(
+        &mut self,
+        id: u64,
+        spirv: &[u32],
+        bindings: &[graphics::DescriptorBinding],
+        cooperative_matrix: bool,
+    ) -> Result<(), Error> {
         if self.is_faulted() {
             return Err(Error::Device);
         }
         if self.programs.contains_key(&id) {
             return Err(Error::Phase);
         }
-        let program = pipeline::Program::create(&self.logical.device, spirv, bindings)?;
+        let program = pipeline::Program::create(
+            &self.logical.device,
+            spirv,
+            bindings,
+            self.logical.cooperative_matrix,
+            cooperative_matrix,
+        )?;
         self.programs.insert(id, program);
         Ok(())
     }

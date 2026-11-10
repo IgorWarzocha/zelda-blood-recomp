@@ -83,9 +83,18 @@ impl Executor {
                 "nvn: compute pipeline create id={id}, words={}",
                 shader.spirv.len()
             );
-            self.gpu
-                .install_compute_resources(id, &shader.spirv, &declared)
-                .map_err(Error::Renderer)?;
+            if shader.requires_cooperative_matrix {
+                self.gpu.install_cooperative_compute_resources(
+                    id,
+                    &shader.spirv,
+                    &declared,
+                    shader.local_size,
+                )
+            } else {
+                self.gpu
+                    .install_compute_resources(id, &shader.spirv, &declared)
+            }
+            .map_err(Error::Renderer)?;
             self.installed.insert(shader.cache_key, id);
             eprintln!(
                 "nvn: compute pipeline ready id={id}, elapsed_ms={}",

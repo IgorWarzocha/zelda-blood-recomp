@@ -175,10 +175,20 @@ impl Executor {
             subgroup: shader::SubgroupSizes {
                 vertex: caps.subgroup_size,
                 fragment: caps.subgroup_size,
-                compute: caps.subgroup_size,
+                // Native matrix lowering requires the translator's 32-lane
+                // ABI. The backend pins compute to 32 when this is enabled;
+                // only actual matrix shaders require full subgroups.
+                compute: if caps.matrix_max_shared_memory != 0 {
+                    32
+                } else {
+                    caps.subgroup_size
+                },
             },
             gather_bits: caps.gather_bits,
         });
+        // Configure before the first lookup: TKHM and the shared-memory limit
+        // are part of ShaderService's translation/cache identity.
+        shaders.set_matrix_host(caps.matrix_max_shared_memory);
         Ok(Self {
             texture_owners,
             audit: audit::Audit::from_env()?,

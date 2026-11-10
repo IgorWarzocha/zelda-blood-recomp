@@ -14,6 +14,8 @@ impl Program {
         device: &ash::Device,
         words: &[u32],
         bindings: &[DescriptorBinding],
+        pin_subgroup32: bool,
+        cooperative_matrix: bool,
     ) -> Result<Self, Error> {
         if words.first() != Some(&0x07230203) {
             return Err(Error::Shader);
@@ -61,10 +63,18 @@ impl Program {
                 return Err(Error::Shader);
             }
         };
-        let stage = vk::PipelineShaderStageCreateInfo::default()
+        let mut subgroup = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default()
+            .required_subgroup_size(32);
+        let mut stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::COMPUTE)
             .module(module)
             .name(c"main");
+        if pin_subgroup32 {
+            stage = stage.push_next(&mut subgroup);
+        }
+        if cooperative_matrix {
+            stage = stage.flags(vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS);
+        }
         let info = vk::ComputePipelineCreateInfo::default()
             .stage(stage)
             .layout(layout);

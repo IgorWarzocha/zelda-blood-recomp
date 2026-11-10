@@ -7,6 +7,7 @@
 
 mod adapter;
 mod buffer;
+mod cooperative;
 mod fence;
 mod game;
 mod instance;
