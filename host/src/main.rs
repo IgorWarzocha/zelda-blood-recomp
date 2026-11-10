@@ -163,6 +163,7 @@ fn run(
     graphics
         .open_renderer(translator, &profile.join("shader-cache"))
         .map_err(Error::Boot)?;
+    let cpu_access_reservations = graphics.cpu_access_reservations();
     let graphics = Arc::new(Mutex::new(graphics));
     let patches: Vec<_> = native
         .image_patches()
@@ -196,6 +197,7 @@ fn run(
         native,
         bindings,
         graphics,
+        cpu_access_reservations,
         media: media_calls::State::with_symbols(&symbols).map_err(Error::Boot)?,
         network: Arc::new(network_calls::State::with_symbols(&symbols).map_err(Error::Boot)?),
     };

@@ -45,6 +45,9 @@ impl State {
     pub(crate) fn set_procedures(&mut self, procedures: BTreeMap<&'static str, u64>) {
         self.procedures = procedures;
     }
+    pub(crate) fn cpu_access_reservations(&self) -> nvn::CpuAccessReservations {
+        self.runtime.cpu_access_reservations()
+    }
     pub(crate) fn set_present_hooks(
         &mut self,
         before: nvn::native::BeforePresent,

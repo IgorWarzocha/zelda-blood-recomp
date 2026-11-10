@@ -6,7 +6,7 @@ mod publication;
 
 use super::*;
 use crate::native::virtual_pool::Span;
-pub use cpu::CpuAccess;
+pub use cpu::{CpuAccess, CpuAccessReservations};
 use std::sync::{Arc, Condvar, MutexGuard};
 
 #[derive(Default)]

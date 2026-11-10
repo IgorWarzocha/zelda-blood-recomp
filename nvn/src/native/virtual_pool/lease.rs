@@ -119,6 +119,9 @@ impl BackingLease {
         };
         let ranges = changed();
         let verify = |current: &[u8], address: u64| {
+            if current == expected {
+                return Ok(());
+            }
             for range in &ranges {
                 if current[range.clone()] != expected[range.clone()] {
                     return Err(Error::ConcurrentWrite {

@@ -22,8 +22,8 @@ pub mod record;
 pub mod recording;
 mod texture_lifetime;
 pub use native::{
-    CompletionResult, CompletionWork, CpuAccess, ReplayCompletion, ReplayEpoch, ReplayWork,
-    ShutdownCompletion, ShutdownWork, VisibilityCompletion, VisibilityWork,
+    CompletionResult, CompletionWork, CpuAccess, CpuAccessReservations, ReplayCompletion,
+    ReplayEpoch, ReplayWork, ShutdownCompletion, ShutdownWork, VisibilityCompletion, VisibilityWork,
 };
 
 pub use command::{

@@ -1,6 +1,14 @@
 //! CPU reservations stay live through memory access and publish on release.
 use super::*;
 
+/// Narrow CPU admission handle sharing the runtime's writer ownership ledger.
+/// It never borrows the graphics frontend or the renderer.
+#[derive(Clone)]
+pub struct CpuAccessReservations {
+    coordinator: Arc<Coordinator>,
+    resident_visibility: bool,
+}
+
 /// Exact CPU access reservation, retained through the actual memory operation.
 /// It owns no frontend or guest-memory guard and releases on error or unwind.
 #[must_use = "wait its captured epoch, then run the CPU access through this token"]
@@ -129,19 +137,52 @@ impl Runtime {
             .is_none())
     }
 
-    /// Reserve all source/destination ranges together; never hold one CPU
-    /// reservation while waiting to acquire another overlapping GPU epoch.
+    /// Clone CPU admission independently of the graphics frontend lock.
+    pub fn cpu_access_reservations(&self) -> CpuAccessReservations {
+        CpuAccessReservations {
+            coordinator: self.asynchronous.writers.clone(),
+            resident_visibility: self.experiment_c_texture_fence_policy(),
+        }
+    }
+
     pub fn reserve_cpu_access(&self, ranges: &[(u64, u64)]) -> Result<CpuAccess, Error> {
         if self.asynchronous.replay_faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
+        self.cpu_access_reservations().reserve_cpu_access(ranges)
+    }
+
+    pub(in crate::native) fn publish_cpu_sources(&self) {
+        self.asynchronous
+            .writers
+            .cpu_publication
+            .fetch_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |n| n.checked_add(1),
+            )
+            .expect("CPU source publication exhausted");
+    }
+
+    pub(in crate::native) fn source_publication_epoch(&self) -> u64 {
+        self.asynchronous
+            .writers
+            .cpu_publication
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl CpuAccessReservations {
+    /// Reserve all source/destination ranges together; never hold one CPU
+    /// reservation while waiting to acquire another overlapping GPU epoch.
+    pub fn reserve_cpu_access(&self, ranges: &[(u64, u64)]) -> Result<CpuAccess, Error> {
         let ranges: Vec<_> = ranges
             .iter()
             .map(|&(address, size)| {
                 Ok((address, address.checked_add(size).ok_or(Error::Argument)?))
             })
             .collect::<Result<_, Error>>()?;
-        let mut state = self.asynchronous.writers.lock()?;
+        let mut state = self.coordinator.lock()?;
         state.healthy()?;
         let epoch = state
             .intervals
@@ -163,28 +204,28 @@ impl Runtime {
             },
         );
         Ok(CpuAccess {
-            coordinator: self.asynchronous.writers.clone(),
+            coordinator: self.coordinator.clone(),
             id,
             epoch,
         })
     }
 
-    pub(in crate::native) fn publish_cpu_sources(&self) {
-        self.asynchronous
-            .writers
-            .cpu_publication
-            .fetch_update(
-                std::sync::atomic::Ordering::AcqRel,
-                std::sync::atomic::Ordering::Acquire,
-                |n| n.checked_add(1),
-            )
-            .expect("CPU source publication exhausted");
-    }
-
-    pub(in crate::native) fn source_publication_epoch(&self) -> u64 {
-        self.asynchronous
-            .writers
-            .cpu_publication
-            .load(std::sync::atomic::Ordering::Acquire)
+    /// A live reservation excludes newer overlapping writers. Only captured
+    /// producers or retained dirty textures require a renderer visibility loan.
+    pub fn cpu_access_needs_visibility(&self, access: &CpuAccess) -> Result<bool, Error> {
+        if !Arc::ptr_eq(&self.coordinator, &access.coordinator) {
+            return Err(Error::Argument);
+        }
+        let state = self.coordinator.lock()?;
+        state.healthy()?;
+        let access = state.accesses.get(&access.id).ok_or(Error::Argument)?;
+        Ok(access.after.is_some()
+            || (self.resident_visibility
+                && access.ranges.iter().any(|&cpu| {
+                    state
+                        .resident_textures
+                        .values()
+                        .any(|&image| overlaps(cpu, image))
+                })))
     }
 }

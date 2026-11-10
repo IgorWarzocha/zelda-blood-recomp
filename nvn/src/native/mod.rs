@@ -37,9 +37,9 @@ mod record_transfer;
 mod replay;
 mod replay_catalog;
 pub use asynchronous::{
-    CompletionResult, CompletionWork, CpuAccess, CpuVisibilityAdmission, ReplayCompletion,
-    ReplayEpoch, ReplayWork, ShutdownCompletion, ShutdownWork, VisibilityCompletion,
-    VisibilityWork,
+    CompletionResult, CompletionWork, CpuAccess, CpuAccessReservations, CpuVisibilityAdmission,
+    ReplayCompletion, ReplayEpoch, ReplayWork, ShutdownCompletion, ShutdownWork,
+    VisibilityCompletion, VisibilityWork,
 };
 mod sampler;
 mod state;

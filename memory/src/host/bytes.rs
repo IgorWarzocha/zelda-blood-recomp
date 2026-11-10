@@ -55,15 +55,33 @@ impl super::HostMap {
             size: data.len() as u64,
         };
         let mut previous_end = 0;
+        let mut pages: Vec<(u64, u64)> = Vec::new();
         for range in ranges {
             if range.start < previous_end || range.start >= range.end || range.end > data.len() {
                 return Err(failure());
             }
             let start = addr.checked_add(range.start as u64).ok_or_else(failure)?;
-            if !self.is_writable(start, range.len() as u64) {
-                return Err(failure());
+            let last = addr
+                .checked_add((range.end - 1) as u64)
+                .ok_or_else(failure)?;
+            let lo = start & !(PAGE_SIZE - 1);
+            let hi = (last & !(PAGE_SIZE - 1))
+                .checked_add(PAGE_SIZE)
+                .ok_or_else(failure)?;
+            if let Some(previous) = pages.last_mut().filter(|(_, end)| lo <= *end) {
+                previous.1 = previous.1.max(hi);
+            } else {
+                pages.push((lo, hi));
             }
             previous_end = range.end;
+        }
+        // Permissions, like write tracking, are page-granular. Thousands of
+        // tiny texel/byte runs on one page need one lookup, not thousands.
+        // Complete validation still precedes every store.
+        for &(lo, hi) in &pages {
+            if !self.is_writable(lo, hi - lo) {
+                return Err(failure());
+            }
         }
         for range in ranges {
             // SAFETY: all destinations were checked while the caller owns the
@@ -78,20 +96,7 @@ impl super::HostMap {
         }
         // Merge page coverage, not byte coverage. Holes retain their bytes;
         // the existing write watch already has page-granular precision.
-        let mut pages: Option<(u64, u64)> = None;
-        for range in ranges {
-            let start = (addr + range.start as u64) & !(PAGE_SIZE - 1);
-            let end = ((addr + (range.end - 1) as u64) & !(PAGE_SIZE - 1)) + PAGE_SIZE;
-            match pages {
-                Some((lo, hi)) if start <= hi => pages = Some((lo, hi.max(end))),
-                Some((lo, hi)) => {
-                    self.mark_cpu_dirty(lo, hi - lo);
-                    pages = Some((start, end));
-                }
-                None => pages = Some((start, end)),
-            }
-        }
-        if let Some((lo, hi)) = pages {
+        for (lo, hi) in pages {
             self.mark_cpu_dirty(lo, hi - lo);
         }
         Ok(())

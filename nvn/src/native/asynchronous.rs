@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 pub use visibility::{CpuVisibilityAdmission, VisibilityCompletion, VisibilityWork};
 pub use work::{ReplayCompletion, ReplayEpoch, ReplayWork};
-pub use writers::CpuAccess;
+pub use writers::{CpuAccess, CpuAccessReservations};
 
 enum BarrierScope {
     Queue,

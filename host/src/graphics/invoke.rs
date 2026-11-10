@@ -162,14 +162,11 @@ pub(crate) fn reserve_cpu_access(
     cpu: &mut cpu::Cpu,
     ranges: &[(u64, u64)],
 ) -> Result<nvn::CpuAccess, BootFault> {
-    let (access, needs_visibility) = state(cpu, |s, _| {
-        let access = s.runtime.reserve_cpu_access(ranges).map_err(fault)?;
-        let needs_visibility = s
-            .runtime
-            .cpu_access_needs_visibility(&access)
-            .map_err(fault)?;
-        Ok((access, needs_visibility))
-    })?;
+    let reservations = active::with_rest(|rest| rest.cpu_access_reservations.clone());
+    let access = reservations.reserve_cpu_access(ranges).map_err(fault)?;
+    let needs_visibility = reservations
+        .cpu_access_needs_visibility(&access)
+        .map_err(fault)?;
     // The reservation excludes new overlapping producers. No captured dirty
     // owner means this CPU-only copy needs neither a GPU loan nor core-away.
     // Experimental resident images can outlive their released writer epoch.

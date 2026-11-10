@@ -6,13 +6,58 @@ impl Runtime {
         &mut self,
         object: u64,
     ) -> Result<(), Error> {
+        self.publish_pool_prefix()?;
+        self.materialize_pool_textures(object)
+    }
+
+    pub(in crate::native) fn materialize_mapping_visibility(
+        &mut self,
+        ranges: &[(u64, u64)],
+    ) -> Result<(), Error> {
+        self.publish_pool_prefix()?;
+        self.materialize_mapped_textures(ranges)
+    }
+
+    fn publish_pool_prefix(&mut self) -> Result<(), Error> {
         let mut renderer = self.renderer.take().ok_or(Error::Argument)?;
         // Preserve the existing buffer release, including device-only backing.
         // Do not turn it into a renderer-wide image download.
         let result = renderer.publish_canonical_prefix(self, true);
         self.renderer = Some(renderer);
-        result?;
-        self.materialize_pool_textures(object)
+        result
+    }
+
+    pub(in crate::native) fn materialize_mapped_textures(
+        &mut self,
+        ranges: &[(u64, u64)],
+    ) -> Result<(), Error> {
+        if self.replay_in_flight() {
+            return Err(Error::Unsupported(
+                "mapping visibility requires renderer admission".into(),
+            ));
+        }
+        if let Some(mut renderer) = self.renderer.take() {
+            let owners: Vec<_> = renderer
+                .texture_residents
+                .iter()
+                .copied()
+                .filter(|serial| {
+                    let resident = renderer.textures[serial].resident.as_ref().unwrap();
+                    !resident.dirty.is_empty()
+                        && self.textures.get(serial).is_some_and(|texture| {
+                            ranges.iter().any(|&(address, size)| {
+                                overlaps(texture.storage, resident.backing.size, address, size)
+                            })
+                        })
+                })
+                .collect();
+            let result = owners
+                .into_iter()
+                .try_for_each(|serial| renderer.materialize_texture(self, serial));
+            self.renderer = Some(renderer);
+            result?;
+        }
+        Ok(())
     }
 
     pub(in crate::native) fn materialize_pool_textures(
