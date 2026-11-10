@@ -1,5 +1,5 @@
 //! Separate coherent GPU storage, canonical ownership, and CPU publication.
-//! Never import watched guest pages into the Linux driver.
+//! The explicit canonical-host experiment bypasses shadow byte storage only.
 mod completion;
 mod publication;
 mod writers;
@@ -47,6 +47,7 @@ struct Baseline {
 
 pub(in crate::native::replay) struct Shadow {
     pub span: Span,
+    pub(super) canonical: bool,
     backing: BackingLease,
     state: Mutex<State>,
 }
@@ -75,7 +76,7 @@ pub(super) fn union(ranges: &mut Vec<Range<usize>>) {
 }
 
 impl Shadow {
-    pub(super) fn new(runtime: &Runtime, span: Span) -> Result<Arc<Self>, Error> {
+    pub(super) fn new(runtime: &Runtime, span: Span, canonical: bool) -> Result<Arc<Self>, Error> {
         let span = runtime
             .pool_catalog()?
             .storage_span(span.serial, 0, span.storage_size)?;
@@ -83,6 +84,7 @@ impl Shadow {
         usize::try_from(span.size).map_err(|_| Error::Argument)?;
         Ok(Arc::new(Self {
             span,
+            canonical,
             backing,
             state: Mutex::new(State {
                 pages: BTreeMap::new(),

@@ -4,6 +4,13 @@ use std::ops::Range;
 
 impl Shadow {
     fn prepare_inner(&self, state: &mut State) -> Result<Vec<vk::BufferUpload>, Error> {
+        if self.canonical {
+            // Queue submission publishes host writes to these coherent imported
+            // pages. No snapshots, watch harvesting or RAM-to-itself uploads.
+            // Writer/admission and captured-uniform masks remain authoritative.
+            state.touched.clear();
+            return Ok(Vec::new());
+        }
         let mut touched = std::mem::take(&mut state.touched);
         union(&mut touched);
         let mut uploads = Vec::new();

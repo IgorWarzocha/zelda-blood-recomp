@@ -112,6 +112,38 @@ impl BufferReadbackTicket {
 }
 
 impl GameRenderer {
+    /// Publish actual imported-buffer GPU writes to the host domain without
+    /// copying them. The returned recording still needs submission and physical
+    /// completion before the caller may publish CPU-visible ownership/events.
+    pub fn record_host_buffer_release(
+        &mut self,
+        requests: &[BufferReadback],
+    ) -> Result<Recorded, Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        if requests.is_empty() {
+            return Err(Error::Memory);
+        }
+        for request in requests {
+            let buffer = self.buffers.get(&request.buffer).ok_or(Error::Missing)?;
+            if !buffer.is_imported()
+                || request.size == 0
+                || request
+                    .offset
+                    .checked_add(request.size)
+                    .is_none_or(|end| end > buffer.size)
+            {
+                return Err(Error::Memory);
+            }
+        }
+        let command = self.recording_command()?;
+        super::graphics::command::memory_barrier(&self.logical.device, command);
+        self.record_operation()?;
+        self.note_buffer_ranges(requests.iter().map(|r| (r.buffer, r.offset, r.size)))?;
+        self.recorded().ok_or(Error::Phase)
+    }
+
     /// Copy after the producer, before any later operation can change its data.
     /// Buffer copies are byte-granular (unlike buffer/image copies or updates).
     pub fn record_buffer_readbacks(

@@ -1,4 +1,4 @@
-//! Recorded staging snapshots become canonical only with physical proof.
+//! Staging snapshots or already-canonical writes publish only with physical proof.
 use super::{Error, Runtime, shadow::Shadow};
 use std::sync::Arc;
 
@@ -12,8 +12,16 @@ pub(in crate::native) struct Writeback<T> {
     pub(in crate::native::replay) destinations: Vec<Destination>,
     pub(in crate::native::replay) bytes: u64,
 }
-pub(in crate::native) type RecordedBufferWriteback = Writeback<vk::RecordedBufferReadback>;
-pub(in crate::native) type BufferWriteback = Writeback<vk::BufferReadbackTicket>;
+pub(in crate::native) enum RecordedTicket {
+    Snapshot(vk::RecordedBufferReadback),
+    Canonical(vk::Recorded),
+}
+pub(in crate::native) enum SubmittedTicket {
+    Snapshot(vk::BufferReadbackTicket),
+    Canonical(vk::Submitted),
+}
+pub(in crate::native) type RecordedBufferWriteback = Writeback<RecordedTicket>;
+pub(in crate::native) type BufferWriteback = Writeback<SubmittedTicket>;
 
 impl RecordedBufferWriteback {
     pub(in crate::native::replay) fn bind(
@@ -21,9 +29,19 @@ impl RecordedBufferWriteback {
         batch: vk::SubmittedBatch,
     ) -> Result<BufferWriteback, Error> {
         Ok(Writeback {
-            ticket: batch
-                .bind_buffer_readback(self.ticket)
-                .map_err(Error::Renderer)?,
+            ticket: match self.ticket {
+                RecordedTicket::Snapshot(ticket) => SubmittedTicket::Snapshot(
+                    batch
+                        .bind_buffer_readback(ticket)
+                        .map_err(Error::Renderer)?,
+                ),
+                RecordedTicket::Canonical(recorded) => {
+                    if !batch.covers(recorded) {
+                        return Err(Error::Renderer(vk::Error::Phase));
+                    }
+                    SubmittedTicket::Canonical(batch.submitted())
+                }
+            },
             destinations: self.destinations,
             bytes: self.bytes,
         })
@@ -38,7 +56,21 @@ impl BufferWriteback {
         runtime: &Runtime,
         completed: &vk::Completed,
     ) -> Result<(), Error> {
-        self.ticket
+        let ticket = match &self.ticket {
+            SubmittedTicket::Snapshot(ticket) => ticket,
+            SubmittedTicket::Canonical(submitted) => {
+                if !completed.covers(*submitted) {
+                    return Err(Error::Renderer(vk::Error::Phase));
+                }
+                for destination in &self.destinations {
+                    destination
+                        .shadow
+                        .apply_canonical(runtime, destination.writer)?;
+                }
+                return Ok(());
+            }
+        };
+        ticket
             .with_ranges(completed, |snapshots| {
                 if snapshots.len() != self.destinations.len() {
                     return Err(Error::Argument);
