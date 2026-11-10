@@ -61,6 +61,26 @@ impl VisibilityWork {
 }
 
 impl Runtime {
+    /// Reservations exclude newer overlapping writers, so clean CPU copies do
+    /// not need to leave their virtual core merely to discover they are ready.
+    pub fn cpu_access_needs_visibility(&self, access: &CpuAccess) -> Result<bool, Error> {
+        if !self.cpu_access_ready(access)? {
+            return Ok(true);
+        }
+        if !self.experiment_c_texture_fence_policy() {
+            return Ok(false);
+        }
+        let Some(renderer) = self.renderer.as_ref() else {
+            return Ok(true);
+        };
+        for (address, size) in self.cpu_access_ranges(access)? {
+            if renderer.has_dirty_texture_cpu_address(address, size)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn take_cpu_visibility_work(
         &mut self,
         access: &CpuAccess,
