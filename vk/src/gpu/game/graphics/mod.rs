@@ -35,7 +35,7 @@ pub struct Graphics {
     views: HashMap<u64, texture::View>,
     samplers: HashMap<u64, vk::Sampler>,
     pipelines: HashMap<u64, pipeline::Pipeline>,
-    overlay: Option<overlay::Overlay>,
+    overlays: [Option<overlay::Overlay>; super::present::PRESENT_SLOTS],
     pub(super) present: Option<super::present::Present>,
 }
 
@@ -45,7 +45,7 @@ impl Graphics {
         if let Some(present) = self.present.take() {
             present.destroy(device);
         }
-        if let Some(overlay) = self.overlay.take() {
+        for overlay in self.overlays.iter_mut().filter_map(Option::take) {
             overlay.destroy(device);
         }
         for (_, pipeline) in self.pipelines.drain() {

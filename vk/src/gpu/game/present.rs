@@ -6,6 +6,15 @@ use crate::Error;
 use ash::vk;
 use std::time::Instant;
 
+// Match the reference present ring: overlap two physical submissions, without
+// making WSI image ownership or overlay upload storage depend on CPU timing.
+pub(super) const PRESENT_SLOTS: usize = 2;
+
+struct PresentSlot {
+    acquire: vk::Semaphore,
+    submitted: Option<super::Submitted>,
+}
+
 pub(super) fn srgb_encoded_format(format: vk::Format) -> bool {
     matches!(
         format,
@@ -48,6 +57,8 @@ pub(super) struct Present {
     images: Vec<vk::Image>,
     initialized: Vec<bool>,
     ready: Vec<vk::Semaphore>,
+    slots: Vec<PresentSlot>,
+    next_slot: usize,
     views: Vec<vk::ImageView>,
     format: vk::Format,
     extent: vk::Extent2D,
@@ -55,6 +66,9 @@ pub(super) struct Present {
 }
 impl Present {
     pub(super) fn destroy(self, device: &ash::Device) {
+        for slot in self.slots {
+            unsafe { device.destroy_semaphore(slot.acquire, None) };
+        }
         for semaphore in self.ready {
             unsafe { device.destroy_semaphore(semaphore, None) };
         }
@@ -124,13 +138,8 @@ impl GameRenderer {
                 PresentUnavailable::SurfaceUnavailable,
             ));
         }
-        // Only this acquire semaphore/overlay slot needs reuse protection.
-        // Work submitted after that present remains independently in flight.
         // Submit independent work before the surface's acquire dependency.
         self.flush_recorded()?;
-        if let Some(submitted) = self.submissions.present_use.take() {
-            self.wait_submitted(submitted)?;
-        }
         if self.graphics.present.as_ref().is_some_and(|p| {
             p.requested != window_extent || srgb_encoded_format(p.format) != source_srgb
         }) {
@@ -138,7 +147,7 @@ impl GameRenderer {
         }
         let acquire_start = Instant::now();
         let mut rebuilt = false;
-        let (index, suboptimal) = loop {
+        let (index, suboptimal, slot, acquire) = loop {
             if self.graphics.present.is_none() {
                 self.graphics.present = self.create_guest_swapchain(window_extent, source_srgb)?;
                 if self.graphics.present.is_none() {
@@ -147,12 +156,21 @@ impl GameRenderer {
                     ));
                 }
             }
+            let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
+            let slot = present.next_slot;
+            let acquire = present.slots[slot].acquire;
+            // Only reuse this frame's acquire semaphore and overlay staging
+            // after its actual GPU submission completed, not after queue acceptance.
+            if let Some(submitted) = present.slots[slot].submitted {
+                self.wait_submitted(submitted)?;
+                self.graphics.present.as_mut().ok_or(Error::Surface)?.slots[slot].submitted = None;
+            }
             if let Some(overlay) = overlay {
                 let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
                 if present.views.len() != present.images.len() {
                     return Err(Error::Unsupported);
                 }
-                self.prepare_overlay(overlay, present.format)?;
+                self.prepare_overlay(slot, overlay, present.format)?;
             }
             let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
             match unsafe {
@@ -161,11 +179,11 @@ impl GameRenderer {
                     // An unmapped/DPMS-off compositor may withhold images.
                     // Display availability must not pace real guest GPU work.
                     0,
-                    self.timeline.acquire,
+                    acquire,
                     vk::Fence::null(),
                 )
             } {
-                Ok(value) => break value,
+                Ok((index, suboptimal)) => break (index, suboptimal, slot, acquire),
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                     // No image/semaphore was acquired. Rebuild once, as in the
                     // reference host path; never retry arbitrary Vulkan errors.
@@ -204,7 +222,7 @@ impl GameRenderer {
         let acquire_ns = nanos(acquire_start);
         // After acquisition, failure must poison the renderer: the binary acquire
         // semaphore cannot simply be reused without consuming the signal.
-        if let Err(error) = self.blit_guest(id, crop, index, overlay.is_some()) {
+        if let Err(error) = self.blit_guest(id, crop, index, slot, overlay.is_some()) {
             self.lifetime
                 .faulted
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -212,10 +230,12 @@ impl GameRenderer {
         }
         let ready = self.graphics.present.as_ref().ok_or(Error::Surface)?.ready[index as usize];
         let submitted = self
-            .flush_recorded_sync(true, Some(ready))?
+            .flush_recorded_sync(Some(acquire), Some(ready))?
             .ok_or(Error::Phase)?
             .submitted();
-        self.submissions.present_use = Some(submitted);
+        let present = self.graphics.present.as_mut().ok_or(Error::Surface)?;
+        present.slots[slot].submitted = Some(submitted);
+        present.next_slot = (slot + 1) % PRESENT_SLOTS;
         let present_start = Instant::now();
         let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
         let handles = [present.handle];

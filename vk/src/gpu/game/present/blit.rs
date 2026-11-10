@@ -6,6 +6,7 @@ impl GameRenderer {
         id: u64,
         crop: vk::Rect2D,
         index: u32,
+        slot: usize,
         overlay: bool,
     ) -> Result<(), Error> {
         let command = self.begin_graphics()?;
@@ -97,7 +98,7 @@ impl GameRenderer {
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
             );
-            self.record_overlay(command, view.ok_or(Error::Surface)?, extent)?;
+            self.record_overlay(slot, command, view.ok_or(Error::Surface)?, extent)?;
         }
         image_barrier(
             &self.logical.device,
