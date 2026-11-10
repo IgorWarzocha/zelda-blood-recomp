@@ -162,12 +162,16 @@ pub(crate) fn reserve_cpu_access(
     cpu: &mut cpu::Cpu,
     ranges: &[(u64, u64)],
 ) -> Result<nvn::CpuAccess, BootFault> {
-    let access = state(cpu, |s, _| {
-        s.runtime.reserve_cpu_access(ranges).map_err(fault)
+    let (access, texture_experiment) = state(cpu, |s, _| {
+        Ok((
+            s.runtime.reserve_cpu_access(ranges).map_err(fault)?,
+            s.runtime.experiment_c_texture_fence_policy(),
+        ))
     })?;
     // The reservation excludes new overlapping producers. No captured dirty
     // owner means this CPU-only copy needs neither a GPU loan nor core-away.
-    if access.replay_epoch().is_some() {
+    // Experimental resident images can outlive their released writer epoch.
+    if access.replay_epoch().is_some() || texture_experiment {
         super::visibility::drive(cpu, |runtime| {
             runtime.take_cpu_visibility_work(&access).map_err(fault)
         })?;

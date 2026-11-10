@@ -139,6 +139,22 @@ impl Writers {
 }
 
 impl Runtime {
+    pub(super) fn cpu_access_ranges(&self, access: &CpuAccess) -> Result<Vec<(u64, u64)>, Error> {
+        if !Arc::ptr_eq(&self.asynchronous.writers, &access.coordinator) {
+            return Err(Error::Argument);
+        }
+        let state = access.coordinator.lock()?;
+        state.healthy()?;
+        Ok(state
+            .accesses
+            .get(&access.id)
+            .ok_or(Error::Argument)?
+            .ranges
+            .iter()
+            .map(|&(start, end)| (start, end - start))
+            .collect())
+    }
+
     pub(in crate::native) fn cpu_access_ready(&self, access: &CpuAccess) -> Result<bool, Error> {
         if !Arc::ptr_eq(&self.asynchronous.writers, &access.coordinator) {
             return Err(Error::Argument);
@@ -422,6 +438,16 @@ impl Runtime {
         let Some(epoch) = writers.active else {
             return Ok(());
         };
+        // The experiment's CPU consumer may need this renderer to materialize
+        // retained images even after its writer epoch was released. Yield the
+        // loan before a conflicting new destination, rather than waiting for
+        // a reservation whose owner is itself waiting for this loan.
+        if self.replay_recording
+            && self.experiment_c_texture_fence_policy()
+            && writers.cpu_conflict(epoch, &ranges)
+        {
+            return Err(Error::ReplayDependency(epoch));
+        }
         if self.replay_recording
             && writers.accesses.values().any(|access| {
                 access.after.is_some()

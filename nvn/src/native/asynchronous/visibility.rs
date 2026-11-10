@@ -6,6 +6,7 @@ enum Scope {
     All,
     Range(u64, u64),
     CpuPrefix,
+    CpuRanges(Vec<(u64, u64)>),
 }
 
 #[must_use]
@@ -30,13 +31,22 @@ pub struct VisibilityCompletion {
 
 impl VisibilityWork {
     pub fn execute(mut self) -> VisibilityCompletion {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match self.scope {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &self.scope {
             Scope::All => self.runtime.materialize_canonical_prefix(true),
             Scope::Range(address, size) => self
                 .runtime
-                .materialize_canonical_prefix(true)
-                .and_then(|_| self.runtime.materialize_gpu_textures(address, size)),
+                .materialize_canonical_prefix(!self.runtime.experiment_c_texture_fence_policy())
+                .and_then(|_| self.runtime.materialize_gpu_textures(*address, *size)),
             Scope::CpuPrefix => self.runtime.materialize_canonical_prefix(false),
+            Scope::CpuRanges(ranges) => {
+                self.runtime
+                    .materialize_canonical_prefix(false)
+                    .and_then(|_| {
+                        ranges.iter().try_for_each(|&(address, size)| {
+                            self.runtime.materialize_cpu_textures(address, size)
+                        })
+                    })
+            }
         }))
         .unwrap_or_else(|_| {
             Err(Error::Unsupported(
@@ -58,14 +68,30 @@ impl Runtime {
         self.ensure_replay_healthy()?;
         // The live reservation excludes newer overlapping GPU producers. This
         // check is valid even when another renderer loan is waiting for it.
-        if self.cpu_access_ready(access)? {
+        let ready = self.cpu_access_ready(access)?;
+        let experiment = self.experiment_c_texture_fence_policy();
+        if ready && !experiment {
             return Ok(CpuVisibilityAdmission::Ready);
         }
         if self.replay_in_flight() || self.completion_pending() {
             return Ok(CpuVisibilityAdmission::Busy);
         }
+        let scope = if experiment {
+            let ranges = self.cpu_access_ranges(access)?;
+            let renderer = self.renderer.as_ref().ok_or(Error::Argument)?;
+            let mut dirty = false;
+            for &(address, size) in &ranges {
+                dirty |= renderer.has_dirty_texture_cpu_address(address, size)?;
+            }
+            if ready && !dirty {
+                return Ok(CpuVisibilityAdmission::Ready);
+            }
+            Scope::CpuRanges(ranges)
+        } else {
+            Scope::CpuPrefix
+        };
         Ok(CpuVisibilityAdmission::Work(
-            self.loan_visibility_work(Scope::CpuPrefix)?,
+            self.loan_visibility_work(scope)?,
         ))
     }
 

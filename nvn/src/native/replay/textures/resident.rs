@@ -1,9 +1,24 @@
 //! GPU owners survive recording loans. CPU-visible images are snapshotted at
-//! release and committed before guest readiness; device-only images may stay
-//! resident until an actual canonical consumer. Native CPU access obeys fences.
+//! release and committed before guest readiness by default. The opt-in C fence
+//! policy leaves large mapped images GPU-owned until a real canonical consumer;
+//! native raw CPU loads of those images are an explicit experimental risk.
 use super::*;
 use crate::native::virtual_pool::Span;
 use std::sync::atomic::{AtomicU32, Ordering};
+
+fn c_texture_fence_policy() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let enabled = std::env::var("ZELDA_EXPERIMENT_C_TEXTURE_FENCE_POLICY")
+            .is_ok_and(|value| value == "1");
+        if enabled {
+            eprintln!(
+                "nvn: EXPERIMENT C texture fence policy: only mapped targets <=65536 bytes snapshot at ordinary release; larger targets retain GPU ownership until materialized; unhooked native CPU reads may see stale bytes"
+            );
+        }
+        enabled
+    })
+}
 
 fn eager(reason: u32, explanation: &str) {
     static REPORTED: AtomicU32 = AtomicU32::new(0);
@@ -36,6 +51,25 @@ impl Executor {
     pub(in crate::native) fn has_dirty_textures(&self) -> bool {
         self.dirty_textures().next().is_some()
     }
+    pub(in crate::native) fn has_dirty_texture_cpu_address(
+        &self,
+        address: u64,
+        size: u64,
+    ) -> Result<bool, Error> {
+        if size == 0 {
+            return Ok(false);
+        }
+        address.checked_add(size).ok_or(Error::Argument)?;
+        Ok(self.texture_residents.iter().any(|serial| {
+            self.textures[serial].resident.as_ref().is_some_and(|r| {
+                !r.dirty.is_empty()
+                    && r.backing
+                        .cpu_address
+                        .is_some_and(|base| overlaps(address, size, base, r.backing.size))
+            })
+        }))
+    }
+
     pub(in crate::native) fn materialize_texture_address(
         &mut self,
         runtime: &Runtime,
@@ -73,6 +107,7 @@ impl Executor {
             let resident = self.textures[&serial].resident.as_ref().unwrap();
             if resident.backing.cpu_address.is_some() {
                 if resident.unsnapshotted {
+                    self.cpu_materialization_required = true;
                     return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
                 }
                 if let Some(epoch) = runtime.previous_span_epoch(&[resident.backing])? {
@@ -270,13 +305,23 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
     ) -> Result<(), Error> {
+        // Match vk_texture_write_back_small's default allocation-size policy,
+        // not a claim that large targets cannot be read by native guest code.
+        // A replay consumer that blocked for canonical bytes must bypass the
+        // heuristic. CPU visibility loans materialize their actual range after
+        // publishing this prefix; a prefix alone does not make large images
+        // canonical. Never skip the image needed to resume a replay consumer.
+        let small_only = c_texture_fence_policy() && !self.cpu_materialization_required;
         let owners: Vec<_> = self
             .texture_residents
             .iter()
             .copied()
             .filter(|serial| {
                 self.textures[serial].resident.as_ref().is_some_and(|r| {
-                    r.backing.cpu_address.is_some() && r.unsnapshotted && !r.dirty.is_empty()
+                    r.backing.cpu_address.is_some()
+                        && r.unsnapshotted
+                        && !r.dirty.is_empty()
+                        && (!small_only || r.backing.size <= 64 * 1024)
                 })
             })
             .collect();
@@ -469,6 +514,11 @@ impl Executor {
 }
 
 impl Runtime {
+    /// Opt-in C-sized fence writeback experiment; not a CPU coherency promise.
+    pub fn experiment_c_texture_fence_policy(&self) -> bool {
+        c_texture_fence_policy()
+    }
+
     pub(in crate::native) fn submit_replay_prefix(
         &mut self,
         progress: &super::super::ReplayProgress,
@@ -500,6 +550,44 @@ impl Runtime {
         }
         if let Some(mut renderer) = self.renderer.take() {
             let result = renderer.materialize_texture_address(self, address, size);
+            self.renderer = Some(renderer);
+            result?;
+        }
+        Ok(())
+    }
+
+    /// CPU reservations may cross pools or cover bytes outside any GPU mapping.
+    pub(in crate::native) fn materialize_cpu_textures(
+        &mut self,
+        address: u64,
+        size: u64,
+    ) -> Result<(), Error> {
+        if self.replay_in_flight() {
+            return Err(Error::Unsupported(
+                "texture materialization requires renderer admission".into(),
+            ));
+        }
+        if size == 0 {
+            return Ok(());
+        }
+        address.checked_add(size).ok_or(Error::Argument)?;
+        if let Some(mut renderer) = self.renderer.take() {
+            let owners: Vec<_> = renderer
+                .texture_residents
+                .iter()
+                .copied()
+                .filter(|serial| {
+                    renderer.textures[serial].resident.as_ref().is_some_and(|r| {
+                        !r.dirty.is_empty()
+                            && r.backing
+                                .cpu_address
+                                .is_some_and(|base| overlaps(address, size, base, r.backing.size))
+                    })
+                })
+                .collect();
+            let result = owners
+                .into_iter()
+                .try_for_each(|serial| renderer.materialize_texture(self, serial));
             self.renderer = Some(renderer);
             result?;
         }
