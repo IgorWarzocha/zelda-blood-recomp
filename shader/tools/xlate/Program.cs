@@ -418,7 +418,15 @@ static class SwshXlate
                 if (nativeMatrix && (job["max_shared_memory"] is not JsonValue maxShared ||
                     !maxShared.TryGetValue<int>(out int limit) || totalShared > limit))
                     throw new InvalidDataException("Native cooperative matrix exceeds or lacks the host shared-memory limit");
-                byte[] spirv = nativeMatrix ? OptimizeNativeMatrix(p.BinaryCode, outDir) : p.BinaryCode;
+                bool optimizeNativeCompute = (string)job["stage"] == "cs" && acc.QueryNativeRegisterBanks();
+                byte[] spirv = p.BinaryCode;
+                if (nativeMatrix || optimizeNativeCompute)
+                {
+                    spirv = OptimizeNativeSpirv(spirv, outDir, nativeMatrix);
+                    string diagnostic = $"SPIR-V optimization {key} ({(nativeMatrix ? "matrix SSA+DCE" : "native compute -O")}): {p.BinaryCode.Length / 4} -> {spirv.Length / 4} words";
+                    acc.Notes.Add(diagnostic);
+                    Console.Error.WriteLine(diagnostic);
+                }
                 if (nativeMatrix && !HasSpirvCapability(spirv, 6022))
                     throw new InvalidDataException("SPIR-V optimization removed native cooperative matrix capability");
                 File.WriteAllBytes(Path.Combine(outDir, key + ".spv"), spirv);
@@ -530,7 +538,7 @@ static class SwshXlate
                 throw new InvalidDataException($"spirv-opt at {path} differs from the translator build: expected {SpirvOptBuild.Hash}, got {hash}");
             return path;
         }
-        throw new FileNotFoundException("spirv-opt required for native cooperative matrix shaders");
+        throw new FileNotFoundException("spirv-opt required for native compute and cooperative matrix shaders");
     });
 
     static void RunSpirvOpt(params string[] args)
@@ -545,16 +553,24 @@ static class SwshXlate
         if (process.ExitCode != 0) throw new InvalidDataException($"spirv-opt exited {process.ExitCode}: {stderr.Trim()}");
     }
 
-    static byte[] OptimizeNativeMatrix(byte[] spirv, string outDir)
+    static byte[] OptimizeNativeSpirv(byte[] spirv, string outDir, bool nativeMatrix)
     {
         string prefix = Path.Combine(outDir, ".spirv-opt-" + Guid.NewGuid().ToString("N"));
         string input = prefix + ".in", output = prefix + ".out";
         try
         {
-            // Promote local scratch to SSA before RADV clones per-variable state through
-            // structured control flow. Keep calls and native matrix operations intact.
             File.WriteAllBytes(input, spirv);
-            RunSpirvOpt("--ssa-rewrite", "--eliminate-dead-code-aggressive", input, "-o", output);
+            if (nativeMatrix)
+            {
+                // Keep the matrix path's calls and native operations intact.
+                RunSpirvOpt("--ssa-rewrite", "--eliminate-dead-code-aggressive", input, "-o", output);
+            }
+            else
+            {
+                // Inline register-bank helpers, scalarize locals and promote them to SSA
+                // before the driver sees thousands of Function variables and calls.
+                RunSpirvOpt("-O", input, "-o", output);
+            }
             return File.ReadAllBytes(output);
         }
         finally
