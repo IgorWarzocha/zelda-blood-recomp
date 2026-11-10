@@ -165,7 +165,7 @@ impl Executor {
             serial,
             view: Some(selected),
         };
-        self.resolve_texture_view(runtime, prepared, false, true)?;
+        let _ = self.resolve_texture_view(runtime, prepared, false, true)?;
         let image = self.textures[&serial.value()].id;
         let copy = v::BufferImageCopy::default()
             .image_subresource(
