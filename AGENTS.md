@@ -6,6 +6,9 @@ compiling and occupying more cores or memory are not performance acceptance.
   do not substitute tiny safe optimisations for making the game playable.
   Implement meaningful runnable increments, build, run the game, then keep,
   change or revert. No reviewer agents or review cycles unless Igor asks.
+- Promote demonstrated significant real-game improvements to the normal path;
+  remove their experimental switches and labels, retaining necessary visible
+  capability fallbacks. Do not leave proven gains opt-in.
 - Optimise for playable frame rate and responsiveness, not minimum RAM/VRAM
   use. Spend available memory and concurrency when they improve the game.
   State experimental coherency risks; do not require universal proof before

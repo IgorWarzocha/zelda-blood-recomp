@@ -1,22 +1,7 @@
-//! Default-off experiment: shaders and native guest code use the same pages.
+//! Eligible GPU buffers share pinned canonical pages with native guest code.
 use super::{Error, Runtime};
 use crate::native::virtual_pool::Span;
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicU32, Ordering},
-};
-
-fn enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        let enabled = std::env::var("ZELDA_EXPERIMENT_CANONICAL_HOST_POOLS")
-            .is_ok_and(|value| value == "1");
-        if enabled {
-            eprintln!("nvn: EXPERIMENT canonical imported host pools: GPU and native CPU share pinned guest pages; CPU/GPU exclusion relies on guest fences and existing writer admission, not CPU-write-watch proofs; watched-page driver import topology is experimental");
-        }
-        enabled
-    })
-}
+use std::sync::atomic::{AtomicU32, Ordering};
 
 fn fallback(reason: u32, message: &str) -> bool {
     static REPORTED: AtomicU32 = AtomicU32::new(0);
@@ -32,9 +17,8 @@ pub(super) fn import(
     id: u64,
     span: Span,
 ) -> Result<bool, Error> {
-    if !enabled() {
-        return Ok(false);
-    }
+    // Guest fences and writer admission provide CPU/GPU exclusion. The pin
+    // protects mapping lifetime; it is not a CPU-write-watch ownership proof.
     let span = runtime
         .pool_catalog()?
         .storage_span(span.serial, 0, span.storage_size)?;

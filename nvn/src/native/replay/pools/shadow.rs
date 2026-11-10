@@ -1,5 +1,5 @@
 //! Separate coherent GPU storage, canonical ownership, and CPU publication.
-//! The explicit canonical-host experiment bypasses shadow byte storage only.
+//! Imported canonical host buffers bypass shadow byte storage only.
 mod completion;
 mod publication;
 mod writers;
