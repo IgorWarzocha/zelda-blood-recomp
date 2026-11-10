@@ -10,6 +10,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -161,8 +162,14 @@ def main():
         if len(samples) > 1 and samples[-1][0] > samples[0][0]:
             fps = (samples[-1][1] - samples[0][1]) * 1e6 / (samples[-1][0] - samples[0][0])
             print(f"Sustained movie cadence: {fps:.3f} frames/s (NOT gameplay FPS)")
-    print(f"Exit {proc.returncode}; inspect artifacts for load/crash outcome: {out}")
+    debugger = (out / "gdb.txt").read_text() if args.mode == "load" else ""
+    fault = re.search(r'received signal (SIG\w+)', debugger)
+    outcome = "crash: " + fault[1] if fault else "run ended; gameplay acceptance not established"
+    (out / "result.json").write_text(json.dumps(dict(
+        runner_exit=proc.returncode, outcome=outcome, gameplay_verified=False), indent=2))
+    print(f"{outcome}; runner exit {proc.returncode}; artifacts: {out}")
+    return 1 if fault else (0 if proc.returncode in (0, 124) else proc.returncode)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
