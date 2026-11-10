@@ -204,24 +204,15 @@ impl vk::BufferPublication for Shadow {
             .map(|writer| writer.range.clone())
             .collect();
         union(&mut blocked);
-        let mut copies = Vec::new();
-        for range in touched {
-            let mut lo = range.start;
-            for owner in blocked
-                .iter()
-                .filter(|owner| owner.start < range.end && range.start < owner.end)
-            {
-                let hi = owner.start.min(range.end);
-                if lo < hi {
-                    copies.push((host, lo as u64, (hi - lo) as u64));
-                }
-                lo = lo.max(owner.end).min(range.end);
-            }
-            if lo < range.end {
-                copies.push((host, lo as u64, (range.end - lo) as u64));
-            }
-        }
-        Ok(copies)
+        self.mirror_copies(&mut state, host, touched, &blocked)
+            .map_err(|error| {
+                state.faulted = true;
+                eprintln!(
+                    "nvn: VRAM input preparation failed for pool {}: {error:?}",
+                    self.span.serial
+                );
+                vk::Error::Memory
+            })
     }
     fn submitted(&self, batch: vk::SubmittedBatch) -> Result<(), vk::Error> {
         let mut state = self.state.lock().map_err(|_| vk::Error::Device)?;

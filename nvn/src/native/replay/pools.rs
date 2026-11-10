@@ -65,6 +65,10 @@ impl Executor {
             self.pools.insert(span.serial, Pool { id, shadow: source });
         }
         let pool = &self.pools[&span.serial];
+        // Alias/materialization dependencies above have made canonical bytes
+        // current. A different wrapper/image can mutate them without a CPU
+        // store, so native CPU stamps alone cannot prove mirror residency.
+        pool.shadow.observe_mirror_version(runtime)?;
         Ok((pool.id, span.offset, span.size))
     }
 

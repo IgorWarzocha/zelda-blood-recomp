@@ -1,6 +1,7 @@
 //! Separate coherent GPU storage, canonical ownership, and CPU publication.
 //! Imported canonical host buffers bypass shadow byte storage only.
 mod completion;
+mod mirror;
 mod publication;
 mod writers;
 use super::{Error, Runtime};
@@ -28,6 +29,7 @@ struct Publication {
 }
 
 struct State {
+    mirror: mirror::Mirror,
     pages: BTreeMap<usize, Baseline>,
     touched: Vec<Range<usize>>,
     writers: Vec<Writer>,
@@ -94,6 +96,7 @@ impl Shadow {
             canonical_host,
             backing,
             state: Mutex::new(State {
+                mirror: mirror::Mirror::default(),
                 pages: BTreeMap::new(),
                 touched: Vec::new(),
                 writers: Vec::new(),

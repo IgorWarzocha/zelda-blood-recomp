@@ -17,6 +17,13 @@ impl Shadow {
             if !self.canonical {
                 return Err(Error::Argument);
             }
+            if self.canonical_host.is_some() {
+                // Other canonical aliases publish outside this mirror. First
+                // discard their stale proof, then acknowledge only our own
+                // already-resident VRAM output below. Never refresh CPU stamps
+                // here: doing so could hide same-value/ABA guest stores.
+                self.reconcile_mirror_version(runtime, &mut state)?;
+            }
             let range = state
                 .publications
                 .get(&writer)
@@ -42,6 +49,9 @@ impl Shadow {
                 self.span.serial,
                 &[(range.start as u64, range.len() as u64)],
             )?;
+            if self.canonical_host.is_some() {
+                self.advance_mirror_version(runtime, &mut state)?;
+            }
             state.writers.retain(|w| w.publication != Some(writer));
             state.publications.remove(&writer);
             Ok(())
