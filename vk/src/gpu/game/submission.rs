@@ -16,6 +16,7 @@ pub(super) struct DeviceLifetime {
     accepted: AtomicU64,
     pub owner: u64,
     pub idle_proven: AtomicBool,
+    pub(super) buffer_pool: Mutex<super::buffer_pool::BufferPool>,
 }
 impl DeviceLifetime {
     pub fn new(
@@ -33,6 +34,7 @@ impl DeviceLifetime {
             accepted: AtomicU64::new(0),
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             idle_proven: AtomicBool::new(false),
+            buffer_pool: Mutex::new(Default::default()),
         }
     }
     pub fn destroy_surface(&self) {
@@ -53,6 +55,10 @@ impl Drop for DeviceLifetime {
         {
             return;
         }
+        self.buffer_pool
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .destroy(&self.logical.device);
         self.timeline.destroy(&self.logical.device);
         self.logical.destroy();
         self.destroy_surface();

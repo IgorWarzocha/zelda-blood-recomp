@@ -1,5 +1,6 @@
 //! Persistent guest compute resources on the selected discrete RADV device.
 //! There is no embedded shader, synthetic output, or owned desktop window.
+mod buffer_pool;
 mod buffer_publication;
 mod buffer_readback;
 mod buffer_transfer;
@@ -228,18 +229,7 @@ impl GameRenderer {
         if size == 0 || self.buffers.contains_key(&id) {
             return Err(Error::Memory);
         }
-        let buffer = Buffer::device_local(
-            &self.logical.device,
-            &self.adapter.memory,
-            size,
-            vk::BufferUsageFlags::UNIFORM_BUFFER
-                | vk::BufferUsageFlags::STORAGE_BUFFER
-                | vk::BufferUsageFlags::TRANSFER_SRC
-                | vk::BufferUsageFlags::TRANSFER_DST
-                | vk::BufferUsageFlags::INDIRECT_BUFFER
-                | vk::BufferUsageFlags::VERTEX_BUFFER
-                | vk::BufferUsageFlags::INDEX_BUFFER,
-        )?;
+        let buffer = self.pooled_buffer(buffer_pool::Kind::Device, size)?;
         self.buffers.insert(id, buffer);
         Ok(())
     }
@@ -302,11 +292,7 @@ impl GameRenderer {
         // VkBufferCopy is byte-granular. Unlike vkCmdUpdateBuffer or image
         // copies, partial words and allocation tails need no CPU wait.
         let target = target.buffer;
-        let staging = Buffer::upload_staging(
-            &self.logical.device,
-            &self.adapter.memory,
-            bytes.len() as u64,
-        )?;
+        let staging = self.pooled_buffer(buffer_pool::Kind::Upload, bytes.len() as u64)?;
         let result = (|| {
             staging.upload(&self.logical.device, 0, bytes)?;
             let command = self.begin_graphics()?;
@@ -324,7 +310,7 @@ impl GameRenderer {
             graphics::command::memory_barrier(&self.logical.device, command);
             self.finish_graphics()
         })();
-        self.defer_release(move |device| staging.destroy(device));
+        self.defer_buffer_recycle(buffer_pool::Kind::Upload, staging);
         if result.is_ok() {
             self.note_buffer_ranges([(id, offset, bytes.len() as u64)])?;
         }
@@ -353,8 +339,9 @@ impl GameRenderer {
         let buffer = self.buffers.remove(&id).ok_or(Error::Missing)?;
         let source = self.buffer_publications.remove(&id);
         self.forget_buffer_use(id);
-        self.defer_release(move |device| {
-            buffer.destroy(device);
+        let lifetime = self.lifetime.clone();
+        self.defer_release(move |_| {
+            lifetime.recycle_buffer(buffer_pool::Kind::Device, buffer);
             drop(source);
         });
         Ok(())

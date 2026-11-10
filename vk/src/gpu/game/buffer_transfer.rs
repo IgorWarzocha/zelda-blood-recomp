@@ -1,4 +1,5 @@
 //! Queue-ordered resident buffer operations. No canonical CPU intermediate.
+use super::buffer_pool::Kind;
 use super::{GameRenderer, graphics::command::memory_barrier};
 use crate::Error;
 use ash::vk;
@@ -55,12 +56,7 @@ impl GameRenderer {
         let overlap =
             source == target && src_offset < dst_offset + size && dst_offset < src_offset + size;
         let scratch = if overlap {
-            Some(super::super::buffer::Buffer::device_local(
-                &self.logical.device,
-                &self.adapter.memory,
-                size,
-                vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST,
-            )?)
+            Some(self.pooled_buffer(Kind::Transfer, size)?)
         } else {
             None
         };
@@ -101,7 +97,7 @@ impl GameRenderer {
             self.finish_graphics()
         })();
         if let Some(scratch) = scratch {
-            self.defer_release(move |device| scratch.destroy(device));
+            self.defer_buffer_recycle(Kind::Transfer, scratch);
         }
         result
     }
@@ -114,7 +110,13 @@ impl GameRenderer {
 
     /// Maxwell buffer clears are word fills. Misaligned byte clears must not
     /// silently become a different Vulkan operation.
-    pub fn fill_buffer(&mut self, id: u64, offset: u64, size: u64, value: u32) -> Result<(), Error> {
+    pub fn fill_buffer(
+        &mut self,
+        id: u64,
+        offset: u64,
+        size: u64,
+        value: u32,
+    ) -> Result<(), Error> {
         let target = self.transfer_buffer(id, offset, size)?;
         if offset % 4 != 0 || size % 4 != 0 {
             return Err(Error::Unsupported);
@@ -125,7 +127,11 @@ impl GameRenderer {
         let command = self.begin_graphics()?;
         self.note_buffer_ranges([(id, offset, size)])?;
         memory_barrier(&self.logical.device, command);
-        unsafe { self.logical.device.cmd_fill_buffer(command, target, offset, size, value) };
+        unsafe {
+            self.logical
+                .device
+                .cmd_fill_buffer(command, target, offset, size, value)
+        };
         transfer_write_barrier(&self.logical.device, command);
         self.finish_graphics()
     }

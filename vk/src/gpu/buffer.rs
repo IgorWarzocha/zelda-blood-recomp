@@ -9,6 +9,8 @@ pub(super) struct Buffer {
     pub(super) buffer: vk::Buffer,
     pub(super) memory: vk::DeviceMemory,
     pub(super) size: vk::DeviceSize,
+    pub(super) capacity: vk::DeviceSize,
+    pub(super) allocation_size: vk::DeviceSize,
     host_access: bool,
     // Released only after destroy has freed both Vulkan handles.
     imported: Option<::memory::PinnedHostRange>,
@@ -22,7 +24,11 @@ impl Buffer {
         usage: vk::BufferUsageFlags,
     ) -> Result<Self, Error> {
         Self::create(
-            device, props, size, usage, vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            device,
+            props,
+            size,
+            usage,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
         )
     }
 
@@ -87,7 +93,12 @@ impl Buffer {
         let buffer = unsafe { device.create_buffer(&info, None) }.map_err(buffer_err)?;
         let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
         let memory = match memory::allocate_preferred(
-            device, props, requirements, flags, preferred, "buffer",
+            device,
+            props,
+            requirements,
+            flags,
+            preferred,
+            "buffer",
         ) {
             Ok(memory) => memory,
             Err(err) => {
@@ -107,6 +118,8 @@ impl Buffer {
             buffer,
             memory,
             size,
+            capacity: size,
+            allocation_size: requirements.size,
             host_access: flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE),
             imported: None,
         })
@@ -207,6 +220,8 @@ impl Buffer {
             buffer,
             memory,
             size,
+            capacity: size,
+            allocation_size: size,
             host_access: true,
             imported: Some(range),
         })
@@ -322,6 +337,10 @@ impl Buffer {
         };
         unsafe { device.unmap_memory(self.memory) };
         Ok(())
+    }
+
+    pub(super) fn is_imported(&self) -> bool {
+        self.imported.is_some()
     }
 
     pub(super) fn destroy(&self, device: &ash::Device) {

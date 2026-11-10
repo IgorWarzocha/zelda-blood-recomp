@@ -1,4 +1,5 @@
 use super::super::super::super::buffer::Buffer;
+use super::super::super::buffer_pool::Kind;
 use super::super::super::submission::{Completed, DeviceLifetime, Submitted};
 use super::super::super::{Recorded, SubmittedBatch};
 use super::super::{command, texture, upload};
@@ -19,7 +20,9 @@ impl Drop for ReadbackStorage {
             .unwrap_or_else(|p| p.into_inner())
             .take()
         {
-            buffer.destroy(&self.lifetime.logical.device);
+            // Keep the completion owner's Arc and every CPU ticket out of the
+            // cache until their final drop, just like buffer snapshots.
+            self.lifetime.recycle_buffer(Kind::Readback, buffer);
         }
     }
 }
@@ -262,11 +265,7 @@ impl GameRenderer {
         if total > maintenance4.max_buffer_size || total > maintenance3.max_memory_allocation_size {
             return Err(Error::Memory);
         }
-        let staging = Buffer::readback(
-            &self.logical.device,
-            &self.adapter.memory,
-            total,
-        )?;
+        let staging = self.pooled_buffer(Kind::Readback, total)?;
         let result = (|| {
             let buffer = self.begin_graphics()?;
             command::memory_barrier(&self.logical.device, buffer);

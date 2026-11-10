@@ -1,5 +1,6 @@
 //! Immutable buffer snapshots, owned by a recording until real completion.
 use super::super::buffer::Buffer;
+use super::buffer_pool::Kind;
 use super::submission::{Completed, DeviceLifetime, Submitted};
 use super::{GameRenderer, Recorded, SubmittedBatch};
 use crate::Error;
@@ -18,7 +19,9 @@ impl Drop for Storage {
             .unwrap_or_else(|p| p.into_inner())
             .take()
         {
-            buffer.destroy(&self.lifetime.logical.device);
+            // The recording's deferred-release Arc survives real completion;
+            // CPU tickets survive it as needed. Only their final drop recycles.
+            self.lifetime.recycle_buffer(Kind::Readback, buffer);
         }
     }
 }
@@ -150,7 +153,7 @@ impl GameRenderer {
             eprintln!("vk: buffer snapshot {total} bytes exceeds the 256 MiB operation budget");
             return Err(Error::Memory);
         }
-        let staging = Buffer::readback(&self.logical.device, &self.adapter.memory, total)?;
+        let staging = self.pooled_buffer(Kind::Readback, total)?;
         let result = (|| {
             let command = self.recording_command()?;
             super::graphics::command::memory_barrier(&self.logical.device, command);

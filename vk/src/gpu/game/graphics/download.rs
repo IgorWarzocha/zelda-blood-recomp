@@ -1,4 +1,5 @@
 use super::super::GameRenderer;
+use super::super::buffer_pool::Kind;
 use crate::Error;
 use ash::vk;
 
@@ -40,11 +41,7 @@ impl GameRenderer {
         let copy_size = end - offset;
         usize::try_from(copy_size).map_err(|_| Error::Memory)?;
         let source = buffer.buffer;
-        let staging = super::super::super::buffer::Buffer::readback(
-            &self.logical.device,
-            &self.adapter.memory,
-            copy_size,
-        )?;
+        let staging = self.pooled_buffer(Kind::Readback, copy_size)?;
         let result = (|| {
             let command = self.begin_graphics()?;
             super::command::memory_barrier(&self.logical.device, command);
@@ -65,7 +62,7 @@ impl GameRenderer {
         })();
         // An error can leave the copy recorded but not submitted. Retain by
         // its real recording/submitted owner, not merely by fault status.
-        self.defer_release(move |device| staging.destroy(device));
+        self.defer_buffer_recycle(Kind::Readback, staging);
         result
     }
 
