@@ -1,5 +1,6 @@
 //! An owned lifetime token for external devices using canonical guest pages.
 use super::AddressSpace;
+use crate::host::HostMap;
 use crate::{Error, GuestAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -53,15 +54,40 @@ impl PinnedHostRange {
         if offset.checked_add(size).is_none_or(|end| end > self.size) {
             return Err(failure("pinned range bounds", self.address, size));
         }
-        Ok(GuestAddr::new(self.address + offset))
+        let address = self
+            .address
+            .checked_add(offset)
+            .ok_or_else(|| failure("pinned range address overflow", self.address, size))?;
+        Ok(GuestAddr::new(address))
     }
 
     /// Fault-safe CPU observation; this does not form a Rust view of guest RAM.
     pub fn read(&self, offset: u64, size: u64) -> Result<Vec<u8>, Error> {
-        let addr = self.at(offset, size)?;
+        self.at(offset, size)?;
         let mut bytes = vec![0; usize::try_from(size).map_err(|_| Error::TooLarge { size })?];
-        self.lock()?.read(addr, &mut bytes)?;
+        self.read_into(offset, &mut bytes)?;
         Ok(bytes)
+    }
+
+    /// Fault-safe bounded copy without locking the address space.
+    ///
+    /// The live pin prevents decommit, unmap and removal of read permission;
+    /// its Arc keeps the reservation alive. Borrowing this token keeps that
+    /// proof valid through the copy, so no mutable HostMap metadata is read.
+    /// process_vm_readv avoids a Rust reference to concurrently written guest
+    /// RAM. This is not a coherent snapshot or synchronization with writers.
+    /// A failed copy may leave a prefix in `out`.
+    pub fn read_into(&self, offset: u64, out: &mut [u8]) -> Result<(), Error> {
+        let size = out.len() as u64;
+        let addr = self.at(offset, size)?;
+        if HostMap::read(addr.get(), out) {
+            Ok(())
+        } else {
+            Err(Error::Unreadable {
+                addr: addr.get(),
+                size,
+            })
+        }
     }
 
     pub fn write(&self, offset: u64, bytes: &[u8]) -> Result<(), Error> {
