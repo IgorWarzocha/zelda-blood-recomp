@@ -3,13 +3,6 @@ use super::{Error, Runtime};
 use crate::native::virtual_pool::Span;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-pub(super) fn vram_experiment() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var("ZELDA_EXPERIMENT_VRAM_CANONICAL_POOLS").as_deref() == Ok("1")
-    })
-}
-
 fn fallback(reason: u32, message: &str) -> bool {
     static REPORTED: AtomicU32 = AtomicU32::new(0);
     if REPORTED.fetch_or(reason, Ordering::Relaxed) & reason == 0 {
@@ -59,14 +52,7 @@ pub(super) fn import(
     match gpu.import_host_buffer(id, pin) {
         Ok(()) => {
             static REPORT: std::sync::Once = std::sync::Once::new();
-            REPORT.call_once(|| {
-                let path = if vram_experiment() {
-                    "EXPERIMENT VRAM working buffer; canonical GPU DMA, no CPU upload/readback/merge"
-                } else {
-                    "no shadow upload/readback"
-                };
-                eprintln!("nvn: canonical host pool imported: serial={} base={base:#x} size={:#x}; {path}", span.serial, span.size);
-            });
+            REPORT.call_once(|| eprintln!("nvn: canonical host pool imported: serial={} base={base:#x} size={:#x}; no shadow upload/readback", span.serial, span.size));
             Ok(true)
         }
         Err(vk::Error::Device) => Err(Error::Renderer(vk::Error::Device)),

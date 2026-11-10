@@ -1,7 +1,6 @@
 //! Separate coherent GPU storage, canonical ownership, and CPU publication.
 //! Imported canonical host buffers bypass shadow byte storage only.
 mod completion;
-mod mirror;
 mod publication;
 mod writers;
 use super::{Error, Runtime};
@@ -29,7 +28,6 @@ struct Publication {
 }
 
 struct State {
-    mirror: mirror::Mirror,
     pages: BTreeMap<usize, Baseline>,
     touched: Vec<Range<usize>>,
     writers: Vec<Writer>,
@@ -50,7 +48,6 @@ struct Baseline {
 pub(in crate::native::replay) struct Shadow {
     pub span: Span,
     pub(super) canonical: bool,
-    pub(super) canonical_host: Option<u64>,
     backing: BackingLease,
     state: Mutex<State>,
 }
@@ -79,12 +76,7 @@ pub(super) fn union(ranges: &mut Vec<Range<usize>>) {
 }
 
 impl Shadow {
-    pub(super) fn new(
-        runtime: &Runtime,
-        span: Span,
-        canonical: bool,
-        canonical_host: Option<u64>,
-    ) -> Result<Arc<Self>, Error> {
+    pub(super) fn new(runtime: &Runtime, span: Span, canonical: bool) -> Result<Arc<Self>, Error> {
         let span = runtime
             .pool_catalog()?
             .storage_span(span.serial, 0, span.storage_size)?;
@@ -93,10 +85,8 @@ impl Shadow {
         Ok(Arc::new(Self {
             span,
             canonical,
-            canonical_host,
             backing,
             state: Mutex::new(State {
-                mirror: mirror::Mirror::default(),
                 pages: BTreeMap::new(),
                 touched: Vec::new(),
                 writers: Vec::new(),

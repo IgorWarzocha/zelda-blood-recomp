@@ -44,17 +44,10 @@ impl Executor {
         // canonical aliases must publish their producer before capturing RAM.
         self.buffer_alias_dependency(runtime, &[span], Some(span.serial))?;
         if !self.pools.contains_key(&span.serial) {
-            let mut id = self.id()?;
+            let id = self.id()?;
             let canonical = canonical::import(runtime, &mut self.gpu, id, span)?;
-            let canonical_host = if canonical && canonical::vram_experiment() {
-                let host = id;
-                id = self.id()?;
-                Some(host)
-            } else {
-                None
-            };
-            let source = Shadow::new(runtime, span, canonical, canonical_host)?;
-            if !canonical || canonical_host.is_some() {
+            let source = Shadow::new(runtime, span, canonical)?;
+            if !canonical {
                 self.gpu
                     .create_buffer(id, span.storage_size)
                     .map_err(Error::Renderer)?;
@@ -65,10 +58,6 @@ impl Executor {
             self.pools.insert(span.serial, Pool { id, shadow: source });
         }
         let pool = &self.pools[&span.serial];
-        // Alias/materialization dependencies above have made canonical bytes
-        // current. A different wrapper/image can mutate them without a CPU
-        // store, so native CPU stamps alone cannot prove mirror residency.
-        pool.shadow.observe_mirror_version(runtime)?;
         Ok((pool.id, span.offset, span.size))
     }
 
@@ -224,25 +213,10 @@ impl Executor {
         &mut self,
         pending: Vec<(u64, Arc<Shadow>, std::ops::Range<usize>)>,
     ) -> Result<(), Error> {
-        // Queue-ordered DMA publishes exact dirty bytes without CPU snapshots
-        // or merging. Both buffers stay owned through actual GPU completion.
-        for (id, shadow, range) in &pending {
-            if let Some(host) = shadow.canonical_host {
-                self.gpu
-                    .copy_buffer(
-                        *id,
-                        range.start as u64,
-                        host,
-                        range.start as u64,
-                        range.len() as u64,
-                    )
-                    .map_err(Error::Renderer)?;
-            }
-        }
         let requests: Vec<_> = pending
             .iter()
-            .map(|(id, shadow, range)| vk::BufferReadback {
-                buffer: shadow.canonical_host.unwrap_or(*id),
+            .map(|(id, _, range)| vk::BufferReadback {
+                buffer: *id,
                 offset: range.start as u64,
                 size: range.len() as u64,
             })
@@ -397,15 +371,7 @@ impl Executor {
                     "shadow pool retired before canonical completion".into(),
                 ));
             }
-            if pool.shadow.canonical_host.is_some() && self.gpu.recording_uses_buffer(pool.id) {
-                // Its pre-body publication still resolves the imported source
-                // ID. Retire the pair on the next boundary after submission.
-                continue;
-            }
             self.gpu.destroy_buffer(pool.id).map_err(Error::Renderer)?;
-            if let Some(host) = pool.shadow.canonical_host {
-                self.gpu.destroy_buffer(host).map_err(Error::Renderer)?;
-            }
             self.pools.remove(&serial);
         }
         Ok(())

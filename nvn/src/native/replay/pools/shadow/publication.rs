@@ -8,9 +8,7 @@ impl Shadow {
             // Queue submission publishes host writes to these coherent imported
             // pages. No snapshots, watch harvesting or RAM-to-itself uploads.
             // Writer/admission and captured-uniform masks remain authoritative.
-            if self.canonical_host.is_none() {
-                state.touched.clear();
-            }
+            state.touched.clear();
             return Ok(Vec::new());
         }
         let mut touched = std::mem::take(&mut state.touched);
@@ -183,36 +181,6 @@ impl vk::BufferPublication for Shadow {
             );
             vk::Error::Memory
         })
-    }
-    fn prepare_gpu_copies(&self, _last: vk::Recorded) -> Result<Vec<(u64, u64, u64)>, vk::Error> {
-        let Some(host) = self.canonical_host else {
-            return Ok(Vec::new());
-        };
-        let mut state = self.state.lock().map_err(|_| vk::Error::Device)?;
-        if state.faulted {
-            return Err(vk::Error::Device);
-        }
-        let mut touched = std::mem::take(&mut state.touched);
-        union(&mut touched);
-        // Earlier submitted producers own these bytes, including frozen
-        // releases not yet applied on the CPU. Never overwrite their VRAM.
-        // This recording's writers still need their original pre-body inputs.
-        let mut blocked = state
-            .writers
-            .iter()
-            .filter(|writer| writer.submitted)
-            .map(|writer| writer.range.clone())
-            .collect();
-        union(&mut blocked);
-        self.mirror_copies(&mut state, host, touched, &blocked)
-            .map_err(|error| {
-                state.faulted = true;
-                eprintln!(
-                    "nvn: VRAM input preparation failed for pool {}: {error:?}",
-                    self.span.serial
-                );
-                vk::Error::Memory
-            })
     }
     fn submitted(&self, batch: vk::SubmittedBatch) -> Result<(), vk::Error> {
         let mut state = self.state.lock().map_err(|_| vk::Error::Device)?;

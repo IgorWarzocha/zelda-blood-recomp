@@ -17,11 +17,6 @@ pub trait BufferPublication: Send + Sync {
     /// an internal flush while resolving other resources cannot consume it.
     fn touch(&self, offset: u64, size: u64) -> Result<(), Error>;
     fn prepare(&self, last: Recorded) -> Result<Vec<BufferUpload>, Error>;
-    /// Direct canonical DMA inputs: (imported source ID, offset, size), using
-    /// the same offset in this publication's destination. No CPU byte snapshot.
-    fn prepare_gpu_copies(&self, _last: Recorded) -> Result<Vec<(u64, u64, u64)>, Error> {
-        Ok(Vec::new())
-    }
     fn submitted(&self, batch: SubmittedBatch) -> Result<(), Error>;
 }
 
@@ -61,7 +56,6 @@ impl GameRenderer {
             .map(|use_| (use_.buffer, use_.size, use_.source.clone()))
             .collect();
         let mut copies = Vec::new();
-        let mut direct = Vec::new();
         let mut bytes = Vec::new();
         for (target, size, source) in sources {
             for upload in source.prepare(last)? {
@@ -89,42 +83,13 @@ impl GameRenderer {
                         .size(copy_size),
                 ));
             }
-            for (id, offset, length) in source.prepare_gpu_copies(last)? {
-                let input = self.buffers.get(&id).ok_or(Error::Missing)?;
-                if !input.is_imported()
-                    || length == 0
-                    || offset
-                        .checked_add(length)
-                        .is_none_or(|end| end > size || end > input.size)
-                    || input.buffer == target
-                {
-                    return Err(Error::Memory);
-                }
-                direct.push((
-                    input.buffer,
-                    target,
-                    vk::BufferCopy::default()
-                        .src_offset(offset)
-                        .dst_offset(offset)
-                        .size(length),
-                ));
-                // The source owns the pin. Include it in the same physical
-                // completion lifetime tracking as every body buffer access.
-                self.note_buffer_uses([id]);
-            }
         }
-        if copies.is_empty() && direct.is_empty() {
+        if copies.is_empty() {
             return Ok(None);
         }
-        let staging = if bytes.is_empty() {
-            None
-        } else {
-            Some(self.pooled_buffer(Kind::Upload, bytes.len() as u64)?)
-        };
+        let staging = self.pooled_buffer(Kind::Upload, bytes.len() as u64)?;
         let result = (|| {
-            if let Some(staging) = &staging {
-                staging.upload(&self.logical.device, 0, &bytes)?;
-            }
+            staging.upload(&self.logical.device, 0, &bytes)?;
             let command = if let Some(command) = self.submissions.free_commands.pop() {
                 command
             } else {
@@ -152,23 +117,11 @@ impl GameRenderer {
                     .map_err(|_| Error::Submit)?;
             }
             super::graphics::command::memory_barrier(&self.logical.device, command);
-            if let Some(staging) = &staging {
-                for (target, region) in copies {
-                    unsafe {
-                        self.logical.device.cmd_copy_buffer(
-                            command,
-                            staging.buffer,
-                            target,
-                            &[region],
-                        );
-                    }
-                }
-            }
-            for (source, target, region) in direct {
+            for (target, region) in copies {
                 unsafe {
                     self.logical
                         .device
-                        .cmd_copy_buffer(command, source, target, &[region]);
+                        .cmd_copy_buffer(command, staging.buffer, target, &[region]);
                 }
             }
             super::graphics::command::memory_barrier(&self.logical.device, command);
@@ -177,9 +130,7 @@ impl GameRenderer {
             Ok(command)
         })();
         // Even a failed submit keeps all source/staging ownership sticky.
-        if let Some(staging) = staging {
-            self.defer_buffer_recycle(Kind::Upload, staging);
-        }
+        self.defer_buffer_recycle(Kind::Upload, staging);
         result.map(Some)
     }
 }
