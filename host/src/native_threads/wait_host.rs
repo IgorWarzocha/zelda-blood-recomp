@@ -55,10 +55,15 @@ impl Workers {
                 .map_err(|detail| BootFault::Kernel { pc: cpu.pc, detail })
         })?;
         let result = (|| {
+            // Admit children once before parking behind them. This continuation
+            // cannot start guest threads while host-away; other continuations
+            // admit their own children in svc::execute. Graphics progress must
+            // not rescan every guest and take the worker-table lock per wake.
+            self.check_stop(cpu.pc)?;
+            self.start_runnable()?;
             loop {
                 let observed = wake.snapshot();
                 self.check_stop(cpu.pc)?;
-                self.start_runnable()?;
                 let guest_deadline = active::with_kernel(|kernel| {
                     kernel
                         .advance_to(self.now())
