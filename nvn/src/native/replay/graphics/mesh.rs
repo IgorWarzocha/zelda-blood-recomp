@@ -111,6 +111,7 @@ impl Executor {
             self.gpu
                 .draw_mesh(&g::MeshPacket {
                     graphics: g::DrawPacket {
+                        indirect: None,
                         pipeline,
                         buffers: &buffers,
                         images: &images,

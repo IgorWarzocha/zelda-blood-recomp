@@ -14,6 +14,7 @@ mod events;
 mod graphics;
 mod graphics_source;
 mod images;
+mod indirect;
 pub(in crate::native) mod pools;
 mod preflight;
 mod present;
@@ -257,18 +258,6 @@ impl Executor {
         ) {
             self.begin_source_observation(runtime);
         }
-        // These operations consume or mutate canonical bytes outside image
-        // resolution / buffer range exposure. Preserve completed image owners
-        // before their existing CPU-side reads, without draining queued jobs.
-        match command {
-            Body::DispatchInd(d) => {
-                self.materialize_texture_address(runtime, d.indirect.value(), 12)?
-            }
-            Body::DrawIdxInd(d) => {
-                self.materialize_texture_address(runtime, d.indirect.value(), 20)?
-            }
-            _ => {}
-        }
         if let Body::BindState(bind) = command {
             if bind.kind == crate::record::BindStateKind::RecordingMode {
                 let mode = u32::from_le_bytes(bind.bytes[..4].try_into().unwrap());
@@ -324,12 +313,7 @@ impl Executor {
                 )?;
             }
             Body::DispatchInd(dispatch) => {
-                let bytes = runtime.gpu_read(dispatch.indirect.value(), 12)?;
-                let mut groups = [0; 3];
-                for (group, bytes) in groups.iter_mut().zip(bytes.chunks_exact(4)) {
-                    *group = u32::from_le_bytes(bytes.try_into().unwrap());
-                }
-                let _step = self.compute(runtime, groups)?;
+                let _step = self.compute_indirect(runtime, dispatch.indirect.value())?;
             }
             Body::PushConst(push) => {
                 let table = usize::try_from(push.table).map_err(|_| Error::Argument)?;

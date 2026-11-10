@@ -11,6 +11,34 @@ impl Executor {
         runtime: &Runtime,
         groups: [u32; 3],
     ) -> Result<ComputeStep, Error> {
+        self.compute_arguments(runtime, groups, None)
+    }
+
+    pub(super) fn compute_indirect(
+        &mut self,
+        runtime: &Runtime,
+        address: u64,
+    ) -> Result<ComputeStep, Error> {
+        if let Some(args) = self.indirect_arguments(runtime, address, 12)? {
+            super::indirect::report("compute", true, "resident-arguments");
+            self.compute_arguments(runtime, [0; 3], Some(args))
+        } else {
+            super::indirect::report("compute", false, "unaligned-or-noncontiguous-arguments");
+            self.materialize_texture_address(runtime, address, 12)?;
+            let bytes = runtime.gpu_read(address, 12)?;
+            let groups = std::array::from_fn(|i| {
+                u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+            });
+            self.compute(runtime, groups)
+        }
+    }
+
+    fn compute_arguments(
+        &mut self,
+        runtime: &Runtime,
+        groups: [u32; 3],
+        indirect: Option<vk::graphics::IndirectBuffer>,
+    ) -> Result<ComputeStep, Error> {
         let cpu_started = self.audit.readback_start();
         let serial = self
             .program
@@ -112,6 +140,39 @@ impl Executor {
                 &mut transients,
             )?;
             let images = self.image_bindings(runtime, &shader)?;
+            // NVN shaders can load launch dimensions from the driver bank as
+            // well as SPIR-V built-ins. Each descriptor owns a fresh transient:
+            // patch only this layout's fields, never NVN2 roots at legacy +0x200.
+            let dimension_offset = if shader.c0.is_some() { 4 } else { 0x200 };
+            for binding in &bindings {
+                if binding.element == 0
+                    && shader
+                        .uniform_buffers
+                        .iter()
+                        .any(|r| r.slot == 0 && u32::from(r.binding) == binding.binding)
+                {
+                    if let Some(args) = indirect {
+                        self.gpu
+                            .copy_buffer(
+                                args.buffer,
+                                args.offset,
+                                binding.buffer,
+                                binding.offset + dimension_offset,
+                                12,
+                            )
+                            .map_err(Error::Renderer)?;
+                    } else {
+                        let bytes: Vec<_> = groups.iter().flat_map(|n| n.to_le_bytes()).collect();
+                        self.gpu
+                            .update_buffer(
+                                binding.buffer,
+                                binding.offset + dimension_offset,
+                                &bytes,
+                            )
+                            .map_err(Error::Renderer)?;
+                    }
+                }
+            }
             if installed_now && std::env::var("ZELDA_GPU_OPERATION_PROFILE").is_ok_and(|v| v == "1")
             {
                 let key: String = shader
@@ -130,11 +191,14 @@ impl Executor {
                 );
             }
             self.buffer_operation_aliases(
-                bindings.iter().map(|b| (b.buffer, b.offset, b.size)),
+                bindings
+                    .iter()
+                    .map(|b| (b.buffer, b.offset, b.size))
+                    .chain(indirect.iter().map(|a| (a.buffer, a.offset, 12))),
                 &written,
             )?;
             let audit = self.audit.begin(id, || {
-                format!("op=dispatch program={serial} groups={groups:?}")
+                format!("op=dispatch program={serial} groups={groups:?} indirect={indirect:?}")
             });
             self.audit.pair_compute(audit.is_some());
             self.audit.bindings(&bindings, &images);
@@ -142,13 +206,18 @@ impl Executor {
             self.audit_shader(runtime, serial, &shader, &stage.control, &stage.code);
             self.audit_compute_image_inputs(runtime, serial, &shader, &images)?;
             if !self.reported_dispatch {
-                eprintln!("nvn: first compute dispatch record pipeline={id}, groups={groups:?}");
+                eprintln!(
+                    "nvn: first compute dispatch record pipeline={id}, groups={groups:?}, indirect={indirect:?}"
+                );
             }
             let physical = self.audit.readback_start();
-            let dispatched = self
-                .gpu
-                .dispatch_resources(id, groups, &bindings, &images)
-                .map_err(Error::Renderer);
+            let dispatched = if let Some(args) = indirect {
+                self.gpu
+                    .dispatch_indirect_resources(id, args, &bindings, &images)
+            } else {
+                self.gpu.dispatch_resources(id, groups, &bindings, &images)
+            }
+            .map_err(Error::Renderer);
             self.audit
                 .phase(audit.and(physical), "dispatch-record", dispatched.is_ok());
             dispatched?;

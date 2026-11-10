@@ -149,6 +149,14 @@ pub struct DrawPacket<'a> {
     pub first: u32,
     pub vertex_offset: i32,
     pub first_instance: u32,
+    /// One VkDrawIndexedIndirectCommand; counts remain GPU-owned.
+    pub indirect: Option<IndirectBuffer>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct IndirectBuffer {
+    pub buffer: u64,
+    pub offset: u64,
 }
 
 #[derive(Clone, Copy)]

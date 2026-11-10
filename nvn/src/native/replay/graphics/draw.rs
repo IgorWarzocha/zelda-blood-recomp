@@ -35,6 +35,7 @@ impl Executor {
         stage_index: &mut Option<usize>,
     ) -> Result<(), Error> {
         let cpu_started = self.audit.readback_start();
+        let mut indirect = None;
         let draw = match body {
             Body::Draw(d) => Draw {
                 primitive: d.primitive,
@@ -55,23 +56,56 @@ impl Executor {
                 index: Some((d.index_buffer.value(), d.index_type)),
             },
             Body::DrawIdxInd(d) => {
-                let bytes = runtime.gpu_read(d.indirect.value(), 20)?;
-                let u = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
                 let (_, stride) = enums::index(d.index_type)?;
-                Draw {
-                    primitive: d.primitive,
-                    count: u(0),
-                    instances: u(4),
-                    first: 0,
-                    base_vertex: u(12) as i32,
-                    first_instance: u(16),
-                    index: Some((
-                        d.index_buffer
-                            .value()
-                            .checked_add(u64::from(u(8)) * stride)
-                            .ok_or(Error::Argument)?,
-                        d.index_type,
-                    )),
+                let index_span = runtime.gpu_contiguous(d.index_buffer.value())?;
+                let reason = if !self.gpu.supports_indirect_first_instance() {
+                    Some("drawIndirectFirstInstance-unavailable")
+                } else if stride == 1 && !self.gpu.supports_uint8_indices() {
+                    Some("uint8-needs-CPU-widening")
+                } else if index_span.offset % stride != 0 || index_span.size < stride {
+                    Some("incompatible-index-mapping")
+                } else {
+                    indirect = self.indirect_arguments(runtime, d.indirect.value(), 20)?;
+                    indirect
+                        .is_none()
+                        .then_some("unaligned-or-noncontiguous-arguments")
+                };
+                if let Some(reason) = reason {
+                    super::super::indirect::report("draw", false, reason);
+                } else {
+                    super::super::indirect::report("draw", true, "resident-arguments");
+                }
+                if indirect.is_some() {
+                    Draw {
+                        primitive: d.primitive,
+                        // Host placeholders only; the hardware consumes all five words.
+                        count: 1,
+                        instances: 1,
+                        first: 0,
+                        base_vertex: 0,
+                        first_instance: 0,
+                        index: Some((d.index_buffer.value(), d.index_type)),
+                    }
+                } else {
+                    self.materialize_texture_address(runtime, d.indirect.value(), 20)?;
+                    let bytes = runtime.gpu_read(d.indirect.value(), 20)?;
+                    let u = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+                    let (_, stride) = enums::index(d.index_type)?;
+                    Draw {
+                        primitive: d.primitive,
+                        count: u(0),
+                        instances: u(4),
+                        first: 0,
+                        base_vertex: u(12) as i32,
+                        first_instance: u(16),
+                        index: Some((
+                            d.index_buffer
+                                .value()
+                                .checked_add(u64::from(u(8)) * stride)
+                                .ok_or(Error::Argument)?,
+                            d.index_type,
+                        )),
+                    }
                 }
             }
             _ => return Err(Error::Argument),
@@ -162,6 +196,28 @@ impl Executor {
                         error
                     })?;
                 for binding in stage_buffers.drain(..) {
+                    // Guest shaders read baseInstance from slot-0 driver bank,
+                    // not just Vulkan's instance fetch. Patch the immutable UBO
+                    // in queue order; never read GPU-produced arguments on CPU.
+                    if let Some(args) = indirect {
+                        if stage
+                            .shader
+                            .uniform_buffers
+                            .iter()
+                            .any(|r| r.slot == 0 && u32::from(r.binding) == binding.binding)
+                            && binding.element == 0
+                        {
+                            self.gpu
+                                .copy_buffer(
+                                    args.buffer,
+                                    args.offset + 16,
+                                    binding.buffer,
+                                    binding.offset + 0x644,
+                                    4,
+                                )
+                                .map_err(Error::Renderer)?;
+                        }
+                    }
                     if binding.binding == 0 {
                         support = Some(binding);
                     } else {
@@ -206,9 +262,15 @@ impl Executor {
                         "NVN custom primitive restart index".into(),
                     ));
                 }
-                let size = u64::from(draw.count)
-                    .checked_mul(stride)
-                    .ok_or(Error::Argument)?;
+                // Without a CPU argument decode, publish the contiguous mapped
+                // tail. firstIndex remains relative to this original binding.
+                let size = if indirect.is_some() {
+                    0
+                } else {
+                    u64::from(draw.count)
+                        .checked_mul(stride)
+                        .ok_or(Error::Argument)?
+                };
                 let (buffer, offset, size) = if stride == 1 && !self.gpu.supports_uint8_indices() {
                     ty = v::IndexType::UINT16;
                     self.materialize_texture_address(runtime, address, size)?;
@@ -251,12 +313,13 @@ impl Executor {
                             .iter()
                             .map(|b| (b.buffer, b.offset, b.size)),
                     )
-                    .chain(index.iter().map(|b| (b.buffer, b.offset, b.size))),
+                    .chain(index.iter().map(|b| (b.buffer, b.offset, b.size)))
+                    .chain(indirect.iter().map(|a| (a.buffer, a.offset, 20))),
                 &written,
             )?;
             let scissor = self.device_scissor(&state, targets.area)?;
             *phase = "draw-input-audit";
-            let audit = self.audit.begin(pipeline, || format!("op=draw programs={:?} primitive={} count={} instances={} first={} base_vertex={} first_instance={} index={:?} area={:?} viewport={viewport:?} scissor={scissor:?} channel_mask={:#x} discard={}", state.programs, draw.primitive, draw.count, draw.instances, draw.first, draw.base_vertex, draw.first_instance, draw.index, targets.area, state.channel_mask, state.discard));
+            let audit = self.audit.begin(pipeline, || format!("op=draw programs={:?} primitive={} count={} instances={} first={} base_vertex={} first_instance={} index={:?} indirect={indirect:?} area={:?} viewport={viewport:?} scissor={scissor:?} channel_mask={:#x} discard={}", state.programs, draw.primitive, draw.count, draw.instances, draw.first, draw.base_vertex, draw.first_instance, draw.index, targets.area, state.channel_mask, state.discard));
             self.audit.bindings(&buffers, &images);
             self.audit_images(runtime, &images);
             if self.audit.enabled() {
@@ -300,7 +363,7 @@ impl Executor {
             }
             if !self.reported_draw {
                 eprintln!(
-                    "nvn: first graphics draw submit pipeline={pipeline}, count={}, instances={}",
+                    "nvn: first graphics draw submit pipeline={pipeline}, count={}, instances={}, indirect={indirect:?}",
                     draw.count, draw.instances
                 );
             }
@@ -309,6 +372,7 @@ impl Executor {
             let drawn = self
                 .gpu
                 .draw(&g::DrawPacket {
+                    indirect,
                     pipeline,
                     buffers: &buffers,
                     images: &images,

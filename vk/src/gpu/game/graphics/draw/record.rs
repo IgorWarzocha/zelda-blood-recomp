@@ -63,14 +63,24 @@ impl GameRenderer {
                     index.offset,
                     index.kind,
                 );
-                device.cmd_draw_indexed(
-                    command,
-                    packet.count,
-                    packet.instances,
-                    packet.first,
-                    packet.vertex_offset,
-                    packet.first_instance,
-                );
+                if let Some(args) = packet.indirect {
+                    device.cmd_draw_indexed_indirect(
+                        command,
+                        self.buffers[&args.buffer].buffer,
+                        args.offset,
+                        1,
+                        20,
+                    );
+                } else {
+                    device.cmd_draw_indexed(
+                        command,
+                        packet.count,
+                        packet.instances,
+                        packet.first,
+                        packet.vertex_offset,
+                        packet.first_instance,
+                    );
+                }
             } else {
                 device.cmd_draw(
                     command,

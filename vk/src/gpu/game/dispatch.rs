@@ -1,4 +1,7 @@
-use super::{BufferBinding, GameRenderer, graphics::ImageBinding};
+use super::{
+    BufferBinding, GameRenderer,
+    graphics::{ImageBinding, IndirectBuffer},
+};
 use crate::Error;
 use ash::vk;
 
@@ -16,6 +19,45 @@ impl GameRenderer {
         &mut self,
         program_id: u64,
         groups: [u32; 3],
+        buffers: &[BufferBinding],
+        images: &[ImageBinding],
+    ) -> Result<(), Error> {
+        self.dispatch_arguments(program_id, groups, None, buffers, images)
+    }
+
+    pub fn dispatch_indirect_resources(
+        &mut self,
+        program_id: u64,
+        args: IndirectBuffer,
+        buffers: &[BufferBinding],
+        images: &[ImageBinding],
+    ) -> Result<(), Error> {
+        self.validate_indirect_buffer(args, 12)?;
+        self.dispatch_arguments(program_id, [0; 3], Some(args), buffers, images)
+    }
+
+    pub(super) fn validate_indirect_buffer(
+        &self,
+        args: IndirectBuffer,
+        size: u64,
+    ) -> Result<(), Error> {
+        let buffer = self.buffers.get(&args.buffer).ok_or(Error::Missing)?;
+        if args.offset % 4 != 0
+            || !args
+                .offset
+                .checked_add(size)
+                .is_some_and(|end| end <= buffer.size)
+        {
+            return Err(Error::Memory);
+        }
+        Ok(())
+    }
+
+    fn dispatch_arguments(
+        &mut self,
+        program_id: u64,
+        groups: [u32; 3],
+        indirect: Option<IndirectBuffer>,
         buffers: &[BufferBinding],
         images: &[ImageBinding],
     ) -> Result<(), Error> {
@@ -38,7 +80,7 @@ impl GameRenderer {
         let declarations = program.bindings.clone();
         let (pool, set) =
             self.resource_descriptors(program.set_layout, &declarations, buffers, images)?;
-        let result = self.record_dispatch(program_id, groups, set);
+        let result = self.record_dispatch(program_id, groups, indirect, set);
         self.defer_release(move |device| unsafe { device.destroy_descriptor_pool(pool, None) });
         result?;
         self.note_buffer_ranges(
@@ -46,6 +88,9 @@ impl GameRenderer {
                 .iter()
                 .map(|binding| (binding.buffer, binding.offset, binding.size)),
         )?;
+        if let Some(args) = indirect {
+            self.note_buffer_ranges([(args.buffer, args.offset, 12)])?;
+        }
         self.compute_written_images(images, &declarations)
     }
 
@@ -53,6 +98,7 @@ impl GameRenderer {
         &mut self,
         id: u64,
         groups: [u32; 3],
+        indirect: Option<IndirectBuffer>,
         set: vk::DescriptorSet,
     ) -> Result<(), Error> {
         let program = self.programs.get(&id).ok_or(Error::Missing)?;
@@ -64,7 +110,7 @@ impl GameRenderer {
         self.counter_begin(command, false, false)?;
         let profile = self.profile_prepare(command, || {
             format!(
-                "kind=dispatch program={id:#x} pipeline={pipeline:?} groups={},{},{}",
+                "kind=dispatch program={id:#x} pipeline={pipeline:?} indirect={indirect:?} groups={},{},{}",
                 groups[0], groups[1], groups[2]
             )
         })?;
@@ -79,7 +125,15 @@ impl GameRenderer {
                 &[],
             );
             self.profile_start(command, &profile);
-            device.cmd_dispatch(command, groups[0], groups[1], groups[2]);
+            if let Some(args) = indirect {
+                device.cmd_dispatch_indirect(
+                    command,
+                    self.buffers[&args.buffer].buffer,
+                    args.offset,
+                );
+            } else {
+                device.cmd_dispatch(command, groups[0], groups[1], groups[2]);
+            }
             self.profile_end(command, profile);
         }
         self.counter_end(command, false, false)?;

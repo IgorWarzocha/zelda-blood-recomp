@@ -59,8 +59,20 @@ impl GameRenderer {
                     Error::Memory,
                     format_args!("index offset_alignment stride={stride}"),
                 );
-                let start = index.offset.checked_add(u64::from(packet.first) * stride);
-                let end = start.and_then(|n| n.checked_add(u64::from(packet.count) * stride));
+                // GPU-owned firstIndex/count cannot be inspected on the CPU.
+                // Validate the published mapped index extent instead.
+                let start = index.offset.checked_add(if packet.indirect.is_some() {
+                    0
+                } else {
+                    u64::from(packet.first) * stride
+                });
+                let end = start.and_then(|n| {
+                    n.checked_add(if packet.indirect.is_some() {
+                        index.size
+                    } else {
+                        u64::from(packet.count) * stride
+                    })
+                });
                 validation.index_range = start.zip(end);
                 validation.require(
                     end.is_some(),
@@ -158,6 +170,7 @@ impl GameRenderer {
             );
             let element = match binding.input_rate {
                 vk::VertexInputRate::VERTEX => max_vertex,
+                vk::VertexInputRate::INSTANCE if packet.indirect.is_some() => None,
                 vk::VertexInputRate::INSTANCE => {
                     Some(u64::from(packet.first_instance) + u64::from(packet.instances) - 1)
                 }

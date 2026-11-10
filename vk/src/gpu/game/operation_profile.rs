@@ -83,8 +83,8 @@ impl GameRenderer {
                     "kind=mesh_indirect_count buffer={buffer:#x} offset={offset} count_buffer={count_buffer:#x} count_offset={count_offset} max_count={max_count} stride={stride}"
                 ),
                 None => format!(
-                    "kind=draw indexed={} count={} instances={}",
-                    packet.index.is_some(), packet.count, packet.instances
+                    "kind=draw indexed={} indirect={:?} count={} instances={}",
+                    packet.index.is_some(), packet.indirect, packet.count, packet.instances
                 ),
             };
             format!(

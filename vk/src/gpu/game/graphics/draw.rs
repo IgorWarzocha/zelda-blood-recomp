@@ -10,6 +10,10 @@ impl GameRenderer {
         self.logical.index_type_uint8
     }
 
+    pub fn supports_indirect_first_instance(&self) -> bool {
+        self.logical.draw_indirect_first_instance
+    }
+
     pub fn draw(&mut self, packet: &DrawPacket<'_>) -> Result<(), Error> {
         self.draw_packet(packet, None)
     }
@@ -45,8 +49,20 @@ impl GameRenderer {
         if self.is_faulted() {
             return Err(Error::Device);
         }
-        if mesh.is_none() && (packet.count == 0 || packet.instances == 0) {
+        if mesh.is_none()
+            && packet.indirect.is_none()
+            && (packet.count == 0 || packet.instances == 0)
+        {
             return Ok(());
+        }
+        if let Some(args) = packet.indirect {
+            if mesh.is_some()
+                || packet.index.is_none()
+                || !self.logical.draw_indirect_first_instance
+            {
+                return Err(Error::Unsupported);
+            }
+            self.validate_indirect_buffer(args, 20)?;
         }
         let preflight::ResolvedDraw {
             colors,
@@ -90,6 +106,9 @@ impl GameRenderer {
                 .chain(packet.vertices.iter().map(|b| (b.buffer, b.offset, b.size)))
                 .chain(packet.index.iter().map(|b| (b.buffer, b.offset, b.size))),
         )?;
+        if let Some(args) = packet.indirect {
+            self.note_buffer_ranges([(args.buffer, args.offset, 20)])?;
+        }
         match mesh {
             Some(MeshDispatch::Indirect {
                 buffer,
