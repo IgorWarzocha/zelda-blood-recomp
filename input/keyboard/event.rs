@@ -32,6 +32,8 @@ pub enum HostEvent {
         scancode: Scancode,
         down: bool,
         repeat: bool,
+        /// SDL keymod bits (`SDL_KMOD_*`) at this event.
+        mods: u16,
     },
     MouseButton {
         button: MouseButton,
