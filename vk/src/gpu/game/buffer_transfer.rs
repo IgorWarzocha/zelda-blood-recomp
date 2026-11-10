@@ -3,6 +3,27 @@ use super::{GameRenderer, graphics::command::memory_barrier};
 use crate::Error;
 use ash::vk;
 
+// Transfers only publish transfer writes. Do not pull unrelated shader/host
+// writes into a second ALL_COMMANDS source dependency after every copy/fill.
+// Keep this memory-scoped (not buffer-scoped) for physical backing aliases.
+fn transfer_write_barrier(device: &ash::Device, command: vk::CommandBuffer) {
+    let barrier = vk::MemoryBarrier2::default()
+        .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+        .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS | vk::PipelineStageFlags2::HOST)
+        .dst_access_mask(
+            vk::AccessFlags2::MEMORY_READ
+                | vk::AccessFlags2::MEMORY_WRITE
+                | vk::AccessFlags2::HOST_READ,
+        );
+    unsafe {
+        device.cmd_pipeline_barrier2(
+            command,
+            &vk::DependencyInfo::default().memory_barriers(&[barrier]),
+        )
+    };
+}
+
 impl GameRenderer {
     fn transfer_buffer(&self, id: u64, offset: u64, size: u64) -> Result<vk::Buffer, Error> {
         if self.is_faulted() {
@@ -57,7 +78,7 @@ impl GameRenderer {
                         scratch.buffer,
                         &[vk::BufferCopy::default().src_offset(src_offset).size(size)],
                     );
-                    memory_barrier(&self.logical.device, command);
+                    transfer_write_barrier(&self.logical.device, command);
                     self.logical.device.cmd_copy_buffer(
                         command,
                         scratch.buffer,
@@ -76,7 +97,7 @@ impl GameRenderer {
                     );
                 }
             }
-            memory_barrier(&self.logical.device, command);
+            transfer_write_barrier(&self.logical.device, command);
             self.finish_graphics()
         })();
         if let Some(scratch) = scratch {
@@ -105,7 +126,7 @@ impl GameRenderer {
         self.note_buffer_ranges([(id, offset, size)])?;
         memory_barrier(&self.logical.device, command);
         unsafe { self.logical.device.cmd_fill_buffer(command, target, offset, size, value) };
-        memory_barrier(&self.logical.device, command);
+        transfer_write_barrier(&self.logical.device, command);
         self.finish_graphics()
     }
 }
