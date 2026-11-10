@@ -44,6 +44,10 @@ impl Shadow {
                         .copy_from_slice(&gpu[changed.clone()]);
                 }
                 if !written.is_empty() {
+                    // An empty mask means publish_gpu already proved this
+                    // fragment equals the previous GPU baseline. Do not copy
+                    // that unchanged fragment back onto itself.
+                    baseline.gpu[part].copy_from_slice(gpu);
                     // Cache invalidation may conservatively cover this owned
                     // page fragment; canonical copies above remain exact byte
                     // masks. Never scan all pool aliases once per changed byte
@@ -57,7 +61,6 @@ impl Shadow {
                         published.push((lo as u64, (hi - lo) as u64));
                     }
                 }
-                baseline.gpu[part].copy_from_slice(gpu);
                 if let Some(proof) = next_proof {
                     baseline.ownership_proof = Some(proof);
                 }
