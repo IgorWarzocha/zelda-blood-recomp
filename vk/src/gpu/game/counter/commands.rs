@@ -175,6 +175,38 @@ impl GameRenderer {
             }
         };
         self.validate_counter_selector(selector)?;
+        if super::Counters::demand_measurement() && !matches!(selector, 0 | 16) {
+            let bit = 1u32
+                .checked_shl(selector as u32)
+                .ok_or(Error::Unsupported)?;
+            match command {
+                CounterCommand::Reset { .. } => {
+                    if self.counters.reset_selectors.is_empty() {
+                        eprintln!(
+                            "vk: demand counters begin real segment measurement at selector {selector} reset"
+                        );
+                    }
+                    *self
+                        .counters
+                        .reset_selectors
+                        .entry(self.submissions.counter_scope)
+                        .or_default() |= bit;
+                }
+                CounterCommand::Report { .. }
+                    if self
+                        .counters
+                        .reset_selectors
+                        .get(&self.submissions.counter_scope)
+                        .is_none_or(|mask| mask & bit == 0) =>
+                {
+                    eprintln!(
+                        "vk: demand counters reject selector {selector} report without measured reset baseline"
+                    );
+                    return Err(Error::Unsupported);
+                }
+                _ => {}
+            }
+        }
         match command {
             CounterCommand::Reset { selector } => {
                 self.begin_graphics()?;

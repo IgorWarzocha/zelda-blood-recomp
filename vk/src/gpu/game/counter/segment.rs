@@ -8,6 +8,9 @@ impl GameRenderer {
         &mut self,
         command: vk::CommandBuffer,
     ) -> Result<(), Error> {
+        if !self.counters.segments_enabled() {
+            return Ok(());
+        }
         self.initialize_counters()?;
         if self.counters.active_graphics.is_some() || self.counters.pending_graphics.is_some() {
             return Err(Error::Phase);
@@ -37,6 +40,9 @@ impl GameRenderer {
         graphics: bool,
         mesh: bool,
     ) -> Result<(), Error> {
+        if !self.counters.segments_enabled() {
+            return Ok(());
+        }
         if (mesh && !graphics)
             || self.counters.active_graphics.is_some()
             || self.counters.pending_graphics.is_some()
@@ -80,6 +86,9 @@ impl GameRenderer {
         graphics: bool,
         mesh: bool,
     ) -> Result<(), Error> {
+        if !self.counters.segments_enabled() {
+            return Ok(());
+        }
         if self.counters.active_graphics != Some((graphics, mesh)) {
             return Err(Error::Phase);
         }
