@@ -57,12 +57,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--watch-address", type=lambda value: int(value, 0),
+                        help="load mode: log hardware write-watchpoint hits at this guest address")
     parser.add_argument("--seconds", type=int, help="default: performance 60, load 180")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
     args = parser.parse_args()
     seconds = args.seconds if args.seconds is not None else (60 if args.mode == "performance" else 180)
     if seconds < 1:
         parser.error("--seconds must be positive")
+    if args.watch_address is not None and (args.mode != "load" or args.watch_address <= 0):
+        parser.error("--watch-address requires load mode and a positive address")
     os.chdir(ROOT)
     os.umask(0o077)
     for tool in ("hyprctl", "grim", "pgrep", "systemd-run", *( ["gdb"] if args.mode == "load" else [])):
@@ -93,8 +97,18 @@ def main():
                    ZELDA_VIDEO_AUDIT_AFTER_MS=str(max(0, seconds - 20) * 1000))
     else:
         # Batch GDB captures the live fault before the process/core can disappear.
+        watch = []
+        if args.watch_address is not None:
+            watch_file = out / "watch.gdb"
+            watch_file.write_text(
+                "set language c\n"
+                f"watch -location *(unsigned long long*){args.watch_address:#x}\n"
+                "commands\nsilent\nprintf \"GUEST RECORD WRITE\\n\"\n"
+                "info registers\nbt 16\ncontinue\nend\n")
+            watch = ["source " + str(watch_file)]
         commands = ["set pagination off", "set confirm off", "set debuginfod enabled off",
                     "set print thread-events off", "handle SIGPIPE nostop noprint pass",
+                    *watch,
                     "run " + shlex.join(command[1:]) + " >" + shlex.quote(str(out / "game.out")) +
                     " 2>" + shlex.quote(str(out / "game.err")),
                     "info registers", "x/24i $pc-32", "bt full", "thread apply all bt",
@@ -104,7 +118,12 @@ def main():
                     "x/64gx $g28-0x100", "x/64gx $g29-0x100",
                     "dump binary memory " + str(out / "cpu-candidate.bin") + " $rbx $rbx+1024",
                     "dump binary memory " + str(out / "x28-candidate.bin") + " $g28-4096 $g28+4096",
-                    "dump binary memory " + str(out / "x29-candidate.bin") + " $g29-4096 $g29+4096"]
+                    "dump binary memory " + str(out / "x29-candidate.bin") + " $g29-4096 $g29+4096",
+                    "set $object24=*(unsigned long long*)($g29-24)",
+                    "set $object8=*(unsigned long long*)($g29-8)",
+                    "x/128gx $object24", "x/128gx $object8",
+                    "dump binary memory " + str(out / "object24-candidate.bin") + " $object24 $object24+1024",
+                    "dump binary memory " + str(out / "object8-candidate.bin") + " $object8 $object8+1024"]
         # Raw RBX/guest candidates are evidence only, not an assumption about a new fault's ABI.
         command = ["gdb", "-q", "-batch", *sum((["-ex", c] for c in commands), []), command[0]]
     manifest = dict(mode=args.mode, seconds=seconds, command=command,
