@@ -33,6 +33,7 @@ pub(super) struct Resident {
     pub(super) pending_writes: Vec<AttachedTexture>,
     pub(super) _dirty_lease: crate::texture_lifetime::Leases,
     pub(super) unsnapshotted: bool,
+    force_snapshot: bool,
     cpu_stamp: Option<::memory::CpuWriteStamp>,
 }
 
@@ -108,6 +109,13 @@ impl Executor {
             if resident.backing.cpu_address.is_some() {
                 if resident.unsnapshotted {
                     self.cpu_materialization_required = true;
+                    self.textures
+                        .get_mut(&serial)
+                        .unwrap()
+                        .resident
+                        .as_mut()
+                        .unwrap()
+                        .force_snapshot = true;
                     return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
                 }
                 if let Some(epoch) = runtime.previous_span_epoch(&[resident.backing])? {
@@ -234,6 +242,13 @@ impl Executor {
                 && resident.unsnapshotted
             {
                 self.cpu_materialization_required = true;
+                self.textures
+                    .get_mut(&serial)
+                    .unwrap()
+                    .resident
+                    .as_mut()
+                    .unwrap()
+                    .force_snapshot = true;
                 return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
             }
             if resident.backing.cpu_address.is_some() && !resident.unsnapshotted {
@@ -252,6 +267,7 @@ impl Executor {
             resident.pending_writes.clear();
             resident._dirty_lease = Default::default();
             resident.unsnapshotted = false;
+            resident.force_snapshot = false;
         }
         Ok(())
     }
@@ -311,7 +327,9 @@ impl Executor {
         // heuristic. CPU visibility loans materialize their actual range after
         // publishing this prefix; a prefix alone does not make large images
         // canonical. Never skip the image needed to resume a replay consumer.
-        let small_only = c_texture_fence_policy() && !self.cpu_materialization_required;
+        // A buffer consumer also sets cpu_materialization_required; it must
+        // not accidentally download every unrelated large resident image.
+        let small_only = c_texture_fence_policy();
         let owners: Vec<_> = self
             .texture_residents
             .iter()
@@ -321,7 +339,7 @@ impl Executor {
                     r.backing.cpu_address.is_some()
                         && r.unsnapshotted
                         && !r.dirty.is_empty()
-                        && (!small_only || r.backing.size <= 64 * 1024)
+                        && (!small_only || r.force_snapshot || r.backing.size <= 64 * 1024)
                 })
             })
             .collect();
@@ -341,6 +359,13 @@ impl Executor {
                 .as_mut()
                 .unwrap()
                 .unsnapshotted = false;
+            self.textures
+                .get_mut(&serial)
+                .unwrap()
+                .resident
+                .as_mut()
+                .unwrap()
+                .force_snapshot = false;
             self.textures
                 .get_mut(&serial)
                 .unwrap()
@@ -506,6 +531,7 @@ impl Executor {
             pending_writes: Vec::new(),
             _dirty_lease: Default::default(),
             unsnapshotted: false,
+            force_snapshot: false,
             cpu_stamp,
         });
         self.texture_residents.insert(serial);
@@ -577,12 +603,15 @@ impl Runtime {
                 .iter()
                 .copied()
                 .filter(|serial| {
-                    renderer.textures[serial].resident.as_ref().is_some_and(|r| {
-                        !r.dirty.is_empty()
-                            && r.backing
-                                .cpu_address
-                                .is_some_and(|base| overlaps(address, size, base, r.backing.size))
-                    })
+                    renderer.textures[serial]
+                        .resident
+                        .as_ref()
+                        .is_some_and(|r| {
+                            !r.dirty.is_empty()
+                                && r.backing.cpu_address.is_some_and(|base| {
+                                    overlaps(address, size, base, r.backing.size)
+                                })
+                        })
                 })
                 .collect();
             let result = owners

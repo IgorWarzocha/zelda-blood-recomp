@@ -11,7 +11,8 @@ compiling and occupying more cores or memory are not performance acceptance.
   State experimental coherency risks; do not require universal proof before
   trying an explicitly labelled, reversible experiment.
 - Default real-game checks to 30 seconds, sampling inside that window. Do not
-  repeat five-minute runs or claim startup-only observations establish FPS.
+  repeat five-minute runs. A black screen after 30 seconds fails the playability
+  benchmark; do not excuse it as inconclusive startup or claim it establishes FPS.
 - Design CPU scheduling and graphics around established emulator techniques.
   Separate recording, submission, physical completion and CPU-visible results.
   Keep independent work flowing while earlier GPU submissions execute.
