@@ -30,6 +30,7 @@ impl GameRenderer {
             rendering = rendering.stencil_attachment(stencil);
         }
         super::super::command::memory_barrier(&device, command);
+        let profile = self.profile_draw_prepare(command, packet, mesh, pipeline)?;
         unsafe {
             device.cmd_begin_rendering(command, &rendering);
             self.counter_begin(command, true, mesh.is_some())?;
@@ -52,6 +53,7 @@ impl GameRenderer {
                     &[vertex.offset],
                 );
             }
+            self.profile_start(command, &profile);
             if let Some(mesh) = mesh {
                 self.record_mesh(command, mesh)?;
             } else if let Some(index) = &packet.index {
@@ -78,6 +80,7 @@ impl GameRenderer {
                     packet.first_instance,
                 );
             }
+            self.profile_end(command, profile);
             self.counter_end(command, true, mesh.is_some())?;
             device.cmd_end_rendering(command);
         }

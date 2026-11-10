@@ -16,6 +16,7 @@ pub use counter::{
 };
 mod dispatch;
 pub mod graphics;
+mod operation_profile;
 mod pipeline;
 mod present;
 pub use present::{PresentOutcome, PresentUnavailable};
@@ -88,6 +89,7 @@ pub struct GameRenderer {
     surface: vk::SurfaceKHR,
     counters: counter::Counters,
     counter_actions: Vec<counter::RecordedAction>,
+    operation_profile: Option<operation_profile::Profile>,
     submissions: submission::Submissions,
 }
 
@@ -112,6 +114,14 @@ impl GameRenderer {
         }
         let adapter = match adapter::select(&loaded, surface) {
             Ok(adapter) => adapter,
+            Err(error) => {
+                loaded.destroy_surface(surface);
+                loaded.destroy();
+                return Err(error);
+            }
+        };
+        let operation_profile = match operation_profile::Profile::open(&loaded, &adapter) {
+            Ok(profile) => profile,
             Err(error) => {
                 loaded.destroy_surface(surface);
                 loaded.destroy();
@@ -159,6 +169,7 @@ impl GameRenderer {
             surface,
             counters: Default::default(),
             counter_actions: Vec::new(),
+            operation_profile,
             submissions: Default::default(),
         })
     }

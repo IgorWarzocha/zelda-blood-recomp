@@ -62,6 +62,12 @@ impl GameRenderer {
         self.counter_prepare(command)?;
         super::graphics::command::memory_barrier(&device, command);
         self.counter_begin(command, false, false)?;
+        let profile = self.profile_prepare(command, || {
+            format!(
+                "kind=dispatch program={id:#x} pipeline={pipeline:?} groups={},{},{}",
+                groups[0], groups[1], groups[2]
+            )
+        })?;
         unsafe {
             device.cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, pipeline);
             device.cmd_bind_descriptor_sets(
@@ -72,7 +78,9 @@ impl GameRenderer {
                 &[set],
                 &[],
             );
+            self.profile_start(command, &profile);
             device.cmd_dispatch(command, groups[0], groups[1], groups[2]);
+            self.profile_end(command, profile);
         }
         self.counter_end(command, false, false)?;
         super::graphics::command::memory_barrier(&device, command);
@@ -80,4 +88,3 @@ impl GameRenderer {
         self.retain_counter_segment()
     }
 }
-
