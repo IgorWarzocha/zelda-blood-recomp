@@ -2,6 +2,16 @@ Build a game-specific native PC recompilation that plays well. Acceptance includ
 prerecorded movies, real gameplay, frame pacing and responsive input. Booting,
 compiling and occupying more cores or memory are not performance acceptance.
 
+- Move fast. Go bold. Try substantial, reversible architecture experiments;
+  do not substitute tiny safe optimisations for making the game playable.
+  Implement meaningful runnable increments, build, run the game, then keep,
+  change or revert. No reviewer agents or review cycles unless Igor asks.
+- Optimise for playable frame rate and responsiveness, not minimum RAM/VRAM
+  use. Spend available memory and concurrency when they improve the game.
+  State experimental coherency risks; do not require universal proof before
+  trying an explicitly labelled, reversible experiment.
+- Default real-game checks to 30 seconds, sampling inside that window. Do not
+  repeat five-minute runs or claim startup-only observations establish FPS.
 - Design CPU scheduling and graphics around established emulator techniques.
   Separate recording, submission, physical completion and CPU-visible results.
   Keep independent work flowing while earlier GPU submissions execute.
@@ -11,9 +21,9 @@ compiling and occupying more cores or memory are not performance acceptance.
 - Keep resources alive through actual completion. Preserve CPU access, aliases
   and guest-visible events when deferring work. Native guest loads and stores
   bypass some host hooks, so deferred visibility needs a concrete coherency path.
-- Before changing scheduling or graphics ownership, trace the full relevant
-  path in the working C reference and upstream implementations. Establish the
-  cross-crate contract before patching another failing address in isolation.
+- Trace the relevant working C or upstream boundary briefly, then implement
+  and run. Establish cross-crate ownership without turning discovery into an
+  exhaustive audit or patching another failing address in isolation.
 - Profile the actual game path. Remove demonstrated serialisation before adding
   workers or tuning affinity. Do not optimise only an unused or narrow fast path.
 - Make evidence-backed trade-offs and state their limits. Conservative fallbacks
