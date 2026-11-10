@@ -143,26 +143,11 @@ impl BackingLease {
                         "canonical GPU publication has no native CPU ownership proof".into(),
                     )
                 })?;
-                // Explicit throughput experiment: trust synchronized GPU
-                // ownership plus the exact byte baseline, rather than harvest
-                // native write-watch state twice per published page. This
-                // deliberately loses same-value/ABA store detection.
-                static VALUE_OWNERSHIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-                let value_ownership = *VALUE_OWNERSHIP.get_or_init(|| {
-                    let enabled = std::env::var("ZELDA_EXPERIMENT_VALUE_OWNERSHIP")
-                        .is_ok_and(|value| value == "1");
-                    if enabled {
-                        eprintln!("nvn: EXPERIMENT value-only GPU publication ownership; native same-value/ABA stores are not detected");
-                    }
-                    enabled
-                });
-                if !value_ownership
-                    && !memory.cpu_write_unchanged(proof).map_err(|error| {
-                        Error::Unsupported(format!(
-                            "canonical GPU ownership observation failed: {error}"
-                        ))
-                    })?
-                {
+                if !memory.cpu_write_unchanged(proof).map_err(|error| {
+                    Error::Unsupported(format!(
+                        "canonical GPU ownership observation failed: {error}"
+                    ))
+                })? {
                     // Observation is page-granular. Conservatively reject a
                     // store on THIS written page even when all values match;
                     // never broaden this to the allocation or claim ABA-safe
@@ -180,9 +165,6 @@ impl BackingLease {
                 memory
                     .write_ranges(::memory::GuestAddr::new(address), gpu, &ranges)
                     .map_err(|_| missing(address, gpu.len() as u64))?;
-                if value_ownership {
-                    return Ok((ranges, None));
-                }
                 // Only a clean, validated writeback may acknowledge its own
                 // host writes for subsequent queued writers of this page.
                 // The ordinary CPU-input baseline is NOT advanced here.
