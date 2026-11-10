@@ -46,7 +46,6 @@ const STATISTICS: [(u64, vk::QueryPipelineStatisticFlags); 9] = [
 #[derive(Default)]
 pub(super) struct Counters {
     initialized: bool,
-    reset_selectors: std::collections::HashMap<u64, u32>,
     occlusion: Option<vk::QueryPool>,
     statistics: Option<vk::QueryPool>,
     mesh_statistics: Option<vk::QueryPool>,
@@ -57,22 +56,6 @@ pub(super) struct Counters {
 }
 
 impl Counters {
-    fn demand_measurement() -> bool {
-        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ENABLED.get_or_init(|| {
-            let enabled = std::env::var("ZELDA_EXPERIMENT_DEMAND_COUNTERS")
-                .is_ok_and(|value| value == "1");
-            if enabled {
-                eprintln!("vk: EXPERIMENT defer pipeline/occlusion queries until guest reset; unmeasured reports fail, timestamps remain measured");
-            }
-            enabled
-        })
-    }
-
-    fn segments_enabled(&self) -> bool {
-        !Self::demand_measurement() || !self.reset_selectors.is_empty()
-    }
-
     pub(super) fn destroy(&mut self, device: &ash::Device) {
         for pool in [
             self.occlusion.take(),
@@ -89,9 +72,6 @@ impl Counters {
 
 impl GameRenderer {
     pub(super) fn retain_counter_segment(&mut self) -> Result<(), Error> {
-        if !self.counters.segments_enabled() {
-            return Ok(());
-        }
         let counters = &mut self.counters;
         let queries = Counters {
             initialized: counters.initialized,
