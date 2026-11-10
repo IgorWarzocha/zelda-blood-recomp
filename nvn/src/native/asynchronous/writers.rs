@@ -93,6 +93,8 @@ pub(super) struct Writers {
     faulted: bool,
     intervals: std::collections::BTreeMap<u64, Vec<(u64, u64)>>,
     accesses: HashMap<u64, Access>,
+    // Survives renderer loans and released epochs in the texture experiment.
+    resident_textures: HashMap<u64, (u64, u64)>,
     next_access: u64,
 }
 
@@ -139,6 +141,46 @@ impl Writers {
 }
 
 impl Runtime {
+    pub(in crate::native) fn track_resident_texture(
+        &self,
+        serial: u64,
+        span: Option<Span>,
+    ) -> Result<(), Error> {
+        if !self.experiment_c_texture_fence_policy() {
+            return Ok(());
+        }
+        let mut state = self.asynchronous.writers.lock()?;
+        state.healthy()?;
+        if let Some(span) = span.filter(|span| span.cpu_address.is_some()) {
+            let base = span.cpu_address.unwrap();
+            state.resident_textures.insert(
+                serial,
+                (base, base.checked_add(span.size).ok_or(Error::Argument)?),
+            );
+        } else {
+            state.resident_textures.remove(&serial);
+        }
+        Ok(())
+    }
+
+    pub(super) fn cpu_access_has_resident_textures(
+        &self,
+        access: &CpuAccess,
+    ) -> Result<bool, Error> {
+        if !Arc::ptr_eq(&self.asynchronous.writers, &access.coordinator) {
+            return Err(Error::Argument);
+        }
+        let state = access.coordinator.lock()?;
+        state.healthy()?;
+        let access = state.accesses.get(&access.id).ok_or(Error::Argument)?;
+        Ok(access.ranges.iter().any(|&cpu| {
+            state
+                .resident_textures
+                .values()
+                .any(|&image| overlaps(cpu, image))
+        }))
+    }
+
     pub(super) fn cpu_access_ranges(&self, access: &CpuAccess) -> Result<Vec<(u64, u64)>, Error> {
         if !Arc::ptr_eq(&self.asynchronous.writers, &access.coordinator) {
             return Err(Error::Argument);

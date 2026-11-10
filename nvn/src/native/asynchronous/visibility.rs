@@ -70,15 +70,7 @@ impl Runtime {
         if !self.experiment_c_texture_fence_policy() {
             return Ok(false);
         }
-        let Some(renderer) = self.renderer.as_ref() else {
-            return Ok(true);
-        };
-        for (address, size) in self.cpu_access_ranges(access)? {
-            if renderer.has_dirty_texture_cpu_address(address, size)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        self.cpu_access_has_resident_textures(access)
     }
 
     pub fn take_cpu_visibility_work(
@@ -88,25 +80,15 @@ impl Runtime {
         self.ensure_replay_healthy()?;
         // The live reservation excludes newer overlapping GPU producers. This
         // check is valid even when another renderer loan is waiting for it.
-        let ready = self.cpu_access_ready(access)?;
         let experiment = self.experiment_c_texture_fence_policy();
-        if ready && !experiment {
+        if !self.cpu_access_needs_visibility(access)? {
             return Ok(CpuVisibilityAdmission::Ready);
         }
         if self.replay_in_flight() || self.completion_pending() {
             return Ok(CpuVisibilityAdmission::Busy);
         }
         let scope = if experiment {
-            let ranges = self.cpu_access_ranges(access)?;
-            let renderer = self.renderer.as_ref().ok_or(Error::Argument)?;
-            let mut dirty = false;
-            for &(address, size) in &ranges {
-                dirty |= renderer.has_dirty_texture_cpu_address(address, size)?;
-            }
-            if ready && !dirty {
-                return Ok(CpuVisibilityAdmission::Ready);
-            }
-            Scope::CpuRanges(ranges)
+            Scope::CpuRanges(self.cpu_access_ranges(access)?)
         } else {
             Scope::CpuPrefix
         };

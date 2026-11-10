@@ -52,24 +52,6 @@ impl Executor {
     pub(in crate::native) fn has_dirty_textures(&self) -> bool {
         self.dirty_textures().next().is_some()
     }
-    pub(in crate::native) fn has_dirty_texture_cpu_address(
-        &self,
-        address: u64,
-        size: u64,
-    ) -> Result<bool, Error> {
-        if size == 0 {
-            return Ok(false);
-        }
-        address.checked_add(size).ok_or(Error::Argument)?;
-        Ok(self.texture_residents.iter().any(|serial| {
-            self.textures[serial].resident.as_ref().is_some_and(|r| {
-                !r.dirty.is_empty()
-                    && r.backing
-                        .cpu_address
-                        .is_some_and(|base| overlaps(address, size, base, r.backing.size))
-            })
-        }))
-    }
 
     pub(in crate::native) fn materialize_texture_address(
         &mut self,
@@ -269,6 +251,7 @@ impl Executor {
             resident.unsnapshotted = false;
             resident.force_snapshot = false;
         }
+        runtime.track_resident_texture(serial, None)?;
         Ok(())
     }
 
@@ -461,6 +444,7 @@ impl Executor {
             texture.resident = None;
             texture.source = None;
             self.texture_residents.remove(&serial);
+            runtime.track_resident_texture(serial, None)?;
         } else {
             self.textures
                 .get_mut(&serial)

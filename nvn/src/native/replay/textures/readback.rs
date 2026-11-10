@@ -53,6 +53,7 @@ impl Executor {
             .get_mut(&serial)
             .and_then(|t| t.resident.as_mut())
         {
+            runtime.track_resident_texture(serial, Some(resident.backing))?;
             resident._dirty_lease = runtime.texture_owners.lease([serial]);
             resident.unsnapshotted = true;
             for &attached in writes {
