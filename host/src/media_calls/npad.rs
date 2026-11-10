@@ -1,4 +1,7 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use input::sdk::Operation;
+use memory::GuestAddr;
 
 use crate::active;
 
@@ -68,6 +71,43 @@ wrapper!(vibration_send_many, VibrationSendMany);
 wrapper!(vibration_actual, VibrationActual);
 wrapper!(vibration_mounted, VibrationMounted);
 wrapper!(vibration_permitted, VibrationPermitted);
+
+/// `nn::hid::IsOunceVibrationDeviceMounted`.
+///
+/// Host controllers use the standard vibration path and have no Switch 2
+/// actuator. The answer is false. An unanswered import made the SDK open a
+/// hid service this runtime does not serve, and the process stopped. The
+/// first call logs the handle the game passed.
+pub(super) extern "C" fn ounce_vibration_mounted(cpu: *mut cpu::Cpu) {
+    let Some(cpu) = (unsafe { cpu.as_mut() }) else {
+        return;
+    };
+    if active::with_rest(|rest| rest.error.is_some()) {
+        return;
+    }
+    let pointer = cpu.x[0];
+    if pointer == 0 {
+        super::fail("nn::hid::IsOunceVibrationDeviceMounted: null handle".into());
+        return;
+    }
+    let handle = match active::with_space(|space| {
+        let mut bytes = [0u8; 4];
+        space.read(GuestAddr::new(pointer), &mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
+    }) {
+        Ok(handle) => handle,
+        Err(error) => {
+            super::fail(error.to_string());
+            return;
+        }
+    };
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if !ASKED.swap(true, Ordering::Relaxed) {
+        eprintln!("hid: the game asked for a Switch 2 vibration device: none (handle {handle:#x})");
+    }
+    cpu.x[0] = 0;
+}
+
 wrapper!(vibration_permit, VibrationPermit);
 wrapper!(sensor_stop, SensorStop);
 wrapper!(sensor_states, SensorStates);
