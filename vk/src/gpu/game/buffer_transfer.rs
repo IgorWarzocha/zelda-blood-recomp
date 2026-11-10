@@ -3,6 +3,7 @@ use super::buffer_pool::Kind;
 use super::{GameRenderer, graphics::command::memory_barrier};
 use crate::Error;
 use ash::vk;
+use std::collections::HashMap;
 
 // Transfers only publish transfer writes. Do not pull unrelated shader/host
 // writes into a second ALL_COMMANDS source dependency after every copy/fill.
@@ -26,6 +27,106 @@ fn transfer_write_barrier(device: &ash::Device, command: vk::CommandBuffer) {
 }
 
 impl GameRenderer {
+    /// Gather/scatter an immutable packed snapshot. `packed` must be a private,
+    /// non-imported allocation distinct from every guest owner. Adjacent pieces
+    /// for one owner share a Vulkan call and the batch shares its dependencies.
+    /// Packed offsets must be ascending and nonoverlapping.
+    pub fn copy_buffer_pack(
+        &mut self,
+        packed: u64,
+        pieces: &[(u64, u64, u64, u64)],
+        to_packed: bool,
+    ) -> Result<(), Error> {
+        let scratch = self.buffers.get(&packed).ok_or(Error::Missing)?;
+        if scratch.is_imported() {
+            return Err(Error::Unsupported);
+        }
+        let mut groups: Vec<(vk::Buffer, Vec<vk::BufferCopy>)> = Vec::new();
+        let mut touched = Vec::with_capacity(pieces.len() * 2);
+        // Scatter destinations may physically alias through distinct imported
+        // wrappers. Keep their original order with a dependency in that case.
+        let mut ordered = false;
+        let mut destinations: HashMap<vk::Buffer, Vec<(u64, u64)>> = HashMap::new();
+        let mut imported_owner = None;
+        let mut packed_end = 0;
+        for &(id, offset, at, size) in pieces {
+            let owner = self.transfer_buffer(id, offset, size)?;
+            let storage = self.transfer_buffer(packed, at, size)?;
+            if owner == storage {
+                return Err(Error::Unsupported);
+            }
+            if size == 0 {
+                continue;
+            }
+            if at < packed_end {
+                return Err(Error::Memory);
+            }
+            packed_end = at + size;
+            if !to_packed {
+                if self.buffers[&id].is_imported() {
+                    ordered |= *imported_owner.get_or_insert(owner) != owner;
+                }
+                destinations
+                    .entry(owner)
+                    .or_default()
+                    .push((offset, offset + size));
+            }
+            touched.extend([(id, offset, size), (packed, at, size)]);
+            let region = vk::BufferCopy::default()
+                .src_offset(if to_packed { offset } else { at })
+                .dst_offset(if to_packed { at } else { offset })
+                .size(size);
+            if groups.last().is_none_or(|group| group.0 != owner) {
+                groups.push((owner, Vec::new()));
+            }
+            groups.last_mut().unwrap().1.push(region);
+        }
+        if groups.is_empty() {
+            return Ok(());
+        }
+        for ranges in destinations.values_mut() {
+            ranges.sort_unstable();
+            ordered |= ranges.windows(2).any(|pair| pair[1].0 < pair[0].1);
+        }
+        if ordered {
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| eprintln!("vk: packed scatter uses ordered per-piece dependencies for overlapping or potentially aliased imported destinations"));
+        }
+        let storage = self.buffers[&packed].buffer;
+        let command = self.begin_graphics()?;
+        self.note_buffer_ranges(touched)?;
+        memory_barrier(&self.logical.device, command);
+        for (owner, regions) in groups {
+            let (src, dst) = if to_packed {
+                (owner, storage)
+            } else {
+                (storage, owner)
+            };
+            if ordered {
+                // Snapshot is immutable; overlapping destinations retain the
+                // guest row order rather than invoking undefined multi-region copies.
+                for region in regions {
+                    unsafe {
+                        self.logical
+                            .device
+                            .cmd_copy_buffer(command, src, dst, &[region])
+                    };
+                    transfer_write_barrier(&self.logical.device, command);
+                }
+            } else {
+                unsafe {
+                    self.logical
+                        .device
+                        .cmd_copy_buffer(command, src, dst, &regions)
+                };
+            }
+        }
+        if !ordered {
+            transfer_write_barrier(&self.logical.device, command);
+        }
+        self.finish_graphics()
+    }
+
     fn transfer_buffer(&self, id: u64, offset: u64, size: u64) -> Result<vk::Buffer, Error> {
         if self.is_faulted() {
             return Err(Error::Device);

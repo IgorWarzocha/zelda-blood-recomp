@@ -4,7 +4,7 @@ use crate::native::{texture_layout as layout, virtual_pool::Span};
 use crate::record::{AttachedTexture, CopyRegion, TextureSerial, TextureView};
 use std::sync::{
     OnceLock,
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicU32, AtomicU64, Ordering},
 };
 use vk::graphics::api as v;
 
@@ -35,6 +35,33 @@ fn overlaps(a: &Span, b: &Span) -> bool {
         || a.cpu_address
             .zip(b.cpu_address)
             .is_some_and(|(x, y)| intersects(x, a.size, y, b.size))
+}
+
+fn observed(to_texture: bool, mode: usize, pieces: usize) {
+    // Three actual paths plus total packing pieces, independently by direction.
+    // Bounded reports; no GPU timestamps, waits or per-piece logging.
+    static COUNTS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+    let base = usize::from(to_texture) * 4;
+    let first = COUNTS[base + mode].fetch_add(1, Ordering::Relaxed) == 0;
+    if mode == 2 {
+        COUNTS[base + 3].fetch_add(pieces as u64, Ordering::Relaxed);
+    }
+    let counts: [u64; 4] = std::array::from_fn(|i| COUNTS[base + i].load(Ordering::Relaxed));
+    let total = counts[0] + counts[1] + counts[2];
+    if first || (total.is_power_of_two() && total <= 65536) {
+        eprintln!(
+            "nvn: resident transfer {} direct_tight={} direct_pitched={} packed={} pack_pieces={}",
+            if to_texture {
+                "buffer->image"
+            } else {
+                "image->buffer"
+            },
+            counts[0],
+            counts[1],
+            counts[2],
+            counts[3]
+        );
+    }
 }
 
 impl Executor {
@@ -100,11 +127,13 @@ impl Executor {
         // or canonical buffer aliases at their actual consumer boundary.
         let mut plans = Vec::new();
         let mut packed_size = 0u64;
-        for &(address, size) in &ranges {
+        let mut direct_owner = None;
+        let mut same_owner = true;
+        for &(row_address, size) in &ranges {
             let mut at = 0;
             while at < size {
                 let next =
-                    runtime.gpu_contiguous(address.checked_add(at).ok_or(Error::Argument)?)?;
+                    runtime.gpu_contiguous(row_address.checked_add(at).ok_or(Error::Argument)?)?;
                 let size = next.size.min(size - at);
                 if size == 0 {
                     return Err(Error::Argument);
@@ -112,10 +141,16 @@ impl Executor {
                 let piece = self.range(
                     runtime,
                     Range {
-                        address: address + at,
+                        address: row_address + at,
                         size,
                     },
                 )?;
+                let displacement = (row_address - address)
+                    .checked_add(at)
+                    .ok_or(Error::Argument)?;
+                let owner = *direct_owner.get_or_insert((piece.0, piece.1, next.storage_size));
+                same_owner &=
+                    piece.0 == owner.0 && owner.1.checked_add(displacement) == Some(piece.1);
                 plans.push((piece, packed_size));
                 packed_size = packed_size.checked_add(size).ok_or(Error::Argument)?;
                 at += size;
@@ -185,40 +220,89 @@ impl Executor {
                 height: region.height as u32,
                 depth: if volume { region.depth as u32 } else { 1 },
             });
-        // Tight contiguous transfers are a single native image/buffer command.
-        // Only fragmented, unaligned or strided buffers need a GPU-only pack.
-        let direct = plans
-            .first()
-            .filter(|(piece, _)| {
-                plans.len() == 1 && piece.1 % u64::from(info.block.bytes.max(4)) == 0
+        let bytes = u64::from(info.block.bytes);
+        let tight_row = u64::from(region.width as u32) * bytes;
+        let rows = u64::from(region.height as u32);
+        let slices = u64::from(region.depth as u32);
+        let row_pitch = if self.copy_strides[0] == 0 {
+            tight_row
+        } else {
+            self.copy_strides[0]
+        };
+        let image_pitch = if self.copy_strides[1] == 0 {
+            row_pitch.checked_mul(rows).ok_or(Error::Argument)?
+        } else {
+            self.copy_strides[1]
+        };
+        let footprint = (slices - 1)
+            .checked_mul(image_pitch)
+            .and_then(|n| {
+                (rows - 1)
+                    .checked_mul(row_pitch)
+                    .and_then(|r| n.checked_add(r))
             })
-            .map(|(piece, _)| *piece);
+            .and_then(|n| n.checked_add(tight_row))
+            .ok_or(Error::Argument)?;
+        let pitch = (row_pitch % bytes == 0)
+            .then(|| u32::try_from(row_pitch / bytes).ok())
+            .flatten()
+            .zip(if slices == 1 {
+                Some(region.height as u32)
+            } else if image_pitch % row_pitch == 0 {
+                u32::try_from(image_pitch / row_pitch).ok()
+            } else {
+                None
+            });
+        // Every touched byte must resolve to the same physical owner at its
+        // pitched offset. Bounds include the final texel, not trailing padding;
+        // holes need not even be mapped and are never consumed or published.
+        let direct = direct_owner.filter(|&(_, offset, capacity)| {
+            same_owner
+                && pitch.is_some()
+                && offset % bytes.max(4) == 0
+                && offset
+                    .checked_add(footprint)
+                    .is_some_and(|end| end <= capacity)
+        });
+        let mode;
         if let Some((buffer, offset, _)) = direct {
+            let (row_length, image_height) = pitch.unwrap();
+            mode = usize::from(
+                row_pitch != tight_row || (slices > 1 && image_pitch != row_pitch * rows),
+            );
             self.gpu
-                .copy_texture_buffer(image, buffer, copy.buffer_offset(offset), to_texture)
+                .copy_texture_buffer(
+                    image,
+                    buffer,
+                    copy.buffer_offset(offset)
+                        .buffer_row_length(row_length)
+                        .buffer_image_height(image_height),
+                    to_texture,
+                )
                 .map_err(Error::Renderer)?;
         } else {
+            mode = 2;
             let scratch = self.id()?;
             self.gpu
                 .create_buffer(scratch, packed_size)
                 .map_err(Error::Renderer)?;
             let result: Result<(), Error> = (|| {
+                let pieces: Vec<_> = plans
+                    .iter()
+                    .map(|&((buffer, offset, size), packed)| (buffer, offset, packed, size))
+                    .collect();
                 if to_texture {
-                    for &((buffer, offset, size), packed) in &plans {
-                        self.gpu
-                            .copy_buffer(buffer, offset, scratch, packed, size)
-                            .map_err(Error::Renderer)?;
-                    }
+                    self.gpu
+                        .copy_buffer_pack(scratch, &pieces, true)
+                        .map_err(Error::Renderer)?;
                 }
                 self.gpu
                     .copy_texture_buffer(image, scratch, copy, to_texture)
                     .map_err(Error::Renderer)?;
                 if !to_texture {
-                    for &((buffer, offset, size), packed) in &plans {
-                        self.gpu
-                            .copy_buffer(scratch, packed, buffer, offset, size)
-                            .map_err(Error::Renderer)?;
-                    }
+                    self.gpu
+                        .copy_buffer_pack(scratch, &pieces, false)
+                        .map_err(Error::Renderer)?;
                 }
                 Ok(())
             })();
@@ -228,6 +312,7 @@ impl Executor {
             result?;
             retired?;
         }
+        let pieces = plans.len();
         if to_texture {
             let mut written = prepared;
             if volume {
@@ -243,8 +328,7 @@ impl Executor {
             let writes: Vec<_> = plans.into_iter().map(|(piece, _)| piece).collect();
             self.record_buffer_writes(runtime, &writes)?;
         }
-        static ACTIVE: std::sync::Once = std::sync::Once::new();
-        ACTIVE.call_once(|| eprintln!("nvn: resident texture/buffer transfer active (native GPU copy; strided holes preserved)"));
+        observed(to_texture, mode, pieces);
         Ok(true)
     }
 }

@@ -1,4 +1,4 @@
-//! Resident, tightly packed image/buffer copies in the ordinary graphics stream.
+//! Resident pitched image/buffer copies in the ordinary graphics stream.
 use super::super::{command::memory_barrier, upload::aspect_block};
 use super::GameRenderer;
 use crate::Error;
@@ -26,8 +26,6 @@ impl GameRenderer {
         // directions. Combined depth/stencil requires a separate packing path.
         if texture.aspect != vk::ImageAspectFlags::COLOR
             || sub.aspect_mask != vk::ImageAspectFlags::COLOR
-            || region.buffer_row_length != 0
-            || region.buffer_image_height != 0
         {
             return Err(Error::Unsupported);
         }
@@ -46,6 +44,16 @@ impl GameRenderer {
             depth: (texture.extent.depth >> sub.mip_level).max(1),
         };
         let (bw, bh, bytes) = aspect_block(texture.format, sub.aspect_mask)?;
+        let row_length = if region.buffer_row_length == 0 {
+            e.width
+        } else {
+            region.buffer_row_length
+        };
+        let image_height = if region.buffer_image_height == 0 {
+            e.height
+        } else {
+            region.buffer_image_height
+        };
         if o.x < 0
             || o.y < 0
             || o.z < 0
@@ -66,16 +74,30 @@ impl GameRenderer {
             || (e.width % bw != 0 && o.x as u32 + e.width != mip.width)
             || (e.height % bh != 0 && o.y as u32 + e.height != mip.height)
             || region.buffer_offset % u64::from(bytes.max(4)) != 0
+            || row_length < e.width
+            || image_height < e.height
+            || (region.buffer_row_length != 0 && row_length % bw != 0)
+            || (region.buffer_image_height != 0 && image_height % bh != 0)
             || (texture.kind == vk::ImageType::TYPE_3D
                 && (sub.base_array_layer != 0 || sub.layer_count != 1))
         {
             return Err(Error::Memory);
         }
-        let size = u64::from(e.width.div_ceil(bw))
-            .checked_mul(u64::from(e.height.div_ceil(bh)))
-            .and_then(|n| n.checked_mul(u64::from(e.depth)))
-            .and_then(|n| n.checked_mul(u64::from(sub.layer_count)))
-            .and_then(|n| n.checked_mul(u64::from(bytes)))
+        let row_bytes = u64::from(e.width.div_ceil(bw)) * u64::from(bytes);
+        let row_pitch = u64::from(row_length.div_ceil(bw)) * u64::from(bytes);
+        let rows = u64::from(e.height.div_ceil(bh));
+        let image_pitch = row_pitch
+            .checked_mul(u64::from(image_height.div_ceil(bh)))
+            .ok_or(Error::Memory)?;
+        let slices = u64::from(e.depth) * u64::from(sub.layer_count);
+        let size = (slices - 1)
+            .checked_mul(image_pitch)
+            .and_then(|n| {
+                (rows - 1)
+                    .checked_mul(row_pitch)
+                    .and_then(|r| n.checked_add(r))
+            })
+            .and_then(|n| n.checked_add(row_bytes))
             .ok_or(Error::Memory)?;
         let target = self.buffers.get(&buffer).ok_or(Error::Missing)?;
         if region
@@ -98,7 +120,21 @@ impl GameRenderer {
         }
         let (handle, storage) = (texture.handle, target.buffer);
         let command = self.begin_graphics()?;
-        self.note_buffer_ranges([(buffer, region.buffer_offset, size)])?;
+        // Bounds cover the pitched footprint, but publication must cover only
+        // actual texels. Uploading holes can overwrite earlier resident writes.
+        if row_pitch == row_bytes && image_pitch == row_bytes * rows {
+            self.note_buffer_ranges([(buffer, region.buffer_offset, size)])?;
+        } else {
+            self.note_buffer_ranges((0..slices).flat_map(|slice| {
+                (0..rows).map(move |row| {
+                    (
+                        buffer,
+                        region.buffer_offset + slice * image_pitch + row * row_pitch,
+                        row_bytes,
+                    )
+                })
+            }))?;
+        }
         memory_barrier(&self.logical.device, command);
         unsafe {
             if to_texture {
