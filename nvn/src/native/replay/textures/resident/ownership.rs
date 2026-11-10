@@ -22,6 +22,9 @@ impl Executor {
         for owner in owners {
             let r = self.textures[&owner].resident.as_ref().unwrap();
             if spans.iter().any(|s| span_overlaps(s, &r.backing)) {
+                if self.reuse_texture_alias(runtime, owner, serial, &spans)? {
+                    continue;
+                }
                 self.materialize_texture(runtime, owner)?;
                 self.textures.get_mut(&owner).unwrap().resident = None;
                 self.texture_residents.remove(&owner);
