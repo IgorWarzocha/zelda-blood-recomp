@@ -19,7 +19,11 @@ compiling and occupying more cores or memory are not performance acceptance.
 - Default real-game checks to 60 seconds, sampling startup and the final 20 seconds.
   Do not repeat five-minute runs. A black screen after 60 seconds fails the playability
   benchmark; do not excuse it as inconclusive startup or claim it establishes FPS.
-- Design CPU scheduling and graphics around established emulator techniques.
+- Target current APIs, toolchains and native hardware capabilities, not a reference
+  emulator's historical compatibility ceiling. Challenge software emulation and
+  CPU fallbacks where newer hardware support can replace them; implement and measure
+  the native path. Reference age is not justification, nor a version bump a speedup.
+- Design CPU scheduling and graphics around current emulator techniques.
   Separate recording, submission, physical completion and CPU-visible results.
   Keep independent work flowing while earlier GPU submissions execute.
 - Express dependencies with queue ordering, barriers and resource ownership.
