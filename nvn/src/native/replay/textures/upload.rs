@@ -23,6 +23,26 @@ impl Executor {
                 for level in 0..desc.level_count() {
                     let geometry =
                         layout::level_geometry(&desc, level, layer).map_err(texture_error)?;
+                    if canonical.bytes.len() == bytes.len() {
+                        // A source epoch covers the allocation, not a mip or
+                        // layer. Compare the exact tiled texel ranges so a
+                        // changed neighbour (or padding) does not detile and
+                        // upload every otherwise unchanged subresource.
+                        let key = (layer, level, 0, geometry.slices);
+                        let texture = self.textures.get_mut(&serial).unwrap();
+                        if !texture.coverage.contains_key(&key) {
+                            let ranges =
+                                layout::retile_ranges(&desc, level, layer, 0..geometry.slices)
+                                    .map_err(texture_error)?;
+                            texture.coverage.insert(key, ranges.into());
+                        }
+                        if texture.coverage[&key]
+                            .iter()
+                            .all(|range| canonical.bytes[range.clone()] == bytes[range.clone()])
+                        {
+                            continue;
+                        }
+                    }
                     let size = usize::try_from(
                         u64::from(geometry.row_bytes)
                             * u64::from(geometry.rows)
