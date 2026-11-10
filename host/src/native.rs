@@ -48,7 +48,7 @@ impl Callbacks {
             let enabled = std::env::var("ZELDA_EXPERIMENT_BATCH_CHECKPOINTS")
                 .is_ok_and(|value| value == "1");
             if enabled {
-                eprintln!("host: EXPERIMENT batch pure native callback checkpoints to 250us; SVC, host-call and spin boundaries remain immediate");
+                eprintln!("host: EXPERIMENT batch native and nonblocking host-call checkpoints to 250us; SVC, blocking host-call returns and spin boundaries remain immediate");
             }
             enabled
         });
@@ -88,8 +88,16 @@ impl Host for Callbacks {
                     rest.nnmain_entered = true;
                 }
             });
-            workers.checkpoint(cpu)?;
-            self.last_checkpoint = std::time::Instant::now();
+            // Host callbacks retain their own visibility/wait boundaries.
+            // Recording and libc calls need not settle the whole scheduler
+            // twice per call while the cooperative checkpoint is still fresh.
+            if !self.checkpoint_batch
+                || !matches!(event, Event::HostCall { .. })
+                || self.last_checkpoint.elapsed().as_micros() >= 250
+            {
+                workers.checkpoint(cpu)?;
+                self.last_checkpoint = std::time::Instant::now();
+            }
             match event {
                 Event::HostCall { address } => {
                     cpu.pc = address;
@@ -128,7 +136,13 @@ impl Host for Callbacks {
                     if let Some(error) = active::with_rest(|rest| rest.error.clone()) {
                         return Err(error);
                     }
-                    workers.checkpoint(cpu)?;
+                    if !self.checkpoint_batch
+                        || blocking
+                        || self.last_checkpoint.elapsed().as_micros() >= 250
+                    {
+                        workers.checkpoint(cpu)?;
+                        self.last_checkpoint = std::time::Instant::now();
+                    }
                     Ok(cpu.x[0])
                 }
                 Event::Svc { imm, pc } => {
