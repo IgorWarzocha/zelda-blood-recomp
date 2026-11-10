@@ -35,6 +35,7 @@ impl GameRenderer {
         let pipeline = self.graphics.pipelines.get(&packet.pipeline);
         let max_vertex = if let Some(index) = &packet.index {
             let stride = match index.kind {
+                vk::IndexType::UINT8_EXT if self.logical.index_type_uint8 => Some(1u64),
                 vk::IndexType::UINT16 => Some(2u64),
                 vk::IndexType::UINT32 => Some(4),
                 _ => {

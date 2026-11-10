@@ -6,6 +6,10 @@ use crate::Error;
 use ash::vk;
 
 impl GameRenderer {
+    pub fn supports_uint8_indices(&self) -> bool {
+        self.logical.index_type_uint8
+    }
+
     pub fn draw(&mut self, packet: &DrawPacket<'_>) -> Result<(), Error> {
         self.draw_packet(packet, None)
     }

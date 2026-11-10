@@ -17,6 +17,7 @@ pub(super) struct Logical {
     pub(super) mesh: Option<ash::ext::mesh_shader::Device>,
     pub(super) task: bool,
     pub(super) draw_indirect_count: bool,
+    pub(super) index_type_uint8: bool,
     pub(super) depth_clip_control: bool,
     pub(super) calibrated_timestamps: bool,
     pub(super) host_import: Option<ash::ext::external_memory_host::Device>,
@@ -38,6 +39,9 @@ impl Logical {
         let mut provoking = vk::PhysicalDeviceProvokingVertexFeaturesEXT::default();
         let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
         let mut clip = vk::PhysicalDeviceDepthClipControlFeaturesEXT::default();
+        // The instance targets Vulkan 1.3; uint8 indices are not core until 1.4.
+        let mut index8 = vk::PhysicalDeviceIndexTypeUint8FeaturesEXT::default();
+        let has_index8 = has(ash::ext::index_type_uint8::NAME);
         let mut supported12 = vk::PhysicalDeviceVulkan12Features::default();
         let mut supported13 = vk::PhysicalDeviceVulkan13Features::default();
         let mut matrix = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
@@ -75,6 +79,9 @@ impl Logical {
         if has_clip {
             query = query.push_next(&mut clip);
         }
+        if has_index8 {
+            query = query.push_next(&mut index8);
+        }
         unsafe {
             loaded
                 .instance()
@@ -84,6 +91,12 @@ impl Logical {
         let mesh_enabled = has_mesh && mesh.mesh_shader != 0;
         let task = mesh_enabled && mesh.task_shader != 0;
         let depth_clip_control = has_clip && clip.depth_clip_control != 0;
+        let index_type_uint8 = has_index8 && index8.index_type_uint8 != 0;
+        if index_type_uint8 {
+            eprintln!("vk: native uint8 indices enabled (restart index 0xff)");
+        } else {
+            eprintln!("vk: native uint8 indices unavailable; NVN uses CPU uint16 widening");
+        }
         let cooperative_matrix = has_matrix
             && matrix.cooperative_matrix != 0
             && super::cooperative::compatible(loaded, adapter, &supported12, &supported13);
@@ -97,6 +110,9 @@ impl Logical {
             );
         }
         let mut extensions = vec![ash::khr::swapchain::NAME.as_ptr()];
+        if index_type_uint8 {
+            extensions.push(ash::ext::index_type_uint8::NAME.as_ptr());
+        }
         if cooperative_matrix {
             extensions.push(ash::khr::cooperative_matrix::NAME.as_ptr());
         }
@@ -143,6 +159,8 @@ impl Logical {
             .task_shader(task);
         let mut clip = vk::PhysicalDeviceDepthClipControlFeaturesEXT::default()
             .depth_clip_control(depth_clip_control);
+        let mut index8 = vk::PhysicalDeviceIndexTypeUint8FeaturesEXT::default()
+            .index_type_uint8(index_type_uint8);
         let mut view = vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT::default()
             .image2_d_view_of3_d(true)
             .sampler2_d_view_of3_d(true);
@@ -171,6 +189,9 @@ impl Logical {
         }
         if depth_clip_control {
             features = features.push_next(&mut clip);
+        }
+        if index_type_uint8 {
+            features = features.push_next(&mut index8);
         }
         let priorities = [1.0f32];
         let queue_info = vk::DeviceQueueCreateInfo::default()
@@ -204,6 +225,7 @@ impl Logical {
             mesh,
             task,
             draw_indirect_count: supported12.draw_indirect_count != 0,
+            index_type_uint8,
             depth_clip_control,
             calibrated_timestamps,
             host_import,

@@ -193,7 +193,7 @@ impl Executor {
             buffers.push(support.ok_or(Error::Argument)?);
             *phase = "index-resource";
             let index = if let Some((address, kind)) = draw.index {
-                let (ty, stride) = enums::index(kind)?;
+                let (mut ty, stride) = enums::index(kind)?;
                 if state.restart.is_some_and(|restart| {
                     restart
                         != match stride {
@@ -209,7 +209,8 @@ impl Executor {
                 let size = u64::from(draw.count)
                     .checked_mul(stride)
                     .ok_or(Error::Argument)?;
-                let (buffer, offset, size) = if stride == 1 {
+                let (buffer, offset, size) = if stride == 1 && !self.gpu.supports_uint8_indices() {
+                    ty = v::IndexType::UINT16;
                     self.materialize_texture_address(runtime, address, size)?;
                     let bytes = runtime
                         .gpu_read(address, usize::try_from(size).map_err(|_| Error::Argument)?)?;
@@ -225,6 +226,9 @@ impl Executor {
                         .collect();
                     self.transient(&expanded, &mut transients)?
                 } else {
+                    // Preserve GPU-produced indices and their dependencies through
+                    // the same resident buffer path as uint16/uint32 indices.
+                    // UINT8 uses 0xff restart directly; only widening remaps it.
                     self.range(runtime, Range { address, size })?
                 };
                 Some(g::IndexBuffer {

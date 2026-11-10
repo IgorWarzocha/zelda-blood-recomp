@@ -1,3 +1,4 @@
+mod copy;
 mod sampler;
 mod transfer;
 mod view;

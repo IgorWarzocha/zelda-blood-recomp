@@ -1,5 +1,6 @@
 use super::{Error, Executor, Runtime};
 use crate::record::*;
+mod image_copy;
 mod resident;
 
 impl Executor {
@@ -107,6 +108,9 @@ impl Executor {
                 {
                     self.blit_texture_region(runtime, copy)?;
                 } else {
+                    if self.resident_texture_copy(runtime, copy)? {
+                        return Ok(true);
+                    }
                     self.transfer_texture_cpu_write_boundary(runtime, copy.dst.value())?;
                     self.begin_source_observation(runtime);
                     self.materialize_transfer_texture(runtime, copy.src.value())?;
