@@ -74,8 +74,8 @@ impl Executor {
                 });
             }
         }
-        let id = if let Some(&id) = self.installed.get(&shader.cache_key) {
-            id
+        let (id, installed_now) = if let Some(&id) = self.installed.get(&shader.cache_key) {
+            (id, false)
         } else {
             let id = self.id()?;
             let started = std::time::Instant::now();
@@ -91,7 +91,7 @@ impl Executor {
                 "nvn: compute pipeline ready id={id}, elapsed_ms={}",
                 started.elapsed().as_millis()
             );
-            id
+            (id, true)
         };
         let mut transients = Vec::new();
         let result = (|| {
@@ -103,6 +103,23 @@ impl Executor {
                 &mut transients,
             )?;
             let images = self.image_bindings(runtime, &shader)?;
+            if installed_now && std::env::var("ZELDA_GPU_OPERATION_PROFILE").is_ok_and(|v| v == "1")
+            {
+                let key: String = shader
+                    .cache_key
+                    .as_bytes()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let inputs: Vec<_> = bindings
+                    .iter()
+                    .map(|b| (b.binding, b.buffer, b.offset, b.size))
+                    .collect();
+                eprintln!(
+                    "nvn.compute_profile program={id:#x} serial={serial} key={key} local={:?} bindings={inputs:?} written={written:?}",
+                    answers.local
+                );
+            }
             self.buffer_operation_aliases(
                 bindings.iter().map(|b| (b.buffer, b.offset, b.size)),
                 &written,

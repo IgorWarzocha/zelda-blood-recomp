@@ -8,7 +8,9 @@ impl Shadow {
             // Queue submission publishes host writes to these coherent imported
             // pages. No snapshots, watch harvesting or RAM-to-itself uploads.
             // Writer/admission and captured-uniform masks remain authoritative.
-            state.touched.clear();
+            if self.canonical_host.is_none() {
+                state.touched.clear();
+            }
             return Ok(Vec::new());
         }
         let mut touched = std::mem::take(&mut state.touched);
@@ -181,6 +183,45 @@ impl vk::BufferPublication for Shadow {
             );
             vk::Error::Memory
         })
+    }
+    fn prepare_gpu_copies(&self, _last: vk::Recorded) -> Result<Vec<(u64, u64, u64)>, vk::Error> {
+        let Some(host) = self.canonical_host else {
+            return Ok(Vec::new());
+        };
+        let mut state = self.state.lock().map_err(|_| vk::Error::Device)?;
+        if state.faulted {
+            return Err(vk::Error::Device);
+        }
+        let mut touched = std::mem::take(&mut state.touched);
+        union(&mut touched);
+        // Earlier submitted producers own these bytes, including frozen
+        // releases not yet applied on the CPU. Never overwrite their VRAM.
+        // This recording's writers still need their original pre-body inputs.
+        let mut blocked = state
+            .writers
+            .iter()
+            .filter(|writer| writer.submitted)
+            .map(|writer| writer.range.clone())
+            .collect();
+        union(&mut blocked);
+        let mut copies = Vec::new();
+        for range in touched {
+            let mut lo = range.start;
+            for owner in blocked
+                .iter()
+                .filter(|owner| owner.start < range.end && range.start < owner.end)
+            {
+                let hi = owner.start.min(range.end);
+                if lo < hi {
+                    copies.push((host, lo as u64, (hi - lo) as u64));
+                }
+                lo = lo.max(owner.end).min(range.end);
+            }
+            if lo < range.end {
+                copies.push((host, lo as u64, (range.end - lo) as u64));
+            }
+        }
+        Ok(copies)
     }
     fn submitted(&self, batch: vk::SubmittedBatch) -> Result<(), vk::Error> {
         let mut state = self.state.lock().map_err(|_| vk::Error::Device)?;
