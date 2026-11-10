@@ -12,6 +12,7 @@ pub(in crate::native) mod counter;
 mod descriptors;
 mod events;
 mod graphics;
+mod graphics_source;
 mod images;
 pub(in crate::native) mod pools;
 mod preflight;
@@ -42,6 +43,7 @@ pub(super) struct Executor {
     gpu: vk::GameRenderer,
     shaders: shader::ShaderService,
     compute_sources: compute_source::Sources,
+    graphics_sources: graphics_source::Sources,
     installed: HashMap<shader::CacheKey, u64>,
     pools: HashMap<u64, pools::Pool>,
     next_id: u64,
@@ -183,6 +185,7 @@ impl Executor {
             gpu,
             shaders,
             compute_sources: Default::default(),
+            graphics_sources: Default::default(),
             installed: HashMap::new(),
             pools: HashMap::new(),
             next_id: 0,

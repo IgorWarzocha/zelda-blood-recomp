@@ -1,10 +1,11 @@
 use super::{Error, Executor, Runtime, state::Snapshot, vertex};
+use std::sync::Arc;
 use vk::graphics::{self as g, api as v};
 
 pub(super) struct Stage {
-    pub shader: shader::TranslatedShader,
-    pub control: Vec<u8>,
-    pub code: Vec<u8>,
+    pub shader: Arc<shader::TranslatedShader>,
+    pub control: Arc<[u8]>,
+    pub code: Arc<[u8]>,
     pub binding_offset: u32,
 }
 pub(super) struct Shaders {
@@ -141,20 +142,14 @@ impl Executor {
             for (answer, &format) in answers.frag_out_type.iter_mut().zip(targets) {
                 *answer = vertex::scalar(format);
             }
-            let Some(shader) = issues.check(
+            let Some(source) = issues.check(
                 &context,
-                self.shaders
-                    .get(&shader::ShaderRequest {
-                        stage: kind,
-                        control: &stage.control,
-                        code: &stage.code,
-                        c1: &[],
-                        answers: &answers,
-                    })
-                    .map_err(Error::Shader),
+                self.graphics_sources
+                    .resolve(serial, stage, &answers, &mut self.shaders),
             ) else {
                 continue;
             };
+            let shader = source.shader;
             if kind == shader::Stage::Fragment {
                 issues.check(&context, self.device_fragment_origin(&shader.spirv));
             }
@@ -167,8 +162,8 @@ impl Executor {
             out.declared.extend(declared);
             out.stages.push(Stage {
                 shader,
-                control: stage.control.clone(),
-                code: stage.code.clone(),
+                control: source.control,
+                code: source.code,
                 binding_offset: offset,
             });
             offset = next;

@@ -9,6 +9,9 @@ compiling and occupying more cores or memory are not performance acceptance.
 - Promote demonstrated significant real-game improvements to the normal path;
   remove their experimental switches and labels, retaining necessary visible
   capability fallbacks. Do not leave proven gains opt-in.
+- Explorers supply evidence and constraints, not permission to act. Own the
+  trade-off: try substantial reversible fixes on credible mechanisms, measure
+  the real game, and keep or revert. Unmeasured benefit is not a veto.
 - Optimise for playable frame rate and responsiveness, not minimum RAM/VRAM
   use. Spend available memory and concurrency when they improve the game.
   State experimental coherency risks; do not require universal proof before

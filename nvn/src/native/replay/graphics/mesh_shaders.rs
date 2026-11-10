@@ -149,9 +149,9 @@ impl Executor {
             out.declared[0].stages |= flags;
             out.declared.extend(declared);
             out.stages.push(Stage {
-                shader,
-                control,
-                code,
+                shader: shader.into(),
+                control: control.into(),
+                code: code.into(),
                 binding_offset: offset,
             });
             offset = next;
