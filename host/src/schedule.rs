@@ -40,6 +40,13 @@ pub fn schedule(space: &SharedSpace) -> Result<Scheduled, Error> {
         .map_err(Error::Memory)?;
     drop(memory);
     let mut kernel = Kernel::with_memory(space.clone());
+    let ungated = std::env::var("ZELDA_EXPERIMENT_UNGATED_CORES").is_ok_and(|value| value == "1");
+    if ungated {
+        kernel.set_core_gate(kernel::CoreGate::Ungated);
+        eprintln!(
+            "host: EXPERIMENT ungated guest cores: OS schedules native workers; guest affinity/exclusive-core assumptions are not preserved"
+        );
+    }
     // The native path rendezvous at indirect calls, SVCs and spin gates.
     // Do not transfer a live owner's core without an OS-thread stop handshake.
     kernel.set_preempt_mode(kernel::PreemptMode::InheritOnly);
@@ -48,7 +55,7 @@ pub fn schedule(space: &SharedSpace) -> Result<Scheduled, Error> {
     );
     let main = kernel.spawn_main(region, size).map_err(Error::Schedule)?;
     let thread = kernel.thread(main).map_err(Error::Schedule)?;
-    if thread.current_core.is_none() {
+    if !ungated && thread.current_core.is_none() {
         return Err(Error::Unscheduled);
     }
     let handle = thread.handle.raw();
