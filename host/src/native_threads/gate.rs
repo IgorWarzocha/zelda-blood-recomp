@@ -1,11 +1,11 @@
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use cpu::Cpu;
 use kernel::{Phase, Registers, Stop, SvcHandled, SvcStep};
 
-use super::{fault, Wake, Workers};
+use super::{Wake, Workers, fault};
 use crate::active;
 use crate::fault::BootFault;
 
@@ -80,7 +80,11 @@ impl Workers {
                 let running = kernel
                     .native_checkpoint(thread)
                     .map_err(|detail| BootFault::Kernel { pc: cpu.pc, detail })?;
-                let deadline = if running { None } else { kernel.next_wake_ns(thread) };
+                let deadline = if running {
+                    None
+                } else {
+                    kernel.next_wake_ns(thread)
+                };
                 Ok((running, deadline))
             })?;
             if running {
@@ -101,6 +105,19 @@ impl Workers {
         // Window close currently has no progress callback. Bound only that
         // foreign check, not ordinary scheduler handoffs, to fifty milliseconds.
         let mut timeout = Duration::from_millis(50);
+        // Diagnostic trade-off: expose missed producer notifications by paying
+        // for frequent predicate checks. Never treat a poll as completion.
+        static FAST_POLL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *FAST_POLL.get_or_init(|| {
+            let enabled = std::env::var("ZELDA_EXPERIMENT_FAST_PARK_POLL")
+                .is_ok_and(|value| value == "1");
+            if enabled {
+                eprintln!("host: EXPERIMENT 1ms parked-thread polling; higher CPU use, readiness predicates remain authoritative");
+            }
+            enabled
+        }) {
+            timeout = Duration::from_millis(1);
+        }
         if let Some(deadline) = guest_deadline {
             timeout = timeout.min(Duration::from_nanos(deadline.saturating_sub(self.now())));
         }
@@ -111,7 +128,8 @@ impl Workers {
             timeout = timeout.min(interval);
         }
         if let Some(limit_ms) = self.run_limit_ms {
-            timeout = timeout.min(Duration::from_millis(limit_ms).saturating_sub(self.epoch.elapsed()));
+            timeout =
+                timeout.min(Duration::from_millis(limit_ms).saturating_sub(self.epoch.elapsed()));
         }
         wake.wait(observed, Some(timeout));
     }
