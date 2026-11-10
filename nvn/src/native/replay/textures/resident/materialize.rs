@@ -1,0 +1,278 @@
+//! Dirty ownership, release snapshots and actual canonical consumers.
+use super::*;
+
+impl Executor {
+    pub(in crate::native) fn has_dirty_textures(&self) -> bool {
+        self.dirty_textures().next().is_some()
+    }
+
+    pub(in crate::native) fn materialize_texture_address(
+        &mut self,
+        runtime: &Runtime,
+        address: u64,
+        size: u64,
+    ) -> Result<(), Error> {
+        runtime.counter_address_dependency(address, size)?;
+        self.materialize_buffer_address(runtime, address, size)?;
+        if size == 0 {
+            return Ok(());
+        }
+        for span in runtime.gpu_spans(address, size)? {
+            self.materialize_texture_span(runtime, span.serial, span.offset, span.size)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::native::replay) fn counter_destination_boundary(
+        &mut self,
+        runtime: &Runtime,
+        address: u64,
+    ) -> Result<(), Error> {
+        let spans = runtime.gpu_spans(address, 16)?;
+        let aliases: Vec<_> = self
+            .texture_residents
+            .iter()
+            .copied()
+            .filter(|serial| {
+                self.textures[serial].resident.as_ref().is_some_and(|r| {
+                    !r.dirty.is_empty() && spans.iter().any(|span| span_overlaps(&r.backing, span))
+                })
+            })
+            .collect();
+        for serial in aliases {
+            let resident = self.textures[&serial].resident.as_ref().unwrap();
+            if resident.backing.cpu_address.is_some() {
+                if resident.unsnapshotted {
+                    self.cpu_materialization_required = true;
+                    self.textures
+                        .get_mut(&serial)
+                        .unwrap()
+                        .resident
+                        .as_mut()
+                        .unwrap()
+                        .force_snapshot = true;
+                    return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+                }
+                if let Some(epoch) = runtime.previous_span_epoch(&[resident.backing])? {
+                    return Err(Error::ReplayDependency(epoch));
+                }
+            }
+            // A real image/counter alias must transition canonical ownership.
+            // Device-only images require this exact materialization, not a
+            // global mapped-image drain at every unrelated report/reset.
+            self.materialize_texture(runtime, serial)?;
+        }
+        // Earlier imported buffer writes are already ordered before the query
+        // fence. Their completion publishes metadata before counter bytes;
+        // they need no CPU materialization here.
+        Ok(())
+    }
+
+    pub(in crate::native) fn dirty_textures(&self) -> impl Iterator<Item = u64> + '_ {
+        self.texture_residents.iter().filter_map(|&serial| {
+            self.textures[&serial]
+                .resident
+                .as_ref()
+                .filter(|r| {
+                    !r.dirty.is_empty()
+                        && (r.backing.cpu_address.is_none()
+                            || r.unsnapshotted
+                            || self.textures[&serial].progress.pending())
+                })
+                .map(|_| serial)
+        })
+    }
+
+    pub(in crate::native) fn mapped_dirty_textures(&self) -> Vec<u64> {
+        self.texture_residents
+            .iter()
+            .copied()
+            .filter(|serial| {
+                self.textures[serial]
+                    .resident
+                    .as_ref()
+                    .is_some_and(|r| r.backing.cpu_address.is_some() && !r.dirty.is_empty())
+            })
+            .collect()
+    }
+
+    pub(in crate::native) fn pending_readback_bytes(&self) -> u64 {
+        // Resident dirtiness is not host staging. Internal recording budgets
+        // must not force every GPU result through RAM merely because it is big.
+        let images = self
+            .recorded_image_writebacks
+            .iter()
+            .map(|w| w.retained_bytes())
+            .chain(self.image_writebacks.iter().map(|w| w.retained_bytes()))
+            .fold(0, u64::saturating_add);
+        self.recorded_buffer_writebacks
+            .iter()
+            .map(|w| w.bytes)
+            .chain(self.buffer_writebacks.iter().map(|w| w.retained_bytes()))
+            .fold(images, u64::saturating_add)
+    }
+
+    pub(in crate::native) fn materialize_texture_span(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+        offset: u64,
+        size: u64,
+    ) -> Result<(), Error> {
+        let requested = runtime.pool_catalog()?.storage_span(serial, offset, size)?;
+        let owners: Vec<_> = self
+            .texture_residents
+            .iter()
+            .filter_map(|&id| {
+                self.textures[&id]
+                    .resident
+                    .as_ref()
+                    .filter(|r| !r.dirty.is_empty() && span_overlaps(&r.backing, &requested))
+                    .map(|_| id)
+            })
+            .collect();
+        for owner in owners {
+            self.materialize_texture(runtime, owner)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::native) fn materialize_textures(
+        &mut self,
+        runtime: &Runtime,
+    ) -> Result<(), Error> {
+        if !self.healthy() {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        let owners: Vec<_> = self.dirty_textures().collect();
+        for owner in owners {
+            self.materialize_texture(runtime, owner)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::native) fn materialize_texture(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+    ) -> Result<(), Error> {
+        if !self.healthy() {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        self.begin_source_observation(runtime);
+        let writes = self.textures[&serial]
+            .resident
+            .as_ref()
+            .map(|r| r.pending_writes.clone())
+            .unwrap_or_default();
+        // Retain ownership on failure. Never claim visibility after a failed
+        // download or retire an image whose only current bytes are on the GPU.
+        if let Some(resident) = self.textures[&serial]
+            .resident
+            .as_ref()
+            .filter(|r| !r.dirty.is_empty())
+        {
+            if runtime.replay_recording
+                && resident.backing.cpu_address.is_some()
+                && resident.unsnapshotted
+            {
+                self.cpu_materialization_required = true;
+                self.textures
+                    .get_mut(&serial)
+                    .unwrap()
+                    .resident
+                    .as_mut()
+                    .unwrap()
+                    .force_snapshot = true;
+                return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+            }
+            if resident.backing.cpu_address.is_some() && !resident.unsnapshotted {
+                if !runtime.canonical_completion {
+                    runtime.wait_previous_writers(&[resident.backing])?;
+                }
+                if self.textures[&serial].progress.pending() {
+                    return Err(Error::Argument);
+                }
+            } else {
+                self.texture_writebacks(runtime, serial, &writes)?;
+            }
+        }
+        if let Some(resident) = &mut self.textures.get_mut(&serial).unwrap().resident {
+            resident.dirty.clear();
+            resident.pending_writes.clear();
+            resident._dirty_lease = Default::default();
+            resident.unsnapshotted = false;
+            resident.force_snapshot = false;
+        }
+        runtime.track_resident_texture(serial, None)?;
+        Ok(())
+    }
+
+    pub(in crate::native) fn snapshot_mapped_textures(
+        &mut self,
+        runtime: &Runtime,
+    ) -> Result<(), Error> {
+        // Match vk_texture_write_back_small's default allocation-size policy,
+        // not a claim that large targets cannot be read by native guest code.
+        // A replay consumer that blocked for canonical bytes must bypass the
+        // heuristic. CPU visibility loans materialize their actual range after
+        // publishing this prefix; a prefix alone does not make large images
+        // canonical. Never skip the image needed to resume a replay consumer.
+        // A buffer consumer also sets cpu_materialization_required; it must
+        // not accidentally download every unrelated large resident image.
+        let small_only = c_texture_fence_policy();
+        let owners: Vec<_> = self
+            .texture_residents
+            .iter()
+            .copied()
+            .filter(|serial| {
+                self.textures[serial].resident.as_ref().is_some_and(|r| {
+                    r.backing.cpu_address.is_some()
+                        && r.unsnapshotted
+                        && !r.dirty.is_empty()
+                        && (!small_only || r.force_snapshot || r.backing.size <= 64 * 1024)
+                })
+            })
+            .collect();
+        for serial in owners {
+            let writes = self.textures[&serial]
+                .resident
+                .as_ref()
+                .unwrap()
+                .pending_writes
+                .clone();
+            let task = self.queue_texture_writeback(runtime, serial, &writes)?;
+            self.recorded_image_writebacks.push(task);
+            self.textures
+                .get_mut(&serial)
+                .unwrap()
+                .resident
+                .as_mut()
+                .unwrap()
+                .unsnapshotted = false;
+            self.textures
+                .get_mut(&serial)
+                .unwrap()
+                .resident
+                .as_mut()
+                .unwrap()
+                .force_snapshot = false;
+            self.textures
+                .get_mut(&serial)
+                .unwrap()
+                .resident
+                .as_mut()
+                .unwrap()
+                .pending_writes
+                .clear();
+            self.textures
+                .get_mut(&serial)
+                .unwrap()
+                .resident
+                .as_mut()
+                .unwrap()
+                ._dirty_lease = Default::default();
+        }
+        Ok(())
+    }
+}

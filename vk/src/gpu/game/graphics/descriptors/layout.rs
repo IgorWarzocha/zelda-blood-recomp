@@ -1,0 +1,151 @@
+use super::*;
+
+impl GameRenderer {
+    pub(in super::super) fn validate_descriptors(
+        &self,
+        declared: &[DescriptorBinding],
+        bound_buffers: &[BufferBinding],
+        bound_images: &[ImageBinding],
+        limits: &vk::PhysicalDeviceLimits,
+        validation: &mut Validation,
+    ) -> ResolvedDescriptors {
+        let mut buffers = Vec::new();
+        let mut images = Vec::new();
+        let mut buffer_keys = Vec::new();
+        let mut image_keys = Vec::new();
+        for binding in declared {
+            let is_buffer = matches!(
+                binding.kind,
+                vk::DescriptorType::UNIFORM_BUFFER | vk::DescriptorType::STORAGE_BUFFER
+            );
+            for element in 0..binding.count {
+                if is_buffer {
+                    let matches = bound_buffers
+                        .iter()
+                        .filter(|b| b.binding == binding.binding && b.element == element);
+                    let count = matches.clone().count();
+                    validation.require(
+                        count != 0,
+                        Error::Missing,
+                        format_args!(
+                            "descriptor binding={} element={element} missing_buffer",
+                            binding.binding
+                        ),
+                    );
+                    validation.require(count <= 1, Error::Pipeline, format_args!("descriptor binding={} element={element} duplicate_buffers count={count}", binding.binding));
+                    for bound in matches {
+                        if let Some(info) = self.validate_buffer_descriptor(
+                            Some(binding.kind),
+                            bound,
+                            limits,
+                            validation,
+                        ) {
+                            buffers.push(info);
+                            buffer_keys.push((binding.binding, element, binding.kind));
+                        }
+                    }
+                } else {
+                    let matches = bound_images
+                        .iter()
+                        .filter(|b| b.binding == binding.binding && b.element == element);
+                    let count = matches.clone().count();
+                    validation.require(
+                        count != 0,
+                        Error::Missing,
+                        format_args!(
+                            "descriptor binding={} element={element} missing_image",
+                            binding.binding
+                        ),
+                    );
+                    validation.require(count <= 1, Error::Pipeline, format_args!("descriptor binding={} element={element} duplicate_images count={count}", binding.binding));
+                    for bound in matches {
+                        images.push(self.validate_image_descriptor(
+                            binding.kind,
+                            bound,
+                            validation,
+                        ));
+                        image_keys.push((binding.binding, element, binding.kind));
+                    }
+                }
+            }
+        }
+        for bound in bound_buffers {
+            let declaration = declared.iter().find(|b| {
+                b.binding == bound.binding
+                    && matches!(
+                        b.kind,
+                        vk::DescriptorType::UNIFORM_BUFFER | vk::DescriptorType::STORAGE_BUFFER
+                    )
+            });
+            let declared_element = declaration.is_some_and(|b| bound.element < b.count);
+            validation.require(
+                declared_element,
+                Error::Pipeline,
+                format_args!(
+                    "descriptor binding={} element={} undeclared_buffer_or_wrong_kind",
+                    bound.binding, bound.element
+                ),
+            );
+            if !declared_element {
+                self.validate_buffer_descriptor(
+                    declaration.map(|b| b.kind),
+                    bound,
+                    limits,
+                    validation,
+                );
+            }
+        }
+        for bound in bound_images {
+            let declaration = declared.iter().find(|b| {
+                b.binding == bound.binding
+                    && !matches!(
+                        b.kind,
+                        vk::DescriptorType::UNIFORM_BUFFER | vk::DescriptorType::STORAGE_BUFFER
+                    )
+            });
+            let declared_element = declaration.is_some_and(|b| bound.element < b.count);
+            validation.require(
+                declared_element,
+                Error::Pipeline,
+                format_args!(
+                    "descriptor binding={} element={} undeclared_image_or_wrong_kind",
+                    bound.binding, bound.element
+                ),
+            );
+            if !declared_element {
+                if let Some(declaration) = declaration {
+                    let _ = self.validate_image_descriptor(declaration.kind, bound, validation);
+                } else {
+                    self.validate_bound_sampler(bound, validation);
+                }
+            }
+        }
+        let mut sizes: Vec<vk::DescriptorPoolSize> = Vec::new();
+        for b in declared {
+            if let Some(size) = sizes.iter_mut().find(|s| s.ty == b.kind) {
+                if let Some(count) = size.descriptor_count.checked_add(b.count) {
+                    size.descriptor_count = count;
+                } else {
+                    validation.require(
+                        false,
+                        Error::Memory,
+                        format_args!("descriptor pool kind={:?} count_overflow", b.kind),
+                    );
+                }
+            } else {
+                sizes.push(
+                    vk::DescriptorPoolSize::default()
+                        .ty(b.kind)
+                        .descriptor_count(b.count),
+                );
+            }
+        }
+        ResolvedDescriptors {
+            buffers,
+            images,
+            buffer_keys,
+            image_keys,
+            sizes,
+        }
+    }
+}
