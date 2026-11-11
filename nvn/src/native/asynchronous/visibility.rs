@@ -37,10 +37,10 @@ impl VisibilityWork {
             Scope::All => self.runtime.materialize_canonical_prefix(true),
             Scope::Pool(object) => self.runtime.materialize_pool_visibility(*object),
             Scope::MappingRanges(ranges) => self.runtime.materialize_mapping_visibility(ranges),
-            Scope::Range(address, size) => self
-                .runtime
-                .materialize_canonical_prefix(!self.runtime.experiment_c_texture_fence_policy())
-                .and_then(|_| self.runtime.materialize_gpu_textures(*address, *size)),
+            // Texture initialize and texel IO name one storage range. Publishing
+            // every dirty image here fence-waits unrelated volumes (a 3D fog
+            // target is copied in full) on the load and on later streaming.
+            Scope::Range(address, size) => self.runtime.materialize_gpu_textures(*address, *size),
             Scope::CpuPrefix => self.runtime.materialize_canonical_prefix(false),
             Scope::CpuRanges(ranges) => {
                 self.runtime

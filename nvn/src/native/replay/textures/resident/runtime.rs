@@ -17,7 +17,7 @@ impl Runtime {
             if release {
                 renderer.record_canonical_release(self, false)?;
             }
-            renderer.finish_replay_recording()?;
+            renderer.finish_replay_recording(self)?;
             renderer.canonical_release_pending = release;
             renderer.cpu_materialization_required = false;
             renderer.cpu_buffer_reads.clear();
