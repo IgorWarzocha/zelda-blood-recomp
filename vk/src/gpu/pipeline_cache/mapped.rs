@@ -1,0 +1,180 @@
+//! Linux file-backed cache snapshots: no second multi-GiB anonymous blob.
+//! Driver serialization is host-only; checksum and durable commit happen after
+//! releasing the cache's Vulkan external-synchronization lock.
+use super::{ENVELOPE_BYTES, MAGIC, MAX_BLOB, fingerprint};
+use ash::vk;
+use std::{
+    ffi::c_void,
+    fs::{self, File, OpenOptions},
+    io,
+    os::unix::{fs::OpenOptionsExt, io::AsRawFd},
+    path::{Path, PathBuf},
+    ptr::NonNull,
+};
+
+unsafe extern "C" {
+    fn mmap(
+        address: *mut c_void,
+        length: usize,
+        protection: i32,
+        flags: i32,
+        fd: i32,
+        offset: i64,
+    ) -> *mut c_void;
+    fn munmap(address: *mut c_void, length: usize) -> i32;
+    fn msync(address: *mut c_void, length: usize, flags: i32) -> i32;
+}
+
+pub(super) struct Snapshot {
+    file: File,
+    path: PathBuf,
+    temporary: PathBuf,
+    mapping: Option<NonNull<u8>>,
+    mapped_length: usize,
+    payload_length: usize,
+    committed: bool,
+}
+
+impl Snapshot {
+    pub(super) fn capture(
+        device: &ash::Device,
+        cache: vk::PipelineCache,
+        path: &Path,
+    ) -> io::Result<Self> {
+        let mut size = 0usize;
+        let result = unsafe {
+            (device.fp_v1_0().get_pipeline_cache_data)(
+                device.handle(),
+                cache,
+                &mut size,
+                std::ptr::null_mut(),
+            )
+        };
+        if result != vk::Result::SUCCESS {
+            return Err(io::Error::other(format!(
+                "Vulkan cache size query: {result:?}"
+            )));
+        }
+        if size < 32 || size as u64 > MAX_BLOB {
+            return Err(io::Error::other(format!(
+                "Vulkan cache snapshot size {size} outside safety budget"
+            )));
+        }
+        let mapped_length = size
+            .checked_add(ENVELOPE_BYTES as usize)
+            .ok_or_else(|| io::Error::other("cache mapping length overflow"))?;
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent)?;
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temporary = path.with_extension(format!("{}-{serial}.tmp", std::process::id()));
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        let mut snapshot = Self {
+            file,
+            path: path.to_owned(),
+            temporary,
+            mapping: None,
+            mapped_length,
+            payload_length: 0,
+            committed: false,
+        };
+        snapshot.file.set_len(mapped_length as u64)?;
+        // Linux ABI: PROT_READ|PROT_WRITE=3, MAP_SHARED=1. The file owns all
+        // mapped bytes; no anonymous Vec or duplicate write buffer is created.
+        let pointer = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                mapped_length,
+                3,
+                1,
+                snapshot.file.as_raw_fd(),
+                0,
+            )
+        };
+        if pointer == (-1isize) as *mut c_void {
+            return Err(io::Error::last_os_error());
+        }
+        if pointer.is_null() {
+            unsafe { munmap(pointer, mapped_length) };
+            return Err(io::Error::other("null cache mapping"));
+        }
+        snapshot.mapping = NonNull::new(pointer.cast());
+        let pointer = snapshot
+            .mapping
+            .ok_or_else(|| io::Error::other("null cache mapping"))?;
+        let capacity = size;
+        let result = unsafe {
+            (device.fp_v1_0().get_pipeline_cache_data)(
+                device.handle(),
+                cache,
+                &mut size,
+                pointer.as_ptr().add(ENVELOPE_BYTES as usize).cast(),
+            )
+        };
+        if result != vk::Result::SUCCESS || size < 32 || size > capacity {
+            return Err(io::Error::other(format!(
+                "Vulkan cache serialization: result={result:?} actual={size} capacity={capacity}"
+            )));
+        }
+        snapshot.payload_length = size;
+        Ok(snapshot)
+    }
+
+    pub(super) fn persist(mut self) -> io::Result<usize> {
+        let pointer = self
+            .mapping
+            .ok_or_else(|| io::Error::other("cache mapping unavailable"))?;
+        let payload = unsafe {
+            std::slice::from_raw_parts(
+                pointer.as_ptr().add(ENVELOPE_BYTES as usize),
+                self.payload_length,
+            )
+        };
+        let checksum = fingerprint(payload);
+        let envelope =
+            unsafe { std::slice::from_raw_parts_mut(pointer.as_ptr(), ENVELOPE_BYTES as usize) };
+        envelope[..8].copy_from_slice(MAGIC);
+        envelope[8..16].copy_from_slice(&(self.payload_length as u64).to_le_bytes());
+        envelope[16..24].copy_from_slice(&checksum.to_le_bytes());
+        // Linux MS_SYNC=4. Errors leave the previous complete cache untouched.
+        if unsafe { msync(pointer.as_ptr().cast(), self.mapped_length, 4) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        self.unmap()?;
+        self.file
+            .set_len(ENVELOPE_BYTES + self.payload_length as u64)?;
+        self.file.sync_all()?;
+        fs::rename(&self.temporary, &self.path)?;
+        self.committed = true;
+        Ok(self.payload_length)
+    }
+
+    fn unmap(&mut self) -> io::Result<()> {
+        if let Some(pointer) = self.mapping.take() {
+            if unsafe { munmap(pointer.as_ptr().cast(), self.mapped_length) } != 0 {
+                self.mapping = Some(pointer);
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        if let Err(error) = self.unmap() {
+            eprintln!("vk.pipeline_cache cleanup unmap failed: {error}");
+        }
+        if !self.committed {
+            let _ = fs::remove_file(&self.temporary);
+        }
+    }
+}

@@ -1,9 +1,10 @@
 //! Driver compilation data, not pipeline recipes: this speeds later creation,
 //! but cannot make unseen graphics state ready before its first use.
+mod mapped;
 mod progress;
 use std::{
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread::JoinHandle,
@@ -278,9 +279,9 @@ impl PipelineCache {
                             Err(mpsc::RecvTimeoutError::Timeout)
                         );
                         progress.report();
-                        // Driver access shares the same host lock as both creation
-                        // paths. Disk I/O is deliberately outside that lock.
-                        let snapshot = path.as_ref().and_then(|_| {
+                        // Driver serialization shares creation's host lock.
+                        // Hashing, flushing and atomic commit remain outside it.
+                        let snapshot = path.as_ref().and_then(|path| {
                             // Long native calls own this lock. Skip this snapshot,
                             // not the independent compile heartbeat, while busy.
                             let state = match state.try_lock() {
@@ -291,7 +292,7 @@ impl PipelineCache {
                             if state.generation == saved {
                                 None
                             } else {
-                                match unsafe { device.get_pipeline_cache_data(state.handle) } {
+                                match mapped::Snapshot::capture(&device, state.handle, path) {
                                     Ok(bytes) => Some((state.generation, bytes)),
                                     Err(error) => {
                                         eprintln!("vk.pipeline_cache snapshot failed={error:?}");
@@ -300,13 +301,12 @@ impl PipelineCache {
                                 }
                             }
                         });
-                        if let (Some(path), Some((generation, bytes))) = (path.as_ref(), snapshot) {
-                            match persist(path, &bytes) {
-                                Ok(()) => {
+                        if let (Some(path), Some((generation, snapshot))) = (path.as_ref(), snapshot) {
+                            match snapshot.persist() {
+                                Ok(bytes) => {
                                     saved = generation;
                                     eprintln!(
-                                        "vk.pipeline_cache saved_bytes={} creations={generation}",
-                                        bytes.len()
+                                        "vk.pipeline_cache saved_bytes={bytes} creations={generation} storage=file-mapped anonymous_snapshot_bytes=0"
                                     );
                                 }
                                 Err(error) => eprintln!(
@@ -436,42 +436,6 @@ fn read_blob(path: &Path, p: &vk::PhysicalDeviceProperties) -> std::io::Result<V
         return Err(invalid());
     }
     Ok(bytes)
-}
-
-fn persist(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if bytes.len() < 32 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "pipeline cache is missing its Vulkan header",
-        ));
-    }
-    if bytes.len() as u64 > MAX_BLOB {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "pipeline cache bytes={} exceeds {} GiB safety budget",
-                bytes.len(),
-                MAX_BLOB / (1024 * 1024 * 1024)
-            ),
-        ));
-    }
-    fs::create_dir_all(path.parent().unwrap())?;
-    static NEXT_SAVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let serial = NEXT_SAVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let temporary: PathBuf = path.with_extension(format!("{}-{serial}.tmp", std::process::id()));
-    let result = (|| {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(MAGIC)?;
-        file.write_all(&(bytes.len() as u64).to_le_bytes())?;
-        file.write_all(&fingerprint(bytes).to_le_bytes())?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    result
 }
 
 // Detect accidental corruption before opaque driver bytes reach Vulkan.

@@ -1,0 +1,2 @@
+- Periodic live saves serialize directly into `mapped.rs` file-backed storage; do not restore a multi-GiB anonymous snapshot Vec. Keep the 24-byte envelope and shared load/save corruption bound unchanged.
+- Hold the Vulkan cache host lock for size/query serialization only. Hash, flush, unmap, fsync and atomic rename outside it; a mapping or write failure must preserve the previous complete cache and remain visible. Unmap before shortening the file.
