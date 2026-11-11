@@ -15,12 +15,12 @@ layout(buffer_reference, std430, buffer_reference_align=8) readonly buffer State
 void main() {
     State state = State(push_data.roots[5]);
     uvec4 result = uvec4(0);
-    bool active = true;
+    bool record_enabled = true;
     if ((state.flags & 2u) != 0u) {
         InputWords count = InputWords(state.count_address);
-        active = state.record_index < count.words[0];
+        record_enabled = state.record_index < count.words[0];
     }
-    if (active) {
+    if (record_enabled) {
         InputWords source = InputWords(state.source_address);
         if ((state.flags & 1u) != 0u) {
             result.xyz = uvec3(source.words[0], source.words[1], source.words[2]);
