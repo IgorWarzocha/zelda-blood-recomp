@@ -43,9 +43,11 @@ compiling and occupying more cores or memory are not performance acceptance.
   must be visible and bounded, not silently become the normal architecture.
   Never fake completion, discard guest operations or invent successful service
   replies and frames to conceal missing behaviour.
-- No tests, synthetic inputs or test scaffolding unless Igor asks. Each agent owns
-  before/after benchmarks at its module boundary using captured real workloads
-  and scoped builds. Run bounded CPU/GPU measurements autonomously; coordinate
+- No tests, synthetic inputs or test scaffolding unless Igor asks. Benchmark only
+  performance changes where measurement informs a decision, not every edit.
+  Owners use captured real workloads and scoped builds. Validate bug fixes in
+  the game; don't delay integration for benchmark coverage.
+  Run bounded CPU/GPU measurements autonomously; coordinate
   short, uncontended timing windows directly with peers, not through the parent.
   Whole-game acceptance stays with the integrating agent; local speedups do not
   establish playability.
