@@ -6,6 +6,7 @@ mod sampling;
 use crate::interface::*;
 mod atomic;
 mod copy;
+mod fault_capture;
 mod images;
 mod matrix;
 mod memory;
@@ -57,6 +58,7 @@ pub(super) struct State {
     pub(super) vertex_stage: Option<vertex_stages::State>,
     images: Vec<images::Declaration>,
     samplers: Vec<images::Sampler>,
+    fault_capture: bool,
 }
 
 impl State {
@@ -67,6 +69,12 @@ impl State {
         spec: &Specialization,
         uint: u32,
     ) -> Result<Self, Error> {
+        if spec.fault_capture && guest.stage != Stage::Compute {
+            return Err(Error::Mode {
+                index: 0,
+                opcode: 0,
+            });
+        }
         let uint64 = module.type_int(64, 0);
         module.capability_raw(39); // Int8
         module.capability_raw(22); // Int16
@@ -179,6 +187,7 @@ impl State {
             matrix,
             vertex_stage,
             palette,
+            fault_capture: spec.fault_capture,
         })
     }
 
@@ -454,6 +463,7 @@ impl Gen {
                 .with_id(120, self.native.as_ref().unwrap().ptr32, &[at]);
             self.module.store_aligned(pointer, value, 4);
         }
+        self.native_capture_fault(address);
         self.module.branch(merge);
         self.module.label_id(merge);
     }

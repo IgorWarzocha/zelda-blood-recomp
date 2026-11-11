@@ -259,6 +259,11 @@ impl Gen {
         let mut inputs = BTreeMap::new();
         let mut outputs = BTreeMap::new();
         let mut builtins = BTreeMap::new();
+        if specialization.is_some_and(|spec| spec.fault_capture) {
+            for id in [33, 37] {
+                declare_builtin(module, &mut builtins, uint_ty, vec3u, bool_ty, id, false);
+            }
+        }
         let mut position = None;
         for (instruction_index, inst) in insts.iter().enumerate() {
             if specialization.is_some()

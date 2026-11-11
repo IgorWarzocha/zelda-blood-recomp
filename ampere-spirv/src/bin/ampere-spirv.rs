@@ -36,14 +36,20 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     if first == "native" {
-        let first = args.next();
-        let cooperative = first
-            .as_ref()
-            .is_some_and(|flag| flag == "--cooperative-matrix");
-        let control = if cooperative { args.next() } else { first };
+        let mut control = args.next();
+        let mut cooperative = false;
+        let mut fault_capture = false;
+        loop {
+            match control.as_deref() {
+                Some(flag) if flag == "--cooperative-matrix" => cooperative = true,
+                Some(flag) if flag == "--fault-capture" => fault_capture = true,
+                _ => break,
+            }
+            control = args.next();
+        }
         let (Some(control), Some(code), Some(output)) = (control, args.next(), args.next()) else {
             return Err(
-                "usage: ampere-spirv native [--cooperative-matrix] <control> <code> <output.spv> [task-control task-code]"
+                "usage: ampere-spirv native [--cooperative-matrix] [--fault-capture] <control> <code> <output.spv> [task-control task-code]"
                     .into(),
             );
         };
@@ -66,6 +72,7 @@ fn run() -> Result<(), String> {
             &code,
             task.as_ref().map(|(c, b)| (c.as_slice(), b.as_slice())),
             &ampere_spirv::interface::Specialization {
+                fault_capture,
                 cooperative_matrix: cooperative,
                 subgroup_size: if cooperative { 32 } else { 0 },
                 ..Default::default()

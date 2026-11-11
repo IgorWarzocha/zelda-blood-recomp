@@ -493,6 +493,9 @@ pub struct TessEval {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Specialization {
+    /// Selected real compute-source first-fault operands; requires an extended verdict
+    /// allocation. This never changes execution guards or resource admission.
+    pub fault_capture: bool,
     /// Host-qualified F16 16x16x16 cooperative matrix, complete compute wave32.
     pub cooperative_matrix: bool,
     pub images: Vec<ImageBinding>,
@@ -514,3 +517,7 @@ pub struct Specialization {
 /// cookie. The compiler preserves word 7; completion validates its immutable
 /// per-allocation cookie without a second readback.
 pub const FAULT_WORDS: usize = 8;
+/// Optional same-first-fault tail: magic, raw instruction[4], GPR[64], UR[16],
+/// P[7], UP[7], LocalInvocationId[3], WorkgroupId[3]. Header/cookie stay intact.
+pub const FAULT_CAPTURE_WORDS: usize = 105;
+pub const FAULT_CAPTURE_MAGIC: u32 = 0x4e565331;
