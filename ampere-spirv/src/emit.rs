@@ -6,6 +6,7 @@ use crate::decode::{Alu, Cmp, Dest, Guard, Inst, Operand, Val};
 use crate::error::Error;
 use crate::program::{Guest, Stage};
 use crate::spirv::Module;
+mod flow;
 mod native;
 
 struct Gen {
@@ -57,7 +58,7 @@ pub(crate) fn native_module(
     guest: &Guest,
     insts: &[Inst],
     specialization: &crate::interface::Specialization,
-) -> Result<Vec<u8>, Error> {
+) -> Result<(Vec<u8>, crate::interface::ControlFlow), Error> {
     module_inner(guest, insts, Some(specialization))
 }
 
@@ -65,7 +66,7 @@ fn module_inner(
     guest: &Guest,
     insts: &[Inst],
     specialization: Option<&crate::interface::Specialization>,
-) -> Result<Vec<u8>, Error> {
+) -> Result<(Vec<u8>, crate::interface::ControlFlow), Error> {
     let mut module = Module::new();
     module.capability_shader();
     module.capability_raw(2);
@@ -85,56 +86,73 @@ fn module_inner(
     }
     let function = module.id();
     let mut code = Gen::prepare(&mut module, glsl, guest, insts, specialization)?;
-    let steps = blocks::steps(insts);
-    let mut labels = Vec::with_capacity(steps.len());
-    for _ in &steps {
-        labels.push(code.module.id());
-    }
-    let head = code.module.id();
-    let dispatch = code.module.id();
-    let after = code.module.id();
-    let missing = code.module.id();
-    let cont = code.module.id();
-    let exit = code.module.id();
+    let forward = flow::plan(insts);
+    let control_flow = if forward.is_some() {
+        crate::interface::ControlFlow::Structured
+    } else if insts.iter().any(|i| matches!(i, Inst::Indirect { .. })) {
+        crate::interface::ControlFlow::InstructionDispatch
+    } else {
+        crate::interface::ControlFlow::BlockDispatch
+    };
     code.open_function(function, guest);
-    code.module.branch(head);
-    code.module.label_id(head);
-    code.module.loop_merge(exit, cont);
-    code.module.branch(dispatch);
-    code.module.label_id(dispatch);
-    let pc = code.load(code.fn_uint, code.pc);
-    let cases: Vec<(u32, u32)> = steps
-        .iter()
-        .enumerate()
-        .map(|(ordinal, step)| (step.index as u32, labels[ordinal]))
-        .collect();
-    code.module.selection_merge(after);
-    code.module.switch(pc, missing, &cases);
-    code.module.label_id(missing);
-    if code.native.is_some() {
-        let shift = code.uconst(4);
-        let byte = code.module.with_id(196, code.uint_ty, &[pc, shift]);
-        let address = code.native_widen(byte);
-        code.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
-    }
-    code.module.ret();
-    for (ordinal, step) in steps.iter().enumerate() {
-        code.module.label_id(labels[ordinal]);
-        for index in step.index..step.body_end {
-            if let Some(native) = &mut code.native {
-                native.site = index as u32 * 16;
-                native.instruction = Some(guest.words[index]);
-            }
-            code.inst(guest.stage, &insts[index])?;
+    if let Some((nodes, falls)) = forward {
+        code.forward_flow(guest, insts, &nodes)?;
+        if falls {
+            let address = code.native_u64(insts.len() as u64 * 16);
+            code.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
+            code.module.ret();
         }
-        code.term(&step.term, exit, after)?;
+    } else {
+        let steps = blocks::steps(insts);
+        let mut labels = Vec::with_capacity(steps.len());
+        for _ in &steps {
+            labels.push(code.module.id());
+        }
+        let head = code.module.id();
+        let dispatch = code.module.id();
+        let after = code.module.id();
+        let missing = code.module.id();
+        let cont = code.module.id();
+        let exit = code.module.id();
+        code.module.branch(head);
+        code.module.label_id(head);
+        code.module.loop_merge(exit, cont);
+        code.module.branch(dispatch);
+        code.module.label_id(dispatch);
+        let pc = code.load(code.fn_uint, code.pc);
+        let cases: Vec<(u32, u32)> = steps
+            .iter()
+            .enumerate()
+            .map(|(ordinal, step)| (step.index as u32, labels[ordinal]))
+            .collect();
+        code.module.selection_merge(after);
+        code.module.switch(pc, missing, &cases);
+        code.module.label_id(missing);
+        if code.native.is_some() {
+            let shift = code.uconst(4);
+            let byte = code.module.with_id(196, code.uint_ty, &[pc, shift]);
+            let address = code.native_widen(byte);
+            code.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
+        }
+        code.module.ret();
+        for (ordinal, step) in steps.iter().enumerate() {
+            code.module.label_id(labels[ordinal]);
+            for index in step.index..step.body_end {
+                if let Some(native) = &mut code.native {
+                    native.site = index as u32 * 16;
+                    native.instruction = Some(guest.words[index]);
+                }
+                code.inst(guest.stage, &insts[index])?;
+            }
+            code.term(&step.term, exit, after)?;
+        }
+        code.module.label_id(after);
+        code.module.branch(cont);
+        code.module.label_id(cont);
+        code.module.branch(head);
+        code.module.label_id(exit);
+        code.native_return();
     }
-    code.module.label_id(after);
-    code.module.branch(cont);
-    code.module.label_id(cont);
-    code.module.branch(head);
-    code.module.label_id(exit);
-    code.native_return();
     code.module.function_end();
     let mut interface = Vec::new();
     interface.extend(code.inputs.values().copied());
@@ -183,7 +201,7 @@ fn module_inner(
     }
     code.native_mesh_modes(function);
     code.native_vertex_modes(function);
-    Ok(code.module.finish())
+    Ok((code.module.finish(), control_flow))
 }
 
 impl Gen {

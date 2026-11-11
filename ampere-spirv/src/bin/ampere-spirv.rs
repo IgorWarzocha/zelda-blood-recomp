@@ -60,10 +60,11 @@ fn run() -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
         eprintln!(
-            "native stage={:?} ABI={} hardware_matrix={} resource specialization absent: executed image handles fault",
+            "native stage={:?} ABI={} hardware_matrix={} control_flow={:?} resource specialization absent: executed image handles fault",
             artifact.stage,
             artifact.abi_version,
-            artifact.interface.required_features.cooperative_matrix
+            artifact.interface.required_features.cooperative_matrix,
+            artifact.interface.control_flow
         );
         let bytes: Vec<_> = artifact
             .spirv

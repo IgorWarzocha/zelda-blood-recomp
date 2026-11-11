@@ -343,6 +343,7 @@ pub struct Io {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Interface {
+    pub control_flow: ControlFlow,
     pub constants: Vec<ConstantUse>,
     pub images: Vec<ImageBinding>,
     pub samplers: Vec<SamplerBinding>,
@@ -355,6 +356,14 @@ pub struct Interface {
     pub required_subgroup: Option<u32>,
     pub writes_shading_rate: bool,
     pub required_features: RequiredFeatures,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ControlFlow {
+    #[default]
+    Structured,
+    BlockDispatch,
+    InstructionDispatch,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
