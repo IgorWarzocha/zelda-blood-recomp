@@ -1,0 +1,2 @@
+- Cache mixed inputs only when every GPU complement interval has an actual pending owner, exact mutation version and prepared native source identity. Otherwise compose from ordered GPU sources without admitting a cache hit; never recapture live CPU RAM to fill holes.
+- Slice keys retain whole immutable CPU Arcs. Bound those retained allocations separately from uploaded slice/device bytes, or tiny native slices can pin unbounded old multi-megabyte captures.

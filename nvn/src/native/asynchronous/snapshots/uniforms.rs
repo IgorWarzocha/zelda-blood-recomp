@@ -96,8 +96,7 @@ impl Runtime {
                             span.size as usize,
                         )?)
                     },
-                    valid: Vec::new(),
-                    all_valid: true,
+                    invalid: Vec::new(),
                 });
             }
         }
@@ -110,57 +109,32 @@ impl Runtime {
         size: usize,
     ) -> Result<Vec<u8>, Error> {
         let mut bytes = self.gpu_read(address, size)?;
-        let spans = self.gpu_spans(address, size as u64)?;
-        let visibility = self
-            .asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?;
-        if let Some(packet) = &visibility.active {
-            let mut base = 0usize;
-            for span in spans {
-                for r in &packet.ranges {
-                    if r.serial != span.serial {
-                        continue;
-                    }
-                    let lo = span.offset.max(r.offset);
-                    let hi = (span.offset + span.size).min(r.offset + r.bytes.len() as u64);
-                    if lo < hi {
-                        let dst = base + (lo - span.offset) as usize;
-                        let src = (lo - r.offset) as usize;
-                        let n = (hi - lo) as usize;
-                        for i in 0..n {
-                            if r.all_valid || r.valid[src + i] {
-                                bytes[dst + i] = r.bytes[src + i];
-                            }
-                        }
-                    }
-                }
-                base += span.size as usize;
-            }
+        for part in self.captured_input_parts(address, size as u64)? {
+            let start = usize::try_from(part.output.start).map_err(|_| Error::Argument)?;
+            let end = usize::try_from(part.output.end).map_err(|_| Error::Argument)?;
+            bytes[start..end].copy_from_slice(&part.bytes[part.offset..part.offset + end - start]);
         }
         Ok(bytes)
     }
 
-    /// Preserve each still-valid captured byte independently. Uncovered bytes
-    /// come from the ordered GPU owner, never a later canonical CPU recapture.
-    pub(in crate::native) fn captured_uniform(
+    /// Interval metadata only: even a completely invalidated 9.5 MiB storage
+    /// capture takes O(snapshot/cut count), never O(descriptor bytes).
+    pub(in crate::native) fn captured_input_parts(
         &self,
         address: u64,
-        size: usize,
-    ) -> Result<(Vec<u8>, Vec<bool>), Error> {
-        let spans = self.gpu_spans(address, size as u64)?;
+        size: u64,
+    ) -> Result<Vec<CapturedInputPart>, Error> {
+        let spans = self.gpu_spans(address, size)?;
         let visibility = self
             .asynchronous
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
-        let mut bytes = vec![0; size];
-        let mut covered = vec![false; size];
+        let mut parts = Vec::new();
         let Some(packet) = &visibility.active else {
-            return Ok((bytes, covered));
+            return Ok(parts);
         };
-        let mut base = 0usize;
+        let mut base = 0u64;
         for span in spans {
             for snapshot in &packet.ranges {
                 if snapshot.serial != span.serial {
@@ -170,55 +144,33 @@ impl Runtime {
                 let hi =
                     (span.offset + span.size).min(snapshot.offset + snapshot.bytes.len() as u64);
                 if lo < hi {
-                    let dst = base + (lo - span.offset) as usize;
-                    let src = (lo - snapshot.offset) as usize;
-                    let len = (hi - lo) as usize;
-                    for i in 0..len {
-                        if snapshot.all_valid || snapshot.valid[src + i] {
-                            bytes[dst + i] = snapshot.bytes[src + i];
-                            covered[dst + i] = true;
+                    let mut at =
+                        usize::try_from(lo - snapshot.offset).map_err(|_| Error::Argument)?;
+                    let end = usize::try_from(hi - snapshot.offset).map_err(|_| Error::Argument)?;
+                    let mut append = |start: usize, end: usize| {
+                        if start < end {
+                            let output = base + snapshot.offset + start as u64 - span.offset;
+                            parts.push(CapturedInputPart {
+                                output: output..output + (end - start) as u64,
+                                bytes: snapshot.bytes.clone(),
+                                offset: start,
+                            });
                         }
+                    };
+                    for cut in snapshot.invalid.iter().filter(|cut| cut.start < end) {
+                        if cut.end <= at {
+                            continue;
+                        }
+                        append(at, cut.start.min(end));
+                        at = at.max(cut.end).min(end);
                     }
+                    append(at, end);
                 }
             }
-            base += span.size as usize;
+            base += span.size;
         }
-        Ok((bytes, covered))
-    }
-
-    /// Fast immutable source witness; retaining the Arc prevents identity reuse.
-    /// Return only a fully valid, contiguous captured interval. Mixed inputs
-    /// still use per-byte composition, never a later CPU recapture.
-    pub(in crate::native) fn captured_storage_source(
-        &self,
-        address: u64,
-        size: u64,
-    ) -> Result<Option<(std::sync::Arc<Vec<u8>>, usize)>, Error> {
-        let spans = self.gpu_spans(address, size)?;
-        let [span] = spans.as_slice() else {
-            return Ok(None);
-        };
-        let visibility = self
-            .asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?;
-        let Some(packet) = &visibility.active else {
-            return Ok(None);
-        };
-        for r in &packet.ranges {
-            if r.serial != span.serial || span.offset < r.offset {
-                continue;
-            }
-            let start = usize::try_from(span.offset - r.offset).map_err(|_| Error::Argument)?;
-            let end = start
-                .checked_add(usize::try_from(size).map_err(|_| Error::Argument)?)
-                .ok_or(Error::Argument)?;
-            if end <= r.bytes.len() && (r.all_valid || r.valid[start..end].iter().all(|v| *v)) {
-                return Ok(Some((r.bytes.clone(), start)));
-            }
-        }
-        Ok(None)
+        parts.sort_unstable_by_key(|p| p.output.start);
+        Ok(parts)
     }
 
     pub(in crate::native) fn acquire_uniforms(&self, epoch: u64) -> Result<(), Error> {
@@ -245,8 +197,7 @@ impl Runtime {
                     r.offset,
                     r.bytes.len(),
                 )?);
-                r.valid.clear();
-                r.all_valid = true;
+                r.invalid.clear();
             }
             Ok(())
         })();

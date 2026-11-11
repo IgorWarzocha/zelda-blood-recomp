@@ -246,17 +246,6 @@ impl Executor {
             .any(|pool| pool.shadow.has_writers().unwrap_or(true))
     }
 
-    pub(super) fn mask_gpu_uniform_capture(
-        &self,
-        spans: &[crate::native::virtual_pool::Span],
-        valid: &mut [bool],
-    ) -> Result<(), Error> {
-        for pool in self.pools.values() {
-            pool.shadow.mask_owned_capture(spans, valid)?;
-        }
-        Ok(())
-    }
-
     /// Distinct canonical wrappers can transition between operations, but
     /// cannot represent shader-side aliasing through two independent buffers
     /// within one operation. Reject that unrepresentable state before recording.

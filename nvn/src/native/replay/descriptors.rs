@@ -12,54 +12,10 @@ impl Executor {
         size: usize,
         transients: &mut Vec<u64>,
     ) -> Result<(u64, u64, u64), Error> {
-        let spans = runtime.gpu_spans(uniform.address, uniform.size)?;
-        let (bytes, mut captured) = runtime.captured_uniform(uniform.address, size)?;
-        // GPU ownership overrides only its exact bytes. The rest must retain
-        // the frontend capture, not CPU stores made after submission returned.
-        self.mask_gpu_uniform_capture(&spans, &mut captured)?;
-        if captured.iter().all(|valid| *valid) {
-            return self.transient(&bytes, transients);
+        if u64::try_from(size).map_err(|_| Error::Argument)? != uniform.size {
+            return Err(Error::Argument);
         }
-        let length = uniform.size;
-        let id = if captured.iter().any(|valid| *valid) {
-            self.transient(&bytes, transients)?.0
-        } else {
-            let id = self.id()?;
-            self.gpu
-                .create_buffer(id, length.max(16))
-                .map_err(Error::Renderer)?;
-            transients.push(id);
-            id
-        };
-        // Compose mixed CPU/GPU inputs in VRAM: the initial immutable upload
-        // supplies captured bytes; queued copies replace only uncovered runs.
-        let mut base = 0usize;
-        for span in spans {
-            let end = base + usize::try_from(span.size).map_err(|_| Error::Argument)?;
-            let mut at = base;
-            while at < end {
-                if captured[at] {
-                    at += 1;
-                    continue;
-                }
-                let start = at;
-                while at < end && !captured[at] {
-                    at += 1;
-                }
-                let (source, offset, size) = self.range(
-                    runtime,
-                    Range {
-                        address: uniform.address + start as u64,
-                        size: (at - start) as u64,
-                    },
-                )?;
-                self.gpu
-                    .copy_buffer(source, offset, id, start as u64, size)
-                    .map_err(Error::Renderer)?;
-            }
-            base = end;
-        }
-        Ok((id, 0, length))
+        self.queued_uniform_input(runtime, uniform, transients)
     }
 
     pub(super) fn descriptors(

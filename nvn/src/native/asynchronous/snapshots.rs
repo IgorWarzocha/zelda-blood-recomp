@@ -27,19 +27,35 @@ struct Snapshot {
     serial: u64,
     offset: u64,
     bytes: std::sync::Arc<Vec<u8>>,
-    valid: Vec<bool>,
-    all_valid: bool,
+    invalid: Vec<std::ops::Range<usize>>,
 }
+
+#[derive(Clone)]
+pub(in crate::native) struct CapturedInputPart {
+    pub output: std::ops::Range<u64>,
+    pub bytes: std::sync::Arc<Vec<u8>>,
+    pub offset: usize,
+}
+
 impl Snapshot {
     fn invalidate(&mut self, offset: u64, size: u64) {
         let lo = self.offset.max(offset);
         let hi = (self.offset + self.bytes.len() as u64).min(offset.saturating_add(size));
         if lo < hi {
-            if self.all_valid {
-                self.valid = vec![true; self.bytes.len()];
+            self.invalid
+                .push((lo - self.offset) as usize..(hi - self.offset) as usize);
+            self.invalid.sort_unstable_by_key(|r| r.start);
+            let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(self.invalid.len());
+            for range in self.invalid.drain(..) {
+                if let Some(last) = merged.last_mut() {
+                    if range.start <= last.end {
+                        last.end = last.end.max(range.end);
+                        continue;
+                    }
+                }
+                merged.push(range);
             }
-            self.all_valid = false;
-            self.valid[(lo - self.offset) as usize..(hi - self.offset) as usize].fill(false);
+            self.invalid = merged;
         }
     }
 }
@@ -62,7 +78,7 @@ impl Packet {
             .iter()
             .map(|r| {
                 let source = std::sync::Arc::as_ptr(&r.bytes) as usize;
-                r.valid.len()
+                r.invalid.len() * std::mem::size_of::<std::ops::Range<usize>>()
                     + if sources.insert(source) {
                         r.bytes.len()
                     } else {
