@@ -15,6 +15,9 @@ impl Executor {
         let pool = self.images.texture_pool.ok_or(Error::Argument)?;
         let mut changed = 0u64;
         let mut indices: Option<Vec<u32>> = None;
+        let mut handles: Option<HashMap<u32, Option<u32>>> = None;
+        let mut proofs: Option<HashMap<u32, inventory::HandleProof>> = None;
+        let mut prepared_views = HashMap::new();
         let delta = source
             .delta
             .as_ref()
@@ -35,19 +38,37 @@ impl Executor {
                 continue;
             }
             let handle = u32::from_le_bytes(after.try_into().unwrap());
-            let next = if let Some(index) = old.handles.get(&handle) {
+            let next = if let Some(index) = handles.as_ref().unwrap_or(&old.handles).get(&handle) {
                 index.unwrap_or(u32::MAX)
             } else {
-                // Prove a real hole, rather than accepting changed bytes on
-                // faith. Unknown potentially valid handles take the full
-                // typed resolver, including all sampler/format checks.
+                // Unknown in-range words need an exact slot witness even when
+                // currently unregistered: a later registration can make that
+                // same immutable word valid without changing source bytes.
                 let id = handle & 0xfffff;
-                if id >= pool.count
-                    || (handle != 0 && runtime.texture_descriptor(pool, id)?.is_none())
-                {
+                if id >= pool.count {
                     u32::MAX
                 } else {
-                    return Ok(None);
+                    if handles.as_ref().unwrap_or(&old.handles).len() >= 8192 {
+                        // Bound historical hole metadata; ordinary rebuilding
+                        // compacts to the exact current source inventory.
+                        return Ok(None);
+                    }
+                    let (entry, proof) =
+                        self.classify_bindless_handle(runtime, r, handle, &mut prepared_views)?;
+                    if entry.is_some() {
+                        // A genuine newly valid handle changes native count;
+                        // use the ordinary compact typed builder, not padding.
+                        return Ok(None);
+                    }
+                    handles
+                        .get_or_insert_with(|| (*old.handles).clone())
+                        .insert(handle, None);
+                    if proof.has_dependencies() {
+                        proofs
+                            .get_or_insert_with(|| (*old.proofs).clone())
+                            .insert(handle, proof);
+                    }
+                    u32::MAX
                 }
             };
             if next != old.word_indices[word] {
@@ -98,12 +119,12 @@ impl Executor {
         }
         Ok(Some(Arc::new(Table {
             source,
-            epoch: old.epoch,
             pools: old.pools,
             map,
             entries: old.entries.clone(),
             word_indices,
-            handles: old.handles.clone(),
+            handles: handles.map(Arc::new).unwrap_or_else(|| old.handles.clone()),
+            proofs: proofs.map(Arc::new).unwrap_or_else(|| old.proofs.clone()),
             _leases: old._leases.clone(),
         })))
     }

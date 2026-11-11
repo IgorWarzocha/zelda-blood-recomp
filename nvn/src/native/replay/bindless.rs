@@ -1,22 +1,16 @@
 //! Immutable native descriptor tables. Host reads only construct descriptors;
 //! guest address arithmetic, lane selection, lookup and sampling remain GPU work.
 mod cache;
+mod inventory;
 mod refresh;
 mod source;
 
-use super::{
-    Error, Executor, Range, Runtime,
-    descriptors::nvn_stage,
-    images::{ResolvedImage, ResolvedSampler},
-};
+use super::{Error, Executor, Range, Runtime, descriptors::nvn_stage};
 use crate::{
     native::{texture_layout as layout, virtual_pool::Span},
     record::AttachedTexture,
 };
-use std::{
-    collections::HashMap,
-    sync::{Arc, atomic::Ordering},
-};
+use std::{collections::HashMap, sync::Arc};
 use vk::graphics::ImageBinding;
 
 /// Portable layout fact, independent of translator-assigned binding numbers.
@@ -52,6 +46,7 @@ struct Source {
     // older than this exact predecessor must use its ordinary full comparison.
     delta: Option<(std::sync::Weak<Source>, Vec<u32>)>,
 }
+#[derive(Clone)]
 struct Entry {
     attached: Option<AttachedTexture>,
     sampler: Option<u64>,
@@ -62,7 +57,6 @@ struct NativeMap {
 }
 struct Table {
     source: Arc<Source>,
-    epoch: u64,
     pools: (
         Option<crate::record::DescriptorPoolRef>,
         Option<crate::record::DescriptorPoolRef>,
@@ -71,6 +65,7 @@ struct Table {
     entries: Arc<[Entry]>,
     word_indices: Arc<[u32]>,
     handles: Arc<HashMap<u32, Option<u32>>>,
+    proofs: Arc<HashMap<u32, inventory::HandleProof>>,
     _leases: crate::texture_lifetime::Leases,
 }
 
@@ -115,6 +110,7 @@ pub(super) struct Tables {
     refreshes: u64,
     map_reuses: u64,
     shared_hits: u64,
+    inventory_reuses: u64,
     clock: u64,
     table_uses: HashMap<TableKey, u64>,
     source_uses: HashMap<(u64, u64), u64>,
@@ -146,32 +142,40 @@ impl Executor {
         let binding = (shader.cache_key, r.binding);
         let key = TableKey::new(range, r);
         self.bindless.table_uses.insert(key, self.bindless.clock);
-        let epoch = runtime.descriptor_epoch.load(Ordering::Acquire);
         let pools = (self.images.texture_pool, self.images.sampler_pool);
         if let Some(old) = self.bindless.tables.get(&key).cloned() {
-            if old.epoch == epoch && old.pools == pools {
-                if Arc::ptr_eq(&source, &old.source) {
-                    self.bindless.prepared.insert(binding, old);
-                    self.bindless.shared_hits += 1;
-                    let n = self.bindless.shared_hits;
-                    if n.is_power_of_two() {
-                        eprintln!(
-                            "nvn: semantic bindless table hits={n} cached_types={} builds={} refreshes={}; exact current source, descriptor epoch/pools and live image checks retained",
-                            self.bindless.tables.len(),
-                            self.bindless.builds,
-                            self.bindless.refreshes
-                        );
+            if old.pools == pools {
+                if let Some(checked) = self.refresh_bindless_inventory(runtime, r, &old)? {
+                    let old = if Arc::ptr_eq(&old, &checked) {
+                        old
+                    } else {
+                        self.bindless.retired_tables.push(old);
+                        self.bindless.tables.insert(key, checked.clone());
+                        checked
+                    };
+                    if Arc::ptr_eq(&source, &old.source) {
+                        self.bindless.prepared.insert(binding, old);
+                        self.bindless.shared_hits += 1;
+                        let n = self.bindless.shared_hits;
+                        if n.is_power_of_two() {
+                            eprintln!(
+                                "nvn: semantic bindless table hits={n} cached_types={} builds={} refreshes={}; exact current source, descriptor slot witnesses/pools and live image checks retained",
+                                self.bindless.tables.len(),
+                                self.bindless.builds,
+                                self.bindless.refreshes
+                            );
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
-                }
-                if let Some(table) =
-                    self.refresh_bindless_table(runtime, r, &old, source.clone())?
-                {
-                    self.bindless.retired_tables.push(old);
-                    self.bindless.prepared.insert(binding, table.clone());
-                    self.bindless.tables.insert(key, table);
-                    self.collect_bindless()?;
-                    return Ok(());
+                    if let Some(table) =
+                        self.refresh_bindless_table(runtime, r, &old, source.clone())?
+                    {
+                        self.bindless.retired_tables.push(old);
+                        self.bindless.prepared.insert(binding, table.clone());
+                        self.bindless.tables.insert(key, table);
+                        self.collect_bindless()?;
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -186,11 +190,8 @@ impl Executor {
         // share one typed descriptor. Large guest buffers often contain the
         // same handle at thousands of addresses (including zero-filled data).
         let mut handles: HashMap<u32, Option<u32>> = HashMap::new();
+        let mut proofs = HashMap::new();
         let mut candidates = 0u64;
-        let pool = self
-            .images
-            .texture_pool
-            .ok_or_else(|| Error::Unsupported("native table has no texture pool".into()))?;
         let mut serials = Vec::new();
         let mut prepared_views: HashMap<u64, Vec<AttachedTexture>> = HashMap::new();
         for (word, bytes) in source.bytes.chunks_exact(4).enumerate() {
@@ -209,114 +210,15 @@ impl Executor {
             // Every validation rejection below remains a real lookup hole.
             // Cache that result too; never turn an invalid handle into null.
             handles.insert(raw_handle, None);
-            let handle = u64::from(raw_handle);
-            let texture_id = (handle & 0xfffff) as u32;
-            if texture_id >= pool.count {
-                continue;
+            let (entry, proof) =
+                self.classify_bindless_handle(runtime, r, raw_handle, &mut prepared_views)?;
+            if proof.has_dependencies() {
+                proofs.insert(raw_handle, proof);
             }
-            let attached = runtime.texture_descriptor(pool, texture_id)?;
-            if let Some(attached) = attached {
-                let texture = runtime
-                    .textures
-                    .get(&attached.serial.value())
-                    .ok_or(Error::Object(attached.serial.value()))?;
-                let target = attached
-                    .view
-                    .filter(|v| v.set_target)
-                    .map_or(texture.desc.target, |v| u32::from(v.target));
-                let expected = if r.sampler_type & 0x100 != 0 { 4 } else { 1 };
-                if target != expected || texture.desc.samples > 1 {
-                    continue;
-                }
-                let format = attached
-                    .view
-                    .filter(|v| v.set_format)
-                    .map_or(texture.desc.format, |v| u32::from(v.format));
-                let info = layout::format_info(format).map_err(|e| {
-                    Error::Unsupported(format!("native texture view format: {e:?}"))
-                })?;
-                let sampled_format = if attached
-                    .view
-                    .is_some_and(|v| v.set_depth_stencil_mode && v.depth_stencil_mode == 1)
-                {
-                    vk::graphics::api::Format::S8_UINT
-                } else {
-                    info.format
-                };
-                if super::answers::sampled_class(sampled_format)
-                    != match r.sampled_class() {
-                        shader::SampleClass::Float => 0,
-                        shader::SampleClass::Sint => shader::TEX_SAMPLE_SINT,
-                        shader::SampleClass::Uint => shader::TEX_SAMPLE_UINT,
-                    }
-                {
-                    continue;
-                }
-                if r.sampler_type & 0x400 != 0
-                    && (!info.depth
-                        || attached
-                            .view
-                            .is_some_and(|v| v.set_depth_stencil_mode && v.depth_stencil_mode != 0))
-                {
-                    continue;
-                }
-                if !r.separate {
-                    let Some(sampler_pool) = self.images.sampler_pool else {
-                        continue;
-                    };
-                    let id = ((handle >> 20) & 0xfff) as u32;
-                    if id >= sampler_pool.count {
-                        continue;
-                    }
-                    let key = runtime.descriptor_key(sampler_pool, id)?;
-                    if !matches!(
-                        runtime.descriptors.get(&key).map(|r| r.value),
-                        Some(crate::native::descriptor_slot::Value::Sampler(_))
-                    ) {
-                        continue;
-                    }
-                }
-            } else {
-                if handle != 0 {
-                    continue;
-                }
-                // Only exact empty, unregistered zero descriptors are native
-                // guest nulls. Other zero-looking metadata is a lookup hole.
-                let key = runtime.descriptor_key(pool, 0)?;
-                if runtime.descriptors.contains_key(&key)
-                    || runtime
-                        .gpu_read(pool.addr.value(), 32)?
-                        .iter()
-                        .any(|&b| b != 0)
-                {
-                    continue;
-                }
+            let Some(entry) = entry else { continue };
+            if let Some(attached) = entry.attached {
+                serials.push(attached.serial.value());
             }
-            let resolved = self.resolved_handle(runtime, shader, r, handle, false)?;
-            let entry = match resolved {
-                ResolvedImage::Null => Entry {
-                    attached: None,
-                    sampler: Some(self.unused_sampler(r.sampler_type & 0x400 != 0)?),
-                },
-                ResolvedImage::Registered(attached, sampler) => {
-                    // Validate/prepare real typed native views before fixing the count.
-                    let views = prepared_views.entry(attached.serial.value()).or_default();
-                    if !views.contains(&attached) {
-                        self.texture_view(runtime, attached, false)?;
-                        views.push(attached);
-                    }
-                    let sampler = match sampler {
-                        Some(ResolvedSampler::Registered(p)) => Some(self.sampler(p)?),
-                        Some(ResolvedSampler::Unused) => return Err(Error::Argument),
-                        None => None,
-                    };
-                    serials.push(attached.serial.value());
-                    Entry {
-                        attached: Some(attached),
-                        sampler,
-                    }
-                }
-            };
             let index = u32::try_from(entries.len()).map_err(|_| Error::Argument)?;
             words.extend([u32::try_from(word).map_err(|_| Error::Argument)?, index]);
             word_indices[word] = index;
@@ -353,7 +255,6 @@ impl Executor {
             .map_err(Error::Renderer)?;
         let table = Arc::new(Table {
             source,
-            epoch,
             pools,
             map: Arc::new(NativeMap {
                 id: map,
@@ -362,6 +263,7 @@ impl Executor {
             entries: entries.into(),
             word_indices: word_indices.into(),
             handles: Arc::new(handles),
+            proofs: Arc::new(proofs),
             _leases: self.texture_owners.lease(serials),
         });
         self.bindless.prepared.insert(binding, table.clone());
