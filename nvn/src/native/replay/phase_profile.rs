@@ -1,19 +1,33 @@
 //! Opt-in CPU replay phase capture; wall durations include real waits and nest.
 //! No GPU queries, forced completion, resource reads or guest-state changes.
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicU32, Ordering},
-};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const LIMIT: u32 = 64;
 const MIN_US: u128 = 1000;
+const WINDOW_MS: u128 = 5000;
+
+struct Record {
+    total_us: u128,
+    elapsed_ms: u128,
+    wall_ns: u128,
+    resource: Option<(u64, u64)>,
+    parts: Vec<(&'static str, u128)>,
+}
+
+#[derive(Default)]
+struct Bucket {
+    window: u128,
+    emitted: u32,
+    peak: Option<Record>,
+}
 
 struct Capture {
     started: Instant,
     after: Duration,
     enabled: bool,
-    emitted: AtomicU32,
+    buckets: Mutex<HashMap<&'static str, Bucket>>,
 }
 
 static CAPTURE: OnceLock<Capture> = OnceLock::new();
@@ -33,13 +47,13 @@ pub(super) fn initialize() {
             },
         };
         if enabled {
-            eprintln!("nvn.replay_cpu armed after_ms={after_ms} epoch=native-renderer-open limit={LIMIT} min_us={MIN_US} host_wall_includes_waits=true nested_not_additive=true");
+            eprintln!("nvn.replay_cpu armed after_ms={after_ms} epoch=native-renderer-open windows_per_kind={LIMIT} window_ms={WINDOW_MS} min_us={MIN_US} selection=peak_per_kind_window emit=next_window host_wall_includes_waits=true nested_not_additive=true");
         }
         Capture {
             started: Instant::now(),
             after: Duration::from_millis(after_ms),
             enabled,
-            emitted: AtomicU32::new(0),
+            buckets: Mutex::new(HashMap::new()),
         }
     });
 }
@@ -56,9 +70,9 @@ pub(super) struct Span {
 
 impl Span {
     pub(super) fn begin(kind: &'static str, phase: &'static str) -> Self {
-        let capture = CAPTURE.get().filter(|c| {
-            c.enabled && c.started.elapsed() >= c.after && c.emitted.load(Ordering::Relaxed) < LIMIT
-        });
+        let capture = CAPTURE
+            .get()
+            .filter(|c| c.enabled && c.started.elapsed() >= c.after);
         let started = capture.map(|_| Instant::now());
         Self {
             capture,
@@ -101,26 +115,47 @@ impl Drop for Span {
             return;
         }
         self.advance("end");
-        let sample = capture.emitted.fetch_add(1, Ordering::Relaxed);
-        if sample >= LIMIT {
-            return;
-        }
-        let phases = self
-            .parts
-            .iter()
-            .map(|(name, us)| format!("{name}:{us}"))
-            .collect::<Vec<_>>()
-            .join(",");
+        let elapsed_ms = capture.started.elapsed().as_millis();
+        let window = (elapsed_ms - capture.after.as_millis()) / WINDOW_MS;
         let wall_ns = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        eprintln!(
-            "nvn.replay_cpu sample={} kind={} total_us={total_us} elapsed_ms={} wall_ns={wall_ns} resource={:?} phases_us={phases}",
-            sample + 1,
-            self.kind,
-            capture.started.elapsed().as_millis(),
-            self.resource
-        );
+        let Ok(mut buckets) = capture.buckets.lock() else {
+            return;
+        };
+        let bucket = buckets.entry(self.kind).or_default();
+        let completed = if bucket.window != window {
+            bucket.window = window;
+            bucket.peak.take()
+        } else {
+            None
+        };
+        let sample = bucket.emitted + 1;
+        if completed.is_some() {
+            bucket.emitted += 1;
+        }
+        if bucket.emitted < LIMIT && bucket.peak.as_ref().is_none_or(|r| r.total_us < total_us) {
+            bucket.peak = Some(Record {
+                total_us,
+                elapsed_ms,
+                wall_ns,
+                resource: self.resource,
+                parts: std::mem::take(&mut self.parts),
+            });
+        }
+        drop(buckets);
+        if let Some(record) = completed {
+            let phases = record
+                .parts
+                .iter()
+                .map(|(name, us)| format!("{name}:{us}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            eprintln!(
+                "nvn.replay_cpu sample={sample} kind={} total_us={} elapsed_ms={} wall_ns={} resource={:?} phases_us={phases}",
+                self.kind, record.total_us, record.elapsed_ms, record.wall_ns, record.resource
+            );
+        }
     }
 }

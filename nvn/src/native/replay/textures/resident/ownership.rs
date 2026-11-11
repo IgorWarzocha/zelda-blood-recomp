@@ -52,6 +52,10 @@ impl Executor {
         runtime: &Runtime,
         serial: u64,
     ) -> Result<(), Error> {
+        let mut timing = crate::native::replay::phase_profile::Span::begin(
+            "texture-cpu-refresh",
+            "source-observation",
+        );
         self.sync_source_observation(runtime);
         let Some(resident) = self.textures.get(&serial).and_then(|t| t.resident.as_ref()) else {
             return Ok(());
@@ -61,10 +65,12 @@ impl Executor {
         };
         let address = resident.backing.cpu_address.ok_or(Error::Argument)?;
         let size = resident.backing.size;
+        timing.resource(serial, size);
         let unsnapshotted = resident.unsnapshotted;
         let pending_writes = resident.pending_writes.clone();
         let progress = self.textures[&serial].progress.clone();
         let shadow = self.textures[&serial].shadow.clone();
+        timing.advance("cpu-write-watch");
         let mut memory = runtime.memory.lock().map_err(|_| Error::Argument)?;
         if memory
             .cpu_write_unchanged_observed(&stamp, &mut self.source_observation)
@@ -83,13 +89,16 @@ impl Executor {
             .map_err(|_| Error::Argument)?
             .ok_or(Error::Argument)?;
         drop(memory);
+        timing.advance("pending-coverage");
         let coverage = self.texture_write_coverage(runtime, serial, &pending_writes)?;
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let baseline = shadow.lock().map_err(|_| Error::Argument)?;
+        timing.advance("canonical-read");
         let current = runtime.gpu_read(
             texture.storage,
             usize::try_from(size).map_err(|_| Error::Argument)?,
         )?;
+        timing.advance("conflict-detection");
         if current.len() != baseline.bytes.len() {
             return Err(Error::Argument);
         }
@@ -102,6 +111,7 @@ impl Executor {
                     .iter()
                     .any(|r| baseline.bytes[r.clone()] != current[r.clone()]));
         drop(baseline);
+        timing.advance("source-transition");
         if conflict {
             return Err(Error::ConcurrentWrite {
                 address,

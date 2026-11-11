@@ -60,6 +60,7 @@ struct Table {
         Option<crate::record::DescriptorPoolRef>,
     ),
     map: u64,
+    map_bytes: u64,
     entries: Vec<Entry>,
     _leases: crate::texture_lifetime::Leases,
 }
@@ -93,12 +94,15 @@ impl Executor {
         shader: &shader::TranslatedShader,
         r: &shader::Resource,
     ) -> Result<(), Error> {
+        let mut timing = super::phase_profile::Span::begin("bindless-table", "source-snapshot");
         if !self.gpu.native_bindless_supported() {
             return Err(Error::Unsupported("native bindless requires runtimeDescriptorArray, sampledImageArrayNonUniformIndexing and nullDescriptor".into()));
         }
         let stage = nvn_stage(shader.stage);
         let range = self.storage(runtime, r, stage)?;
         let source = self.bindless_source(runtime, range)?;
+        timing.resource(source.backing.serial, range.size);
+        timing.advance("table-cache");
         let key = (shader.cache_key, r.binding);
         self.bindless.prepared.insert(key);
         self.bindless.table_uses.insert(key, self.bindless.clock);
@@ -109,11 +113,16 @@ impl Executor {
         }) {
             return Ok(());
         }
+        timing.advance("typed-handle-resolution");
         let mut entries = vec![Entry {
             attached: None,
             sampler: Some(self.unused_sampler(r.sampler_type & 0x400 != 0)?),
         }];
         let mut words = vec![0u32];
+        // Source addresses remain distinct lookup keys, but repeated handles
+        // share one typed descriptor. Large guest buffers often contain the
+        // same handle at thousands of addresses (including zero-filled data).
+        let mut handles: HashMap<u32, Option<u32>> = HashMap::new();
         let mut candidates = 0u64;
         let pool = self
             .images
@@ -126,7 +135,17 @@ impl Executor {
                 continue;
             }
             candidates += 1;
-            let handle = u64::from(u32::from_le_bytes(bytes.try_into().unwrap()));
+            let raw_handle = u32::from_le_bytes(bytes.try_into().unwrap());
+            if let Some(index) = handles.get(&raw_handle) {
+                if let Some(index) = index {
+                    words.extend([u32::try_from(word).map_err(|_| Error::Argument)?, *index]);
+                }
+                continue;
+            }
+            // Every validation rejection below remains a real lookup hole.
+            // Cache that result too; never turn an invalid handle into null.
+            handles.insert(raw_handle, None);
+            let handle = u64::from(raw_handle);
             let texture_id = (handle & 0xfffff) as u32;
             if texture_id >= pool.count {
                 continue;
@@ -234,19 +253,24 @@ impl Executor {
                     }
                 }
             };
-            words.push(u32::try_from(word).map_err(|_| Error::Argument)?);
+            let index = u32::try_from(entries.len()).map_err(|_| Error::Argument)?;
+            words.extend([u32::try_from(word).map_err(|_| Error::Argument)?, index]);
             entries.push(entry);
+            handles.insert(raw_handle, Some(index));
         }
         let count = u32::try_from(entries.len()).map_err(|_| Error::Argument)?;
+        let mapped_words = u32::try_from((words.len() - 1) / 2).map_err(|_| Error::Argument)?;
+        words[0] = mapped_words;
         self.bindless.builds += 1;
         if self.bindless.builds.is_power_of_two() {
             eprintln!(
-                "nvn: native bindless typed table builds={} stage={:?} binding={} type={:#x} descriptors={count} candidate_words={candidates} lookup_holes={} source_readbacks={} immutable_source_hits={}",
+                "nvn: native bindless typed table builds={} stage={:?} binding={} type={:#x} descriptors={count} mapped_words={mapped_words} unique_handles={} candidate_words={candidates} lookup_holes={} source_readbacks={} immutable_source_hits={}",
                 self.bindless.builds,
                 shader.stage,
                 r.binding,
                 r.sampler_type,
-                candidates - (u64::from(count) - 1),
+                handles.len(),
+                candidates - u64::from(mapped_words),
                 self.bindless.reads,
                 self.bindless.hits
             );
@@ -256,6 +280,7 @@ impl Executor {
                 "native bindless typed descriptors {count} exceed physical limit"
             )));
         }
+        timing.advance("lookup-upload");
         let bytes: Vec<_> = words.iter().flat_map(|n| n.to_le_bytes()).collect();
         let map = self.id()?;
         self.gpu
@@ -266,6 +291,7 @@ impl Executor {
             epoch,
             pools,
             map,
+            map_bytes: bytes.len() as u64,
             entries,
             _leases: self.texture_owners.lease(serials),
         });
@@ -312,7 +338,7 @@ impl Executor {
             .tables
             .get(&(shader.cache_key, r.native_view_binding))
             .ok_or(Error::Argument)?;
-        Ok((table.map, 0, (table.entries.len() as u64) * 4))
+        Ok((table.map, 0, table.map_bytes))
     }
 
     pub(super) fn bindless_source_binding(
