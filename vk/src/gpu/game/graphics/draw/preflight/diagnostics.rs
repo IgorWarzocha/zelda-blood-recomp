@@ -119,7 +119,10 @@ impl GameRenderer {
             self.logical.queue,
             self.logical.family,
             self.logical.pool,
-            self.command,
+            self.submissions
+                .recording
+                .as_ref()
+                .map(|batch| batch.command),
             self.timeline.semaphore,
             self.timeline
                 .signaled

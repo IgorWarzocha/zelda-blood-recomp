@@ -90,19 +90,7 @@ impl GameRenderer {
         let staging = self.pooled_buffer(Kind::Upload, bytes.len() as u64)?;
         let result = (|| {
             staging.upload(&self.logical.device, 0, &bytes)?;
-            let command = if let Some(command) = self.submissions.free_commands.pop() {
-                command
-            } else {
-                unsafe {
-                    self.logical.device.allocate_command_buffers(
-                        &vk::CommandBufferAllocateInfo::default()
-                            .command_pool(self.logical.pool)
-                            .level(vk::CommandBufferLevel::PRIMARY)
-                            .command_buffer_count(1),
-                    )
-                }
-                .map_err(|_| Error::Submit)?[0]
-            };
+            let command = self.acquire_command_buffer()?;
             unsafe {
                 self.logical
                     .device

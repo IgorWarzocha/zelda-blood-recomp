@@ -6,6 +6,7 @@ use super::{
 };
 use crate::Error;
 use ash::vk;
+use ash::vk::Handle;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, atomic::Ordering};
 
@@ -15,6 +16,12 @@ pub struct Recorded {
     owner: u64,
     generation: u64,
     ordinal: u64,
+    command_buffer: u64,
+}
+impl Recorded {
+    pub fn command_buffer(self) -> u64 {
+        self.command_buffer
+    }
 }
 
 /// A successfully accepted hardware prefix covers its recording and all older
@@ -23,20 +30,27 @@ pub struct Recorded {
 pub struct SubmittedBatch {
     submitted: Submitted,
     last: Recorded,
+    prologue: Option<u64>,
 }
 impl SubmittedBatch {
     pub fn submitted(self) -> Submitted {
         self.submitted
     }
+    /// Actual body and optional publication prologue accepted by this submit.
+    pub fn command_buffers(self) -> (u64, Option<u64>) {
+        (self.last.command_buffer, self.prologue)
+    }
     pub fn covers(self, recorded: Recorded) -> bool {
         recorded.owner == self.last.owner
             && (recorded.generation < self.last.generation
                 || (recorded.generation == self.last.generation
+                    && recorded.command_buffer == self.last.command_buffer
                     && recorded.ordinal <= self.last.ordinal))
     }
 }
 
 pub(super) struct RecordingBatch {
+    pub command: vk::CommandBuffer,
     pub generation: u64,
     pub operations: u64,
     pub queries: Vec<Arc<Query>>,
@@ -46,30 +60,7 @@ pub(super) struct RecordingBatch {
 }
 
 impl GameRenderer {
-    pub fn recorded(&self) -> Option<Recorded> {
-        self.submissions
-            .recording
-            .as_ref()
-            .filter(|batch| batch.operations != 0)
-            .map(|batch| Recorded {
-                owner: self.lifetime.owner,
-                generation: batch.generation,
-                ordinal: batch.operations,
-            })
-    }
-
-    pub fn submitted_batch(&self) -> Option<SubmittedBatch> {
-        self.submissions.last_batch
-    }
-
-    pub(super) fn recording_command(&mut self) -> Result<vk::CommandBuffer, Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
-        if self.submissions.recording.is_some() {
-            return Ok(self.command);
-        }
-        self.poll_completed()?;
+    pub(super) fn acquire_command_buffer(&mut self) -> Result<vk::CommandBuffer, Error> {
         let command = if let Some(command) = self.submissions.free_commands.pop() {
             command
         } else {
@@ -83,13 +74,66 @@ impl GameRenderer {
             }
             .map_err(|_| Error::Submit)?[0]
         };
-        self.command = command;
+        if self
+            .submissions
+            .recording
+            .as_ref()
+            .is_some_and(|batch| batch.command == command)
+            || self
+                .submissions
+                .slots
+                .iter()
+                .any(|slot| slot.command == command)
+            || self.submissions.free_commands.contains(&command)
+        {
+            eprintln!(
+                "vk: command buffer ownership collision before reset: command={command:?} recording={:?} submitted_slots={} free_slots={}",
+                self.submissions
+                    .recording
+                    .as_ref()
+                    .map(|batch| (batch.generation, batch.command)),
+                self.submissions.slots.len(),
+                self.submissions.free_commands.len()
+            );
+            self.lifetime.faulted.store(true, Ordering::Release);
+            return Err(Error::Phase);
+        }
+        Ok(command)
+    }
+
+    pub fn recorded(&self) -> Option<Recorded> {
+        self.submissions
+            .recording
+            .as_ref()
+            .filter(|batch| batch.operations != 0)
+            .map(|batch| Recorded {
+                owner: self.lifetime.owner,
+                generation: batch.generation,
+                ordinal: batch.operations,
+                command_buffer: batch.command.as_raw(),
+            })
+    }
+
+    pub fn submitted_batch(&self) -> Option<SubmittedBatch> {
+        self.submissions.last_batch
+    }
+
+    pub(super) fn recording_command(&mut self) -> Result<vk::CommandBuffer, Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        if let Some(batch) = &self.submissions.recording {
+            return Ok(batch.command);
+        }
+        self.poll_completed()?;
+        let command = self.acquire_command_buffer()?;
         self.submissions.generation = self
             .submissions
             .generation
             .checked_add(1)
             .ok_or(Error::Phase)?;
         self.submissions.recording = Some(RecordingBatch {
+            command,
             generation: self.submissions.generation,
             operations: 0,
             queries: Vec::new(),
@@ -149,6 +193,14 @@ impl GameRenderer {
         if self.counters_pending() {
             return Err(Error::Phase);
         }
+        // The body belongs to this recording, never to a mutable renderer-wide
+        // "last command" slot that a publication helper could replace.
+        let body = self
+            .submissions
+            .recording
+            .as_ref()
+            .ok_or(Error::Phase)?
+            .command;
         let prologue = match self.prepare_buffer_publications(recorded) {
             Ok(prologue) => prologue,
             Err(error) => {
@@ -156,15 +208,20 @@ impl GameRenderer {
                 return Err(error);
             }
         };
-        if unsafe { self.logical.device.end_command_buffer(self.command) }.is_err() {
+        if self.recorded() != Some(recorded) || prologue == Some(body) {
+            eprintln!(
+                "vk: recording changed during publication preparation: expected={recorded:?} actual={:?} body={body:?} prologue={prologue:?}",
+                self.recorded()
+            );
+            self.lifetime.faulted.store(true, Ordering::Release);
+            return Err(Error::Phase);
+        }
+        if unsafe { self.logical.device.end_command_buffer(body) }.is_err() {
             self.lifetime.faulted.store(true, Ordering::Release);
             return Err(Error::Submit);
         }
         let value = self.timeline.value(0);
-        let commands: Vec<_> = prologue
-            .into_iter()
-            .chain(std::iter::once(self.command))
-            .collect();
+        let commands: Vec<_> = prologue.into_iter().chain(std::iter::once(body)).collect();
         if let Err(error) = self.timeline.enqueue(
             &self.logical.device,
             self.logical.queue,
@@ -181,6 +238,7 @@ impl GameRenderer {
         let result = SubmittedBatch {
             submitted,
             last: recorded,
+            prologue: prologue.map(|command| command.as_raw()),
         };
         let published = batch
             .publications
@@ -200,7 +258,7 @@ impl GameRenderer {
         }
         self.submissions.slots.push_back(Slot {
             value,
-            command: self.command,
+            command: body,
             queries: batch.queries,
         });
         if let Some(command) = prologue {

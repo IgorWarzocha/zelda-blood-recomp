@@ -68,7 +68,13 @@ impl SubmittedBatch {
         }
         let mut evidence = recorded.evidence;
         if let Some(facts) = &mut evidence {
+            if facts.recording_command_buffer != recorded.recorded.command_buffer() {
+                return Err(Error::Phase);
+            }
             facts.submitted = Some(self.submitted());
+            let (body, prologue) = self.command_buffers();
+            facts.submitted_command_buffer = Some(body);
+            facts.publication_prologue = prologue;
         }
         Ok(BufferReadbackTicket {
             storage: recorded.storage,
@@ -277,20 +283,31 @@ impl GameRenderer {
             }
             self.record_operation()?;
             self.note_buffer_ranges(requests.iter().map(|r| (r.buffer, r.offset, r.size)))?;
-            self.recorded().ok_or(Error::Phase)
+            let recorded = self.recorded().ok_or(Error::Phase)?;
+            if recorded.command_buffer() != command.as_raw() {
+                return Err(Error::Phase);
+            }
+            Ok((recorded, command))
         })();
         let evidence = match (result.as_ref(), sources, marker) {
-            (Ok(&recorded), Some(sources), Some(marker_expected)) => Some(BufferReadbackEvidence {
-                recorded,
-                submitted: None,
-                staging_buffer: staging.buffer.as_raw(),
-                staging_memory: staging.memory.as_raw(),
-                staging_policy: "physically-retired-pool",
-                marker_offset,
-                marker_expected,
-                marker_observed: None,
-                sources,
-            }),
+            (Ok(&(recorded, command)), Some(sources), Some(marker_expected)) => {
+                Some(BufferReadbackEvidence {
+                    recorded,
+                    submitted: None,
+                    recording_command_buffer: command.as_raw(),
+                    submitted_command_buffer: None,
+                    publication_prologue: None,
+                    queue: self.logical.queue.as_raw(),
+                    command_pool: self.logical.pool.as_raw(),
+                    staging_buffer: staging.buffer.as_raw(),
+                    staging_memory: staging.memory.as_raw(),
+                    staging_policy: "physically-retired-pool",
+                    marker_offset,
+                    marker_expected,
+                    marker_observed: None,
+                    sources,
+                })
+            }
             _ => None,
         };
         let storage = Arc::new(Storage {
@@ -301,7 +318,7 @@ impl GameRenderer {
         self.defer_release(move |_| drop(retained));
         Ok(RecordedBufferReadback {
             storage,
-            recorded: result?,
+            recorded: result?.0,
             ranges,
             evidence,
         })

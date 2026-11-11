@@ -35,6 +35,11 @@ pub struct BufferReadbackSourceFacts {
 pub struct BufferReadbackEvidence {
     pub recorded: Recorded,
     pub submitted: Option<Submitted>,
+    pub recording_command_buffer: u64,
+    pub submitted_command_buffer: Option<u64>,
+    pub publication_prologue: Option<u64>,
+    pub queue: u64,
+    pub command_pool: u64,
     pub staging_buffer: u64,
     pub staging_memory: u64,
     pub staging_policy: &'static str,

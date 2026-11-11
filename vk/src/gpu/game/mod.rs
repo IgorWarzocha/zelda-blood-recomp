@@ -103,7 +103,6 @@ pub struct GameRenderer {
     logical: Arc<Logical>,
     timeline: Arc<Timeline>,
     lifetime: Arc<submission::DeviceLifetime>,
-    command: vk::CommandBuffer,
     buffers: HashMap<u64, Buffer>,
     buffer_publications: HashMap<u64, Arc<dyn BufferPublication>>,
     programs: HashMap<u64, pipeline::Program>,
@@ -180,7 +179,6 @@ impl GameRenderer {
                 return Err(error);
             }
         };
-        let command = vk::CommandBuffer::null();
         let frame_timing = frame_timing::Timer::open(&loaded, &adapter);
         let loaded = Arc::new(loaded);
         let logical = Arc::new(logical);
@@ -197,7 +195,6 @@ impl GameRenderer {
             logical,
             timeline,
             lifetime,
-            command,
             buffers: HashMap::new(),
             buffer_publications: HashMap::new(),
             programs: HashMap::new(),

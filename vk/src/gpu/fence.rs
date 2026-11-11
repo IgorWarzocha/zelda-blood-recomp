@@ -9,7 +9,6 @@ const WAIT_NS: u64 = 5_000_000_000;
 pub(super) struct Timeline {
     pub(super) semaphore: vk::Semaphore,
     pub(super) signaled: std::sync::atomic::AtomicU64,
-    acquired: std::sync::atomic::AtomicU64,
 }
 
 impl Timeline {
@@ -23,7 +22,6 @@ impl Timeline {
         Ok(Self {
             semaphore,
             signaled: std::sync::atomic::AtomicU64::new(0),
-            acquired: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -58,33 +56,7 @@ impl Timeline {
     }
 
     pub(super) fn completed(&self, device: &ash::Device) -> Result<u64, Error> {
-        use std::sync::atomic::Ordering;
-        let value =
-            unsafe { device.get_semaphore_counter_value(self.semaphore) }.map_err(fence_err)?;
-        let acquired = self.acquired.load(Ordering::Acquire);
-        if value <= acquired {
-            return Ok(acquired);
-        }
-        // A counter observation is not our host-consumer boundary. Acquire
-        // only this already-observed prefix, without blocking for newer work,
-        // before exposing mapped results or recycling any submitted resource.
-        let semaphores = [self.semaphore];
-        let values = [value];
-        let info = vk::SemaphoreWaitInfo::default()
-            .semaphores(&semaphores)
-            .values(&values);
-        match unsafe { device.wait_semaphores(&info, 0) } {
-            Ok(()) => {
-                self.acquired.fetch_max(value, Ordering::AcqRel);
-                Ok(self.acquired.load(Ordering::Acquire))
-            }
-            Err(vk::Result::TIMEOUT) => {
-                static REPORTED: std::sync::Once = std::sync::Once::new();
-                REPORTED.call_once(|| eprintln!("vk: observed timeline counter is not yet host-acquired; retaining prior completed prefix and resources"));
-                Ok(self.acquired.load(Ordering::Acquire))
-            }
-            Err(error) => Err(fence_err(error)),
-        }
+        unsafe { device.get_semaphore_counter_value(self.semaphore) }.map_err(fence_err)
     }
 
     pub(super) fn wait_value(&self, device: &ash::Device, value: u64) -> Result<(), Error> {
@@ -93,10 +65,7 @@ impl Timeline {
         let info = vk::SemaphoreWaitInfo::default()
             .semaphores(&semaphores)
             .values(&values);
-        unsafe { device.wait_semaphores(&info, WAIT_NS) }.map_err(fence_err)?;
-        self.acquired
-            .fetch_max(value, std::sync::atomic::Ordering::AcqRel);
-        Ok(())
+        unsafe { device.wait_semaphores(&info, WAIT_NS) }.map_err(fence_err)
     }
 
     pub(super) fn destroy(&self, device: &ash::Device) {
