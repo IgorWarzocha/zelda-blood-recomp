@@ -21,7 +21,6 @@ pub(super) struct Pipeline {
     pub guest_primitive_rates: [u32; 16],
     pub heap: Option<super::heap::Plan>,
     pub pre_raster: Option<std::sync::Arc<super::libraries::Library>>,
-    pub fragment: Option<std::sync::Arc<super::libraries::Library>>,
     pub depth_state: super::DepthState,
     pub sample_mask: u32,
     pub alpha_to_coverage: bool,
@@ -218,30 +217,6 @@ impl GraphicsCompiler {
                 )
             })
             .transpose()?;
-        let fragment = heap_stages
-            .as_ref()
-            .filter(|_| {
-                !self
-                    .logical
-                    .native_graphics
-                    .as_ref()
-                    .is_some_and(|n| n.diagnostic_monolithic)
-            })
-            .filter(|stages| {
-                stages
-                    .iter()
-                    .any(|s| s.stage == vk::ShaderStageFlags::FRAGMENT)
-            })
-            .map(|stages| {
-                self.shader_library(
-                    super::GraphicsShaderPart::Fragment,
-                    stages,
-                    [0; 16],
-                    cache,
-                    capture.map(|(id, _)| id),
-                )
-            })
-            .transpose()?;
         let device = &self.logical.device;
         let vk_bindings: Vec<_> = bindings
             .iter()
@@ -289,11 +264,7 @@ impl GraphicsCompiler {
         let mut modules = Vec::new();
         let result = (|| {
             for (index, stage) in spec.stages.iter().enumerate() {
-                if if stage.stage == vk::ShaderStageFlags::FRAGMENT {
-                    fragment.is_some()
-                } else {
-                    pre_raster.is_some()
-                } {
+                if pre_raster.is_some() && stage.stage != vk::ShaderStageFlags::FRAGMENT {
                     modules.push(vk::ShaderModule::null());
                     continue;
                 }
@@ -350,11 +321,7 @@ impl GraphicsCompiler {
                 .zip(&modules)
                 .zip(heap_infos.iter_mut())
                 .filter(|((s, _), _)| {
-                    if s.stage == vk::ShaderStageFlags::FRAGMENT {
-                        fragment.is_none()
-                    } else {
-                        pre_raster.is_none()
-                    }
+                    pre_raster.is_none() || s.stage == vk::ShaderStageFlags::FRAGMENT
                 })
                 .map(|((s, &m), mapping)| {
                     let stage = vk::PipelineShaderStageCreateInfo::default()
@@ -403,16 +370,10 @@ impl GraphicsCompiler {
                 raster = raster.push_next(&mut provoking);
             }
             let sample_mask = [spec.sample_mask];
-            let mut multisample = vk::PipelineMultisampleStateCreateInfo::default()
+            let multisample = vk::PipelineMultisampleStateCreateInfo::default()
                 .rasterization_samples(vk::SampleCountFlags::TYPE_1)
                 .sample_mask(&sample_mask)
                 .alpha_to_coverage_enable(spec.alpha_to_coverage);
-            if fragment.is_some() {
-                // GPL common state must match the FS library exactly. These
-                // two varying values are supplied by dynamic commands instead.
-                multisample = vk::PipelineMultisampleStateCreateInfo::default()
-                    .rasterization_samples(vk::SampleCountFlags::TYPE_1);
-            }
             let d = &spec.depth;
             let depth = vk::PipelineDepthStencilStateCreateInfo::default()
                 .depth_test_enable(d.test)
@@ -429,17 +390,12 @@ impl GraphicsCompiler {
                 .logic_op(spec.logic_op.unwrap_or(vk::LogicOp::COPY));
             let dynamic_states = if pre_raster.is_some() {
                 let native = self.logical.native_graphics.as_ref().ok_or(Error::Phase)?;
-                let mut states = native.raster_states();
-                // The output subset shares multisample state with the fragment
-                // subset; both declare the varying coverage controls dynamic.
-                if fragment.is_some() {
-                    for state in native.fragment_states() {
-                        if !states.contains(&state) {
-                            states.push(state);
-                        }
-                    }
-                }
-                states
+                // Keep FS and its actual output ABI together. Captured native
+                // ISA showed the failing standalone FS had no color export and
+                // jumped to a draw-time epilog; the working control exported
+                // MRT0 directly. Dynamic alpha coverage would force that epilog
+                // even with LTO, so its exact real value remains static here.
+                native.raster_states()
             } else {
                 vec![vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR]
             };
@@ -489,7 +445,7 @@ impl GraphicsCompiler {
             if let Some((id, capture)) = capture {
                 info.flags |= capture.flags(id);
                 let label = format!("pipeline-{id}");
-                capture.write(&format!("{label}-state.txt"), format!("linked_pre={} linked_fs={}\nvertex_bindings={:?}\nvertex_attributes={:?}\ntopology={:?} restart={}\nraster={:?}\nnegative_one_to_one={}\ndepth={:?}\nsample_mask={:#x} alpha_to_coverage={} samples=TYPE_1\ncolors={:?}\nblend={:?}\nblend_constants={:?} logic_op={:?}\nformats=({:?},{:?})\nshading_rate={:?}\ndynamic={:?}\ndescriptors={:?}\n", pre_raster.is_some(),fragment.is_some(),spec.vertex_bindings,spec.vertex_attributes,spec.topology,spec.primitive_restart,spec.raster,spec.negative_one_to_one,spec.depth,spec.sample_mask,spec.alpha_to_coverage,colors,attachments,spec.blend_constants,spec.logic_op,spec.depth_format,spec.stencil_format,shading_rate,dynamic_states,spec.bindings).as_bytes())?;
+                capture.write(&format!("{label}-state.txt"), format!("linked_pre={} linked_fs=false fragment_output_compiled_together=true\nvertex_bindings={:?}\nvertex_attributes={:?}\ntopology={:?} restart={}\nraster={:?}\nnegative_one_to_one={}\ndepth={:?}\nsample_mask={:#x} alpha_to_coverage={} samples=TYPE_1\ncolors={:?}\nblend={:?}\nblend_constants={:?} logic_op={:?}\nformats=({:?},{:?})\nshading_rate={:?}\ndynamic={:?}\ndescriptors={:?}\n", pre_raster.is_some(),spec.vertex_bindings,spec.vertex_attributes,spec.topology,spec.primitive_restart,spec.raster,spec.negative_one_to_one,spec.depth,spec.sample_mask,spec.alpha_to_coverage,colors,attachments,spec.blend_constants,spec.logic_op,spec.depth_format,spec.stencil_format,shading_rate,dynamic_states,spec.bindings).as_bytes())?;
                 for (index, stage) in spec.stages.iter().enumerate() {
                     let words = heap_stages
                         .as_ref()
@@ -505,18 +461,11 @@ impl GraphicsCompiler {
             if heap_stages.is_some() {
                 info = info.push_next(&mut flags2);
             }
-            let libraries: Vec<_> = pre_raster
-                .iter()
-                .chain(fragment.iter())
-                .map(|library| library.handle)
-                .collect();
+            let libraries: Vec<_> = pre_raster.iter().map(|library| library.handle).collect();
             let mut links = vk::PipelineLibraryCreateInfoKHR::default().libraries(&libraries);
             let mut subsets = vk::GraphicsPipelineLibraryCreateInfoEXT::default().flags(
-                (if fragment.is_none() {
-                    vk::GraphicsPipelineLibraryFlagsEXT::FRAGMENT_SHADER
-                } else {
-                    vk::GraphicsPipelineLibraryFlagsEXT::empty()
-                }) | vk::GraphicsPipelineLibraryFlagsEXT::FRAGMENT_OUTPUT_INTERFACE
+                vk::GraphicsPipelineLibraryFlagsEXT::FRAGMENT_SHADER
+                    | vk::GraphicsPipelineLibraryFlagsEXT::FRAGMENT_OUTPUT_INTERFACE
                     | if mesh {
                         vk::GraphicsPipelineLibraryFlagsEXT::empty()
                     } else {
@@ -581,7 +530,6 @@ impl GraphicsCompiler {
             guest_primitive_rates: spec.shading_rate.primitive_rates,
             heap: heap_plan,
             pre_raster,
-            fragment,
             depth_state: spec.depth,
             sample_mask: spec.sample_mask,
             alpha_to_coverage: spec.alpha_to_coverage,
