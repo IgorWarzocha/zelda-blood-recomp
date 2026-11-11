@@ -1,0 +1,3 @@
+- Native source workers own independent `shader::native::Compiler` instances. Merge their prepared artifacts on the owner after joining; never put actual emission behind an Executor or shared-compiler mutex.
+- Bound and drain worker results on failure or cancellation before joining. Only the owner updates preparation progress, assigns IDs and publishes genuinely installed pipeline counts.
+- Retain immutable artifacts for the joined Vulkan batch instead of copying SPIR-V or repeatedly reseeding large driver caches in tiny batches. Source compilation and Vulkan object creation are separate measured phases, neither establishes gameplay.
