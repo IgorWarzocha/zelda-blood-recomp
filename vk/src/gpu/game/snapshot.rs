@@ -5,6 +5,69 @@ use ash::vk;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 impl GameRenderer {
+    /// Build one fresh native state arena containing internal physical pointers.
+    /// The closure observes this allocation's BDA before any GPU use or public
+    /// insertion; it cannot patch an older in-flight snapshot.
+    pub fn create_addressed_snapshot_buffer(
+        &mut self,
+        id: u64,
+        size: u64,
+        fill: impl FnOnce(u64) -> Result<Vec<u8>, Error>,
+    ) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        if size == 0 || self.buffers.contains_key(&id) || !self.logical.buffer_device_address {
+            return Err(Error::Memory);
+        }
+        let flags = vk::MemoryPropertyFlags::DEVICE_LOCAL
+            | vk::MemoryPropertyFlags::HOST_VISIBLE
+            | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let supported = self.adapter.memory.memory_types
+            [..self.adapter.memory.memory_type_count as usize]
+            .iter()
+            .any(|ty| ty.property_flags.contains(flags));
+        let kind = if supported {
+            Kind::Snapshot
+        } else {
+            Kind::Device
+        };
+        let buffer = self.pooled_buffer(kind, size)?;
+        let info = vk::BufferDeviceAddressInfo::default().buffer(buffer.buffer);
+        let address = unsafe { self.logical.device.get_buffer_device_address(&info) };
+        if address == 0 {
+            self.lifetime.recycle_buffer(kind, buffer);
+            return Err(Error::Memory);
+        }
+        let bytes = match fill(address) {
+            Ok(bytes) if bytes.len() as u64 == size => bytes,
+            Ok(_) => {
+                self.lifetime.recycle_buffer(kind, buffer);
+                return Err(Error::Memory);
+            }
+            Err(error) => {
+                self.lifetime.recycle_buffer(kind, buffer);
+                return Err(error);
+            }
+        };
+        if supported {
+            if let Err(error) = buffer.upload(&self.logical.device, 0, &bytes) {
+                self.lifetime.recycle_buffer(kind, buffer);
+                return Err(error);
+            }
+            self.buffers.insert(id, buffer);
+        } else {
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| eprintln!("vk: native state arenas use ordered transfer: coherent device-local host mapping unavailable"));
+            self.buffers.insert(id, buffer);
+            if let Err(error) = self.upload(id, 0, &bytes) {
+                let _ = self.destroy_buffer(id);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     /// Populate a fresh private allocation before any GPU use. Never use this
     /// to update an existing buffer: ordinary upload preserves ordered writes.
     /// Mixed uniforms may subsequently overlay GPU-owned ranges via queued copy.
