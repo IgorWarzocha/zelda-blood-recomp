@@ -18,7 +18,15 @@ impl Executor {
                 .bindless
                 .table_uses
                 .iter()
-                .filter(|(key, _)| !self.bindless.prepared.contains(*key))
+                .filter(|(key, _)| {
+                    self.bindless.tables.get(*key).is_some_and(|table| {
+                        !self
+                            .bindless
+                            .prepared
+                            .values()
+                            .any(|prepared| Arc::ptr_eq(prepared, table))
+                    })
+                })
                 .min_by_key(|(_, used)| *used)
             else {
                 break;

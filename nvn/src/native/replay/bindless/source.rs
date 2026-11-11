@@ -101,6 +101,36 @@ impl Executor {
             .gpu
             .download_range(id, lead, range.size)
             .map_err(Error::Renderer)?;
+        let delta = self.bindless.sources.get(&key).and_then(|old| {
+            if old.bytes.len() != bytes.len() {
+                return None;
+            }
+            let mut words = Vec::new();
+            // Dense mutations keep the bounded ordinary comparison path;
+            // do not retain another full source-sized index allocation.
+            let limit = bytes.len() / 32;
+            for (block, (before, after)) in old.bytes.chunks(256).zip(bytes.chunks(256)).enumerate()
+            {
+                // Slice equality vectorizes unchanged blocks. Inspect individual
+                // words only inside changed blocks, once for all typed views.
+                if before == after {
+                    continue;
+                }
+                for (word, (before, after)) in before
+                    .chunks_exact(4)
+                    .zip(after.chunks_exact(4))
+                    .enumerate()
+                {
+                    if before != after {
+                        words.push(u32::try_from(block * 64 + word).ok()?);
+                        if words.len() > limit {
+                            return None;
+                        }
+                    }
+                }
+            }
+            Some((Arc::downgrade(old), words))
+        });
         let source = Arc::new(Source {
             range,
             backing,
@@ -109,6 +139,7 @@ impl Executor {
             buffer: id,
             lead,
             bytes,
+            delta,
         });
         if let Some(old) = self.bindless.sources.insert(key, source.clone()) {
             self.bindless.retired_sources.push(old);

@@ -15,13 +15,20 @@ impl Executor {
         let pool = self.images.texture_pool.ok_or(Error::Argument)?;
         let mut changed = 0u64;
         let mut indices: Option<Vec<u32>> = None;
-        for (word, (before, after)) in old
-            .source
-            .bytes
-            .chunks_exact(4)
-            .zip(source.bytes.chunks_exact(4))
-            .enumerate()
-        {
+        let delta = source
+            .delta
+            .as_ref()
+            .filter(|(previous, _)| previous.ptr_eq(&Arc::downgrade(&old.source)));
+        let words: Box<dyn Iterator<Item = usize> + '_> = if let Some((_, words)) = delta {
+            Box::new(words.iter().map(|&word| word as usize))
+        } else if old.source.bytes == source.bytes {
+            Box::new(std::iter::empty())
+        } else {
+            Box::new(0..source.bytes.len() / 4)
+        };
+        for word in words {
+            let before = &old.source.bytes[word * 4..word * 4 + 4];
+            let after = &source.bytes[word * 4..word * 4 + 4];
             if before == after
                 || ((word as u32).wrapping_mul(4) & r.native_byte_mask) != r.native_byte_residue
             {
@@ -82,10 +89,11 @@ impl Executor {
         self.bindless.refreshes += 1;
         if self.bindless.refreshes.is_power_of_two() {
             eprintln!(
-                "nvn: native bindless incremental_refreshes={} immutable_map_reuses={} changed_word_classes={changed} retained_descriptors={}; current immutable source and live texture coherence retained",
+                "nvn: native bindless incremental_refreshes={} immutable_map_reuses={} changed_word_classes={changed} retained_descriptors={} shared_source_delta_words={:?}; current immutable source and live texture coherence retained",
                 self.bindless.refreshes,
                 self.bindless.map_reuses,
-                old.entries.len()
+                old.entries.len(),
+                delta.map(|(_, words)| words.len())
             );
         }
         Ok(Some(Arc::new(Table {

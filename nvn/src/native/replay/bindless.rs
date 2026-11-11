@@ -14,7 +14,7 @@ use crate::{
     record::AttachedTexture,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, atomic::Ordering},
 };
 use vk::graphics::ImageBinding;
@@ -48,6 +48,9 @@ struct Source {
     buffer: u64,
     lead: u64,
     bytes: Vec<u8>,
+    // One bounded source diff is shared by every typed material table. A table
+    // older than this exact predecessor must use its ordinary full comparison.
+    delta: Option<(std::sync::Weak<Source>, Vec<u32>)>,
 }
 struct Entry {
     attached: Option<AttachedTexture>,
@@ -70,10 +73,38 @@ struct Table {
     handles: Arc<HashMap<u32, Option<u32>>>,
     _leases: crate::texture_lifetime::Leases,
 }
+
+/// Descriptor classification depends on the actual source and typed view,
+/// not shader identity, guest UBO slot, or translator binding assignment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+struct TableKey {
+    address: u64,
+    size: u64,
+    sampler_type: u16,
+    format: u8,
+    separate: bool,
+    byte_mask: u32,
+    byte_residue: u32,
+}
+
+impl TableKey {
+    fn new(range: Range, r: &shader::Resource) -> Self {
+        Self {
+            address: range.address,
+            size: range.size,
+            sampler_type: r.sampler_type,
+            format: r.format,
+            separate: r.separate,
+            byte_mask: r.native_byte_mask,
+            byte_residue: r.native_byte_residue,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Tables {
     sources: HashMap<(u64, u64), Arc<Source>>,
-    tables: HashMap<(shader::CacheKey, u16), Arc<Table>>,
+    tables: HashMap<TableKey, Arc<Table>>,
     retired_sources: Vec<Arc<Source>>,
     retired_tables: Vec<Arc<Table>>,
     active: Vec<Arc<Table>>,
@@ -83,10 +114,11 @@ pub(super) struct Tables {
     hits: u64,
     refreshes: u64,
     map_reuses: u64,
+    shared_hits: u64,
     clock: u64,
-    table_uses: HashMap<(shader::CacheKey, u16), u64>,
+    table_uses: HashMap<TableKey, u64>,
     source_uses: HashMap<(u64, u64), u64>,
-    prepared: HashSet<(shader::CacheKey, u16)>,
+    prepared: HashMap<(shader::CacheKey, u16), Arc<Table>>,
 }
 
 impl Executor {
@@ -111,22 +143,32 @@ impl Executor {
         let source = self.bindless_source(runtime, range)?;
         timing.resource(source.backing.serial, range.size);
         timing.advance("table-cache");
-        let key = (shader.cache_key, r.binding);
-        self.bindless.prepared.insert(key);
+        let binding = (shader.cache_key, r.binding);
+        let key = TableKey::new(range, r);
         self.bindless.table_uses.insert(key, self.bindless.clock);
         let epoch = runtime.descriptor_epoch.load(Ordering::Acquire);
         let pools = (self.images.texture_pool, self.images.sampler_pool);
-        if self.bindless.tables.get(&key).is_some_and(|old| {
-            Arc::ptr_eq(&source, &old.source) && old.epoch == epoch && old.pools == pools
-        }) {
-            return Ok(());
-        }
         if let Some(old) = self.bindless.tables.get(&key).cloned() {
             if old.epoch == epoch && old.pools == pools {
+                if Arc::ptr_eq(&source, &old.source) {
+                    self.bindless.prepared.insert(binding, old);
+                    self.bindless.shared_hits += 1;
+                    let n = self.bindless.shared_hits;
+                    if n.is_power_of_two() {
+                        eprintln!(
+                            "nvn: semantic bindless table hits={n} cached_types={} builds={} refreshes={}; exact current source, descriptor epoch/pools and live image checks retained",
+                            self.bindless.tables.len(),
+                            self.bindless.builds,
+                            self.bindless.refreshes
+                        );
+                    }
+                    return Ok(());
+                }
                 if let Some(table) =
                     self.refresh_bindless_table(runtime, r, &old, source.clone())?
                 {
                     self.bindless.retired_tables.push(old);
+                    self.bindless.prepared.insert(binding, table.clone());
                     self.bindless.tables.insert(key, table);
                     self.collect_bindless()?;
                     return Ok(());
@@ -322,6 +364,7 @@ impl Executor {
             handles: Arc::new(handles),
             _leases: self.texture_owners.lease(serials),
         });
+        self.bindless.prepared.insert(binding, table.clone());
         if let Some(old) = self.bindless.tables.insert(key, table) {
             self.bindless.retired_tables.push(old);
         }
@@ -340,7 +383,7 @@ impl Executor {
             .map(|r| {
                 let table = self
                     .bindless
-                    .tables
+                    .prepared
                     .get(&(shader.cache_key, r.binding))
                     .ok_or(Error::Argument)?;
                 Ok(Count {
@@ -362,7 +405,7 @@ impl Executor {
     ) -> Result<(u64, u64, u64), Error> {
         let table = self
             .bindless
-            .tables
+            .prepared
             .get(&(shader.cache_key, r.native_view_binding))
             .ok_or(Error::Argument)?;
         Ok((table.map.id, 0, table.map.bytes))
@@ -377,7 +420,7 @@ impl Executor {
             .textures
             .iter()
             .filter(|t| t.native_table == 1 && t.cbuf_slot == r.cbuf_slot && t.handle == r.handle)
-            .find_map(|t| self.bindless.tables.get(&(shader.cache_key, t.binding)))
+            .find_map(|t| self.bindless.prepared.get(&(shader.cache_key, t.binding)))
             .map(|t| (t.source.buffer, 0, t.source.range.size + t.source.lead))
     }
 
@@ -389,7 +432,7 @@ impl Executor {
     ) -> Result<Vec<ImageBinding>, Error> {
         let table = self
             .bindless
-            .tables
+            .prepared
             .get(&(shader.cache_key, r.binding))
             .cloned()
             .ok_or(Error::Argument)?;
