@@ -208,6 +208,17 @@ impl Gen {
         image: &Declaration,
         descriptor: u32,
     ) -> Result<(), Error> {
+        // TXQ has a query encoding, not TEX dimension bits. The actual typed
+        // descriptor supplies dimensionality; unknown query modes must not be
+        // emitted as an apparently successful size query.
+        if word.bits(59, 5) != u32::from(word.opcode() == 0x370)
+            || word.bits(76, 14) != 0
+            || word.bits(91, 1) != 0
+            || word.bits(72, 4) == 0
+            || image.binding.kind != ImageKind::Sampled
+        {
+            return Err(self.native_mode(word));
+        }
         self.module.capability_raw(50); // ImageQuery
         let dimensions = match image.binding.shape {
             ImageShape::D1 | ImageShape::Buffer => 1,

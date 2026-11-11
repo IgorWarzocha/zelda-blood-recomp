@@ -264,8 +264,20 @@ pub struct ImageUse {
     pub opcode: u32,
     pub handle: ImageHandle,
     pub kind: ImageKind,
+    /// Opcode-specific dimension bits; TXQ has no dimension operand. Use
+    /// `dimension_hint` before constraining a registered descriptor's shape.
     pub dimension: u8,
     pub access: u32,
+}
+
+impl ImageUse {
+    pub const fn dimension_hint(self) -> Option<u8> {
+        if matches!(self.opcode, 0xb6f | 0x370) {
+            None
+        } else {
+            Some(self.dimension)
+        }
+    }
 }
 
 /// Typed handle directory entry (16 bytes), sorted by (binding, guest_handle).
