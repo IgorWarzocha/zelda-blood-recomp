@@ -96,7 +96,7 @@ fn module_inner(
     };
     code.open_function(function, guest);
     if let Some((nodes, falls)) = forward {
-        code.forward_flow(guest, insts, &nodes, None)?;
+        code.forward_flow(guest, insts, &nodes)?;
         if falls {
             let address = code.native_u64(insts.len() as u64 * 16);
             code.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
