@@ -5,7 +5,14 @@ use super::submission::{Completed, DeviceLifetime, Submitted};
 use super::{GameRenderer, Recorded, SubmittedBatch};
 use crate::Error;
 use ash::vk;
+use ash::vk::Handle;
 use std::sync::{Arc, Mutex};
+
+mod evidence;
+pub use evidence::{
+    BufferReadbackCookie, BufferReadbackCookieFacts, BufferReadbackEvidence,
+    BufferReadbackSourceFacts,
+};
 
 struct Storage {
     buffer: Mutex<Option<Buffer>>,
@@ -37,6 +44,7 @@ pub struct RecordedBufferReadback {
     storage: Arc<Storage>,
     recorded: Recorded,
     ranges: Vec<(u64, u64)>,
+    evidence: Option<BufferReadbackEvidence>,
 }
 impl RecordedBufferReadback {
     pub fn recorded(&self) -> Recorded {
@@ -48,6 +56,7 @@ pub struct BufferReadbackTicket {
     storage: Arc<Storage>,
     submitted: Submitted,
     ranges: Vec<(u64, u64)>,
+    evidence: Option<BufferReadbackEvidence>,
 }
 impl SubmittedBatch {
     pub fn bind_buffer_readback(
@@ -57,10 +66,15 @@ impl SubmittedBatch {
         if !self.covers(recorded.recorded) {
             return Err(Error::Phase);
         }
+        let mut evidence = recorded.evidence;
+        if let Some(facts) = &mut evidence {
+            facts.submitted = Some(self.submitted());
+        }
         Ok(BufferReadbackTicket {
             storage: recorded.storage,
             submitted: self.submitted(),
             ranges: recorded.ranges,
+            evidence,
         })
     }
 }
@@ -150,6 +164,24 @@ impl GameRenderer {
         &mut self,
         requests: &[BufferReadback],
     ) -> Result<RecordedBufferReadback, Error> {
+        self.record_buffer_readbacks_inner(requests, None)
+    }
+
+    /// Explicit diagnostic consumer: retain physical identities and update an
+    /// eight-byte transfer marker inside this ticket's existing staging copy.
+    pub fn record_buffer_readbacks_with_evidence(
+        &mut self,
+        requests: &[BufferReadback],
+        cookies: &[BufferReadbackCookie],
+    ) -> Result<RecordedBufferReadback, Error> {
+        self.record_buffer_readbacks_inner(requests, Some(cookies))
+    }
+
+    fn record_buffer_readbacks_inner(
+        &mut self,
+        requests: &[BufferReadback],
+        cookies: Option<&[BufferReadbackCookie]>,
+    ) -> Result<RecordedBufferReadback, Error> {
         if self.is_faulted() {
             return Err(Error::Device);
         }
@@ -185,7 +217,17 @@ impl GameRenderer {
             eprintln!("vk: buffer snapshot {total} bytes exceeds the 256 MiB operation budget");
             return Err(Error::Memory);
         }
-        let staging = self.pooled_buffer(Kind::Readback, total)?;
+        let sources = cookies
+            .map(|cookies| self.readback_source_facts(requests, cookies))
+            .transpose()?;
+        let marker = sources.as_ref().map(|_| evidence::marker());
+        let marker_offset = total.checked_add(7).ok_or(Error::Memory)? & !7;
+        let staging_size = if marker.is_some() {
+            marker_offset.checked_add(8).ok_or(Error::Memory)?
+        } else {
+            total
+        };
+        let staging = self.pooled_buffer(Kind::Readback, staging_size)?;
         let result = (|| {
             let command = self.recording_command()?;
             let accesses = requests
@@ -205,6 +247,16 @@ impl GameRenderer {
                     );
                 }
             }
+            if let Some(marker) = marker {
+                unsafe {
+                    self.logical.device.cmd_update_buffer(
+                        command,
+                        staging.buffer,
+                        marker_offset,
+                        &marker.to_le_bytes(),
+                    );
+                }
+            }
             // Only the private copy must enter the host domain. Later shader
             // writes wait on their source's COPY reader through the ledger.
             let barrier = vk::BufferMemoryBarrier2::default()
@@ -216,7 +268,7 @@ impl GameRenderer {
                 .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 .buffer(staging.buffer)
                 .offset(0)
-                .size(total);
+                .size(staging_size);
             unsafe {
                 self.logical.device.cmd_pipeline_barrier2(
                     command,
@@ -227,6 +279,19 @@ impl GameRenderer {
             self.note_buffer_ranges(requests.iter().map(|r| (r.buffer, r.offset, r.size)))?;
             self.recorded().ok_or(Error::Phase)
         })();
+        let evidence = match (result.as_ref(), sources, marker) {
+            (Ok(&recorded), Some(sources), Some(marker_expected)) => Some(BufferReadbackEvidence {
+                recorded,
+                submitted: None,
+                staging_buffer: staging.buffer.as_raw(),
+                staging_memory: staging.memory.as_raw(),
+                marker_offset,
+                marker_expected,
+                marker_observed: None,
+                sources,
+            }),
+            _ => None,
+        };
         let storage = Arc::new(Storage {
             buffer: Mutex::new(Some(staging)),
             lifetime: self.lifetime.clone(),
@@ -237,6 +302,7 @@ impl GameRenderer {
             storage,
             recorded: result?,
             ranges,
+            evidence,
         })
     }
 }

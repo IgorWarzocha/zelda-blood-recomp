@@ -8,7 +8,10 @@ mod recording;
 mod snapshot;
 mod submission;
 pub use buffer_publication::{BufferPublication, BufferUpload};
-pub use buffer_readback::{BufferReadback, BufferReadbackTicket, RecordedBufferReadback};
+pub use buffer_readback::{
+    BufferReadback, BufferReadbackCookie, BufferReadbackCookieFacts, BufferReadbackEvidence,
+    BufferReadbackSourceFacts, BufferReadbackTicket, RecordedBufferReadback,
+};
 pub use recording::{Recorded, SubmittedBatch};
 pub use submission::{Completed, CompletionWaiter, Submitted};
 mod counter;
