@@ -165,6 +165,7 @@ pub struct Runtime {
     asynchronous: asynchronous::Scheduler,
     frame_dump: Option<frame_dump::FrameDump>,
     canonical_completion: bool,
+    canonical_source_ticket: Option<u64>,
     replay_recording: bool,
 }
 
@@ -196,6 +197,7 @@ impl Runtime {
             asynchronous: Default::default(),
             frame_dump: None,
             canonical_completion: false,
+            canonical_source_ticket: None,
             replay_recording: false,
         }
     }

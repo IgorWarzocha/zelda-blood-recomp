@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) struct SubmittedReplay {
     pub epoch: ReplayEpoch,
+    pub source_ticket: u64,
     pub job: Option<Job>,
     pub present: bool,
     pub token: Option<vk::Submitted>,
@@ -169,6 +170,7 @@ impl Runtime {
         self.asynchronous.completion_present = submitted.present;
         let mut runtime = self.replay_facade();
         runtime.canonical_completion = true;
+        runtime.canonical_source_ticket = Some(submitted.source_ticket);
         Ok(Some(CompletionWork {
             runtime,
             submitted,

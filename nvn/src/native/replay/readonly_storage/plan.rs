@@ -64,6 +64,13 @@ impl Executor {
         union(&mut owners);
         let mut cpu = Vec::new();
         for part in captured {
+            if part.cpu_changed {
+                // This exact immutable CPU delta was queued after the older
+                // writer. A descriptor-sized ownership mask is not evidence
+                // that an earlier GPU producer supersedes this new CPU input.
+                cpu.push(part);
+                continue;
+            }
             let mut at = part.output.start;
             let mut append = |start: u64, end: u64| {
                 if start < end {
@@ -71,6 +78,7 @@ impl Executor {
                         output: start..end,
                         bytes: part.bytes.clone(),
                         offset: part.offset + (start - part.output.start) as usize,
+                        cpu_changed: false,
                     });
                 }
             };

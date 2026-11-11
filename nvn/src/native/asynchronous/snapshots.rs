@@ -6,7 +6,8 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Visibility {
     epoch: u64,
-    writes: Vec<(u64, u64, u64, u64)>,
+    // Physical publication epoch plus logical guest job which recorded it.
+    writes: Vec<(u64, u64, u64, u64, u64)>,
     // Current GPU mutation intervals per live physical backing. Disjoint
     // neighbours do not invalidate a source; this is not mutation history.
     texture_sources: HashMap<u64, super::source_versions::Versions>,
@@ -18,6 +19,7 @@ pub(super) struct Visibility {
 }
 #[derive(Default)]
 pub(super) struct Packet {
+    pub(super) ticket: u64,
     epoch: u64,
     cpu_epoch: u64,
     ranges: Vec<Snapshot>,
@@ -28,6 +30,7 @@ struct Snapshot {
     offset: u64,
     bytes: std::sync::Arc<Vec<u8>>,
     invalid: Vec<std::ops::Range<usize>>,
+    cpu_changed: Vec<std::ops::Range<usize>>,
 }
 
 #[derive(Clone)]
@@ -35,15 +38,30 @@ pub(in crate::native) struct CapturedInputPart {
     pub output: std::ops::Range<u64>,
     pub bytes: std::sync::Arc<Vec<u8>>,
     pub offset: usize,
+    // Exact CPU value changes observed between captures with unchanged GPU
+    // mutation version, ordered after an older guest job's GPU producer.
+    pub cpu_changed: bool,
 }
 
 impl Snapshot {
-    fn invalidate(&mut self, offset: u64, size: u64) {
+    fn invalidate(&mut self, offset: u64, size: u64, preserve_cpu_changes: bool) {
         let lo = self.offset.max(offset);
         let hi = (self.offset + self.bytes.len() as u64).min(offset.saturating_add(size));
         if lo < hi {
-            self.invalid
-                .push((lo - self.offset) as usize..(hi - self.offset) as usize);
+            let range = (lo - self.offset) as usize..(hi - self.offset) as usize;
+            let mut at = range.start;
+            for changed in self.cpu_changed.iter().filter(|_| preserve_cpu_changes) {
+                if changed.end <= at || changed.start >= range.end {
+                    continue;
+                }
+                if at < changed.start {
+                    self.invalid.push(at..changed.start.min(range.end));
+                }
+                at = at.max(changed.end).min(range.end);
+            }
+            if at < range.end {
+                self.invalid.push(at..range.end);
+            }
             self.invalid.sort_unstable_by_key(|r| r.start);
             let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(self.invalid.len());
             for range in self.invalid.drain(..) {
@@ -78,7 +96,8 @@ impl Packet {
             .iter()
             .map(|r| {
                 let source = std::sync::Arc::as_ptr(&r.bytes) as usize;
-                r.invalid.len() * std::mem::size_of::<std::ops::Range<usize>>()
+                (r.invalid.len() + r.cpu_changed.len())
+                    * std::mem::size_of::<std::ops::Range<usize>>()
                     + if sources.insert(source) {
                         r.bytes.len()
                     } else {
@@ -99,14 +118,31 @@ fn overlaps(a: u64, n: u64, b: u64, m: u64) -> bool {
     a < b.saturating_add(m) && b < a.saturating_add(n)
 }
 impl Visibility {
-    fn written(&mut self, aliases: &[crate::native::virtual_pool::Span]) -> Result<(), Error> {
-        self.invalidated(aliases)?;
-        Ok(())
+    fn written(
+        &mut self,
+        aliases: &[crate::native::virtual_pool::Span],
+        source_ticket: Option<u64>,
+    ) -> Result<(), Error> {
+        // Canonical completion can run while another job records. It is NOT
+        // that active job's producer. Its already-recorded GPU results cannot
+        // supersede proven newer CPU deltas simply because publication is late.
+        // Missing provenance retains ordinary invalidation, never an invented
+        // "older producer" permission to keep CPU overwrite authority.
+        self.invalidated_by(aliases, source_ticket.unwrap_or(u64::MAX))
     }
 
     /// Ordered GPU content invalidates captured CPU inputs immediately, but
     /// this does not claim that canonical guest bytes have been written back.
     fn invalidated(&mut self, aliases: &[crate::native::virtual_pool::Span]) -> Result<(), Error> {
+        let ticket = self.active.as_ref().map_or(u64::MAX, |p| p.ticket);
+        self.invalidated_by(aliases, ticket)
+    }
+
+    fn invalidated_by(
+        &mut self,
+        aliases: &[crate::native::virtual_pool::Span],
+        ticket: u64,
+    ) -> Result<(), Error> {
         self.epoch = self.epoch.checked_add(1).ok_or(Error::Argument)?;
         let epoch = self.epoch;
         for alias in aliases {
@@ -115,7 +151,7 @@ impl Visibility {
                 .or_default()
                 .write(alias.offset, alias.size, epoch)?;
             self.writes
-                .push((epoch, alias.serial, alias.offset, alias.size));
+                .push((epoch, ticket, alias.serial, alias.offset, alias.size));
             if let Some(packet) = &mut self.active {
                 for range in &mut packet.ranges {
                     if range.serial == alias.serial
@@ -126,7 +162,7 @@ impl Visibility {
                             alias.size,
                         )
                     {
-                        range.invalidate(alias.offset, alias.size);
+                        range.invalidate(alias.offset, alias.size, ticket < packet.ticket);
                     }
                 }
             }
@@ -160,7 +196,7 @@ impl Runtime {
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
-            .written(&aliases)
+            .written(&aliases, self.canonical_source_ticket)
     }
 
     pub(in crate::native) fn invalidate_gpu_uniform_ranges(

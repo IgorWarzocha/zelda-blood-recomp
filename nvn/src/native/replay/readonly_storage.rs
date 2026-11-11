@@ -8,29 +8,31 @@ use cache::{Key, Source};
 use plan::Plan;
 
 impl Executor {
-    /// None retains the real canonical binding when no queued CPU bytes remain.
+    /// None retains the real pool binding when no queued CPU bytes remain.
+    /// Return the actual selection branch with the binding for immutable fault
+    /// context; do not reconstruct this from later live ownership metadata.
     /// Only readonly resources without a same-operation writable alias enter.
     pub(super) fn readonly_storage_snapshot(
         &mut self,
         runtime: &Runtime,
         mut range: Range,
         transients: &mut Vec<u64>,
-    ) -> Result<Option<(u64, u64, u64)>, Error> {
+    ) -> Result<(Option<(u64, u64, u64)>, &'static str), Error> {
         if range.size == 0 {
             range.size = runtime.gpu_contiguous(range.address)?.size;
         }
         let captured = runtime.captured_input_parts(range.address, range.size)?;
         if captured.is_empty() {
             self.readonly_storage.gpu_only += 1;
-            return Ok(None);
+            return Ok((None, "pool-no-queued-cpu-bytes"));
         }
         let plan = self.queued_input_plan_parts(runtime, range, captured)?;
         if plan.cpu.is_empty() {
             self.readonly_storage.gpu_only += 1;
-            return Ok(None);
+            return Ok((None, "pool-queued-cpu-bytes-gpu-owned"));
         }
         self.compose_queued_input(runtime, range, plan, transients)
-            .map(Some)
+            .map(|binding| (Some(binding), "queued-private-view"))
     }
 
     pub(super) fn queued_uniform_input(

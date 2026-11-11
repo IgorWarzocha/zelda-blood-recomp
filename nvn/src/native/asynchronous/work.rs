@@ -305,6 +305,7 @@ impl Runtime {
         let complete = matches!(progress, ReplayProgress::Complete);
         let present = complete && matches!(job.kind, Kind::Present(_));
         let yielded = matches!(progress, ReplayProgress::Yielded);
+        let source_ticket = job.ticket;
         let job = if complete {
             Some(job)
         } else {
@@ -319,6 +320,7 @@ impl Runtime {
             .submitted
             .push_back(super::completion::SubmittedReplay {
                 epoch,
+                source_ticket,
                 job,
                 present,
                 token,

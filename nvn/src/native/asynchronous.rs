@@ -100,7 +100,12 @@ impl Runtime {
     pub fn issued_ticket(&self) -> u64 {
         self.asynchronous.issued
     }
-    fn issue(&mut self, queue: u64, kind: Kind, packet: snapshots::Packet) -> Result<u64, Error> {
+    fn issue(
+        &mut self,
+        queue: u64,
+        kind: Kind,
+        mut packet: snapshots::Packet,
+    ) -> Result<u64, Error> {
         self.publish_cpu_sources();
         let modes = self.device_modes(queue)?;
         let future = match &kind {
@@ -117,6 +122,7 @@ impl Runtime {
             .issued
             .checked_add(1)
             .ok_or(Error::Argument)?;
+        packet.ticket = ticket;
         if ticket <= 8 || ticket % 128 == 0 {
             let kind_name = match &kind {
                 Kind::Commands { .. } => "commands",

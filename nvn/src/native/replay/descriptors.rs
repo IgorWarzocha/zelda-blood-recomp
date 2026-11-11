@@ -185,6 +185,11 @@ impl Executor {
                     // bit stays clear. Neither SSBO nor BDA can select it.
                     let placeholder = self.transient(&[0; 16], transients)?;
                     fault_context.descriptor(resource.binding, placeholder);
+                    fault_context.source(
+                        resource.binding,
+                        "unavailable-candidate-placeholder",
+                        None,
+                    );
                     for element in 0..resource.count.max(1) {
                         bindings.push(binding(resource.binding, element, placeholder));
                     }
@@ -194,6 +199,7 @@ impl Executor {
             if range.address == 0 && resource.flags & shader::SSBO_GUARDED != 0 {
                 let range = self.transient(&[0; 16], transients)?;
                 fault_context.descriptor(resource.binding, range);
+                fault_context.source(resource.binding, "null-root-placeholder", None);
                 for element in 0..resource.count.max(1) {
                     bindings.push(binding(resource.binding, element, range));
                 }
@@ -217,17 +223,27 @@ impl Executor {
                 runtime.pending_gpu_spans(&spans)?;
             }
             let mut private = self.bindless_source_binding(shader, resource);
+            let mut source = if private.is_some() {
+                "native-bindless-source"
+            } else {
+                "writable-pool"
+            };
+            let mut writable_alias = None;
             if private.is_some() && resource.flags & shader::SSBO_WRITTEN != 0 {
                 return Err(Error::Unsupported(
                     "native bindless source is writable in its consumer command".into(),
                 ));
             }
             if private.is_none() && resource.flags & shader::SSBO_WRITTEN == 0 {
-                if self.writable_storage_alias(runtime, shader, &storage_ranges, range)? {
+                writable_alias =
+                    self.writable_storage_alias(runtime, shader, &storage_ranges, range)?;
+                if writable_alias.is_some() {
+                    source = "pool-same-operation-writable-alias";
                     static REPORT: std::sync::Once = std::sync::Once::new();
                     REPORT.call_once(|| eprintln!("nvn: readonly storage queue snapshot withheld for a same-command writable alias; canonical bindings retained without a private read/write split"));
                 } else {
-                    private = self.readonly_storage_snapshot(runtime, range, transients)?;
+                    (private, source) =
+                        self.readonly_storage_snapshot(runtime, range, transients)?;
                 }
             }
             let range = private
@@ -244,6 +260,7 @@ impl Executor {
             }
             self.storage_device_address(stage, resource, range)?;
             fault_context.descriptor(resource.binding, range);
+            fault_context.source(resource.binding, source, writable_alias);
             if resource.flags & shader::SSBO_GUARDED != 0 {
                 let slot = usize::try_from(resource.slot).map_err(|_| Error::Argument)?;
                 let at = validity + slot / 32 * 4;

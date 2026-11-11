@@ -11,6 +11,13 @@ struct Source {
     bytes: Arc<Vec<u8>>,
     stamp: ::memory::CpuWriteStamp,
     version: u64,
+    cpu_changed: Vec<std::ops::Range<usize>>,
+}
+
+impl Source {
+    fn retained_len(&self) -> usize {
+        self.bytes.len() + self.cpu_changed.len() * std::mem::size_of::<std::ops::Range<usize>>()
+    }
 }
 
 #[derive(Default)]
@@ -56,7 +63,7 @@ impl Runtime {
         &mut self,
         span: Span,
         observation: &mut ::memory::CpuWriteObservation,
-    ) -> Result<Arc<Vec<u8>>, Error> {
+    ) -> Result<(Arc<Vec<u8>>, Vec<std::ops::Range<usize>>), Error> {
         let key = (span.serial, span.offset, span.size);
         let address = span.cpu_address.ok_or(Error::Argument)?;
         let version = self.texture_source_version(span.serial, span.offset, span.size)?;
@@ -68,8 +75,9 @@ impl Runtime {
             .position(|s| s.key == key)
             .and_then(|i| self.asynchronous.storage_sources.entries.remove(i));
         let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
+        let mut previous = None;
         if let Some(old) = old {
-            self.asynchronous.storage_sources.bytes -= old.bytes.len();
+            self.asynchronous.storage_sources.bytes -= old.retained_len();
             if old.version == version
                 && memory
                     .cpu_write_unchanged_observed(&old.stamp, observation)
@@ -78,8 +86,9 @@ impl Runtime {
                     })?
             {
                 let bytes = old.bytes.clone();
+                let changed = old.cpu_changed.clone();
                 let sources = &mut self.asynchronous.storage_sources;
-                sources.bytes += bytes.len();
+                sources.bytes += old.retained_len();
                 sources.entries.push_back(old);
                 sources.hits += 1;
                 if sources.hits.is_power_of_two() {
@@ -88,7 +97,10 @@ impl Runtime {
                         sources.hits, sources.reads, span.size
                     );
                 }
-                return Ok(bytes);
+                return Ok((bytes, changed));
+            }
+            if old.version == version {
+                previous = Some((old.bytes, old.cpu_changed));
             }
         }
         let stamp = memory
@@ -100,26 +112,74 @@ impl Runtime {
             span.offset,
             usize::try_from(span.size).map_err(|_| Error::Argument)?,
         )?);
+        let stable = if let Some(stamp) = stamp.as_ref() {
+            self.memory
+                .lock()
+                .map_err(|_| Error::Argument)?
+                .cpu_write_unchanged(stamp)
+                .map_err(|e| Error::Unsupported(format!("queued CPU delta observation: {e:?}")))?
+        } else {
+            false
+        };
+        if !stable || self.texture_source_version(span.serial, span.offset, span.size)? != version {
+            // No mixed-time comparison is permission to overwrite a real GPU
+            // owner. The ordinary exact invalidation path remains in force.
+            previous = None;
+        }
+        // A changed native CPU source at the same exact GPU version is not
+        // stale canonical output. Keep only its changed byte runs eligible to
+        // supersede an older job's broad declared GPU-write footprint.
+        let mut changed = Vec::new();
+        if let Some((previous, prior_changes)) = previous {
+            changed = prior_changes;
+            let mut start = None;
+            for (i, (&old, &new)) in previous.iter().zip(bytes.iter()).enumerate() {
+                if old != new {
+                    start.get_or_insert(i);
+                } else if let Some(lo) = start.take() {
+                    changed.push(lo..i);
+                }
+            }
+            if let Some(lo) = start {
+                changed.push(lo..bytes.len());
+            }
+            changed.sort_unstable_by_key(|r| r.start);
+            let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+            for range in changed {
+                if let Some(last) = merged.last_mut().filter(|r| range.start <= r.end) {
+                    last.end = last.end.max(range.end);
+                } else {
+                    merged.push(range);
+                }
+            }
+            changed = merged;
+            if changed.len() > 65536 {
+                static FRAGMENTED: std::sync::Once = std::sync::Once::new();
+                FRAGMENTED.call_once(|| eprintln!("nvn: queued CPU delta fragmentation exceeds 65536 exact runs; no widened CPU overwrite authority, ordinary GPU ownership retained"));
+                changed.clear();
+            }
+        }
         let sources = &mut self.asynchronous.storage_sources;
         sources.reads += 1;
-        if let Some(stamp) = stamp.filter(|_| bytes.len() <= SOURCE_BYTES) {
-            while sources.bytes + bytes.len() > SOURCE_BYTES
-                || sources.entries.len() >= SOURCE_ENTRIES
+        let retained = bytes.len() + changed.len() * std::mem::size_of::<std::ops::Range<usize>>();
+        if let Some(stamp) = stamp.filter(|_| retained <= SOURCE_BYTES) {
+            while sources.bytes + retained > SOURCE_BYTES || sources.entries.len() >= SOURCE_ENTRIES
             {
                 let old = sources.entries.pop_front().ok_or(Error::Argument)?;
-                sources.bytes -= old.bytes.len();
+                sources.bytes -= old.retained_len();
             }
-            sources.bytes += bytes.len();
+            sources.bytes += retained;
             sources.entries.push_back(Source {
                 key,
                 bytes: bytes.clone(),
                 stamp,
                 version,
+                cpu_changed: changed.clone(),
             });
         } else {
             static REPORT: std::sync::Once = std::sync::Once::new();
             REPORT.call_once(|| eprintln!("nvn: queued storage source has no reusable CPU-write proof or exceeds 128 MiB; fresh immutable capture retained"));
         }
-        Ok(bytes)
+        Ok((bytes, changed))
     }
 }

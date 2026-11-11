@@ -13,6 +13,7 @@ impl Runtime {
             .lock()
             .map_err(|_| Error::Argument)?;
         let mut packet = Packet {
+            ticket: 0,
             epoch: visibility.epoch,
             cpu_epoch: visibility.cpu_epoch,
             ranges: Vec::new(),
@@ -84,19 +85,24 @@ impl Runtime {
         for (start, end, storage) in merged {
             for span in self.gpu_spans(start, end - start)? {
                 span.cpu_address.ok_or(Error::Argument)?;
-                packet.ranges.push(Snapshot {
-                    serial: span.serial,
-                    offset: span.offset,
-                    bytes: if storage {
-                        self.capture_storage_source(span, &mut observation)?
-                    } else {
+                let (bytes, cpu_changed) = if storage {
+                    self.capture_storage_source(span, &mut observation)?
+                } else {
+                    (
                         std::sync::Arc::new(self.gpu_storage_read(
                             span.serial,
                             span.offset,
                             span.size as usize,
-                        )?)
-                    },
+                        )?),
+                        Vec::new(),
+                    )
+                };
+                packet.ranges.push(Snapshot {
+                    serial: span.serial,
+                    offset: span.offset,
+                    bytes,
                     invalid: Vec::new(),
+                    cpu_changed,
                 });
             }
         }
@@ -148,14 +154,30 @@ impl Runtime {
                         usize::try_from(lo - snapshot.offset).map_err(|_| Error::Argument)?;
                     let end = usize::try_from(hi - snapshot.offset).map_err(|_| Error::Argument)?;
                     let mut append = |start: usize, end: usize| {
-                        if start < end {
-                            let output = base + snapshot.offset + start as u64 - span.offset;
+                        let mut at = start;
+                        let mut push = |lo: usize, hi: usize, cpu_changed: bool| {
+                            if lo >= hi {
+                                return;
+                            }
+                            let output = base + snapshot.offset + lo as u64 - span.offset;
                             parts.push(CapturedInputPart {
-                                output: output..output + (end - start) as u64,
+                                output: output..output + (hi - lo) as u64,
                                 bytes: snapshot.bytes.clone(),
-                                offset: start,
+                                offset: lo,
+                                cpu_changed,
                             });
+                        };
+                        for changed in &snapshot.cpu_changed {
+                            if changed.end <= at || changed.start >= end {
+                                continue;
+                            }
+                            push(at, changed.start.min(end), false);
+                            let lo = at.max(changed.start);
+                            let hi = end.min(changed.end);
+                            push(lo, hi, true);
+                            at = hi;
                         }
+                        push(at, end, false);
                     };
                     for cut in snapshot.invalid.iter().filter(|cut| cut.start < end) {
                         if cut.end <= at {
@@ -198,6 +220,7 @@ impl Runtime {
                     r.bytes.len(),
                 )?);
                 r.invalid.clear();
+                r.cpu_changed.clear();
             }
             Ok(())
         })();
@@ -206,12 +229,12 @@ impl Runtime {
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
-        for &(written, serial, offset, size) in &v.writes {
+        for &(written, ticket, serial, offset, size) in &v.writes {
             if written > read_epoch {
                 for r in &mut p.ranges {
                     if r.serial == serial && overlaps(r.offset, r.bytes.len() as u64, offset, size)
                     {
-                        r.invalidate(offset, size);
+                        r.invalidate(offset, size, ticket < p.ticket);
                     }
                 }
             }
@@ -230,12 +253,12 @@ impl Runtime {
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
-        for &(epoch, serial, offset, size) in &v.writes {
+        for &(epoch, ticket, serial, offset, size) in &v.writes {
             if epoch > p.epoch {
                 for r in &mut p.ranges {
                     if r.serial == serial && overlaps(r.offset, r.bytes.len() as u64, offset, size)
                     {
-                        r.invalidate(offset, size);
+                        r.invalidate(offset, size, ticket < p.ticket);
                     }
                 }
             }

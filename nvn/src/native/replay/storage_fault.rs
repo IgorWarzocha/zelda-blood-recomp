@@ -23,6 +23,7 @@ pub(super) struct Context {
 struct CandidateFacts {
     binding: u16,
     slot: i16,
+    flags: u8,
     cbuf_slot: i8,
     root_byte_offset: usize,
     pointer_path: Vec<u32>,
@@ -34,6 +35,8 @@ struct CandidateFacts {
     root_words: Option<[u32; 4]>,
     root_byte_count: u8,
     descriptor: Option<(u64, u64, u64)>,
+    source: Option<&'static str>,
+    writable_alias: Option<(&'static str, u64)>,
     support_words: [u32; 4],
     validity_word: u32,
 }
@@ -54,6 +57,7 @@ impl std::fmt::Debug for CandidateFacts {
         f.debug_struct("Candidate")
             .field("binding", &self.binding)
             .field("slot", &self.slot)
+            .field("flags", &self.flags)
             .field("cbuf_slot", &self.cbuf_slot)
             .field("root_byte_offset", &self.root_byte_offset)
             .field("pointer_path", &self.pointer_path)
@@ -65,6 +69,8 @@ impl std::fmt::Debug for CandidateFacts {
             .field("root_words", &self.root_words)
             .field("root_byte_count", &self.root_byte_count)
             .field("descriptor", &self.descriptor)
+            .field("source", &self.source)
+            .field("writable_alias", &self.writable_alias)
             .field("support_words", &self.support_words)
             .field("validity_word", &self.validity_word)
             .finish()
@@ -100,6 +106,7 @@ impl Context {
         self.candidates.push(CandidateFacts {
             binding: resource.binding,
             slot: resource.slot,
+            flags: resource.flags,
             cbuf_slot: resource.cbuf_slot,
             root_byte_offset: usize::from(resource.handle) * 4,
             pointer_path: resource.pointer_offsets.clone(),
@@ -115,6 +122,8 @@ impl Context {
             root_words: None,
             root_byte_count: 0,
             descriptor: None,
+            source: None,
+            writable_alias: None,
             support_words: [0; 4],
             validity_word: 0,
         });
@@ -144,6 +153,23 @@ impl Context {
         for candidate in &mut self.candidates {
             if candidate.binding == binding {
                 candidate.descriptor = Some(range);
+            }
+        }
+    }
+
+    /// The actual descriptor-selection branch, retained with this command's
+    /// verdict. Alias facts name a reflected binding or a resolved texture
+    /// serial, not a claim that the guest executed that alternative.
+    pub(super) fn source(
+        &mut self,
+        binding: u16,
+        source: &'static str,
+        writable_alias: Option<(&'static str, u64)>,
+    ) {
+        for candidate in &mut self.candidates {
+            if candidate.binding == binding {
+                candidate.source = Some(source);
+                candidate.writable_alias = writable_alias;
             }
         }
     }
