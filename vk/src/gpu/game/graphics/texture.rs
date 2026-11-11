@@ -151,6 +151,15 @@ impl GameRenderer {
             .ok_or(Error::Missing)
     }
 
+    /// Host recording identity, not physical completion or a pixel readback.
+    pub fn texture_write_generation(&self, id: u64) -> Result<u64, Error> {
+        self.graphics
+            .images
+            .get(&id)
+            .map(|image| image.generation)
+            .ok_or(Error::Missing)
+    }
+
     /// Keep substantial VRAM residency without consuming the entire desktop.
     pub fn texture_cache_budget_bytes(&self) -> u64 {
         let local: u64 = self.adapter.memory.memory_heaps

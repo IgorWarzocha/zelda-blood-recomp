@@ -37,6 +37,7 @@ pub struct BufferReadbackEvidence {
     pub submitted: Option<Submitted>,
     pub staging_buffer: u64,
     pub staging_memory: u64,
+    pub staging_policy: &'static str,
     pub marker_offset: u64,
     pub marker_expected: u64,
     pub marker_observed: Option<u64>,
