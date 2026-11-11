@@ -24,6 +24,7 @@ mod present;
 mod progress;
 mod queue_state;
 mod retire;
+mod source_variants;
 mod storage;
 mod storage_fault;
 mod texels;

@@ -1,6 +1,7 @@
 Keep graphics recipe source tokens and typed native descriptor counts exact. Shader provenance belongs to `shader::ShaderService`; never reconstruct missing recipe facts from current guest bindings.
 
 - `graphics/pipeline.rs` assembles the same owned specifications for live draws and retained preparation. Preserve interface lowering and count-specialised native keys in both paths.
+- `source_variants.rs` retains exact full-Answers/source-token pairs across material switches. Never key this live cache by masked `InputId` or reconstruct a recipe token on a hit. Its eviction drops only CPU Arcs; GPU resource retirement stays with the renderer.
 - `vk/src/gpu/game/pipeline_preparation.rs` owns compiler scheduling. Workers compile immutable jobs with independent Vulkan caches; only the owner thread installs IDs, updates recipe facts and presents progress.
 - Run `python3 tools/benchmark-native-pipelines.py` from the repository root for one captured warm-cache serial/parallel comparison. It uses `build/profile-rust/shader-cache` and `build/xlate/totk_xlate`, snapshots only actual inputs and their native producers, and keeps private results under ignored `build/diagnostics/`.
 - Its 60-second budget covers build, setup, both cases and cleanup. Do not add repeat matrices or automatic retries. Ask before any longer budget. Cold compilation can exceed the entire default budget.

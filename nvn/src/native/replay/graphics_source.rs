@@ -1,8 +1,8 @@
-//! Last successful graphics translation for an immutable program/stage pair.
+//! Exact graphics translations for an immutable program/stage pair.
 //! ShaderService owns translation policy; unchanged live answers need neither
 //! source preparation nor another deep copy of its cached artifact.
+use super::source_variants::Variants;
 use super::{super::program::Stage, Error};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -12,16 +12,9 @@ pub(super) struct Source {
     pub code: Arc<[u8]>,
 }
 
-struct Resolved {
-    answers: shader::Answers,
-    source: Source,
-}
-
 #[derive(Default)]
 pub(super) struct Sources {
-    // Runtime retains immutable program serials until shutdown. Keep only the
-    // last successful answer/artifact pair for each stage of those programs.
-    last: HashMap<(u64, u8), Resolved>,
+    variants: Variants<(u64, u8), Source>,
 }
 
 impl Sources {
@@ -34,12 +27,11 @@ impl Sources {
         let mut missing = Vec::new();
         let mut work = Vec::new();
         for (index, (serial, stage, answers)) in requests.iter().enumerate() {
-            if let Some(resolved) = self
-                .last
-                .get(&(*serial, stage.stage as u8))
-                .filter(|resolved| resolved.answers == *answers)
+            if let Some(source) =
+                self.variants
+                    .get("graphics", (*serial, stage.stage as u8), answers)
             {
-                sources[index] = Some(resolved.source.clone());
+                sources[index] = Some(source);
             } else {
                 missing.push(index);
                 work.push(shader::ShaderRequest {
@@ -81,7 +73,7 @@ impl Sources {
         translated: shader::TranslatedShader,
     ) -> Result<Source, Error> {
         let key = (serial, stage.stage as u8);
-        let previous = self.last.get(&key);
+        let previous = self.variants.latest(key);
         if translated.source_variant == [0; 32] {
             return Err(Error::Unsupported(
                 "graphics request returned no exact full-answer source variant".into(),
@@ -91,20 +83,19 @@ impl Sources {
             shader: Arc::new(translated),
             control: previous.map_or_else(
                 || Arc::from(stage.control.as_slice()),
-                |resolved| Arc::clone(&resolved.source.control),
+                |source| Arc::clone(&source.control),
             ),
             code: previous.map_or_else(
                 || Arc::from(stage.code.as_slice()),
-                |resolved| Arc::clone(&resolved.source.code),
+                |source| Arc::clone(&source.code),
             ),
         };
         // A failed request returns its error, never an artifact for old answers.
-        self.last.insert(
+        self.variants.insert(
             key,
-            Resolved {
-                answers: *answers,
-                source: source.clone(),
-            },
+            *answers,
+            source.clone(),
+            source.shader.spirv.len() * std::mem::size_of::<u32>(),
         );
         Ok(source)
     }
