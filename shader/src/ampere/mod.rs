@@ -1,6 +1,7 @@
 //! NVN 2 Ampere -> portable NVN/Maxwell adapter. Eglantine performs instruction
 //! lowering; this module preserves the working runtime's scheduling and c1 ABI.
-//! Cargo builds the native adapter against the bundled `vendor/eglantine` headers.
+//! Cargo builds the native adapter against patched disposable copies of the
+//! bundled `vendor/eglantine` headers; both inputs fingerprint its cache namespace.
 
 mod cache;
 mod disk;

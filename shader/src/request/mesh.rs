@@ -97,6 +97,11 @@ pub(crate) fn mesh_info(stage: Stage, raw: &MeshRaw) -> MeshInfo {
     let mut lines = [0u32; 2];
     let mut components = [0u32; 2];
     for (part, sph) in sphs.iter().enumerate() {
+        // Native VPRS is system-A word23 (NVC797 SPHv4 OMAP bit423).
+        if sph[52] & 0x80 != 0 {
+            lines[part] += 1;
+            components[part] += 1;
+        }
         let builtin = sph[53] as u32;
         for bit in 0..8 {
             lines[part] += (builtin >> bit) & 1;

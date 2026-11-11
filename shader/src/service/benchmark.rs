@@ -9,8 +9,8 @@ use crate::{HostCaps, ShaderRequest, SubgroupSizes, TranslatedShader};
 
 /// CLI entry used by `captured-preparation`. Cache must not already exist.
 pub fn run(args: &[String]) -> Result<(), String> {
-    if args.len() != 14 {
-        return Err("usage: captured-preparation serial|parallel startup|runtime CAPTURE_ROOT NEW_CACHE TRANSLATOR PHYSICAL_STORAGE FLOAT64 STORAGE_ALIGN SUBGROUP GATHER_BITS GEOMETRY_SUBGROUP MATRIX_SHARED MAX_REQUESTS cold|disk|memory; booleans are 0|1; geometry 0 means unset; MAX_REQUESTS=0 selects all".into());
+    if args.len() != 14 && !(args.len() == 15 && args[14] == "--current-native") {
+        return Err("usage: captured-preparation serial|parallel startup|runtime CAPTURE_ROOT NEW_CACHE TRANSLATOR PHYSICAL_STORAGE FLOAT64 STORAGE_ALIGN SUBGROUP GATHER_BITS GEOMETRY_SUBGROUP MATRIX_SHARED MAX_REQUESTS cold|disk|memory [--current-native]; booleans are 0|1; geometry 0 means unset; MAX_REQUESTS=0 selects all; --current-native requires exact native-source provenance/originals".into());
     }
     let cache_state = args[13].as_str();
     if !matches!(cache_state, "cold" | "disk" | "memory") {
@@ -67,11 +67,30 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if variants.is_empty() {
         return Err("no real full-answer .variant captures found".into());
     }
-    let sources = variants
+    let mut sources = variants
         .iter()
         .map(|id| super::variants::read(&capture, id))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("{e:?}"))?;
+    if args.len() == 15 {
+        // Reuse the production source-owner path. Historical portable bytes
+        // cannot validate a native lowerer change (they may have lost stores).
+        let mut rebasing = ShaderService::open(ServicePaths {
+            translator: translator.clone(),
+            cache_dir: capture.clone(),
+            identity: None,
+        });
+        rebasing.set_host(host);
+        rebasing.set_matrix_host(matrix_shared);
+        if geometry != 0 {
+            rebasing.set_geometry_host(geometry);
+        }
+        let mut state = super::state::lock(&rebasing.shared);
+        for source in &mut sources {
+            super::rebase::input(&mut state, source).map_err(|e| format!("{e:?}"))?;
+        }
+        println!("native_sources=current lowerer={}", env!("ZELDA_AMPERE_ID"));
+    }
     let requests = sources
         .iter()
         .map(|s| ShaderRequest {
