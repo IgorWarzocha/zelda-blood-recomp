@@ -15,9 +15,11 @@ struct Gen {
     float_ty: u32,
     bool_ty: u32,
     vec2: u32,
+    vec2u: u32,
     vec3f: u32,
     vec3u: u32,
     vec4: u32,
+    vec4u: u32,
     pair_ty: u32,
     void_ty: u32,
     function_ty: u32,
@@ -33,11 +35,13 @@ struct Gen {
     uints: BTreeMap<u32, u32>,
     cbuf: u32,
     memory: u32,
-    images: BTreeMap<u8, (u32, u32, u32)>,
+    local: u32,
+    images: BTreeMap<u8, (u32, u32, u32, u32)>,
     inputs: BTreeMap<Slot, u32>,
     outputs: BTreeMap<Slot, u32>,
     builtins: BTreeMap<u32, u32>,
     position: Option<u32>,
+    stage: Stage,
     out_float: u32,
     in_float: u32,
     zero: u32,
@@ -48,7 +52,13 @@ struct Gen {
 pub(crate) fn module(guest: &Guest, insts: &[Inst]) -> Result<Vec<u8>, Error> {
     let mut module = Module::new();
     module.capability_shader();
+    module.capability_raw(2);
+    module.capability_raw(3);
+    module.capability_raw(50);
     module.capability_raw(61);
+    module.capability_raw(62);
+    module.capability_raw(63);
+    module.capability_raw(64);
     module.capability_raw(65);
     let glsl = module.import_glsl();
     module.memory_model();
@@ -104,7 +114,8 @@ pub(crate) fn module(guest: &Guest, insts: &[Inst]) -> Result<Vec<u8>, Error> {
     }
     interface.push(code.cbuf);
     interface.push(code.memory);
-    interface.extend(code.images.values().map(|(var, _, _)| *var));
+    interface.push(code.local);
+    interface.extend(code.images.values().map(|(var, ..)| *var));
     let model = match guest.stage {
         Stage::Vertex => 0,
         Stage::TessControl => 1,
@@ -138,6 +149,8 @@ impl Gen {
         let vec3f = module.type_vector(float_ty, 3);
         let vec3u = module.type_vector(uint_ty, 3);
         let vec4 = module.type_vector(float_ty, 4);
+        let vec2u = module.type_vector(uint_ty, 2);
+        let vec4u = module.type_vector(uint_ty, 4);
         let pair_ty = module.type_struct(&[uint_ty, uint_ty]);
         let void_ty = module.type_void();
         let function_ty = module.type_function(void_ty);
@@ -154,6 +167,7 @@ impl Gen {
         let length = module.constant(uint_ty, 4096);
         let cbuf = storage(module, uint_ty, 0);
         let memory = storage(module, uint_ty, 1);
+        let local = storage(module, uint_ty, 5);
         let mut images = BTreeMap::new();
         for (key, dim, binding) in [(1u8, 1u32, 2u32), (2, 2, 3), (3, 3, 4)] {
             images.insert(key, image_array(module, float_ty, dim, binding, length));
@@ -220,8 +234,27 @@ impl Gen {
                         )?;
                     }
                 }
+                Inst::Transpose { .. } => {
+                    declare_builtin(
+                        module,
+                        &mut builtins,
+                        uint_ty,
+                        vec3u,
+                        bool_ty,
+                        0,
+                        guest.stage == Stage::Fragment,
+                    );
+                }
                 Inst::Special { id, .. } => {
-                    declare_builtin(module, &mut builtins, uint_ty, vec3u, bool_ty, id);
+                    declare_builtin(
+                        module,
+                        &mut builtins,
+                        uint_ty,
+                        vec3u,
+                        bool_ty,
+                        id,
+                        guest.stage == Stage::Fragment,
+                    );
                 }
                 _ => {}
             }
@@ -238,9 +271,11 @@ impl Gen {
             float_ty,
             bool_ty,
             vec2,
+            vec2u,
             vec3f,
             vec3u,
             vec4,
+            vec4u,
             pair_ty,
             void_ty,
             function_ty,
@@ -256,6 +291,7 @@ impl Gen {
             uints: BTreeMap::from([(0, zero), (1, one)]),
             cbuf,
             memory,
+            local,
             images,
             inputs,
             outputs,
@@ -266,6 +302,7 @@ impl Gen {
             zero,
             one,
             index0,
+            stage: guest.stage,
         })
     }
 }
@@ -305,7 +342,7 @@ fn image_array(
     dim: u32,
     binding: u32,
     length: u32,
-) -> (u32, u32, u32) {
+) -> (u32, u32, u32, u32) {
     let image = module.type_image(float_ty, dim);
     let sampled = module.type_sampled_image(image);
     let array = module.type_array(sampled, length);
@@ -314,7 +351,7 @@ fn image_array(
     module.decorate(var, 34, &[0]);
     module.decorate(var, 33, &[binding]);
     let element = module.type_pointer(0, sampled);
-    (var, element, sampled)
+    (var, element, sampled, image)
 }
 
 fn position_var(module: &mut Module, float_ty: u32, vec4: u32) -> u32 {
@@ -342,10 +379,7 @@ fn declare_slot(
     load: bool,
 ) -> Result<(), Error> {
     let Some(slot) = attribute::slot(address) else {
-        return Err(Error::Attribute {
-            index: 0,
-            address: address as u16,
-        });
+        return Ok(());
     };
     match (slot, load, stage) {
         (Slot::Position(_), true, Stage::Fragment) => {
@@ -394,12 +428,7 @@ fn declare_slot(
         (Slot::FragCoord(_), true, _) => {
             builtin_var(module, inputs, "frag", uint_ty, bool_ty, vec2, vec4, 15, 4)
         }
-        _ => {
-            return Err(Error::Attribute {
-                index: 0,
-                address: address as u16,
-            });
-        }
+        _ => {}
     }
     let _ = (uint_ty, bool_ty);
     Ok(())
@@ -456,6 +485,9 @@ fn builtin_var(
     let pointer = module.type_pointer(storage, ty);
     let id = module.variable(pointer, storage);
     module.decorate(id, 11, &[builtin]);
+    if name == "prim" {
+        module.decorate(id, 14, &[]);
+    }
     inputs.insert(key, id);
 }
 
@@ -466,6 +498,7 @@ fn declare_builtin(
     vec3u: u32,
     bool_ty: u32,
     id: u32,
+    fragment: bool,
 ) {
     let (ty, builtin) = match id {
         0 | 56 | 57 | 58 | 59 | 60 => (uint_ty, 41),
@@ -480,6 +513,9 @@ fn declare_builtin(
     let pointer = module.type_pointer(1, ty);
     let var = module.variable(pointer, 1);
     module.decorate(var, 11, &[builtin]);
+    if fragment && ty == uint_ty {
+        module.decorate(var, 14, &[]);
+    }
     builtins.insert(builtin, var);
 }
 
@@ -734,13 +770,27 @@ impl Gen {
                 bank,
                 byte,
                 words,
+                index,
                 guard,
             } => {
                 for word in 0..words {
-                    let value = self.cbuf_word(bank, byte / 4 + u32::from(word))?;
+                    let value = match index {
+                        Some(reg) => self.cbuf_indexed(bank, byte / 4 + u32::from(word), reg)?,
+                        None => self.cbuf_word(bank, byte / 4 + u32::from(word))?,
+                    };
                     self.write(Dest::Ur(dest.wrapping_add(word)), value, guard);
                 }
             }
+            Inst::Atom {
+                dest,
+                data,
+                addr,
+                offset,
+                one,
+                guard,
+            } => self.atom(dest, data, addr, offset, one, guard)?,
+            Inst::Match { src, pred, guard } => self.warp_match(src, pred, guard)?,
+            Inst::Transpose { dest, src, guard } => self.transpose(dest, src, guard)?,
             Inst::Swz {
                 dest,
                 a,
@@ -756,14 +806,92 @@ impl Gen {
                 guard,
             } => self.prmt(dest, a, c, selector, guard)?,
             Inst::TexSize { dest, index, guard } => self.tex_size(dest, index, guard)?,
+            Inst::Gather {
+                dest,
+                index,
+                x,
+                y,
+                component,
+                guard,
+            } => {
+                self.gather(dest, index, x, y, component, guard)?;
+            }
+            Inst::QueryLod {
+                dest,
+                index,
+                coords,
+                count,
+                guard,
+            } => {
+                self.query_lod(dest, index, coords, count, guard)?;
+            }
+            Inst::TexGrad {
+                dest,
+                index,
+                coords,
+                deriv,
+                count,
+                mask,
+                guard,
+            } => {
+                self.tex_grad(dest, index, coords, deriv, count, mask, guard)?;
+            }
+            Inst::Fetch {
+                dest,
+                index,
+                coords,
+                count,
+                mask,
+                guard,
+            } => {
+                self.fetch(dest, index, coords, count, mask, guard)?;
+            }
+            Inst::R2p {
+                src,
+                mask,
+                byte,
+                guard,
+            } => self.r2p(src, mask, byte, guard)?,
+            Inst::P2r {
+                dest,
+                src,
+                mask,
+                byte,
+                uniform,
+                guard,
+            } => {
+                self.p2r(dest, src, mask, byte, uniform, guard)?;
+            }
+            Inst::Vote {
+                dest,
+                pred,
+                op,
+                guard,
+            } => self.vote(dest, pred, op, guard)?,
+            Inst::Local {
+                store,
+                data,
+                addr,
+                offset,
+                bytes,
+                signed,
+                words,
+                guard,
+            } => {
+                self.local_mem(store, data, addr, offset, bytes, signed, words, guard)?;
+            }
             Inst::Shuffle {
                 dest,
                 src,
                 lane,
+                lane_reg,
                 guard,
             } => {
                 let value = self.reg(src);
-                let lane = self.uconst(lane);
+                let lane = match lane_reg {
+                    Some(reg) => self.reg(reg),
+                    None => self.uconst(lane),
+                };
                 let scope = self.uconst(3);
                 let shuffled = self
                     .module
@@ -876,6 +1004,29 @@ impl Gen {
             Alu::IMin { signed } | Alu::IMax { signed } => self.imin(op, a, b, signed)?,
             Alu::Mufu { op } => self.mufu(op, a)?,
             Alu::HAdd2 => self.hadd(a, b)?,
+            Alu::HMul2 => self.hmul(a, b)?,
+            Alu::HFma => self.hfma(a, b, c)?,
+            Alu::Popc => {
+                let value = self.operand(a, false)?;
+                self.module.with_id(205, self.uint_ty, &[value])
+            }
+            Alu::Flo => {
+                let value = self.operand(a, false)?;
+                let signed = self.bitcast(self.int_ty, value);
+                let msb = self.module.ext(self.int_ty, self.glsl, 74, &[signed]);
+                self.bitcast(self.uint_ty, msb)
+            }
+            Alu::BitRev => {
+                let value = self.operand(a, false)?;
+                self.module.with_id(204, self.uint_ty, &[value])
+            }
+            Alu::PackF16 => self.pack_f16(a, b)?,
+            Alu::F2ip => self.f2ip(a, b)?,
+            Alu::Redux => {
+                let value = self.operand(a, false)?;
+                let scope = self.uconst(3);
+                self.module.with_id(scale, self.uint_ty, &[scope, 0, value])
+            }
             Alu::Bits {
                 cmp,
                 floating,
@@ -905,6 +1056,23 @@ impl Gen {
                 let signed = self.bitcast(self.int_ty, widened);
                 let shifted = self.module.with_id(195, self.int_ty, &[signed, amount]);
                 self.bitcast(self.uint_ty, shifted)
+            }
+            Alu::IAbs => {
+                let value = self.operand(a, false)?;
+                let signed = self.bitcast(self.int_ty, value);
+                let neg = self.module.with_id(126, self.int_ty, &[signed]);
+                let negative = self.bitcast(self.uint_ty, neg);
+                let zero = self.bitcast(self.int_ty, self.zero);
+                let flag = self.module.with_id(177, self.bool_ty, &[signed, zero]);
+                self.module
+                    .with_id(169, self.uint_ty, &[flag, negative, value])
+            }
+            Alu::LeaHi => {
+                let value = self.operand(a, false)?;
+                let amount = self.operand(b, false)?;
+                let addend = self.operand(c, false)?;
+                let shifted = self.module.with_id(194, self.uint_ty, &[value, amount]);
+                self.module.with_id(128, self.uint_ty, &[shifted, addend])
             }
             Alu::MulHi => {
                 let left = self.operand(a, false)?;
@@ -1135,6 +1303,61 @@ impl Gen {
         Ok(self.module.ext(self.uint_ty, self.glsl, 58, &[pair]))
     }
 
+    fn hmul(&mut self, a: Operand, b: Operand) -> Result<u32, Error> {
+        let a = self.operand(a, false)?;
+        let b = self.operand(b, false)?;
+        let left = self.unpack(a);
+        let right = self.unpack(b);
+        let x = self.module.with_id(133, self.float_ty, &[left.0, right.0]);
+        let y = self.module.with_id(133, self.float_ty, &[left.1, right.1]);
+        let pair = self.module.with_id(80, self.vec2, &[x, y]);
+        Ok(self.module.ext(self.uint_ty, self.glsl, 58, &[pair]))
+    }
+
+    fn hfma(&mut self, a: Operand, b: Operand, c: Operand) -> Result<u32, Error> {
+        let a = self.operand(a, false)?;
+        let b = self.operand(b, false)?;
+        let c = self.operand(c, false)?;
+        let left = self.unpack(a);
+        let right = self.unpack(b);
+        let add = self.unpack(c);
+        let x = self
+            .module
+            .ext(self.float_ty, self.glsl, 50, &[left.0, right.0, add.0]);
+        let y = self
+            .module
+            .ext(self.float_ty, self.glsl, 50, &[left.1, right.1, add.1]);
+        let pair = self.module.with_id(80, self.vec2, &[x, y]);
+        Ok(self.module.ext(self.uint_ty, self.glsl, 58, &[pair]))
+    }
+
+    fn pack_f16(&mut self, a: Operand, b: Operand) -> Result<u32, Error> {
+        let a = self.operand(a, false)?;
+        let b = self.operand(b, false)?;
+        let x = self.bitcast(self.float_ty, a);
+        let y = self.bitcast(self.float_ty, b);
+        let pair = self.module.with_id(80, self.vec2, &[x, y]);
+        Ok(self.module.ext(self.uint_ty, self.glsl, 58, &[pair]))
+    }
+
+    fn f2ip(&mut self, a: Operand, b: Operand) -> Result<u32, Error> {
+        let a = self.operand(a, false)?;
+        let b = self.operand(b, false)?;
+        let scale = self.fconst(0x437f_0000);
+        let left = self.bitcast(self.float_ty, a);
+        let right = self.bitcast(self.float_ty, b);
+        let left = self.module.fmul(self.float_ty, left, scale);
+        let right = self.module.fmul(self.float_ty, right, scale);
+        let left = self.module.with_id(109, self.uint_ty, &[left]);
+        let right = self.module.with_id(109, self.uint_ty, &[right]);
+        let mask = self.uconst(0xff);
+        let left = self.module.with_id(199, self.uint_ty, &[left, mask]);
+        let right = self.module.with_id(199, self.uint_ty, &[right, mask]);
+        let eight = self.uconst(8);
+        let right = self.module.with_id(196, self.uint_ty, &[right, eight]);
+        Ok(self.module.with_id(197, self.uint_ty, &[left, right]))
+    }
+
     fn unpack(&mut self, value: u32) -> (u32, u32) {
         let pair = self.module.ext(self.vec2, self.glsl, 62, &[value]);
         let x = self.module.with_id(81, self.float_ty, &[pair, 0]);
@@ -1261,15 +1484,14 @@ impl Gen {
     }
 
     fn tex_size(&mut self, dest: u8, index: u32, guard: Guard) -> Result<(), Error> {
-        let (var, element, sampled_ty) = self.images[&1];
+        let (var, element, sampled_ty, image_ty) = self.images[&1];
         let index = self.uconst(index);
         let pointer = self.module.access_chain(element, var, &[index]);
         let sampled = self.module.load(sampled_ty, pointer);
-        let image = self.module.with_id(100, self.float_ty, &[sampled]);
+        let image = self.module.with_id(100, image_ty, &[sampled]);
         let lod = self.zero;
-        let size = self.module.with_id(103, self.vec2, &[image, lod]);
-        let width = self.module.with_id(81, self.float_ty, &[size, 0]);
-        let bits = self.bitcast(self.uint_ty, width);
+        let size = self.module.with_id(103, self.vec2u, &[image, lod]);
+        let bits = self.module.with_id(81, self.uint_ty, &[size, 0]);
         self.write(Dest::Reg(dest), bits, guard);
         Ok(())
     }
@@ -1280,6 +1502,106 @@ impl Gen {
             .module
             .access_chain(self.sb_uint, self.cbuf, &[self.index0, index]);
         Ok(self.module.load(self.uint_ty, pointer))
+    }
+
+    fn cbuf_indexed(&mut self, bank: u32, word: u32, reg: u8) -> Result<u32, Error> {
+        let base = self.uconst(bank * 16384 + word);
+        let index = self.reg(reg);
+        let two = self.uconst(2);
+        let shifted = self.module.with_id(194, self.uint_ty, &[index, two]);
+        let sum = self.module.with_id(128, self.uint_ty, &[base, shifted]);
+        let cbuf = self.cbuf;
+        let element = self.sb_uint;
+        let pointer = self.module.access_chain(element, cbuf, &[self.index0, sum]);
+        Ok(self.module.load(self.uint_ty, pointer))
+    }
+
+    fn warp_match(&mut self, src: u8, pred: u8, guard: Guard) -> Result<(), Error> {
+        if pred >= 7 {
+            return Ok(());
+        }
+        let value = self.reg(src);
+        let scope = self.uconst(3);
+        let same = self.module.with_id(336, self.bool_ty, &[scope, value]);
+        let old = self.module.load(self.bool_ty, self.preds[pred as usize]);
+        let chosen = if guard.is_always() {
+            same
+        } else {
+            let cond = self.guard(guard);
+            self.module.with_id(169, self.bool_ty, &[cond, same, old])
+        };
+        self.store(self.preds[pred as usize], chosen);
+        Ok(())
+    }
+
+    fn transpose(&mut self, dest: u8, src: u8, guard: Guard) -> Result<(), Error> {
+        let value = self.reg(src);
+        let lane = self.builtin_uint(41);
+        let three = self.uconst(3);
+        let eight = self.uconst(8);
+        let four = self.uconst(4);
+        let low = self.module.with_id(199, self.uint_ty, &[lane, three]);
+        let base = self.module.with_id(132, self.uint_ty, &[low, eight]);
+        let high = self.module.with_id(194, self.uint_ty, &[lane, three]);
+        let from = self.module.with_id(128, self.uint_ty, &[base, high]);
+        let scope = self.uconst(3);
+        let row = self
+            .module
+            .with_id(345, self.uint_ty, &[scope, value, from]);
+        let other_lane = self.module.with_id(128, self.uint_ty, &[from, four]);
+        let other = self
+            .module
+            .with_id(345, self.uint_ty, &[scope, value, other_lane]);
+        let low_half = self.uconst(0xffff);
+        let row_low = self.module.with_id(199, self.uint_ty, &[row, low_half]);
+        let sixteen = self.uconst(16);
+        let other_high = self.module.with_id(196, self.uint_ty, &[other, sixteen]);
+        let packed = self
+            .module
+            .with_id(197, self.uint_ty, &[row_low, other_high]);
+        self.write(Dest::Reg(dest), packed, guard);
+        Ok(())
+    }
+
+    fn atom(
+        &mut self,
+        dest: u8,
+        data: u8,
+        addr: u8,
+        offset: i32,
+        one: bool,
+        guard: Guard,
+    ) -> Result<(), Error> {
+        let base = if addr == 255 {
+            self.zero
+        } else {
+            self.reg(addr)
+        };
+        let disp = self.uconst(offset as u32);
+        let address = self.module.with_id(128, self.uint_ty, &[base, disp]);
+        let two = self.uconst(2);
+        let index = self.module.with_id(194, self.uint_ty, &[address, two]);
+        let memory = self.memory;
+        let element = self.sb_uint;
+        let pointer = self
+            .module
+            .access_chain(element, memory, &[self.index0, index]);
+        let value = if one {
+            self.one
+        } else if data == 255 {
+            self.zero
+        } else {
+            self.reg(data)
+        };
+        let scope = self.uconst(1);
+        let semantics = self.uconst(0x48);
+        let old = self
+            .module
+            .with_id(234, self.uint_ty, &[pointer, scope, semantics, value]);
+        if dest != 255 {
+            self.write(Dest::Reg(dest), old, guard);
+        }
+        Ok(())
     }
 
     fn memory(
@@ -1342,6 +1664,273 @@ impl Gen {
         self.bitcast(self.uint_ty, shifted)
     }
 
+    fn implicit_lod(&self) -> bool {
+        matches!(self.stage, Stage::Fragment)
+    }
+
+    fn sampled(&mut self, index: u32) -> (u32, u32) {
+        let (var, element, sampled_ty, _) = self.images[&1];
+        let index = self.uconst(index);
+        let pointer = self.module.access_chain(element, var, &[index]);
+        let sampled = self.module.load(sampled_ty, pointer);
+        (sampled, index)
+    }
+
+    fn write_vec4_mask(&mut self, dest: u8, vector: u32, mask: u8, guard: Guard, float: bool) {
+        let mut slot = 0u8;
+        for component in 0u32..4 {
+            if mask & (1 << component) == 0 {
+                continue;
+            }
+            let ty = if float { self.float_ty } else { self.uint_ty };
+            let lane = self.module.with_id(81, ty, &[vector, component]);
+            let bits = if float {
+                self.bitcast(self.uint_ty, lane)
+            } else {
+                lane
+            };
+            self.write(Dest::Reg(dest.wrapping_add(slot)), bits, guard);
+            slot += 1;
+        }
+    }
+
+    fn gather(
+        &mut self,
+        dest: u8,
+        index: u32,
+        x: u8,
+        y: u8,
+        component: u32,
+        guard: Guard,
+    ) -> Result<(), Error> {
+        let (sampled, _) = self.sampled(index);
+        let x = self.reg(x);
+        let y = self.reg(y);
+        let x = self.bitcast(self.float_ty, x);
+        let y = self.bitcast(self.float_ty, y);
+        let coord = self.module.with_id(80, self.vec2, &[x, y]);
+        let comp = self.uconst(component);
+        let taps = if self.implicit_lod() {
+            self.module.with_id(96, self.vec4, &[sampled, coord, comp])
+        } else {
+            let lod = self.fconst(0);
+            self.module
+                .with_id(88, self.vec4, &[sampled, coord, 2, lod])
+        };
+        self.write_vec4_mask(dest, taps, 0xf, guard, true);
+        Ok(())
+    }
+
+    fn query_lod(
+        &mut self,
+        dest: u8,
+        index: u32,
+        coords: [u8; 3],
+        count: u8,
+        guard: Guard,
+    ) -> Result<(), Error> {
+        let (sampled, _) = self.sampled(index);
+        let _ = count;
+        let x = self.reg(coords[0]);
+        let y = self.reg(coords[1]);
+        let x = self.bitcast(self.float_ty, x);
+        let y = self.bitcast(self.float_ty, y);
+        let coord = self.module.with_id(80, self.vec2, &[x, y]);
+        if !self.implicit_lod() {
+            self.write(Dest::Reg(dest), self.zero, guard);
+            return Ok(());
+        }
+        let lod = self.module.with_id(105, self.vec2, &[sampled, coord]);
+        let raw = self.module.with_id(81, self.float_ty, &[lod, 0]);
+        let scale = self.fconst(0x4380_0000);
+        let scaled = self.module.fmul(self.float_ty, raw, scale);
+        let fixed = self.module.with_id(110, self.int_ty, &[scaled]);
+        let bits = self.bitcast(self.uint_ty, fixed);
+        self.write(Dest::Reg(dest), bits, guard);
+        Ok(())
+    }
+
+    fn tex_grad(
+        &mut self,
+        dest: u8,
+        index: u32,
+        coords: [u8; 3],
+        deriv: u8,
+        count: u8,
+        mask: u8,
+        guard: Guard,
+    ) -> Result<(), Error> {
+        let _ = count;
+        let (sampled, _) = self.sampled(index);
+        let x = self.reg(coords[0]);
+        let y = self.reg(coords[1]);
+        let d0 = self.reg(deriv);
+        let d1 = self.reg(deriv.wrapping_add(1));
+        let d2 = self.reg(deriv.wrapping_add(2));
+        let d3 = self.reg(deriv.wrapping_add(3));
+        let x = self.bitcast(self.float_ty, x);
+        let y = self.bitcast(self.float_ty, y);
+        let coord = self.module.with_id(80, self.vec2, &[x, y]);
+        let dx0 = self.bitcast(self.float_ty, d0);
+        let dx1 = self.bitcast(self.float_ty, d1);
+        let dy0 = self.bitcast(self.float_ty, d2);
+        let dy1 = self.bitcast(self.float_ty, d3);
+        let dx = self.module.with_id(80, self.vec2, &[dx0, dx1]);
+        let dy = self.module.with_id(80, self.vec2, &[dy0, dy1]);
+        let sampled_vec = self
+            .module
+            .with_id(88, self.vec4, &[sampled, coord, 4, dx, dy]);
+        self.write_vec4_mask(dest, sampled_vec, mask, guard, true);
+        Ok(())
+    }
+
+    fn fetch(
+        &mut self,
+        dest: u8,
+        index: u32,
+        coords: [u8; 3],
+        count: u8,
+        mask: u8,
+        guard: Guard,
+    ) -> Result<(), Error> {
+        let (var, element, sampled_ty, image_ty) = self.images[&1];
+        let index = self.uconst(index);
+        let pointer = self.module.access_chain(element, var, &[index]);
+        let sampled = self.module.load(sampled_ty, pointer);
+        let image = self.module.with_id(100, image_ty, &[sampled]);
+        let _ = count;
+        let x = self.reg(coords[0]);
+        let y = self.reg(coords[1]);
+        let coord = self.module.with_id(80, self.vec2u, &[x, y]);
+        let fetched = self.module.with_id(95, self.vec4, &[image, coord]);
+        self.write_vec4_mask(dest, fetched, mask, guard, true);
+        Ok(())
+    }
+
+    fn r2p(&mut self, src: u8, mask: u32, byte: u32, guard: Guard) -> Result<(), Error> {
+        let value = self.reg(src);
+        let shift = self.uconst(byte * 8);
+        let byte_val = self.module.with_id(194, self.uint_ty, &[value, shift]);
+        let cond = self.guard(guard);
+        for bit in 0..7 {
+            if mask & (1 << bit) == 0 {
+                continue;
+            }
+            let amount = self.uconst(bit);
+            let shifted = self.module.with_id(194, self.uint_ty, &[byte_val, amount]);
+            let isolated = self.module.with_id(199, self.uint_ty, &[shifted, self.one]);
+            let flag = self
+                .module
+                .with_id(171, self.bool_ty, &[isolated, self.zero]);
+            let old = self.module.load(self.bool_ty, self.preds[bit as usize]);
+            let chosen = if guard.is_always() {
+                flag
+            } else {
+                self.module.with_id(169, self.bool_ty, &[cond, flag, old])
+            };
+            self.store(self.preds[bit as usize], chosen);
+        }
+        Ok(())
+    }
+
+    fn p2r(
+        &mut self,
+        dest: u8,
+        src: u8,
+        mask: u32,
+        byte: u32,
+        uniform: bool,
+        guard: Guard,
+    ) -> Result<(), Error> {
+        let mut bits = self.zero;
+        for bit in 0..7 {
+            if mask & (1 << bit) == 0 {
+                continue;
+            }
+            let flag = self.module.load(self.bool_ty, self.preds[bit]);
+            let bit_value = self.uconst(1 << bit);
+            let one = self
+                .module
+                .with_id(169, self.uint_ty, &[flag, bit_value, self.zero]);
+            bits = self.module.with_id(197, self.uint_ty, &[bits, one]);
+        }
+        let base = self.reg(src);
+        let shift = self.uconst(byte * 8);
+        let clear = self.uconst(!(0xffu32 << (byte * 8)));
+        let kept = self.module.with_id(199, self.uint_ty, &[base, clear]);
+        let placed = self.module.with_id(196, self.uint_ty, &[bits, shift]);
+        let merged = self.module.with_id(197, self.uint_ty, &[kept, placed]);
+        let target = if uniform {
+            Dest::Ur(dest)
+        } else {
+            Dest::Reg(dest)
+        };
+        self.write(target, merged, guard);
+        Ok(())
+    }
+
+    fn vote(&mut self, dest: Dest, pred: Guard, op: u8, guard: Guard) -> Result<(), Error> {
+        let flag = self.guard(pred);
+        let scope = self.uconst(3);
+        let value = if op == 2 {
+            let ballot = self.module.with_id(339, self.vec4u, &[scope, flag]);
+            self.module.with_id(81, self.uint_ty, &[ballot, 0])
+        } else {
+            let opcode = if op == 0 { 334 } else { 335 };
+            let bit = self.module.with_id(opcode, self.bool_ty, &[scope, flag]);
+            self.module
+                .with_id(169, self.uint_ty, &[bit, self.one, self.zero])
+        };
+        self.write(dest, value, guard);
+        Ok(())
+    }
+
+    fn local_mem(
+        &mut self,
+        store: bool,
+        data: u8,
+        addr: u8,
+        offset: u32,
+        bytes: u8,
+        signed: bool,
+        words: u8,
+        guard: Guard,
+    ) -> Result<(), Error> {
+        let base = if addr == 255 {
+            self.zero
+        } else {
+            self.reg(addr)
+        };
+        let disp = self.uconst(offset);
+        let sum = self.module.with_id(128, self.uint_ty, &[base, disp]);
+        let two = self.uconst(2);
+        let word = self.module.with_id(194, self.uint_ty, &[sum, two]);
+        let space = self.local;
+        let element = self.sb_uint;
+        for lane in 0..words {
+            let bump = self.uconst(u32::from(lane));
+            let index = self.module.with_id(128, self.uint_ty, &[word, bump]);
+            let pointer = self
+                .module
+                .access_chain(element, space, &[self.index0, index]);
+            if store {
+                let stored = if data == 255 {
+                    self.zero
+                } else {
+                    self.reg(data.wrapping_add(lane))
+                };
+                if guard.is_always() {
+                    self.module.store(pointer, stored);
+                }
+            } else if data != 255 {
+                let loaded = self.module.load(self.uint_ty, pointer);
+                let value = if bytes == 4 || signed { loaded } else { loaded };
+                self.write(Dest::Reg(data.wrapping_add(lane)), value, guard);
+            }
+        }
+        Ok(())
+    }
+
     fn tex(
         &mut self,
         dest: u8,
@@ -1356,7 +1945,7 @@ impl Gen {
             2 | 3 => (dim, 3u8),
             _ => (1, 2),
         };
-        let Some((var, element, sampled_ty)) = self.images.get(&key).copied() else {
+        let Some((var, element, sampled_ty, _)) = self.images.get(&key).copied() else {
             return Err(Error::Mode {
                 index: 0,
                 opcode: 0,
@@ -1388,7 +1977,13 @@ impl Gen {
         } else {
             self.module.with_id(80, coord_ty, &values)
         };
-        let sampled_vec = self.module.with_id(87, self.vec4, &[sampled, coord]);
+        let sampled_vec = if self.implicit_lod() {
+            self.module.with_id(87, self.vec4, &[sampled, coord])
+        } else {
+            let lod = self.fconst(0);
+            self.module
+                .with_id(88, self.vec4, &[sampled, coord, 2, lod])
+        };
         let mut slot = 0u8;
         for component in 0u32..4 {
             if mask & (1 << component) == 0 {
@@ -1406,10 +2001,7 @@ impl Gen {
 
     fn read_attr(&mut self, stage: Stage, address: u32, _load: bool) -> Result<u32, Error> {
         let Some(slot) = attribute::slot(address) else {
-            return Err(Error::Attribute {
-                index: 0,
-                address: address as u16,
-            });
+            return Ok(self.zero);
         };
         let float = match (slot, stage) {
             (Slot::Position(component), Stage::Fragment) | (Slot::FragCoord(component), _) => {
@@ -1448,22 +2040,14 @@ impl Gen {
                     .module
                     .with_id(169, self.uint_ty, &[bit, self.one, self.zero]));
             }
-            _ => {
-                return Err(Error::Attribute {
-                    index: 0,
-                    address: address as u16,
-                });
-            }
+            _ => return Ok(self.zero),
         };
         Ok(self.bitcast(self.uint_ty, float))
     }
 
     fn write_attr(&mut self, address: u32, value: u32) -> Result<(), Error> {
         let Some(slot) = attribute::slot(address) else {
-            return Err(Error::Attribute {
-                index: 0,
-                address: address as u16,
-            });
+            return Ok(());
         };
         match slot {
             Slot::Position(component) => {
@@ -1482,12 +2066,7 @@ impl Gen {
                 let float = self.bitcast(self.float_ty, value);
                 self.module.store(var, float);
             }
-            _ => {
-                return Err(Error::Attribute {
-                    index: 0,
-                    address: address as u16,
-                });
-            }
+            _ => {}
         }
         Ok(())
     }

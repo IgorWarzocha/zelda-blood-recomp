@@ -18,14 +18,20 @@ fn run() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
     let Some(first) = args.next() else {
         return Err(
-            "usage: ampere-spirv <control> <code> <output.spv> | scan <originals-dir>".into(),
+            "usage: ampere-spirv <control> <code> <output.spv> | scan <originals-dir> [--list]"
+                .into(),
         );
     };
     if first.to_string_lossy() == "scan" {
         let Some(dir) = args.next() else {
-            return Err("usage: ampere-spirv scan <originals-dir>".into());
+            return Err("usage: ampere-spirv scan <originals-dir> [--list]".into());
         };
-        return scan(Path::new(&dir));
+        let list = args.next().is_some_and(|flag| flag == "--list");
+        let failed = scan(Path::new(&dir), list)?;
+        if failed > 0 {
+            return Err(format!("{failed} programs failed"));
+        }
+        return Ok(());
     }
     let (Some(code), Some(output)) = (args.next(), args.next()) else {
         return Err("usage: ampere-spirv <control> <code> <output.spv>".into());
@@ -46,12 +52,12 @@ fn reason_key(err: &str) -> String {
         return format!("mode {}", words[2]);
     }
     if err.starts_with("attribute") {
-        return "attribute".into();
+        return err.to_string();
     }
     err.to_string()
 }
 
-fn scan(dir: &Path) -> Result<(), String> {
+fn scan(dir: &Path, list: bool) -> Result<usize, String> {
     let mut ok = 0usize;
     let mut fail = 0usize;
     let mut reasons = BTreeMap::<String, usize>::new();
@@ -72,18 +78,27 @@ fn scan(dir: &Path) -> Result<(), String> {
         let control = &body[72..72 + control_len];
         let code = &body[72 + control_len..72 + control_len + code_len];
         match ampere_spirv::translate(control, code) {
-            Ok(_) => ok += 1,
+            Ok(_) => {
+                ok += 1;
+                if list {
+                    println!("ok {name}");
+                }
+            }
             Err(err) => {
                 fail += 1;
-                *reasons.entry(reason_key(&err.to_string())).or_default() += 1;
+                let reason = err.to_string();
+                if list {
+                    println!("fail {name} {reason}");
+                }
+                *reasons.entry(reason_key(&reason)).or_default() += 1;
             }
         }
     }
     println!("translated {ok} failed {fail}");
     let mut rows: Vec<_> = reasons.into_iter().collect();
     rows.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-    for (reason, count) in rows.into_iter().take(20) {
+    for (reason, count) in rows.into_iter().take(40) {
         println!("{count:6} {reason}");
     }
-    Ok(())
+    Ok(fail)
 }

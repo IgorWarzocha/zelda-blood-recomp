@@ -82,6 +82,16 @@ pub(crate) enum Alu {
     },
     MulHi,
     Sext,
+    LeaHi,
+    IAbs,
+    Popc,
+    Flo,
+    BitRev,
+    PackF16,
+    HMul2,
+    HFma,
+    F2ip,
+    Redux,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -222,6 +232,69 @@ pub(crate) enum Inst {
         dest: u8,
         src: u8,
         lane: u32,
+        lane_reg: Option<u8>,
+        guard: Guard,
+    },
+    Gather {
+        dest: u8,
+        index: u32,
+        x: u8,
+        y: u8,
+        component: u32,
+        guard: Guard,
+    },
+    QueryLod {
+        dest: u8,
+        index: u32,
+        coords: [u8; 3],
+        count: u8,
+        guard: Guard,
+    },
+    TexGrad {
+        dest: u8,
+        index: u32,
+        coords: [u8; 3],
+        deriv: u8,
+        count: u8,
+        mask: u8,
+        guard: Guard,
+    },
+    Fetch {
+        dest: u8,
+        index: u32,
+        coords: [u8; 3],
+        count: u8,
+        mask: u8,
+        guard: Guard,
+    },
+    R2p {
+        src: u8,
+        mask: u32,
+        byte: u32,
+        guard: Guard,
+    },
+    P2r {
+        dest: u8,
+        src: u8,
+        mask: u32,
+        byte: u32,
+        uniform: bool,
+        guard: Guard,
+    },
+    Vote {
+        dest: Dest,
+        pred: Guard,
+        op: u8,
+        guard: Guard,
+    },
+    Local {
+        store: bool,
+        data: u8,
+        addr: u8,
+        offset: u32,
+        bytes: u8,
+        signed: bool,
+        words: u8,
         guard: Guard,
     },
     CBufLoad {
@@ -229,6 +302,25 @@ pub(crate) enum Inst {
         bank: u32,
         byte: u32,
         words: u8,
+        index: Option<u8>,
+        guard: Guard,
+    },
+    Atom {
+        dest: u8,
+        data: u8,
+        addr: u8,
+        offset: i32,
+        one: bool,
+        guard: Guard,
+    },
+    Match {
+        src: u8,
+        pred: u8,
+        guard: Guard,
+    },
+    Transpose {
+        dest: u8,
+        src: u8,
         guard: Guard,
     },
 }
@@ -259,8 +351,8 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
             }
             Ok(Inst::Nop)
         }
-        0x941 | 0x942 | 0x945 | 0x948 | 0x91a => Ok(Inst::Nop),
-        0x992 => Ok(Inst::Barrier),
+        0x941 | 0x942 | 0x945 | 0x948 | 0x91a | 0xb1d => Ok(Inst::Nop),
+        0x992 | 0x9ab => Ok(Inst::Barrier),
         0x94d => {
             if word.bits(84, 2) != 0 {
                 return Err(mode);
@@ -343,8 +435,9 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
         0x212 | 0x812 | 0xa12 | 0xc12 | 0x292 | 0x892 => lop3(word, opcode, guard, mode),
         0x217 | 0x817 | 0xa17 | 0xc17 => imnmx(word, guard, mode),
         0x211 | 0x811 | 0xa11 | 0xc11 | 0x291 | 0x891 => lea(word, opcode, guard, mode),
+        0x213 | 0xa13 | 0xc13 => iabs(word, guard, mode),
         0x819 => shift_imm(word, guard, mode),
-        0x245 | 0xa45 | 0xc45 | 0x306 => i2f(word, guard, mode),
+        0x245 | 0xa45 | 0xc45 | 0x306 | 0xd06 => i2f(word, guard, mode),
         0x305 | 0x905 | 0xb05 | 0xd05 => f2i(word, opcode, guard, mode),
         0x307 | 0xb07 => frnd(word, guard, mode),
         0x308 | 0x908 | 0xb08 | 0xd08 => mufu(word, opcode, guard, mode),
@@ -352,7 +445,103 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
         0x825 | 0x827 => mulhi(word, guard, mode),
         0x899 => ushf(word, guard),
         0xb6f => txq(word, guard, mode),
-        0xf89 => shfl(word, guard, mode),
+        0x589 | 0xf89 | 0x989 => shfl(word, opcode, guard, mode),
+        0x804 => r2p(word, guard, mode),
+        0x803 => p2r(word, guard, mode),
+        0x806 | 0x886 => vote(word, opcode, guard, mode),
+        0xb63 | 0xf63 => gather(word, guard),
+        0xb69 | 0xf69 | 0x36a => query_lod(word, opcode, guard),
+        0xb66 => fetch(word, guard),
+        0xb6c => tex_grad(word, guard, mode),
+        0x387 | 0x983 | 0x987 | 0x388 | 0x984 | 0x988 => local(word, opcode, guard, mode),
+        0x23e => pack_f16(word, guard, mode),
+        0x232 | 0x832 | 0xa32 => half_mul(word, guard, mode),
+        0xe24 | 0x2a5 => imad(word, opcode, guard, mode),
+        0x299 | 0x499 | 0x219 | 0xa19 | 0xc19 | 0x419 => shift_any(word, opcode, guard, mode),
+        0x300 | 0xd00 | 0x2bd => unary(word, Alu::Flo, guard),
+        0x309 | 0xd09 | 0x2bf => unary(word, Alu::Popc, guard),
+        0x2be | 0x301 => unary(word, Alu::BitRev, guard),
+        0x287 | 0x887 => usel(word, opcode, guard),
+        0x231 | 0x431 | 0x631 | 0x831 | 0xa31 => hfma(word, guard),
+        0x83b => Ok(Inst::Local {
+            store: false,
+            data: word.bits(16, 8) as u8,
+            addr: word.bits(24, 8) as u8,
+            offset: word.bits(40, 24),
+            bytes: 4,
+            signed: false,
+            words: 1 << word.bits(72, 2).min(2) as u8,
+            guard,
+        }),
+        0x883 => Ok(Inst::P2r {
+            dest: word.bits(16, 8) as u8,
+            src: 255,
+            mask: word.word(1) & 0x7f,
+            byte: 0,
+            uniform: true,
+            guard,
+        }),
+        0x243 => f2ip(word, guard),
+        0x9c3 => special(word, Dest::Ur(word.bits(16, 8) as u8), guard, mode),
+        0x28c | 0x88c => ucmp(word, opcode, guard),
+        0xabb => uldc_indexed(word, guard, mode),
+        0x98e | 0x9a8 | 0x3a8 | 0x3a9 | 0xf8c | 0x38c => atom(word, guard),
+        0x234 | 0x434 => setp(word, true, guard, mode),
+        0x593 | 0x59f => surface(word, true, guard),
+        0x3a1 => Ok(Inst::Match {
+            src: word.bits(24, 8) as u8,
+            pred: word.bits(81, 3) as u8,
+            guard,
+        }),
+        0x23a => Ok(Inst::Transpose {
+            dest: word.bits(16, 8) as u8,
+            src: word.bits(24, 8) as u8,
+            guard,
+        }),
+        0x23c | 0x240 => hfma(word, guard),
+        0xb97 => surface(word, false, guard),
+        0xb9b => surface(word, true, guard),
+        0x3c4 => redux(word, guard),
+        0x526 => Ok(Inst::Ipa {
+            dest: word.bits(16, 8) as u8,
+            address: word.bits(64, 8) * 4,
+            centroid: false,
+            flat: word.bits(78, 1) != 0,
+            guard,
+        }),
+        0x927 => Ok(Inst::Alu {
+            dest: Dest::Reg(word.bits(16, 8) as u8),
+            op: Alu::IAdd,
+            a: Operand {
+                val: Val::Reg(word.bits(24, 8) as u8),
+                abs: false,
+                neg: false,
+            },
+            b: zero_op(),
+            c: zero_op(),
+            scale: 4,
+            sat: false,
+            guard,
+        }),
+        0x89c => plop(word, guard),
+        0x950 => Ok(Inst::Indirect {
+            reg: word.bits(24, 8) as u8,
+            guard,
+        }),
+        0x923 => Ok(Inst::Alu {
+            dest: Dest::Reg(word.bits(16, 8) as u8),
+            op: Alu::IAdd,
+            a: Operand {
+                val: Val::Reg(word.bits(24, 8) as u8),
+                abs: false,
+                neg: false,
+            },
+            b: zero_op(),
+            c: zero_op(),
+            scale: 4,
+            sat: false,
+            guard,
+        }),
         0x230 => hadd(word, guard, mode),
         0x326 => ipa(word, guard, mode),
         0x321 => attr_load(word, guard, mode),
@@ -693,6 +882,23 @@ fn iadd(word: Word, opcode: u32, guard: Guard, mode: Error) -> Result<Inst, Erro
 }
 
 fn imad(word: Word, opcode: u32, guard: Guard, mode: Error) -> Result<Inst, Error> {
+    if opcode == 0xe24 || opcode == 0x2a5 {
+        let uniform = opcode == 0x2a5;
+        return Ok(Inst::Alu {
+            dest: if uniform {
+                Dest::Ur(word.bits(16, 8) as u8)
+            } else {
+                Dest::Reg(word.bits(16, 8) as u8)
+            },
+            op: Alu::IMulAdd,
+            a: reg_or_ur(word, 24, uniform),
+            b: reg_or_ur(word, 32, true),
+            c: reg_or_ur(word, 64, uniform),
+            scale: 4,
+            sat: false,
+            guard,
+        });
+    }
     let uniform = matches!(opcode, 0x2a4 | 0x8a4);
     let a = reg_or_ur(word, 24, uniform);
     let b = if uniform && opcode == 0x8a4 {
@@ -794,10 +1000,37 @@ fn imnmx(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
 }
 
 fn lea(word: Word, opcode: u32, guard: Guard, mode: Error) -> Result<Inst, Error> {
-    if word.bits(80, 1) != 0 {
-        return Err(mode);
-    }
     let shift = word.bits(75, 5);
+    if word.bits(80, 1) != 0 {
+        let amount = 32u32.saturating_sub(shift).min(31);
+        let addend = if opcode == 0x811 {
+            Operand {
+                val: Val::Imm(word.word(1)),
+                abs: false,
+                neg: false,
+            }
+        } else {
+            source(word, 1, false).map_err(|()| mode)?
+        };
+        return Ok(Inst::Alu {
+            dest: Dest::Reg(word.bits(16, 8) as u8),
+            op: Alu::LeaHi,
+            a: Operand {
+                val: Val::Reg(word.bits(24, 8) as u8),
+                abs: false,
+                neg: false,
+            },
+            b: Operand {
+                val: Val::Imm(amount),
+                abs: false,
+                neg: false,
+            },
+            c: addend,
+            scale: 4,
+            sat: false,
+            guard,
+        });
+    }
     let base = Operand {
         val: Val::Reg(word.bits(24, 8) as u8),
         abs: false,
@@ -867,11 +1100,15 @@ fn i2f(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
         op: Alu::I2F {
             signed: word.bits(74, 1) != 0,
         },
-        a: source(word, 1, false).unwrap_or(Operand {
-            val: Val::Reg(word.bits(32, 8) as u8),
-            abs: false,
-            neg: false,
-        }),
+        a: if word.opcode() == 0xd06 {
+            reg_or_ur(word, 32, true)
+        } else {
+            source(word, 1, false).unwrap_or(Operand {
+                val: Val::Reg(word.bits(32, 8) as u8),
+                abs: false,
+                neg: false,
+            })
+        },
         b: zero_op(),
         c: zero_op(),
         scale: 4,
@@ -1270,21 +1507,412 @@ fn txq(word: Word, guard: Guard, _mode: Error) -> Result<Inst, Error> {
     })
 }
 
-fn shfl(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
-    if word.word(2) != 0x000e_0000 {
+fn shfl(word: Word, opcode: u32, guard: Guard, mode: Error) -> Result<Inst, Error> {
+    if opcode == 0xf89 && word.word(2) != 0x000e_0000 {
         return Err(mode);
     }
+    let lane_reg = (opcode == 0x589).then_some(word.bits(32, 8) as u8);
     Ok(Inst::Shuffle {
         dest: word.bits(16, 8) as u8,
         src: word.bits(24, 8) as u8,
         lane: word.bits(53, 5),
+        lane_reg,
+        guard,
+    })
+}
+
+fn r2p(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
+    if word.bits(16, 8) != 0 || word.word(1) > 0x7f {
+        return Err(mode);
+    }
+    Ok(Inst::R2p {
+        src: word.bits(24, 8) as u8,
+        mask: word.word(1),
+        byte: word.bits(76, 2),
+        guard,
+    })
+}
+
+fn p2r(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
+    if word.word(1) > 0x7f {
+        return Err(mode);
+    }
+    Ok(Inst::P2r {
+        dest: word.bits(16, 8) as u8,
+        src: word.bits(24, 8) as u8,
+        mask: word.word(1),
+        byte: word.bits(76, 2),
+        uniform: false,
+        guard,
+    })
+}
+
+fn usel(word: Word, opcode: u32, guard: Guard) -> Result<Inst, Error> {
+    let b = if opcode == 0x887 {
+        Operand {
+            val: Val::Imm(word.word(1)),
+            abs: false,
+            neg: false,
+        }
+    } else {
+        reg_or_ur(word, 32, true)
+    };
+    Ok(Inst::Sel {
+        dest: Dest::Ur(word.bits(16, 8) as u8),
+        floating: false,
+        cond: guard_field(word, 87),
+        a: reg_or_ur(word, 24, true),
+        b,
+        guard,
+    })
+}
+
+fn hfma(word: Word, guard: Guard) -> Result<Inst, Error> {
+    Ok(Inst::Alu {
+        dest: Dest::Reg(word.bits(16, 8) as u8),
+        op: Alu::HFma,
+        a: reg_or_ur(word, 24, false),
+        b: reg_or_ur(word, 32, false),
+        c: reg_or_ur(word, 64, false),
+        scale: 4,
+        sat: false,
+        guard,
+    })
+}
+
+fn vote(word: Word, opcode: u32, guard: Guard, mode: Error) -> Result<Inst, Error> {
+    let op = word.bits(72, 2);
+    if op > 2 {
+        return Err(mode);
+    }
+    let dest = if opcode == 0x886 {
+        Dest::Ur(word.bits(16, 8) as u8)
+    } else {
+        Dest::Reg(word.bits(16, 8) as u8)
+    };
+    Ok(Inst::Vote {
+        dest,
+        pred: guard_field(word, 87),
+        op: op as u8,
+        guard,
+    })
+}
+
+fn gather(word: Word, guard: Guard) -> Result<Inst, Error> {
+    Ok(Inst::Gather {
+        dest: word.bits(16, 8) as u8,
+        index: word.bits(40, 14),
+        x: word.bits(24, 8) as u8,
+        y: word.bits(24, 8).wrapping_add(1) as u8,
+        component: word.bits(87, 2),
+        guard,
+    })
+}
+
+fn query_lod(word: Word, _opcode: u32, guard: Guard) -> Result<Inst, Error> {
+    let base = word.bits(24, 8) as u8;
+    Ok(Inst::QueryLod {
+        dest: word.bits(16, 8) as u8,
+        index: word.bits(40, 14),
+        coords: [base, base.wrapping_add(1), base.wrapping_add(2)],
+        count: match word.bits(61, 3) {
+            0 => 1,
+            2 | 3 => 3,
+            _ => 2,
+        },
+        guard,
+    })
+}
+
+fn fetch(word: Word, guard: Guard) -> Result<Inst, Error> {
+    let base = word.bits(24, 8) as u8;
+    let dim = word.bits(61, 3);
+    Ok(Inst::Fetch {
+        dest: word.bits(16, 8) as u8,
+        index: word.bits(40, 14),
+        coords: [base, base.wrapping_add(1), base.wrapping_add(2)],
+        count: if dim == 2 || dim == 5 { 3 } else { 2 },
+        mask: word.bits(72, 4) as u8,
+        guard,
+    })
+}
+
+fn tex_grad(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
+    let dim = word.bits(61, 3);
+    if dim != 1 && dim != 5 {
+        return Err(mode);
+    }
+    let base = word.bits(24, 8) as u8;
+    Ok(Inst::TexGrad {
+        dest: word.bits(16, 8) as u8,
+        index: word.bits(40, 14),
+        coords: [base, base.wrapping_add(1), base.wrapping_add(2)],
+        deriv: word.bits(32, 8) as u8,
+        count: if dim == 5 { 3 } else { 2 },
+        mask: word.bits(72, 4) as u8,
+        guard,
+    })
+}
+
+fn local(word: Word, opcode: u32, guard: Guard, mode: Error) -> Result<Inst, Error> {
+    let store = opcode != 0x983 && opcode != 0x984;
+    let kind = word.bits(73, 3);
+    if kind > 6 {
+        return Err(mode);
+    }
+    let (bytes, signed, words) = match kind {
+        0 => (1, false, 1),
+        1 => (1, true, 1),
+        2 => (2, false, 1),
+        3 => (2, true, 1),
+        4 => (4, false, 1),
+        5 => (4, false, 2),
+        _ => (4, false, 4),
+    };
+    Ok(Inst::Local {
+        store,
+        data: word.bits(if store { 32 } else { 16 }, 8) as u8,
+        addr: word.bits(24, 8) as u8,
+        offset: word.bits(40, 24),
+        bytes,
+        signed,
+        words,
+        guard,
+    })
+}
+
+fn unary(word: Word, op: Alu, guard: Guard) -> Result<Inst, Error> {
+    let uniform = matches!(word.opcode(), 0xd00 | 0xd09 | 0x2bd | 0x2bf);
+    Ok(Inst::Alu {
+        dest: if uniform {
+            Dest::Ur(word.bits(16, 8) as u8)
+        } else {
+            Dest::Reg(word.bits(16, 8) as u8)
+        },
+        op,
+        a: reg_or_ur(
+            word,
+            if word.opcode() == 0x301 {
+                0
+            } else if uniform {
+                24
+            } else {
+                32
+            },
+            uniform,
+        ),
+        b: zero_op(),
+        c: zero_op(),
+        scale: 4,
+        sat: false,
+        guard,
+    })
+}
+
+fn shift_any(word: Word, opcode: u32, guard: Guard, _mode: Error) -> Result<Inst, Error> {
+    let right = word.bits(76, 1) != 0 || opcode == 0x419;
+    let (dest, a, b) = if opcode == 0x419 {
+        (
+            Dest::Reg(word.bits(16, 8) as u8),
+            reg_or_ur(word, 64, false),
+            Operand {
+                val: Val::Imm(32u32.saturating_sub(word.word(1) & 31).min(31)),
+                abs: false,
+                neg: false,
+            },
+        )
+    } else if opcode == 0x299 || opcode == 0x499 || opcode == 0xc19 {
+        (
+            Dest::Ur(word.bits(16, 8) as u8),
+            reg_or_ur(word, 24, true),
+            if opcode == 0x299 || opcode == 0x499 {
+                Operand {
+                    val: Val::Imm(word.word(1) & 31),
+                    abs: false,
+                    neg: false,
+                }
+            } else {
+                reg_or_ur(word, 32, true)
+            },
+        )
+    } else {
+        (
+            Dest::Reg(word.bits(16, 8) as u8),
+            reg_or_ur(word, 24, false),
+            if opcode == 0xa19 {
+                Operand {
+                    val: Val::Imm(word.word(1) & 31),
+                    abs: false,
+                    neg: false,
+                }
+            } else {
+                reg_or_ur(word, 32, false)
+            },
+        )
+    };
+    Ok(Inst::Alu {
+        dest,
+        op: if right { Alu::Shr } else { Alu::Shl },
+        a,
+        b,
+        c: zero_op(),
+        scale: 4,
+        sat: false,
+        guard,
+    })
+}
+
+fn pack_f16(word: Word, guard: Guard, _mode: Error) -> Result<Inst, Error> {
+    let merge = word.bits(78, 1) != 0;
+    Ok(Inst::Alu {
+        dest: Dest::Reg(word.bits(16, 8) as u8),
+        op: Alu::PackF16,
+        a: reg_or_ur(word, if merge { 64 } else { 24 }, false),
+        b: reg_or_ur(word, 32, false),
+        c: zero_op(),
+        scale: 4,
+        sat: false,
+        guard,
+    })
+}
+
+fn half_mul(word: Word, guard: Guard, _mode: Error) -> Result<Inst, Error> {
+    Ok(Inst::Alu {
+        dest: Dest::Reg(word.bits(16, 8) as u8),
+        op: Alu::HMul2,
+        a: reg_or_ur(word, 24, false),
+        b: reg_or_ur(word, 32, false),
+        c: zero_op(),
+        scale: 4,
+        sat: false,
+        guard,
+    })
+}
+
+fn f2ip(word: Word, guard: Guard) -> Result<Inst, Error> {
+    Ok(Inst::Alu {
+        dest: Dest::Reg(word.bits(16, 8) as u8),
+        op: Alu::F2ip,
+        a: reg_or_ur(word, 32, false),
+        b: reg_or_ur(word, 24, false),
+        c: zero_op(),
+        scale: 4,
+        sat: false,
+        guard,
+    })
+}
+
+fn ucmp(word: Word, opcode: u32, guard: Guard) -> Result<Inst, Error> {
+    let raw = word.bits(76, 3);
+    let cmp = match raw & 7 {
+        0 => Cmp::False,
+        1 => Cmp::Lt,
+        2 => Cmp::Eq,
+        3 => Cmp::Le,
+        4 => Cmp::Gt,
+        5 => Cmp::Ne,
+        6 => Cmp::Ge,
+        _ => Cmp::True,
+    };
+    let b = if opcode == 0x88c {
+        Operand {
+            val: Val::Imm(word.word(1)),
+            abs: false,
+            neg: false,
+        }
+    } else {
+        reg_or_ur(word, 32, true)
+    };
+    Ok(Inst::SetPred {
+        dest: word.bits(81, 3) as u8,
+        floating: false,
+        cmp,
+        a: reg_or_ur(word, 24, true),
+        b,
+        signed: word.bits(73, 1) != 0,
+        combine: word.bits(74, 2) as u8,
+        input: guard_field(word, 87),
+        guard,
+    })
+}
+
+fn uldc_indexed(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
+    let width = word.bits(73, 3);
+    if width > 5 || bank(word) >= 18 {
+        return Err(mode);
+    }
+    Ok(Inst::CBufLoad {
+        dest: word.bits(16, 8) as u8,
+        bank: bank(word),
+        byte: word.bits(38, 16),
+        words: if width == 5 { 2 } else { 1 },
+        index: Some(word.bits(24, 8) as u8),
+        guard,
+    })
+}
+
+fn atom(word: Word, guard: Guard) -> Result<Inst, Error> {
+    let raw = word.bits(40, 24);
+    let offset = ((raw << 8) as i32) >> 8;
+    Ok(Inst::Atom {
+        dest: word.bits(16, 8) as u8,
+        data: word.bits(32, 8) as u8,
+        addr: word.bits(24, 8) as u8,
+        offset,
+        one: word.opcode() == 0xf8c,
+        guard,
+    })
+}
+
+fn surface(word: Word, store: bool, guard: Guard) -> Result<Inst, Error> {
+    Ok(Inst::Mem {
+        store,
+        data: word.bits(if store { 32 } else { 16 }, 8) as u8,
+        addr: word.bits(24, 8) as u8,
+        offset: word.bits(40, 14) as i32,
+        bytes: 4,
+        signed: false,
+        words: 1,
+        guard,
+    })
+}
+
+fn redux(word: Word, guard: Guard) -> Result<Inst, Error> {
+    let scale = match word.word(2) {
+        0x14000 => 356,
+        0x10000 => 354,
+        0x4000 => 358,
+        0x8000 => 359,
+        _ => 349,
+    };
+    Ok(Inst::Alu {
+        dest: Dest::Ur(word.bits(16, 8) as u8),
+        op: Alu::Redux,
+        a: reg_or_ur(word, 24, false),
+        b: zero_op(),
+        c: zero_op(),
+        scale,
+        sat: false,
+        guard,
+    })
+}
+
+fn iabs(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
+    Ok(Inst::Alu {
+        dest: Dest::Reg(word.bits(16, 8) as u8),
+        op: Alu::IAbs,
+        a: source(word, 0, false).map_err(|()| mode)?,
+        b: zero_op(),
+        c: zero_op(),
+        scale: 4,
+        sat: false,
         guard,
     })
 }
 
 fn uldc(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
     let width = word.bits(73, 3);
-    if width != 4 && width != 5 {
+    if width > 5 {
         return Err(mode);
     }
     let val = cbuf(word).map_err(|()| mode)?;
@@ -1296,6 +1924,7 @@ fn uldc(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
         bank,
         byte,
         words: if width == 5 { 2 } else { 1 },
+        index: None,
         guard,
     })
 }

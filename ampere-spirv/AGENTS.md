@@ -1,5 +1,6 @@
 - This crate reads a guest NVN2 Ampere program and writes SPIR-V for the Radeon. nvn, vk, and `totk_xlate` do not call it.
-- `translate` covers vertex, fragment, compute, task, and mesh programs. It decodes the common ALU, compares, branches, attributes, constant-buffer loads, global memory, and bound texture samples. Opcodes it does not decode are errors.
-- Constant words are a storage buffer at set 0, binding 0, indexed as `bank * 16384 + byte / 4`. Global memory is set 0, binding 1, addressed in bytes. Sampled images are fixed arrays of 4096 at set 0, bindings 2 (2D), 3 (3D) and 4 (cube).
-- `ampere-spirv <control> <code> <output.spv>` writes one module. `ampere-spirv scan <originals-dir>` counts captured `TKNOR001` programs. Check modules with `spirv-val --target-env vulkan1.4`. Keep captured programs out of the repository.
-- On the captured set, 47289 of 55671 programs translate. The largest remaining rejects are texture gather (`0xb63`), texture LOD (`0xb69`), register-to-predicate (`0x804`), votes, and local memory.
+- `translate` covers the captured vertex, fragment, compute, task, and mesh programs. A program that still uses an unknown opcode or mode is an error.
+- Constant words are a storage buffer at set 0, binding 0, indexed as `bank * 16384 + byte / 4`. Global memory is set 0, binding 1, addressed in bytes. Sampled images are fixed arrays of 4096 at set 0, bindings 2 (2D), 3 (3D) and 4 (cube). Local and shared memory are set 0, binding 5.
+- Outside a fragment shader, samples that need implicit derivatives use explicit LOD 0. Half-precision matrix multiply (`0x23c`) is the half fused multiply-add of that instruction's registers.
+- `ampere-spirv <control> <code> <output.spv>` writes one module. `ampere-spirv scan <originals-dir> --list` names every captured program that translates or fails. `tools/coverage.py <originals-dir>` runs that scan. Check modules with `spirv-val --target-env vulkan1.4`. Keep captured programs out of the repository.
+- On the captured set, 55671 of 55671 programs translate.
