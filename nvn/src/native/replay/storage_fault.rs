@@ -1,6 +1,7 @@
 //! Optional reflected roots are tested by the GPU, not declared executed by
 //! preflight. A command with unavailable alternatives checks its real miss latch
 //! before any outputs or completion callbacks can be published.
+mod association;
 mod capture;
 mod native;
 mod scalars;
@@ -230,6 +231,7 @@ pub(super) struct Check {
 pub(in crate::native) struct Readback<T> {
     ticket: T,
     checks: Vec<Check>,
+    evidence_required: bool,
 }
 pub(in crate::native) type Recorded = Readback<vk::RecordedBufferReadback>;
 pub(in crate::native) type Submitted = Readback<vk::BufferReadbackTicket>;
@@ -253,6 +255,7 @@ impl Recorded {
                 .bind_buffer_readback(self.ticket)
                 .map_err(Error::Renderer)?,
             checks: self.checks,
+            evidence_required: self.evidence_required,
         })
     }
 }
@@ -271,7 +274,8 @@ impl Submitted {
                 .sum::<u64>()
     }
     pub(in crate::native) fn validate(&self, completed: &vk::Completed) -> Result<(), Error> {
-        self.ticket
+        let result = self
+            .ticket
             .with_ranges(completed, |ranges| {
                 if ranges.len() != self.checks.iter().map(Check::range_count).sum::<usize>() {
                     return Err(Error::Argument);
@@ -284,7 +288,9 @@ impl Submitted {
                 }
                 Ok(())
             })
-            .map_err(Error::Renderer)?
+            .map_err(Error::Renderer)
+            .and_then(|result| result);
+        association::validate(&self.ticket, completed, self.evidence_required, result)
     }
 }
 
@@ -376,6 +382,7 @@ impl Executor {
             }
         }
         if runtime.replay_recording {
+            let evidence = association::enabled()?;
             let requests: Vec<_> = checks
                 .iter()
                 .flat_map(|check| {
@@ -387,14 +394,38 @@ impl Executor {
                     .chain(check.capture.iter().flat_map(|inputs| inputs.requests()))
                 })
                 .collect();
-            let ticket = self
-                .gpu
-                .record_buffer_readbacks(&requests)
-                .map_err(Error::Renderer)?;
+            let mut cookies = Vec::new();
+            if evidence {
+                let mut request_index = 0;
+                for check in checks {
+                    if check.direct_native {
+                        let expected = check
+                            .native_context
+                            .as_ref()
+                            .and_then(|context| context.expected_cookie())
+                            .ok_or(Error::Argument)?;
+                        cookies.push(vk::BufferReadbackCookie {
+                            request_index,
+                            byte_offset: 28,
+                            expected,
+                        });
+                    }
+                    request_index += check.range_count();
+                }
+            }
+            let evidence_required = !cookies.is_empty();
+            let ticket = if evidence_required {
+                self.gpu
+                    .record_buffer_readbacks_with_evidence(&requests, &cookies)
+            } else {
+                self.gpu.record_buffer_readbacks(&requests)
+            }
+            .map_err(Error::Renderer)?;
             runtime.record_fault_checks(checks.len() as u64)?;
             self.recorded_storage_faults.push(Readback {
                 ticket,
                 checks: checks.to_vec(),
+                evidence_required,
             });
         } else {
             // Explicit non-recording consumers keep their synchronous contract.
