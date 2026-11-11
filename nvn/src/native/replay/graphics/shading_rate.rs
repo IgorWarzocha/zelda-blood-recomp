@@ -3,6 +3,13 @@ use super::{Error, Executor, Runtime, state::Snapshot};
 use crate::record::{AttachedTexture, BindShadingRateImage};
 use vk::graphics::{self as g, api as v};
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Selector {
+    DefaultZero,
+    Constant(u8),
+    Dynamic,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct State {
     pub image: Option<BindShadingRateImage>,
@@ -24,18 +31,28 @@ impl Default for State {
 impl State {
     pub(super) fn native(
         &self,
-        shader_selected: bool,
+        selector: Selector,
     ) -> Result<(g::ShadingRateState, [u32; 16]), Error> {
         if !self.bound {
             return Ok((Default::default(), [0; 16]));
         }
+        let selected_row = if self.viewport {
+            Some(0)
+        } else {
+            match selector {
+                Selector::DefaultZero => Some(0),
+                Selector::Constant(index) if index < 16 => Some(usize::from(index)),
+                Selector::Constant(_) => {
+                    return Err(Error::Unsupported(
+                        "invalid proven VPRS palette selector".into(),
+                    ));
+                }
+                Selector::Dynamic => None,
+            }
+        };
         let mut table = [[0; 16]; 16];
         for (row, rates) in table.iter_mut().enumerate() {
-            let palette = self.palettes[if self.viewport || !shader_selected {
-                0
-            } else {
-                row
-            }];
+            let palette = self.palettes[selected_row.unwrap_or(row)];
             for (column, rate) in rates.iter_mut().enumerate() {
                 let nvn = (palette >> (column * 4)) & 15;
                 *rate = match nvn {
@@ -188,11 +205,11 @@ fn score(table: &[[u32; 16]; 16], candidate: &([u32; 16], [u32; 16], bool)) -> R
     Ok(saved)
 }
 
-/// No VPRS output means selector zero, not an arbitrary primitive palette.
-/// The compiler preserves native selector outputs, so this is a code fact.
+/// The compiler reserves one VPRS SpecId for a proven constant selector; its
+/// dynamic LUT retains multiple IDs. No output means default selector zero.
 pub(super) fn shader_selected<'a>(
     shaders: impl Iterator<Item = &'a shader::TranslatedShader>,
-) -> bool {
+) -> Selector {
     let Some(shader) = shaders
         .filter_map(|s| match s.stage {
             shader::Stage::Mesh => Some((3, s)),
@@ -203,26 +220,40 @@ pub(super) fn shader_selected<'a>(
         .max_by_key(|(rank, _)| *rank)
         .map(|(_, s)| s)
     else {
-        return false;
+        return Selector::DefaultZero;
     };
+    let mut output = false;
+    let mut selectors = 0u16;
     let mut at = 5;
     while let Some(&word) = shader.spirv.get(at) {
         let n = (word >> 16) as usize;
         if n == 0 || at + n > shader.spirv.len() {
-            return false;
+            return Selector::Dynamic;
         }
         match word & 0xffff {
             71 if n == 4 && shader.spirv[at + 2] == 11 && shader.spirv[at + 3] == 4432 => {
-                return true;
+                output = true;
             }
             72 if n == 5 && shader.spirv[at + 3] == 11 && shader.spirv[at + 4] == 4432 => {
-                return true;
+                output = true;
+            }
+            71 if n == 4 && shader.spirv[at + 2] == 1 => {
+                let id = shader.spirv[at + 3];
+                if (0x5652_0000..0x5652_0010).contains(&id) {
+                    selectors |= 1 << (id - 0x5652_0000);
+                }
             }
             _ => {}
         }
         at += n;
     }
-    false
+    if !output {
+        Selector::DefaultZero
+    } else if selectors.count_ones() == 1 {
+        Selector::Constant(selectors.trailing_zeros() as u8)
+    } else {
+        Selector::Dynamic
+    }
 }
 
 impl Executor {
@@ -246,20 +277,24 @@ impl Executor {
         static MODES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
         let mode = if state.shading_rate.viewport {
             1
-        } else if selected {
-            2
         } else {
-            4
+            match selected {
+                Selector::Dynamic => 2,
+                Selector::DefaultZero => 4,
+                Selector::Constant(_) => 8,
+            }
         };
         if MODES.fetch_or(mode, std::sync::atomic::Ordering::Relaxed) & mode == 0 {
             eprintln!(
-                "nvn: native shading-rate palette mode={} combiner={:?} primitive={:?} image={rates:?}",
+                "nvn: native shading-rate palette mode={} selector={selected:?} combiner={:?} primitive={:?} image={rates:?}",
                 if state.shading_rate.viewport {
                     "viewport-zero"
-                } else if selected {
-                    "shader-VPRS"
                 } else {
-                    "default-selector-zero"
+                    match selected {
+                        Selector::Dynamic => "shader-VPRS",
+                        Selector::DefaultZero => "default-selector-zero",
+                        Selector::Constant(_) => "proven-constant-selector",
+                    }
                 },
                 native.combiner,
                 native.primitive_rates
