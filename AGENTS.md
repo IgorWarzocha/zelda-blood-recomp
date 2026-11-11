@@ -19,9 +19,10 @@ serves that goal; local correctness or benchmark wins are not game acceptance.
   trying an explicitly labelled, reversible experiment.
 - Finish performance work across the whole scope. Smaller gains add up; don't
   dismiss them just because a larger bottleneck exists.
-- Default real-game checks to 60 seconds, sampling startup and the final 20 seconds.
-  Do not repeat five-minute runs. A black screen after 60 seconds fails the playability
-  benchmark; do not excuse it as inconclusive startup or claim it establishes FPS.
+- Use one combined movie/menu/forest-load run, not routine paired benchmarks.
+  At 60 seconds inspect progress, crashes and responsiveness; decide whether to
+  continue or stop. This is a checkpoint, not a kill deadline. Attempt actual forest
+  gameplay; loading progress or a black screen never establishes playable FPS.
 - Target current APIs, toolchains and native hardware capabilities, not a reference
   emulator's historical compatibility ceiling. Challenge software emulation and
   CPU fallbacks where newer hardware support can replace them; implement and measure
