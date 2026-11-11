@@ -50,7 +50,7 @@ mod virtual_pool;
 mod window;
 pub use cpu_calls::invoke_cpu;
 pub use present::{AfterPresent, BeforePresent, PresentOverlay, PresentTimings};
-pub use replay::ReplayProgress;
+pub use replay::{CapturedPreparation, ReplayProgress, prepare_captured_pipelines};
 pub mod astc;
 pub mod texture_layout;
 

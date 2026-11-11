@@ -12,6 +12,16 @@ use super::{GameRenderer, graphics::ComputePipelinePreparation, pipeline::Progra
 use crate::Error;
 
 impl GameRenderer {
+    /// Select a bounded compiler count for captured-workload comparisons. The
+    /// normal game defaults to eight; this changes no recipes or shader facts.
+    pub fn set_preparation_workers(&mut self, workers: usize) -> Result<(), Error> {
+        if !(1..=8).contains(&workers) {
+            return Err(Error::Unsupported);
+        }
+        self.preparation_workers = workers;
+        Ok(())
+    }
+
     /// Every worker has its own seeded VkPipelineCache. Creation does not hold
     /// the persistent cache's global host lock; only snapshots/merges do.
     /// Progress runs on the owning thread, after the real object is installed.
@@ -73,9 +83,29 @@ pub(super) fn run<T: Send>(
     }
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
-        .min(8)
+        .min(owner.preparation_workers)
         .min(jobs);
     let logical = owner.logical.clone();
+    if workers == 1 {
+        let started = std::time::Instant::now();
+        eprintln!("vk: {kind} preparation workers=1 jobs={jobs} cache=shared-serial");
+        for index in 0..jobs {
+            let item = std::time::Instant::now();
+            let object = compile(index, &logical.pipeline_cache)?;
+            eprintln!(
+                "vk: {kind} compiler worker=0 job={index} elapsed_ms={} success=true",
+                item.elapsed().as_millis()
+            );
+            if !install(owner, index, object, index + 1, jobs) {
+                return Err(Error::ShutDown);
+            }
+        }
+        eprintln!(
+            "vk: {kind} preparation joined workers=1 ready={jobs} total={jobs} elapsed_ms={} success=true",
+            started.elapsed().as_millis()
+        );
+        return Ok(());
+    }
     let seed = logical.pipeline_cache.compiler_seed(&logical.device)?;
     let next = AtomicUsize::new(0);
     let cancel = AtomicBool::new(false);

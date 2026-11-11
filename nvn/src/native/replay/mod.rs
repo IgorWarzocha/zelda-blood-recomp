@@ -2,6 +2,7 @@
 //! canonical completion is owned independently; ordinary operations do not wait.
 mod answers;
 mod audit;
+mod benchmark;
 mod bindings;
 mod bindless;
 mod blit;
@@ -28,6 +29,7 @@ mod storage_fault;
 mod texels;
 pub(super) mod textures;
 mod transfer;
+pub use benchmark::{CapturedPreparation, prepare_captured_pipelines};
 pub use progress::ReplayProgress;
 
 use super::{Error, Runtime};

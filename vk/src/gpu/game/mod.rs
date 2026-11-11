@@ -104,6 +104,7 @@ pub struct GameRenderer {
     counter_actions: Vec<counter::RecordedAction>,
     operation_profile: Option<operation_profile::Profile>,
     frame_timing: frame_timing::Timer,
+    preparation_workers: usize,
     submissions: submission::Submissions,
 }
 
@@ -196,6 +197,7 @@ impl GameRenderer {
             counter_actions: Vec::new(),
             operation_profile,
             frame_timing,
+            preparation_workers: 8,
             submissions: Default::default(),
         })
     }
