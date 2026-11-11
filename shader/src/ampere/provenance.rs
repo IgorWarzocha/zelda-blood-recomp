@@ -68,6 +68,19 @@ pub(crate) fn remember_original(
     code: &[u8],
     task: Option<(&[u8], u64)>,
 ) -> Result<(), String> {
+    let (control, code) = super::source_parts(control, code)
+        .map_err(|error| format!("original native declared spans: {error:?}"))?;
+    let task = if super::native_kind(control).is_some() {
+        task
+    } else {
+        None
+    };
+    if super::source_digest(control, code, task)
+        .map_err(|error| format!("original native source identity: {error:?}"))?
+        != *source
+    {
+        return Err("original native producer/source identity mismatch".into());
+    }
     let mut data = ORIGINAL.to_vec();
     data.extend_from_slice(source);
     for n in [control.len(), code.len(), task.map_or(0, |(c, _)| c.len())] {
@@ -198,8 +211,10 @@ pub(crate) fn load_original(
     root: &Path,
     source: &[u8; 32],
 ) -> Result<(Vec<u8>, Vec<u8>, Option<(Vec<u8>, u64)>), String> {
-    let data = read(&original_path(root, source))?;
-    let (control, code, task) = original_data(&data, source)?;
+    let path = original_path(root, source);
+    let data = read(&path)?;
+    let (control, code, task) =
+        original_data(&data, source).map_err(|error| format!("{error}: {}", path.display()))?;
     Ok((
         control.to_vec(),
         code.to_vec(),
@@ -230,9 +245,18 @@ fn original_data<'a>(data: &'a [u8], source: &[u8; 32]) -> Result<Original<'a>, 
     let control = &data[72..72 + control_len];
     let code = &data[72 + control_len..72 + control_len + code_len];
     let task = (task_len != 0).then_some((&data[72 + control_len + code_len..], task_id));
-    if disk::key(control, code, task) != *source {
+    // TKNOR001 historically retained complete archive slices while its key
+    // already used declared extents. The file checksum authenticates every
+    // retained byte; validate the key against the producer's exact boundary.
+    // This accepts those records without trusting padding as source identity.
+    if super::source_digest(control, code, task)
+        .map_err(|error| format!("original native declared source: {error:?}"))?
+        != *source
+    {
         return Err("original native source checksum identity".into());
     }
+    let (control, code) = super::source_parts(control, code)
+        .map_err(|error| format!("original native declared spans: {error:?}"))?;
     Ok((control, code, task))
 }
 

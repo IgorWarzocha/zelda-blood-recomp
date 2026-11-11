@@ -45,6 +45,21 @@ pub fn source_digest(
     code: &[u8],
     task: Option<(&[u8], u64)>,
 ) -> Result<[u8; 32], Error> {
+    let (control, code) = source_parts(control, code)?;
+    let task = if native_kind(control).is_some() {
+        task
+    } else {
+        None
+    };
+    Ok(disk::key(control, code, task))
+}
+
+/// Declared original extents, independent of archive padding or live allocation
+/// capacity. Persistence and its identity check must use this same boundary.
+pub(crate) fn source_parts<'a>(
+    control: &'a [u8],
+    code: &'a [u8],
+) -> Result<(&'a [u8], &'a [u8]), Error> {
     if !is_native(control) || control.len() < 0x48 {
         return Err(Error::Control);
     }
@@ -53,15 +68,10 @@ pub fn source_digest(
         n => n as usize,
     };
     let code_len = (word(control, 0x38) as usize).max(word(control, 0x44) as usize);
-    if control_len > control.len() || code_len > code.len() {
+    if control_len < 0xb7 || control_len > control.len() || code_len < 16 || code_len > code.len() {
         return Err(Error::Code);
     }
-    let task = if native_kind(control).is_some() {
-        task
-    } else {
-        None
-    };
-    Ok(disk::key(&control[..control_len], &code[..code_len], task))
+    Ok((&control[..control_len], &code[..code_len]))
 }
 
 pub(crate) fn source_directory(root: &std::path::Path) -> std::path::PathBuf {
