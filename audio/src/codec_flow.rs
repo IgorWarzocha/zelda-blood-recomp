@@ -174,6 +174,7 @@ fn pump_av1(decoder: &mut VideoDecoder) -> Result<(), Error> {
         .take()
         .ok_or(Error::Rejected("codec decoder is not live"))?;
     let frames = engine.drain(waiting, &mut decoder.queue);
+    let late_eos = engine.take_late_eos();
     decoder.av1 = Some(engine);
     for frame in frames? {
         let slot = oldest_wait(decoder).ok_or(Error::Rejected(
@@ -185,6 +186,16 @@ fn pump_av1(decoder: &mut VideoDecoder) -> Result<(), Error> {
         decoder.slots[slot].width = frame.width;
         decoder.slots[slot].height = frame.height;
         fill(&mut decoder.slots[slot], frame.pts, frame.end);
+    }
+    if late_eos {
+        if let Some(slot) = decoder
+            .slots
+            .iter_mut()
+            .filter(|slot| slot.state == SlotState::Filled)
+            .max_by_key(|slot| slot.sequence)
+        {
+            slot.end_of_stream = true;
+        }
     }
     Ok(())
 }

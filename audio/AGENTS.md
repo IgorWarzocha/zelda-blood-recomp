@@ -1,4 +1,5 @@
 - Audren service calls can hold the guest kernel lock. Preserve `runtime.rs` client admission between mixer ticks; signal callbacks must not wait for that kernel lock.
+- AV1 pictures are published in the `av1_decode::Engine::drain` call that receives them from dav1d. Do not hold each picture until the next one: that wait sits in front of the guest's 60 Hz display period, so 60 fps film advances at 30 fps. dav1d already returns display order. End-of-stream still marks the last picture, or the newest filled slot if that picture was already queued.
 - REV15 parsing leaves reconstructed `VoiceIn.biquads` empty. Select voice-filter enables and coefficients from the same representation via `use_float_biquads`; Q14 enables cannot gate float filters.
 - ADPCM history belongs to the sequential decoder, not ring-slot identity. `voice.rs` must decode the current sample before cloning history for interpolation into the next buffer. Final DSP frames may be partial.
 - `src/adpcm/reads.rs` observes coefficient/context and compressed blocks per voice tick, never persistently across guest updates. Bulk-read failure retains exact scalar read/error ordering, not silence.
