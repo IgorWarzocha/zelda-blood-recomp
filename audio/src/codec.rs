@@ -80,6 +80,9 @@ pub struct VideoDecoder {
     pub phase: Phase,
     pub slots: [Slot; SLOTS],
     pub(crate) last: Slot,
+    // Most recently published AV1 pixels survive release/reacquire. Update
+    // this whenever a new picture replaces any slot, not at reservation time.
+    pub(crate) av1_last_slot: Option<usize>,
     pub(crate) queue: std::collections::VecDeque<Packet>,
     pub(crate) sequence: u32,
     pub width: u16,
@@ -97,6 +100,7 @@ impl VideoDecoder {
             phase: Phase::Unused,
             slots: std::array::from_fn(|_| Slot::empty()),
             last: Slot::empty(),
+            av1_last_slot: None,
             queue: std::collections::VecDeque::new(),
             sequence: 0,
             width: 0,

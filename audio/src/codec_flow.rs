@@ -41,6 +41,8 @@ impl VideoDecoder {
         self.queue.clear();
         if let Some(engine) = self.av1.as_mut() {
             engine.flush()?;
+            self.av1_last_slot = None;
+            self.last = Slot::empty();
         }
         Ok(())
     }
@@ -186,15 +188,28 @@ fn pump_av1(decoder: &mut VideoDecoder) -> Result<(), Error> {
         decoder.slots[slot].width = frame.width;
         decoder.slots[slot].height = frame.height;
         fill(&mut decoder.slots[slot], frame.pts, frame.end);
+        decoder.av1_last_slot = Some(slot);
     }
     if late_eos {
-        if let Some(slot) = decoder
-            .slots
-            .iter_mut()
-            .filter(|slot| slot.state == SlotState::Filled)
-            .max_by_key(|slot| slot.sequence)
-        {
-            slot.end_of_stream = true;
+        let slot = decoder.av1_last_slot.ok_or(Error::Rejected(
+            "codec: AV1 end of movie without published pixels",
+        ))?;
+        // The guest may already have read/released the final picture. Changing
+        // its old properties cannot complete the next output fence. Reuse the
+        // real final picture for the terminal output, just as for empty VP9
+        // EOS. Reservations/releases preserve pixels; every new publication
+        // updates av1_last_slot. Copy only at this terminal boundary.
+        decoder.last = decoder.slots[slot].clone();
+        decoder.last.end_of_stream = true;
+    }
+    if decoder.last.end_of_stream {
+        if let Some(slot) = oldest_wait(decoder) {
+            let terminal = std::mem::replace(&mut decoder.last, Slot::empty());
+            decoder.slots[slot].nv12 = terminal.nv12;
+            decoder.slots[slot].width = terminal.width;
+            decoder.slots[slot].height = terminal.height;
+            fill(&mut decoder.slots[slot], terminal.pts_ns, true);
+            decoder.av1_last_slot = Some(slot);
         }
     }
     Ok(())
@@ -231,8 +246,8 @@ fn publish(
 ) -> Result<(), Error> {
     if let Some(picture) = shown {
         let nv12 = i420_to_nv12(picture);
-        // AV1 already holds display-order lookahead inside dav1d. Only VP9
-        // needs a second copy for an EOS packet that shows no new picture.
+        // AV1 publishes through pump_av1. VP9 keeps its last real picture for
+        // an EOS packet that shows no new picture.
         if decoder.kind == crate::codec::Kind::Vp9 {
             decoder.last.nv12 = nv12.clone();
             decoder.last.width = picture.width;
