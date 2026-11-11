@@ -19,6 +19,10 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let texture = self.graphics.images.get(&image).ok_or(Error::Missing)?;
+        // Multisample storage uses the explicit per-sample plane transfer API.
+        if texture.samples != vk::SampleCountFlags::TYPE_1 {
+            return Err(Error::Unsupported);
+        }
         let sub = region.image_subresource;
         let e = region.image_extent;
         let o = region.image_offset;
@@ -161,6 +165,9 @@ impl GameRenderer {
         }
         memory_barrier(&self.logical.device, command);
         self.finish_graphics()?;
+        if to_texture {
+            self.note_texture_write(image)?;
+        }
         if to_texture && full {
             let texture = self.graphics.images.get_mut(&image).ok_or(Error::Missing)?;
             for layer in sub.base_array_layer..sub.base_array_layer + sub.layer_count {

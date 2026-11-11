@@ -17,6 +17,10 @@ pub use counter::{
 };
 mod dependencies;
 mod dispatch;
+mod native;
+pub use native::{
+    NATIVE_ROOT_BYTES, NativeBufferUse, NativeCapabilities, NativePipelineOptions, NativeRoots,
+};
 mod frame_timing;
 pub mod graphics;
 mod operation_profile;
@@ -359,6 +363,8 @@ impl GameRenderer {
             alignment,
             range,
             vk::BufferUsageFlags::UNIFORM_BUFFER
+                | vk::BufferUsageFlags::UNIFORM_TEXEL_BUFFER
+                | vk::BufferUsageFlags::STORAGE_TEXEL_BUFFER
                 | vk::BufferUsageFlags::STORAGE_BUFFER
                 | vk::BufferUsageFlags::TRANSFER_SRC
                 | vk::BufferUsageFlags::TRANSFER_DST
@@ -435,6 +441,9 @@ impl GameRenderer {
     pub fn destroy_buffer(&mut self, id: u64) -> Result<(), Error> {
         if self.is_faulted() {
             return Err(Error::Device);
+        }
+        if self.has_texel_buffer_views(id) {
+            return Err(Error::Phase);
         }
         let buffer = self.buffers.remove(&id).ok_or(Error::Missing)?;
         self.dependencies

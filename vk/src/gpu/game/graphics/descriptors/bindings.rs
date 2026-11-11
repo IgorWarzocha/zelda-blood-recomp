@@ -8,6 +8,10 @@ impl GameRenderer {
         bound: &ImageBinding,
         validation: &mut Validation,
     ) -> vk::DescriptorImageInfo {
+        if super::super::texel::is_texel(kind) {
+            self.validate_texel_descriptor(kind, bound, validation);
+            return vk::DescriptorImageInfo::default();
+        }
         validation.require(
             matches!(
                 kind,

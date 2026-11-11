@@ -27,6 +27,9 @@ pub(super) struct Pipeline {
     pub alpha_to_coverage: bool,
     pub raster: super::RasterState,
     pub negative_one_to_one: bool,
+    pub native: Option<super::super::native::NativePipelineOptions>,
+    pub stages: vk::ShaderStageFlags,
+    pub samples: vk::SampleCountFlags,
 }
 impl Pipeline {
     pub(super) fn destroy(self, device: &ash::Device) {
@@ -46,9 +49,33 @@ pub(super) fn supported_descriptor(kind: vk::DescriptorType) -> bool {
             | vk::DescriptorType::SAMPLED_IMAGE
             | vk::DescriptorType::STORAGE_IMAGE
             | vk::DescriptorType::SAMPLER
+            | vk::DescriptorType::UNIFORM_TEXEL_BUFFER
+            | vk::DescriptorType::STORAGE_TEXEL_BUFFER
     )
 }
 impl GameRenderer {
+    pub(in crate::gpu::game) fn install_graphics_native_inner(
+        &mut self,
+        id: u64,
+        spec: &GraphicsPipeline<'_>,
+        options: super::super::native::NativePipelineOptions,
+    ) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        if self.graphics.pipelines.contains_key(&id) {
+            return Err(Error::Phase);
+        }
+        let pipeline = self.compiler().build_graphics_native(
+            spec,
+            &self.logical.pipeline_cache,
+            Some(id),
+            options,
+        )?;
+        self.graphics.pipelines.insert(id, pipeline);
+        Ok(())
+    }
+
     pub fn install_graphics(&mut self, id: u64, spec: &GraphicsPipeline<'_>) -> Result<(), Error> {
         if self.is_faulted() {
             return Err(Error::Device);
@@ -111,6 +138,26 @@ impl GraphicsCompiler {
         cache: &crate::gpu::pipeline_cache::PipelineCache,
         id: Option<u64>,
     ) -> Result<Pipeline, Error> {
+        self.build_graphics_options(spec, cache, id, None)
+    }
+
+    pub(super) fn build_graphics_native(
+        &self,
+        spec: &GraphicsPipeline<'_>,
+        cache: &crate::gpu::pipeline_cache::PipelineCache,
+        id: Option<u64>,
+        native: super::super::native::NativePipelineOptions,
+    ) -> Result<Pipeline, Error> {
+        self.build_graphics_options(spec, cache, id, Some(native))
+    }
+
+    fn build_graphics_options(
+        &self,
+        spec: &GraphicsPipeline<'_>,
+        cache: &crate::gpu::pipeline_cache::PipelineCache,
+        id: Option<u64>,
+        native: Option<super::super::native::NativePipelineOptions>,
+    ) -> Result<Pipeline, Error> {
         let capture = id.and_then(|id| {
             self.logical
                 .pipeline_capture
@@ -118,7 +165,41 @@ impl GraphicsCompiler {
                 .filter(|c| c.selected(id))
                 .map(|c| (id, c))
         });
-        let (mesh, task, bindings) = self.validate_graphics(spec)?;
+        let stages_mask = spec
+            .stages
+            .iter()
+            .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s.stage);
+        let samples =
+            super::super::native::sample_count(native.map_or(1, |n| n.rasterization_samples))?;
+        let sample_shading = samples != vk::SampleCountFlags::TYPE_1
+            && spec.stages.iter().any(|s| {
+                s.stage == vk::ShaderStageFlags::FRAGMENT && requires_sample_shading(s.spirv)
+            });
+        if sample_shading && self.logical.core_features.sample_rate_shading == 0 {
+            return Err(Error::Unsupported);
+        }
+        if let Some(options) = native {
+            for stage in spec.stages {
+                super::super::native::validate_entry(stage.spirv, stage.stage)?;
+            }
+            if !self.logical.buffer_device_address
+                || self.logical.limits.max_push_constants_size
+                    < super::super::native::NATIVE_ROOT_BYTES
+                || !self.logical.native_shader_stages.contains(stages_mask)
+                || !stages_mask.contains(options.subgroup32)
+                || !self
+                    .logical
+                    .native_subgroup32_stages
+                    .contains(options.subgroup32)
+            {
+                eprintln!(
+                    "vk.native_pipeline: unsupported native stage/root/wave32 contract stages={stages_mask:?} requested32={:?} native32={:?}",
+                    options.subgroup32, self.logical.native_subgroup32_stages
+                );
+                return Err(Error::Unsupported);
+            }
+        }
+        let (mesh, task, bindings) = self.validate_graphics(spec, native)?;
         if !matches!(
             spec.shading_rate.combiner,
             vk::FragmentShadingRateCombinerOpKHR::KEEP
@@ -188,17 +269,38 @@ impl GraphicsCompiler {
         let mut shading_rate = spec.shading_rate;
         if let Some(caps) = &self.logical.shading_rate {
             for encoded in &mut shading_rate.primitive_rates {
-                *encoded = caps.refine(*encoded, writes_sample_mask && !caps.shader_sample_mask)?;
+                *encoded = caps.refine_for(
+                    *encoded,
+                    writes_sample_mask && !caps.shader_sample_mask,
+                    samples,
+                )?;
             }
         }
-        let heap_stages = if spec.native_shader_parts
-            && self
-                .logical
-                .native_graphics
-                .as_ref()
-                .is_some_and(|native| !native.diagnostic_sets)
-        {
-            Some(super::heap::stages(spec)?)
+        let heap_stages = if (spec.native_shader_parts || native.is_some())
+            && (native.is_none() || !bindings.is_empty())
+            && self.logical.native_graphics.as_ref().is_some_and(|device| {
+                !device.diagnostic_sets
+                    && (native.is_none()
+                        || device.heap.properties.max_push_data
+                            >= super::super::native::NATIVE_HEAP_END)
+            }) {
+            Some(if native.is_some() {
+                spec.stages
+                    .iter()
+                    .map(|s| {
+                        super::heap::native_stage(
+                            s.stage,
+                            s.spirv,
+                            bindings
+                                .iter()
+                                .filter(|b| b.stages.intersects(s.stage))
+                                .map(|b| (b.binding, b.kind)),
+                        )
+                    })
+                    .collect::<Result<Vec<_>, Error>>()?
+            } else {
+                super::heap::stages(spec)?
+            })
         } else {
             None
         };
@@ -209,10 +311,12 @@ impl GraphicsCompiler {
         let pre_raster = heap_stages
             .as_ref()
             .filter(|_| {
-                self.logical
-                    .native_graphics
-                    .as_ref()
-                    .is_some_and(|n| n.diagnostic_gpl)
+                native.is_none() && {
+                    self.logical
+                        .native_graphics
+                        .as_ref()
+                        .is_some_and(|n| n.diagnostic_gpl)
+                }
             })
             .map(|stages| {
                 self.pre_raster_library(
@@ -226,10 +330,12 @@ impl GraphicsCompiler {
         let fragment = heap_stages
             .as_ref()
             .filter(|_| {
-                self.logical
-                    .native_graphics
-                    .as_ref()
-                    .is_some_and(|n| n.diagnostic_gpl)
+                native.is_none() && {
+                    self.logical
+                        .native_graphics
+                        .as_ref()
+                        .is_some_and(|n| n.diagnostic_gpl)
+                }
             })
             .filter(|stages| {
                 stages
@@ -257,7 +363,7 @@ impl GraphicsCompiler {
                     .stage_flags(b.stages)
             })
             .collect();
-        let set_layout = if heap_stages.is_some() {
+        let set_layout = if heap_stages.is_some() || (native.is_some() && bindings.is_empty()) {
             vk::DescriptorSetLayout::null()
         } else {
             unsafe {
@@ -272,12 +378,27 @@ impl GraphicsCompiler {
                 Error::Pipeline
             })?
         };
+        let push_ranges: Vec<_> = native
+            .map(|_| {
+                vk::PushConstantRange::default()
+                    .stage_flags(stages_mask)
+                    .offset(0)
+                    .size(super::super::native::NATIVE_ROOT_BYTES)
+            })
+            .into_iter()
+            .collect();
+        let layouts: Vec<_> = (set_layout != vk::DescriptorSetLayout::null())
+            .then_some(set_layout)
+            .into_iter()
+            .collect();
         let layout = if heap_stages.is_some() {
             vk::PipelineLayout::null()
         } else {
             match unsafe {
                 device.create_pipeline_layout(
-                    &vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout]),
+                    &vk::PipelineLayoutCreateInfo::default()
+                        .set_layouts(&layouts)
+                        .push_constant_ranges(&push_ranges),
                     None,
                 )
             } {
@@ -348,24 +469,33 @@ impl GraphicsCompiler {
                 .iter()
                 .map(|m| crate::gpu::descriptor_heap::MappingInfo::new(m))
                 .collect();
+            let mut subgroup_infos = vec![
+                    vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default()
+                        .required_subgroup_size(32);
+                    spec.stages.len()
+                ];
             let stages: Vec<_> = spec
                 .stages
                 .iter()
                 .zip(&modules)
                 .zip(heap_infos.iter_mut())
-                .filter(|((s, _), _)| {
+                .zip(subgroup_infos.iter_mut())
+                .filter(|(((s, _), _), _)| {
                     if s.stage == vk::ShaderStageFlags::FRAGMENT {
                         fragment.is_none()
                     } else {
                         pre_raster.is_none()
                     }
                 })
-                .map(|((s, &m), mapping)| {
-                    let stage = vk::PipelineShaderStageCreateInfo::default()
+                .map(|(((s, &m), mapping), subgroup)| {
+                    let mut stage = vk::PipelineShaderStageCreateInfo::default()
                         .stage(s.stage)
                         .module(m)
                         .name(c"main")
                         .specialization_info(&rate_specialization);
+                    if native.is_some_and(|n| n.subgroup32.intersects(s.stage)) {
+                        stage = stage.push_next(subgroup);
+                    }
                     if heap_stages.is_some() {
                         stage.push_next(mapping)
                     } else {
@@ -379,6 +509,8 @@ impl GraphicsCompiler {
             let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
                 .topology(spec.topology)
                 .primitive_restart_enable(spec.primitive_restart);
+            let tessellation = vk::PipelineTessellationStateCreateInfo::default()
+                .patch_control_points(native.map_or(0, |n| n.patch_control_points));
             let mut clip = vk::PipelineViewportDepthClipControlCreateInfoEXT::default()
                 .negative_one_to_one(spec.negative_one_to_one);
             let mut viewport = vk::PipelineViewportStateCreateInfo::default()
@@ -406,10 +538,12 @@ impl GraphicsCompiler {
             if r.provoking_vertex_last {
                 raster = raster.push_next(&mut provoking);
             }
-            let sample_mask = [spec.sample_mask];
+            let sample_mask = [spec.sample_mask; 2];
             let mut multisample = vk::PipelineMultisampleStateCreateInfo::default()
-                .rasterization_samples(vk::SampleCountFlags::TYPE_1)
-                .sample_mask(&sample_mask)
+                .rasterization_samples(samples)
+                .sample_shading_enable(sample_shading)
+                .min_sample_shading(if sample_shading { 1.0 } else { 0.0 })
+                .sample_mask(&sample_mask[..samples.as_raw().div_ceil(32) as usize])
                 .alpha_to_coverage_enable(spec.alpha_to_coverage);
             if fragment.is_some() {
                 // GPL common state must match the FS library exactly. These
@@ -489,6 +623,9 @@ impl GraphicsCompiler {
                 info = info
                     .vertex_input_state(&vertex)
                     .input_assembly_state(&assembly);
+                if native.is_some_and(|n| n.patch_control_points != 0) {
+                    info = info.tessellation_state(&tessellation);
+                }
             }
             if let Some((id, capture)) = capture {
                 info.flags |= capture.flags(id);
@@ -592,6 +729,9 @@ impl GraphicsCompiler {
             raster: spec.raster,
             negative_one_to_one: spec.negative_one_to_one,
             writes_sample_mask,
+            native,
+            stages: stages_mask,
+            samples,
         })
     }
 }
@@ -604,6 +744,29 @@ pub(super) fn uses_draw_parameters(words: &[u32]) -> bool {
             return true;
         }
         if words[at] & 0xffff == 17 && count == 2 && words[at + 1] == 4427 {
+            return true;
+        }
+        at += count;
+    }
+    false
+}
+
+fn requires_sample_shading(words: &[u32]) -> bool {
+    let mut at = 5;
+    while at < words.len() {
+        let count = (words[at] >> 16) as usize;
+        if count == 0 || at + count > words.len() {
+            return true;
+        }
+        let decoration = match (words[at] & 0xffff, count) {
+            (71, n) if n >= 3 => Some(&words[at + 2..at + count]),
+            (72, n) if n >= 4 => Some(&words[at + 3..at + count]),
+            _ => None,
+        };
+        // Sample interpolation, or BuiltIn SampleId / SamplePosition.
+        if decoration.is_some_and(|d| {
+            d[0] == 17 || (d[0] == 11 && d.get(1).is_some_and(|n| matches!(n, 18 | 19)))
+        }) {
             return true;
         }
         at += count;

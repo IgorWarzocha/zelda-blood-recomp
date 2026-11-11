@@ -15,6 +15,7 @@ use ash::vk;
 pub(super) struct ResolvedDescriptors {
     pub(super) buffers: Vec<vk::DescriptorBufferInfo>,
     pub(super) images: Vec<vk::DescriptorImageInfo>,
+    pub(super) texels: Vec<vk::BufferView>,
     pub(super) buffer_keys: Vec<(u32, u32, vk::DescriptorType)>,
     pub(super) image_keys: Vec<(u32, u32, vk::DescriptorType)>,
     pub(super) image_sources: Vec<(Option<u64>, Option<u64>)>,

@@ -25,8 +25,9 @@ pub use game::graphics;
 pub use game::{
     BufferBinding, BufferPublication, BufferReadback, BufferReadbackTicket, BufferUpload,
     Completed, CompletionWaiter, ComputeBinding, ComputeBindingKind, ComputeCaps, CounterClock,
-    CounterCommand, CounterResult, GameRenderer, PresentOutcome, PresentOverlay, PresentTimings,
-    PresentUnavailable, Recorded, RecordedBufferReadback, RecordedCounters, Submitted,
-    SubmittedBatch, SubmittedCounters,
+    CounterCommand, CounterResult, GameRenderer, NATIVE_ROOT_BYTES, NativeBufferUse,
+    NativeCapabilities, NativePipelineOptions, NativeRoots, PresentOutcome, PresentOverlay,
+    PresentTimings, PresentUnavailable, Recorded, RecordedBufferReadback, RecordedCounters,
+    Submitted, SubmittedBatch, SubmittedCounters,
 };
 pub(crate) use session::Session;

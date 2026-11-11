@@ -7,6 +7,8 @@ pub(super) struct Program {
     pub(super) layout: vk::PipelineLayout,
     pub(super) set_layout: vk::DescriptorSetLayout,
     pub(super) bindings: Vec<DescriptorBinding>,
+    pub(super) native: Option<super::native::NativePipelineOptions>,
+    pub(super) heap: Option<super::graphics::heap::Plan>,
 }
 
 impl Program {
@@ -18,9 +20,64 @@ impl Program {
         pin_subgroup32: bool,
         cooperative_matrix: bool,
     ) -> Result<Self, Error> {
+        Self::create_options(
+            device,
+            cache,
+            words,
+            bindings,
+            pin_subgroup32,
+            cooperative_matrix,
+            None,
+            None,
+            None,
+        )
+    }
+
+    pub(super) fn create_native(
+        device: &ash::Device,
+        cache: &super::super::pipeline_cache::PipelineCache,
+        words: &[u32],
+        bindings: &[DescriptorBinding],
+        options: super::native::NativePipelineOptions,
+        heap: Option<&super::graphics::heap::Stage>,
+        properties: Option<&super::super::descriptor_heap::Properties>,
+    ) -> Result<Self, Error> {
+        super::native::validate_entry(words, vk::ShaderStageFlags::COMPUTE)?;
+        Self::create_options(
+            device,
+            cache,
+            words,
+            bindings,
+            options.subgroup32.contains(vk::ShaderStageFlags::COMPUTE),
+            false,
+            Some(options),
+            heap,
+            properties,
+        )
+    }
+
+    fn create_options(
+        device: &ash::Device,
+        cache: &super::super::pipeline_cache::PipelineCache,
+        words: &[u32],
+        bindings: &[DescriptorBinding],
+        pin_subgroup32: bool,
+        cooperative_matrix: bool,
+        native: Option<super::native::NativePipelineOptions>,
+        heap: Option<&super::graphics::heap::Stage>,
+        properties: Option<&super::super::descriptor_heap::Properties>,
+    ) -> Result<Self, Error> {
         if words.first() != Some(&0x07230203) {
             return Err(Error::Shader);
         }
+        let heap_plan = heap
+            .map(|stage| super::graphics::heap::Plan::new(std::slice::from_ref(stage)))
+            .transpose()?;
+        let mappings = match (heap, properties) {
+            (Some(stage), Some(properties)) => stage.mappings(properties)?,
+            (None, None) => Vec::new(),
+            _ => return Err(Error::Phase),
+        };
         let mut sorted = bindings.to_vec();
         sorted.sort_by_key(|binding| binding.binding);
         if sorted.iter().any(|binding| binding.count == 0)
@@ -41,17 +98,40 @@ impl Program {
             })
             .collect();
         let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings_vk);
-        let set_layout = unsafe { device.create_descriptor_set_layout(&info, None) }
-            .map_err(|_| Error::Pipeline)?;
-        let layout_info =
-            vk::PipelineLayoutCreateInfo::default().set_layouts(std::slice::from_ref(&set_layout));
-        let layout = match unsafe { device.create_pipeline_layout(&layout_info, None) } {
-            Ok(layout) => layout,
-            Err(_) => {
-                unsafe { device.destroy_descriptor_set_layout(set_layout, None) };
-                return Err(Error::Pipeline);
+        let set_layout = if heap.is_some() || (native.is_some() && sorted.is_empty()) {
+            vk::DescriptorSetLayout::null()
+        } else {
+            unsafe { device.create_descriptor_set_layout(&info, None) }
+                .map_err(|_| Error::Pipeline)?
+        };
+        let push_ranges: Vec<_> = native
+            .map(|_| {
+                vk::PushConstantRange::default()
+                    .stage_flags(vk::ShaderStageFlags::COMPUTE)
+                    .offset(0)
+                    .size(super::native::NATIVE_ROOT_BYTES)
+            })
+            .into_iter()
+            .collect();
+        let layouts: Vec<_> = (set_layout != vk::DescriptorSetLayout::null())
+            .then_some(set_layout)
+            .into_iter()
+            .collect();
+        let layout_info = vk::PipelineLayoutCreateInfo::default()
+            .set_layouts(&layouts)
+            .push_constant_ranges(&push_ranges);
+        let layout = if heap.is_some() {
+            vk::PipelineLayout::null()
+        } else {
+            match unsafe { device.create_pipeline_layout(&layout_info, None) } {
+                Ok(layout) => layout,
+                Err(_) => {
+                    unsafe { device.destroy_descriptor_set_layout(set_layout, None) };
+                    return Err(Error::Pipeline);
+                }
             }
         };
+        let words = heap.map_or(words, |stage| stage.words.as_ref());
         let module = match unsafe {
             device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(words), None)
         } {
@@ -76,9 +156,19 @@ impl Program {
         if cooperative_matrix {
             stage = stage.flags(vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS);
         }
-        let info = vk::ComputePipelineCreateInfo::default()
+        let mut mapping_info = super::super::descriptor_heap::MappingInfo::new(&mappings);
+        if heap.is_some() {
+            stage = stage.push_next(&mut mapping_info);
+        }
+        let mut info = vk::ComputePipelineCreateInfo::default()
             .stage(stage)
             .layout(layout);
+        let mut heap_flags = vk::PipelineCreateFlags2CreateInfoKHR::default().flags(
+            vk::PipelineCreateFlags2KHR::from_raw(super::super::descriptor_heap::PIPELINE_FLAG),
+        );
+        if heap.is_some() {
+            info = info.push_next(&mut heap_flags);
+        }
         let result = cache.create_compute(device, &[info]);
         unsafe { device.destroy_shader_module(module, None) };
         match result {
@@ -87,6 +177,8 @@ impl Program {
                 layout,
                 set_layout,
                 bindings: sorted,
+                native,
+                heap: heap_plan,
             }),
             Err((pipelines, _)) => {
                 unsafe {

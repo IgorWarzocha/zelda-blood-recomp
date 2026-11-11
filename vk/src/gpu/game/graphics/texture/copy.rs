@@ -23,6 +23,7 @@ impl GameRenderer {
             .get(&destination)
             .ok_or(Error::Missing)?;
         if source == destination
+            || src.samples != dst.samples
             || src.format != dst.format
             || src.kind != dst.kind
             || region.src_subresource.aspect_mask != src.aspect
@@ -60,6 +61,7 @@ impl GameRenderer {
                 ..region
             });
         }
+        let destination_id = destination;
         let (source, destination) = (src.handle, dst.handle);
         let command = self.begin_graphics()?;
         memory_barrier(&self.logical.device, command);
@@ -74,7 +76,8 @@ impl GameRenderer {
             );
         }
         memory_barrier(&self.logical.device, command);
-        self.finish_graphics()
+        self.finish_graphics()?;
+        self.note_texture_write(destination_id)
     }
 }
 

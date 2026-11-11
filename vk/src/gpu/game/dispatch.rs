@@ -65,6 +65,9 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let program = self.programs.get(&program_id).ok_or(Error::Missing)?;
+        if program.native.is_some() {
+            return Err(Error::Phase);
+        }
         let properties = unsafe {
             self.loaded
                 .instance()
@@ -84,6 +87,7 @@ impl GameRenderer {
         let result = self.record_dispatch(program_id, groups, indirect, set, accesses);
         self.defer_release(move |device| unsafe { device.destroy_descriptor_pool(pool, None) });
         result?;
+        self.note_texel_bindings(images, &declarations)?;
         self.note_buffer_ranges(
             buffers
                 .iter()

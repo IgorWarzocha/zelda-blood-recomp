@@ -1,20 +1,40 @@
 //! Convert NV palette indices to a native KHR shading-rate attachment on GPU.
-//! The scratch allocation lives through the draw's physical completion.
+//! Palette images stay GPU-resident until their actual source generation changes.
 mod attachment;
 mod pipeline;
 use super::{super::GameRenderer, DrawPacket};
 use crate::Error;
 use ash::vk;
-pub(super) use attachment::Attachment;
+use attachment::Attachment as Allocation;
+
+#[derive(Clone, Copy)]
+pub(super) struct Attachment {
+    pub view: vk::ImageView,
+    pub texel: vk::Extent2D,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Key {
+    view: vk::ImageView,
+    generation: u64,
+    rates: [u32; 16],
+    width: u32,
+    height: u32,
+    flip_y: bool,
+}
 
 #[derive(Default)]
 pub(super) struct Converter {
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
     descriptors: vk::DescriptorSetLayout,
+    resident: std::collections::VecDeque<(Key, Allocation)>,
 }
 impl Converter {
     pub(super) fn destroy(&mut self, device: &ash::Device) {
+        for (_, allocation) in self.resident.drain(..) {
+            allocation.destroy(device);
+        }
         unsafe {
             device.destroy_pipeline(self.pipeline, None);
             device.destroy_pipeline_layout(self.layout, None);
@@ -42,9 +62,10 @@ impl GameRenderer {
         use crate::gpu::shading_rate::{combine, extent};
         let requested = rate.rates;
         for encoded in &mut rate.rates {
-            *encoded = caps.refine(
+            *encoded = caps.refine_for(
                 *encoded,
                 pipeline.writes_sample_mask && !caps.shader_sample_mask,
+                pipeline.samples,
             )?;
         }
         // Refinement applies to both factors of the already-exact NVN table.
@@ -67,7 +88,7 @@ impl GameRenderer {
                     guest_attachment,
                     pipeline.shading_rate.combiner,
                 ));
-                if !caps.rates.contains(&native)
+                if !caps.supports(native, pipeline.samples)
                     || native.width > guest.width
                     || native.height > guest.height
                 {
@@ -97,6 +118,7 @@ impl GameRenderer {
             return Err(Error::Unsupported);
         }
         let source_handle = source.handle;
+        let source_generation = image.generation;
         let width = (packet.area.offset.x as u32)
             .checked_add(packet.area.extent.width)
             .ok_or(Error::Memory)?;
@@ -113,6 +135,34 @@ impl GameRenderer {
             width: width.div_ceil(texel.width),
             height: height.div_ceil(texel.height),
         };
+        let key = Key {
+            view: source_handle,
+            generation: source_generation,
+            rates: rate.rates,
+            width,
+            height,
+            flip_y: rate.flip_y,
+        };
+        if let Some(index) = self
+            .graphics
+            .shading_rate
+            .resident
+            .iter()
+            .position(|(old, _)| *old == key)
+        {
+            let entry = self
+                .graphics
+                .shading_rate
+                .resident
+                .remove(index)
+                .ok_or(Error::Phase)?;
+            let bound = Attachment {
+                view: entry.1.view,
+                texel: entry.1.texel,
+            };
+            self.graphics.shading_rate.resident.push_back(entry);
+            return Ok(Some(bound));
+        }
         let device = self.logical.device.clone();
         self.graphics
             .shading_rate
@@ -120,7 +170,7 @@ impl GameRenderer {
         let converter = &self.graphics.shading_rate;
         let (pipeline, layout, descriptors) =
             (converter.pipeline, converter.layout, converter.descriptors);
-        let attachment = Attachment::create(&device, &self.adapter.memory, extent, texel)?;
+        let attachment = Allocation::create(&device, &self.adapter.memory, extent, texel)?;
         let result = (|| {
             let set = unsafe {
                 device.allocate_descriptor_sets(
@@ -234,6 +284,21 @@ impl GameRenderer {
             self.defer_release(move |device| attachment.destroy(device));
             return Err(error);
         }
-        Ok(Some(attachment))
+        let bound = Attachment {
+            view: attachment.view,
+            texel: attachment.texel,
+        };
+        if self.graphics.shading_rate.resident.len() >= 32 {
+            if let Some((_, old)) = self.graphics.shading_rate.resident.pop_front() {
+                // The current prefix follows every previous draw using this
+                // cached image. Queue completion, not LRU eviction, frees it.
+                self.defer_release(move |device| old.destroy(device));
+            }
+        }
+        self.graphics
+            .shading_rate
+            .resident
+            .push_back((key, attachment));
+        Ok(Some(bound))
     }
 }

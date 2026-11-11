@@ -14,16 +14,19 @@ mod descriptors;
 mod detile;
 pub use detile::TextureDetile;
 mod download;
-mod heap;
+pub(super) mod heap;
 pub(in crate::gpu) mod libraries;
 pub use download::{RecordedTextureReadback, RgbaImage, TextureReadback, TextureReadbackTicket};
 mod draw;
 mod mesh;
+mod multisample;
+pub use multisample::{SampleComponent, SamplePlaneLayout};
 mod overlay;
 mod packet;
 mod pipeline;
 mod preparation;
 mod shading_rate;
+mod texel;
 mod texture;
 pub use texture::compatible_texture_view_formats;
 mod upload;
@@ -37,12 +40,15 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct Graphics {
+    texture_generation: u64,
     texture_allocated: std::sync::Arc<std::sync::atomic::AtomicU64>,
     shading_rate: shading_rate::Converter,
+    multisample: multisample::Pipelines,
     pub(super) astc: astc::Decoder,
     detiler: detile::Detiler,
     pub(super) images: HashMap<u64, texture::Texture>,
     views: HashMap<u64, texture::View>,
+    texels: HashMap<u64, texel::View>,
     samplers: HashMap<u64, texture::sampler::Sampler>,
     pipelines: HashMap<u64, pipeline::Pipeline>,
     overlays: [Option<overlay::Overlay>; super::present::PRESENT_SLOTS],
@@ -56,8 +62,14 @@ impl Graphics {
 
     pub(super) fn destroy(&mut self, device: &ash::Device) {
         self.shading_rate.destroy(device);
+        self.multisample.destroy(device);
         self.astc.destroy(device);
         self.detiler.destroy(device);
+        for (_, view) in self.texels.drain() {
+            unsafe {
+                device.destroy_buffer_view(view.handle, None);
+            }
+        }
         if let Some(present) = self.present.take() {
             present.destroy(device);
         }

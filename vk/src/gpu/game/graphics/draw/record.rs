@@ -12,6 +12,7 @@ impl GameRenderer {
         mesh: Option<MeshDispatch>,
         shading_rate: Option<&super::super::shading_rate::Attachment>,
         feedback: &[u64],
+        native: Option<&super::super::super::native::Invocation<'_>>,
     ) -> Result<(), Error> {
         let command = self.begin_graphics()?;
         self.counter_prepare(command)?;
@@ -20,6 +21,13 @@ impl GameRenderer {
             packet.buffers,
             packet.images,
         );
+        if let Some(native) = native {
+            accesses.extend(self.native_accesses(
+                native.roots,
+                native.buffers,
+                self.graphics.pipelines[&packet.pipeline].stages,
+            )?);
+        }
         for vertex in packet.vertices {
             accesses.push(self.buffer_access(
                 vertex.buffer,
@@ -115,6 +123,7 @@ impl GameRenderer {
             return Err(Error::Phase);
         }
         let (pipeline, layout) = (pipeline.handle, pipeline.layout);
+        let stages = self.graphics.pipelines[&packet.pipeline].stages;
         let device = self.logical.device.clone();
         // Zero attachments is a native dynamic-rendering pass, not a reason
         // to skip rasterization: shaders may write storage buffers/images.
@@ -157,6 +166,9 @@ impl GameRenderer {
             }
         }
         let profile = self.profile_draw_prepare(command, packet, mesh, pipeline)?;
+        if let Some(native) = native {
+            self.push_native_roots(command, layout, stages, native.roots, heap.is_some())?;
+        }
         self.transition_feedback(command, feedback, true);
         unsafe {
             device.cmd_begin_rendering(command, &rendering);
@@ -176,7 +188,7 @@ impl GameRenderer {
                     .ok_or(Error::Phase)?
                     .fragment(&device, command, depth, *mask, *coverage);
             }
-            if heap.is_none() {
+            if set != vk::DescriptorSet::null() {
                 device.cmd_bind_descriptor_sets(
                     command,
                     vk::PipelineBindPoint::GRAPHICS,

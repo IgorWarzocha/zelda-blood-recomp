@@ -16,7 +16,7 @@ impl GameRenderer {
     }
 
     pub fn draw(&mut self, packet: &DrawPacket<'_>) -> Result<(), Error> {
-        self.draw_packet(packet, None)
+        self.draw_packet(packet, None, None)
     }
 
     pub fn draw_mesh(&mut self, packet: &MeshPacket<'_>) -> Result<(), Error> {
@@ -39,16 +39,25 @@ impl GameRenderer {
         {
             return Ok(());
         }
-        self.draw_packet(&packet.graphics, Some(dispatch))
+        self.draw_packet(&packet.graphics, Some(dispatch), None)
     }
 
-    fn draw_packet(
+    pub(in crate::gpu::game) fn draw_packet(
         &mut self,
         packet: &DrawPacket<'_>,
         mesh: Option<MeshDispatch>,
+        native: Option<super::super::native::Invocation<'_>>,
     ) -> Result<(), Error> {
         if self.is_faulted() {
             return Err(Error::Device);
+        }
+        if self
+            .graphics
+            .pipelines
+            .get(&packet.pipeline)
+            .is_some_and(|p| p.native.is_some() != native.is_some())
+        {
+            return Err(Error::Phase);
         }
         if mesh.is_none()
             && packet.indirect.is_none()
@@ -109,6 +118,12 @@ impl GameRenderer {
                         Some(heap),
                     )
                 })
+        } else if native.is_some()
+            && self.graphics.pipelines[&packet.pipeline]
+                .bindings
+                .is_empty()
+        {
+            Ok((vk::DescriptorPool::null(), vk::DescriptorSet::null(), None))
         } else {
             self.allocate_descriptors(set_layout, descriptors)
                 .map(|(pool, set)| (pool, set, None))
@@ -123,7 +138,7 @@ impl GameRenderer {
             );
             error
         })?;
-        if heap.is_none() {
+        if pool != vk::DescriptorPool::null() {
             validation.descriptor_allocation = Some((pool, set));
         }
         let shading_rate = match self.prepare_shading_rate(packet) {
@@ -135,9 +150,11 @@ impl GameRenderer {
                         heap.buffer,
                     );
                 }
-                self.defer_release(move |device| unsafe {
-                    device.destroy_descriptor_pool(pool, None)
-                });
+                if pool != vk::DescriptorPool::null() {
+                    self.defer_release(move |device| unsafe {
+                        device.destroy_descriptor_pool(pool, None)
+                    });
+                }
                 return Err(error);
             }
         };
@@ -151,14 +168,14 @@ impl GameRenderer {
             mesh,
             shading_rate.as_ref(),
             &feedback,
+            native.as_ref(),
         );
-        if let Some(rate) = shading_rate {
-            self.defer_release(move |device| rate.destroy(device));
-        }
         if let Some(heap) = heap {
             self.defer_buffer_recycle(super::super::buffer_pool::Kind::DescriptorHeap, heap.buffer);
         }
-        self.defer_release(move |device| unsafe { device.destroy_descriptor_pool(pool, None) });
+        if pool != vk::DescriptorPool::null() {
+            self.defer_release(move |device| unsafe { device.destroy_descriptor_pool(pool, None) });
+        }
         result.map_err(|error| {
             self.report_validated_draw_failure(
                 packet,
@@ -169,6 +186,9 @@ impl GameRenderer {
             );
             error
         })?;
+        if let Some(native) = native {
+            self.note_buffer_ranges(native.buffers.iter().map(|u| (u.buffer, u.offset, u.size)))?;
+        }
         self.note_buffer_ranges(
             packet
                 .buffers
@@ -210,6 +230,7 @@ impl GameRenderer {
             _ => {}
         }
         let declared = self.graphics.pipelines[&packet.pipeline].bindings.clone();
+        self.note_texel_bindings(packet.images, &declared)?;
         self.compute_written_images(packet.images, &declared)
             .map_err(|error| {
                 self.report_validated_draw_failure(
@@ -222,6 +243,7 @@ impl GameRenderer {
                 error
             })?;
         for (id, level, layer, aspects) in written {
+            self.note_texture_write(id)?;
             let image = self.graphics.images.get_mut(&id).ok_or(Error::Missing)?;
             // Only a full attachment render area establishes defined contents for a new image.
             if packet.area.offset == vk::Offset2D::default()

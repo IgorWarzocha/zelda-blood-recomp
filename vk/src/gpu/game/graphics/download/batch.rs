@@ -161,7 +161,8 @@ impl GameRenderer {
                 .get(&request.image)
                 .ok_or(Error::Missing)?;
             let aspect = request.aspect;
-            if aspect.as_raw().count_ones() != 1
+            if image.samples != vk::SampleCountFlags::TYPE_1
+                || aspect.as_raw().count_ones() != 1
                 || !image.aspect.contains(aspect)
                 || image.aspect != texture::aspect(image.format)
                 || !image.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC)

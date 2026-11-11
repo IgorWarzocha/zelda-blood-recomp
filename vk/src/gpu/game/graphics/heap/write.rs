@@ -49,7 +49,27 @@ fn array_offset(
 }
 
 impl GameRenderer {
-    pub(in crate::gpu::game::graphics) fn heap_descriptors(
+    pub(in crate::gpu::game) fn native_heap_descriptors(
+        &self,
+        pipeline_id: u64,
+        plan: &Plan,
+        declared: &[super::super::DescriptorBinding],
+        buffers: &[crate::gpu::game::BufferBinding],
+        images: &[super::super::ImageBinding],
+    ) -> Result<Bound, Error> {
+        let mut validation = super::super::draw::preflight::Validation::default();
+        let resolved = self.validate_descriptors(
+            declared,
+            buffers,
+            images,
+            &self.adapter.limits,
+            &mut validation,
+        );
+        validation.result()?;
+        self.heap_descriptors(pipeline_id, plan, resolved)
+    }
+
+    pub(in crate::gpu::game) fn heap_descriptors(
         &self,
         pipeline_id: u64,
         plan: &Plan,
@@ -123,6 +143,33 @@ impl GameRenderer {
             .zip(&resolved.image_keys)
             .zip(&resolved.image_sources)
         {
+            if super::super::texel::is_texel(kind) {
+                let view = self
+                    .graphics
+                    .texels
+                    .get(&view.ok_or(Error::Missing)?)
+                    .ok_or(Error::Missing)?;
+                let bytes = if kind == vk::DescriptorType::UNIFORM_TEXEL_BUFFER {
+                    &view.heap_uniform
+                } else {
+                    &view.heap_storage
+                };
+                let bytes = bytes.as_ref().ok_or(Error::Unsupported)?;
+                let offset = append(
+                    &mut resources,
+                    props.image_descriptor_alignment,
+                    bytes.as_slice(),
+                )?;
+                array_offset(
+                    &mut offsets,
+                    binding,
+                    element,
+                    offset,
+                    props.image_size,
+                    false,
+                )?;
+                continue;
+            }
             if kind != vk::DescriptorType::SAMPLER {
                 let mut null;
                 let bytes = if let Some(view) = view {
@@ -204,11 +251,16 @@ impl GameRenderer {
             return Err(Error::Memory);
         }
         let mut data = Vec::new();
-        let mut root_offsets = [None; 4];
+        let mut root_offsets = [None; 8];
         for stage in &plan.stages {
             let at = align(data.len(), 8)?;
             data.resize(at, 0);
-            root_offsets[(stage.push_offset / 8) as usize] = Some(at);
+            let root = stage
+                .push_offset
+                .checked_sub(plan.push_base)
+                .ok_or(Error::Phase)?
+                / 8;
+            *root_offsets.get_mut(root as usize).ok_or(Error::Phase)? = Some(at);
             let words = stage
                 .bindings
                 .iter()
@@ -240,7 +292,7 @@ impl GameRenderer {
             if address == 0 {
                 return Err(Error::Memory);
             }
-            let mut roots = [0; 4];
+            let mut roots = [0; 8];
             for (root, offset) in roots.iter_mut().zip(root_offsets) {
                 if let Some(offset) = offset {
                     *root = address.checked_add(offset as u64).ok_or(Error::Memory)?;
@@ -273,6 +325,13 @@ impl GameRenderer {
                 resource,
                 sampler,
                 roots,
+                push_base: plan.push_base,
+                root_count: plan
+                    .stages
+                    .iter()
+                    .map(|s| ((s.push_offset - plan.push_base) / 8) as usize + 1)
+                    .max()
+                    .unwrap_or(0),
             }),
             Err(error) => {
                 self.lifetime.recycle_buffer(Kind::DescriptorHeap, buffer);

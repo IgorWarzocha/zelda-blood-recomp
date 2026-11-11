@@ -139,6 +139,23 @@ impl<'a> ImageInfo<'a> {
     }
 }
 #[repr(C)]
+pub(super) struct TexelInfo {
+    s_type: vk::StructureType,
+    p_next: *const c_void,
+    format: vk::Format,
+    range: AddressRange,
+}
+impl TexelInfo {
+    pub(super) fn new(format: vk::Format, address: u64, size: u64) -> Self {
+        Self {
+            s_type: tag(0),
+            p_next: std::ptr::null(),
+            format,
+            range: AddressRange { address, size },
+        }
+    }
+}
+#[repr(C)]
 pub(super) struct ResourceInfo {
     s_type: vk::StructureType,
     p_next: *const c_void,
@@ -204,6 +221,8 @@ impl Mapping {
             vk::DescriptorType::STORAGE_BUFFER => ((1 << 6) | (1 << 7), props.buffer_size),
             vk::DescriptorType::SAMPLER => (1, props.sampler_size),
             vk::DescriptorType::SAMPLED_IMAGE => ((1 << 1) | (1 << 2), props.image_size),
+            vk::DescriptorType::UNIFORM_TEXEL_BUFFER => ((1 << 1) | (1 << 2), props.image_size),
+            vk::DescriptorType::STORAGE_TEXEL_BUFFER => ((1 << 2) | (1 << 3), props.image_size),
             vk::DescriptorType::STORAGE_IMAGE => ((1 << 2) | (1 << 3), props.image_size),
             vk::DescriptorType::COMBINED_IMAGE_SAMPLER => (1 << 4, props.image_size),
             _ => return Err(Error::Unsupported),
@@ -368,7 +387,8 @@ impl Heap {
         command: vk::CommandBuffer,
         resource: AddressRange,
         sampler: AddressRange,
-        roots: &[u64; 4],
+        push_offset: u32,
+        roots: &[u64],
     ) {
         let resources = BindInfo {
             s_type: tag(3),
@@ -385,16 +405,31 @@ impl Heap {
         let push = PushInfo {
             s_type: tag(4),
             p_next: std::ptr::null(),
-            offset: 0,
+            offset: push_offset,
             data: HostRange {
                 address: roots.as_ptr().cast_mut().cast(),
-                size: 32,
+                size: std::mem::size_of_val(roots),
             },
         };
         unsafe {
             (self.bind_resources)(command, &resources);
             (self.bind_samplers)(command, &samplers);
             (self.push)(command, &push);
+        }
+    }
+
+    pub(super) unsafe fn push_data(&self, command: vk::CommandBuffer, offset: u32, bytes: &[u8]) {
+        let info = PushInfo {
+            s_type: tag(4),
+            p_next: std::ptr::null(),
+            offset,
+            data: HostRange {
+                address: bytes.as_ptr().cast_mut().cast(),
+                size: bytes.len(),
+            },
+        };
+        unsafe {
+            (self.push)(command, &info);
         }
     }
 }

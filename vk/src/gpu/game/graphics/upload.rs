@@ -103,7 +103,10 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let image = self.graphics.images.get(&id).ok_or(Error::Missing)?;
-        if aspect.as_raw().count_ones() != 1 || !image.aspect.contains(aspect) {
+        if image.samples != vk::SampleCountFlags::TYPE_1
+            || aspect.as_raw().count_ones() != 1
+            || !image.aspect.contains(aspect)
+        {
             return Err(Error::Unsupported);
         }
         let (bw, bh, bytes) = aspect_block(image.format, aspect)?;
@@ -197,6 +200,7 @@ impl GameRenderer {
         })();
         self.defer_buffer_recycle(Kind::Upload, staging);
         result?;
+        self.note_texture_write(id)?;
         for index in full {
             self.graphics
                 .images

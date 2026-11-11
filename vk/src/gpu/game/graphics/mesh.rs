@@ -3,7 +3,7 @@ use crate::Error;
 use ash::vk;
 
 impl GameRenderer {
-    pub(super) fn validate_mesh(
+    pub(in crate::gpu::game) fn validate_mesh(
         &self,
         pipeline_id: u64,
         dispatch: MeshDispatch,

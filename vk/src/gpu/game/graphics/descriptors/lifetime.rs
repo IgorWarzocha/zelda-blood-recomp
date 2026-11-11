@@ -10,6 +10,13 @@ impl GameRenderer {
         if self.is_faulted() {
             return Err(Error::Device);
         }
+        let image_id = self
+            .graphics
+            .views
+            .get(&view_id)
+            .ok_or(Error::Missing)?
+            .image;
+        self.note_texture_write(image_id)?;
         let view = self.graphics.views.get(&view_id).ok_or(Error::Missing)?;
         if !view.usage.contains(vk::ImageUsageFlags::STORAGE) {
             return Err(Error::Unsupported);

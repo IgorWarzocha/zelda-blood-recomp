@@ -7,6 +7,18 @@ use super::instance::Loaded;
 use crate::error::Error;
 
 pub(super) struct Logical {
+    pub(super) limits: vk::PhysicalDeviceLimits,
+    pub(super) core_features: vk::PhysicalDeviceFeatures,
+    pub(super) shader_float16: bool,
+    pub(super) shader_int8: bool,
+    pub(super) storage_buffer8: bool,
+    pub(super) storage_buffer16: bool,
+    pub(super) shader_stencil_export: bool,
+    pub(super) maintenance5: bool,
+    pub(super) texel_alignment: [u64; 2],
+    pub(super) texel_single_alignment: [bool; 2],
+    pub(super) buffer_int64_atomics: bool,
+    pub(super) shared_int64_atomics: bool,
     pub(super) device: ash::Device,
     pub(super) queue: vk::Queue,
     pub(super) family: u32,
@@ -27,6 +39,11 @@ pub(super) struct Logical {
     pub(super) host_import_alignment: Option<u64>,
     pub(super) cooperative_matrix: bool,
     pub(super) buffer_device_address: bool,
+    pub(super) native_subgroup_size: u32,
+    pub(super) native_subgroup_stages: vk::ShaderStageFlags,
+    pub(super) native_subgroup_operations: vk::SubgroupFeatureFlags,
+    pub(super) native_subgroup32_stages: vk::ShaderStageFlags,
+    pub(super) native_shader_stages: vk::ShaderStageFlags,
     pub(super) null_descriptor: bool,
     pub(super) native_bindless: bool,
     pub(super) native_graphics: Option<super::native_graphics::Native>,
@@ -86,6 +103,8 @@ impl Logical {
         let mut supported11 = vk::PhysicalDeviceVulkan11Features::default();
         let mut supported12 = vk::PhysicalDeviceVulkan12Features::default();
         let mut supported13 = vk::PhysicalDeviceVulkan13Features::default();
+        let has_maintenance5 = has(ash::khr::maintenance5::NAME);
+        let mut maintenance5_query = vk::PhysicalDeviceMaintenance5FeaturesKHR::default();
         let mut matrix = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
         let has_matrix = has(ash::khr::cooperative_matrix::NAME);
         let mut query = vk::PhysicalDeviceFeatures2::default()
@@ -95,8 +114,12 @@ impl Logical {
         if has_matrix {
             query = query.push_next(&mut matrix);
         }
+        if has_maintenance5 {
+            query = query.push_next(&mut maintenance5_query);
+        }
         let has_provoking = has(ash::ext::provoking_vertex::NAME);
         let has_mesh = has(ash::ext::mesh_shader::NAME);
+        let shader_stencil_export = has(c"VK_EXT_shader_stencil_export");
         let has_clip = has(ash::ext::depth_clip_control::NAME);
         let calibrated_timestamps = has(ash::ext::calibrated_timestamps::NAME);
         let memory_budget = has(ash::ext::memory_budget::NAME);
@@ -138,6 +161,27 @@ impl Logical {
                 .get_physical_device_features2(adapter.physical, &mut query)
         };
         let shader_int64 = query.features.shader_int64 != 0;
+        let maintenance5_enabled = has_maintenance5 && maintenance5_query.maintenance5 != 0;
+        let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
+        let mut subgroup_control = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
+        let mut texel_alignment = vk::PhysicalDeviceTexelBufferAlignmentProperties::default();
+        unsafe {
+            loaded.instance().get_physical_device_properties2(
+                adapter.physical,
+                &mut vk::PhysicalDeviceProperties2::default()
+                    .push_next(&mut subgroup)
+                    .push_next(&mut subgroup_control)
+                    .push_next(&mut texel_alignment),
+            );
+        }
+        let native_subgroup32 = supported13.subgroup_size_control != 0
+            && subgroup_control.min_subgroup_size <= 32
+            && subgroup_control.max_subgroup_size >= 32;
+        let native_subgroup32_stages = if native_subgroup32 {
+            subgroup_control.required_subgroup_size_stages
+        } else {
+            vk::ShaderStageFlags::empty()
+        };
         let provoking_last = has_provoking && provoking.provoking_vertex_last != 0;
         let attachment_feedback = has_feedback && feedback.attachment_feedback_loop_layout != 0;
         let null_descriptor = has_robustness2 && robustness2.null_descriptor != 0;
@@ -149,6 +193,26 @@ impl Logical {
         );
         let mesh_enabled = has_mesh && mesh.mesh_shader != 0;
         let task = mesh_enabled && mesh.task_shader != 0;
+        let mut native_shader_stages = vk::ShaderStageFlags::VERTEX
+            | vk::ShaderStageFlags::FRAGMENT
+            | vk::ShaderStageFlags::COMPUTE;
+        if query.features.geometry_shader != 0 {
+            native_shader_stages |= vk::ShaderStageFlags::GEOMETRY;
+        }
+        if query.features.tessellation_shader != 0 {
+            native_shader_stages |= vk::ShaderStageFlags::TESSELLATION_CONTROL
+                | vk::ShaderStageFlags::TESSELLATION_EVALUATION;
+        }
+        if mesh_enabled {
+            native_shader_stages |= vk::ShaderStageFlags::MESH_EXT;
+        }
+        if task {
+            native_shader_stages |= vk::ShaderStageFlags::TASK_EXT;
+        }
+        eprintln!(
+            "vk: direct native shader stages={native_shader_stages:?} default_subgroup={} required_wave32_stages={native_subgroup32_stages:?}; unsupported stages require explicit compiler subwarp semantics, not an assumed wave size",
+            subgroup.subgroup_size
+        );
         let depth_clip_control = has_clip && clip.depth_clip_control != 0;
         let native_graphics = has(super::descriptor_heap::NAME)
             && has(ash::ext::graphics_pipeline_library::NAME)
@@ -183,6 +247,12 @@ impl Logical {
             );
         }
         let mut extensions = vec![ash::khr::swapchain::NAME.as_ptr()];
+        if maintenance5_enabled && !native_graphics {
+            extensions.push(ash::khr::maintenance5::NAME.as_ptr());
+        }
+        if shader_stencil_export {
+            extensions.push(c"VK_EXT_shader_stencil_export".as_ptr());
+        }
         if capture_request.is_some() {
             extensions.push(ash::khr::pipeline_executable_properties::NAME.as_ptr());
         }
@@ -245,8 +315,8 @@ impl Logical {
         let mut rendering = vk::PhysicalDeviceVulkan13Features::default()
             .dynamic_rendering(true)
             .synchronization2(true)
-            .subgroup_size_control(cooperative_matrix)
-            .compute_full_subgroups(cooperative_matrix);
+            .subgroup_size_control(native_subgroup32)
+            .compute_full_subgroups(supported13.compute_full_subgroups != 0);
         let native_bindless = supported12.runtime_descriptor_array != 0
             && supported12.shader_sampled_image_array_non_uniform_indexing != 0;
         eprintln!("vk: native sampled-image descriptor arrays enabled={native_bindless}");
@@ -256,10 +326,26 @@ impl Logical {
             .shader_storage_image_array_non_uniform_indexing(
                 supported12.shader_storage_image_array_non_uniform_indexing != 0,
             )
+            .shader_uniform_texel_buffer_array_dynamic_indexing(
+                supported12.shader_uniform_texel_buffer_array_dynamic_indexing != 0,
+            )
+            .shader_storage_texel_buffer_array_dynamic_indexing(
+                supported12.shader_storage_texel_buffer_array_dynamic_indexing != 0,
+            )
+            .shader_uniform_texel_buffer_array_non_uniform_indexing(
+                supported12.shader_uniform_texel_buffer_array_non_uniform_indexing != 0,
+            )
+            .shader_storage_texel_buffer_array_non_uniform_indexing(
+                supported12.shader_storage_texel_buffer_array_non_uniform_indexing != 0,
+            )
             .buffer_device_address(supported12.buffer_device_address != 0)
             .timeline_semaphore(true)
             .draw_indirect_count(supported12.draw_indirect_count != 0)
             .shader_float16(supported12.shader_float16 != 0)
+            .shader_subgroup_extended_types(supported12.shader_subgroup_extended_types != 0)
+            .subgroup_broadcast_dynamic_id(supported12.subgroup_broadcast_dynamic_id != 0)
+            .shader_buffer_int64_atomics(supported12.shader_buffer_int64_atomics != 0)
+            .shader_shared_int64_atomics(supported12.shader_shared_int64_atomics != 0)
             .vulkan_memory_model(cooperative_matrix)
             .vulkan_memory_model_device_scope(cooperative_matrix)
             .shader_int8(supported12.shader_int8 != 0)
@@ -311,7 +397,12 @@ impl Logical {
             "vk: sampler anisotropy floor={sampler_anisotropy_floor}x requested={requested_anisotropy}x enabled_device_feature={sampler_anisotropy}; normalized linear minification with a mip range only; higher guest requests preserved, TOTK_ANISO=0 opts out"
         );
         let mut draw_parameters = vk::PhysicalDeviceVulkan11Features::default()
-            .shader_draw_parameters(supported11.shader_draw_parameters != 0);
+            .shader_draw_parameters(supported11.shader_draw_parameters != 0)
+            .storage_buffer16_bit_access(supported11.storage_buffer16_bit_access != 0)
+            .uniform_and_storage_buffer16_bit_access(
+                supported11.uniform_and_storage_buffer16_bit_access != 0,
+            )
+            .storage_push_constant16(supported11.storage_push_constant16 != 0);
         eprintln!(
             "vk: native shader draw parameters enabled={}",
             supported11.shader_draw_parameters != 0
@@ -329,7 +420,7 @@ impl Logical {
         let mut library_features = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default()
             .graphics_pipeline_library(native_graphics);
         let mut maintenance5 =
-            vk::PhysicalDeviceMaintenance5FeaturesKHR::default().maintenance5(native_graphics);
+            vk::PhysicalDeviceMaintenance5FeaturesKHR::default().maintenance5(maintenance5_enabled);
         let mut dynamic3 = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default()
             .extended_dynamic_state3_depth_clamp_enable(native_graphics)
             .extended_dynamic_state3_sample_mask(native_graphics)
@@ -343,6 +434,8 @@ impl Logical {
                 .push_next(&mut library_features)
                 .push_next(&mut maintenance5)
                 .push_next(&mut dynamic3);
+        } else if maintenance5_enabled {
+            features = features.push_next(&mut maintenance5);
         }
         let mut null_features =
             vk::PhysicalDeviceRobustness2FeaturesEXT::default().null_descriptor(null_descriptor);
@@ -418,6 +511,24 @@ impl Logical {
         let pipeline_capture = capture_request
             .map(|request| super::pipeline_capture::Capture::new(request, loaded, &device));
         Ok(Self {
+            limits: adapter.limits,
+            core_features: supported,
+            shader_float16: supported12.shader_float16 != 0,
+            shader_int8: supported12.shader_int8 != 0,
+            storage_buffer8: supported12.storage_buffer8_bit_access != 0,
+            storage_buffer16: supported11.storage_buffer16_bit_access != 0,
+            shader_stencil_export,
+            maintenance5: maintenance5_enabled,
+            texel_alignment: [
+                texel_alignment.uniform_texel_buffer_offset_alignment_bytes,
+                texel_alignment.storage_texel_buffer_offset_alignment_bytes,
+            ],
+            texel_single_alignment: [
+                texel_alignment.uniform_texel_buffer_offset_single_texel_alignment != 0,
+                texel_alignment.storage_texel_buffer_offset_single_texel_alignment != 0,
+            ],
+            buffer_int64_atomics: supported12.shader_buffer_int64_atomics != 0,
+            shared_int64_atomics: supported12.shader_shared_int64_atomics != 0,
             device,
             queue,
             family: adapter.family,
@@ -439,6 +550,11 @@ impl Logical {
             cooperative_matrix,
             buffer_device_address: supported12.buffer_device_address != 0
                 && supported.shader_int64 != 0,
+            native_subgroup_size: subgroup.subgroup_size,
+            native_subgroup_stages: subgroup.supported_stages,
+            native_subgroup_operations: subgroup.supported_operations,
+            native_subgroup32_stages,
+            native_shader_stages,
             null_descriptor,
             native_bindless,
             native_graphics,

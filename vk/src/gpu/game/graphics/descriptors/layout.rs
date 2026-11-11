@@ -28,6 +28,7 @@ impl GameRenderer {
         }
         let mut buffers = Vec::new();
         let mut images = Vec::new();
+        let mut texels = Vec::new();
         let mut buffer_keys = Vec::new();
         let mut image_keys = Vec::new();
         let mut image_sources = Vec::new();
@@ -73,11 +74,21 @@ impl GameRenderer {
                     );
                     validation.require(count <= 1, Error::Pipeline, format_args!("descriptor binding={} element={element} duplicate_images count={count}", binding.binding));
                     for &(bound, _) in matches {
-                        images.push(self.validate_image_descriptor(
-                            binding.kind,
-                            bound,
-                            validation,
-                        ));
+                        if super::super::texel::is_texel(binding.kind) {
+                            texels.push(self.validate_texel_descriptor(
+                                binding.kind,
+                                bound,
+                                validation,
+                            ));
+                            images.push(vk::DescriptorImageInfo::default());
+                        } else {
+                            texels.push(vk::BufferView::null());
+                            images.push(self.validate_image_descriptor(
+                                binding.kind,
+                                bound,
+                                validation,
+                            ));
+                        }
                         image_keys.push((binding.binding, element, binding.kind));
                         image_sources.push((bound.view, bound.sampler));
                     }
@@ -158,6 +169,7 @@ impl GameRenderer {
         ResolvedDescriptors {
             buffers,
             images,
+            texels,
             buffer_keys,
             image_keys,
             image_sources,

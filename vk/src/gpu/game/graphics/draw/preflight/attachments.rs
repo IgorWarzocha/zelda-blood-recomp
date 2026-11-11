@@ -45,6 +45,17 @@ impl GameRenderer {
                 target.clear.is_some(),
                 validation,
             ) {
+                if let Some(pipeline) = pipeline {
+                    let actual = self.graphics.images[&view.image].samples;
+                    validation.require(
+                        actual == pipeline.samples,
+                        Error::Pipeline,
+                        format_args!(
+                            "color[{slot}] sample count {actual:?} pipeline={:?}",
+                            pipeline.samples
+                        ),
+                    );
+                }
                 validation.require(format.is_none_or(|f| view.format == f), Error::Pipeline, format_args!("color[{slot}] view={view_id:#x} format_mismatch expected={format:?} actual={:?}", view.format));
                 validation.require(
                     view.aspect == vk::ImageAspectFlags::COLOR,
@@ -111,6 +122,15 @@ impl GameRenderer {
                 validation,
             ) {
                 if let Some(pipeline) = pipeline {
+                    let actual = self.graphics.images[&view.image].samples;
+                    validation.require(
+                        actual == pipeline.samples,
+                        Error::Pipeline,
+                        format_args!(
+                            "depth/stencil sample count {actual:?} pipeline={:?}",
+                            pipeline.samples
+                        ),
+                    );
                     for (format, aspect) in [
                         (pipeline.depth, vk::ImageAspectFlags::DEPTH),
                         (pipeline.stencil, vk::ImageAspectFlags::STENCIL),

@@ -19,6 +19,8 @@ pub(in super::super) struct Texture {
     pub aspect: vk::ImageAspectFlags,
     pub usage: vk::ImageUsageFlags,
     pub initialized: Vec<vk::ImageAspectFlags>,
+    pub generation: u64,
+    pub samples: vk::SampleCountFlags,
     pub view_formats: Vec<vk::Format>,
     pub kind: vk::ImageType,
     pub cube: bool,
@@ -119,6 +121,21 @@ fn block_view_compatible(base: vk::Format, view: vk::Format) -> bool {
     }
 }
 impl GameRenderer {
+    pub(in crate::gpu::game::graphics) fn note_texture_write(
+        &mut self,
+        id: u64,
+    ) -> Result<(), Error> {
+        let generation = self
+            .graphics
+            .texture_generation
+            .checked_add(1)
+            .ok_or(Error::Phase)?;
+        let texture = self.graphics.images.get_mut(&id).ok_or(Error::Missing)?;
+        texture.generation = generation;
+        self.graphics.texture_generation = generation;
+        Ok(())
+    }
+
     /// Includes physically retained images already removed from the ID map.
     pub fn allocated_texture_bytes(&self) -> u64 {
         self.graphics
@@ -146,6 +163,16 @@ impl GameRenderer {
     }
 
     pub fn create_texture(&mut self, id: u64, spec: &TextureSpec<'_>) -> Result<(), Error> {
+        self.create_texture_samples(id, spec, 1)
+    }
+
+    pub fn create_texture_samples(
+        &mut self,
+        id: u64,
+        spec: &TextureSpec<'_>,
+        samples: u32,
+    ) -> Result<(), Error> {
+        let samples = super::super::native::sample_count(samples)?;
         if self.is_faulted() {
             return Err(Error::Device);
         }
@@ -153,6 +180,11 @@ impl GameRenderer {
             return Err(Error::Phase);
         }
         let e = spec.extent;
+        if samples != vk::SampleCountFlags::TYPE_1
+            && (spec.kind != vk::ImageType::TYPE_2D || spec.levels != 1)
+        {
+            return Err(Error::Unsupported);
+        }
         let allowed_usage = vk::ImageUsageFlags::SAMPLED
             | vk::ImageUsageFlags::STORAGE
             | vk::ImageUsageFlags::COLOR_ATTACHMENT
@@ -268,7 +300,7 @@ impl GameRenderer {
         if cube {
             flags |= vk::ImageCreateFlags::CUBE_COMPATIBLE;
         }
-        if !spec.view_formats.is_empty() {
+        if !spec.view_formats.is_empty() || samples != vk::SampleCountFlags::TYPE_1 {
             flags |= vk::ImageCreateFlags::MUTABLE_FORMAT | vk::ImageCreateFlags::EXTENDED_USAGE;
         }
         let mut usage =
@@ -302,7 +334,8 @@ impl GameRenderer {
             );
             Error::Unsupported
         })?;
-        if e.width > supported.max_extent.width
+        if !supported.sample_counts.contains(samples)
+            || e.width > supported.max_extent.width
             || e.height > supported.max_extent.height
             || e.depth > supported.max_extent.depth
             || spec.levels > supported.max_mip_levels
@@ -315,6 +348,13 @@ impl GameRenderer {
             return Err(Error::Unsupported);
         }
         let mut formats = spec.view_formats.to_vec();
+        if samples != vk::SampleCountFlags::TYPE_1
+            && aspect(spec.format) == vk::ImageAspectFlags::COLOR
+        {
+            formats.extend(compatible_texture_view_formats(spec.format));
+            formats.sort_by_key(|f| f.as_raw());
+            formats.dedup();
+        }
         if !formats.contains(&spec.format) {
             formats.push(spec.format);
         }
@@ -326,11 +366,11 @@ impl GameRenderer {
             .extent(e)
             .mip_levels(spec.levels)
             .array_layers(spec.layers)
-            .samples(vk::SampleCountFlags::TYPE_1)
+            .samples(samples)
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
-        if !spec.view_formats.is_empty() {
+        if !spec.view_formats.is_empty() || samples != vk::SampleCountFlags::TYPE_1 {
             info = info.push_next(&mut list);
         }
         let device = &self.logical.device;
@@ -397,6 +437,8 @@ impl GameRenderer {
             aspect: aspect(spec.format),
             usage,
             initialized: vec![vk::ImageAspectFlags::empty(); subresources],
+            generation: 0,
+            samples,
             view_formats: formats,
             kind: spec.kind,
             cube,
@@ -406,6 +448,7 @@ impl GameRenderer {
             .texture_allocated
             .fetch_add(requirements.size, std::sync::atomic::Ordering::AcqRel);
         self.graphics.images.insert(id, image);
+        self.note_texture_write(id)?;
         let command = self.begin_graphics().map_err(|error| {
             texture_failure(id, spec, "begin-image-layout-command", &[]);
             eprintln!("vk.texture_failure error={error:?}");

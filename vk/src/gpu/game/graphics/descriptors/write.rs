@@ -9,6 +9,7 @@ impl GameRenderer {
         let ResolvedDescriptors {
             buffers,
             images,
+            texels,
             buffer_keys,
             image_keys,
             sizes,
@@ -67,14 +68,16 @@ impl GameRenderer {
             {
                 end += 1;
             }
-            writes.push(
-                vk::WriteDescriptorSet::default()
-                    .dst_set(set)
-                    .dst_binding(binding)
-                    .dst_array_element(element)
-                    .descriptor_type(kind)
-                    .image_info(&images[start..end]),
-            );
+            let write = vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(binding)
+                .dst_array_element(element)
+                .descriptor_type(kind);
+            writes.push(if super::super::texel::is_texel(kind) {
+                write.texel_buffer_view(&texels[start..end])
+            } else {
+                write.image_info(&images[start..end])
+            });
             start = end;
         }
         unsafe { device.update_descriptor_sets(&writes, &[]) };

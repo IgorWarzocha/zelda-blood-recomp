@@ -19,7 +19,9 @@ impl GameRenderer {
                     .iter()
                     .find(|b| b.binding == bound.binding)
                     .map(|b| b.kind);
-                if kind == Some(vk::DescriptorType::SAMPLER) {
+                if kind == Some(vk::DescriptorType::SAMPLER)
+                    || kind.is_some_and(super::super::super::texel::is_texel)
+                {
                     continue;
                 }
                 let Some(view_id) = bound.view else {

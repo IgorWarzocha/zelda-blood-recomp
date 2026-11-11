@@ -17,10 +17,11 @@ pub(super) struct Binding {
     pub kind: vk::DescriptorType,
 }
 #[derive(Clone)]
-pub(super) struct Stage {
+pub(in crate::gpu::game) struct Stage {
     pub stage: vk::ShaderStageFlags,
     pub words: Arc<[u32]>,
     pub bindings: Vec<Binding>,
+    pub push_offset: u32,
 }
 #[derive(Clone)]
 pub(super) struct StagePlan {
@@ -28,20 +29,33 @@ pub(super) struct StagePlan {
     pub bindings: Vec<Binding>,
 }
 #[derive(Clone, Default)]
-pub(super) struct Plan {
+pub(in crate::gpu::game) struct Plan {
     pub stages: Vec<StagePlan>,
+    pub push_base: u32,
 }
 
-pub(super) struct Bound {
-    pub buffer: Buffer,
+pub(in crate::gpu::game) struct Bound {
+    pub(in crate::gpu::game) buffer: Buffer,
     resource: descriptor_heap::AddressRange,
     sampler: descriptor_heap::AddressRange,
-    roots: [u64; 4],
+    roots: [u64; 8],
+    push_base: u32,
+    root_count: usize,
 }
 impl Bound {
-    pub(super) unsafe fn bind(&self, heap: &descriptor_heap::Heap, command: vk::CommandBuffer) {
+    pub(in crate::gpu::game) unsafe fn bind(
+        &self,
+        heap: &descriptor_heap::Heap,
+        command: vk::CommandBuffer,
+    ) {
         unsafe {
-            heap.bind(command, self.resource, self.sampler, &self.roots);
+            heap.bind(
+                command,
+                self.resource,
+                self.sampler,
+                self.push_base,
+                &self.roots[..self.root_count],
+            );
         }
     }
 }
@@ -56,11 +70,11 @@ pub(super) fn push_offset(stage: vk::ShaderStageFlags) -> Result<u32, Error> {
     }
 }
 impl Stage {
-    pub(super) fn mappings(
+    pub(in crate::gpu::game) fn mappings(
         &self,
         props: &descriptor_heap::Properties,
     ) -> Result<Vec<descriptor_heap::Mapping>, Error> {
-        let offset = push_offset(self.stage)?;
+        let offset = self.push_offset;
         self.bindings
             .iter()
             .map(|b| descriptor_heap::Mapping::indirect(b.local, b.kind, offset, props))
@@ -68,17 +82,25 @@ impl Stage {
     }
 }
 impl Plan {
-    pub(super) fn new(stages: &[Stage]) -> Result<Self, Error> {
+    pub(in crate::gpu::game) fn new(stages: &[Stage]) -> Result<Self, Error> {
         Ok(Self {
             stages: stages
                 .iter()
                 .map(|stage| {
                     Ok(StagePlan {
-                        push_offset: push_offset(stage.stage)?,
+                        push_offset: stage.push_offset,
                         bindings: stage.bindings.clone(),
                     })
                 })
                 .collect::<Result<_, Error>>()?,
+            push_base: if stages
+                .iter()
+                .any(|s| s.push_offset >= super::super::native::NATIVE_HEAP_BASE)
+            {
+                super::super::native::NATIVE_HEAP_BASE
+            } else {
+                0
+            },
         })
     }
 }
@@ -97,6 +119,17 @@ pub(super) fn stages(spec: &GraphicsPipeline<'_>) -> Result<Vec<Stage>, Error> {
             )
         })
         .collect()
+}
+
+pub(in crate::gpu::game) fn native_stage(
+    stage: vk::ShaderStageFlags,
+    source: &[u32],
+    declared: impl Iterator<Item = (u32, vk::DescriptorType)>,
+) -> Result<Stage, Error> {
+    let mut lowered = canonical(stage, source, declared)?;
+    lowered.push_offset = super::super::native::NATIVE_HEAP_BASE
+        + super::super::native::stage_index(stage)? as u32 * 8;
+    Ok(lowered)
 }
 
 pub(super) fn canonical(
@@ -155,6 +188,13 @@ pub(super) fn canonical(
     }
     Ok(Stage {
         stage,
+        push_offset: match stage {
+            vk::ShaderStageFlags::COMPUTE => 0,
+            vk::ShaderStageFlags::TESSELLATION_CONTROL => 32,
+            vk::ShaderStageFlags::TESSELLATION_EVALUATION => 40,
+            vk::ShaderStageFlags::GEOMETRY => 48,
+            _ => push_offset(stage)?,
+        },
         words: words.into(),
         bindings: bindings
             .into_iter()

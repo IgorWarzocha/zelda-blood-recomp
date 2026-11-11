@@ -3,6 +3,7 @@ impl GraphicsCompiler {
     pub(super) fn validate_graphics(
         &self,
         spec: &GraphicsPipeline<'_>,
+        native: Option<super::super::super::native::NativePipelineOptions>,
     ) -> Result<(bool, bool, Vec<DescriptorBinding>), Error> {
         if self.is_faulted() {
             return Err(Error::Device);
@@ -36,12 +37,10 @@ impl GraphicsCompiler {
             Error::Unsupported,
             "SPIR-V DrawParameters requires enabled shaderDrawParameters"
         );
-        let limits = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_properties(self.physical)
-        }
-        .limits;
+        let limits = self.logical.limits;
+        let samples = super::super::super::native::sample_count(
+            native.map_or(1, |n| n.rasterization_samples),
+        )?;
         reject!(
             spec.colors
                 .iter()
@@ -50,7 +49,7 @@ impl GraphicsCompiler {
                 && spec.stencil_format == vk::Format::UNDEFINED
                 && !limits
                     .framebuffer_no_attachments_sample_counts
-                    .contains(vk::SampleCountFlags::TYPE_1),
+                    .contains(samples),
             Error::Unsupported,
             "attachmentless rendering requires native single-sample rasterization support"
         );
@@ -70,7 +69,7 @@ impl GraphicsCompiler {
             "vertex attribute count <= max_vertex_input_attributes"
         );
         reject!(
-            spec.topology == vk::PrimitiveTopology::PATCH_LIST,
+            spec.topology == vk::PrimitiveTopology::PATCH_LIST && native.is_none(),
             Error::Unsupported,
             "patch topology not supported"
         );
@@ -182,7 +181,13 @@ impl GraphicsCompiler {
                         | vk::ShaderStageFlags::FRAGMENT
                         | vk::ShaderStageFlags::MESH_EXT
                         | vk::ShaderStageFlags::TASK_EXT
-                ),
+                ) && !(native.is_some()
+                    && matches!(
+                        stage.stage,
+                        vk::ShaderStageFlags::GEOMETRY
+                            | vk::ShaderStageFlags::TESSELLATION_CONTROL
+                            | vk::ShaderStageFlags::TESSELLATION_EVALUATION
+                    )),
                 Error::Unsupported,
                 "shader stage supported"
             );
@@ -200,6 +205,29 @@ impl GraphicsCompiler {
         }
         let mesh = stages_seen.contains(vk::ShaderStageFlags::MESH_EXT);
         let task = stages_seen.contains(vk::ShaderStageFlags::TASK_EXT);
+        let tess = stages_seen.intersects(
+            vk::ShaderStageFlags::TESSELLATION_CONTROL
+                | vk::ShaderStageFlags::TESSELLATION_EVALUATION,
+        );
+        if let Some(options) = native {
+            reject!(
+                tess && (!stages_seen.contains(
+                    vk::ShaderStageFlags::TESSELLATION_CONTROL
+                        | vk::ShaderStageFlags::TESSELLATION_EVALUATION
+                ) || spec.topology != vk::PrimitiveTopology::PATCH_LIST
+                    || options.patch_control_points == 0
+                    || options.patch_control_points > limits.max_tessellation_patch_size),
+                Error::Pipeline,
+                "native tessellation requires both stages, patch topology and supported patch size"
+            );
+            reject!(
+                !tess
+                    && (options.patch_control_points != 0
+                        || spec.topology == vk::PrimitiveTopology::PATCH_LIST),
+                Error::Pipeline,
+                "patch state requires native tessellation stages"
+            );
+        }
         if mesh {
             reject!(
                 self.logical.mesh.is_none() || (task && !self.logical.task),
@@ -207,8 +235,12 @@ impl GraphicsCompiler {
                 "mesh/task stages require enabled mesh/task features"
             );
             reject!(
-                stages_seen.contains(vk::ShaderStageFlags::VERTEX)
-                    || !spec.vertex_attributes.is_empty()
+                stages_seen.intersects(
+                    vk::ShaderStageFlags::VERTEX
+                        | vk::ShaderStageFlags::GEOMETRY
+                        | vk::ShaderStageFlags::TESSELLATION_CONTROL
+                        | vk::ShaderStageFlags::TESSELLATION_EVALUATION
+                ) || !spec.vertex_attributes.is_empty()
                     || !spec.vertex_bindings.is_empty()
                     || spec.primitive_restart,
                 Error::Pipeline,

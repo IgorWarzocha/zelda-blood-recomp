@@ -153,6 +153,21 @@ impl GameRenderer {
                 if decl.kind == vk::DescriptorType::SAMPLER {
                     continue;
                 }
+                if matches!(
+                    decl.kind,
+                    vk::DescriptorType::UNIFORM_TEXEL_BUFFER
+                        | vk::DescriptorType::STORAGE_TEXEL_BUFFER
+                ) {
+                    let (buffer, _, _) = self
+                        .texel_buffer_range(view)
+                        .expect("validated texel descriptor");
+                    accesses.push(self.buffer_access(
+                        buffer,
+                        shader_stages(decl.stages),
+                        decl.kind == vk::DescriptorType::STORAGE_TEXEL_BUFFER,
+                    ));
+                    continue;
+                }
                 accesses.push(self.image_access(
                     view,
                     shader_stages(decl.stages),
@@ -174,7 +189,7 @@ impl GameRenderer {
     }
 }
 
-fn shader_stages(flags: vk::ShaderStageFlags) -> vk::PipelineStageFlags2 {
+pub(super) fn shader_stages(flags: vk::ShaderStageFlags) -> vk::PipelineStageFlags2 {
     let mut stages = vk::PipelineStageFlags2::NONE;
     for (shader, stage) in [
         (

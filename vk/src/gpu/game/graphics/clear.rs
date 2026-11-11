@@ -128,6 +128,7 @@ impl GameRenderer {
         }
         super::command::memory_barrier(&self.logical.device, command);
         self.finish_graphics()?;
+        self.note_texture_write(image_id)?;
         let image = self
             .graphics
             .images

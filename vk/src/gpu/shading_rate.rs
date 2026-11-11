@@ -8,6 +8,7 @@ pub(super) struct Capabilities {
     pub nontrivial_combiners: bool,
     pub texel: vk::Extent2D,
     pub rates: Vec<vk::Extent2D>,
+    pub rate_samples: Vec<(vk::Extent2D, vk::SampleCountFlags)>,
     pub shader_sample_mask: bool,
 }
 
@@ -36,7 +37,18 @@ impl Capabilities {
     /// Keep supported rates exact; otherwise choose the largest native fragment
     /// that tiles the requested fragment. Never merge coverage or skip work.
     /// This is a fidelity fallback, not exact invocation-frequency emulation.
-    pub(super) fn refine(&self, encoded: u32, sample_mask_full_rate: bool) -> Result<u32, Error> {
+    pub(super) fn supports(&self, rate: vk::Extent2D, samples: vk::SampleCountFlags) -> bool {
+        self.rate_samples
+            .iter()
+            .any(|(size, counts)| *size == rate && counts.contains(samples))
+    }
+
+    pub(super) fn refine_for(
+        &self,
+        encoded: u32,
+        sample_mask_full_rate: bool,
+        samples: vk::SampleCountFlags,
+    ) -> Result<u32, Error> {
         if encoded & !15 != 0 {
             return Err(Error::Unsupported);
         }
@@ -52,6 +64,7 @@ impl Capabilities {
                     && r.height <= requested.height
                     && requested.width % r.width == 0
                     && requested.height % r.height == 0
+                    && self.supports(*r, samples)
                     && (!sample_mask_full_rate || (r.width == 1 && r.height == 1))
             })
             .max_by_key(|r| (r.width * r.height, r.width.min(r.height), r.width))
@@ -125,6 +138,10 @@ pub(super) fn query(loaded: &Loaded, adapter: &Adapter) -> Option<Capabilities> 
         return None;
     }
     supported.truncate(count as usize);
+    let rate_samples: Vec<_> = supported
+        .iter()
+        .map(|r| (r.fragment_size, r.sample_counts))
+        .collect();
     let supported: Vec<_> = supported
         .into_iter()
         .filter(|r| r.sample_counts.contains(vk::SampleCountFlags::TYPE_1))
@@ -145,6 +162,7 @@ pub(super) fn query(loaded: &Loaded, adapter: &Adapter) -> Option<Capabilities> 
         nontrivial_combiners: rates.fragment_shading_rate_non_trivial_combiner_ops != 0,
         texel,
         rates: supported,
+        rate_samples,
         shader_sample_mask: rates.fragment_shading_rate_with_shader_sample_mask != 0,
     })
 }

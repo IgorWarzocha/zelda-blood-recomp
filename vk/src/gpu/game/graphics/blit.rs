@@ -24,6 +24,8 @@ impl GameRenderer {
         let si = self.graphics.images.get(&src.image).ok_or(Error::Missing)?;
         let di = self.graphics.images.get(&dst.image).ok_or(Error::Missing)?;
         if src.image == dst.image
+            || si.samples != vk::SampleCountFlags::TYPE_1
+            || di.samples != vk::SampleCountFlags::TYPE_1
             // ImageBlit array layers cannot encode an attachment Z slice.
             || src.depth_slice || dst.depth_slice
             || src.levels != 1
@@ -111,6 +113,7 @@ impl GameRenderer {
         }
         super::command::memory_barrier(&self.logical.device, command);
         self.finish_graphics()?;
+        self.note_texture_write(image_id)?;
         let image = self
             .graphics
             .images
