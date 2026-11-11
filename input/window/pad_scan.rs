@@ -55,8 +55,7 @@ pub fn scan(pad: &mut Pad) {
     if pad.raw != 0 {
         unsafe { SDL_CloseGamepad(pad.raw as *mut SDL_Gamepad) };
         pad.raw = 0;
-        pad.sensor_id = 0;
-        pad.sensor_ok = false;
+        super::pad_read::forget_sensors(pad);
         pad.labels = [PadFaceLabel::None; 4];
         eprintln!("input: gamepad disconnected");
     }

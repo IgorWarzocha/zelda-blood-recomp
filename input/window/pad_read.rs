@@ -12,9 +12,9 @@ use sdl3_sys::gamepad::{
     SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2,
     SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_SOUTH,
     SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_WEST, SDL_Gamepad, SDL_GamepadHasSensor,
-    SDL_GetGamepadAxis, SDL_GetGamepadButton, SDL_GetGamepadID, SDL_GetGamepadSensorData,
-    SDL_GetGamepadSensorDataRate, SDL_RumbleGamepad, SDL_RumbleGamepadTriggers,
-    SDL_SetGamepadSensorEnabled, SDL_UpdateGamepads,
+    SDL_GetGamepadAxis, SDL_GetGamepadButton, SDL_GetGamepadID, SDL_GetGamepadName,
+    SDL_GetGamepadSensorData, SDL_GetGamepadSensorDataRate, SDL_RumbleGamepad,
+    SDL_RumbleGamepadTriggers, SDL_SetGamepadSensorEnabled, SDL_UpdateGamepads,
 };
 use sdl3_sys::sensor::{SDL_SENSOR_ACCEL, SDL_SENSOR_GYRO};
 
@@ -26,6 +26,10 @@ use crate::map::{PAD_COUNT, PadId};
 
 const TRIGGER_ON: i32 = 16384;
 const RESCAN_MS: u64 = 1000;
+/// Identical gyro bits for longer than this mean the sensor has stopped.
+const GYRO_STILL_NS: u64 = 1_200_000_000;
+/// Minimum gap between sensor releases.
+const GYRO_REARM_GAP_NS: u64 = 3_000_000_000;
 
 pub fn read(pad: &mut Pad) -> Option<Physical> {
     ensure(pad);
@@ -78,6 +82,7 @@ pub fn sensors(pad: &mut Pad) -> Option<([f32; 3], [f32; 3])> {
     }
     unsafe { SDL_UpdateGamepads() };
     if !arm(pad) {
+        pad.gyro_same_since_ns = 0;
         return None;
     }
     let raw = pad.raw as *mut SDL_Gamepad;
@@ -87,7 +92,17 @@ pub fn sensors(pad: &mut Pad) -> Option<([f32; 3], [f32; 3])> {
         SDL_GetGamepadSensorData(raw, SDL_SENSOR_ACCEL, acc.as_mut_ptr(), 3)
             && SDL_GetGamepadSensorData(raw, SDL_SENSOR_GYRO, gyro.as_mut_ptr(), 3)
     };
+    watch_gyro(pad, ok.then_some(gyro));
     ok.then_some((acc, gyro))
+}
+
+pub(super) fn forget_sensors(pad: &mut Pad) {
+    pad.sensor_id = 0;
+    pad.sensor_ok = false;
+    pad.sensors_on = false;
+    pad.gyro_bits = [0; 3];
+    pad.gyro_same_since_ns = 0;
+    pad.gyro_rearm_at_ns = 0;
 }
 
 pub fn has_motion(pad: &Pad) -> bool {
@@ -116,10 +131,16 @@ fn axis_pair(
 fn arm(pad: &mut Pad) -> bool {
     let raw = pad.raw as *mut SDL_Gamepad;
     let id = unsafe { SDL_GetGamepadID(raw) }.0;
-    if id == pad.sensor_id {
+    if id == pad.sensor_id && pad.sensors_on {
         return pad.sensor_ok;
     }
+    if id != pad.sensor_id {
+        pad.gyro_bits = [0; 3];
+        pad.gyro_same_since_ns = 0;
+        pad.gyro_rearm_at_ns = 0;
+    }
     pad.sensor_id = id;
+    pad.sensors_on = true;
     unsafe { SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE.0, false) };
     pad.sensor_ok = unsafe {
         SDL_GamepadHasSensor(raw, SDL_SENSOR_GYRO)
@@ -137,6 +158,56 @@ fn arm(pad: &mut Pad) -> bool {
         );
     }
     pad.sensor_ok
+}
+
+/// Steam can leave a controller's motion sensors off after the window loses
+/// focus, while SDL still has them enabled. A live gyroscope does not repeat
+/// the same bits for long. Turn both sensors off so the next sample enables
+/// them again.
+fn watch_gyro(pad: &mut Pad, gyro: Option<[f32; 3]>) {
+    if !envset::boolean("MOTION") {
+        pad.gyro_same_since_ns = 0;
+        return;
+    }
+    let Some(gyro) = gyro else {
+        pad.gyro_same_since_ns = 0;
+        return;
+    };
+    let bits = gyro.map(f32::to_bits);
+    if bits != pad.gyro_bits {
+        pad.gyro_bits = bits;
+        pad.gyro_same_since_ns = 0;
+        return;
+    }
+    let now = clock::monotonic_ns();
+    if pad.gyro_same_since_ns == 0 {
+        pad.gyro_same_since_ns = now;
+        return;
+    }
+    if now.saturating_sub(pad.gyro_same_since_ns) > GYRO_STILL_NS && now >= pad.gyro_rearm_at_ns {
+        release_sensors(pad, now);
+    }
+}
+
+fn release_sensors(pad: &mut Pad, now: u64) {
+    let raw = pad.raw as *mut SDL_Gamepad;
+    unsafe {
+        SDL_SetGamepadSensorEnabled(raw, SDL_SENSOR_ACCEL, false);
+        SDL_SetGamepadSensorEnabled(raw, SDL_SENSOR_GYRO, false);
+    }
+    pad.sensors_on = false;
+    pad.sensor_ok = false;
+    pad.gyro_same_since_ns = 0;
+    pad.gyro_rearm_at_ns = now.saturating_add(GYRO_REARM_GAP_NS);
+    let name = super::log::c_string(unsafe { SDL_GetGamepadName(raw) });
+    let shown = if name.is_empty() {
+        "gamepad"
+    } else {
+        name.as_str()
+    };
+    eprintln!(
+        "input: \"{shown}\": its gyroscope stopped changing: motion sensors turned off and on again"
+    );
 }
 
 const BUTTONS: [(PadId, sdl3_sys::gamepad::SDL_GamepadButton); 18] = [
