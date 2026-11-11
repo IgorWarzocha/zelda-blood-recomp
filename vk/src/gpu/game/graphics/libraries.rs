@@ -361,7 +361,10 @@ impl GraphicsCompiler {
 
 impl super::super::GameRenderer {
     pub fn graphics_shader_parts_supported(&self) -> bool {
-        self.logical.native_graphics.is_some()
+        self.logical
+            .native_graphics
+            .as_ref()
+            .is_some_and(|n| n.diagnostic_gpl)
     }
 
     pub fn graphics_shader_part_count(&self) -> usize {

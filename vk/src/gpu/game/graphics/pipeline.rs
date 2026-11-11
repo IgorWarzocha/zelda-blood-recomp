@@ -203,11 +203,11 @@ impl GraphicsCompiler {
         let pre_raster = heap_stages
             .as_ref()
             .filter(|_| {
-                !self
+                self
                     .logical
                     .native_graphics
                     .as_ref()
-                    .is_some_and(|n| n.diagnostic_monolithic)
+                    .is_some_and(|n| n.diagnostic_gpl)
             })
             .map(|stages| {
                 self.pre_raster_library(
@@ -221,11 +221,11 @@ impl GraphicsCompiler {
         let fragment = heap_stages
             .as_ref()
             .filter(|_| {
-                !self
+                self
                     .logical
                     .native_graphics
                     .as_ref()
-                    .is_some_and(|n| n.diagnostic_monolithic)
+                    .is_some_and(|n| n.diagnostic_gpl)
             })
             .filter(|stages| {
                 stages

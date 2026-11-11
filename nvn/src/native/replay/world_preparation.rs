@@ -93,7 +93,7 @@ impl Executor {
         self.shaders.finish_preparation();
         self.prepare_archive_graphics(root, plan.source_artifacts())?;
         eprintln!(
-            "nvn: archive native preparation COMPLETE classified={}/{} native_compute_created={native_created} compute_candidates={compute} native_binding_deferred={deferred_native_bindings} graphics_shader_artifacts={graphics}; admitted native compute and graphics shader subsets retained; complete graphics PSOs link actual pass/vertex/output state, no default-state or Cartesian recipes",
+            "nvn: archive source classification COMPLETE classified={}/{} native_compute_created={native_created} compute_candidates={compute} native_binding_deferred={deferred_native_bindings} graphics_shader_artifacts={graphics}; admitted native compute retained; graphics-library capability/correctness gate reported separately, source artifacts are NOT whole-world native graphics readiness; actual complete captured PSOs prepare next",
             stats.completed, stats.total
         );
         Ok(())

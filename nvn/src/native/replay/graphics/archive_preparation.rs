@@ -90,7 +90,7 @@ impl Executor {
     ) -> Result<(), Error> {
         if !self.gpu.graphics_shader_parts_supported() {
             eprintln!(
-                "nvn: archive graphics shader parts unavailable: layout-independent heaps/GPL/dynamic raster capability absent; complete captured PSOs retain the monolithic path"
+                "nvn: archive native graphics libraries inactive (capability/correctness gate); source admission, archive native compute and actual complete captured PSO preparation remain enabled; whole-world graphics-native preparation NOT established"
             );
             return Ok(());
         }
