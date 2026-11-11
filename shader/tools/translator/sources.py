@@ -29,8 +29,8 @@ def verify_vendor(vendor: Path) -> None:
 
 def selected_patches(xlate: Path, defined_minmax: bool) -> list[Path]:
     patches = sorted((xlate / "patches").glob("*.patch"))
-    if len(patches) != 45 or not (xlate / "patches" / OPTIONAL_MINMAX).is_file():
-        raise RuntimeError("expected the 45 pinned translator patches")
+    if len(patches) != 46 or not (xlate / "patches" / OPTIONAL_MINMAX).is_file():
+        raise RuntimeError("expected the 46 pinned translator patches")
     return [path for path in patches if defined_minmax or path.name != OPTIONAL_MINMAX]
 
 
