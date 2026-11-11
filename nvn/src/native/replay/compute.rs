@@ -77,7 +77,7 @@ impl Executor {
         let mut transients = Vec::new();
         let result = (|| {
             timing.advance("buffer-descriptors");
-            let (bindings, written, fault_check) = self.descriptors(
+            let (bindings, written, mut fault_check) = self.descriptors(
                 runtime,
                 &shader,
                 &stage.control,
@@ -180,6 +180,17 @@ impl Executor {
             }
             let physical = self.audit.readback_start();
             self.validate_bindless_writes(&written)?;
+            self.snapshot_storage_fault_inputs(
+                runtime,
+                &shader,
+                &bindings,
+                &mut fault_check,
+                &mut transients,
+                id,
+                serial,
+                groups,
+                indirect,
+            )?;
             timing.advance("dispatch-record");
             let dispatched = if let Some(args) = indirect {
                 self.gpu

@@ -1,6 +1,8 @@
 //! Optional reflected roots are tested by the GPU, not declared executed by
 //! preflight. A command with unavailable alternatives checks its real miss latch
 //! before any outputs or completion callbacks can be published.
+mod capture;
+
 use super::{Error, Executor, Runtime};
 use shader::{CacheKey, Resource, Stage, TranslatedShader};
 use std::sync::Arc;
@@ -163,6 +165,7 @@ pub(super) struct Check {
     key: CacheKey,
     native_table: bool,
     context: Option<Arc<Context>>,
+    capture: Option<Arc<capture::Inputs>>,
 }
 
 pub(in crate::native) struct Readback<T> {
@@ -174,7 +177,16 @@ pub(in crate::native) type Submitted = Readback<vk::BufferReadbackTicket>;
 
 impl Recorded {
     pub(super) fn retained_bytes(&self) -> u64 {
-        self.checks.len() as u64 * FAULT_BYTES
+        self.checks
+            .iter()
+            .map(|check| {
+                FAULT_BYTES
+                    + check
+                        .capture
+                        .as_ref()
+                        .map_or(0, |inputs| inputs.bytes() * 2)
+            })
+            .sum()
     }
     pub(super) fn bind(self, batch: vk::SubmittedBatch) -> Result<Submitted, Error> {
         Ok(Readback {
@@ -192,15 +204,24 @@ impl Submitted {
     }
     pub(in crate::native) fn retained_bytes(&self) -> u64 {
         self.ticket.retained_bytes()
+            + self
+                .checks
+                .iter()
+                .filter_map(|check| check.capture.as_ref())
+                .map(|inputs| inputs.bytes())
+                .sum::<u64>()
     }
     pub(in crate::native) fn validate(&self, completed: &vk::Completed) -> Result<(), Error> {
         self.ticket
             .with_ranges(completed, |ranges| {
-                if ranges.len() != self.checks.len() {
+                if ranges.len() != self.checks.iter().map(Check::range_count).sum::<usize>() {
                     return Err(Error::Argument);
                 }
-                for (check, bytes) in self.checks.iter().zip(ranges) {
-                    check.validate(bytes)?;
+                let mut offset = 0;
+                for check in &self.checks {
+                    let end = offset + check.range_count();
+                    check.validate_ranges(&ranges[offset..end])?;
+                    offset = end;
                 }
                 Ok(())
             })
@@ -240,6 +261,7 @@ pub(super) fn check(
         key: shader.cache_key,
         native_table: shader.textures.iter().any(|r| r.native_table == 1),
         context: (!context.candidates.is_empty()).then(|| Arc::new(context)),
+        capture: None,
     }
 }
 
@@ -271,10 +293,13 @@ impl Executor {
         if runtime.replay_recording {
             let requests: Vec<_> = checks
                 .iter()
-                .map(|check| vk::BufferReadback {
-                    buffer: check.buffer,
-                    offset: 0,
-                    size: FAULT_BYTES,
+                .flat_map(|check| {
+                    std::iter::once(vk::BufferReadback {
+                        buffer: check.buffer,
+                        offset: 0,
+                        size: FAULT_BYTES,
+                    })
+                    .chain(check.capture.iter().flat_map(|inputs| inputs.requests()))
                 })
                 .collect();
             let ticket = self
@@ -320,6 +345,33 @@ impl Executor {
 }
 
 impl Check {
+    fn range_count(&self) -> usize {
+        1 + self.capture.as_ref().map_or(0, |inputs| inputs.count())
+    }
+
+    fn validate_ranges(&self, ranges: &[&[u8]]) -> Result<(), Error> {
+        let Some((latch, inputs)) = ranges.split_first() else {
+            return Err(Error::Argument);
+        };
+        match self.validate(latch) {
+            Err(error) => {
+                let Some(capture) = &self.capture else {
+                    return Err(error);
+                };
+                // A capture failure must never turn the original GPU fault
+                // into success or publish this command's outputs.
+                let saved = match capture.save_fault(&error, latch, inputs) {
+                    Ok(path) => format!("same-dispatch GPU inputs saved to {}", path.display()),
+                    Err(capture_error) => {
+                        format!("same-dispatch GPU input capture INCOMPLETE: {capture_error:?}")
+                    }
+                };
+                Err(error.context(saved))
+            }
+            Ok(()) => Ok(()),
+        }
+    }
+
     fn validate(&self, bytes: &[u8]) -> Result<(), Error> {
         if bytes.len() != FAULT_BYTES as usize {
             return Err(Error::Argument);

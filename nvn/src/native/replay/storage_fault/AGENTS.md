@@ -1,0 +1,2 @@
+- Keep selected input snapshots attached to the same dispatch's immutable verdict. Never substitute the first/last matching dispatch while another verdict is pending, recapture live CPU bytes at failure, or treat a failed save as a successful GPU operation.
+- Fault epoch counts count stage checks, not snapshot ranges. Budget both private GPU copies and readback staging; use existing physical-completion gates without publishing canonical bytes or adding a diagnostic per-dispatch wait.
