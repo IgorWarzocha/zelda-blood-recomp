@@ -3,7 +3,9 @@
 //! before any outputs or completion callbacks can be published.
 mod capture;
 mod native;
+mod scalars;
 pub(super) use native::NativeContext;
+pub(super) use scalars::capture_source_from_env;
 
 use super::{Error, Executor, Runtime};
 use shader::{CacheKey, Resource, Stage, TranslatedShader};
@@ -219,6 +221,7 @@ pub(super) struct Check {
     key: CacheKey,
     native_table: bool,
     direct_native: bool,
+    native_scalar_capture: bool,
     native_context: Option<Arc<NativeContext>>,
     context: Option<Arc<Context>>,
     capture: Option<Arc<capture::Inputs>>,
@@ -236,7 +239,7 @@ impl Recorded {
         self.checks
             .iter()
             .map(|check| {
-                FAULT_BYTES
+                check.fault_bytes()
                     + check
                         .capture
                         .as_ref()
@@ -318,6 +321,7 @@ pub(super) fn check(
         key: shader.cache_key,
         native_table: shader.textures.iter().any(|r| r.native_table == 1),
         direct_native: false,
+        native_scalar_capture: false,
         native_context: None,
         context: (!context.candidates.is_empty()).then(|| Arc::new(context)),
         capture: None,
@@ -330,6 +334,7 @@ pub(super) fn native_check(
     stage: Stage,
     identity: [u8; 32],
     context: NativeContext,
+    capture_scalars: bool,
 ) -> Check {
     Check {
         buffer,
@@ -338,6 +343,7 @@ pub(super) fn native_check(
         key: identity.into(),
         native_table: false,
         direct_native: true,
+        native_scalar_capture: capture_scalars,
         native_context: Some(Arc::new(context)),
         context: None,
         capture: None,
@@ -376,7 +382,7 @@ impl Executor {
                     std::iter::once(vk::BufferReadback {
                         buffer: check.buffer,
                         offset: check.offset,
-                        size: FAULT_BYTES,
+                        size: check.fault_bytes(),
                     })
                     .chain(check.capture.iter().flat_map(|inputs| inputs.requests()))
                 })
@@ -396,7 +402,7 @@ impl Executor {
             for check in checks {
                 let bytes = self
                     .gpu
-                    .download_range(check.buffer, check.offset, FAULT_BYTES)
+                    .download_range(check.buffer, check.offset, check.fault_bytes())
                     .map_err(Error::Renderer)?;
                 check.validate(&bytes)?;
             }
@@ -424,6 +430,14 @@ impl Executor {
 }
 
 impl Check {
+    fn fault_bytes(&self) -> u64 {
+        if self.native_scalar_capture {
+            ((shader::native::FAULT_WORDS + shader::native::FAULT_CAPTURE_WORDS) * 4) as u64
+        } else {
+            FAULT_BYTES
+        }
+    }
+
     fn range_count(&self) -> usize {
         1 + self.capture.as_ref().map_or(0, |inputs| inputs.count())
     }
@@ -452,7 +466,7 @@ impl Check {
     }
 
     fn validate(&self, bytes: &[u8]) -> Result<(), Error> {
-        if bytes.len() != FAULT_BYTES as usize {
+        if bytes.len() != self.fault_bytes() as usize {
             return Err(Error::Argument);
         }
         let words: [u32; 8] = std::array::from_fn(|word| {
@@ -474,8 +488,11 @@ impl Check {
             }
             if words[1] != 0 {
                 let address = u64::from(words[2]) | (u64::from(words[3]) << 32);
+                let scalar_snapshot = self
+                    .native_scalar_capture
+                    .then(|| scalars::decode(&bytes[FAULT_BYTES as usize..]));
                 return Err(Error::Unsupported(format!(
-                    "executed native Ampere access has no coherent resource: stage={:?} source={:?} misses={} first_address={address:#x} native_site=+{:#x} access={:#x} bytes={} fault_words={words:#x?} immutable_native_context={:#x?}; command outputs/completion not published",
+                    "executed native Ampere access has no coherent resource: stage={:?} source={:?} misses={} first_address={address:#x} native_site=+{:#x} access={:#x} bytes={} fault_words={words:#x?} first_fault_gpu_scalars={scalar_snapshot:#x?} immutable_native_context={:#x?}; command outputs/completion not published",
                     self.stage,
                     self.key,
                     words[1],

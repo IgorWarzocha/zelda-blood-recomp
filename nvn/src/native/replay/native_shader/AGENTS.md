@@ -4,3 +4,4 @@
 - Native texture and sampler directories are independent. Deduplicate actual handles, preserve source-word lookup keys and keep missing entries faulting on executed access.
 - TXQ has no TEX dimension operand. Admit its actual registered TIC type rather than filtering reserved instruction bits as a D1 declaration; the compiler validates query modes against that type.
 - Archive preparation covers source-independent compute only. Typed live graphics and dynamic roots still require actual binding facts; preparation counts are not rendering acceptance.
+- `ZELDA_NATIVE_FAULT_SOURCE` selects one exact compute-source identity for a GPU-written scalar tail on its existing first-fault record. Normal records retain eight words; selected records add the compiler-owned capture layout. Preserve the header cookie and ticket count, and never interpret a missing tail as successful evidence.

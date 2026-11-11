@@ -42,6 +42,7 @@ struct State {
     bytes: u64,
     physical_root: u64,
     fault_offset: u64,
+    fault_bytes: u64,
     expected_cookie: u32,
     root_words: Vec<u32>,
 }
@@ -146,6 +147,7 @@ impl NativeContext {
             bytes,
             physical_root,
             fault_offset,
+            fault_bytes: bytes - fault_offset,
             expected_cookie: Self::cookie(buffer),
             root_words: root.words().to_vec(),
         });

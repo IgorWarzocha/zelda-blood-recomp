@@ -114,6 +114,13 @@ impl Executor {
             caps.subgroup_size
         };
         specialization.cooperative_matrix = caps.cooperative_matrix;
+        specialization.fault_capture = self.native_fault_source == Some(identity);
+        if specialization.fault_capture && info.stage != n::Stage::Compute {
+            return Err(Error::Unsupported(
+                "selected native scalar capture requires a compute source".into(),
+            ));
+        }
+        let capture_scalars = specialization.fault_capture;
         let image_plan = self.native_image_plan(runtime, source, &analysis)?;
         specialization.images = image_plan.specializations.clone();
         specialization.samplers = image_plan.samplers.clone();
@@ -309,7 +316,15 @@ impl Executor {
             .0
         };
         let state_id = self.id()?;
-        let mut fault_words = [0; n::FAULT_WORDS];
+        let mut fault_words = vec![
+            0;
+            n::FAULT_WORDS
+                + if capture_scalars {
+                    n::FAULT_CAPTURE_WORDS
+                } else {
+                    0
+                }
+        ];
         fault_words[0] = 1;
         fault_words[7] = storage_fault::NativeContext::cookie(state_id);
         let fault_offset = append_state(&mut arena, &bytes(fault_words))?.0;
@@ -372,6 +387,7 @@ impl Executor {
                 portable_stage(info.stage),
                 source.identity(),
                 fault_context,
+                capture_scalars,
             ),
             driver,
         })
