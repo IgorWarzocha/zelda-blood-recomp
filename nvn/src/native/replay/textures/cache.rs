@@ -13,6 +13,7 @@ pub(in crate::native::replay) struct TextureCache {
     pub(in crate::native::replay) gpu_bytes: u64,
     pub(in crate::native::replay) canonical_bytes: u64,
     gpu_budget: u64,
+    gpu_budget_initialized: bool,
     canonical_budget: u64,
     last_pressure: Option<std::time::Instant>,
     last_heap_release: Option<std::time::Instant>,
@@ -134,7 +135,8 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
     ) -> Result<(), Error> {
-        if self.texture_cache.gpu_budget == 0 {
+        if !self.texture_cache.gpu_budget_initialized {
+            self.texture_cache.gpu_budget_initialized = true;
             self.texture_cache.gpu_budget = self.gpu.texture_cache_budget_bytes();
             self.texture_cache.canonical_budget = CANONICAL_BUDGET;
             eprintln!(
@@ -147,7 +149,16 @@ impl Executor {
             self.release_texture_heap("first-live-resource-after-preparation");
         }
         self.update_texture_memory_budget();
-        let budget = self.texture_cache.gpu_budget;
+        let budget = self.gpu.texture_cache_budget_bytes();
+        if self.texture_cache.gpu_budget.abs_diff(budget) >= 64 * 1024 * 1024 {
+            eprintln!(
+                "nvn: native texture residency budget adjusted previous={} current={budget} logical_bytes={} physical_bytes={}; actual device heap headroom, CPU shadow budget independent",
+                self.texture_cache.gpu_budget,
+                self.texture_cache.gpu_bytes,
+                self.gpu.allocated_texture_bytes(),
+            );
+        }
+        self.texture_cache.gpu_budget = budget;
         let canonical_before = self.texture_cache.canonical_bytes;
         // RAM and VRAM are independent ownership budgets. A CPU shadow deficit
         // must never enter native-image retirement: doing so emptied VRAM while
