@@ -34,6 +34,15 @@ pub struct NativePipelineOptions {
     pub rasterization_samples: u32,
 }
 
+/// Borrowed immutable recipes; the preparation call joins all workers before
+/// returning, while installed Vulkan objects remain owned by the renderer.
+pub struct NativeComputePreparation<'a> {
+    pub id: u64,
+    pub spirv: &'a [u32],
+    pub bindings: &'a [graphics::DescriptorBinding],
+    pub options: NativePipelineOptions,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct NativeCapabilities {
     pub buffer_device_address: bool,

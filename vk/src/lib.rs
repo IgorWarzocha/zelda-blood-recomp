@@ -28,9 +28,9 @@ pub use gpu::{
     BufferBinding, BufferPublication, BufferReadback, BufferReadbackTicket, BufferUpload,
     Completed, CompletionWaiter, ComputeBinding, ComputeBindingKind, ComputeCaps, CounterClock,
     CounterCommand, CounterResult, GameRenderer, NATIVE_ROOT_BYTES, NativeBufferUse,
-    NativeCapabilities, NativePipelineOptions, NativeRoots, PresentOutcome, PresentOverlay,
-    PresentTimings, PresentUnavailable, Recorded, RecordedBufferReadback, RecordedCounters,
-    Submitted, SubmittedBatch, SubmittedCounters,
+    NativeCapabilities, NativeComputePreparation, NativePipelineOptions, NativeRoots,
+    PresentOutcome, PresentOverlay, PresentTimings, PresentUnavailable, Recorded,
+    RecordedBufferReadback, RecordedCounters, Submitted, SubmittedBatch, SubmittedCounters,
 };
 pub use ids::{CompletionFence, GuestTicket};
 pub use image::{

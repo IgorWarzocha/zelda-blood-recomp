@@ -2,7 +2,100 @@
 use super::*;
 use crate::gpu::game::{buffer_pool::Kind, pipeline::Program};
 
+pub(super) fn create_program(
+    logical: &crate::gpu::logical::Logical,
+    cache: &crate::gpu::pipeline_cache::PipelineCache,
+    words: &[u32],
+    bindings: &[graphics::DescriptorBinding],
+    options: NativePipelineOptions,
+) -> Result<Program, Error> {
+    validate_hardware(
+        words,
+        vk::ShaderStageFlags::COMPUTE,
+        options,
+        logical.cooperative_matrix,
+    )?;
+    if !logical.buffer_device_address
+        || logical.limits.max_push_constants_size < NATIVE_ROOT_BYTES
+        || options.patch_control_points != 0
+        || options.rasterization_samples > 1
+        || !vk::ShaderStageFlags::COMPUTE.contains(options.subgroup32)
+        || !logical
+            .native_subgroup32_stages
+            .contains(options.subgroup32)
+    {
+        return Err(Error::Unsupported);
+    }
+    if bindings
+        .iter()
+        .any(|b| b.stages != vk::ShaderStageFlags::COMPUTE)
+    {
+        return Err(Error::Pipeline);
+    }
+    let native = logical.native_graphics.as_ref().filter(|n| {
+        !bindings.is_empty()
+            && !n.diagnostic_sets
+            && n.heap.properties.max_push_data >= NATIVE_HEAP_END
+    });
+    let stage = native
+        .map(|_| {
+            graphics::heap::native_stage(
+                vk::ShaderStageFlags::COMPUTE,
+                words,
+                bindings.iter().map(|b| (b.binding, b.kind)),
+            )
+        })
+        .transpose()?;
+    if !bindings.is_empty() && native.is_none() {
+        static FALLBACK: std::sync::Once = std::sync::Once::new();
+        FALLBACK.call_once(|| eprintln!("vk.native_compute: descriptor-set capability path; descriptor heap with 128 push-data bytes unavailable/diagnostically disabled; direct SPIR-V and resident BDA roots retained"));
+    }
+    Program::create_native(
+        &logical.device,
+        cache,
+        words,
+        bindings,
+        options,
+        stage.as_ref(),
+        native.map(|n| &n.heap.properties),
+    )
+}
+
 impl GameRenderer {
+    /// Compile immutable native jobs with independent worker caches. Only the
+    /// owner installs IDs and calls progress; all jobs are joined on return.
+    pub fn install_native_compute_preparation(
+        &mut self,
+        jobs: &[NativeComputePreparation<'_>],
+        mut progress: impl FnMut(&mut Self, u64, usize, usize) -> bool,
+    ) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        let mut ids = std::collections::HashSet::with_capacity(jobs.len());
+        for job in jobs {
+            if self.programs.contains_key(&job.id) || !ids.insert(job.id) {
+                return Err(Error::Phase);
+            }
+        }
+        let logical = self.logical.clone();
+        crate::gpu::game::pipeline_preparation::run(
+            self,
+            "native-compute",
+            jobs.len(),
+            |index, cache| {
+                let job = &jobs[index];
+                create_program(&logical, cache, job.spirv, job.bindings, job.options)
+            },
+            |owner, index, program, ready, total| {
+                let id = jobs[index].id;
+                owner.programs.insert(id, program);
+                progress(owner, id, ready, total)
+            },
+            |program, device| program.destroy(device),
+        )
+    }
+
     pub(super) fn install_direct_compute(
         &mut self,
         id: u64,
@@ -16,56 +109,12 @@ impl GameRenderer {
         if self.programs.contains_key(&id) {
             return Err(Error::Phase);
         }
-        validate_hardware(
-            words,
-            vk::ShaderStageFlags::COMPUTE,
-            options,
-            self.logical.cooperative_matrix,
-        )?;
-        if !self.logical.buffer_device_address
-            || self.adapter.limits.max_push_constants_size < NATIVE_ROOT_BYTES
-            || options.patch_control_points != 0
-            || options.rasterization_samples > 1
-            || !vk::ShaderStageFlags::COMPUTE.contains(options.subgroup32)
-            || !self
-                .logical
-                .native_subgroup32_stages
-                .contains(options.subgroup32)
-        {
-            return Err(Error::Unsupported);
-        }
-        if bindings
-            .iter()
-            .any(|b| b.stages != vk::ShaderStageFlags::COMPUTE)
-        {
-            return Err(Error::Pipeline);
-        }
-        let native = self.logical.native_graphics.as_ref().filter(|n| {
-            !bindings.is_empty()
-                && !n.diagnostic_sets
-                && n.heap.properties.max_push_data >= NATIVE_HEAP_END
-        });
-        let stage = native
-            .map(|_| {
-                graphics::heap::native_stage(
-                    vk::ShaderStageFlags::COMPUTE,
-                    words,
-                    bindings.iter().map(|b| (b.binding, b.kind)),
-                )
-            })
-            .transpose()?;
-        if !bindings.is_empty() && native.is_none() {
-            static FALLBACK: std::sync::Once = std::sync::Once::new();
-            FALLBACK.call_once(|| eprintln!("vk.native_compute: descriptor-set capability path; descriptor heap with 128 push-data bytes unavailable/diagnostically disabled; direct SPIR-V and resident BDA roots retained"));
-        }
-        let program = Program::create_native(
-            &self.logical.device,
+        let program = create_program(
+            &self.logical,
             &self.logical.pipeline_cache,
             words,
             bindings,
             options,
-            stage.as_ref(),
-            native.map(|n| &n.heap.properties),
         )?;
         self.programs.insert(id, program);
         Ok(())
