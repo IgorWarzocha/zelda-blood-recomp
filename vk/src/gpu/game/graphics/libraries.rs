@@ -248,7 +248,12 @@ impl GraphicsCompiler {
                     vk::GraphicsPipelineLibraryFlagsEXT::PRE_RASTERIZATION_SHADERS
                 });
             let mut rendering = vk::PipelineRenderingCreateInfo::default();
-            let mut flags = vk::PipelineCreateFlags::LIBRARY_KHR;
+            // Keep both the real native shader subset and its optimizer input.
+            // The executable link must resolve the stage/input/output interface:
+            // the same game renders through heap-monolithic but not fast GPL.
+            // This uses the existing library/cache, not a second SPIR-V store.
+            let mut flags = vk::PipelineCreateFlags::LIBRARY_KHR
+                | vk::PipelineCreateFlags::RETAIN_LINK_TIME_OPTIMIZATION_INFO_EXT;
             let mut rate = vk::PipelineFragmentShadingRateStateCreateInfoKHR::default()
                 .fragment_size(vk::Extent2D {
                     width: 1,
@@ -314,7 +319,7 @@ impl GraphicsCompiler {
             }
         }
         eprintln!(
-            "vk.shader_part native-{:?} stages={} words={} elapsed_ms={} success={}; native shader subset only, not an executable PSO or frame",
+            "vk.shader_part native-{:?} stages={} words={} elapsed_ms={} success={}; native subset plus retained link optimizer input, not an executable PSO or frame",
             key.part,
             key.stages.len(),
             key.stages.iter().map(|s| s.words.len()).sum::<usize>(),

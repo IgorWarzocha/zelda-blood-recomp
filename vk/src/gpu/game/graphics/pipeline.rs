@@ -461,6 +461,14 @@ impl GraphicsCompiler {
                     .vertex_input_state(&vertex)
                     .input_assembly_state(&assembly);
             }
+            if pre_raster.is_some() {
+                // Actual same-binary movie isolation proved the heap ABI works
+                // and the fast-linked GPL path does not. Resolve the compiled
+                // subsets against actual vertex/fragment-output state here.
+                // First-use link work remains real and visible; known complete
+                // recipes still link ahead of guest execution as before.
+                info.flags |= vk::PipelineCreateFlags::LINK_TIME_OPTIMIZATION_EXT;
+            }
             let mut flags2 = vk::PipelineCreateFlags2CreateInfoKHR::default().flags(
                 vk::PipelineCreateFlags2KHR::from_raw(
                     u64::from(info.flags.as_raw()) | crate::gpu::descriptor_heap::PIPELINE_FLAG,
