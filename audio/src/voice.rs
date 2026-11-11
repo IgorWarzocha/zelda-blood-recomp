@@ -45,12 +45,33 @@ pub fn render(
     let channels = voice.input.channel_count as usize;
     let mut fraction = voice.fraction;
     let reads = pcm_reads::Reads::capture(voice, memory, walk, frames, fraction, advance)?;
+    let mut adpcm_reads = if voice.input.sample_format == SampleFormat::Adpcm as u8 {
+        adpcm::Reads::for_tick(voice.input.id, voice.input.sample_rate, output_rate, frames)
+    } else {
+        adpcm::Reads::default()
+    };
     for frame in 0..frames {
-        let mut next = walk;
-        step(&mut next, voice);
         for channel in 0..channels.min(VOICE_CHANNELS) {
-            let first = sample_at(&mut walk, voice, memory, channel, reads.as_ref())?;
-            let second = sample_at(&mut next, voice, memory, channel, reads.as_ref())?;
+            let first = sample_at(
+                &mut walk,
+                voice,
+                memory,
+                channel,
+                reads.as_ref(),
+                &mut adpcm_reads,
+            )?;
+            // Decode the current sample before carrying history into another
+            // buffer for interpolation. ADPCM's next buffer depends on it.
+            let mut next = walk;
+            step(&mut next, voice);
+            let second = sample_at(
+                &mut next,
+                voice,
+                memory,
+                channel,
+                reads.as_ref(),
+                &mut adpcm_reads,
+            )?;
             let mixed = f64::from(first) + (f64::from(second) - f64::from(first)) * fraction;
             out[channel][frame] = mixed as f32;
         }
@@ -63,6 +84,7 @@ pub fn render(
     voice.adpcm.history = [walk.cursor.h1, walk.cursor.h2];
     voice.adpcm.buffer = walk.cursor.buffer;
     voice.adpcm.at = walk.cursor.at;
+    adpcm_reads.finish_capture();
     Ok(())
 }
 
@@ -90,6 +112,7 @@ fn sample_at(
     memory: &GuestMemory,
     channel: usize,
     reads: Option<&pcm_reads::Reads>,
+    adpcm_reads: &mut adpcm::Reads,
 ) -> Result<f32, Error> {
     if walk.ended || walk.index >= 4 || !walk.valid[walk.index] {
         return Ok(0.0);
@@ -109,6 +132,7 @@ fn sample_at(
             memory,
             index,
             voice.input.extra_address,
+            adpcm_reads,
         );
     }
     let Some((address, bytes)) = pcm_address(walk, voice, channel)? else {

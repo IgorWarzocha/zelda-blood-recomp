@@ -1,0 +1,277 @@
+//! Backing admission, alias transitions and native CPU source observation.
+use super::*;
+
+impl Executor {
+    pub(in crate::native::replay::textures) fn prepare_texture_residency(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+        size: u64,
+    ) -> Result<(), Error> {
+        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        // Exact native aliases retain one image owner; incompatible layouts
+        // still consume canonical bytes, never a guessed image conversion.
+        let spans = runtime.gpu_spans(texture.storage, size)?;
+        runtime.counter_span_dependency(&spans)?;
+        let owners: Vec<_> = self
+            .texture_residents
+            .iter()
+            .copied()
+            .filter(|&owner| owner != serial)
+            .collect();
+        for owner in owners {
+            let r = self.textures[&owner].resident.as_ref().unwrap();
+            if spans.iter().any(|s| span_overlaps(s, &r.backing)) {
+                if self.adopt_texture_alias(runtime, serial, owner, &spans)? {
+                    continue;
+                }
+                self.materialize_texture(runtime, owner)?;
+                self.textures.get_mut(&owner).unwrap().resident = None;
+                self.texture_residents.remove(&owner);
+            }
+        }
+        if let Some(r) = self.textures.get(&serial).and_then(|t| t.resident.as_ref()) {
+            if spans.len() != 1
+                || spans[0].serial != r.backing.serial
+                || spans[0].offset != r.backing.offset
+                || spans[0].size != r.backing.size
+            {
+                // Mapping changes must materialize before retiring old backing.
+                // The lifecycle hook owns this invariant, not a guessed upload.
+                if !r.dirty.is_empty() {
+                    return Err(Error::Unsupported(
+                        "dirty texture backing changed before visibility".into(),
+                    ));
+                }
+                self.textures.get_mut(&serial).unwrap().resident = None;
+                self.texture_residents.remove(&serial);
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::native::replay::textures) fn refresh_mapped_owner(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+    ) -> Result<(), Error> {
+        let mut timing = crate::native::replay::phase_profile::Span::begin(
+            "texture-cpu-refresh",
+            "source-observation",
+        );
+        self.sync_source_observation(runtime);
+        let Some(resident) = self.textures.get(&serial).and_then(|t| t.resident.as_ref()) else {
+            return Ok(());
+        };
+        let Some(stamp) = resident.cpu_stamp.clone() else {
+            return Ok(());
+        };
+        let address = resident.backing.cpu_address.ok_or(Error::Argument)?;
+        let size = resident.backing.size;
+        timing.resource(serial, size);
+        let unsnapshotted = resident.unsnapshotted;
+        let pending_writes = resident.pending_writes.clone();
+        let progress = self.textures[&serial].progress.clone();
+        let shadow = self.textures[&serial].shadow.clone();
+        timing.advance("cpu-write-watch");
+        let mut memory = runtime.memory.lock().map_err(|_| Error::Argument)?;
+        if memory
+            .cpu_write_unchanged_observed(&stamp, &mut self.source_observation)
+            .map_err(|_| Error::Argument)?
+        {
+            return Ok(());
+        }
+        // Page observations include neighbour/equal stores. Only declared GPU
+        // texel bytes are conflicting; other CPU bytes need a source refresh.
+        let next_stamp = memory
+            .cpu_write_stamp_observed(
+                ::memory::GuestAddr::new(address),
+                size,
+                &mut self.source_observation,
+            )
+            .map_err(|_| Error::Argument)?
+            .ok_or(Error::Argument)?;
+        drop(memory);
+        timing.advance("pending-coverage");
+        let coverage = self.texture_write_coverage(runtime, serial, &pending_writes)?;
+        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let baseline = shadow.lock().map_err(|_| Error::Argument)?;
+        timing.advance("canonical-read");
+        let current = runtime.gpu_read(
+            texture.storage,
+            usize::try_from(size).map_err(|_| Error::Argument)?,
+        )?;
+        timing.advance("conflict-detection");
+        if current.len() != baseline.bytes.len() {
+            return Err(Error::Argument);
+        }
+        let changed = current != baseline.bytes;
+        let pending = progress.pending() || unsnapshotted;
+        let conflict = changed
+            && pending
+            && (progress.conflicts(&baseline.bytes, &current)?
+                || coverage
+                    .iter()
+                    .any(|r| baseline.bytes[r.clone()] != current[r.clone()]));
+        drop(baseline);
+        timing.advance("source-transition");
+        if conflict {
+            return Err(Error::ConcurrentWrite {
+                address,
+                size: size as usize,
+            });
+        }
+        if changed {
+            if pending {
+                // This is a real CPU-source consumer, not an ordinary GPU
+                // barrier. Preserve independent CPU bytes, finish its known
+                // image owner, then upload the merged source before GPU reuse.
+                eager(
+                    64,
+                    "independent CPU texture changes require a source refresh at this consumer",
+                );
+                self.materialize_texture(runtime, serial)?;
+            }
+            let texture = self.textures.get_mut(&serial).unwrap();
+            texture.resident = None;
+            texture.source = None;
+            self.texture_residents.remove(&serial);
+            runtime.track_resident_texture(serial, None)?;
+        } else {
+            self.textures
+                .get_mut(&serial)
+                .unwrap()
+                .resident
+                .as_mut()
+                .unwrap()
+                .cpu_stamp = Some(next_stamp);
+        }
+        Ok(())
+    }
+
+    /// Completed canonical owners need not retain a duplicate CPU baseline.
+    /// Keep the native allocation, and preserve reuse only with a fresh source
+    /// proof. Dirty/unpublished owners must keep their conflict baseline.
+    pub(in crate::native::replay::textures) fn release_published_texture_owner(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+    ) -> Result<bool, Error> {
+        let texture = &self.textures[&serial];
+        if texture.progress.pending() || texture.resident.as_ref().is_some_and(|r| r.unsnapshotted)
+        {
+            return Ok(false);
+        }
+        self.begin_source_observation(runtime);
+        self.refresh_mapped_owner(runtime, serial)?;
+        if let Some(resident) = self.textures[&serial].resident.as_ref() {
+            let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+            let version = runtime.texture_source_version(
+                resident.backing.serial,
+                resident.backing.offset,
+                resident.backing.size,
+            )?;
+            // refresh_mapped_owner either validated the published baseline or
+            // invalidated residency/source after independent CPU changes. Only
+            // the former can promote this already-native image to source reuse.
+            let mut proof =
+                source::Proof::published(resident.backing, version, resident.cpu_stamp.clone());
+            let current = runtime.gpu_read(
+                texture.storage,
+                usize::try_from(resident.backing.size).map_err(|_| Error::Argument)?,
+            )?;
+            let unchanged = match proof.as_ref().and_then(|p| p.stamp.as_ref()) {
+                Some(stamp) => runtime
+                    .memory
+                    .lock()
+                    .map_err(|_| Error::Argument)?
+                    .cpu_write_unchanged(stamp)
+                    .map_err(|_| Error::Argument)?,
+                None => true,
+            };
+            if current
+                != self.textures[&serial]
+                    .shadow
+                    .lock()
+                    .map_err(|_| Error::Argument)?
+                    .bytes
+                || !unchanged
+            {
+                // No pending GPU write needs this baseline. Keep the image
+                // allocation but require a real source upload on its next use.
+                proof = None;
+            }
+            runtime.track_resident_texture(serial, None)?;
+            let texture = self.textures.get_mut(&serial).unwrap();
+            texture.resident = None;
+            texture.source = proof;
+            self.texture_residents.remove(&serial);
+        }
+        Ok(true)
+    }
+
+    pub(in crate::native::replay::textures) fn stage_texture_residency(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+        size: u64,
+    ) -> Result<(), Error> {
+        if self.textures[&serial].resident.is_some() {
+            return Ok(());
+        }
+        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let spans = runtime.gpu_spans(texture.storage, size)?;
+        let [span] = spans.as_slice() else {
+            eager(1, "noncontiguous backing");
+            return Ok(());
+        };
+        if self.audit.enabled() {
+            eager(32, "ordered audit readbacks enabled");
+            return Ok(());
+        }
+        let cpu_stamp = if span.cpu_address.is_some() {
+            let stamp = self.textures[&serial]
+                .source
+                .as_ref()
+                .and_then(|p| p.stamp.clone());
+            if stamp.is_none() {
+                eager(4, "native CPU source observation unavailable");
+                return Ok(());
+            }
+            stamp
+        } else {
+            None
+        };
+        // A previously prepared overlapping texture makes ownership ambiguous
+        // within a single draw/dispatch (before either writer is reported).
+        for &other in &self.operation_textures {
+            if other == serial {
+                continue;
+            }
+            let Some(other) = runtime.textures.get(&other) else {
+                continue;
+            };
+            let Ok(other_layout) = layout::layout(&other.desc) else {
+                continue;
+            };
+            let Ok(other_spans) = runtime.gpu_spans(other.storage, other_layout.size) else {
+                continue;
+            };
+            if other_spans.iter().any(|s| span_overlaps(s, span)) {
+                eager(16, "overlapping image ownership");
+                return Ok(());
+            }
+        }
+        self.textures.get_mut(&serial).unwrap().resident = Some(Resident {
+            backing: *span,
+            dirty: Vec::new(),
+            pending_writes: Vec::new(),
+            _dirty_lease: Default::default(),
+            unsnapshotted: false,
+            force_snapshot: false,
+            cpu_stamp,
+        });
+        self.texture_residents.insert(serial);
+        Ok(())
+    }
+}

@@ -22,10 +22,15 @@ pub enum ServiceError {
     TranslatorUnavailable,
     /// The translator rejected the program, or this key already failed.
     TranslationFailed(String),
+    /// Valid archive source whose translation needs actual binding/material facts.
+    RuntimeSpecializationRequired(String),
     /// Translator output or a cached pair did not match the request.
     MalformedOutput,
     /// A cached shader's stage or geometry contract does not match this request.
     CacheConflict,
+    /// A known source dependency is missing/corrupt, or could not be persisted.
+    /// Preparation must not report ready after this error.
+    PreparationFailed(String),
 }
 
 /// Background get. A failed translation is [`ServiceError::TranslationFailed`].

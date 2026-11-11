@@ -210,6 +210,10 @@ pub(crate) const OVERRIDES: &[HostEntry] = &[
         function: npad::vibration_mounted,
     },
     HostEntry {
+        name: "_ZN2nn3hid29IsOunceVibrationDeviceMountedERKNS0_21VibrationDeviceHandleE",
+        function: npad::ounce_vibration_mounted,
+    },
+    HostEntry {
         name: "_ZN2nn3hid6detail20IsVibrationPermittedEPb",
         function: npad::vibration_permitted,
     },

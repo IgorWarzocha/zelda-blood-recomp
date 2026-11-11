@@ -33,11 +33,12 @@ impl ReplayWork {
                 } => self
                     .runtime
                     .execute_replay(self.queue, *sequence, commands, self.job.modes),
-                Kind::Present(present) => self
-                    .runtime
-                    .perform_present(present)
-                    .map(|_| ReplayProgress::Complete),
+                Kind::Present(present) => self.runtime.perform_present(present),
             }?;
+            self.job.blocked = match progress {
+                ReplayProgress::Blocked(epoch) => Some(epoch),
+                _ => None,
+            };
             self.runtime.submit_replay_prefix(&progress)?;
             Ok(progress)
         }));
@@ -108,6 +109,12 @@ impl Runtime {
         name: &str,
         cpu: &cpu::Cpu,
     ) -> Result<Option<ReplayEpoch>, Error> {
+        if name == "nvnMemoryPoolInitialize"
+            && self.experiment_c_texture_fence_policy()
+            && matches!(self.pool_info(cpu.x[0]), Err(Error::Object(_)))
+        {
+            return Ok(None);
+        }
         if name == "nvnTextureInitialize" {
             let pointer = cpu.x[1].checked_add(80).ok_or(Error::Argument)?;
             let packaged = u64::from_le_bytes(self.read(pointer, 8)?.try_into().unwrap());
@@ -279,7 +286,7 @@ impl Runtime {
             return Err(error);
         }
         let renderer = self.renderer.as_mut().ok_or(Error::Argument)?;
-        let (token, waiter, writes, images, counters, events, canonical) =
+        let (token, waiter, writes, images, faults, counters, events, canonical) =
             renderer.submitted_replay();
         if counters
             .as_ref()
@@ -292,13 +299,14 @@ impl Runtime {
             .iter()
             .map(|image| image.retained_bytes())
             .chain(writes.iter().map(|buffer| buffer.retained_bytes()))
+            .chain(faults.iter().map(|fault| fault.retained_bytes()))
             .fold(0, u64::saturating_add);
         self.asynchronous.submitted_bytes = self
             .asynchronous
             .submitted_bytes
             .saturating_add(retained_bytes);
-        let present = matches!(job.kind, Kind::Present(_));
         let complete = matches!(progress, ReplayProgress::Complete);
+        let present = complete && matches!(job.kind, Kind::Present(_));
         let yielded = matches!(progress, ReplayProgress::Yielded);
         let job = if complete {
             Some(job)
@@ -320,6 +328,7 @@ impl Runtime {
                 waiter,
                 writes,
                 images,
+                faults,
                 counters,
                 events,
                 presentation: runtime.asynchronous.present_result.take(),

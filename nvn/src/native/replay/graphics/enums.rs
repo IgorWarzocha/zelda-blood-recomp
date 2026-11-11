@@ -69,7 +69,7 @@ pub(super) fn blend_op(value: u64) -> Result<v::BlendOp, Error> {
 }
 pub(super) fn index(kind: i32) -> Result<(v::IndexType, u64), Error> {
     Ok(match kind {
-        0 => (v::IndexType::UINT16, 1),
+        0 => (v::IndexType::UINT8_EXT, 1),
         1 => (v::IndexType::UINT16, 2),
         2 => (v::IndexType::UINT32, 4),
         _ => return Err(Error::Unsupported(format!("NVN index format {kind}"))),

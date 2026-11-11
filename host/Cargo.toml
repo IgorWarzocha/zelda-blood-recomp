@@ -21,3 +21,4 @@ memory = { path = "../memory" }
 nvn = { path = "../nvn" }
 player = { path = "../player" }
 rt-module = { path = "../rt-module" }
+shader = { path = "../shader" }

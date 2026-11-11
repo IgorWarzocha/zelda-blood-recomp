@@ -6,8 +6,11 @@
 #![deny(unsafe_code)]
 
 mod adpcm;
+#[cfg(feature = "adpcm-perf")]
+pub use adpcm::perf::benchmark as benchmark_adpcm_capture;
 pub mod audren;
 mod av1_decode;
+mod av1_worker;
 mod clock;
 pub mod codec;
 mod codec_flow;

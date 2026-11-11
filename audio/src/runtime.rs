@@ -1,5 +1,6 @@
 //! Owned audren render thread. The service supplies its real kernel event signal.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -12,11 +13,53 @@ struct State {
     renderer: Renderer,
     closing: bool,
     failure: Option<Error>,
+    updates: u64,
+    last_update: Instant,
+    update_max: Duration,
 }
 
 struct Shared {
     state: Mutex<State>,
     wake: Condvar,
+    clients: AtomicUsize,
+}
+
+// Register before competing for the state lock. An overloaded mixer must not
+// immediately reacquire an unfair mutex ahead of a waiting service call (which
+// may hold the guest kernel lock). No audio frame is dropped to make this handoff.
+struct Admission<'a>(&'a Shared);
+impl<'a> Admission<'a> {
+    fn new(shared: &'a Shared) -> Self {
+        shared.clients.fetch_add(1, Ordering::AcqRel);
+        Self(shared)
+    }
+}
+impl Drop for Admission<'_> {
+    fn drop(&mut self) {
+        // Pair predicate changes with the condition variable's mutex. Without
+        // this guard the worker could miss the last client's notification
+        // between checking the counter and parking.
+        let _state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.0.clients.fetch_sub(1, Ordering::AcqRel);
+        self.0.wake.notify_all();
+    }
+}
+
+struct ClientGuard<'a> {
+    // Fields drop in order: unlock before admission's synchronized handoff.
+    state: MutexGuard<'a, State>,
+    _admission: Admission<'a>,
+}
+impl std::ops::Deref for ClientGuard<'_> {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.state
+    }
+}
+impl std::ops::DerefMut for ClientGuard<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.state
+    }
 }
 
 /// Dropping the service stops and joins the worker before closing its playback stream.
@@ -41,8 +84,12 @@ impl Runtime {
                 renderer,
                 closing: false,
                 failure: None,
+                updates: 0,
+                last_update: Instant::now(),
+                update_max: Duration::ZERO,
             }),
             wake: Condvar::new(),
+            clients: AtomicUsize::new(0),
         });
         let worker = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
@@ -61,9 +108,15 @@ impl Runtime {
         output: &mut [u8],
         performance_size: usize,
     ) -> Result<(), Error> {
-        self.lock()?
+        let started = Instant::now();
+        let mut state = self.lock()?;
+        state
             .renderer
-            .request_update(input, output, performance_size)
+            .request_update(input, output, performance_size)?;
+        state.updates += 1;
+        state.last_update = Instant::now();
+        state.update_max = state.update_max.max(started.elapsed());
+        Ok(())
     }
 
     pub fn start(&self) -> Result<(), Error> {
@@ -103,7 +156,8 @@ impl Runtime {
         Ok(())
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, State>, Error> {
+    fn lock(&self) -> Result<ClientGuard<'_>, Error> {
+        let admission = Admission::new(&self.shared);
         let state = self
             .shared
             .state
@@ -115,13 +169,17 @@ impl Runtime {
         if state.closing {
             return Err(Error::Rejected("audren worker closed"));
         }
-        Ok(state)
+        Ok(ClientGuard {
+            state,
+            _admission: admission,
+        })
     }
 }
 
 impl Drop for Runtime {
     fn drop(&mut self) {
         {
+            let _admission = Admission::new(&self.shared);
             let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
             state.closing = true;
             self.shared.wake.notify_all();
@@ -138,7 +196,27 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
         state.renderer.sample_count() as u64 * 1_000_000_000 / state.renderer.sample_rate() as u64,
     );
     let mut next = Instant::now();
+    let mut report = Instant::now();
+    let mut ticks = 0u64;
+    let mut timer_ticks = 0u64;
+    let mut mix_total = Duration::ZERO;
+    let mut mix_max = Duration::ZERO;
+    let mut wake_late_max = Duration::ZERO;
+    let mut handoff_max = Duration::ZERO;
+    let mut client_handoffs = 0u64;
     while !state.closing {
+        if shared.clients.load(Ordering::Acquire) != 0 {
+            let handoff = Instant::now();
+            client_handoffs += 1;
+            state = shared
+                .wake
+                .wait_while(state, |_| shared.clients.load(Ordering::Acquire) != 0)
+                .unwrap_or_else(|e| e.into_inner());
+            handoff_max = handoff_max.max(handoff.elapsed());
+            if state.closing {
+                break;
+            }
+        }
         let now = Instant::now();
         let pace = state.renderer.mixer.pace(crate::monotonic_ns());
         let wait = match pace {
@@ -154,19 +232,24 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
             }
         };
         if !wait.is_zero() {
+            let waiting = Instant::now();
             state = shared
                 .wake
                 .wait_timeout(state, wait)
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
+            wake_late_max = wake_late_max.max(waiting.elapsed().saturating_sub(wait));
             continue;
         }
         if matches!(pace, Ok(Pace::Timer)) {
+            timer_ticks += 1;
             if now.saturating_duration_since(next) > Duration::from_millis(100) {
                 next = now;
             }
             next += frame;
         }
+        let mixing = Instant::now();
+        let before = state.renderer.elapsed_frames;
         if let Err(error) = state.renderer.mix(&mut memory) {
             state.failure = Some(error);
             drop(state);
@@ -174,8 +257,66 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
             signal();
             return;
         }
+        if state.renderer.elapsed_frames != before {
+            ticks += 1;
+            let cost = mixing.elapsed();
+            mix_total += cost;
+            mix_max = mix_max.max(cost);
+        }
+        let elapsed = report.elapsed();
+        if elapsed >= Duration::from_secs(5) {
+            let active = state
+                .renderer
+                .voices
+                .iter()
+                .filter(|voice| {
+                    voice.input.in_use != 0 && voice.state == crate::audren::VoiceRun::Started
+                })
+                .count();
+            let empty = state
+                .renderer
+                .voices
+                .iter()
+                .filter(|voice| {
+                    voice.input.in_use != 0
+                        && voice.state == crate::audren::VoiceRun::Started
+                        && !voice.valid.iter().any(|valid| *valid)
+                })
+                .count();
+            eprintln!(
+                "audren: interval={:.3}s ticks={} expected_hz={:.1} render_hz={:.1} updates={} update_age_ms={:.1} update_max_ms={:.2} mix_mean_ms={:.2} mix_max_ms={:.2} wake_late_max_ms={:.2} handoff_max_ms={:.2} client_handoffs={} timer_ticks={} active_voices={} empty_voices={} phase={:?}",
+                elapsed.as_secs_f64(),
+                ticks,
+                1.0 / frame.as_secs_f64(),
+                ticks as f64 / elapsed.as_secs_f64(),
+                state.updates,
+                state.last_update.elapsed().as_secs_f64() * 1000.0,
+                state.update_max.as_secs_f64() * 1000.0,
+                mix_total.as_secs_f64() * 1000.0 / ticks.max(1) as f64,
+                mix_max.as_secs_f64() * 1000.0,
+                wake_late_max.as_secs_f64() * 1000.0,
+                handoff_max.as_secs_f64() * 1000.0,
+                client_handoffs,
+                timer_ticks,
+                active,
+                empty,
+                state.renderer.phase(),
+            );
+            state.updates = 0;
+            state.update_max = Duration::ZERO;
+            ticks = 0;
+            timer_ticks = 0;
+            mix_total = Duration::ZERO;
+            mix_max = Duration::ZERO;
+            wake_late_max = Duration::ZERO;
+            handoff_max = Duration::ZERO;
+            client_handoffs = 0;
+            report = Instant::now();
+        }
         drop(state);
+        let handoff = Instant::now();
         signal();
         state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        handoff_max = handoff_max.max(handoff.elapsed());
     }
 }

@@ -118,9 +118,24 @@ impl Executor {
                 state.geometry_mode = mode.mode
             }
             Body::GeometryMode(_) => return Err(Error::Unsupported("NVN geometry mode".into())),
-            Body::BindVrsImage(_) | Body::VrsPalette(_) | Body::VrsMode(_) => {
-                return Err(Error::Unsupported("NVN variable rate shading".into()));
+            Body::BindVrsImage(bind) => {
+                self.graphics._shading_rate_leases =
+                    self.texture_owners.records(std::slice::from_ref(body));
+                state.shading_rate.image = (bind.texture.value() != 0).then_some(*bind);
+                state.shading_rate.bound = state.shading_rate.image.is_some();
             }
+            Body::VrsPalette(palette) => {
+                let index = usize::try_from(palette.index)
+                    .ok()
+                    .filter(|&i| i < 16)
+                    .ok_or(Error::Argument)?;
+                state.shading_rate.palettes[index] = if palette.enabled {
+                    palette.packed
+                } else {
+                    0x5555_5555_5555_5555
+                };
+            }
+            Body::VrsMode(mode) => state.shading_rate.viewport = mode.enabled,
             _ => return Ok(false),
         }
         Ok(true)

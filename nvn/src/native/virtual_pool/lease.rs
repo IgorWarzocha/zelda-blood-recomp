@@ -63,12 +63,12 @@ impl BackingLease {
     pub(in crate::native) fn read(&self, offset: u64, size: usize) -> Result<Vec<u8>, Error> {
         let mut bytes = vec![0; size];
         match self {
-            Self::Guest { memory, base, .. } => {
+            Self::Guest {
+                _pin: pin, base, ..
+            } => {
                 let address = base.checked_add(offset).ok_or(Error::Argument)?;
-                memory
-                    .lock()
-                    .map_err(|_| missing(address, size as u64))?
-                    .read(::memory::GuestAddr::new(address), &mut bytes)
+                let pin_offset = address.checked_sub(pin.address()).ok_or(Error::Argument)?;
+                pin.read_into(pin_offset, &mut bytes)
                     .map_err(|_| missing(address, size as u64))?;
             }
             Self::Physical(storage) => {
@@ -119,6 +119,9 @@ impl BackingLease {
         };
         let ranges = changed();
         let verify = |current: &[u8], address: u64| {
+            if current == expected {
+                return Ok(());
+            }
             for range in &ranges {
                 if current[range.clone()] != expected[range.clone()] {
                     return Err(Error::ConcurrentWrite {

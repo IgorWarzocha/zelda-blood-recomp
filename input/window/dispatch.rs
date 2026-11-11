@@ -14,6 +14,7 @@ use sdl3_sys::events::{
     SDL_EVENT_WINDOW_FOCUS_LOST, SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED, SDL_EVENT_WINDOW_RESIZED,
     SDL_EVENT_WINDOW_RESTORED, SDL_Event,
 };
+use sdl3_sys::keycode::{SDL_KMOD_ALT, SDL_KMOD_CTRL, SDL_KMOD_GUI, SDL_KMOD_SHIFT};
 
 pub fn handle_window(event: &super::types::WindowEvent) {
     use super::types::WindowEvent;
@@ -21,16 +22,7 @@ pub fn handle_window(event: &super::types::WindowEvent) {
         WindowEvent::Input(host) => {
             let mut keys = KeyboardMouse;
             keys.handle(host);
-            if let HostEvent::Key {
-                scancode,
-                down,
-                repeat,
-            } = *host
-            {
-                if down && !repeat && scancode == keyboard::f11() {
-                    frame::toggle_fullscreen();
-                }
-            }
+            toggle_fullscreen_on_bare_f11(host);
         }
         WindowEvent::PixelSizeChanged | WindowEvent::Resized | WindowEvent::Restored => {
             frame::note_geometry();
@@ -57,16 +49,7 @@ pub fn handle(event: &SDL_Event) {
     if let Some(host) = host_event(event) {
         let mut keys = KeyboardMouse;
         keys.handle(&host);
-        if let HostEvent::Key {
-            scancode,
-            down,
-            repeat,
-        } = host
-        {
-            if down && !repeat && scancode == keyboard::f11() {
-                frame::toggle_fullscreen();
-            }
-        }
+        toggle_fullscreen_on_bare_f11(&host);
     }
     let kind = event.event_type();
     if kind == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
@@ -98,6 +81,7 @@ pub fn host_event(event: &SDL_Event) -> Option<HostEvent> {
             scancode: Scancode(key.scancode.0 as u32),
             down: kind == SDL_EVENT_KEY_DOWN,
             repeat: key.repeat,
+            mods: key.r#mod.0,
         });
     }
     if kind == SDL_EVENT_MOUSE_BUTTON_DOWN || kind == SDL_EVENT_MOUSE_BUTTON_UP {
@@ -125,4 +109,25 @@ pub fn host_event(event: &SDL_Event) -> Option<HostEvent> {
         return Some(HostEvent::FocusLost);
     }
     None
+}
+
+/// Bare F11 toggles fullscreen. Shift, Ctrl, Alt, or GUI keeps the chord.
+fn toggle_fullscreen_on_bare_f11(host: &HostEvent) {
+    let HostEvent::Key {
+        scancode,
+        down,
+        repeat,
+        mods,
+    } = *host
+    else {
+        return;
+    };
+    if down && !repeat && scancode == keyboard::f11() && !modifier_chord(mods) {
+        frame::toggle_fullscreen();
+    }
+}
+
+fn modifier_chord(mods: u16) -> bool {
+    let mask = SDL_KMOD_SHIFT.0 | SDL_KMOD_CTRL.0 | SDL_KMOD_ALT.0 | SDL_KMOD_GUI.0;
+    mods & mask != 0
 }

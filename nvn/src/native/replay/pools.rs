@@ -1,6 +1,7 @@
 //! One independently allocated coherent GPU buffer per physical backing.
 use super::{Error, Executor, Range, Runtime};
 use std::sync::Arc;
+mod canonical;
 mod shadow;
 mod writeback;
 use shadow::Shadow;
@@ -43,11 +44,14 @@ impl Executor {
         // canonical aliases must publish their producer before capturing RAM.
         self.buffer_alias_dependency(runtime, &[span], Some(span.serial))?;
         if !self.pools.contains_key(&span.serial) {
-            let source = Shadow::new(runtime, span)?;
             let id = self.id()?;
-            self.gpu
-                .create_buffer(id, span.storage_size)
-                .map_err(Error::Renderer)?;
+            let canonical = canonical::import(runtime, &mut self.gpu, id, span)?;
+            let source = Shadow::new(runtime, span, canonical)?;
+            if !canonical {
+                self.gpu
+                    .create_buffer(id, span.storage_size)
+                    .map_err(Error::Renderer)?;
+            }
             self.gpu
                 .set_buffer_publication(id, source.clone())
                 .map_err(Error::Renderer)?;
@@ -110,6 +114,7 @@ impl Executor {
         include_device_only: bool,
     ) -> Result<(), Error> {
         let mut pending = Vec::new();
+        let mut canonical = Vec::new();
         for pool in self.pools.values() {
             let dirty = pool.shadow.dirty_ranges()?;
             let ranges = if !include_device_only && pool.shadow.span.cpu_address.is_none() {
@@ -137,6 +142,10 @@ impl Executor {
                 dirty
             };
             for range in ranges {
+                if pool.shadow.canonical {
+                    canonical.push((pool.id, pool.shadow.clone(), range));
+                    continue;
+                }
                 // Each immutable allocation is bounded; large releases use
                 // several copies before any later writing body can be admitted.
                 let mut lo = range.start;
@@ -146,6 +155,9 @@ impl Executor {
                     lo = hi;
                 }
             }
+        }
+        if !canonical.is_empty() {
+            self.record_canonical_buffer_release(canonical)?;
         }
         let mut batch = Vec::new();
         let mut bytes = 0u64;
@@ -190,9 +202,40 @@ impl Executor {
             })
             .collect::<Result<_, Error>>()?;
         self.recorded_buffer_writebacks.push(writeback::Writeback {
-            ticket,
+            ticket: writeback::RecordedTicket::Snapshot(ticket),
             destinations,
             bytes,
+        });
+        Ok(())
+    }
+
+    fn record_canonical_buffer_release(
+        &mut self,
+        pending: Vec<(u64, Arc<Shadow>, std::ops::Range<usize>)>,
+    ) -> Result<(), Error> {
+        let requests: Vec<_> = pending
+            .iter()
+            .map(|(id, _, range)| vk::BufferReadback {
+                buffer: *id,
+                offset: range.start as u64,
+                size: range.len() as u64,
+            })
+            .collect();
+        let recorded = self
+            .gpu
+            .record_host_buffer_release(&requests)
+            .map_err(Error::Renderer)?;
+        let destinations = pending
+            .into_iter()
+            .map(|(_, shadow, range)| {
+                let writer = shadow.freeze(range, recorded)?;
+                Ok(writeback::Destination { shadow, writer })
+            })
+            .collect::<Result<_, Error>>()?;
+        self.recorded_buffer_writebacks.push(writeback::Writeback {
+            ticket: writeback::RecordedTicket::Canonical(recorded),
+            destinations,
+            bytes: 0,
         });
         Ok(())
     }
@@ -342,10 +385,9 @@ impl Executor {
         let id = self.id()?;
         let length = bytes.len().max(16) as u64;
         self.gpu
-            .create_buffer(id, length)
+            .create_snapshot_buffer(id, bytes)
             .map_err(Error::Renderer)?;
         transients.push(id);
-        self.gpu.upload(id, 0, bytes).map_err(Error::Renderer)?;
         Ok((id, 0, length))
     }
 }

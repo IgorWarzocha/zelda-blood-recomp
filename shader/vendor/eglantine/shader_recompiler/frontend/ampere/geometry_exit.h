@@ -151,8 +151,8 @@ GeometryExitEnvelope AnalyzeGeometryExit(const Code& code) {
             read_sources(true);
             if (family == 0x024 && bits(index, 74, 1)) read_predicate(bits(index, 87, 3));
             write_register(bits(index, 16, 8));
-        } else if (family == 0x105 && (form == 1 || form == 5 || form == 6)) {
-            // F2I: register, constant buffer or uniform source in operand b; a is unused.
+        } else if (family == 0x105 && (form == 1 || form == 4 || form == 5 || form == 6)) {
+            // F2I: register, immediate, cbuf or uniform source; a is unused.
             if (form == 1) read_register(bits(index, 32, 8));
             write_register(bits(index, 16, 8));
         } else if (family == 0x011 && form != 0) {

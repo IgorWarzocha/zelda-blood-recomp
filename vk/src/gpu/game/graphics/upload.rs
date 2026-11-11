@@ -1,3 +1,4 @@
+use super::super::buffer_pool::Kind;
 use super::{super::GameRenderer, TextureUpload};
 use crate::Error;
 use ash::vk;
@@ -176,11 +177,7 @@ impl GameRenderer {
         if data.is_empty() {
             return Ok(());
         }
-        let staging = super::super::super::buffer::Buffer::upload_staging(
-            &self.logical.device,
-            &self.adapter.memory,
-            data.len() as u64,
-        )?;
+        let staging = self.pooled_buffer(Kind::Upload, data.len() as u64)?;
         let result = (|| {
             staging.upload(&self.logical.device, 0, &data)?;
             let command = self.begin_graphics()?;
@@ -198,7 +195,7 @@ impl GameRenderer {
             super::command::memory_barrier(&self.logical.device, command);
             self.finish_graphics()
         })();
-        self.defer_release(move |device| staging.destroy(device));
+        self.defer_buffer_recycle(Kind::Upload, staging);
         result?;
         for index in full {
             self.graphics

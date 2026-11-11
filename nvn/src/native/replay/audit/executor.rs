@@ -13,14 +13,17 @@ impl Executor {
             return;
         }
         for image in images {
-            if !self.audit.enabled() || !self.audit.first(format!("image-view:{}", image.view)) {
+            let Some(view_id) = image.view else {
+                continue;
+            };
+            if !self.audit.enabled() || !self.audit.first(format!("image-view:{view_id}")) {
                 continue;
             }
             for (&serial, gpu) in &self.textures {
-                if let Some((key, _)) = gpu.views.iter().find(|(_, id)| **id == image.view) {
+                if let Some((key, _)) = gpu.views.iter().find(|(_, id)| **id == view_id) {
                     if let Some(texture) = runtime.textures.get(&serial) {
                         let text_end = key.len().saturating_sub(8);
-                        self.audit.line(format!("image-view view={} serial={serial} gpu={} guest_storage={:#x} desc={:?} view_format_kind_level_count_layer_count_swizzle_storage={:?} aspect_usage_hex={}", image.view, gpu.id, texture.storage, texture.desc, String::from_utf8_lossy(&key[..text_end]), hex(&key[text_end..])));
+                        self.audit.line(format!("image-view view={view_id} serial={serial} gpu={} guest_storage={:#x} desc={:?} view_format_kind_level_count_layer_count_swizzle_storage={:?} aspect_usage_hex={}", gpu.id, texture.storage, texture.desc, String::from_utf8_lossy(&key[..text_end]), hex(&key[text_end..])));
                     }
                 }
             }
@@ -153,6 +156,9 @@ impl Executor {
             }
         }
         for resource in &shader.storage_buffers {
+            if super::super::storage_fault::is_buffer(resource) {
+                continue;
+            }
             if !self.audit.enabled() {
                 return;
             }
@@ -160,9 +166,13 @@ impl Executor {
                 self.guarded_storage(runtime, resource, shader, control, code, stage)
             } else {
                 self.storage(runtime, resource, stage)
+                    .map(super::super::storage::Candidate::Available)
             };
             match range {
-                Ok(range) => {
+                Ok(super::super::storage::Candidate::Unavailable { address, size }) => {
+                    self.audit.line(format!("ssbo stage={stage} binding={} slot={} unavailable_alternative={address:#x}+{size:#x}; dynamic GPU access check required", resource.binding, resource.slot));
+                }
+                Ok(super::super::storage::Candidate::Available(range)) => {
                     let size = if range.size == 0 {
                         runtime
                             .gpu_contiguous(range.address)

@@ -1,0 +1,23 @@
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/NativeBindlessTable.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/NativeBindlessTable.cs
+@@ -68,14 +68,16 @@
+             Operand loop = Label(), next = Label(), missing = Label();
+             context.BranchIfTrue(missing, context.ICompareEqual(word, Const(-1)));
+             context.Copy(lower, Const(0));
+-            // The first word is reserved so an empty map still has a valid Vulkan buffer range.
+-            context.Copy(upper, context.ISubtract(context.StorageBufferLength(binding), Const(1)));
++            // ABI 10: count, then sorted (source word, unique descriptor index) pairs.
++            // Source addresses remain distinct even when their handles share a view.
++            context.Copy(upper, context.Load(StorageKind.StorageBuffer, binding, Const(0), Const(0)));
+             context.MarkLabel(loop);
+             context.BranchIfFalse(missing, context.ICompareLessUnsigned(lower, upper));
+             Operand middle = context.IAdd(lower, context.ShiftRightU32(context.ISubtract(upper, lower), Const(1)));
+-            Operand key = context.Load(StorageKind.StorageBuffer, binding, Const(0), context.IAdd(middle, Const(1)));
++            Operand pair = context.IAdd(context.ShiftLeft(middle, Const(1)), Const(1));
++            Operand key = context.Load(StorageKind.StorageBuffer, binding, Const(0), pair);
+             context.BranchIfFalse(next, context.ICompareEqual(key, word));
+-            context.Return(context.IAdd(middle, Const(1)));
++            context.Return(context.Load(StorageKind.StorageBuffer, binding, Const(0), context.IAdd(pair, Const(1))));
+             context.MarkLabel(next);
+             Operand below = context.ICompareLessUnsigned(key, word);
+             context.Copy(lower, context.ConditionalSelect(below, context.IAdd(middle, Const(1)), lower));

@@ -24,21 +24,76 @@ pub(crate) struct StoredInput {
 }
 
 pub(crate) fn store_input(
-    state: &State,
+    state: &mut State,
     input: &InputId,
     control: &[u8],
     code: &[u8],
     c1: &[u8],
     answers: &Answers,
     prepared: &Prepared,
-) {
+) -> Result<(), super::error::ServiceError> {
+    use super::error::ServiceError;
+    super::variants::remember(state, control, code, c1, answers, prepared)?;
+    if state.stored_inputs.contains(input) {
+        return Ok(());
+    }
+    if state.cache_dir.as_os_str().is_empty() {
+        return Err(ServiceError::NoCache);
+    }
+    if 24 + identity::GS_ANS_PACKED + CONTROL_BYTES + prepared.length as usize + c1.len()
+        > super::manifest::MAX_INPUT_BYTES as usize
+    {
+        return Err(ServiceError::PreparationFailed(
+            "portable source exceeds the ingestion size contract".into(),
+        ));
+    }
     if request::geometry_control_get(control, &code[..prepared.length as usize], None) < 0 {
-        return;
+        return Err(ServiceError::PreparationFailed(
+            "cannot persist malformed geometry source".into(),
+        ));
     }
     let path = input_path(&state.cache_dir, input);
     if path.exists() {
-        return;
+        let stored = read_input(&state.cache_dir, input).ok_or_else(|| {
+            ServiceError::PreparationFailed(format!("malformed captured source {}", path.display()))
+        })?;
+        if stored.stage != prepared.stage
+            || stored.control != control
+            || stored.code != code[..prepared.length as usize]
+            || stored.c1 != c1
+        {
+            return Err(ServiceError::PreparationFailed(format!(
+                "captured source identity conflict {}",
+                path.display()
+            )));
+        }
+        state.stored_inputs.insert(*input);
+        return Ok(());
     }
+    let bytes = encode_input(control, code, c1, answers, prepared);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| {
+            ServiceError::PreparationFailed(format!("create {}: {err}", parent.display()))
+        })?;
+    }
+    if write_atomic(&path, &bytes) {
+        state.stored_inputs.insert(*input);
+        Ok(())
+    } else {
+        Err(ServiceError::PreparationFailed(format!(
+            "persist {}",
+            path.display()
+        )))
+    }
+}
+
+pub(crate) fn encode_input(
+    control: &[u8],
+    code: &[u8],
+    c1: &[u8],
+    answers: &Answers,
+    prepared: &Prepared,
+) -> Vec<u8> {
     let gs = prepared.stage == Stage::Geometry;
     let packed = if gs {
         identity::pack_geometry_answers(answers).to_vec()
@@ -64,14 +119,26 @@ pub(crate) fn store_input(
     bytes.extend_from_slice(&control[..CONTROL_BYTES]);
     bytes.extend_from_slice(&code[..prepared.length as usize]);
     bytes.extend_from_slice(c1);
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = write_atomic(&path, &bytes);
+    bytes
 }
 
 pub(crate) fn read_input(dir: &Path, input: &InputId) -> Option<StoredInput> {
-    let bytes = fs::read(input_path(dir, input)).ok()?;
+    use std::io::Read;
+    let file = fs::File::open(input_path(dir, input)).ok()?;
+    if file.metadata().ok()?.len() > super::manifest::MAX_INPUT_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(super::manifest::MAX_INPUT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > super::manifest::MAX_INPUT_BYTES {
+        return None;
+    }
+    decode_input(&bytes)
+}
+
+pub(crate) fn decode_input(bytes: &[u8]) -> Option<StoredInput> {
     if bytes.len() < 24 {
         return None;
     }

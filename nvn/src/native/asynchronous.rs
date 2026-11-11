@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 pub use visibility::{CpuVisibilityAdmission, VisibilityCompletion, VisibilityWork};
 pub use work::{ReplayCompletion, ReplayEpoch, ReplayWork};
-pub use writers::CpuAccess;
+pub use writers::{CpuAccess, CpuAccessReservations};
 
 enum BarrierScope {
     Queue,
@@ -74,6 +74,9 @@ struct Job {
     // Descriptor registrations are live pool bytes, resolved at actual use.
     // A CPU release may legitimately publish a slot after this job enqueues.
     modes: (bool, bool),
+    // Presentation source resolution can suspend before any host side effect.
+    // Keep the semantic job queued until its real canonical prefix completes.
+    blocked: Option<ReplayEpoch>,
 }
 enum Kind {
     Commands {
@@ -141,6 +144,7 @@ impl Runtime {
                 kind,
                 packet,
                 modes,
+                blocked: None,
             });
         self.write(
             queue.checked_add(24).ok_or(Error::Argument)?,

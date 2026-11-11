@@ -161,8 +161,9 @@ fn run(
     let _window = input::GameWindow::open();
     presentation::bind_system(ready.system.clone()).map_err(Error::Boot)?;
     graphics
-        .open_renderer(translator, &profile.join("shader-cache"))
+        .open_renderer(translator, &profile.join("shader-cache"), romfs)
         .map_err(Error::Boot)?;
+    let cpu_access_reservations = graphics.cpu_access_reservations();
     let graphics = Arc::new(Mutex::new(graphics));
     let patches: Vec<_> = native
         .image_patches()
@@ -196,6 +197,7 @@ fn run(
         native,
         bindings,
         graphics,
+        cpu_access_reservations,
         media: media_calls::State::with_symbols(&symbols).map_err(Error::Boot)?,
         network: Arc::new(network_calls::State::with_symbols(&symbols).map_err(Error::Boot)?),
     };

@@ -13,7 +13,7 @@ pub(crate) fn call(cpu: &mut cpu::Cpu, entry: u64, args: &[u64]) -> Result<u64, 
         active::with_rest(|rest| (rest.native.clone(), rest.overrides.clone()));
     // SAFETY: the process owns the mappings until every native worker joins.
     // Each worker has its own CPU; callbacks never jump to an outer C root.
-    let result = unsafe { native.enter(cpu, entry, &overrides, &mut Callbacks) };
+    let result = unsafe { native.enter(cpu, entry, &overrides, &mut Callbacks::new()) };
     if let Some(error) = active::with_rest(|rest| rest.error.take()) {
         return Err(error);
     }
@@ -36,10 +36,45 @@ pub(crate) fn call(cpu: &mut cpu::Cpu, entry: u64, args: &[u64]) -> Result<u64, 
     })
 }
 
-struct Callbacks;
+struct Callbacks {
+    checkpoint_batch: bool,
+    last_checkpoint: std::time::Instant,
+}
+
+impl Callbacks {
+    fn new() -> Self {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let checkpoint_batch = *ENABLED.get_or_init(|| {
+            let enabled = std::env::var("ZELDA_EXPERIMENT_BATCH_CHECKPOINTS")
+                .is_ok_and(|value| value == "1");
+            if enabled {
+                eprintln!("host: EXPERIMENT batch native and nonblocking host-call checkpoints to 250us; SVC, blocking host-call returns and spin boundaries remain immediate");
+            }
+            enabled
+        });
+        Self {
+            checkpoint_batch,
+            last_checkpoint: std::time::Instant::now(),
+        }
+    }
+}
 
 impl Host for Callbacks {
     fn callback(&mut self, event: Event, cpu: &mut cpu::Cpu) -> Result<u64, CallbackError> {
+        // These callbacks neither release a virtual core nor mutate scheduler
+        // state. Bound cooperative handoff latency instead of taking the global
+        // kernel/event locks and scanning threads on every indirect dispatch.
+        if self.checkpoint_batch && self.last_checkpoint.elapsed().as_micros() < 250 {
+            match event {
+                Event::Checkpoint => return Ok(0),
+                Event::Ticks => return Ok(crate::ticks::now()),
+                Event::TickHz => return Ok(crate::ticks::HZ),
+                Event::Pacga { data, modifier } => {
+                    return Ok(compiled_guest::pacga(data, modifier));
+                }
+                _ => {}
+            }
+        }
         let workers = active::with_rest(|rest| rest.workers.clone());
         let result = (|| {
             if input::GameWindow::attached().close_requested() {
@@ -53,7 +88,16 @@ impl Host for Callbacks {
                     rest.nnmain_entered = true;
                 }
             });
-            workers.checkpoint(cpu)?;
+            // Host callbacks retain their own visibility/wait boundaries.
+            // Recording and libc calls need not settle the whole scheduler
+            // twice per call while the cooperative checkpoint is still fresh.
+            if !self.checkpoint_batch
+                || !matches!(event, Event::HostCall { .. })
+                || self.last_checkpoint.elapsed().as_micros() >= 250
+            {
+                workers.checkpoint(cpu)?;
+                self.last_checkpoint = std::time::Instant::now();
+            }
             match event {
                 Event::HostCall { address } => {
                     cpu.pc = address;
@@ -92,7 +136,13 @@ impl Host for Callbacks {
                     if let Some(error) = active::with_rest(|rest| rest.error.clone()) {
                         return Err(error);
                     }
-                    workers.checkpoint(cpu)?;
+                    if !self.checkpoint_batch
+                        || blocking
+                        || self.last_checkpoint.elapsed().as_micros() >= 250
+                    {
+                        workers.checkpoint(cpu)?;
+                        self.last_checkpoint = std::time::Instant::now();
+                    }
                     Ok(cpu.x[0])
                 }
                 Event::Svc { imm, pc } => {

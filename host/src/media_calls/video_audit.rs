@@ -40,6 +40,7 @@ pub(super) struct Audit {
     after_ms: u64,
     reads: HashMap<u64, u8>,
     phases: HashMap<(u64, Phase), u8>,
+    last_copy_sample: HashMap<u64, Instant>,
     phase_records: usize,
     image_records: usize,
     records: usize,
@@ -92,6 +93,7 @@ impl Audit {
             after_ms,
             reads: HashMap::new(),
             phases: HashMap::new(),
+            last_copy_sample: HashMap::new(),
             phase_records: 0,
             image_records: 0,
             records: 0,
@@ -108,6 +110,18 @@ impl Audit {
         }
         if self.started.elapsed().as_millis() < u128::from(self.after_ms) {
             return None;
+        }
+        // Spread frame-cadence observations across the benchmark's final
+        // window instead of mistaking one short burst for sustained FPS.
+        if phase == Phase::CopyNv12 {
+            if self
+                .last_copy_sample
+                .get(&decoder)
+                .is_some_and(|last| last.elapsed() < Duration::from_secs(2))
+            {
+                return None;
+            }
+            self.last_copy_sample.insert(decoder, Instant::now());
         }
         *self.phases.entry((decoder, phase)).or_default() += 1;
         self.phase_records += 1;

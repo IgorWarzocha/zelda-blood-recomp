@@ -55,10 +55,12 @@ impl Workers {
                 .map_err(|detail| BootFault::Kernel { pc: cpu.pc, detail })
         })?;
         let result = (|| {
+            // Successful StartThread admits its worker before returning from
+            // svc::execute. A host wait cannot create an unadmitted child.
+            self.check_stop(cpu.pc)?;
             loop {
                 let observed = wake.snapshot();
                 self.check_stop(cpu.pc)?;
-                self.start_runnable()?;
                 let guest_deadline = active::with_kernel(|kernel| {
                     kernel
                         .advance_to(self.now())

@@ -1,5 +1,5 @@
 //! CPU publication belongs before the recorded body, including internal flushes.
-use super::super::buffer::Buffer;
+use super::buffer_pool::Kind;
 use super::{GameRenderer, Recorded, SubmittedBatch};
 use crate::Error;
 use ash::vk;
@@ -87,11 +87,7 @@ impl GameRenderer {
         if copies.is_empty() {
             return Ok(None);
         }
-        let staging = Buffer::upload_staging(
-            &self.logical.device,
-            &self.adapter.memory,
-            bytes.len() as u64,
-        )?;
+        let staging = self.pooled_buffer(Kind::Upload, bytes.len() as u64)?;
         let result = (|| {
             staging.upload(&self.logical.device, 0, &bytes)?;
             let command = if let Some(command) = self.submissions.free_commands.pop() {
@@ -134,7 +130,7 @@ impl GameRenderer {
             Ok(command)
         })();
         // Even a failed submit keeps all source/staging ownership sticky.
-        self.defer_release(move |device| staging.destroy(device));
+        self.defer_buffer_recycle(Kind::Upload, staging);
         result.map(Some)
     }
 }

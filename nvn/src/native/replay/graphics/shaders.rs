@@ -1,11 +1,13 @@
 use super::{Error, Executor, Runtime, state::Snapshot, vertex};
+use std::sync::Arc;
 use vk::graphics::{self as g, api as v};
 
 pub(super) struct Stage {
-    pub shader: shader::TranslatedShader,
-    pub control: Vec<u8>,
-    pub code: Vec<u8>,
+    pub shader: Arc<shader::TranslatedShader>,
+    pub control: Arc<[u8]>,
+    pub code: Arc<[u8]>,
     pub binding_offset: u32,
+    pub native_counts: Vec<super::super::bindless::Count>,
 }
 pub(super) struct Shaders {
     pub stages: Vec<Stage>,
@@ -15,7 +17,19 @@ pub(super) fn declarations(
     shader: &shader::TranslatedShader,
     flags: v::ShaderStageFlags,
     offset: u32,
+    native_counts: &[super::super::bindless::Count],
 ) -> Result<Vec<g::DescriptorBinding>, Error> {
+    if shader
+        .textures
+        .iter()
+        .filter(|r| r.native_table == 1)
+        .count()
+        != native_counts.len()
+    {
+        return Err(Error::Unsupported(
+            "native descriptor count facts do not match current shader tables".into(),
+        ));
+    }
     let mut out = Vec::new();
     for (resources, mut kind) in [
         (&shader.uniform_buffers, v::DescriptorType::UNIFORM_BUFFER),
@@ -53,7 +67,20 @@ pub(super) fn declarations(
             out.push(g::DescriptorBinding {
                 binding: u32::from(resource.binding) + offset,
                 kind,
-                count: u32::from(resource.count.max(1)),
+                count: if resource.native_table == 1 {
+                    let mut matching = native_counts.iter().filter(|c| c.matches(resource));
+                    let fact = matching.next().ok_or_else(|| {
+                        Error::Unsupported("missing native descriptor count fact".into())
+                    })?;
+                    if fact.count == 0 || matching.next().is_some() {
+                        return Err(Error::Unsupported(
+                            "invalid/ambiguous native descriptor count fact".into(),
+                        ));
+                    }
+                    fact.count
+                } else {
+                    u32::from(resource.count.max(1))
+                },
                 stages: flags,
             });
         }
@@ -68,6 +95,7 @@ impl Executor {
         state: &Snapshot,
         targets: &[v::Format],
     ) -> Result<Shaders, Error> {
+        self.begin_bindless_command();
         let mut issues = super::super::preflight::Issues::default();
         if [2, 3, 4].into_iter().any(|i| state.programs[i].is_some()) {
             issues.push("NVN geometry/tessellation graphics stages");
@@ -85,6 +113,7 @@ impl Executor {
             }],
         };
         let mut offset = 0;
+        let mut pending = Vec::new();
         for (index, kind, flags) in [
             (0, shader::Stage::Vertex, v::ShaderStageFlags::VERTEX),
             (1, shader::Stage::Fragment, v::ShaderStageFlags::FRAGMENT),
@@ -108,12 +137,12 @@ impl Executor {
             ) else {
                 continue;
             };
-            let Some(stage) = issues.check(
+            let Some(stage_index) = issues.check(
                 &context,
                 program
                     .stages
                     .iter()
-                    .find(|s| s.stage == kind)
+                    .position(|s| s.stage == kind)
                     .ok_or(Error::Object(serial)),
             ) else {
                 continue;
@@ -141,35 +170,52 @@ impl Executor {
             for (answer, &format) in answers.frag_out_type.iter_mut().zip(targets) {
                 *answer = vertex::scalar(format);
             }
-            let Some(shader) = issues.check(
-                &context,
-                self.shaders
-                    .get(&shader::ShaderRequest {
-                        stage: kind,
-                        control: &stage.control,
-                        code: &stage.code,
-                        c1: &[],
-                        answers: &answers,
-                    })
-                    .map_err(Error::Shader),
-            ) else {
-                continue;
-            };
+            // Catalog lookups return owned program snapshots. Retain that
+            // owner through the batch rather than a reference to this local.
+            pending.push((kind, flags, serial, program, stage_index, answers, context));
+        }
+        // Independent current VS/FS requests compile together on live misses;
+        // the immutable-program/full-Answers cache still bypasses hot work.
+        let requests = pending
+            .iter()
+            .map(|(_, _, serial, program, stage_index, answers, _)| {
+                (*serial, &program.stages[*stage_index], *answers)
+            })
+            .collect::<Vec<_>>();
+        let resolved = issues
+            .check(
+                "graphics shader batch",
+                self.graphics_sources
+                    .resolve_many(&requests, &mut self.shaders),
+            )
+            .unwrap_or_default();
+        for ((kind, flags, _, program, stage_index, _, context), source) in
+            pending.into_iter().zip(resolved)
+        {
+            let stage = &program.stages[stage_index];
+            let shader = source.shader;
             if kind == shader::Stage::Fragment {
                 issues.check(&context, self.device_fragment_origin(&shader.spirv));
             }
             self.preflight_resources(runtime, &shader, &stage.control, &stage.code, &mut issues);
+            let native_counts = issues
+                .check(&context, self.bindless_counts(&shader))
+                .unwrap_or_default();
             let declared = issues
-                .check(&context, declarations(&shader, flags, offset))
+                .check(
+                    &context,
+                    declarations(&shader, flags, offset, &native_counts),
+                )
                 .unwrap_or_default();
             let next = declared.iter().map(|b| b.binding).max().unwrap_or(offset);
             out.declared[0].stages |= flags;
             out.declared.extend(declared);
             out.stages.push(Stage {
                 shader,
-                control: stage.control.clone(),
-                code: stage.code.clone(),
+                control: source.control,
+                code: source.code,
                 binding_offset: offset,
+                native_counts,
             });
             offset = next;
         }
@@ -182,22 +228,10 @@ impl Executor {
                 .find(|s| s.shader.stage == shader::Stage::Fragment),
         ) {
             let vs = &vs.shader;
-            if fs.shader.inputs.mask & !vs.outputs.mask != 0 {
-                issues.push("NVN unwritten vertex varying needs SPIR-V interface lowering");
-            }
-            for location in 0..32 {
-                if fs.shader.inputs.mask & (1 << location) == 0 {
-                    continue;
-                }
-                let a = vs.outputs.slots[location];
-                let b = fs.shader.inputs.slots[location];
-                if a.scalar != b.scalar
-                    || a.comps < b.comps
-                    || (a.scalar_bits != 0 && b.scalar_bits != 0 && a.scalar_bits != b.scalar_bits)
-                {
-                    issues.push(format!("NVN varying interface at location {location}"));
-                }
-            }
+            issues.check(
+                "NVN vertex/fragment interface",
+                super::interface::missing(vs, &fs.shader),
+            );
             if !self.gpu.supports_provoking_last() {
                 if let Some(true) =
                     issues.check("fragment flat inputs", flat_input(&fs.shader.spirv))

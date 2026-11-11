@@ -1,0 +1,179 @@
+--- a/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
++++ b/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
+@@ -177,6 +177,7 @@
+         // These are candidates for indexed table reads, not arbitrary cbuf word pairs.
+         ReadOnlySpan<int> QueryStorageBufferRuntimeDescriptorOffsets(int cbufSlot) => ReadOnlySpan<int>.Empty;
+         bool QueryHostSupportsStorageBufferArrayLength() => false;
++        bool QueryPhysicalStorageLoads() => false;
+ 
+         /// <summary>
+         /// Queries whenever the current draw uses unaligned storage buffer addresses.
+--- a/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs
++++ b/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs
+@@ -128,6 +128,7 @@
+         VoteAny,
+ 
+         StorageBufferLength,
++        PhysicalStorageLoad,
+ 
+         Count,
+ 
+--- a/src/Ryujinx.Graphics.Shader/StructuredIr/InstructionInfo.cs
++++ b/src/Ryujinx.Graphics.Shader/StructuredIr/InstructionInfo.cs
+@@ -91,6 +91,7 @@
+             Add(Instruction.ImageAtomic,              AggregateType.S32);
+             Add(Instruction.IsNan,                    AggregateType.Bool,   AggregateType.Scalar);
+             Add(Instruction.Load,                     AggregateType.FP32);
++            Add(Instruction.PhysicalStorageLoad,      AggregateType.U32, AggregateType.U32, AggregateType.U32, AggregateType.U32);
+             Add(Instruction.StorageBufferLength,      AggregateType.U32, AggregateType.S32);
+             Add(Instruction.Lod,                      AggregateType.FP32);
+             Add(Instruction.LogarithmB2,              AggregateType.Scalar, AggregateType.Scalar);
+--- a/src/Ryujinx.Graphics.Shader/Translation/HostCapabilities.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/HostCapabilities.cs
+@@ -3,6 +3,7 @@
+     class HostCapabilities
+     {
+         public readonly bool NativeCooperativeMatrix;
++        public readonly bool PhysicalStorageLoads;
+         public readonly bool ReducedPrecision;
+         public readonly bool SupportsFragmentShaderInterlock;
+         public readonly bool SupportsFragmentShaderOrderingIntel;
+@@ -25,9 +26,11 @@
+             bool supportsShaderNonUniformIndexing,
+             bool supportsTextureShadowLod,
+             bool supportsViewportMask,
+-            bool nativeCooperativeMatrix = false)
++            bool nativeCooperativeMatrix = false,
++            bool physicalStorageLoads = false)
+         {
+             NativeCooperativeMatrix = nativeCooperativeMatrix;
++            PhysicalStorageLoads = physicalStorageLoads;
+             ReducedPrecision = reducedPrecision;
+             SupportsFragmentShaderInterlock = supportsFragmentShaderInterlock;
+             SupportsFragmentShaderOrderingIntel = supportsFragmentShaderOrderingIntel;
+--- a/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
+@@ -412,7 +412,8 @@
+                 GpuAccessor.QueryHostSupportsShaderNonUniformIndexing(),
+                 GpuAccessor.QueryHostSupportsTextureShadowLod(),
+                 GpuAccessor.QueryHostSupportsViewportMask(),
+-                GpuAccessor.QueryNativeCooperativeMatrix());
++                GpuAccessor.QueryNativeCooperativeMatrix(),
++                GpuAccessor.QueryPhysicalStorageLoads());
+ 
+             CodeGenParameters parameters = new CodeGenParameters(attributeUsage, definitions, resourceManager.Properties, hostCapabilities, GpuAccessor, Options.TargetApi);
+ 
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs
+@@ -45,7 +45,14 @@
+ 
+             context.AddCapability(Capability.Shader);
+ 
+-            context.SetMemoryModel(AddressingModel.Logical, MemoryModel.GLSL450);
++            context.SetMemoryModel(parameters.HostCapabilities.PhysicalStorageLoads
++                ? AddressingModel.PhysicalStorageBuffer64 : AddressingModel.Logical, MemoryModel.GLSL450);
++            if (parameters.HostCapabilities.PhysicalStorageLoads)
++            {
++                context.AddExtension("SPV_KHR_physical_storage_buffer");
++                context.AddCapability(Capability.PhysicalStorageBufferAddresses);
++                context.AddCapability(Capability.Int64);
++            }
+ 
+             context.AddCapability(Capability.GroupNonUniformBallot);
+             context.AddCapability(Capability.GroupNonUniformShuffle);
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/NativeCooperativeMatrix.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/NativeCooperativeMatrix.cs
+@@ -27,7 +27,7 @@
+             AddCapability(Capability.VulkanMemoryModel);
+             // Guest memory barriers and atomics can use device scope.
+             AddCapability(Capability.VulkanMemoryModelDeviceScope);
+-            SetMemoryModel(AddressingModel.Logical, MemoryModel.Vulkan);
++            SetMemoryModel(HostCapabilities.PhysicalStorageLoads ? AddressingModel.PhysicalStorageBuffer64 : AddressingModel.Logical, MemoryModel.Vulkan);
+             AddCapability(Capability.Float16);
+             _matrixHalf = TypeFloat((LiteralInteger)16);
+             Instruction array = TypeArray(_matrixHalf, MatrixConstant(checked(threads / 32 * 768)));
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+@@ -98,6 +98,7 @@
+             Add(Instruction.ImageStore,               GenerateImageStore);
+             Add(Instruction.IsNan,                    GenerateIsNan);
+             Add(Instruction.Load,                     GenerateLoad);
++            Add(Instruction.PhysicalStorageLoad,      GeneratePhysicalStorageLoad);
+             Add(Instruction.StorageBufferLength,      GenerateStorageBufferLength);
+             Add(Instruction.Lod,                      GenerateLod);
+             Add(Instruction.LogarithmB2,              GenerateLogarithmB2);
+@@ -861,6 +862,23 @@
+             return new OperationResult(AggregateType.Bool, result);
+         }
+ 
++        // Only emitted inside a descriptor-bounded candidate branch. Never
++        // reinterpret a guest address directly as a physical GPU pointer.
++        private static OperationResult GeneratePhysicalStorageLoad(CodeGenContext context, AstOperation operation)
++        {
++            SpvInstruction u64 = context.TypeInt(64, 0);
++            SpvInstruction pair = context.CompositeConstruct(context.TypeVector(context.TypeU32(), 2),
++                context.Get(AggregateType.U32, operation.GetSource(0)),
++                context.Get(AggregateType.U32, operation.GetSource(1)));
++            SpvInstruction address = context.IAdd(u64, context.Bitcast(u64, pair),
++                context.UConvert(u64, context.Get(AggregateType.U32, operation.GetSource(2))));
++            SpvInstruction pointer = context.ConvertUToPtr(
++                context.TypePointer(StorageClass.PhysicalStorageBuffer, context.TypeU32()), address);
++            SpvInstruction value = context.Load(context.TypeU32(), pointer, MemoryAccessMask.Aligned);
++            value.AddOperand((SpvLiteralInteger)4);
++            return new OperationResult(AggregateType.U32, value);
++        }
++
+         private static OperationResult GenerateStorageBufferLength(CodeGenContext context, AstOperation operation)
+         {
+             if (operation.GetSource(0) is not AstOperand { Type: OperandType.Constant } binding)
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+@@ -504,8 +504,22 @@
+                 context.BranchIfFalse(skip, inRange);
+                 Operand compare = arguments == 4 ? Argument(2) : null;
+                 Operand value = arguments >= 3 ? Argument(arguments - 1) : null;
+-                if (!TryGenerateStorageOp(resourceManager, targetLanguage, context, operation.Inst, operation.StorageKind,
+-                    deltaLow, compare, value, new SearchResult(slot, offset), out Operand result, guarded: true, pointerOffsets: candidate.Offsets))
++                Operand result;
++                if (gpuAccessor.QueryPhysicalStorageLoads() && operation.Inst == Instruction.Load &&
++                    operation.StorageKind == StorageKind.GlobalMemory)
++                {
++                    // Same candidate, exact descriptor length and aligned byte
++                    // offset as SSBO lowering. zw is its physical base, supplied
++                    // after the host's normal coherent range acquisition.
++                    int index = gpuAccessor.QueryStorageBufferRuntimeStage() * 48 + resourceManager.GetStorageBufferSlot(binding);
++                    Operand physicalLow = context.Load(StorageKind.ConstantBuffer, SupportBuffer.Binding,
++                        Const((int)SupportBufferField.StorageAddress), Const(index), Const(2));
++                    Operand physicalHigh = context.Load(StorageKind.ConstantBuffer, SupportBuffer.Binding,
++                        Const((int)SupportBufferField.StorageAddress), Const(index), Const(3));
++                    result = context.Add(Instruction.PhysicalStorageLoad, Local(), physicalLow, physicalHigh, deltaLow);
++                }
++                else if (!TryGenerateStorageOp(resourceManager, targetLanguage, context, operation.Inst, operation.StorageKind,
++                    deltaLow, compare, value, new SearchResult(slot, offset), out result, guarded: true, pointerOffsets: candidate.Offsets))
+                 {
+                     throw new NotSupportedException("Cannot emit guarded storage operation.");
+                 }
+--- a/src/Ryujinx.Graphics.Shader/SupportBuffer.cs
++++ b/src/Ryujinx.Graphics.Shader/SupportBuffer.cs
+@@ -84,8 +84,8 @@
+                 new StructureField(AggregateType.Vector4 | AggregateType.S32, "tfe_offset"),
+                 new StructureField(AggregateType.S32, "tfe_vertex_count"),
+                 new StructureField(AggregateType.FP32, "point_size"),
+-                // Native runtime storage ABI v3: byte 1408, stride 16, 48 slots per NVN stage. Only xy
+-                // are used (resolved guest address before descriptor alignment).
++                // Native runtime storage ABI v3: byte 1408, stride 16, 48 slots per NVN stage. xy
++                // is the guest root before alignment; zw is the coherent physical descriptor base.
+                 new StructureField(AggregateType.Array | AggregateType.Vector4 | AggregateType.U32, "storage_address", 8 * 48)
+             ]);
+         }
+--- a/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs
++++ b/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs
+@@ -65,7 +65,7 @@
+             // move it across stores or barriers, even when only arithmetic consumes its result.
+             // The movie convolution saves a matrix after reusing its shared-memory staging tile.
+             Instruction inst = op.Inst & Instruction.Mask;
+-            return inst == Instruction.ImageLoad || inst == Instruction.TextureSample ||
++            return inst == Instruction.PhysicalStorageLoad || inst == Instruction.ImageLoad || inst == Instruction.TextureSample ||
+                 (inst == Instruction.Load && op.StorageKind is not
+                     (StorageKind.ConstantBuffer or StorageKind.Input or StorageKind.InputPerPatch));
+         }

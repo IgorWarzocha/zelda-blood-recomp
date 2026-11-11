@@ -1,5 +1,8 @@
 mod attachment;
+mod cache;
+mod coverage;
 pub(in crate::native) use attachment::attachment_write;
+pub(super) use cache::TextureCache;
 mod description;
 use description::{components, shape, texture_error};
 mod readback;
@@ -15,6 +18,9 @@ use vk::graphics::{self as g, api as v};
 
 pub(super) struct Texture {
     pub(super) id: u64,
+    pub(super) allocation_bytes: u64,
+    pub(super) canonical_bytes: u64,
+    pub(super) used_at: u64,
     shadow: std::sync::Arc<std::sync::Mutex<readback::Canonical>>,
     progress: std::sync::Arc<readback::CanonicalProgress>,
     coverage: HashMap<(u32, u32, u32, u32), std::sync::Arc<[std::ops::Range<usize>]>>,
@@ -40,7 +46,14 @@ impl Executor {
         storage: bool,
         attachment: bool,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
+        let mut timing = super::phase_profile::Span::begin("texture-view", "description");
         let serial = attached.serial.value();
+        self.texture_cache.clock = self
+            .texture_cache
+            .clock
+            .checked_add(1)
+            .ok_or(Error::Argument)?;
+        let used_at = self.texture_cache.clock;
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let desc = texture.desc;
         if desc.samples > 1 || desc.target == 10 {
@@ -58,20 +71,42 @@ impl Executor {
             info.format
         };
         let geometry = layout::layout(&desc).map_err(texture_error)?;
+        timing.resource(serial, geometry.size);
+        let baseline_needed = (storage || attachment)
+            && self
+                .textures
+                .get(&serial)
+                .is_some_and(|t| t.canonical_bytes == 0);
+        if baseline_needed {
+            // A read-only upload snapshot may have been reclaimed under RAM
+            // pressure. Observe native CPU stores afresh before a writer can
+            // treat current canonical bytes as its conflict baseline.
+            self.begin_source_observation(runtime);
+        }
+        timing.advance("alias-residency");
         self.prepare_texture_residency(runtime, serial, geometry.size)?;
+        timing.advance("cpu-owner-refresh");
         self.refresh_mapped_owner(runtime, serial)?;
         let resident_dirty = self
             .textures
             .get(&serial)
             .is_some_and(|t| t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty()));
+        if baseline_needed && resident_dirty {
+            return Err(Error::Unsupported(
+                "dirty native image has no canonical conflict baseline".into(),
+            ));
+        }
         if !resident_dirty {
+            timing.advance("buffer-materialization");
             self.materialize_buffer_address(runtime, texture.storage, geometry.size)?;
         }
+        timing.advance("source-proof");
         let source = if resident_dirty {
             source::Prepared::default()
         } else {
             self.prepare_texture_source(runtime, serial, geometry.size)?
         };
+        timing.advance("canonical-read");
         let bytes = if resident_dirty || source.reuse {
             None
         } else {
@@ -80,6 +115,7 @@ impl Executor {
                 usize::try_from(geometry.size).map_err(|_| Error::Argument)?,
             )?)
         };
+        timing.advance("image-allocation");
         let (kind, view_kind) = shape(desc.target)?;
         let extent = v::Extent3D {
             width: desc.width,
@@ -124,15 +160,25 @@ impl Executor {
             usage |= v::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
         } else if !compressed {
             usage |= v::ImageUsageFlags::COLOR_ATTACHMENT | v::ImageUsageFlags::STORAGE;
+        } else if !astc && info.block.width == 4 && info.block.height == 4 {
+            // NVN's BC encoders render integer texels containing the compressed
+            // block bits, not decoded pixels. Keep one canonical native image.
+            usage |= v::ImageUsageFlags::COLOR_ATTACHMENT;
         }
         if !self.textures.contains_key(&serial) {
             let id = self.id()?;
-            let formats = match backend_format {
-                v::Format::R8G8B8A8_SRGB | v::Format::R8G8B8A8_UNORM => {
-                    vec![v::Format::R8G8B8A8_SRGB, v::Format::R8G8B8A8_UNORM]
-                }
-                _ => vec![backend_format],
-            };
+            // Registered NVN views can reinterpret the same texel bits (e.g.
+            // RGBA8 attachment storage later used as an R32_UINT compute image).
+            // The immutable Vulkan list must permit the entire native class,
+            // not only the formats encountered when the allocation first appears.
+            let mut formats = g::compatible_texture_view_formats(backend_format);
+            if compressed && !astc && info.block.width == 4 && info.block.height == 4 {
+                formats.push(match info.block.bytes {
+                    8 => v::Format::R16G16B16A16_UINT,
+                    16 => v::Format::R32G32B32A32_UINT,
+                    _ => return Err(Error::Unsupported("compressed block byte size".into())),
+                });
+            }
             self.gpu
                 .create_texture(
                     id,
@@ -148,10 +194,18 @@ impl Executor {
                     },
                 )
                 .map_err(Error::Renderer)?;
+            let allocation_bytes = self
+                .gpu
+                .texture_allocation_bytes(id)
+                .map_err(Error::Renderer)?;
+            self.texture_cache.gpu_bytes += allocation_bytes;
             self.textures.insert(
                 serial,
                 Texture {
                     id,
+                    allocation_bytes,
+                    canonical_bytes: 0,
+                    used_at,
                     shadow: Default::default(),
                     progress: Default::default(),
                     coverage: Default::default(),
@@ -162,15 +216,46 @@ impl Executor {
             );
         }
         let id = self.textures[&serial].id;
+        self.textures.get_mut(&serial).unwrap().used_at = used_at;
+        timing.advance("source-upload");
         if let Some(bytes) = bytes {
             self.upload_texture_storage(serial, id, desc, geometry, extent, info, astc, bytes)?;
+        }
+        if (storage || attachment) && self.textures[&serial].canonical_bytes == 0 {
+            let bytes = runtime.gpu_read(
+                texture.storage,
+                usize::try_from(geometry.size).map_err(|_| Error::Argument)?,
+            )?;
+            if let Some(stamp) = source.proof.as_ref().and_then(|proof| proof.stamp.as_ref()) {
+                // Reusing a GPU image does not permit a fresh CPU baseline to
+                // acknowledge stores that raced the snapshot read. A new
+                // observation, not cached page coverage, validates the source.
+                if !runtime
+                    .memory
+                    .lock()
+                    .map_err(|_| Error::Argument)?
+                    .cpu_write_unchanged(stamp)
+                    .map_err(|_| Error::Argument)?
+                {
+                    return Err(Error::ConcurrentWrite {
+                        address: texture.storage,
+                        size: bytes.len(),
+                    });
+                }
+            }
+            let native = self.textures.get_mut(&serial).unwrap();
+            native.canonical_bytes = bytes.len() as u64;
+            self.texture_cache.canonical_bytes += native.canonical_bytes;
+            native.shadow.lock().map_err(|_| Error::Argument)?.bytes = bytes;
         }
         // Retain only the proof captured before a successful source upload (or
         // the unchanged proof that justified reusing that exact image).
         self.textures.get_mut(&serial).unwrap().source = source.proof;
+        timing.advance("stage-residency");
         if storage || attachment {
             self.stage_texture_residency(runtime, serial, geometry.size)?;
         }
+        timing.advance("view-resolution");
         let view = attached.view;
         let format = if view.is_some_and(|view| view.set_format) {
             let format = u32::from(view.unwrap().format);
@@ -185,6 +270,18 @@ impl Executor {
         } else {
             backend_format
         };
+        let view_info = layout::format_info(
+            view.filter(|v| v.set_format)
+                .map_or(desc.format, |v| u32::from(v.format)),
+        )
+        .map_err(texture_error)?;
+        let block_view =
+            compressed && !astc && view_info.block.width == 1 && view_info.block.height == 1;
+        if block_view && view_info.block.bytes != info.block.bytes {
+            return Err(Error::Unsupported(
+                "compressed view must have one texel per equal-sized block".into(),
+            ));
+        }
         let base_level = view
             .filter(|view| view.set_levels)
             .map_or(0, |view| u32::from(view.base_level));
@@ -279,12 +376,19 @@ impl Executor {
         if !self.operation_textures.contains(&serial) {
             self.operation_textures.push(serial);
         }
+        self.trim_texture_cache(runtime)?;
         Ok((
             view_id,
             format,
             v::Extent3D {
-                width: (extent.width >> base_level).max(1),
-                height: (extent.height >> base_level).max(1),
+                width: (extent.width >> base_level).max(1).div_ceil(if block_view {
+                    info.block.width
+                } else {
+                    1
+                }),
+                height: (extent.height >> base_level)
+                    .max(1)
+                    .div_ceil(if block_view { info.block.height } else { 1 }),
                 depth: (extent.depth >> base_level).max(1),
             },
         ))

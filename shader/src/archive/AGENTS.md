@@ -1,0 +1,2 @@
+- `SourceInventory` preserves shipped program/macro-variation stage ownership. Join by exact native source digests; task/mesh pairing must come from declared BAHS/BNSH ownership, never neighboring records or captured-mask Cartesian products.
+- Discovery owns source lowering and checksummed inventory publication, not live binding answers or full graphics PSOs. Archive translation admission belongs to `service/archive`; material/pass metadata must prove any additional specialization facts.

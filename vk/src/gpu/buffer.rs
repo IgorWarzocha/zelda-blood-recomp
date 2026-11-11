@@ -9,7 +9,13 @@ pub(super) struct Buffer {
     pub(super) buffer: vk::Buffer,
     pub(super) memory: vk::DeviceMemory,
     pub(super) size: vk::DeviceSize,
+    pub(super) capacity: vk::DeviceSize,
+    pub(super) allocation_size: vk::DeviceSize,
     host_access: bool,
+    // Private snapshots and readback allocations retain their mappings through
+    // pool reuse. Imported guest pages keep PinnedHostRange's watched access.
+    host_mapping: Option<usize>,
+    snapshot: bool,
     // Released only after destroy has freed both Vulkan handles.
     imported: Option<::memory::PinnedHostRange>,
 }
@@ -22,7 +28,11 @@ impl Buffer {
         usage: vk::BufferUsageFlags,
     ) -> Result<Self, Error> {
         Self::create(
-            device, props, size, usage, vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            device,
+            props,
+            size,
+            usage,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
         )
     }
 
@@ -38,6 +48,32 @@ impl Buffer {
             vk::BufferUsageFlags::TRANSFER_SRC,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
         )
+    }
+
+    pub(super) fn snapshot(
+        device: &ash::Device,
+        props: &vk::PhysicalDeviceMemoryProperties,
+        size: vk::DeviceSize,
+        usage: vk::BufferUsageFlags,
+    ) -> Result<Self, Error> {
+        let mut buffer = Self::create(
+            device,
+            props,
+            size,
+            usage,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL
+                | vk::MemoryPropertyFlags::HOST_VISIBLE
+                | vk::MemoryPropertyFlags::HOST_COHERENT,
+        )?;
+        match unsafe { device.map_memory(buffer.memory, 0, size, vk::MemoryMapFlags::empty()) } {
+            Ok(pointer) => buffer.host_mapping = Some(pointer as usize),
+            Err(_) => {
+                buffer.destroy(device);
+                return Err(Error::Memory);
+            }
+        }
+        buffer.snapshot = true;
+        Ok(buffer)
     }
 
     pub(super) fn create(
@@ -62,14 +98,22 @@ impl Buffer {
         props: &vk::PhysicalDeviceMemoryProperties,
         size: vk::DeviceSize,
     ) -> Result<Self, Error> {
-        Self::create_preferred(
+        let mut buffer = Self::create_preferred(
             device,
             props,
             size,
             vk::BufferUsageFlags::TRANSFER_DST,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             vk::MemoryPropertyFlags::HOST_CACHED,
-        )
+        )?;
+        match unsafe { device.map_memory(buffer.memory, 0, size, vk::MemoryMapFlags::empty()) } {
+            Ok(pointer) => buffer.host_mapping = Some(pointer as usize),
+            Err(_) => {
+                buffer.destroy(device);
+                return Err(Error::Memory);
+            }
+        }
+        Ok(buffer)
     }
 
     fn create_preferred(
@@ -87,7 +131,13 @@ impl Buffer {
         let buffer = unsafe { device.create_buffer(&info, None) }.map_err(buffer_err)?;
         let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
         let memory = match memory::allocate_preferred(
-            device, props, requirements, flags, preferred, "buffer",
+            device,
+            props,
+            requirements,
+            flags,
+            preferred,
+            "buffer",
+            usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS),
         ) {
             Ok(memory) => memory,
             Err(err) => {
@@ -107,7 +157,11 @@ impl Buffer {
             buffer,
             memory,
             size,
+            capacity: size,
+            allocation_size: requirements.size,
             host_access: flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE),
+            host_mapping: None,
+            snapshot: false,
             imported: None,
         })
     }
@@ -180,10 +234,15 @@ impl Buffer {
         let mut import = vk::ImportMemoryHostPointerInfoEXT::default()
             .handle_type(handle)
             .host_pointer(pointer);
-        let allocation = vk::MemoryAllocateInfo::default()
+        let mut address_flags =
+            vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+        let mut allocation = vk::MemoryAllocateInfo::default()
             .push_next(&mut import)
             .allocation_size(size)
             .memory_type_index(index);
+        if usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS) {
+            allocation = allocation.push_next(&mut address_flags);
+        }
         let memory = match unsafe { device.allocate_memory(&allocation, None) } {
             Ok(memory) => memory,
             Err(result) => {
@@ -207,7 +266,11 @@ impl Buffer {
             buffer,
             memory,
             size,
+            capacity: size,
+            allocation_size: size,
             host_access: true,
+            host_mapping: None,
+            snapshot: false,
             imported: Some(range),
         })
     }
@@ -264,6 +327,12 @@ impl Buffer {
         if range.is_empty() {
             return Ok(read(&[]));
         }
+        if let Some(pointer) = self.host_mapping {
+            let bytes = unsafe {
+                std::slice::from_raw_parts((pointer as *const u8).add(range.start), range.len())
+            };
+            return Ok(read(bytes));
+        }
         let pointer =
             unsafe { device.map_memory(self.memory, 0, self.size, vk::MemoryMapFlags::empty()) }
                 .map_err(|_| Error::Memory)?;
@@ -310,6 +379,16 @@ impl Buffer {
                 Error::Memory
             });
         }
+        if let Some(pointer) = self.host_mapping {
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    (pointer as *mut u8).add(offset as usize),
+                    bytes.len(),
+                )
+            };
+            return Ok(());
+        }
         let pointer =
             unsafe { device.map_memory(self.memory, 0, self.size, vk::MemoryMapFlags::empty()) }
                 .map_err(|_| Error::Memory)?;
@@ -324,8 +403,19 @@ impl Buffer {
         Ok(())
     }
 
+    pub(super) fn is_imported(&self) -> bool {
+        self.imported.is_some()
+    }
+
+    pub(super) fn is_snapshot(&self) -> bool {
+        self.snapshot
+    }
+
     pub(super) fn destroy(&self, device: &ash::Device) {
         unsafe {
+            if self.host_mapping.is_some() {
+                device.unmap_memory(self.memory);
+            }
             device.destroy_buffer(self.buffer, None);
             device.free_memory(self.memory, None);
         }

@@ -29,6 +29,14 @@ pub struct Pad {
     pub next_scan_ms: u64,
     pub sensor_id: u32,
     pub sensor_ok: bool,
+    /// Sensors were enabled for `sensor_id` and have not been released.
+    pub sensors_on: bool,
+    /// Last gyro sample, as bits, so a frozen sensor compares equal.
+    pub gyro_bits: [u32; 3],
+    /// First time `gyro_bits` repeated. Zero means the run has not started.
+    pub gyro_same_since_ns: u64,
+    /// Earliest time the sensors may be released again.
+    pub gyro_rearm_at_ns: u64,
 }
 
 impl Pad {
@@ -43,6 +51,10 @@ impl Pad {
             next_scan_ms: 0,
             sensor_id: 0,
             sensor_ok: false,
+            sensors_on: false,
+            gyro_bits: [0; 3],
+            gyro_same_since_ns: 0,
+            gyro_rearm_at_ns: 0,
         }
     }
 }

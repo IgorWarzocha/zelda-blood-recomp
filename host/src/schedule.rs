@@ -40,6 +40,14 @@ pub fn schedule(space: &SharedSpace) -> Result<Scheduled, Error> {
         .map_err(Error::Memory)?;
     drop(memory);
     let mut kernel = Kernel::with_memory(space.clone());
+    // The game uses GetCurrentCoreNumber to select reusable scratch storage.
+    // Concurrent continuations must never share that logical core's identity.
+    kernel.set_core_gate(kernel::CoreGate::OneThreadPerCore);
+    if std::env::var("ZELDA_EXPERIMENT_UNGATED_CORES").is_ok_and(|value| value == "1") {
+        eprintln!(
+            "host: ignoring ZELDA_EXPERIMENT_UNGATED_CORES: exclusive guest cores protect shared per-core scratch storage"
+        );
+    }
     // The native path rendezvous at indirect calls, SVCs and spin gates.
     // Do not transfer a live owner's core without an OS-thread stop handshake.
     kernel.set_preempt_mode(kernel::PreemptMode::InheritOnly);

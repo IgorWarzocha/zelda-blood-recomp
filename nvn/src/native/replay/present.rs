@@ -4,6 +4,48 @@ use crate::record::AttachedTexture;
 use vk::graphics::api as v;
 
 impl Executor {
+    /// Resolve the canonical consumer before hooks or host presentation. Like a
+    /// command cursor, this phase can seal a prefix and resume after completion.
+    pub(in crate::native) fn prepare_present_source(
+        &mut self,
+        runtime: &Runtime,
+        texture: AttachedTexture,
+    ) -> Result<Option<super::ReplayProgress>, Error> {
+        if self.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        if let Some(epoch) = runtime.pending_fault_epoch()? {
+            // A real frame/scanout is an observable result. Seal and validate
+            // prior shader fault latches before any hook or host presentation.
+            return Ok(Some(super::ReplayProgress::Blocked(epoch)));
+        }
+        self.begin_source_observation(runtime);
+        self.operation_textures.clear();
+        match self.texture_view(runtime, texture, false) {
+            Ok(_) => Ok(None),
+            Err(error) => match error.replay_dependency() {
+                Some(epoch) => {
+                    let progress = if std::mem::take(&mut self.recording_budget_yield) {
+                        super::ReplayProgress::Yielded
+                    } else {
+                        super::ReplayProgress::Blocked(epoch)
+                    };
+                    static SUSPENSIONS: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    let n = SUSPENSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if n.is_power_of_two() {
+                        eprintln!(
+                            "nvn: present source suspended count={n} texture_serial={} progress={progress:?}; prefix submission/completion required, no host presentation attempted",
+                            texture.serial.value()
+                        );
+                    }
+                    Ok(Some(progress))
+                }
+                None => Err(error),
+            },
+        }
+    }
+
     pub(in super::super) fn present(
         &mut self,
         runtime: &Runtime,
@@ -14,9 +56,8 @@ impl Executor {
         if self.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        self.begin_source_observation(runtime);
-        self.operation_textures.clear();
-        self.texture_view(runtime, texture, false)?;
+        // prepare_present_source has resolved this exact image in this loan.
+        // No resumable canonical consumers may run after host side effects.
         let image = self
             .textures
             .get(&texture.serial.value())
@@ -44,6 +85,16 @@ impl Executor {
             .map_or(crop.extent, |[width, height]| v::Extent2D { width, height });
         self.gpu
             .present_guest_overlay(image, crop, extent, overlay)
+            .map(|outcome| {
+                outcome.map(|mut timings| {
+                    timings.native_pipelines = Some([
+                        self.installed.len() as u64,
+                        self.graphics_pipelines.len() as u64,
+                    ]);
+                    timings.preparation_capture_only = self.preparation_capture_only;
+                    timings
+                })
+            })
             .map_err(Error::Renderer)
             .map(|outcome| {
                 (

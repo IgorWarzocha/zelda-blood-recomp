@@ -45,6 +45,11 @@ impl GameRenderer {
         );
         reject!(spec.levels == 0, "nonzero mip level count");
         reject!(spec.layers == 0, "nonzero layer count");
+        let block_view = block_view_compatible(image.format, spec.format);
+        reject!(
+            block_view && (spec.levels != 1 || spec.layers != 1),
+            "uncompressed block view selects exactly one mip and one slice/layer"
+        );
         reject!(
             depth_slice
                 && (spec.levels != 1
@@ -122,7 +127,19 @@ impl GameRenderer {
             );
             return Err(Error::Unsupported);
         }
-        let mut usage = vk::ImageViewUsageCreateInfo::default().usage(spec.usage);
+        // Attachment feedback views must also allow sampling, even when the
+        // NVN attachment view itself is never bound as a sampled descriptor.
+        let mut effective_usage = spec.usage;
+        if image
+            .usage
+            .contains(vk::ImageUsageFlags::ATTACHMENT_FEEDBACK_LOOP_EXT)
+            && !depth_slice
+            && features.is_some_and(|f| f.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE))
+        {
+            effective_usage |=
+                vk::ImageUsageFlags::ATTACHMENT_FEEDBACK_LOOP_EXT | vk::ImageUsageFlags::SAMPLED;
+        }
+        let mut usage = vk::ImageViewUsageCreateInfo::default().usage(effective_usage);
         let info = vk::ImageViewCreateInfo::default()
             .image(image.handle)
             .view_type(spec.kind)
@@ -143,6 +160,24 @@ impl GameRenderer {
                 eprintln!("vk.view_failure result={error:?} available_features={features:?} required_features={required:?}");
                 Error::Unsupported
             })?;
+        let heap = if let Some(native) = &self.logical.native_graphics {
+            match super::super::heap::view::descriptors(
+                &native.heap,
+                &self.logical.device,
+                &info,
+                effective_usage,
+            ) {
+                Ok(heap) => heap,
+                Err(error) => {
+                    unsafe {
+                        self.logical.device.destroy_image_view(handle, None);
+                    }
+                    return Err(error);
+                }
+            }
+        } else {
+            std::array::from_fn(|_| None)
+        };
         self.graphics.views.insert(
             id,
             View {
@@ -154,8 +189,9 @@ impl GameRenderer {
                 levels: spec.levels,
                 base_layer: spec.base_layer,
                 layers: spec.layers,
-                usage: spec.usage,
+                usage: effective_usage,
                 depth_slice,
+                heap,
             },
         );
         Ok(())

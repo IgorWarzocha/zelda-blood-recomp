@@ -27,6 +27,7 @@ pub(crate) struct Process {
     pub native: Arc<compiled_guest::NativeGuest>,
     pub bindings: crate::bindings::Bindings,
     pub graphics: Arc<Mutex<crate::graphics::State>>,
+    pub cpu_access_reservations: nvn::CpuAccessReservations,
     pub media: crate::media_calls::State,
     pub network: Arc<crate::network_calls::State>,
 }
@@ -40,6 +41,7 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         native,
         bindings,
         graphics,
+        cpu_access_reservations,
         media,
         network,
     } = process;
@@ -85,6 +87,7 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
             media: Arc::new(Mutex::new(media)),
             network,
             graphics,
+            cpu_access_reservations,
             fibers: Arc::new(Mutex::new(crate::native_fibers::State::default())),
             native,
             overrides,

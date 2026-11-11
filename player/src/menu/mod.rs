@@ -2,6 +2,7 @@
 
 mod drive;
 mod font;
+mod hud_font;
 mod layout;
 mod model;
 mod raster;

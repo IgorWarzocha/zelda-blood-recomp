@@ -23,7 +23,7 @@ pub fn texture_references(records: &[Body], retained: &mut HashSet<u64>) {
             Body::ClearTex(clear) => {
                 retained.insert(clear.texture.value());
             }
-            Body::BindVrsImage(bind) => {
+            Body::BindVrsImage(bind) if bind.texture.value() != 0 => {
                 retained.insert(bind.texture.value());
             }
             _ => {}

@@ -1,0 +1,2 @@
+- Keep Eglantine changes in ordered `patches/*.patch`; Cargo applies them to a disposable include tree under `OUT_DIR`, never to `vendor/`. Patch bytes are part of the native compiler cache identity.
+- Validate native instruction changes from retained original producers, not already-lowered `.variant` bytes. `captured-preparation ... --current-native` reuses production provenance/rehydration and requires matching `native-source/{provenance,originals}` beside the private captures. Missing originals are a failure, not permission to reuse historical lowering.

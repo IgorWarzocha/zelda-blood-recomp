@@ -97,7 +97,17 @@ impl Executor {
             write!(f, "stage={:?} key={:?}", shader.stage, shader.cache_key)
         });
         if shader.requires_cooperative_matrix {
-            issues.push(format!("{context}: native cooperative matrix feature"));
+            if shader.stage != shader::Stage::Compute {
+                issues.push(format!(
+                    "{context}: cooperative matrix requires compute stage"
+                ));
+            } else if self
+                .gpu
+                .validate_cooperative_compute(shader.local_size)
+                .is_err()
+            {
+                issues.push(format!("{context}: cooperative matrix requires enabled F16 tiles and a legal full 32-lane compute workgroup {:?}", shader.local_size));
+            }
         }
         let mut bindings = std::collections::HashSet::new();
         for (kind, resources) in [

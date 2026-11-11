@@ -1,0 +1,162 @@
+--- a/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/IoVariable.cs
++++ b/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/IoVariable.cs
+@@ -45,5 +45,6 @@
+         VertexIndex,
+         ViewportIndex,
+         ViewportMask,
++        NativeVprs,
+     }
+ }
+--- a/src/Ryujinx.Graphics.Shader/Instructions/AttributeMap.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/AttributeMap.cs
+@@ -60,6 +60,8 @@
+         {
+             Dictionary<int, AttributeEntry> map = new();
+ 
++            // Native Ampere VPRS is a palette selector, not a KHR rate bitmask.
++            Add(map, 0x05c, AggregateType.U32, IoVariable.NativeVprs, StagesMask.None, StagesMask.Vertex | StagesMask.Geometry);
+             Add(map, 0x060, AggregateType.S32, IoVariable.PrimitiveId, StagesMask.TessellationGeometryFragment, StagesMask.Geometry);
+             Add(map, 0x064, AggregateType.S32, IoVariable.Layer, StagesMask.Fragment, StagesMask.VertexTessellationGeometry);
+             Add(map, 0x068, AggregateType.S32, IoVariable.ViewportIndex, StagesMask.Fragment, StagesMask.VertexTessellationGeometry);
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/IoMap.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/IoMap.cs
+@@ -31,6 +31,7 @@
+                 IoVariable.PointCoord => (BuiltIn.PointCoord, AggregateType.Vector2 | AggregateType.FP32),
+                 IoVariable.PointSize => (BuiltIn.PointSize, AggregateType.FP32),
+                 IoVariable.Position => (BuiltIn.Position, AggregateType.Vector4 | AggregateType.FP32),
++                IoVariable.NativeVprs => (BuiltIn.PrimitiveShadingRateKHR, AggregateType.U32),
+                 IoVariable.PrimitiveId => (BuiltIn.PrimitiveId, AggregateType.S32),
+                 IoVariable.SubgroupEqMask => (BuiltIn.SubgroupEqMask, AggregateType.Vector4 | AggregateType.U32),
+                 IoVariable.SubgroupGeMask => (BuiltIn.SubgroupGeMask, AggregateType.Vector4 | AggregateType.U32),
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
+@@ -515,6 +515,7 @@
+             int firstLocation = 0)
+         {
+             IoVariable ioVariable = ioDefinition.IoVariable;
++            if (ioVariable == IoVariable.NativeVprs) context.DeclareVprsPalette();
+             StorageClass storageClass = isOutput ? StorageClass.Output : StorageClass.Input;
+ 
+             bool isBuiltIn;
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+@@ -1748,7 +1748,11 @@
+ 
+             if (isStore)
+             {
+-                context.Store(pointer, context.Get(varType, operation.GetSource(operation.SourcesCount - 1)));
++                SpvInstruction value = context.Get(varType, operation.GetSource(operation.SourcesCount - 1));
++                if (operation.StorageKind == StorageKind.Output && operation.GetSource(0) is AstOperand io &&
++                    io.Type == OperandType.Constant && io.Value == (int)IoVariable.NativeVprs)
++                    value = context.MapVprsSelector(value);
++                context.Store(pointer, value);
+                 return OperationResult.Invalid;
+             }
+             else
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs
+@@ -187,6 +187,7 @@
+             }
+ 
+             Declarations.DeclareLocals(context, function);
++            if (funcIndex == 0 && !context.Definitions.IsMesh) context.InitializeVprsOutput();
+ 
+             // A loop gives early compute exits a common merge without turning
+             // all subsequent work into nested return predicates in the driver.
+--- a/src/Ryujinx.Graphics.Shader/MeshShaderInfo.cs
++++ b/src/Ryujinx.Graphics.Shader/MeshShaderInfo.cs
+@@ -34,6 +34,9 @@
+             if ((BitConverter.ToUInt16(sph, 72) & 0xf7ff) != 0)
+                 throw new NotSupportedException("mesh system-C output components");
+             List<int> lines = [];
++            // NVIDIA NVC797_SPHV4T1_OMAP_VPRS_TABLE_INDEX is bit423:
++            // system-A word23 (a[0x5c]), preceding the system-B stage-buffer lines.
++            if ((sph[52] & 0x80) != 0) lines.Add(23);
+             for (int bit = 0; bit < 8; bit++) if ((sph[53] & (1 << bit)) != 0) lines.Add(24 + bit);
+             for (int component = 0; component < 128; component++)
+                 if ((sph[54 + component / 8] & (1 << (component % 8))) != 0) lines.Add(32 + component);
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Mesh.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Mesh.cs
+@@ -50,16 +50,17 @@
+             {
+                 int group = line >= 32 ? 32 + (line - 32) / 4 : line >= 28 ? 28 : line;
+                 if (_meshOutputs.ContainsKey((primitive, group))) continue;
+-                if (primitive && group is 27 or 28 || !primitive && group is 24 or 25 or 26)
++                if (primitive && group is 27 or 28 || !primitive && group is 23 or 24 or 25 or 26)
+                     throw new NotSupportedException("mesh builtin in wrong output region");
+                 if (group >= 32 && _meshOutputs.ContainsKey((!primitive, group)))
+                     throw new NotSupportedException("mesh vertex/primitive output Location collision");
+-                bool integer = group is 24 or 25 or 26;
++                bool integer = group is 23 or 24 or 25 or 26;
++                if (group == 23) DeclareVprsPalette();
+                 I scalar = integer ? TypeU32() : TypeFP32();
+                 I type = group >= 28 ? TypeVector(scalar, 4) : scalar;
+                 I variable = MeshGlobal(TypeArray(type, U(primitive ? m.MaxPrimitives : m.MaxVertices)), StorageClass.Output);
+                 if (group >= 32) Decorate(variable, Decoration.Location, (Spv.Generator.LiteralInteger)(group - 32));
+-                else Decorate(variable, Decoration.BuiltIn, (Spv.Generator.LiteralInteger)(group switch {24 => 7, 25 => 9, 26 => 10, 27 => 1, 28 => 0, _ => throw new NotSupportedException("mesh builtin")}));
++                else Decorate(variable, Decoration.BuiltIn, (Spv.Generator.LiteralInteger)(group switch {23 => 4432, 24 => 7, 25 => 9, 26 => 10, 27 => 1, 28 => 0, _ => throw new NotSupportedException("mesh builtin")}));
+                 if (primitive) Decorate(variable, (Decoration)5271);
+                 if (integer) Decorate(variable, Decoration.Flat);
+                 _meshOutputs[(primitive, group)] = variable;
+@@ -74,12 +75,12 @@
+             for (int line = 0; line < lines.Length; line++)
+             {
+                 int attr = lines[line], group = attr >= 32 ? 32 + (attr - 32) / 4 : attr >= 28 ? 28 : attr;
+-                bool integer = group is 24 or 25 or 26;
++                bool integer = group is 23 or 24 or 25 or 26;
+                 I scalar = integer ? TypeU32() : TypeFP32();
+                 I word = Read(MeshMemory("mesh_attributes"), IAdd(TypeU32(), first, U(line * 32)));
+                 I pointer = group >= 28 ? AccessChain(TypePointer(StorageClass.Output, scalar), _meshOutputs[(primitive, group)], index, U((attr - 28) % 4)) :
+                     AccessChain(TypePointer(StorageClass.Output, scalar), _meshOutputs[(primitive, group)], index);
+-                Store(pointer, integer ? word : Bitcast(scalar, word));
++                Store(pointer, group == 23 ? MapVprsSelector(word) : integer ? word : Bitcast(scalar, word));
+             }
+         }
+         public void GenerateMeshEntry()
+--- /dev/null
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/NativeVprs.cs
+@@ -0,0 +1,44 @@
++using Ryujinx.Graphics.Shader.IntermediateRepresentation;
++using Ryujinx.Graphics.Shader.StructuredIr;
++using static Spv.Specification;
++using I = Spv.Generator.Instruction;
++using L = Spv.Generator.LiteralInteger;
++
++namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
++{
++    partial class CodeGenContext
++    {
++        private I[] _vprsPalette;
++
++        // Host pipeline specialisation supplies an exact factor of the guest's
++        // 16x16 palette matrix. Never interpret the selector itself as a rate.
++        public void DeclareVprsPalette()
++        {
++            if (_vprsPalette != null) return;
++            AddExtension("SPV_KHR_fragment_shading_rate");
++            AddCapability(Capability.FragmentShadingRateKHR);
++            _vprsPalette = new I[16];
++            for (int i = 0; i < _vprsPalette.Length; i++)
++            {
++                _vprsPalette[i] = SpecConstant(TypeU32(), (L)0);
++                Decorate(_vprsPalette[i], Decoration.SpecId, (L)(0x56520000u + (uint)i));
++            }
++        }
++
++        public I MapVprsSelector(I raw)
++        {
++            DeclareVprsPalette();
++            I selector = BitwiseAnd(TypeU32(), raw, Constant(TypeU32(), 15));
++            I rate = _vprsPalette[0];
++            for (int i = 1; i < _vprsPalette.Length; i++)
++                rate = Select(TypeU32(), IEqual(TypeBool(), selector, Constant(TypeU32(), i)), _vprsPalette[i], rate);
++            return rate;
++        }
++
++        public void InitializeVprsOutput()
++        {
++            if (Outputs.TryGetValue(new IoDefinition(StorageKind.Output, IoVariable.NativeVprs), out I output))
++                Store(output, MapVprsSelector(Constant(TypeU32(), 0)));
++        }
++    }
++}

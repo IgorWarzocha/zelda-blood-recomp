@@ -1,0 +1,283 @@
+//! Immutable per-draw heap snapshots use the existing physically-retired pool.
+use super::{Bound, Plan, descriptor_heap};
+use crate::gpu::game::graphics::descriptors::ResolvedDescriptors;
+use crate::{
+    Error,
+    gpu::game::{GameRenderer, buffer_pool::Kind},
+};
+use ash::vk;
+use std::collections::HashMap;
+
+fn align(value: usize, alignment: u64) -> Result<usize, Error> {
+    let alignment = usize::try_from(alignment).map_err(|_| Error::Memory)?;
+    if !alignment.is_power_of_two() {
+        return Err(Error::Unsupported);
+    }
+    Ok(value.checked_add(alignment - 1).ok_or(Error::Memory)? & !(alignment - 1))
+}
+fn append(target: &mut Vec<u8>, alignment: u64, data: &[u8]) -> Result<u32, Error> {
+    let at = align(target.len(), alignment)?;
+    let offset = u32::try_from(at).map_err(|_| Error::Memory)?;
+    target.resize(at, 0);
+    target.extend_from_slice(data);
+    Ok(offset)
+}
+fn array_offset(
+    offsets: &mut HashMap<u32, (u32, u32)>,
+    binding: u32,
+    element: u32,
+    offset: u32,
+    stride: u64,
+    sampler: bool,
+) -> Result<(), Error> {
+    let pair = offsets.entry(binding).or_insert((0, 0));
+    let base = if sampler { &mut pair.1 } else { &mut pair.0 };
+    if element == 0 {
+        *base = offset;
+    }
+    let expected = u64::from(*base)
+        .checked_add(
+            u64::from(element)
+                .checked_mul(stride)
+                .ok_or(Error::Memory)?,
+        )
+        .ok_or(Error::Memory)?;
+    if expected != u64::from(offset) {
+        return Err(Error::Phase);
+    }
+    Ok(())
+}
+
+impl GameRenderer {
+    pub(in crate::gpu::game::graphics) fn heap_descriptors(
+        &self,
+        pipeline_id: u64,
+        plan: &Plan,
+        resolved: ResolvedDescriptors,
+    ) -> Result<Bound, Error> {
+        let native = self
+            .logical
+            .native_graphics
+            .as_ref()
+            .ok_or(Error::Unsupported)?;
+        let heap = &native.heap;
+        let props = &heap.properties;
+        if resolved.buffers.len() != resolved.buffer_keys.len()
+            || resolved.images.len() != resolved.image_keys.len()
+            || resolved.images.len() != resolved.image_sources.len()
+        {
+            return Err(Error::Phase);
+        }
+        let mut resources = vec![
+            0;
+            props
+                .resource_reserved
+                .try_into()
+                .map_err(|_| Error::Memory)?
+        ];
+        let mut samplers = vec![
+            0;
+            props
+                .sampler_reserved
+                .try_into()
+                .map_err(|_| Error::Memory)?
+        ];
+        let mut offsets = HashMap::new();
+        for (info, &(binding, element, kind)) in resolved.buffers.iter().zip(&resolved.buffer_keys)
+        {
+            let address = unsafe {
+                self.logical.device.get_buffer_device_address(
+                    &vk::BufferDeviceAddressInfo::default().buffer(info.buffer),
+                )
+            };
+            if address == 0 || info.range == 0 {
+                return Err(Error::Memory);
+            }
+            let range = descriptor_heap::AddressRange {
+                address: address.checked_add(info.offset).ok_or(Error::Memory)?,
+                size: info.range,
+            };
+            let mut bytes = descriptor_heap::Bytes::new(props.buffer_size)?;
+            heap.resource(
+                &self.logical.device,
+                &descriptor_heap::ResourceInfo::new(kind, &range),
+                bytes.as_mut_slice(),
+            )?;
+            let offset = append(
+                &mut resources,
+                props.buffer_descriptor_alignment,
+                bytes.as_slice(),
+            )?;
+            array_offset(
+                &mut offsets,
+                binding,
+                element,
+                offset,
+                props.buffer_size,
+                false,
+            )?;
+        }
+        for ((info, &(binding, element, kind)), &(view, sampler)) in resolved
+            .images
+            .iter()
+            .zip(&resolved.image_keys)
+            .zip(&resolved.image_sources)
+        {
+            if kind != vk::DescriptorType::SAMPLER {
+                let mut null;
+                let bytes = if let Some(view) = view {
+                    let view = self.graphics.views.get(&view).ok_or(Error::Missing)?;
+                    let index = usize::from(kind == vk::DescriptorType::STORAGE_IMAGE)
+                        + if info.image_layout
+                            == vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
+                        {
+                            2
+                        } else {
+                            0
+                        };
+                    view.heap[index]
+                        .as_ref()
+                        .ok_or(Error::Unsupported)?
+                        .as_slice()
+                } else {
+                    // Native nullDescriptor semantics, not a dummy image or
+                    // fabricated successful guest access. Fault checks remain.
+                    null = descriptor_heap::Bytes::new(props.image_size)?;
+                    let kind = if kind == vk::DescriptorType::COMBINED_IMAGE_SAMPLER {
+                        vk::DescriptorType::SAMPLED_IMAGE
+                    } else {
+                        kind
+                    };
+                    heap.resource(
+                        &self.logical.device,
+                        &descriptor_heap::ResourceInfo::new(kind, std::ptr::null::<()>()),
+                        null.as_mut_slice(),
+                    )?;
+                    null.as_slice()
+                };
+                let offset = append(&mut resources, props.image_descriptor_alignment, bytes)?;
+                array_offset(
+                    &mut offsets,
+                    binding,
+                    element,
+                    offset,
+                    props.image_size,
+                    false,
+                )?;
+            }
+            if matches!(
+                kind,
+                vk::DescriptorType::SAMPLER | vk::DescriptorType::COMBINED_IMAGE_SAMPLER
+            ) {
+                let sampler = self
+                    .graphics
+                    .samplers
+                    .get(&sampler.ok_or(Error::Missing)?)
+                    .ok_or(Error::Missing)?;
+                let bytes = sampler.heap.as_ref().ok_or(Error::Unsupported)?.as_slice();
+                let offset = append(&mut samplers, props.sampler_descriptor_alignment, bytes)?;
+                array_offset(
+                    &mut offsets,
+                    binding,
+                    element,
+                    offset,
+                    props.sampler_size,
+                    true,
+                )?;
+                if kind == vk::DescriptorType::SAMPLER {
+                    array_offset(
+                        &mut offsets,
+                        binding,
+                        element,
+                        offset,
+                        props.sampler_size,
+                        false,
+                    )?;
+                }
+            }
+        }
+        resources.resize(resources.len().max(props.resource_alignment as usize), 0);
+        samplers.resize(samplers.len().max(props.sampler_alignment as usize), 0);
+        if resources.len() as u64 > props.max_resource_size
+            || samplers.len() as u64 > props.max_sampler_size
+        {
+            return Err(Error::Memory);
+        }
+        let mut data = Vec::new();
+        let mut root_offsets = [None; 4];
+        for stage in &plan.stages {
+            let at = align(data.len(), 8)?;
+            data.resize(at, 0);
+            root_offsets[(stage.push_offset / 8) as usize] = Some(at);
+            let words = stage
+                .bindings
+                .iter()
+                .map(|b| b.local as usize + 1)
+                .max()
+                .unwrap_or(1);
+            data.resize(
+                at.checked_add(words.checked_mul(8).ok_or(Error::Memory)?)
+                    .ok_or(Error::Memory)?,
+                0,
+            );
+            for binding in &stage.bindings {
+                let &(resource, sampler) = offsets.get(&binding.global).ok_or(Error::Missing)?;
+                let at = at + binding.local as usize * 8;
+                data[at..at + 4].copy_from_slice(&resource.to_ne_bytes());
+                data[at + 4..at + 8].copy_from_slice(&sampler.to_ne_bytes());
+            }
+        }
+        let resource_base = append(&mut data, props.resource_alignment, &resources)? as u64;
+        let sampler_base = append(&mut data, props.sampler_alignment, &samplers)? as u64;
+        let buffer = self.pooled_buffer(Kind::DescriptorHeap, data.len() as u64)?;
+        let result = (|| {
+            buffer.upload(&self.logical.device, 0, &data)?;
+            let address = unsafe {
+                self.logical.device.get_buffer_device_address(
+                    &vk::BufferDeviceAddressInfo::default().buffer(buffer.buffer),
+                )
+            };
+            if address == 0 {
+                return Err(Error::Memory);
+            }
+            let mut roots = [0; 4];
+            for (root, offset) in roots.iter_mut().zip(root_offsets) {
+                if let Some(offset) = offset {
+                    *root = address.checked_add(offset as u64).ok_or(Error::Memory)?;
+                }
+            }
+            if let Some(capture) = self
+                .logical
+                .pipeline_capture
+                .as_ref()
+                .filter(|c| c.first(pipeline_id, "heap"))
+            {
+                capture.write(&format!("pipeline-{pipeline_id}-draw-heap.bin"), &data)?;
+                capture.write(&format!("pipeline-{pipeline_id}-draw-heap.txt"),format!("base_address={address:#x}\nroot_addresses={roots:x?}\nresource_base={resource_base}\nresource_size={}\nsampler_base={sampler_base}\nsampler_size={}\nbinding_byte_offsets={offsets:?}\n",resources.len(),samplers.len()).as_bytes())?;
+            }
+            Ok((
+                descriptor_heap::AddressRange {
+                    address: address.checked_add(resource_base).ok_or(Error::Memory)?,
+                    size: resources.len() as u64,
+                },
+                descriptor_heap::AddressRange {
+                    address: address.checked_add(sampler_base).ok_or(Error::Memory)?,
+                    size: samplers.len() as u64,
+                },
+                roots,
+            ))
+        })();
+        match result {
+            Ok((resource, sampler, roots)) => Ok(Bound {
+                buffer,
+                resource,
+                sampler,
+                roots,
+            }),
+            Err(error) => {
+                self.lifetime.recycle_buffer(Kind::DescriptorHeap, buffer);
+                Err(error)
+            }
+        }
+    }
+}

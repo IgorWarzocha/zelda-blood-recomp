@@ -44,7 +44,7 @@ impl RomFs {
         let relative =
             file_relative(&self.aliases, path).ok_or(CallError::Guest(FsResult::PATH_NOT_FOUND))?;
         let located = self
-            .locate(relative)
+            .locate(&relative)
             .ok_or(CallError::Guest(FsResult::PATH_NOT_FOUND))?;
         let overlay = open_overlay(located.overlay)?;
         let slot = alloc_file(&mut self.files, &mut self.free_files)?;
@@ -73,7 +73,8 @@ impl RomFs {
         if want == 0 {
             return Ok(0);
         }
-        if overlay {
+        let started = self.read_profile.started();
+        let result = if overlay {
             let file = self
                 .files
                 .get(slot)
@@ -81,7 +82,7 @@ impl RomFs {
                 .and_then(|open| open.overlay.as_ref())
                 .ok_or(CallError::Host(HostFault::Romfs))?;
             file.read_exact_at(&mut buffer[..want], start)
-                .map_err(|_| CallError::Host(HostFault::Romfs))?;
+                .map_err(|_| CallError::Host(HostFault::Romfs))
         } else {
             let at = base
                 .checked_add(start)
@@ -92,8 +93,14 @@ impl RomFs {
                 .ok_or(CallError::Host(HostFault::Romfs))?;
             image
                 .read_exact_at(&mut buffer[..want], at)
-                .map_err(|_| CallError::Host(HostFault::Romfs))?;
-        }
+                .map_err(|_| CallError::Host(HostFault::Romfs))
+        };
+        self.read_profile.read_done(
+            started,
+            if result.is_ok() { want } else { 0 },
+            result.is_err(),
+        );
+        result?;
         Ok(want as u64)
     }
 

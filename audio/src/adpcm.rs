@@ -6,8 +6,22 @@
 use crate::Error;
 use crate::audren::WaveBuffer;
 use crate::guest::GuestMemory;
+mod capture;
+#[cfg(feature = "adpcm-perf")]
+pub(crate) mod perf;
+mod reads;
+pub(crate) use reads::Reads;
 
-#[derive(Clone, Copy, Debug)]
+pub(crate) trait Memory {
+    fn read_into(&self, address: u64, out: &mut [u8]) -> Result<(), Error>;
+}
+impl Memory for GuestMemory {
+    fn read_into(&self, address: u64, out: &mut [u8]) -> Result<(), Error> {
+        GuestMemory::read_into(self, address, out)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cursor {
     pub h1: i16,
     pub h2: i16,
@@ -19,23 +33,33 @@ pub fn sample(
     cursor: &mut Cursor,
     buffer: &WaveBuffer,
     buffer_index: usize,
-    memory: &GuestMemory,
+    memory: &impl Memory,
     index: u64,
     extra: u64,
+    reads: &mut Reads,
 ) -> Result<f32, Error> {
-    let mut coef = [0i16; 16];
-    {
-        let mut bytes = [0; 32];
-        memory.read_into(extra, &mut bytes)?;
-        for (slot, chunk) in coef.iter_mut().zip(bytes.chunks_exact(2)) {
-            *slot = i16::from_le_bytes([chunk[0], chunk[1]]);
-        }
+    let before = *cursor;
+    let result = sample_inner(cursor, buffer, buffer_index, memory, index, extra, reads);
+    if let Some(trace) = reads.trace.as_mut() {
+        trace.record(before, *buffer, buffer_index, index, extra, *cursor, result);
     }
+    result
+}
+
+fn sample_inner(
+    cursor: &mut Cursor,
+    buffer: &WaveBuffer,
+    buffer_index: usize,
+    memory: &impl Memory,
+    index: u64,
+    extra: u64,
+    reads: &mut Reads,
+) -> Result<f32, Error> {
+    let coef = reads.coefficients(memory, extra)?;
     if cursor.buffer != buffer_index as i32 || cursor.at > index + 1 {
         cursor.buffer = buffer_index as i32;
         if buffer.context_address != 0 && buffer.context_size >= 6 {
-            let mut context = [0; 6];
-            memory.read_into(buffer.context_address, &mut context)?;
+            let context = reads.context(memory, buffer.context_address)?;
             cursor.h1 = i16::from_le_bytes([context[2], context[3]]);
             cursor.h2 = i16::from_le_bytes([context[4], context[5]]);
             cursor.at = buffer.start as u64;
@@ -50,15 +74,20 @@ pub fn sample(
     while cursor.at <= index {
         let at = cursor.at;
         let offset = (at / 14) * 8;
-        if offset.checked_add(8).is_none_or(|end| end > buffer.size) {
+        // The final DSP frame need not contain all fourteen samples. Only the
+        // header and the byte containing this nibble belong to this read.
+        let bytes = 2 + (at % 14) as usize / 2;
+        if offset
+            .checked_add(bytes as u64)
+            .is_none_or(|end| end > buffer.size)
+        {
+            eprintln!(
+                "audio: ADPCM bounds slot={buffer_index} requested={index} cursor={at} frame_offset={offset} read_bytes={bytes} history=[{},{}] wave={buffer:?}",
+                cursor.h1, cursor.h2
+            );
             return Err(Error::Rejected("ADPCM sample outside wave buffer"));
         }
-        let address = buffer
-            .address
-            .checked_add(offset)
-            .ok_or(Error::Rejected("ADPCM wave address wraps"))?;
-        let mut frame = [0; 8];
-        memory.read_into(address, &mut frame)?;
+        let frame = reads.frame(memory, buffer, offset, bytes)?;
         decode_one(cursor, &frame, &coef, at % 14);
         cursor.at += 1;
     }

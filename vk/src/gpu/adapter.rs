@@ -15,6 +15,7 @@ pub(super) struct Adapter {
     pub(super) name: String,
     pub(super) family: u32,
     pub(super) memory: vk::PhysicalDeviceMemoryProperties,
+    pub(super) limits: vk::PhysicalDeviceLimits,
     pub(super) view_2d: bool,
 }
 
@@ -41,7 +42,7 @@ fn consider(
     surface: vk::SurfaceKHR,
 ) -> Option<Adapter> {
     let mut driver = vk::PhysicalDeviceDriverProperties::default();
-    let (device_type, name) = {
+    let (device_type, name, api_version, limits) = {
         let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
         unsafe {
             loaded
@@ -51,6 +52,8 @@ fn consider(
         (
             properties.properties.device_type,
             device_name(&properties.properties),
+            properties.properties.api_version,
+            properties.properties.limits,
         )
     };
     if device_type != vk::PhysicalDeviceType::DISCRETE_GPU
@@ -58,6 +61,16 @@ fn consider(
     {
         return None;
     }
+    if api_version < super::instance::API_VERSION {
+        eprintln!("vk: skipping {name}: Vulkan 1.4 required, found {api_version:#x}");
+        return None;
+    }
+    eprintln!(
+        "vk: {name} Vulkan {}.{}.{}; application baseline 1.4",
+        vk::api_version_major(api_version),
+        vk::api_version_minor(api_version),
+        vk::api_version_patch(api_version)
+    );
     let family = present_family(loaded, physical, surface)?;
     let extensions = unsafe {
         loaded
@@ -79,6 +92,7 @@ fn consider(
         name,
         family,
         memory,
+        limits,
         view_2d,
     })
 }

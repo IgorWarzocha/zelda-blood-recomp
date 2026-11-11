@@ -39,6 +39,10 @@ pub(crate) fn after(timings: nvn::native::PresentTimings) -> Result<(), String> 
         gpu_ns: timings.gpu_ns,
         present_ns: timings.present_ns,
         replay_ns: timings.replay_ns,
+        vram_usage_budget: timings.vram_usage_budget,
+        native_pipelines: timings.native_pipelines,
+        preparation_capture_only: timings.preparation_capture_only,
+        gpu_frame_ns: timings.gpu_frame_ns,
     })
     .map_err(|error| error.to_string())
 }

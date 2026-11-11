@@ -1,0 +1,168 @@
+//! Canonical per-stage mappings: descriptor cardinalities live in draw data,
+//! not a cross-stage VkPipelineLayout baked into native shader compilation.
+pub(super) mod view;
+mod write;
+use super::GraphicsPipeline;
+use crate::{
+    Error,
+    gpu::{buffer::Buffer, descriptor_heap},
+};
+use ash::vk;
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Clone)]
+pub(super) struct Binding {
+    pub global: u32,
+    pub local: u32,
+    pub kind: vk::DescriptorType,
+}
+#[derive(Clone)]
+pub(super) struct Stage {
+    pub stage: vk::ShaderStageFlags,
+    pub words: Arc<[u32]>,
+    pub bindings: Vec<Binding>,
+}
+#[derive(Clone)]
+pub(super) struct StagePlan {
+    pub push_offset: u32,
+    pub bindings: Vec<Binding>,
+}
+#[derive(Clone, Default)]
+pub(super) struct Plan {
+    pub stages: Vec<StagePlan>,
+}
+
+pub(super) struct Bound {
+    pub buffer: Buffer,
+    resource: descriptor_heap::AddressRange,
+    sampler: descriptor_heap::AddressRange,
+    roots: [u64; 4],
+}
+impl Bound {
+    pub(super) unsafe fn bind(&self, heap: &descriptor_heap::Heap, command: vk::CommandBuffer) {
+        unsafe {
+            heap.bind(command, self.resource, self.sampler, &self.roots);
+        }
+    }
+}
+
+pub(super) fn push_offset(stage: vk::ShaderStageFlags) -> Result<u32, Error> {
+    match stage {
+        vk::ShaderStageFlags::VERTEX => Ok(0),
+        vk::ShaderStageFlags::FRAGMENT => Ok(8),
+        vk::ShaderStageFlags::TASK_EXT => Ok(16),
+        vk::ShaderStageFlags::MESH_EXT => Ok(24),
+        _ => Err(Error::Unsupported),
+    }
+}
+impl Stage {
+    pub(super) fn mappings(
+        &self,
+        props: &descriptor_heap::Properties,
+    ) -> Result<Vec<descriptor_heap::Mapping>, Error> {
+        let offset = push_offset(self.stage)?;
+        self.bindings
+            .iter()
+            .map(|b| descriptor_heap::Mapping::indirect(b.local, b.kind, offset, props))
+            .collect()
+    }
+}
+impl Plan {
+    pub(super) fn new(stages: &[Stage]) -> Result<Self, Error> {
+        Ok(Self {
+            stages: stages
+                .iter()
+                .map(|stage| {
+                    Ok(StagePlan {
+                        push_offset: push_offset(stage.stage)?,
+                        bindings: stage.bindings.clone(),
+                    })
+                })
+                .collect::<Result<_, Error>>()?,
+        })
+    }
+}
+
+pub(super) fn stages(spec: &GraphicsPipeline<'_>) -> Result<Vec<Stage>, Error> {
+    spec.stages
+        .iter()
+        .map(|stage| {
+            canonical(
+                stage.stage,
+                stage.spirv,
+                spec.bindings
+                    .iter()
+                    .filter(|b| b.stages.intersects(stage.stage))
+                    .map(|b| (b.binding, b.kind)),
+            )
+        })
+        .collect()
+}
+
+pub(super) fn canonical(
+    stage: vk::ShaderStageFlags,
+    source: &[u32],
+    declared: impl Iterator<Item = (u32, vk::DescriptorType)>,
+) -> Result<Stage, Error> {
+    if source.len() < 5 || source[0] != 0x0723_0203 {
+        return Err(Error::Shader);
+    }
+    let mut bindings = BTreeMap::new();
+    for (binding, kind) in declared {
+        if bindings.insert(binding, kind).is_some() {
+            return Err(Error::Pipeline);
+        }
+    }
+    let mut all = bindings
+        .keys()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut at = 5;
+    while at < source.len() {
+        let n = (source[at] >> 16) as usize;
+        if n == 0 || at + n > source.len() {
+            return Err(Error::Shader);
+        }
+        if source[at] & 0xffff == 71 && n == 4 && source[at + 2] == 33 {
+            all.insert(source[at + 3]);
+        }
+        at += n;
+    }
+    let local: BTreeMap<_, _> = all
+        .into_iter()
+        .enumerate()
+        .map(|(i, global)| (global, i as u32))
+        .collect();
+    let mut words = source.to_vec();
+    let mut at = 5;
+    while at < words.len() {
+        let n = (words[at] >> 16) as usize;
+        if n == 0 || at + n > words.len() {
+            return Err(Error::Shader);
+        }
+        if words[at] & 0xffff == 71 && n == 4 {
+            match words[at + 2] {
+                34 if words[at + 3] != 0 => return Err(Error::Unsupported),
+                33 => {
+                    // Optimizers may leave unused descriptor declarations in
+                    // SPIR-V. All live ones must have a reflected mapping.
+                    words[at + 3] = *local.get(&words[at + 3]).ok_or(Error::Missing)?;
+                }
+                _ => {}
+            }
+        }
+        at += n;
+    }
+    Ok(Stage {
+        stage,
+        words: words.into(),
+        bindings: bindings
+            .into_iter()
+            .map(|(global, kind)| Binding {
+                global,
+                local: local[&global],
+                kind,
+            })
+            .collect(),
+    })
+}

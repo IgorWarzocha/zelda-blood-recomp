@@ -34,8 +34,9 @@ impl GameRenderer {
             );
             return Some(view);
         };
-        let width = (image.extent.width >> view.base_level).max(1);
-        let height = (image.extent.height >> view.base_level).max(1);
+        let extent = image.view_extent(view);
+        let width = extent.width;
+        let height = extent.height;
         validation.require(
             image.kind != vk::ImageType::TYPE_3D || view.depth_slice,
             Error::Unsupported,

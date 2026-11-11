@@ -14,7 +14,7 @@ mod session;
 
 pub use frame::{Error, OverlayFrame, PresentSample};
 pub use install::install;
-pub use runtime::{prepare_frame, presented, validate_consumer};
+pub use runtime::{movie_picture, prepare_frame, presented, validate_consumer};
 pub use session::Session;
 
 pub use menu::Menu;

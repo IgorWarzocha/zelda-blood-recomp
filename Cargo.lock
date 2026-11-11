@@ -116,6 +116,7 @@ dependencies = [
  "nvn",
  "player",
  "rt-module",
+ "shader",
 ]
 
 [[package]]
@@ -200,6 +201,7 @@ dependencies = [
  "guest-fn",
  "host-cb",
  "memory",
+ "platform",
  "shader",
  "vk",
 ]
@@ -250,6 +252,9 @@ dependencies = [
 [[package]]
 name = "shader"
 version = "0.0.0"
+dependencies = [
+ "zstd",
+]
 
 [[package]]
 name = "shlex"

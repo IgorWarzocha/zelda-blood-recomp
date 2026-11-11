@@ -20,13 +20,15 @@ struct Chunk {
 }
 
 #[derive(Default)]
-struct Resources {
+pub(super) struct Resources {
     buffers: Vec<Buffer>,
     pool: vk::DescriptorPool,
+    set: vk::DescriptorSet,
+    tables_ready: bool,
 }
 
 impl Resources {
-    fn destroy(self, device: &ash::Device) {
+    pub(super) fn destroy(self, device: &ash::Device) {
         unsafe { device.destroy_descriptor_pool(self.pool, None) };
         for buffer in self.buffers {
             buffer.destroy(device);
@@ -64,6 +66,31 @@ impl GameRenderer {
         block_extent: [u32; 2],
         srgb: bool,
         uploads: &[TextureUpload<'_>],
+    ) -> Result<(), Error> {
+        self.upload_astc_source(id, block_extent, srgb, uploads, None)
+    }
+
+    /// Consume tight ASTC blocks already resident in a GPU buffer. Upload byte
+    /// slices are empty; region geometry supplies each concatenated byte count.
+    pub fn upload_astc_texture_buffer(
+        &mut self,
+        id: u64,
+        block_extent: [u32; 2],
+        srgb: bool,
+        uploads: &[TextureUpload<'_>],
+        buffer: u64,
+        offset: u64,
+    ) -> Result<(), Error> {
+        self.upload_astc_source(id, block_extent, srgb, uploads, Some((buffer, offset)))
+    }
+
+    fn upload_astc_source(
+        &mut self,
+        id: u64,
+        block_extent: [u32; 2],
+        srgb: bool,
+        uploads: &[TextureUpload<'_>],
+        resident: Option<(u64, u64)>,
     ) -> Result<(), Error> {
         if self.is_faulted() {
             return Err(Error::Device);
@@ -149,7 +176,7 @@ impl GameRenderer {
             let slice = input_row.checked_mul(u64::from(by)).ok_or(Error::Memory)?;
             let bytes = slice.checked_mul(u64::from(e.depth)).ok_or(Error::Memory)?;
             let source_end = source_size.checked_add(bytes).ok_or(Error::Memory)?;
-            if upload.bytes.len() as u64 != bytes {
+            if resident.is_none() && upload.bytes.len() as u64 != bytes {
                 return Err(Error::Memory);
             }
             // Vulkan guarantees at least 65535 workgroups on each dispatch axis.
@@ -206,20 +233,56 @@ impl GameRenderer {
             return Ok(());
         }
         let handle = image.handle;
+        let resident_handle = if let Some((buffer, offset)) = resident {
+            let source = self.buffers.get(&buffer).ok_or(Error::Missing)?;
+            if offset % 4 != 0
+                || offset
+                    .checked_add(source_size)
+                    .is_none_or(|end| end > source.size)
+            {
+                return Err(Error::Memory);
+            }
+            Some(source.buffer)
+        } else {
+            None
+        };
         let device = self.logical.device.clone();
-        self.graphics.astc.prepare(&device)?;
+        self.graphics
+            .astc
+            .prepare(&device, &self.logical.pipeline_cache)?;
         let decoder = &self.graphics.astc;
         let pipeline = decoder.pipeline;
         let layout = decoder.layout;
         let set_layout = decoder.descriptors;
-        let mut resources = Resources::default();
+        let cached = if resident.is_some() {
+            self.graphics.astc.workspace.take()
+        } else {
+            None
+        };
+        let mut resources = match cached {
+            Some(old) if old.buffers[0].size >= cap_input && old.buffers[1].size >= cap_output => {
+                old
+            }
+            Some(old) => {
+                // Grow both capacities monotonically. Pending command buffers
+                // retain the old immutable set and buffers until completion.
+                cap_input = cap_input.max(old.buffers[0].size);
+                cap_output = cap_output.max(old.buffers[1].size);
+                self.defer_release(move |device| old.destroy(device));
+                Resources::default()
+            }
+            None => Resources::default(),
+        };
+        if resident.is_some() {
+            cap_input = cap_input.next_power_of_two();
+            cap_output = cap_output.next_power_of_two();
+        }
+        let reused = resources.set != vk::DescriptorSet::null();
         let allocated = (|| {
+            if reused {
+                return Ok(resources.set);
+            }
             for (size, usage, flags) in [
-                (
-                    source_size,
-                    vk::BufferUsageFlags::TRANSFER_SRC,
-                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-                ),
                 (
                     cap_input,
                     vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::STORAGE_BUFFER,
@@ -244,10 +307,19 @@ impl GameRenderer {
                     flags,
                 )?);
             }
-            let mut offset = 0;
-            for upload in uploads {
-                resources.buffers[0].upload(&device, offset, upload.bytes)?;
-                offset += upload.bytes.len() as u64;
+            if resident.is_none() {
+                resources.buffers.push(Buffer::create(
+                    &device,
+                    &self.adapter.memory,
+                    source_size,
+                    vk::BufferUsageFlags::TRANSFER_SRC,
+                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+                )?);
+                let mut offset = 0;
+                for upload in uploads {
+                    resources.buffers[3].upload(&device, offset, upload.bytes)?;
+                    offset += upload.bytes.len() as u64;
+                }
             }
             resources.pool = unsafe {
                 device.create_descriptor_pool(
@@ -268,7 +340,7 @@ impl GameRenderer {
                 )
             }
             .map_err(|_| Error::Memory)?[0];
-            let infos: Vec<_> = resources.buffers[1..]
+            let infos: Vec<_> = resources.buffers[..3]
                 .iter()
                 .map(|buffer| {
                     vk::DescriptorBufferInfo::default()
@@ -288,6 +360,7 @@ impl GameRenderer {
                 })
                 .collect();
             unsafe { device.update_descriptor_sets(&writes, &[]) };
+            resources.set = set;
             Ok(set)
         })();
         let set = match allocated {
@@ -300,13 +373,18 @@ impl GameRenderer {
 
         let result = (|| {
             let command = self.begin_graphics()?;
+            if let Some((buffer, offset)) = resident {
+                self.note_buffer_ranges([(buffer, offset, source_size)])?;
+            }
             // Includes earlier destination users and host-written immutable staging.
             super::super::command::memory_barrier(&device, command);
-            let src = resources.buffers[0].buffer;
-            let blocks = resources.buffers[1].buffer;
-            let pixels = resources.buffers[2].buffer;
+            let src = resident_handle.unwrap_or_else(|| resources.buffers[3].buffer);
+            let blocks = resources.buffers[0].buffer;
+            let pixels = resources.buffers[1].buffer;
             unsafe {
-                device.cmd_update_buffer(command, resources.buffers[3].buffer, 0, &TABLES);
+                if !resources.tables_ready {
+                    device.cmd_update_buffer(command, resources.buffers[2].buffer, 0, &TABLES);
+                }
                 device.cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, pipeline);
                 device.cmd_bind_descriptor_sets(
                     command,
@@ -338,7 +416,7 @@ impl GameRenderer {
                         src,
                         blocks,
                         &[vk::BufferCopy::default()
-                            .src_offset(chunk.source)
+                            .src_offset(chunk.source + resident.map_or(0, |(_, offset)| offset))
                             .size(chunk.input)],
                     )
                 };
@@ -400,9 +478,27 @@ impl GameRenderer {
             super::super::command::memory_barrier(&device, command);
             self.finish_graphics()
         })();
-        // Descriptor sets, table/source uploads and scratch survive physical completion,
-        // including failed-submit paths. Never free them at the recording boundary.
-        self.defer_release(move |device| resources.destroy(device));
+        if result.is_ok() && resident.is_some() {
+            resources.tables_ready = true;
+            static UPLOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            static REUSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let count = UPLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let hits = REUSES.fetch_add(u64::from(reused), std::sync::atomic::Ordering::Relaxed)
+                + u64::from(reused);
+            if count.is_power_of_two() && count <= 65536 {
+                eprintln!(
+                    "vk: ASTC resident workspace uploads={count} reused={hits} input_capacity={} output_capacity={}; queue-ordered scratch and immutable descriptors/tables retained",
+                    resources.buffers[0].size, resources.buffers[1].size
+                );
+            }
+            // The entry barrier orders scratch reuse against all earlier
+            // decoder copies/dispatches, even across submissions. No host wait.
+            self.graphics.astc.workspace = Some(resources);
+        } else {
+            // CPU source staging and failed recordings still retire through
+            // physical completion, never at the recording boundary.
+            self.defer_release(move |device| resources.destroy(device));
+        }
         result?;
         for index in full {
             self.graphics

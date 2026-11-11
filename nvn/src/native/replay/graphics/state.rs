@@ -2,6 +2,7 @@ use crate::record::*;
 
 #[derive(Clone, Debug)]
 pub(super) struct Snapshot {
+    pub shading_rate: super::shading_rate::State,
     pub sample_mask: u32,
     pub alpha_to_coverage: bool,
     pub programs: [Option<u64>; 8],
@@ -34,6 +35,7 @@ impl Default for Snapshot {
     fn default() -> Self {
         // NVN defaults, also recorded by vk_pipeline.c::vk_pipe_state_defaults.
         Self {
+            shading_rate: Default::default(),
             sample_mask: u32::MAX,
             alpha_to_coverage: false,
             programs: [None; 8],

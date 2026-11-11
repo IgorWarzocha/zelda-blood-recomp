@@ -12,6 +12,24 @@ pub(super) struct Proof {
     pub(super) stamp: Option<::memory::CpuWriteStamp>,
 }
 
+impl Proof {
+    pub(super) fn published(
+        backing: Span,
+        gpu_version: u64,
+        stamp: Option<::memory::CpuWriteStamp>,
+    ) -> Option<Self> {
+        // An unobserved CPU mapping cannot prove an image still matches RAM.
+        if backing.cpu_address.is_some() && stamp.is_none() {
+            return None;
+        }
+        Some(Self {
+            backing,
+            gpu_version,
+            stamp,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Prepared {
     pub(super) reuse: bool,
@@ -23,7 +41,7 @@ impl Executor {
         self.source_observation = Default::default();
         self.source_epoch = runtime.source_publication_epoch();
     }
-    pub(super) fn sync_source_observation(&mut self, runtime: &Runtime) {
+    pub(in crate::native::replay) fn sync_source_observation(&mut self, runtime: &Runtime) {
         if self.source_epoch != runtime.source_publication_epoch() {
             self.begin_source_observation(runtime);
         }

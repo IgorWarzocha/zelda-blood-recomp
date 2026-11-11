@@ -113,6 +113,7 @@ impl GameRenderer {
             self.lifetime.faulted.store(true, Ordering::Release);
             return Err(Error::Submit);
         }
+        self.begin_frame_timestamp(command);
         Ok(command)
     }
 
@@ -128,12 +129,12 @@ impl GameRenderer {
     /// End and submit the current recording without waiting for the device.
     /// The caller owns bounded replay/resource budgets and release boundaries.
     pub fn flush_recorded(&mut self) -> Result<Option<SubmittedBatch>, Error> {
-        self.flush_recorded_sync(false, None)
+        self.flush_recorded_sync(None, None)
     }
 
     pub(super) fn flush_recorded_sync(
         &mut self,
-        acquire: bool,
+        acquire: Option<vk::Semaphore>,
         ready: Option<vk::Semaphore>,
     ) -> Result<Option<SubmittedBatch>, Error> {
         if self.is_faulted() {

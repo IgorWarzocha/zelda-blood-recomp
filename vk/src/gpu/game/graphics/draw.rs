@@ -1,3 +1,4 @@
+mod feedback;
 pub(super) mod preflight;
 mod record;
 mod target;
@@ -6,6 +7,14 @@ use crate::Error;
 use ash::vk;
 
 impl GameRenderer {
+    pub fn supports_uint8_indices(&self) -> bool {
+        self.logical.index_type_uint8
+    }
+
+    pub fn supports_indirect_first_instance(&self) -> bool {
+        self.logical.draw_indirect_first_instance
+    }
+
     pub fn draw(&mut self, packet: &DrawPacket<'_>) -> Result<(), Error> {
         self.draw_packet(packet, None)
     }
@@ -41,32 +50,114 @@ impl GameRenderer {
         if self.is_faulted() {
             return Err(Error::Device);
         }
-        if mesh.is_none() && (packet.count == 0 || packet.instances == 0) {
+        if mesh.is_none()
+            && packet.indirect.is_none()
+            && (packet.count == 0 || packet.instances == 0)
+        {
             return Ok(());
         }
+        if let Some(args) = packet.indirect {
+            if mesh.is_some()
+                || packet.index.is_none()
+                || !self.logical.draw_indirect_first_instance
+            {
+                return Err(Error::Unsupported);
+            }
+            self.validate_indirect_buffer(args, 20)?;
+        }
         let preflight::ResolvedDraw {
-            colors,
-            depth,
-            stencil,
+            mut colors,
+            mut depth,
+            mut stencil,
             written,
-            descriptors,
+            mut descriptors,
             set_layout,
             mut validation,
         } = self.preflight_draw(packet, mesh)?;
-        let (pool, set) = self
-            .allocate_descriptors(set_layout, descriptors)
-            .map_err(|error| {
-                self.report_validated_draw_failure(
-                    packet,
-                    mesh,
-                    "descriptor_allocation",
-                    error,
-                    &mut validation,
-                );
-                error
-            })?;
-        validation.descriptor_allocation = Some((pool, set));
-        let result = self.record_draw(packet, &colors, depth.as_ref(), stencil.as_ref(), set, mesh);
+        let feedback = self.feedback_images(packet);
+        let feedback_views: Vec<_> = if feedback.is_empty() {
+            Vec::new()
+        } else {
+            packet
+                .images
+                .iter()
+                .filter_map(|b| b.view)
+                .chain(packet.colors.iter().filter_map(|c| c.view))
+                .chain(packet.depth.iter().map(|d| d.view))
+                .filter_map(|id| self.graphics.views.get(&id))
+                .filter(|v| feedback.contains(&v.image))
+                .map(|v| v.handle)
+                .collect()
+        };
+        descriptors.feedback_layout(&feedback_views);
+        for target in colors
+            .iter_mut()
+            .chain(depth.iter_mut())
+            .chain(stencil.iter_mut())
+        {
+            if feedback_views.contains(&target.image_view) {
+                target.image_layout = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
+            }
+        }
+        let heap_plan = self.graphics.pipelines[&packet.pipeline].heap.clone();
+        let descriptor_result = if let Some(plan) = heap_plan {
+            self.heap_descriptors(packet.pipeline, &plan, descriptors)
+                .map(|heap| {
+                    (
+                        vk::DescriptorPool::null(),
+                        vk::DescriptorSet::null(),
+                        Some(heap),
+                    )
+                })
+        } else {
+            self.allocate_descriptors(set_layout, descriptors)
+                .map(|(pool, set)| (pool, set, None))
+        };
+        let (pool, set, heap) = descriptor_result.map_err(|error| {
+            self.report_validated_draw_failure(
+                packet,
+                mesh,
+                "descriptor_allocation",
+                error,
+                &mut validation,
+            );
+            error
+        })?;
+        if heap.is_none() {
+            validation.descriptor_allocation = Some((pool, set));
+        }
+        let shading_rate = match self.prepare_shading_rate(packet) {
+            Ok(rate) => rate,
+            Err(error) => {
+                if let Some(heap) = heap {
+                    self.defer_buffer_recycle(
+                        super::super::buffer_pool::Kind::DescriptorHeap,
+                        heap.buffer,
+                    );
+                }
+                self.defer_release(move |device| unsafe {
+                    device.destroy_descriptor_pool(pool, None)
+                });
+                return Err(error);
+            }
+        };
+        let result = self.record_draw(
+            packet,
+            &colors,
+            depth.as_ref(),
+            stencil.as_ref(),
+            set,
+            heap.as_ref(),
+            mesh,
+            shading_rate.as_ref(),
+            &feedback,
+        );
+        if let Some(rate) = shading_rate {
+            self.defer_release(move |device| rate.destroy(device));
+        }
+        if let Some(heap) = heap {
+            self.defer_buffer_recycle(super::super::buffer_pool::Kind::DescriptorHeap, heap.buffer);
+        }
         self.defer_release(move |device| unsafe { device.destroy_descriptor_pool(pool, None) });
         result.map_err(|error| {
             self.report_validated_draw_failure(
@@ -86,6 +177,9 @@ impl GameRenderer {
                 .chain(packet.vertices.iter().map(|b| (b.buffer, b.offset, b.size)))
                 .chain(packet.index.iter().map(|b| (b.buffer, b.offset, b.size))),
         )?;
+        if let Some(args) = packet.indirect {
+            self.note_buffer_ranges([(args.buffer, args.offset, 20)])?;
+        }
         match mesh {
             Some(MeshDispatch::Indirect {
                 buffer,

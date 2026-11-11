@@ -171,6 +171,9 @@ pub(super) extern "C" fn read_nv12(cpu: *mut cpu::Cpu) {
                 audit.copied(elapsed, decoder, index, slot, &a, &copied)?;
             }
             copied?;
+            if cols > 0 && rows > 0 && a[6] != 0 && a[9] != 0 {
+                player::movie_picture(decoder, u64::from(slot.sequence), slot.pts_ns);
+            }
             if let Some(audit) = &mut state.audit {
                 audit.observe(decoder, slot, &a)?;
             }

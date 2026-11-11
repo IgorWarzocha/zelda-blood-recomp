@@ -1,5 +1,5 @@
 //! The player UI is composited over an already-rendered guest image.
-//! Shader assets are built from the adjacent sources with glslc --target-env=vulkan1.3.
+//! Shader assets are built from the adjacent sources with glslc --target-env=vulkan1.4.
 mod create;
 use super::super::super::{buffer::Buffer, memory};
 use super::{super::GameRenderer, PresentOverlay, pipeline::Pipeline};
@@ -40,6 +40,7 @@ impl Overlay {
 impl GameRenderer {
     pub(in super::super) fn prepare_overlay(
         &mut self,
+        slot: usize,
         pixels: &PresentOverlay,
         format: vk::Format,
     ) -> Result<(), Error> {
@@ -60,22 +61,19 @@ impl GameRenderer {
         {
             return Err(Error::Memory);
         }
-        if self
-            .graphics
-            .overlay
+        if self.graphics.overlays[slot]
             .as_ref()
             .is_some_and(|o| (o.width, o.height, o.format) != (pixels.width, pixels.height, format))
         {
-            if let Some(overlay) = self.graphics.overlay.take() {
+            if let Some(overlay) = self.graphics.overlays[slot].take() {
                 self.defer_release(move |device| overlay.destroy(device));
             }
         }
-        if self.graphics.overlay.is_none() {
-            self.graphics.overlay =
+        if self.graphics.overlays[slot].is_none() {
+            self.graphics.overlays[slot] =
                 Some(Overlay::create(self, pixels.width, pixels.height, format)?);
         }
-        self.graphics
-            .overlay
+        self.graphics.overlays[slot]
             .as_ref()
             .and_then(|o| o.staging.as_ref())
             .ok_or(Error::Memory)?
@@ -84,11 +82,14 @@ impl GameRenderer {
 
     pub(in super::super) fn record_overlay(
         &mut self,
+        slot: usize,
         command: vk::CommandBuffer,
         target: vk::ImageView,
         extent: vk::Extent2D,
     ) -> Result<(), Error> {
-        let overlay = self.graphics.overlay.as_mut().ok_or(Error::Missing)?;
+        let overlay = self.graphics.overlays[slot]
+            .as_mut()
+            .ok_or(Error::Missing)?;
         let pipeline = overlay.pipeline.as_ref().ok_or(Error::Pipeline)?;
         let device = &self.logical.device;
         super::command::image_barrier(

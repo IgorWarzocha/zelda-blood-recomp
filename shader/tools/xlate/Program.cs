@@ -43,9 +43,11 @@ static class SwshXlate
         public readonly Dictionary<int, (int Slot, int Offset)> NativeBindlessTables = new();
         public readonly Dictionary<int, List<uint[]>> NativeBindlessWords = new();
         public readonly Dictionary<int, (uint Mask, uint Value)> NativeBindlessResidues = new();
-        public readonly Dictionary<int, (int Slot, int Offset)> NativeBindlessMaps = new();
+        public readonly Dictionary<int, (int Slot, int Offset, int ViewBinding)> NativeBindlessMaps = new();
+        public int StorageFaultBinding { get; private set; } = -1;
         public int StorageCandidatesVersion { get; }
         public MeshShaderInfo Mesh { get; }
+        bool ArchiveStatic => _job["archive_static"]?.GetValue<bool>() == true;
         public MeshShaderInfo QueryMeshShaderInfo() => Mesh;
         public int GeometryVersion { get; }
         public string GeometryInputName { get; }
@@ -104,14 +106,14 @@ static class SwshXlate
                 throw new InvalidDataException("mesh metadata requires task/mesh stage");
             if (job.TryGetPropertyValue("storage_candidates_version", out JsonNode storageVersion))
             {
-                if (storageVersion is not JsonValue value || !value.TryGetValue<int>(out int parsed) || parsed is not (0 or 1 or 2 or 3))
-                    throw new InvalidDataException("unsupported storage_candidates_version; expected integer 0 through 3");
+                if (storageVersion is not JsonValue value || !value.TryGetValue<int>(out int parsed) || parsed is not (0 or 1 or 2 or 3 or 4))
+                    throw new InvalidDataException("unsupported storage_candidates_version; expected integer 0 through 4");
                 StorageCandidatesVersion = parsed;
             }
             if (StorageCandidatesVersion is 1 or 2 && ((string)job["stage"] != "cs" || job["c0"] is not JsonArray))
                 throw new InvalidDataException("storage candidates require NVN 2 compute root layout version 2");
-            if (StorageCandidatesVersion == 3 && !QueryNativeRegisterBanks())
-                throw new InvalidDataException("storage candidates version 3 requires native register-bank metadata");
+            if (StorageCandidatesVersion >= 3 && !QueryNativeRegisterBanks())
+                throw new InvalidDataException("storage candidates version 3+ requires native register-bank metadata");
             if ((string)job["stage"] == "gs")
             {
                 if (job["geometry_version"] is not JsonValue version || !version.TryGetValue<int>(out int v) || v is not (1 or 2))
@@ -245,6 +247,7 @@ static class SwshXlate
         }
         public SamplerType QuerySamplerType(int handle, int cbufSlot = -1)
         {
+            if (ArchiveStatic) throw new RuntimeSpecializationRequiredException($"sampled texture shape at handle {handle:X}, cbuf {cbufSlot}");
             int slot = TexSlot(handle, cbufSlot);
             if (slot >= 0) TexQueried.Add(slot);
             string t = slot >= 0 ? Get("tex", slot) ?? Get("img", slot) : null;
@@ -263,6 +266,7 @@ static class SwshXlate
         // R32* are representative formats, not requests to reinterpret the bound view's texel layout.
         public TextureFormat QuerySampledTextureFormat(int handle, int cbufSlot = -1)
         {
+            if (ArchiveStatic) throw new RuntimeSpecializationRequiredException($"sampled texture numeric type at handle {handle:X}, cbuf {cbufSlot}");
             int slot = TexSlot(handle, cbufSlot);
             if (slot >= 0) TexQueried.Add(slot);
             string f = _job["tex"] is JsonObject t && slot >= 0 && t[slot.ToString()] is JsonObject o ? (string)o["fmt"] : null;
@@ -273,6 +277,7 @@ static class SwshXlate
         }
         public TextureFormat QueryTextureFormat(int handle, int cbufSlot = -1)
         {
+            if (ArchiveStatic) throw new RuntimeSpecializationRequiredException($"storage image format at handle {handle:X}, cbuf {cbufSlot}");
             int slot = TexSlot(handle, cbufSlot);
             if (slot >= 0) ImgQueried.Add(slot);
             string f = _job["img"] is JsonObject t && slot >= 0 && t[slot.ToString()] is JsonObject o ? (string)o["fmt"] : null;
@@ -297,7 +302,8 @@ static class SwshXlate
             bool earlyZ = _job["early_fragment_tests"] is JsonValue ez && ez.TryGetValue<bool>(out bool eb) && eb;
             return new GpuGraphicsState(earlyZ, GeometryInput, false, TessPatchType.Triangles, TessSpacing.EqualSpacing,
                 false, false, false, depthMinusW, false, 1f, AlphaTestOp.Always, 0f, attr, false, fout, false,
-                false /* 不做 Y 取反 | no Y flip */, true /* 原点左上 | origin upper-left */, false);
+                false /* 不做 Y 取反 | no Y flip */, true /* 原点左上 | origin upper-left */, false,
+                archiveUnresolvedIo: ArchiveStatic);
         }
         public bool QueryHostSupportsDepthClipControl() => true;
         public bool QueryHostSupportsGeometryShaderPassthrough() => false;
@@ -340,7 +346,7 @@ static class SwshXlate
             return Enumerable.Range(0, count).Select(i => first + 4 * i).ToArray();
         }
         public bool QueryNativeRegisterBanks() => _job["native_register_banks"] is JsonValue value && value.TryGetValue<bool>(out bool enabled) && enabled;
-        public bool QueryNativeBindlessTables() => QueryNativeRegisterBanks() && _job["native_bindless_version"]?.GetValue<int>() == 8;
+        public bool QueryNativeBindlessTables() => QueryNativeRegisterBanks() && _job["native_bindless_version"]?.GetValue<int>() == 10;
         public bool QueryHostSupportsShaderNonUniformIndexing() => QueryNativeBindlessTables();
         public void RegisterNativeBindlessTable(int binding, int cbufSlot, int cbufOffset, uint[] wordCode, uint byteMask, uint byteResidue)
         {
@@ -359,8 +365,8 @@ static class SwshXlate
             if (wordCode == null) NativeBindlessWords[binding] = null;
             else if (expressions != null && !expressions.Any(x => x.AsSpan().SequenceEqual(wordCode))) expressions.Add(wordCode);
         }
-        public void RegisterNativeBindlessMap(int binding, int cbufSlot, int cbufOffset) =>
-            NativeBindlessMaps.Add(binding, (cbufSlot, cbufOffset));
+        public void RegisterNativeBindlessMap(int binding, int cbufSlot, int cbufOffset, int viewBinding) =>
+            NativeBindlessMaps.Add(binding, (cbufSlot, cbufOffset, viewBinding));
         public int QueryOotVisualWorkaround()
         {
             if (!_job.ContainsKey("oot_visual_workaround")) return 0;
@@ -378,6 +384,9 @@ static class SwshXlate
             return (string)_job["stage"] == "cs" && QueryNativeRegisterBanks() && QueryHostSubgroupSize() == 32;
         }
         public bool QueryHostSupportsStorageBufferArrayLength() => true;
+        public bool QueryPhysicalStorageLoads() => _job["physical_storage"]?.GetValue<bool>() == true;
+        public bool QueryStorageAccessFaults() => StorageCandidatesVersion >= 4;
+        public void RegisterStorageFaultBuffer(int binding) => StorageFaultBinding = binding;
         public int QueryHostStorageBufferOffsetAlignment() => _job["sbuf_align"] is JsonNode n ? (int)n : 16;
         // "subgroup": n: lanes per subgroup when the host cannot pin 32 (AMD GCN/Vega run 64): ballots and votes span n lanes.
         public int QueryHostSubgroupSize() => _job["subgroup"] is JsonNode n ? (int)n : 32;
@@ -418,10 +427,18 @@ static class SwshXlate
                 if (nativeMatrix && (job["max_shared_memory"] is not JsonValue maxShared ||
                     !maxShared.TryGetValue<int>(out int limit) || totalShared > limit))
                     throw new InvalidDataException("Native cooperative matrix exceeds or lacks the host shared-memory limit");
-                byte[] spirv = nativeMatrix ? OptimizeNativeMatrix(p.BinaryCode, outDir) : p.BinaryCode;
+                bool optimizeNativeCompute = (string)job["stage"] == "cs" && acc.QueryNativeRegisterBanks();
+                byte[] spirv = p.BinaryCode;
+                if (nativeMatrix || optimizeNativeCompute)
+                {
+                    spirv = OptimizeNativeSpirv(spirv, outDir, nativeMatrix);
+                    string diagnostic = $"SPIR-V optimization {key} ({(nativeMatrix ? "matrix SSA+DCE" : "native compute -O")}): {p.BinaryCode.Length / 4} -> {spirv.Length / 4} words";
+                    acc.Notes.Add(diagnostic);
+                    Console.Error.WriteLine(diagnostic);
+                }
                 if (nativeMatrix && !HasSpirvCapability(spirv, 6022))
                     throw new InvalidDataException("SPIR-V optimization removed native cooperative matrix capability");
-                File.WriteAllBytes(Path.Combine(outDir, key + ".spv"), spirv);
+                WriteCacheAtomic(Path.Combine(outDir, key + ".spv"), spirv);
                 var res = new JsonObject
                 {
                     ["key"] = key, ["stage"] = (string)job["stage"], ["notes"] = new JsonArray(acc.Notes.ConvertAll(n => (JsonNode)n).ToArray()),
@@ -465,7 +482,13 @@ static class SwshXlate
                     {
                         // BufferDescriptor stores Slot as a byte; this host-owned map has no guest slot.
                         buffer["slot"] = -1;
-                        buffer["native_map"] = new JsonObject { ["version"] = 8, ["cb_slot"] = map.Slot, ["cb_offset"] = map.Offset };
+                        buffer["native_map"] = new JsonObject { ["version"] = 10, ["cb_slot"] = map.Slot, ["cb_offset"] = map.Offset, ["view_binding"] = map.ViewBinding };
+                    }
+                    if (b.Binding == acc.StorageFaultBinding)
+                    {
+                        buffer["slot"] = -2;
+                        buffer["cb_slot"] = -1;
+                        buffer["flags"] = 0x40 | 1;
                     }
                     res["sbufs"].AsArray().Add(buffer);
                 }
@@ -474,7 +497,7 @@ static class SwshXlate
                     {
                         var texture = new JsonObject { ["binding"] = t.Binding, ["type"] = (int)t.Type, ["format"] = t.Format.ToString(), ["cbuf_slot"] = t.CbufSlot, ["handle"] = t.HandleIndex, ["array"] = t.ArrayLength, ["separate"] = t.Separate, ["flags"] = (int)t.Flags };
                         if (acc.NativeBindlessTables.TryGetValue(t.Binding, out var table))
-                            texture["native_table"] = new JsonObject { ["version"] = 8, ["cb_slot"] = table.Slot, ["cb_offset"] = table.Offset,
+                            texture["native_table"] = new JsonObject { ["version"] = 10, ["cb_slot"] = table.Slot, ["cb_offset"] = table.Offset,
                                 ["byte_mask"] = acc.NativeBindlessResidues[t.Binding].Mask,
                                 ["byte_residue"] = acc.NativeBindlessResidues[t.Binding].Value,
                                 ["word_code"] = acc.NativeBindlessWords[t.Binding] is { } expressions ?
@@ -486,7 +509,7 @@ static class SwshXlate
                     res["c0_version"] = 2;
                     res["c0_roots"] = job["c0_roots"].DeepClone();
                 }
-                File.WriteAllText(Path.Combine(outDir, key + ".res.json"), res.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                WriteCacheAtomic(Path.Combine(outDir, key + ".res.json"), System.Text.Encoding.UTF8.GetBytes(res.ToJsonString(new JsonSerializerOptions { WriteIndented = true })));
                 return null;
             }
             catch (Exception e) { if (Environment.GetEnvironmentVariable("DMSH_STACK") != null) Console.Error.WriteLine(e.StackTrace); return $"{e.GetType().Name}: {e.Message.Split('\n')[0]}"; }
@@ -530,12 +553,15 @@ static class SwshXlate
                 throw new InvalidDataException($"spirv-opt at {path} differs from the translator build: expected {SpirvOptBuild.Hash}, got {hash}");
             return path;
         }
-        throw new FileNotFoundException("spirv-opt required for native cooperative matrix shaders");
+        throw new FileNotFoundException("spirv-opt required for native compute and cooperative matrix shaders");
     });
 
     static void RunSpirvOpt(params string[] args)
     {
         var start = new ProcessStartInfo(SpirvOptPath.Value) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        // Match the native renderer's Vulkan API contract. Without an explicit
+        // environment spirv-opt defaults to universal SPIR-V, not Vulkan rules.
+        start.ArgumentList.Add("--target-env=vulkan1.4");
         foreach (string arg in args) start.ArgumentList.Add(arg);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start spirv-opt");
         var stdout = process.StandardOutput.ReadToEndAsync();
@@ -545,16 +571,31 @@ static class SwshXlate
         if (process.ExitCode != 0) throw new InvalidDataException($"spirv-opt exited {process.ExitCode}: {stderr.Trim()}");
     }
 
-    static byte[] OptimizeNativeMatrix(byte[] spirv, string outDir)
+    static void WriteCacheAtomic(string path, byte[] bytes)
+    {
+        string temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        try { File.WriteAllBytes(temporary, bytes); File.Move(temporary, path, overwrite: true); }
+        finally { File.Delete(temporary); }
+    }
+
+    static byte[] OptimizeNativeSpirv(byte[] spirv, string outDir, bool nativeMatrix)
     {
         string prefix = Path.Combine(outDir, ".spirv-opt-" + Guid.NewGuid().ToString("N"));
         string input = prefix + ".in", output = prefix + ".out";
         try
         {
-            // Promote local scratch to SSA before RADV clones per-variable state through
-            // structured control flow. Keep calls and native matrix operations intact.
             File.WriteAllBytes(input, spirv);
-            RunSpirvOpt("--ssa-rewrite", "--eliminate-dead-code-aggressive", input, "-o", output);
+            if (nativeMatrix)
+            {
+                // Keep the matrix path's calls and native operations intact.
+                RunSpirvOpt("--ssa-rewrite", "--eliminate-dead-code-aggressive", input, "-o", output);
+            }
+            else
+            {
+                // Inline register-bank helpers, scalarize locals and promote them to SSA
+                // before the driver sees thousands of Function variables and calls.
+                RunSpirvOpt("-O", input, "-o", output);
+            }
             return File.ReadAllBytes(output);
         }
         finally

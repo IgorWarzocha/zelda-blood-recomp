@@ -4,6 +4,12 @@ use std::collections::HashMap;
 use vk::graphics::{ImageBinding, api as v};
 mod sampler_use;
 
+pub(super) enum ResolvedImage {
+    Registered(AttachedTexture, Option<ResolvedSampler>),
+    /// NVN's zero sampled handle with an empty, unregistered descriptor.
+    Null,
+}
+
 pub(super) enum ResolvedSampler {
     Registered([u8; 44]),
     /// The SPIR-V binding never consumes sampler state, but Vulkan still
@@ -75,7 +81,7 @@ impl Executor {
         resource: &shader::Resource,
         element: u16,
         image: bool,
-    ) -> Result<(AttachedTexture, Option<ResolvedSampler>), Error> {
+    ) -> Result<ResolvedImage, Error> {
         if resource.native_table != 0 || !resource.native_word_code.is_empty() {
             return Err(Error::Unsupported("native bindless image table".into()));
         }
@@ -91,6 +97,17 @@ impl Executor {
                 .get(slot)
                 .ok_or(Error::Argument)?
         };
+        self.resolved_handle(runtime, shader, resource, handle, image)
+    }
+
+    pub(super) fn resolved_handle(
+        &self,
+        runtime: &Runtime,
+        shader: &shader::TranslatedShader,
+        resource: &shader::Resource,
+        handle: u64,
+        image: bool,
+    ) -> Result<ResolvedImage, Error> {
         let texture_id = (handle & 0xfffff) as u32;
         let pool = self
             .images
@@ -99,12 +116,30 @@ impl Executor {
         if texture_id >= pool.count {
             return Err(Error::Argument);
         }
-        let attached = runtime
-            .texture_descriptor(pool, texture_id)?
-            .ok_or_else(|| runtime.descriptor_missing("texture", pool, texture_id))?;
+        let attached = match runtime.texture_descriptor(pool, texture_id)? {
+            Some(attached) => attached,
+            None if !image && handle == 0 => {
+                // Do not turn a nonzero missing handle, stale registration or
+                // malformed descriptor into black. The explicit zero binding
+                // and empty TIC together identify NVN's null sampled image.
+                let key = runtime.descriptor_key(pool, texture_id)?;
+                if runtime.descriptors.contains_key(&key) {
+                    return Err(runtime.descriptor_missing("texture", pool, texture_id));
+                }
+                let bytes = runtime.gpu_read(pool.addr.value(), 32)?;
+                if bytes.iter().any(|&b| b != 0) {
+                    return Err(runtime.descriptor_missing("texture", pool, texture_id));
+                }
+                if !self.gpu.null_image_descriptor_supported() {
+                    return Err(Error::Unsupported("NVN null sampled image requires Vulkan nullDescriptor; no dummy-image fallback".into()));
+                }
+                return Ok(ResolvedImage::Null);
+            }
+            None => return Err(runtime.descriptor_missing("texture", pool, texture_id)),
+        };
         let sampler = if image || resource.separate || resource.sampler_type & 0xff == 2 {
             None
-        } else if self.sampler_is_unused(shader, resource) {
+        } else if resource.native_table == 0 && self.sampler_is_unused(shader, resource) {
             Some(ResolvedSampler::Unused)
         } else {
             let sampler_id = ((handle >> 20) & 0xfff) as u32;
@@ -129,7 +164,7 @@ impl Executor {
                 }
             })
         };
-        Ok((attached, sampler))
+        Ok(ResolvedImage::Registered(attached, sampler))
     }
 
     pub(super) fn image_bindings(
@@ -140,31 +175,57 @@ impl Executor {
         let mut bindings = Vec::new();
         for (resources, image) in [(&shader.textures, false), (&shader.images, true)] {
             for resource in resources {
+                if resource.native_table == 1 {
+                    bindings.extend(self.bindless_images(runtime, shader, resource)?);
+                    continue;
+                }
                 for element in 0..resource.count.max(1) {
-                    let (attached, sampler) =
+                    let resolved =
                         self.resolved_image(runtime, shader, resource, element, image).map_err(|error| {
                             let stage=super::descriptors::nvn_stage(shader.stage);
                             let slot=i64::from(resource.slot)+i64::from(element);
                             let handle=usize::try_from(slot).ok().and_then(|slot|if image {self.images.images[stage].get(slot)}else{self.images.textures[stage].get(slot)}).copied();
                             error.context(format!("shader image binding: key={:?}, input={:?}, stage={:?}, storage={image}, set={}, binding={}, slot={}, element={element}, count={}, cbuf={}, handle_word={:#x}, type={:#x}, flags={:#x}, separate={}, bound_handle={handle:#x?}, texture_pool={:?}, sampler_pool={:?}",shader.cache_key,shader.input_id,shader.stage,resource.set,resource.binding,resource.slot,resource.count,resource.cbuf_slot,resource.handle,resource.sampler_type,resource.flags,resource.separate,self.images.texture_pool,self.images.sampler_pool))
                         })?;
+                    let ResolvedImage::Registered(attached, sampler) = resolved else {
+                        // The native null image supplies defined zero sample
+                        // results. Vulkan still requires a real sampler, but
+                        // no sampler parameter can change this image's result.
+                        let sampler = if resource.separate {
+                            None
+                        } else {
+                            Some(self.unused_sampler(resource.sampler_type & 0x400 != 0)?)
+                        };
+                        bindings.push(ImageBinding {
+                            binding: u32::from(resource.binding),
+                            element: u32::from(element),
+                            view: None,
+                            sampler,
+                        });
+                        static REPORTED: std::sync::Once = std::sync::Once::new();
+                        REPORTED.call_once(|| eprintln!("nvn: explicit zero sampled-texture handles use native Vulkan null descriptors; nonzero unregistered handles remain errors"));
+                        continue;
+                    };
                     if image {
                         // Publish allocation-scoped admission before GPU setup;
                         // partial canonical masks do not weaken this ownership.
                         runtime.pending_texture_write(attached.serial.value())?;
+                        self.bindless_image_write(runtime, attached)?;
                     }
                     let (view, _, _) = self.texture_view(runtime, attached, image)?;
                     let sampler = match sampler {
                         Some(ResolvedSampler::Registered(parameters)) => {
                             Some(self.sampler(parameters)?)
                         }
-                        Some(ResolvedSampler::Unused) => Some(self.unused_sampler()?),
+                        Some(ResolvedSampler::Unused) => {
+                            Some(self.unused_sampler(resource.sampler_type & 0x400 != 0)?)
+                        }
                         None => None,
                     };
                     bindings.push(ImageBinding {
                         binding: u32::from(resource.binding),
                         element: u32::from(element),
-                        view,
+                        view: Some(view),
                         sampler,
                     });
                 }
@@ -180,15 +241,18 @@ impl Executor {
     ) -> Result<(), Error> {
         for resource in &shader.images {
             for element in 0..resource.count.max(1) {
-                let (attached, _) =
-                    self.resolved_image(runtime, shader, resource, element, true)?;
+                let ResolvedImage::Registered(attached, _) =
+                    self.resolved_image(runtime, shader, resource, element, true)?
+                else {
+                    return Err(Error::Unsupported("null storage image".into()));
+                };
                 self.texture_written(runtime, attached)?;
             }
         }
         Ok(())
     }
 
-    fn sampler(&mut self, parameters: [u8; 44]) -> Result<u64, Error> {
+    pub(super) fn sampler(&mut self, parameters: [u8; 44]) -> Result<u64, Error> {
         if let Some(&id) = self.images.sampler_ids.get(&parameters) {
             return Ok(id);
         }

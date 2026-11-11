@@ -94,7 +94,8 @@ pub(crate) fn use_name(identity: &[u8; 32], code_hash: &[u8; 32]) -> [u8; 32] {
 /// Fold non-default device facts into the translator identity (`TKHO`).
 pub(crate) fn fold_host(identity: &mut [u8; 32], caps: &HostCaps) {
     let mut text = format!(
-        "TKHO f64={} sbuf={} sg={},{},{}",
+        "TKHO bda={} f64={} sbuf={} sg={},{},{}",
+        u8::from(caps.physical_storage),
         u8::from(caps.float64),
         caps.storage_align,
         caps.subgroup.vertex,

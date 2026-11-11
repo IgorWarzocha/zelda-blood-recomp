@@ -4,8 +4,11 @@ use crate::native::{memory::u64_at, texture, texture_layout};
 
 enum Scope {
     All,
+    Pool(u64),
+    MappingRanges(Vec<(u64, u64)>),
     Range(u64, u64),
     CpuPrefix,
+    CpuRanges(Vec<(u64, u64)>),
 }
 
 #[must_use]
@@ -30,13 +33,24 @@ pub struct VisibilityCompletion {
 
 impl VisibilityWork {
     pub fn execute(mut self) -> VisibilityCompletion {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match self.scope {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &self.scope {
             Scope::All => self.runtime.materialize_canonical_prefix(true),
+            Scope::Pool(object) => self.runtime.materialize_pool_visibility(*object),
+            Scope::MappingRanges(ranges) => self.runtime.materialize_mapping_visibility(ranges),
             Scope::Range(address, size) => self
                 .runtime
-                .materialize_canonical_prefix(true)
-                .and_then(|_| self.runtime.materialize_gpu_textures(address, size)),
+                .materialize_canonical_prefix(!self.runtime.experiment_c_texture_fence_policy())
+                .and_then(|_| self.runtime.materialize_gpu_textures(*address, *size)),
             Scope::CpuPrefix => self.runtime.materialize_canonical_prefix(false),
+            Scope::CpuRanges(ranges) => {
+                self.runtime
+                    .materialize_canonical_prefix(false)
+                    .and_then(|_| {
+                        ranges.iter().try_for_each(|&(address, size)| {
+                            self.runtime.materialize_cpu_textures(address, size)
+                        })
+                    })
+            }
         }))
         .unwrap_or_else(|_| {
             Err(Error::Unsupported(
@@ -51,6 +65,18 @@ impl VisibilityWork {
 }
 
 impl Runtime {
+    /// Reservations exclude newer overlapping writers, so clean CPU copies do
+    /// not need to leave their virtual core merely to discover they are ready.
+    pub fn cpu_access_needs_visibility(&self, access: &CpuAccess) -> Result<bool, Error> {
+        if !self.cpu_access_ready(access)? {
+            return Ok(true);
+        }
+        if !self.experiment_c_texture_fence_policy() {
+            return Ok(false);
+        }
+        self.cpu_access_has_resident_textures(access)
+    }
+
     pub fn take_cpu_visibility_work(
         &mut self,
         access: &CpuAccess,
@@ -58,14 +84,20 @@ impl Runtime {
         self.ensure_replay_healthy()?;
         // The live reservation excludes newer overlapping GPU producers. This
         // check is valid even when another renderer loan is waiting for it.
-        if self.cpu_access_ready(access)? {
+        let experiment = self.experiment_c_texture_fence_policy();
+        if !self.cpu_access_needs_visibility(access)? {
             return Ok(CpuVisibilityAdmission::Ready);
         }
         if self.replay_in_flight() || self.completion_pending() {
             return Ok(CpuVisibilityAdmission::Busy);
         }
+        let scope = if experiment {
+            Scope::CpuRanges(self.cpu_access_ranges(access)?)
+        } else {
+            Scope::CpuPrefix
+        };
         Ok(CpuVisibilityAdmission::Work(
-            self.loan_visibility_work(Scope::CpuPrefix)?,
+            self.loan_visibility_work(scope)?,
         ))
     }
 
@@ -148,8 +180,50 @@ impl Runtime {
             return Ok(None);
         }
         let scope = match name {
+            "nvnMemoryPoolMapVirtual" if self.experiment_c_texture_fence_policy() => {
+                let info = match self.pool_info(cpu.x[0]) {
+                    Ok(info) if info.flags & 0x200 != 0 => info,
+                    Ok(_) | Err(Error::Object(_)) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                let count = cpu.x[1] as u32 as i32;
+                if count <= 0 || cpu.x[2] == 0 {
+                    return Ok(None);
+                }
+                let size = (count as usize).checked_mul(40).ok_or(Error::Argument)?;
+                if !self
+                    .memory
+                    .lock()
+                    .map_err(|_| Error::Argument)?
+                    .readable(::memory::GuestAddr::new(cpu.x[2]), size as u64)
+                {
+                    return Err(Error::Memory {
+                        address: cpu.x[2],
+                        size,
+                    });
+                }
+                let bytes = self.read(cpu.x[2], size)?;
+                let mut ranges = Vec::new();
+                for request in bytes.chunks_exact(40) {
+                    let offset = u64_at(request, 16);
+                    let size = u64_at(request, 24);
+                    if offset.checked_add(size).is_none_or(|end| end > info.size) {
+                        return Ok(None); // The API rejects the invalid mapping without mutation.
+                    }
+                    ranges.push((info.base.checked_add(offset).ok_or(Error::Argument)?, size));
+                }
+                Scope::MappingRanges(ranges)
+            }
             "nvnMemoryPoolInitialize" | "nvnMemoryPoolFinalize" | "nvnMemoryPoolMapVirtual" => {
-                Scope::All
+                if self.experiment_c_texture_fence_policy() {
+                    match self.pool_info(cpu.x[0]) {
+                        Ok(_) => Scope::Pool(cpu.x[0]),
+                        Err(Error::Object(_)) => return Ok(None),
+                        Err(error) => return Err(error),
+                    }
+                } else {
+                    Scope::All
+                }
             }
             "nvnTextureInitialize" => {
                 let builder = self.read(cpu.x[1], 88)?;

@@ -43,6 +43,8 @@ impl Overlay {
                 .color_write_mask(vk::ColorComponentFlags::RGBA),
         }];
         let pipeline = renderer.build_graphics(&super::super::GraphicsPipeline {
+            native_shader_parts: false,
+            shading_rate: Default::default(),
             sample_mask: u32::MAX,
             alpha_to_coverage: false,
             negative_one_to_one: false,

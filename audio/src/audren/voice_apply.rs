@@ -30,6 +30,9 @@ pub fn apply(voice: &mut ServerVoice, input: VoiceIn) -> Result<(), crate::Error
     if input.wave_buffer_index as usize >= WAVE_BUFFERS {
         return Err(crate::Error::Rejected("wave buffer index"));
     }
+    if input.is_new != 0 {
+        voice.index = u32::from(input.wave_buffer_index);
+    }
     if input.play_state == PlayState::Started as u8 {
         voice.state = VoiceRun::Started;
     } else if input.play_state == PlayState::Paused as u8 {

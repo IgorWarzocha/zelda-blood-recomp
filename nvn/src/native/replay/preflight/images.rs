@@ -1,11 +1,12 @@
 use super::super::descriptors::nvn_stage;
+use super::super::images::ResolvedImage;
 use super::{Context, Display, Error, Executor, Formatter, Issues, Runtime};
 use crate::native::{descriptor_slot::Value, texture_layout as layout};
 use crate::record::AttachedTexture;
 
 impl Executor {
     pub(super) fn preflight_images(
-        &self,
+        &mut self,
         runtime: &Runtime,
         shader: &shader::TranslatedShader,
         issues: &mut Issues,
@@ -25,8 +26,12 @@ impl Executor {
                         resource.slot
                     )
                 });
+                if resource.native_table == 1 && !image {
+                    issues.check(&context, self.prepare_bindless(runtime, shader, resource));
+                    continue;
+                }
                 if resource.native_table != 0 || !resource.native_word_code.is_empty() {
-                    issues.push(format!("{context}: native bindless image table"));
+                    issues.push(format!("{context}: unsupported native image table ABI"));
                     continue;
                 }
                 for element in 0..resource.count.max(1) {
@@ -36,11 +41,17 @@ impl Executor {
                     // of the sampler: either registration can be invalid on its own.
                     let mut texture_resource = resource.clone();
                     texture_resource.separate = true;
-                    if let Some((attached, _)) = issues.check(
+                    match issues.check(
                         &context,
                         self.resolved_image(runtime, shader, &texture_resource, element, image),
                     ) {
-                        self.preflight_texture(runtime, attached, image, &context, issues);
+                        Some(ResolvedImage::Registered(attached, _)) => {
+                            self.preflight_texture(runtime, attached, image, &context, issues);
+                        }
+                        // Capability and exact zero-handle/empty-descriptor
+                        // proof already came from the execution resolver.
+                        Some(ResolvedImage::Null) => continue,
+                        None => {}
                     }
                     if image
                         || resource.separate

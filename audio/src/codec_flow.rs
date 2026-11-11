@@ -16,7 +16,7 @@ impl VideoDecoder {
         self.height = height;
         self.phase = crate::codec::Phase::Live;
         match kind {
-            crate::codec::Kind::Av1 => self.av1 = Some(crate::av1_decode::Engine::open()?),
+            crate::codec::Kind::Av1 => self.av1 = Some(crate::av1_worker::Engine::open()?),
             crate::codec::Kind::Vp9 => {
                 self.vp9 = Some(crate::vp9_decode::Engine::open(
                     u32::from(width),
@@ -40,7 +40,7 @@ impl VideoDecoder {
     pub fn flush(&mut self) -> Result<(), Error> {
         self.queue.clear();
         if let Some(engine) = self.av1.as_mut() {
-            engine.flush();
+            engine.flush()?;
         }
         Ok(())
     }
@@ -176,10 +176,15 @@ fn pump_av1(decoder: &mut VideoDecoder) -> Result<(), Error> {
     let frames = engine.drain(waiting, &mut decoder.queue);
     decoder.av1 = Some(engine);
     for frame in frames? {
-        let Some(slot) = oldest_wait(decoder) else {
-            break;
-        };
-        publish(decoder, slot, Some(&frame.image), frame.pts, frame.end)?;
+        let slot = oldest_wait(decoder).ok_or(Error::Rejected(
+            "codec: decoded AV1 picture has no reserved slot",
+        ))?;
+        // The worker packed this real display-order picture before returning
+        // it. Move its private NV12 storage; only now may its guest fence pass.
+        decoder.slots[slot].nv12 = frame.nv12;
+        decoder.slots[slot].width = frame.width;
+        decoder.slots[slot].height = frame.height;
+        fill(&mut decoder.slots[slot], frame.pts, frame.end);
     }
     Ok(())
 }

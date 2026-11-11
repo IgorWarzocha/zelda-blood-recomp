@@ -1,4 +1,6 @@
-mod sampler;
+mod copy;
+pub(super) mod sampler;
+mod transfer;
 mod view;
 use super::super::GameRenderer;
 use super::{TextureSpec, TextureView};
@@ -8,6 +10,8 @@ use ash::vk;
 pub(in super::super) struct Texture {
     pub handle: vk::Image,
     pub memory: vk::DeviceMemory,
+    pub allocation_bytes: u64,
+    allocation_total: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub format: vk::Format,
     pub extent: vk::Extent3D,
     pub levels: u32,
@@ -32,13 +36,30 @@ pub(super) struct View {
     pub usage: vk::ImageUsageFlags,
     /// base_layer addresses a Z slice, not a Vulkan array layer.
     pub depth_slice: bool,
+    pub heap: [Option<crate::gpu::descriptor_heap::Bytes>; 4],
 }
 impl Texture {
+    pub(super) fn view_extent(&self, view: &View) -> vk::Extent3D {
+        let (bw, bh) = if block_view_compatible(self.format, view.format) {
+            let (w, h, _) = super::upload::block(self.format).unwrap();
+            (w, h)
+        } else {
+            (1, 1)
+        };
+        vk::Extent3D {
+            width: (self.extent.width >> view.base_level).max(1).div_ceil(bw),
+            height: (self.extent.height >> view.base_level).max(1).div_ceil(bh),
+            depth: (self.extent.depth >> view.base_level).max(1),
+        }
+    }
+
     pub(in super::super) fn destroy(self, device: &ash::Device) {
         unsafe {
             device.destroy_image(self.handle, None);
             device.free_memory(self.memory, None);
         }
+        self.allocation_total
+            .fetch_sub(self.allocation_bytes, std::sync::atomic::Ordering::AcqRel);
     }
     pub(super) fn initialized(&self, view: &View) -> bool {
         (view.base_layer..view.base_layer + view.layers).all(|layer| {
@@ -74,7 +95,56 @@ fn format_class(format: vk::Format) -> Option<u64> {
         _ => None,
     }
 }
+
+/// Formats that can natively reinterpret an uncompressed color allocation.
+/// Provision these before its first use: a later NVN descriptor may select a
+/// different numeric interpretation, and Vulkan's image format list is immutable.
+pub fn compatible_texture_view_formats(format: vk::Format) -> Vec<vk::Format> {
+    if !(1..=123).contains(&format.as_raw()) {
+        return vec![format];
+    }
+    let class = format_class(format);
+    (1..=123)
+        .map(vk::Format::from_raw)
+        .filter(|&candidate| class.is_some() && format_class(candidate) == class)
+        .collect()
+}
+
+// Core Vulkan 1.1 block-texel views reinterpret bits, not decoded colors.
+// Unlike ordinary mutable views, their compatibility is by block byte size.
+fn block_view_compatible(base: vk::Format, view: vk::Format) -> bool {
+    match (super::upload::block(base), super::upload::block(view)) {
+        (Ok((bw, bh, bytes)), Ok((1, 1, view_bytes))) => (bw > 1 || bh > 1) && bytes == view_bytes,
+        _ => false,
+    }
+}
 impl GameRenderer {
+    /// Includes physically retained images already removed from the ID map.
+    pub fn allocated_texture_bytes(&self) -> u64 {
+        self.graphics
+            .texture_allocated
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn texture_allocation_bytes(&self, id: u64) -> Result<u64, Error> {
+        self.graphics
+            .images
+            .get(&id)
+            .map(|image| image.allocation_bytes)
+            .ok_or(Error::Missing)
+    }
+
+    /// Keep substantial VRAM residency without consuming the entire desktop.
+    pub fn texture_cache_budget_bytes(&self) -> u64 {
+        let local: u64 = self.adapter.memory.memory_heaps
+            [..self.adapter.memory.memory_heap_count as usize]
+            .iter()
+            .filter(|heap| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+            .map(|heap| heap.size)
+            .sum();
+        (local / 2).clamp(512 * 1024 * 1024, 8 * 1024 * 1024 * 1024)
+    }
+
     pub fn create_texture(&mut self, id: u64, spec: &TextureSpec<'_>) -> Result<(), Error> {
         if self.is_faulted() {
             return Err(Error::Device);
@@ -111,12 +181,13 @@ impl GameRenderer {
             "base format has known compatibility class"
         );
         reject!(
-            class.is_some_and(|class| spec
-                .view_formats
-                .iter()
-                .any(|&f| format_class(f) != Some(class))),
+            class.is_some_and(|class| {
+                spec.view_formats.iter().any(|&f| {
+                    format_class(f) != Some(class) && !block_view_compatible(spec.format, f)
+                })
+            }),
             Error::Unsupported,
-            "every view format matches base compatibility class"
+            "every view format matches base class or compressed block byte size"
         );
         reject!(
             e.width == 0
@@ -169,6 +240,13 @@ impl GameRenderer {
         }
         let subresources = subresources.map_err(|_| Error::Memory)?;
         let mut flags = vk::ImageCreateFlags::empty();
+        let block_views = spec
+            .view_formats
+            .iter()
+            .any(|&f| block_view_compatible(spec.format, f));
+        if block_views {
+            flags |= vk::ImageCreateFlags::BLOCK_TEXEL_VIEW_COMPATIBLE;
+        }
         // Core Vulkan 1.1 attachment views of 3D images. Sampling/storage of
         // a 2D slice is a separate extension contract, not enabled by this.
         let attachment_slices = spec.kind == vk::ImageType::TYPE_3D
@@ -193,8 +271,18 @@ impl GameRenderer {
         if !spec.view_formats.is_empty() {
             flags |= vk::ImageCreateFlags::MUTABLE_FORMAT | vk::ImageCreateFlags::EXTENDED_USAGE;
         }
-        let usage =
+        let mut usage =
             spec.usage | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
+        if self.logical.attachment_feedback
+            && !block_views
+            && usage.contains(vk::ImageUsageFlags::SAMPLED)
+            && usage.intersects(
+                vk::ImageUsageFlags::COLOR_ATTACHMENT
+                    | vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+            )
+        {
+            usage |= vk::ImageUsageFlags::ATTACHMENT_FEEDBACK_LOOP_EXT;
+        }
         let supported = unsafe {
             self.loaded
                 .instance()
@@ -254,6 +342,26 @@ impl GameRenderer {
             Error::Memory
         })?;
         let requirements = unsafe { device.get_image_memory_requirements(handle) };
+        if requirements.size == 0 {
+            texture_failure(id, spec, "driver-returned-zero-image-allocation", &[]);
+            eprintln!("vk.texture_failure effective_usage={usage:?} flags={flags:?}");
+            unsafe { device.destroy_image(handle, None) };
+            return Err(Error::Unsupported);
+        }
+        if block_views {
+            static REPORTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let bit = if spec.kind == vk::ImageType::TYPE_3D {
+                2
+            } else {
+                1
+            };
+            if REPORTED.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0 {
+                eprintln!(
+                    "vk: native compressed-block render views format={:?} kind={:?} extent={e:?} flags={flags:?} allocation_bytes={}",
+                    spec.format, spec.kind, requirements.size
+                );
+            }
+        }
         let memory = match super::super::super::memory::allocate(
             device,
             &self.adapter.memory,
@@ -280,6 +388,8 @@ impl GameRenderer {
         let image = Texture {
             handle,
             memory,
+            allocation_bytes: requirements.size,
+            allocation_total: self.graphics.texture_allocated.clone(),
             format: spec.format,
             extent: e,
             levels: spec.levels,
@@ -292,6 +402,9 @@ impl GameRenderer {
             cube,
             attachment_slices,
         };
+        self.graphics
+            .texture_allocated
+            .fetch_add(requirements.size, std::sync::atomic::Ordering::AcqRel);
         self.graphics.images.insert(id, image);
         let command = self.begin_graphics().map_err(|error| {
             texture_failure(id, spec, "begin-image-layout-command", &[]);
@@ -320,7 +433,7 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let sampler = self.graphics.samplers.remove(&id).ok_or(Error::Missing)?;
-        self.defer_release(move |device| unsafe { device.destroy_sampler(sampler, None) });
+        self.defer_release(move |device| unsafe { device.destroy_sampler(sampler.handle, None) });
         Ok(())
     }
     pub fn destroy_texture_view(&mut self, id: u64) -> Result<(), Error> {

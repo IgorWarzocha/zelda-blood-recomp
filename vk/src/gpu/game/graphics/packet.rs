@@ -5,13 +5,24 @@ pub struct ShaderStage<'a> {
     pub stage: vk::ShaderStageFlags,
     pub spirv: &'a [u32],
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct DescriptorBinding {
     pub binding: u32,
     pub kind: vk::DescriptorType,
     pub count: u32,
     pub stages: vk::ShaderStageFlags,
 }
+
+/// Resource-independent compute compilation. Borrowed code stays alive until
+/// the bounded native preparation batch has joined all compiler workers.
+pub struct ComputePipelinePreparation<'a> {
+    pub id: u64,
+    pub spirv: &'a [u32],
+    pub bindings: Vec<DescriptorBinding>,
+    pub cooperative_matrix: bool,
+    pub local_size: [u32; 3],
+}
+#[derive(Clone, Copy, Debug)]
 pub struct RasterState {
     pub polygon: vk::PolygonMode,
     pub cull: vk::CullModeFlags,
@@ -36,6 +47,7 @@ impl Default for RasterState {
         }
     }
 }
+#[derive(Clone, Copy, Debug)]
 pub struct DepthState {
     pub test: bool,
     pub write: bool,
@@ -56,11 +68,16 @@ impl Default for DepthState {
         }
     }
 }
+#[derive(Clone, Copy)]
 pub struct ColorState {
     pub format: vk::Format,
     pub blend: vk::PipelineColorBlendAttachmentState,
 }
 pub struct GraphicsPipeline<'a> {
+    /// Guest graphics may use layout-independent native shader parts. Host UI
+    /// owns its private descriptor sets and deliberately keeps the legacy ABI.
+    pub native_shader_parts: bool,
+    pub shading_rate: ShadingRateState,
     pub sample_mask: u32,
     pub alpha_to_coverage: bool,
     pub negative_one_to_one: bool,
@@ -77,6 +94,90 @@ pub struct GraphicsPipeline<'a> {
     pub stencil_format: vk::Format,
     pub logic_op: Option<vk::LogicOp>,
     pub blend_constants: [f32; 4],
+}
+
+pub struct PreparationShaderStage {
+    pub stage: vk::ShaderStageFlags,
+    pub spirv: Vec<u32>,
+}
+
+/// Native graphics shader subset, not an executable pipeline. Descriptor
+/// counts are deliberately not baked into its descriptor-heap resource map.
+pub struct GraphicsShaderPreparation {
+    pub part: GraphicsShaderPart,
+    pub stages: Vec<PreparationShaderStage>,
+    pub bindings: Vec<ShaderResourceBinding>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum GraphicsShaderPart {
+    PreRaster,
+    Fragment,
+}
+
+/// A shader binding map has no runtime array cardinality. Do not turn this
+/// into a complete-pipeline DescriptorBinding with a fabricated count.
+pub struct ShaderResourceBinding {
+    pub binding: u32,
+    pub kind: vk::DescriptorType,
+    pub stages: vk::ShaderStageFlags,
+}
+
+/// An owned native graphics compilation recipe. All code, layout declarations
+/// and render state remain alive through the joined preparation batch.
+pub struct GraphicsPipelinePreparation {
+    pub id: u64,
+    pub native_shader_parts: bool,
+    pub shading_rate: ShadingRateState,
+    pub sample_mask: u32,
+    pub alpha_to_coverage: bool,
+    pub negative_one_to_one: bool,
+    pub stages: Vec<PreparationShaderStage>,
+    pub bindings: Vec<DescriptorBinding>,
+    pub vertex_bindings: Vec<vk::VertexInputBindingDescription>,
+    pub vertex_attributes: Vec<vk::VertexInputAttributeDescription>,
+    pub topology: vk::PrimitiveTopology,
+    pub primitive_restart: bool,
+    pub raster: RasterState,
+    pub depth: DepthState,
+    pub colors: Vec<ColorState>,
+    pub depth_format: vk::Format,
+    pub stencil_format: vk::Format,
+    pub logic_op: Option<vk::LogicOp>,
+    pub blend_constants: [f32; 4],
+}
+
+impl GraphicsPipelinePreparation {
+    pub fn with_spec<T>(&self, compile: impl FnOnce(&GraphicsPipeline<'_>) -> T) -> T {
+        let stages: Vec<_> = self
+            .stages
+            .iter()
+            .map(|s| ShaderStage {
+                stage: s.stage,
+                spirv: &s.spirv,
+            })
+            .collect();
+        compile(&GraphicsPipeline {
+            native_shader_parts: self.native_shader_parts,
+            shading_rate: self.shading_rate,
+            sample_mask: self.sample_mask,
+            alpha_to_coverage: self.alpha_to_coverage,
+            negative_one_to_one: self.negative_one_to_one,
+            stages: &stages,
+            bindings: &self.bindings,
+            vertex_bindings: &self.vertex_bindings,
+            vertex_attributes: &self.vertex_attributes,
+            topology: self.topology,
+            primitive_restart: self.primitive_restart,
+            raster: self.raster,
+            depth: self.depth,
+            colors: &self.colors,
+            depth_format: self.depth_format,
+            stencil_format: self.stencil_format,
+            logic_op: self.logic_op,
+            blend_constants: self.blend_constants,
+        })
+    }
 }
 pub struct TextureSpec<'a> {
     pub format: vk::Format,
@@ -110,7 +211,8 @@ pub struct TextureUpload<'a> {
 pub struct ImageBinding {
     pub binding: u32,
     pub element: u32,
-    pub view: u64,
+    /// None is an explicit native null image, not a missing registered ID.
+    pub view: Option<u64>,
     pub sampler: Option<u64>,
 }
 pub struct VertexBuffer {
@@ -134,6 +236,7 @@ pub struct DepthTarget {
     pub clear: Option<(f32, u32)>,
 }
 pub struct DrawPacket<'a> {
+    pub shading_rate: Option<ShadingRateImage>,
     pub pipeline: u64,
     pub buffers: &'a [BufferBinding],
     pub images: &'a [ImageBinding],
@@ -149,6 +252,38 @@ pub struct DrawPacket<'a> {
     pub first: u32,
     pub vertex_offset: i32,
     pub first_instance: u32,
+    /// One VkDrawIndexedIndirectCommand; counts remain GPU-owned.
+    pub indirect: Option<IndirectBuffer>,
+}
+
+/// Exact native factorization of shader-selected NVN shading-rate palettes.
+#[derive(Clone, Copy, Debug)]
+pub struct ShadingRateState {
+    /// Compiler specialization IDs 0x56520000 through 0x5652000f.
+    pub primitive_rates: [u32; 16],
+    pub combiner: vk::FragmentShadingRateCombinerOpKHR,
+}
+impl Default for ShadingRateState {
+    fn default() -> Self {
+        Self {
+            primitive_rates: [0; 16],
+            combiner: vk::FragmentShadingRateCombinerOpKHR::REPLACE,
+        }
+    }
+}
+
+/// R8_UINT NVN indices and converted palette entries for the GPU lookup.
+#[derive(Clone, Copy)]
+pub struct ShadingRateImage {
+    pub view: u64,
+    pub rates: [u32; 16],
+    pub flip_y: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct IndirectBuffer {
+    pub buffer: u64,
+    pub offset: u64,
 }
 
 #[derive(Clone, Copy)]

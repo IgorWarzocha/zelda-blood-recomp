@@ -1,9 +1,132 @@
 //! Queue-ordered resident buffer operations. No canonical CPU intermediate.
+use super::buffer_pool::Kind;
 use super::{GameRenderer, graphics::command::memory_barrier};
 use crate::Error;
 use ash::vk;
+use std::collections::HashMap;
+
+// Transfers only publish transfer writes. Do not pull unrelated shader/host
+// writes into a second ALL_COMMANDS source dependency after every copy/fill.
+// Keep this memory-scoped (not buffer-scoped) for physical backing aliases.
+fn transfer_write_barrier(device: &ash::Device, command: vk::CommandBuffer) {
+    let barrier = vk::MemoryBarrier2::default()
+        .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+        .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS | vk::PipelineStageFlags2::HOST)
+        .dst_access_mask(
+            vk::AccessFlags2::MEMORY_READ
+                | vk::AccessFlags2::MEMORY_WRITE
+                | vk::AccessFlags2::HOST_READ,
+        );
+    unsafe {
+        device.cmd_pipeline_barrier2(
+            command,
+            &vk::DependencyInfo::default().memory_barriers(&[barrier]),
+        )
+    };
+}
 
 impl GameRenderer {
+    /// Gather/scatter an immutable packed snapshot. `packed` must be a private,
+    /// non-imported allocation distinct from every guest owner. Adjacent pieces
+    /// for one owner share a Vulkan call and the batch shares its dependencies.
+    /// Packed offsets must be ascending and nonoverlapping.
+    pub fn copy_buffer_pack(
+        &mut self,
+        packed: u64,
+        pieces: &[(u64, u64, u64, u64)],
+        to_packed: bool,
+    ) -> Result<(), Error> {
+        let scratch = self.buffers.get(&packed).ok_or(Error::Missing)?;
+        if scratch.is_imported() {
+            return Err(Error::Unsupported);
+        }
+        let mut groups: Vec<(vk::Buffer, Vec<vk::BufferCopy>)> = Vec::new();
+        let mut touched = Vec::with_capacity(pieces.len() * 2);
+        // Scatter destinations may physically alias through distinct imported
+        // wrappers. Keep their original order with a dependency in that case.
+        let mut ordered = false;
+        let mut destinations: HashMap<vk::Buffer, Vec<(u64, u64)>> = HashMap::new();
+        let mut imported_owner = None;
+        let mut packed_end = 0;
+        for &(id, offset, at, size) in pieces {
+            let owner = self.transfer_buffer(id, offset, size)?;
+            let storage = self.transfer_buffer(packed, at, size)?;
+            if owner == storage {
+                return Err(Error::Unsupported);
+            }
+            if size == 0 {
+                continue;
+            }
+            if at < packed_end {
+                return Err(Error::Memory);
+            }
+            packed_end = at + size;
+            if !to_packed {
+                if self.buffers[&id].is_imported() {
+                    ordered |= *imported_owner.get_or_insert(owner) != owner;
+                }
+                destinations
+                    .entry(owner)
+                    .or_default()
+                    .push((offset, offset + size));
+            }
+            touched.extend([(id, offset, size), (packed, at, size)]);
+            let region = vk::BufferCopy::default()
+                .src_offset(if to_packed { offset } else { at })
+                .dst_offset(if to_packed { at } else { offset })
+                .size(size);
+            if groups.last().is_none_or(|group| group.0 != owner) {
+                groups.push((owner, Vec::new()));
+            }
+            groups.last_mut().unwrap().1.push(region);
+        }
+        if groups.is_empty() {
+            return Ok(());
+        }
+        for ranges in destinations.values_mut() {
+            ranges.sort_unstable();
+            ordered |= ranges.windows(2).any(|pair| pair[1].0 < pair[0].1);
+        }
+        if ordered {
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| eprintln!("vk: packed scatter uses ordered per-piece dependencies for overlapping or potentially aliased imported destinations"));
+        }
+        let storage = self.buffers[&packed].buffer;
+        let command = self.begin_graphics()?;
+        self.note_buffer_ranges(touched)?;
+        memory_barrier(&self.logical.device, command);
+        for (owner, regions) in groups {
+            let (src, dst) = if to_packed {
+                (owner, storage)
+            } else {
+                (storage, owner)
+            };
+            if ordered {
+                // Snapshot is immutable; overlapping destinations retain the
+                // guest row order rather than invoking undefined multi-region copies.
+                for region in regions {
+                    unsafe {
+                        self.logical
+                            .device
+                            .cmd_copy_buffer(command, src, dst, &[region])
+                    };
+                    transfer_write_barrier(&self.logical.device, command);
+                }
+            } else {
+                unsafe {
+                    self.logical
+                        .device
+                        .cmd_copy_buffer(command, src, dst, &regions)
+                };
+            }
+        }
+        if !ordered {
+            transfer_write_barrier(&self.logical.device, command);
+        }
+        self.finish_graphics()
+    }
+
     fn transfer_buffer(&self, id: u64, offset: u64, size: u64) -> Result<vk::Buffer, Error> {
         if self.is_faulted() {
             return Err(Error::Device);
@@ -34,12 +157,7 @@ impl GameRenderer {
         let overlap =
             source == target && src_offset < dst_offset + size && dst_offset < src_offset + size;
         let scratch = if overlap {
-            Some(super::super::buffer::Buffer::device_local(
-                &self.logical.device,
-                &self.adapter.memory,
-                size,
-                vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST,
-            )?)
+            Some(self.pooled_buffer(Kind::Transfer, size)?)
         } else {
             None
         };
@@ -57,7 +175,7 @@ impl GameRenderer {
                         scratch.buffer,
                         &[vk::BufferCopy::default().src_offset(src_offset).size(size)],
                     );
-                    memory_barrier(&self.logical.device, command);
+                    transfer_write_barrier(&self.logical.device, command);
                     self.logical.device.cmd_copy_buffer(
                         command,
                         scratch.buffer,
@@ -76,11 +194,11 @@ impl GameRenderer {
                     );
                 }
             }
-            memory_barrier(&self.logical.device, command);
+            transfer_write_barrier(&self.logical.device, command);
             self.finish_graphics()
         })();
         if let Some(scratch) = scratch {
-            self.defer_release(move |device| scratch.destroy(device));
+            self.defer_buffer_recycle(Kind::Transfer, scratch);
         }
         result
     }
@@ -88,12 +206,36 @@ impl GameRenderer {
     /// Ordered CPU-captured uniform/update bytes. Upload staging is immutable
     /// until the recording's actual physical completion.
     pub fn update_buffer(&mut self, id: u64, offset: u64, bytes: &[u8]) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
+        // Launch dimensions patch a freshly captured, private C0 snapshot
+        // before its first descriptor use. Do not turn that 12-byte patch
+        // into a transfer and two queue-wide barriers. A later ordered update
+        // of a live snapshot must still retain immutable staging: prior draws
+        // may not observe bytes from a future command.
+        if buffer.is_snapshot() && !self.buffer_in_flight(id) {
+            buffer.upload(&self.logical.device, offset, bytes)?;
+            static PATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = PATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n.is_power_of_two() {
+                eprintln!("vk.snapshot pre_use_patches={n} path=direct-completion-owned");
+            }
+            return Ok(());
+        }
         self.upload(id, offset, bytes)
     }
 
     /// Maxwell buffer clears are word fills. Misaligned byte clears must not
     /// silently become a different Vulkan operation.
-    pub fn fill_buffer(&mut self, id: u64, offset: u64, size: u64, value: u32) -> Result<(), Error> {
+    pub fn fill_buffer(
+        &mut self,
+        id: u64,
+        offset: u64,
+        size: u64,
+        value: u32,
+    ) -> Result<(), Error> {
         let target = self.transfer_buffer(id, offset, size)?;
         if offset % 4 != 0 || size % 4 != 0 {
             return Err(Error::Unsupported);
@@ -104,8 +246,12 @@ impl GameRenderer {
         let command = self.begin_graphics()?;
         self.note_buffer_ranges([(id, offset, size)])?;
         memory_barrier(&self.logical.device, command);
-        unsafe { self.logical.device.cmd_fill_buffer(command, target, offset, size, value) };
-        memory_barrier(&self.logical.device, command);
+        unsafe {
+            self.logical
+                .device
+                .cmd_fill_buffer(command, target, offset, size, value)
+        };
+        transfer_write_barrier(&self.logical.device, command);
         self.finish_graphics()
     }
 }

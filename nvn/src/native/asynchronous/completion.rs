@@ -10,6 +10,7 @@ pub(super) struct SubmittedReplay {
     pub waiter: vk::CompletionWaiter,
     pub writes: Vec<crate::native::replay::pools::BufferWriteback>,
     pub images: Vec<crate::native::replay::textures::ImageWriteback>,
+    pub faults: Vec<crate::native::replay::storage_fault::Submitted>,
     pub counters: Option<crate::native::replay::counter::Submitted>,
     pub events: Vec<crate::record::SignalEvent>,
     pub presentation: Option<crate::native::present::Pending>,
@@ -33,6 +34,10 @@ pub struct CompletionResult {
 impl CompletionWork {
     pub fn execute(mut self) -> CompletionResult {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut timing = crate::native::replay::phase_profile::Span::begin(
+                "completion-prefix",
+                "hardware-proof",
+            );
             let hardware_wait_started = std::time::Instant::now();
             let completed = if let Some(token) = self.submitted.token {
                 let completed = if self.wait {
@@ -58,6 +63,7 @@ impl CompletionWork {
                 0
             };
             self.runtime.ensure_replay_healthy()?;
+            timing.advance("canonical-validation");
             if !self.submitted.canonical
                 && (!self.submitted.writes.is_empty()
                     || !self.submitted.images.is_empty()
@@ -68,18 +74,33 @@ impl CompletionWork {
                 return Err(Error::Argument);
             }
             if completed.is_none()
-                && (!self.submitted.writes.is_empty() || !self.submitted.images.is_empty())
+                && (!self.submitted.writes.is_empty()
+                    || !self.submitted.images.is_empty()
+                    || !self.submitted.faults.is_empty())
             {
                 return Err(Error::Argument);
             }
             if let Some(completed) = completed {
+                timing.advance("GPU-fault-verdicts");
+                let mut count = 0;
+                for fault in &self.submitted.faults {
+                    fault.validate(&completed)?;
+                    count += fault.count();
+                }
+                // Physical verdicts may complete on an internal prefix. This
+                // does not publish canonical bytes or advance any guest epoch.
+                self.runtime
+                    .complete_fault_checks(self.submitted.epoch, count)?;
+                timing.advance("buffer-canonical");
                 for buffer in &self.submitted.writes {
                     buffer.apply(&self.runtime, &completed)?;
                 }
+                timing.advance("image-canonical");
                 for image in &self.submitted.images {
                     image.apply(&self.runtime, &completed)?;
                 }
             }
+            timing.advance("counter-events");
             if let Some(counters) = self.submitted.counters.take() {
                 counters.apply(&self.runtime, &completed.ok_or(Error::Argument)?)?;
             }
@@ -88,6 +109,7 @@ impl CompletionWork {
             for signal in &self.submitted.events {
                 self.runtime.event_release(signal, self.submitted.epoch)?;
             }
+            timing.advance("presentation");
             if let Some(presentation) = self.submitted.presentation {
                 presentation
                     .with_completion_wait(hardware_wait_ns)

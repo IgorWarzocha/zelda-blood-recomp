@@ -4,6 +4,41 @@ use crate::record::*;
 impl Runtime {
     pub(super) fn record_texture(&self, name: &str, x: &[u64; 32]) -> Result<Option<Body>, Error> {
         match name {
+            "nvnCommandBufferBindShadingRateImage" => {
+                Ok(Some(Body::BindVrsImage(BindShadingRateImage {
+                    texture: TextureSerial::new(if x[1] == 0 {
+                        0
+                    } else {
+                        self.texture_serial(x[1])?
+                    }),
+                    view: self.read_view(x[2])?,
+                })))
+            }
+            "nvnCommandBufferShadingRateImagePalette" => {
+                let index = u32::try_from(x[1]).map_err(|_| Error::Argument)?;
+                if index >= 16 || (x[3] != 0 && x[2] > 16) {
+                    return Err(Error::Argument);
+                }
+                let mut packed = 0x5555_5555_5555_5555;
+                if x[3] != 0 {
+                    let bytes = self.read(x[3], x[2] as usize * 4)?;
+                    for (i, entry) in bytes.chunks_exact(4).enumerate() {
+                        let rate = u32::from_le_bytes(entry.try_into().unwrap());
+                        if rate > 11 {
+                            return Err(Error::Argument);
+                        }
+                        packed = (packed & !(15u64 << (i * 4))) | (u64::from(rate) << (i * 4));
+                    }
+                }
+                Ok(Some(Body::VrsPalette(ShadingRatePalette {
+                    packed,
+                    index,
+                    enabled: x[3] != 0,
+                })))
+            }
+            "nvnCommandBufferSetShadingRatePaletteMode" => {
+                Ok(Some(Body::VrsMode(Flag { enabled: x[1] == 1 })))
+            }
             "nvnCommandBufferSetRenderTargets" => {
                 let count = usize::try_from(x[1] as i32)
                     .ok()

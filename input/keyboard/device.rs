@@ -64,6 +64,7 @@ impl Keys {
                 scancode,
                 down,
                 repeat,
+                ..
             } => self.key(scancode, down, repeat),
             HostEvent::MouseButton { button, down, x, y } => self.button(button, down, x, y),
             HostEvent::MouseMotion { x, y, xrel, yrel } => self.motion(x, y, xrel, yrel),

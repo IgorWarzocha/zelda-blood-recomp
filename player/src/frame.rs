@@ -16,6 +16,11 @@ pub struct PresentSample {
     pub gpu_ns: u64,
     pub present_ns: u64,
     pub replay_ns: u64,
+    /// Device-local heap usage/budget estimates from VK_EXT_memory_budget.
+    pub vram_usage_budget: Option<[u64; 2]>,
+    pub native_pipelines: Option<[u64; 2]>,
+    pub preparation_capture_only: bool,
+    pub gpu_frame_ns: Option<u64>,
 }
 
 #[derive(Clone, Debug)]

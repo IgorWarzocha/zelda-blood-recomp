@@ -7,3 +7,4 @@ publish = false
 description = "Narrow shader-service interface for the Zelda recompilation."
 
 [dependencies]
+zstd = "0.13"

@@ -167,12 +167,34 @@ impl GameRenderer {
             handle,
             initialized: vec![false; images.len()],
             ready,
+            slots: Vec::with_capacity(PRESENT_SLOTS),
+            next_slot: 0,
             views: Vec::new(),
             format: format.format,
             images,
             extent,
             requested,
+            memory_sample: None,
         };
+        for _ in 0..PRESENT_SLOTS {
+            match unsafe {
+                self.logical
+                    .device
+                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+            } {
+                Ok(acquire) => present.slots.push(PresentSlot {
+                    acquire,
+                    submitted: None,
+                }),
+                Err(result) => {
+                    present.destroy(&self.logical.device);
+                    return Err(Error::Present {
+                        stage: "create_acquire_semaphore",
+                        result: result.as_raw(),
+                    });
+                }
+            }
+        }
         eprintln!(
             "vk: guest present storage {:?}, source_srgb={source_srgb}; encoded display values preserved",
             format.format

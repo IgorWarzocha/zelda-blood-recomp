@@ -53,7 +53,9 @@ pub(crate) fn execute(cpu: *mut cpu::Cpu, pc: u64, imm: u32) -> Result<(), BootF
     cpu.x[..31].copy_from_slice(&regs.x);
     // Admit a newly started child before this caller can park behind it.
     // Worker creation follows SVC completion, not every indirect guest call.
-    workers.start_runnable()?;
+    if imm == 0x09 && regs.x[0] == 0 {
+        workers.start_runnable()?;
+    }
     workers.checkpoint(cpu)
 }
 

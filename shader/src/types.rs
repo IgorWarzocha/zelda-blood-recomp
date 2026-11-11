@@ -22,8 +22,9 @@ pub const TEX_SAMPLE_UINT: u8 = 32;
 pub const GEOMETRY_VERSION: u32 = 1;
 pub const GEOMETRY_PASSTHROUGH_VERSION: u32 = 2;
 
-pub const STORAGE_CANDIDATES_VERSION: u32 = 3;
+pub const STORAGE_CANDIDATES_VERSION: u32 = 4;
 pub const SSBO_WRITTEN: u8 = 1;
+pub const SSBO_FAULT_BUFFER: u8 = 0x40;
 pub const SSBO_GUARDED: u8 = 0x80;
 pub const STORAGE_POINTER_DEPTH: usize = 8;
 pub const STORAGE_CANDIDATES_MAX: usize = 48;
@@ -236,6 +237,7 @@ pub struct SubgroupSizes {
 /// Device facts the service must see before a translation request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HostCaps {
+    pub physical_storage: bool,
     pub float64: bool,
     pub storage_align: u32,
     pub subgroup: SubgroupSizes,
@@ -309,10 +311,30 @@ pub struct Resource {
     pub separate: bool,
     /// `1` dense typed texture array, `2` sorted source-word keys, `0` neither.
     pub native_table: u8,
+    /// Native map (kind 2) pairs with this sampled-table binding, not a guest slot.
+    pub native_view_binding: u16,
     pub native_word_code: Vec<u32>,
     pub native_byte_mask: u32,
     pub native_byte_residue: u32,
     pub pointer_offsets: Vec<u32>,
+}
+
+impl Resource {
+    /// Numeric sampled component type emitted by the native translator.
+    /// Unknown format is floating point, matching its TextureFormat contract.
+    pub fn sampled_class(&self) -> SampleClass {
+        let name = crate::request::FMT_NAMES
+            .get(usize::from(self.format))
+            .copied()
+            .unwrap_or("");
+        if name.ends_with("Uint") {
+            SampleClass::Uint
+        } else if name.ends_with("Sint") {
+            SampleClass::Sint
+        } else {
+            SampleClass::Float
+        }
+    }
 }
 
 /// Opcodes of `native_word_code`. Values match `GFX_WORD_*` and are not executed here.
@@ -412,6 +434,10 @@ pub struct C0Layout {
 pub struct TranslatedShader {
     pub cache_key: CacheKey,
     pub input_id: InputId,
+    /// Exact captured full-source/Answers recipe for this request, not the
+    /// cached artifact's first caller. Zero is an unattached cache parse or an
+    /// archive-only source admission with no encountered full-binding recipe.
+    pub source_variant: [u8; 32],
     pub stage: Stage,
     pub spirv: Vec<u32>,
     pub uniform_buffers: Vec<Resource>,

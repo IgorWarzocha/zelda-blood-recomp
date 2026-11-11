@@ -39,8 +39,11 @@ impl Vsync {
         let thread = std::thread::Builder::new()
             .name("vi-clock".into())
             .spawn(move || {
-                let mut epoch = Instant::now();
+                let epoch = Instant::now();
                 let mut tick = 0u64;
+                let mut late_wakes = 0u64;
+                let mut coalesced = 0u64;
+                let mut worst_late_us = 0u128;
                 let mut state = worker
                     .state
                     .lock()
@@ -59,12 +62,31 @@ impl Vsync {
                             .0;
                         continue;
                     }
-                    if now.saturating_duration_since(deadline) > Duration::from_millis(100) {
-                        // A suspend/debugger stall emits one tick, never a catch-up burst.
-                        epoch = now;
-                        tick = 0;
-                    } else {
-                        tick += 1;
+                    // A physical VI event represents the current edge, not a
+                    // backlog of frames. Coalesce ALL missed periods, including
+                    // ordinary scheduler stalls shorter than 100 ms. Otherwise
+                    // a woken guest can clear the event between our catch-up
+                    // signals and run several frames with no refresh interval.
+                    // Keep the original phase; do not drift by restarting the
+                    // clock at each late wake. +1 ns inverts the rounded-down
+                    // rational deadline above at its exact boundary.
+                    let current = (((now.duration_since(epoch).as_nanos() + 1) * 60)
+                        / 1_000_000_000) as u64;
+                    let current = current.max(tick + 1);
+                    let skipped = current - (tick + 1);
+                    tick = current;
+                    if skipped != 0 {
+                        late_wakes += 1;
+                        coalesced += skipped;
+                        let late_us = now.duration_since(deadline).as_micros();
+                        worst_late_us = worst_late_us.max(late_us);
+                        // Bounded evidence from actual execution, not frame/GPU
+                        // completion counts or a timing probe.
+                        if late_wakes <= 8 || (late_wakes.is_power_of_two() && late_wakes <= 256) {
+                            eprintln!(
+                                "vi.clock late_wakes={late_wakes} coalesced_periods={coalesced} late_us={late_us} worst_late_us={worst_late_us} tick={tick}"
+                            );
+                        }
                     }
                     let events = state.events.clone();
                     drop(state);
@@ -75,6 +97,11 @@ impl Vsync {
                         .state
                         .lock()
                         .unwrap_or_else(|error| error.into_inner());
+                }
+                if late_wakes != 0 {
+                    eprintln!(
+                        "vi.clock final late_wakes={late_wakes} coalesced_periods={coalesced} worst_late_us={worst_late_us} tick={tick}"
+                    );
                 }
             })
             .map_err(|error| fault(format!("cannot start VI clock: {error}")))?;

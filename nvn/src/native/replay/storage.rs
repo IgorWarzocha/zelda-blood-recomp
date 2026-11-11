@@ -3,6 +3,22 @@
 use super::{Error, Executor, Range, Runtime};
 use shader::{Resource, TranslatedShader};
 
+#[derive(Clone, Copy)]
+pub(super) enum Candidate {
+    Available(Range),
+    // Reflection lists alternatives, not a claim that this pointer executes.
+    // The GPU must report a real miss before the command can be accepted.
+    Unavailable { address: u64, size: u64 },
+}
+
+fn missing_memory(error: &Error) -> bool {
+    match error {
+        Error::Context { source, .. } => missing_memory(source),
+        Error::Memory { .. } => true,
+        _ => false,
+    }
+}
+
 impl Executor {
     pub(super) fn guarded_storage(
         &mut self,
@@ -12,7 +28,7 @@ impl Executor {
         control: &[u8],
         code: &[u8],
         stage: usize,
-    ) -> Result<Range, Error> {
+    ) -> Result<Candidate, Error> {
         let offset = usize::from(resource.handle) * 4;
         let mut range = match resource.cbuf_slot {
             0 => {
@@ -99,23 +115,27 @@ impl Executor {
             _ => Range::default(),
         };
         for &offset in &resource.pointer_offsets {
-            if range.address == 0
-                || (range.size != 0
-                    && u64::from(offset)
-                        .checked_add(8)
-                        .is_none_or(|end| end > range.size))
-            {
-                return Ok(Range::default());
+            if range.address == 0 {
+                return Ok(Candidate::Available(Range::default()));
             }
             let address = range
                 .address
                 .checked_add(u64::from(offset))
                 .ok_or(Error::Argument)?;
-            // Reject out-of-pool pointers as unbound, matching the guarded
-            // shader ABI rather than letting a host read escape its resource.
-            let mapped = runtime.gpu_spans(address, 8).is_ok();
-            if !mapped {
-                return Ok(Range::default());
+            if range.size != 0
+                && u64::from(offset)
+                    .checked_add(8)
+                    .is_none_or(|end| end > range.size)
+            {
+                return Ok(Candidate::Unavailable { address, size: 8 });
+            }
+            // Never chase an unavailable alternative on the CPU. Preserve
+            // dependency, ambiguity and renderer failures as real errors.
+            if let Err(error) = runtime.gpu_spans(address, 8) {
+                if missing_memory(&error) {
+                    return Ok(Candidate::Unavailable { address, size: 8 });
+                }
+                return Err(error);
             }
             self.materialize_texture_address(runtime, address, 8)?;
             let bytes = runtime.gpu_read(address, 8)?;
@@ -124,7 +144,20 @@ impl Executor {
                 size: 0,
             };
         }
-        Ok(range)
+        if range.address != 0 && range.size == 0 {
+            let alignment = u64::from(self.storage_alignment).max(1);
+            let aligned = range.address - range.address % alignment;
+            if let Err(error) = runtime.gpu_contiguous(aligned) {
+                if missing_memory(&error) {
+                    return Ok(Candidate::Unavailable {
+                        address: range.address,
+                        size: 1,
+                    });
+                }
+                return Err(error);
+            }
+        }
+        Ok(Candidate::Available(range))
     }
 }
 

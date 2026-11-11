@@ -75,9 +75,10 @@ impl Executor {
             let mut buffers = Vec::new();
             let mut images = Vec::new();
             let mut written = Vec::new();
+            let mut storage_faults = Vec::new();
             let mut support = None;
             for stage in &shaders.stages {
-                let (stage_buffers, stage_written) = self.descriptors(
+                let (stage_buffers, stage_written, stage_fault) = self.descriptors(
                     runtime,
                     &stage.shader,
                     &stage.control,
@@ -98,6 +99,7 @@ impl Executor {
                 }
                 images.extend(stage_images);
                 written.extend(stage_written);
+                storage_faults.extend(stage_fault);
             }
             buffers.push(support.ok_or(Error::Argument)?);
             self.buffer_operation_aliases(
@@ -108,9 +110,16 @@ impl Executor {
             if !self.reported_draw {
                 eprintln!("nvn: first mesh draw submit pipeline={pipeline}, groups={groups}");
             }
+            let shading_rate = self.graphics_shading_rate(runtime, &state, &shaders)?;
+            for &attached in &targets.written {
+                self.bindless_image_write(runtime, attached)?;
+            }
+            self.validate_bindless_writes(&written)?;
             self.gpu
                 .draw_mesh(&g::MeshPacket {
                     graphics: g::DrawPacket {
+                        shading_rate,
+                        indirect: None,
                         pipeline,
                         buffers: &buffers,
                         images: &images,
@@ -130,7 +139,9 @@ impl Executor {
                     dispatch: g::MeshDispatch::Direct([groups, 1, 1]),
                 })
                 .map_err(Error::Renderer)?;
+            self.retain_bindless();
             self.record_buffer_writes(runtime, &written)?;
+            self.record_storage_fault_checks(runtime, &storage_faults)?;
             for stage in &shaders.stages {
                 self.image_written(runtime, &stage.shader)?;
             }
@@ -175,7 +186,9 @@ impl Executor {
                 (0, count)
             }
         };
-        let words = if draw.is_3d { 3u64 } else { 2 };
+        // NVN task records are {count, 0, 0, first}; 3D records are {x,y,z}.
+        // The task shader already adds the private C0+0x8f0 workgroup base.
+        let words = if draw.is_3d { 3u64 } else { 4 };
         let stride = if draw.stride <= 0 {
             words * 4
         } else {
@@ -206,7 +219,7 @@ impl Executor {
                 }
             } else {
                 DrawMesh {
-                    first: word(4),
+                    first: word(12),
                     count: [word(0), 1, 1],
                     is_3d: false,
                 }

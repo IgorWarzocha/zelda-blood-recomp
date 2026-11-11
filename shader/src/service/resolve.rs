@@ -16,6 +16,12 @@ pub(crate) enum Outcome {
 }
 
 impl Outcome {
+    pub(crate) fn with_variant(mut self, variant: [u8; 32]) -> Self {
+        match &mut self {
+            Self::Fresh(shader) | Self::Hit(shader) => shader.source_variant = variant,
+        }
+        self
+    }
     pub(crate) fn shader(self) -> TranslatedShader {
         match self {
             Self::Fresh(shader) | Self::Hit(shader) => shader,
@@ -28,7 +34,15 @@ pub(crate) fn resolve(
     request: &ShaderRequest<'_>,
 ) -> Result<Outcome, ServiceError> {
     let (prepared, c1) = prepare_in(state, request)?;
-    resolve_prepared(state, request, prepared, c1)
+    let variant = super::variants::remember(
+        state,
+        request.control,
+        request.code,
+        &c1,
+        request.answers,
+        &prepared,
+    )?;
+    resolve_prepared(state, request, prepared, c1).map(|outcome| outcome.with_variant(variant))
 }
 
 pub(crate) fn resolve_prepared(
@@ -38,6 +52,15 @@ pub(crate) fn resolve_prepared(
     c1: Vec<u8>,
 ) -> Result<Outcome, ServiceError> {
     if let Some(shader) = lookup(state, &prepared, true)? {
+        super::input::store_input(
+            state,
+            &shader.input_id,
+            request.control,
+            request.code,
+            &c1,
+            request.answers,
+            &prepared,
+        )?;
         return Ok(Outcome::Hit(shader));
     }
     if state.failed.contains(&prepared.key) {

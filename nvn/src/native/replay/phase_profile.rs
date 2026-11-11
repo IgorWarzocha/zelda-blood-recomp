@@ -1,0 +1,161 @@
+//! Opt-in CPU replay phase capture; wall durations include real waits and nest.
+//! No GPU queries, forced completion, resource reads or guest-state changes.
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const LIMIT: u32 = 64;
+const MIN_US: u128 = 1000;
+const WINDOW_MS: u128 = 5000;
+
+struct Record {
+    total_us: u128,
+    elapsed_ms: u128,
+    wall_ns: u128,
+    resource: Option<(u64, u64)>,
+    parts: Vec<(&'static str, u128)>,
+}
+
+#[derive(Default)]
+struct Bucket {
+    window: u128,
+    emitted: u32,
+    peak: Option<Record>,
+}
+
+struct Capture {
+    started: Instant,
+    after: Duration,
+    enabled: bool,
+    buckets: Mutex<HashMap<&'static str, Bucket>>,
+}
+
+static CAPTURE: OnceLock<Capture> = OnceLock::new();
+
+pub(super) fn initialize() {
+    CAPTURE.get_or_init(|| {
+        let mut enabled = std::env::var("ZELDA_REPLAY_PHASE_PROFILE").as_deref() == Ok("1");
+        let after_ms = match std::env::var_os("ZELDA_REPLAY_PHASE_AFTER_MS") {
+            None => 0,
+            Some(value) => match value.to_str().and_then(|v| v.parse::<u64>().ok()) {
+                Some(ms) => ms,
+                None => {
+                    eprintln!("nvn.replay_cpu disabled: AFTER_MS must be unsigned milliseconds");
+                    enabled = false;
+                    0
+                }
+            },
+        };
+        if enabled {
+            eprintln!("nvn.replay_cpu armed after_ms={after_ms} epoch=native-renderer-open windows_per_kind={LIMIT} window_ms={WINDOW_MS} min_us={MIN_US} selection=peak_per_kind_window emit=next_window host_wall_includes_waits=true nested_not_additive=true");
+        }
+        Capture {
+            started: Instant::now(),
+            after: Duration::from_millis(after_ms),
+            enabled,
+            buckets: Mutex::new(HashMap::new()),
+        }
+    });
+}
+
+pub(in crate::native) struct Span {
+    capture: Option<&'static Capture>,
+    kind: &'static str,
+    phase: &'static str,
+    started: Option<Instant>,
+    last: Option<Instant>,
+    parts: Vec<(&'static str, u128)>,
+    resource: Option<(u64, u64)>,
+}
+
+impl Span {
+    pub(in crate::native) fn begin(kind: &'static str, phase: &'static str) -> Self {
+        let capture = CAPTURE
+            .get()
+            .filter(|c| c.enabled && c.started.elapsed() >= c.after);
+        let started = capture.map(|_| Instant::now());
+        Self {
+            capture,
+            kind,
+            phase,
+            started,
+            last: started,
+            parts: Vec::new(),
+            resource: None,
+        }
+    }
+
+    pub(in crate::native) fn resource(&mut self, serial: u64, bytes: u64) {
+        self.resource = Some((serial, bytes));
+    }
+
+    pub(in crate::native) fn advance(&mut self, phase: &'static str) {
+        if let Some(last) = &mut self.last {
+            let now = Instant::now();
+            self.parts
+                .push((self.phase, now.duration_since(*last).as_micros()));
+            *last = now;
+            self.phase = phase;
+        }
+    }
+
+    pub(super) fn mark(&mut self, failure_phase: &mut &'static str, phase: &'static str) {
+        self.advance(phase);
+        *failure_phase = phase;
+    }
+}
+
+impl Drop for Span {
+    fn drop(&mut self) {
+        let (Some(capture), Some(started)) = (self.capture, self.started) else {
+            return;
+        };
+        let total_us = started.elapsed().as_micros();
+        if total_us < MIN_US {
+            return;
+        }
+        self.advance("end");
+        let elapsed_ms = capture.started.elapsed().as_millis();
+        let window = (elapsed_ms - capture.after.as_millis()) / WINDOW_MS;
+        let wall_ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let Ok(mut buckets) = capture.buckets.lock() else {
+            return;
+        };
+        let bucket = buckets.entry(self.kind).or_default();
+        let completed = if bucket.window != window {
+            bucket.window = window;
+            bucket.peak.take()
+        } else {
+            None
+        };
+        let sample = bucket.emitted + 1;
+        if completed.is_some() {
+            bucket.emitted += 1;
+        }
+        if bucket.emitted < LIMIT && bucket.peak.as_ref().is_none_or(|r| r.total_us < total_us) {
+            bucket.peak = Some(Record {
+                total_us,
+                elapsed_ms,
+                wall_ns,
+                resource: self.resource,
+                parts: std::mem::take(&mut self.parts),
+            });
+        }
+        drop(buckets);
+        if let Some(record) = completed {
+            let phases = record
+                .parts
+                .iter()
+                .map(|(name, us)| format!("{name}:{us}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            eprintln!(
+                "nvn.replay_cpu sample={sample} kind={} total_us={} elapsed_ms={} wall_ns={} resource={:?} phases_us={phases}",
+                self.kind, record.total_us, record.elapsed_ms, record.wall_ns, record.resource
+            );
+        }
+    }
+}

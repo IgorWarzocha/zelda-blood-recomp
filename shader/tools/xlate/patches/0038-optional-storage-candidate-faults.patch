@@ -1,0 +1,188 @@
+--- a/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
++++ b/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
+@@ -178,6 +178,8 @@
+         ReadOnlySpan<int> QueryStorageBufferRuntimeDescriptorOffsets(int cbufSlot) => ReadOnlySpan<int>.Empty;
+         bool QueryHostSupportsStorageBufferArrayLength() => false;
+         bool QueryPhysicalStorageLoads() => false;
++        bool QueryStorageAccessFaults() => false;
++        void RegisterStorageFaultBuffer(int binding) { }
+ 
+         /// <summary>
+         /// Queries whenever the current draw uses unaligned storage buffer addresses.
+--- a/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
+@@ -55,6 +55,18 @@
+                 _gpuAccessor.RegisterNativeBindlessMap(binding.Binding, slot, offset);
+             }
+             return binding.Binding;
++        }
++        private int _storageFaultBinding = -1;
++        public int GetStorageFaultBinding()
++        {
++            if (_storageFaultBinding < 0)
++            {
++                SetBindingPair binding = _gpuAccessor.CreateStorageBufferBinding(-2);
++                _storageFaultBinding = binding.Binding;
++                AddNewStorageBuffer(binding.SetIndex, binding.Binding, $"{_stagePrefix}_storage_fault");
++                _gpuAccessor.RegisterStorageFaultBuffer(binding.Binding);
++            }
++            return _storageFaultBinding;
+         }
+         private readonly HashSet<int> _usedConstantBufferBindings;
+ 
+@@ -547,7 +559,7 @@
+ 
+         public BufferDescriptor[] GetStorageBufferDescriptors()
+         {
+-            BufferDescriptor[] descriptors = new BufferDescriptor[_sbSlots.Count + _nativeBindlessMaps.Count];
++            BufferDescriptor[] descriptors = new BufferDescriptor[_sbSlots.Count + _nativeBindlessMaps.Count + (_storageFaultBinding >= 0 ? 1 : 0)];
+ 
+             int descriptorIndex = 0;
+ 
+@@ -571,6 +583,8 @@
+                 descriptors[descriptorIndex++] = new BufferDescriptor(binding.SetIndex, binding.Binding, -1,
+                     source.Slot, source.Offset, BufferUsageFlags.None);
+ 
++            if (_storageFaultBinding >= 0)
++                descriptors[descriptorIndex++] = new BufferDescriptor(0, _storageFaultBinding, -2, -1, 0, BufferUsageFlags.Write);
+ 
+             if (descriptors.Length != descriptorIndex)
+             {
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+@@ -335,7 +335,8 @@
+             {
+                 int functionId = GenerateGuardedStorageOp(gtsContext, resourceManager, gpuAccessor,
+                     targetLanguage, block, operation);
+-                return GenerateCallStorageOp(node, operation, null, functionId);
++                return GenerateCallStorageOp(node, operation, null, functionId,
++                    gpuAccessor.QueryStorageAccessFaults() ? Const(unchecked((int)operation.GuestAddress)) : null);
+             }
+             SearchResult result = FindUniqueBaseAddressCb(gtsContext, block, globalAddress, needsOffset: true);
+ 
+@@ -453,6 +454,7 @@
+                 resourceManager.NativeBindlessLoads[operation.Dest] = new(operation.GetSource(0), operation.GetSource(1),
+                     candidates[0].Slot, candidates[0].Offset);
+             }
++            bool accessFaults = gpuAccessor.QueryStorageAccessFaults();
+             string key = operation.Inst + "/" + operation.StorageKind + "/" + string.Join(";", candidates);
+             if (gtsContext.GuardedFunctions.TryGetValue(key, out int functionId)) return functionId;
+ 
+@@ -461,6 +463,7 @@
+             EmitterContext context = new();
+             Operand low = Argument(0);
+             Operand high = Argument(1);
++            int faultBinding = accessFaults ? resourceManager.GetStorageFaultBinding() : -1;
+ 
+             foreach (StorageAddressAnalysis.Pointer candidate in candidates)
+             {
+@@ -500,6 +503,19 @@
+                 inRange = context.BitwiseAnd(inRange,
+                     context.ICompareEqual(context.BitwiseAnd(deltaLow, Const(accessBytes - 1)), Const(0)));
+ 
++                if (accessFaults)
++                {
++                    // Reflection includes alternatives. A placeholder Vulkan
++                    // binding is not proof that a candidate is mapped. This
++                    // mask gates both SSBO and physical operations, including
++                    // stores/atomics and devices without buffer addresses.
++                    int stage = gpuAccessor.QueryStorageBufferRuntimeStage();
++                    int candidateSlot = resourceManager.GetStorageBufferSlot(binding);
++                    Operand available = context.Load(StorageKind.ConstantBuffer, SupportBuffer.Binding,
++                        Const((int)SupportBufferField.StorageAvailability), Const(stage), Const(candidateSlot >> 5));
++                    inRange = context.BitwiseAnd(inRange, context.ICompareNotEqual(
++                        context.BitwiseAnd(available, Const(1 << (candidateSlot & 31))), Const(0)));
++                }
+                 Operand skip = Label();
+                 context.BranchIfFalse(skip, inRange);
+                 Operand compare = arguments == 4 ? Argument(2) : null;
+@@ -534,6 +550,26 @@
+                 context.MarkLabel(skip);
+             }
+ 
++            if (accessFaults)
++            {
++                // Only the unavailable-alternative consumer path enables this
++                // latch. Its owner must check physical completion before
++                // accepting outputs; a placeholder return can never conceal a
++                // genuinely executed missing guest operation.
++                Operand uncheckedPath = Label();
++                Operand enabled = context.Load(StorageKind.StorageBuffer, faultBinding, Const(0), Const(0));
++                context.BranchIfFalse(uncheckedPath, context.ICompareNotEqual(enabled, Const(0)));
++                context.AtomicAdd(StorageKind.StorageBuffer, faultBinding, Const(0), Const(1), Const(1));
++                Operand prior = context.AtomicCompareAndSwap(StorageKind.StorageBuffer, faultBinding,
++                    Const(0), Const(2), Const(0), Const(1));
++                context.BranchIfTrue(uncheckedPath, context.ICompareNotEqual(prior, Const(0)));
++                context.Store(StorageKind.StorageBuffer, faultBinding, Const(0), Const(3), low);
++                context.Store(StorageKind.StorageBuffer, faultBinding, Const(0), Const(4), high);
++                context.Store(StorageKind.StorageBuffer, faultBinding, Const(0), Const(5), Argument(arguments));
++                context.Store(StorageKind.StorageBuffer, faultBinding, Const(0), Const(6), Const((int)operation.Inst));
++                context.Store(StorageKind.StorageBuffer, faultBinding, Const(0), Const(7), Const((int)operation.StorageKind));
++                context.MarkLabel(uncheckedPath);
++            }
+             bool returnsValue = operation.Dest != null;
+             if (returnsValue)
+             {
+@@ -544,7 +580,7 @@
+                 context.Return();
+             }
+             Function function = new(ControlFlowGraph.Create(context.GetOperations()).Blocks,
+-                "Guarded_" + gtsContext.GuardedFunctions.Count, returnsValue, arguments, 0);
++                "Guarded_" + gtsContext.GuardedFunctions.Count, returnsValue, arguments + (accessFaults ? 1 : 0), 0);
+             return gtsContext.AddGuardedFunction(key, function);
+         }
+ 
+@@ -607,11 +643,11 @@
+             return newNode;
+         }
+ 
+-        private static LinkedListNode<INode> GenerateCallStorageOp(LinkedListNode<INode> node, Operation operation, Operand offset, int functionId)
++        private static LinkedListNode<INode> GenerateCallStorageOp(LinkedListNode<INode> node, Operation operation, Operand offset, int functionId, Operand faultSite = null)
+         {
+             // Generate call to a helper function that will perform the storage buffer operation.
+ 
+-            Operand[] sources = new Operand[operation.SourcesCount - 1 + (offset == null ? 2 : 1)];
++            Operand[] sources = new Operand[operation.SourcesCount - 1 + (offset == null ? 2 : 1) + (faultSite != null ? 1 : 0)];
+ 
+             sources[0] = Const(functionId);
+ 
+@@ -636,6 +672,7 @@
+                 }
+             }
+ 
++            if (faultSite != null) sources[^1] = faultSite;
+             bool returnsValue = operation.Dest != null;
+             Operand returnValue = returnsValue ? Local() : null;
+ 
+--- a/src/Ryujinx.Graphics.Shader/SupportBuffer.cs
++++ b/src/Ryujinx.Graphics.Shader/SupportBuffer.cs
+@@ -26,6 +26,7 @@
+         TfeVertexCount,
+         PointSize,
+         StorageAddress,
++        StorageAvailability,
+     }
+ 
+     public struct SupportBuffer
+@@ -84,9 +85,12 @@
+                 new StructureField(AggregateType.Vector4 | AggregateType.S32, "tfe_offset"),
+                 new StructureField(AggregateType.S32, "tfe_vertex_count"),
+                 new StructureField(AggregateType.FP32, "point_size"),
+-                // Native runtime storage ABI v3: byte 1408, stride 16, 48 slots per NVN stage. xy
++                // Runtime storage ABI v4: byte 1408, stride 16, 48 slots per NVN stage. xy
+                 // is the guest root before alignment; zw is the coherent physical descriptor base.
+-                new StructureField(AggregateType.Array | AggregateType.Vector4 | AggregateType.U32, "storage_address", 8 * 48)
++                new StructureField(AggregateType.Array | AggregateType.Vector4 | AggregateType.U32, "storage_address", 8 * 48),
++                // Byte 7552, one vector per NVN stage. xy are 48 candidate-validity bits;
++                // z/w are reserved. Validity does not depend on physical-address support.
++                new StructureField(AggregateType.Array | AggregateType.Vector4 | AggregateType.U32, "storage_availability", 8)
+             ]);
+         }
+ 
+@@ -104,5 +108,6 @@
+         public Vector4<float> PointSize;
+         public Array256<Vector4<uint>> StorageAddress0;
+         public Array128<Vector4<uint>> StorageAddress1;
++        public Array8<Vector4<uint>> StorageAvailability;
+     }
+ }

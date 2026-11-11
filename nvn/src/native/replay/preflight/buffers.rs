@@ -1,4 +1,5 @@
 use super::super::{Range, descriptors::nvn_stage};
+use super::super::{storage::Candidate, storage_fault};
 use super::{Context, Error, Executor, Formatter, Issues, Runtime};
 
 impl Executor {
@@ -58,6 +59,9 @@ impl Executor {
             }
         }
         for resource in &shader.storage_buffers {
+            if storage_fault::is_buffer(resource) || resource.native_table == 2 {
+                continue;
+            }
             let context = Context(|f: &mut Formatter<'_>| {
                 write!(
                     f,
@@ -87,8 +91,17 @@ impl Executor {
                 self.guarded_storage(runtime, resource, shader, control, code, stage)
             } else {
                 self.storage(runtime, resource, stage)
+                    .map(Candidate::Available)
             };
-            if let Some(range) = issues.check(&context, range) {
+            if let Some(candidate) = issues.check(&context, range) {
+                let Candidate::Available(range) = candidate else {
+                    if !shader.storage_buffers.iter().any(storage_fault::is_buffer) {
+                        issues.push(format!(
+                            "{context}: unavailable candidate without GPU fault detection"
+                        ));
+                    }
+                    continue;
+                };
                 if guarded && range.address == 0 {
                     continue;
                 } // Genuine guarded-unbound ABI.

@@ -27,7 +27,7 @@ impl RomFs {
             return Err(CallError::Host(HostFault::Romfs));
         }
         if let Some(relative) = file_relative(&self.aliases, path) {
-            if self.locate(relative).is_some() {
+            if self.locate(&relative).is_some() {
                 return Ok(EntryKind::File);
             }
         }

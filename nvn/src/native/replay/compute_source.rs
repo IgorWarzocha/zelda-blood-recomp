@@ -1,20 +1,13 @@
-//! Last successful translation bound to each immutable native program serial.
+//! Exact live translations bound to each immutable native program serial.
 //! ShaderService still owns translation/cache policy; this avoids preparing the
 //! same source again when the complete live answer record is unchanged.
+use super::source_variants::Variants;
 use super::{super::program::Stage, Error};
-use std::collections::HashMap;
 use std::sync::Arc;
-
-struct Resolved {
-    answers: shader::Answers,
-    shader: Arc<shader::TranslatedShader>,
-}
 
 #[derive(Default)]
 pub(super) struct Sources {
-    // Runtime retains immutable Program serials until shutdown. Exactly one
-    // answer/artifact pair per resolved program has the same bounded lifetime.
-    last: HashMap<u64, Resolved>,
+    variants: Variants<u64, Arc<shader::TranslatedShader>>,
 }
 
 impl Sources {
@@ -25,12 +18,8 @@ impl Sources {
         answers: &shader::Answers,
         service: &mut shader::ShaderService,
     ) -> Result<Arc<shader::TranslatedShader>, Error> {
-        if let Some(resolved) = self
-            .last
-            .get(&serial)
-            .filter(|resolved| resolved.answers == *answers)
-        {
-            return Ok(Arc::clone(&resolved.shader));
+        if let Some(shader) = self.variants.get("compute", serial, answers) {
+            return Ok(shader);
         }
         let translated = service
             .get(&shader::ShaderRequest {
@@ -41,15 +30,19 @@ impl Sources {
                 answers,
             })
             .map_err(Error::Shader)?;
+        if translated.source_variant == [0; 32] {
+            return Err(Error::Unsupported(
+                "compute request returned no exact full-answer source variant".into(),
+            ));
+        }
         let shader = Arc::new(translated);
         // Failed requests never replace the previous successful binding, and
         // never fall back to it for a different answer record.
-        self.last.insert(
+        self.variants.insert(
             serial,
-            Resolved {
-                answers: *answers,
-                shader: Arc::clone(&shader),
-            },
+            *answers,
+            Arc::clone(&shader),
+            shader.spirv.len() * std::mem::size_of::<u32>(),
         );
         Ok(shader)
     }

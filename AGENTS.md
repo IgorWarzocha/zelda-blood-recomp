@@ -1,8 +1,33 @@
-Build a game-specific native PC recompilation that plays well. Acceptance includes
-prerecorded movies, real gameplay, frame pacing and responsive input. Booting,
-compiling and occupying more cores or memory are not performance acceptance.
+Build a game-specific native Zelda PC recompilation, not merely correct Rust.
+The goal is full-speed 60 FPS movies and playable 60 FPS gameplay with correct
+audio, frame pacing and responsive input on Igor's normal desktop. Every module
+serves that goal; local correctness or benchmark wins are not game acceptance.
 
-- Design CPU scheduling and graphics around established emulator techniques.
+- Move fast. Go bold. Try substantial, reversible architecture experiments;
+  do not substitute tiny safe optimisations for making the game playable.
+  Implement meaningful runnable increments, build, run the game, then keep,
+  change or revert. No reviewer agents or review cycles unless Igor asks.
+- Promote demonstrated significant real-game improvements to the normal path;
+  remove their experimental switches and labels, retaining necessary visible
+  capability fallbacks. Do not leave proven gains opt-in.
+- Explorers supply evidence and constraints, not permission to act. Own the
+  trade-off: try substantial reversible fixes on credible mechanisms, measure
+  the real game, and keep or revert. Unmeasured benefit is not a veto.
+- Optimise for playable frame rate and responsiveness, not minimum RAM/VRAM
+  use. Spend available memory and concurrency when they improve the game.
+  State experimental coherency risks; do not require universal proof before
+  trying an explicitly labelled, reversible experiment.
+- Finish performance work across the whole scope. Smaller gains add up; don't
+  dismiss them just because a larger bottleneck exists.
+- Use one combined movie/menu/forest-load run, not routine paired benchmarks.
+  At 60 seconds inspect progress, crashes and responsiveness; decide whether to
+  continue or stop. This is a checkpoint, not a kill deadline. Attempt actual forest
+  gameplay; loading progress or a black screen never establishes playable FPS.
+- Target current APIs, toolchains and native hardware capabilities, not a reference
+  emulator's historical compatibility ceiling. Challenge software emulation and
+  CPU fallbacks where newer hardware support can replace them; implement and measure
+  the native path. Reference age is not justification, nor a version bump a speedup.
+- Design CPU scheduling and graphics around current emulator techniques.
   Separate recording, submission, physical completion and CPU-visible results.
   Keep independent work flowing while earlier GPU submissions execute.
 - Express dependencies with queue ordering, barriers and resource ownership.
@@ -11,18 +36,35 @@ compiling and occupying more cores or memory are not performance acceptance.
 - Keep resources alive through actual completion. Preserve CPU access, aliases
   and guest-visible events when deferring work. Native guest loads and stores
   bypass some host hooks, so deferred visibility needs a concrete coherency path.
-- Before changing scheduling or graphics ownership, trace the full relevant
-  path in the working C reference and upstream implementations. Establish the
-  cross-crate contract before patching another failing address in isolation.
+- Trace the relevant working C or upstream boundary briefly, then implement
+  and run. Establish cross-crate ownership without turning discovery into an
+  exhaustive audit or patching another failing address in isolation.
+- Think like a recompiler and emulator engineer: eliminate repeated translation,
+  dispatch and memory-access overhead; retain useful specialisations and GPU
+  residency; replace global waits with real dependencies. Borrow proven upstream
+  mechanisms where they fit. AOT and native APIs alone do not guarantee speed.
 - Profile the actual game path. Remove demonstrated serialisation before adding
   workers or tuning affinity. Do not optimise only an unused or narrow fast path.
 - Make evidence-backed trade-offs and state their limits. Conservative fallbacks
   must be visible and bounded, not silently become the normal architecture.
   Never fake completion, discard guest operations or invent successful service
   replies and frames to conceal missing behaviour.
-- Do not add tests, synthetic probes or test scaffolding unless Igor explicitly
-  asks. Use real-game execution for acceptance. Builds and retained checks do not
-  establish that the game works.
+- No tests, synthetic inputs or test scaffolding unless Igor asks. Benchmark only
+  performance changes where measurement informs a decision, not every edit.
+  Owners use captured real workloads and scoped builds. Validate bug fixes in
+  the game; don't delay integration for benchmark coverage.
+  Run bounded CPU/GPU measurements autonomously; coordinate
+  short, uncontended timing windows directly with peers, not through the parent.
+  Whole-game acceptance stays with the integrating agent; local speedups do not
+  establish playability.
+- Benchmark to decide, not exhaustively characterise. Default to one before/after
+  comparison within 60 seconds total. Stop once decisive; ask before extending
+  the budget. No automatic repeat matrices or rerun loops.
+- Commit each coherent runnable change, including experiments, with validation
+  status. Keep it reversible; do not accumulate changes waiting for acceptance.
+- Keep module benchmarks as runnable repo scripts. At handoff, update nested
+  AGENTS.md with local boundaries, pitfalls and benchmark entry points, not a
+  task diary. Keep captured game data private.
 - Own compiler sources and build recipes here. Do not use the C checkout as an
   include path or borrow its runtime tools. Keep private generated game inputs
   separate from compiler dependencies.
@@ -32,3 +74,14 @@ compiling and occupying more cores or memory are not performance acceptance.
   test removals land together. Do not push `main` yourself.
 - Sub-agents must inherit the parent model with Fast off. Do not request
   grok-4.7-high-fast or another Fast variant.
+- Delegate distinct implementation scopes in parallel, then let the batch finish.
+- Keep area ownership split across CPU/recompiler, kernel/scheduling, shader
+  compiler, NVN/resources and Vulkan/presentation. Activate owners for concrete
+  work. Delegate audio to a dedicated sixth owner when needed; the integrating
+  agent does not implement audio changes.
+  Owners may build and benchmark their frozen modules. Do not overlap edits or
+  builds against moving dependencies. End the turn while agents work, then
+  integrate and validate the completed batch.
+- Keep implementation agents open through build and real-game acceptance. Return
+  failures and regressions to the same owning agent; do not close on code handoff
+  or spawn replacements to rediscover its work. Close only after verified acceptance.

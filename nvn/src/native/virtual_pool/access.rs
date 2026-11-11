@@ -217,6 +217,11 @@ impl Runtime {
         data: Option<&[u8]>,
         ranges: Option<&[std::ops::Range<usize>]>,
     ) -> Result<Vec<u8>, Error> {
+        let mut timing = crate::native::replay::phase_profile::Span::begin(
+            "canonical-access",
+            "validate-and-lock",
+        );
+        timing.resource(spans.first().map_or(0, |span| span.serial), size as u64);
         if expected.is_some_and(|b| b.len() != size) || data.is_some_and(|b| b.len() != size) {
             return Err(Error::Argument);
         }
@@ -268,6 +273,7 @@ impl Runtime {
             }
         }
         let mut current = vec![0; size];
+        timing.advance("canonical-read");
         let mut at = 0;
         for span in spans {
             let length = usize::try_from(span.size).map_err(|_| Error::Argument)?;
@@ -282,6 +288,7 @@ impl Runtime {
             }
             at += length;
         }
+        timing.advance("canonical-compare");
         if let Some(expected) = expected {
             if let Some(ranges) = ranges {
                 for range in ranges {
@@ -299,11 +306,31 @@ impl Runtime {
             }
         }
         if let Some(data) = data {
+            timing.advance("masked-canonical-store");
             let mut at = 0;
-            let mut written = Vec::new();
+            let mut written: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();
             for span in spans {
                 let length = span.size as usize;
                 let full = [at..at + length];
+                if let (Some(base), Some(ranges)) = (span.cpu_address, ranges) {
+                    let local: Vec<_> = ranges
+                        .iter()
+                        .filter_map(|range| {
+                            let lo = range.start.max(at);
+                            let hi = range.end.min(at + length);
+                            (lo < hi).then(|| lo - at..hi - at)
+                        })
+                        .collect();
+                    // Preserve exact texel holes while publishing the touched
+                    // watch pages once, rather than once per tiled byte run.
+                    memory
+                        .write_ranges(
+                            ::memory::GuestAddr::new(base),
+                            &data[at..at + length],
+                            &local,
+                        )
+                        .map_err(|_| missing(base, span.size))?;
+                }
                 for range in ranges.unwrap_or(&full) {
                     let lo = range.start.max(at);
                     let hi = range.end.min(at + length);
@@ -313,10 +340,12 @@ impl Runtime {
                     let offset = (lo - at) as u64;
                     let bytes = &data[lo..hi];
                     if let Some(base) = span.cpu_address {
-                        let base = base.checked_add(offset).ok_or(Error::Argument)?;
-                        memory
-                            .write(::memory::GuestAddr::new(base), bytes)
-                            .map_err(|_| missing(base, bytes.len() as u64))?;
+                        if ranges.is_none() {
+                            let base = base.checked_add(offset).ok_or(Error::Argument)?;
+                            memory
+                                .write(::memory::GuestAddr::new(base), bytes)
+                                .map_err(|_| missing(base, bytes.len() as u64))?;
+                        }
                     } else {
                         let start = usize::try_from(
                             span.offset.checked_add(offset).ok_or(Error::Argument)?,
@@ -325,8 +354,7 @@ impl Runtime {
                         physical.get_mut(&span.serial).unwrap()[start..start + bytes.len()]
                             .copy_from_slice(bytes);
                     }
-                    written.push((
-                        span.serial,
+                    written.entry(span.serial).or_default().push((
                         span.offset.checked_add(offset).ok_or(Error::Argument)?,
                         bytes.len() as u64,
                     ));
@@ -337,8 +365,12 @@ impl Runtime {
             // acquired uniform refresh also reads canonical memory.
             drop(memory);
             drop(physical);
-            for (serial, offset, size) in written {
-                self.note_gpu_write(serial, offset, size)?;
+            timing.advance("mutation-metadata");
+            for (serial, ranges) in written {
+                // One canonical mutation, not a separate alias/catalog scan,
+                // visibility epoch and lock acquisition for every tiled run.
+                // The batch API clips exact holes for all imported wrappers.
+                self.note_gpu_write_ranges(serial, &ranges)?;
             }
         }
         Ok(current)

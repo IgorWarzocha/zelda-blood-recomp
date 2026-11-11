@@ -1,11 +1,14 @@
 //! NVN 2 Ampere -> portable NVN/Maxwell adapter. Eglantine performs instruction
 //! lowering; this module preserves the working runtime's scheduling and c1 ABI.
-//! Cargo builds the native adapter against the bundled `vendor/eglantine` headers.
+//! Cargo builds the native adapter against patched disposable copies of the
+//! bundled `vendor/eglantine` headers; both inputs fingerprint its cache namespace.
 
 mod cache;
+mod disk;
 #[cfg(ampere_native)]
 mod ffi;
 mod mesh;
+pub(crate) mod provenance;
 pub use cache::Cache;
 pub use mesh::{identity, lower_mesh, native_kind, pair_mesh};
 
@@ -19,6 +22,7 @@ pub enum Error {
     PairedMeshRequired,
     Instruction { offset: usize },
     Extension { instruction: usize },
+    Persistence(String),
 }
 
 #[derive(Clone)]
@@ -33,6 +37,39 @@ pub fn available() -> bool {
 
 pub fn is_native(control: &[u8]) -> bool {
     control.len() >= 8 && word(control, 0) == 0x9876_1234 && word(control, 4) == 0xc9
+}
+
+/// Exact normalized raw source identity used by static discovery and live loads.
+pub fn source_digest(
+    control: &[u8],
+    code: &[u8],
+    task: Option<(&[u8], u64)>,
+) -> Result<[u8; 32], Error> {
+    if !is_native(control) || control.len() < 0x48 {
+        return Err(Error::Control);
+    }
+    let control_len = match word(control, 0x30) {
+        0 => 0xd8,
+        n => n as usize,
+    };
+    let code_len = (word(control, 0x38) as usize).max(word(control, 0x44) as usize);
+    if control_len > control.len() || code_len > code.len() {
+        return Err(Error::Code);
+    }
+    let task = if native_kind(control).is_some() {
+        task
+    } else {
+        None
+    };
+    Ok(disk::key(&control[..control_len], &code[..code_len], task))
+}
+
+pub(crate) fn source_directory(root: &std::path::Path) -> std::path::PathBuf {
+    disk::directory(root)
+}
+
+pub(crate) fn prepared_source(root: &std::path::Path, source: &[u8; 32]) -> Option<Program> {
+    disk::read(&disk::directory(root), source)
 }
 
 pub fn lower(control: &[u8], code: &[u8]) -> Result<Program, Error> {

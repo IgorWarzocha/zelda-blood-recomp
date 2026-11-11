@@ -294,7 +294,7 @@
          /// <summary>
 --- /dev/null
 +++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitMesh.cs
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,71 @@
 +// ISBE contract derived from Eden/Lichii, commit 8813b44794fd3bd1833165f9f8802925a09e3861.
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +using System;
@@ -317,20 +317,35 @@
 +            bool wide = (raw & (1ul << 44)) != 0, attr = (raw & (1ul << 45)) != 0;
 +            bool skew = (raw & (1ul << 46)) != 0, output = (raw & (1ul << 47)) != 0;
 +            bool write = (raw & (1ul << 48)) != 0;
-+            if (write != output || (!write && !attr)) throw new NotSupportedException("ISBE input/output region");
++            if ((write && !output) || (!write && !attr)) throw new NotSupportedException("ISBE input/output region");
 +            Operand address = context.IAdd(GetSrcReg(context, ra), Const(offset));
 +            // Native stage-buffer addresses already include the vertex/lane offset.
 +            // Match Lichii's ISBE_nx2 linear-byte contract: adding a subgroup lane
 +            // again overwrites other position components and leaves vertices unwritten.
 +            ResourceManager rm = context.ResourceManager;
++            int attributes = mesh.Task ? rm.MeshPayloadId : rm.MeshAttributesId;
++            Operand index = context.ShiftRightU32(address, Const(2));
 +            if (!write)
 +            {
-+                Operand group = context.Load(StorageKind.Input, IoVariable.CtaId, null, Const(0));
-+                // Private version-2 host driver word. A child mesh group is relative to its task,
-+                // so only the initial stage applies the guest DrawMeshTasks first argument.
-+                if (mesh.Task || mesh.TaskThreads == 0) group = context.IAdd(group, Cbuf(0, 0x8f0 / 4));
-+                Operand value = mesh.Task ? group : context.ConditionalSelect(context.ICompareEqual(address, Const(0)), group,
-+                    context.Load(StorageKind.SharedMemory, rm.MeshPayloadId, context.ShiftRightU32(address, Const(2))));
++                Operand value;
++                if (output)
++                {
++                    // ISBERD.O aliases this stage's preceding ISBEWR.O stores,
++                    // including the task's real TaskPayloadWorkgroupEXT data.
++                    // Do not substitute the input group ID or insert a divergent
++                    // control barrier here. Guest barriers order invocations;
++                    // the uniform wrapper/EmitMeshTasksEXT publishes the payload.
++                    value = context.Load(StorageKind.SharedMemory, attributes, index);
++                }
++                else
++                {
++                    Operand group = context.Load(StorageKind.Input, IoVariable.CtaId, null, Const(0));
++                    // Private version-2 host driver word. A child mesh group is relative to its task,
++                    // so only the initial stage applies the guest DrawMeshTasks first argument.
++                    if (mesh.Task || mesh.TaskThreads == 0) group = context.IAdd(group, Cbuf(0, 0x8f0 / 4));
++                    value = mesh.Task ? group : context.ConditionalSelect(context.ICompareEqual(address, Const(0)), group,
++                        context.Load(StorageKind.SharedMemory, rm.MeshPayloadId, index));
++                }
 +                if (!wide) value = context.BitwiseAnd(context.ShiftRightU32(value,
 +                    context.ShiftLeft(context.BitwiseAnd(address, Const(3)), Const(3))), Const(255));
 +                context.Copy(GetDest(reg), value);
@@ -338,8 +353,7 @@
 +            else if (attr)
 +            {
 +                if (!wide) throw new NotSupportedException("ISBE byte attribute store");
-+                context.Store(StorageKind.SharedMemory, mesh.Task ? rm.MeshPayloadId : rm.MeshAttributesId,
-+                    context.ShiftRightU32(address, Const(2)), GetSrcReg(context, reg));
++                context.Store(StorageKind.SharedMemory, attributes, index, GetSrcReg(context, reg));
 +            }
 +            else if (mesh.Task) throw new NotSupportedException("task map store");
 +            else if (wide)

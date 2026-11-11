@@ -16,13 +16,14 @@ use crate::frame::{Error, OverlayFrame, PresentSample};
 use crate::log::PerfLog;
 use crate::menu::apply;
 use crate::menu::{Menu, paint};
-use crate::overlay::{self, WindowRate};
+use crate::overlay::{self, Metrics, WindowRate};
 
 pub struct Session {
     settings: Settings,
     menu: Menu,
     timing: Timing,
     rate: WindowRate,
+    metrics: Metrics,
     log: PerfLog,
     pixels: Vec<u8>,
     held: Held,
@@ -34,14 +35,18 @@ pub struct Session {
 
 impl Session {
     pub fn new(settings: Settings, log_path: PathBuf, fsr_assets: PathBuf) -> Self {
+        eprintln!(
+            "hud: FPS/frame = physically completed guest presents (not scanout or movie cadence); CPU = process share of all logical CPU capacity; RAM = process RSS; VRAM = driver device-local heap use/budget estimates, not residency; GPU frame = completed GPU timestamp span, not busy time; Movie speed/cadence = distinct guest-delivered picture PTS/wall progress; Prepared = installed known native pipelines, not total game coverage; unsupported/inactive counters omitted; F10 cycles full/off/fps"
+        );
         let mode = settings
             .value("TOTK_PERF_OVERLAY")
-            .unwrap_or_else(|_| "off".into());
+            .unwrap_or_else(|_| "full".into());
         Self {
             settings,
             menu: Menu::new(),
             timing: Timing::new(overlay::overlay_mode(&mode)),
             rate: WindowRate::default(),
+            metrics: Metrics::default(),
             log: PerfLog::new(log_path),
             pixels: vec![0; 1280 * 720 * 4],
             held: Held::default(),
@@ -99,7 +104,10 @@ impl Session {
         if let Ok(mode) = self.settings.value("TOTK_PERF_OVERLAY") {
             self.timing.set_overlay(overlay::overlay_mode(&mode));
         }
-        let mut overlay = overlay::text(&self.timing, &self.rate);
+        if self.timing.overlay() == diag::perf::Overlay::Full {
+            self.metrics.sample_system();
+        }
+        let mut overlay = overlay::text(&self.timing, &self.rate, &self.metrics, self.frame);
         if let Some(notice) = &self.notice {
             if !overlay.is_empty() {
                 overlay.push('\n');
@@ -118,6 +126,7 @@ impl Session {
 
     /// A real presented frame. Does not open FSR and does not present again.
     pub fn presented(&mut self, sample: PresentSample) -> Result<(), Error> {
+        self.metrics.presented(&sample);
         let now_ns = sample.now_ns;
         if self.frame != 0 && now_ns <= self.last_present_ns {
             return Err(Error::Clock);
@@ -148,6 +157,10 @@ impl Session {
         });
         self.log.note(&self.timing);
         Ok(())
+    }
+
+    pub fn movie_picture(&mut self, source: u64, sequence: u64, pts_ns: i64) {
+        self.metrics.movie_picture(source, sequence, pts_ns);
     }
 
     pub fn validate_consumer(&self) -> Result<(), Error> {

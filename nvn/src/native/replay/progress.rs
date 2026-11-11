@@ -37,6 +37,7 @@ impl Runtime {
         executor.window_origin_upper = origin;
         executor.depth_minus_w = depth;
         let started = std::time::Instant::now();
+        let _timing = super::phase_profile::Span::begin("replay-job", "resume-submission");
         let result = executor.resume_submission(self, queue, sequence, commands);
         self.replay_ns = self
             .replay_ns

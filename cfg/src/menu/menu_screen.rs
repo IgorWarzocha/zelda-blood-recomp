@@ -29,7 +29,7 @@ pub(crate) const ROWS: &[SettingMeta] = &[
     },
     SettingMeta {
         key: "PERF_OVERLAY",
-        default_value: "off",
+        default_value: "full",
         values: Some("off|fps|full"),
         apply: Apply::Live,
     },

@@ -1,5 +1,5 @@
 use super::*;
-impl GameRenderer {
+impl GraphicsCompiler {
     pub(super) fn validate_graphics(
         &self,
         spec: &GraphicsPipeline<'_>,
@@ -27,12 +27,33 @@ impl GameRenderer {
             Error::Unsupported,
             "negative_one_to_one requires enabled depth-clip-control feature"
         );
+        reject!(
+            !self.logical.shader_draw_parameters
+                && spec
+                    .stages
+                    .iter()
+                    .any(|s| super::uses_draw_parameters(s.spirv)),
+            Error::Unsupported,
+            "SPIR-V DrawParameters requires enabled shaderDrawParameters"
+        );
         let limits = unsafe {
             self.loaded
                 .instance()
-                .get_physical_device_properties(self.adapter.physical)
+                .get_physical_device_properties(self.physical)
         }
         .limits;
+        reject!(
+            spec.colors
+                .iter()
+                .all(|c| c.format == vk::Format::UNDEFINED)
+                && spec.depth_format == vk::Format::UNDEFINED
+                && spec.stencil_format == vk::Format::UNDEFINED
+                && !limits
+                    .framebuffer_no_attachments_sample_counts
+                    .contains(vk::SampleCountFlags::TYPE_1),
+            Error::Unsupported,
+            "attachmentless rendering requires native single-sample rasterization support"
+        );
         reject!(
             spec.colors.len() > limits.max_color_attachments as usize,
             Error::Unsupported,
@@ -138,7 +159,7 @@ impl GameRenderer {
             let features = unsafe {
                 self.loaded
                     .instance()
-                    .get_physical_device_format_properties(self.adapter.physical, attribute.format)
+                    .get_physical_device_format_properties(self.physical, attribute.format)
             }
             .buffer_features;
             if !features.contains(vk::FormatFeatureFlags::VERTEX_BUFFER) {

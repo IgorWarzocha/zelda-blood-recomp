@@ -2,7 +2,9 @@
 //! canonical completion is owned independently; ordinary operations do not wait.
 mod answers;
 mod audit;
+mod benchmark;
 mod bindings;
+mod bindless;
 mod blit;
 mod buffer_transfer;
 mod buffer_visibility;
@@ -12,17 +14,25 @@ pub(in crate::native) mod counter;
 mod descriptors;
 mod events;
 mod graphics;
+mod graphics_source;
 mod images;
+mod indirect;
+pub(super) mod phase_profile;
 pub(in crate::native) mod pools;
 mod preflight;
+mod preparation;
 mod present;
 mod progress;
 mod queue_state;
 mod retire;
+mod source_variants;
 mod storage;
+pub(in crate::native) mod storage_fault;
 mod texels;
 pub(super) mod textures;
 mod transfer;
+mod world_preparation;
+pub use benchmark::{CapturedPreparation, prepare_captured_pipelines};
 pub use progress::ReplayProgress;
 
 use super::{Error, Runtime};
@@ -42,7 +52,12 @@ pub(super) struct Executor {
     gpu: vk::GameRenderer,
     shaders: shader::ShaderService,
     compute_sources: compute_source::Sources,
+    graphics_sources: graphics_source::Sources,
     installed: HashMap<shader::CacheKey, u64>,
+    graphics_pipelines: HashMap<Vec<u8>, u64>,
+    preparation_capture_only: bool,
+    pipeline_recipes: graphics::Recipes,
+    preparation: Option<preparation::Screen>,
     pools: HashMap<u64, pools::Pool>,
     next_id: u64,
     program: Option<u64>,
@@ -52,6 +67,8 @@ pub(super) struct Executor {
     storage_alignment: u32,
     faulted: bool,
     textures: HashMap<u64, textures::Texture>,
+    texture_cache: textures::TextureCache,
+    texture_coverage: HashMap<[u32; 14], std::sync::Arc<[std::ops::Range<usize>]>>,
     // Only eligible physical image owners, so source binds need not scan the
     // entire sampled-texture catalog to resolve deferred aliases.
     texture_residents: HashSet<u64>,
@@ -60,6 +77,7 @@ pub(super) struct Executor {
     point_size: f32,
     storage_addresses: Vec<u8>,
     images: images::Images,
+    bindless: bindless::Tables,
     window_origin_upper: bool,
     depth_minus_w: bool,
     queues: HashMap<u64, queue_state::QueueState>,
@@ -76,6 +94,8 @@ pub(super) struct Executor {
     image_writebacks: Vec<textures::ImageWriteback>,
     recorded_image_writebacks: Vec<textures::RecordedImageWriteback>,
     buffer_writebacks: Vec<pools::BufferWriteback>,
+    recorded_storage_faults: Vec<storage_fault::Recorded>,
+    storage_faults: Vec<storage_fault::Submitted>,
     operation_textures: Vec<u64>,
     source_observation: ::memory::CpuWriteObservation,
     source_epoch: u64,
@@ -98,6 +118,55 @@ impl Runtime {
         extensions: &[&str],
         create_surface: impl FnOnce(u64) -> u64,
     ) -> Result<(), Error> {
+        self.open_renderer_configured_on(
+            translator,
+            cache,
+            extensions,
+            create_surface,
+            || Ok(None),
+            |_| Ok(()),
+            false,
+        )
+    }
+
+    /// Prepare real sources and retained native pipelines before guest replay.
+    /// The host supplies its live window size/close state and archive discovery;
+    /// preparation UI frames are explicitly not guest gameplay frames.
+    pub fn open_renderer_preparing_on(
+        &mut self,
+        translator: &Path,
+        cache: &Path,
+        extensions: &[&str],
+        create_surface: impl FnOnce(u64) -> u64,
+        window: impl FnMut() -> Result<Option<[u32; 2]>, Error> + Send + 'static,
+        prepare_sources: impl FnOnce(
+            &mut dyn FnMut(usize, usize) -> Result<(), Error>,
+        ) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.open_renderer_configured_on(
+            translator,
+            cache,
+            extensions,
+            create_surface,
+            window,
+            prepare_sources,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_renderer_configured_on(
+        &mut self,
+        translator: &Path,
+        cache: &Path,
+        extensions: &[&str],
+        create_surface: impl FnOnce(u64) -> u64,
+        window: impl FnMut() -> Result<Option<[u32; 2]>, Error> + Send + 'static,
+        prepare_sources: impl FnOnce(
+            &mut dyn FnMut(usize, usize) -> Result<(), Error>,
+        ) -> Result<(), Error>,
+        prepare_archives: bool,
+    ) -> Result<(), Error> {
         if self.renderer.is_some() {
             return Err(Error::Argument);
         }
@@ -108,13 +177,23 @@ impl Runtime {
         if !translator.is_file() {
             return Err(Error::Shader(shader::ServiceError::TranslatorUnavailable));
         }
-        let gpu = vk::GameRenderer::open_with_surface(extensions, create_surface)
-            .map_err(Error::Renderer)?;
+        self.native_lowering
+            .set_directory(&cache.join("native-source"));
+        phase_profile::initialize();
+        let gpu = vk::GameRenderer::open_with_surface_cache(
+            extensions,
+            create_surface,
+            Some(&cache.join("vulkan-pipelines")),
+        )
+        .map_err(Error::Renderer)?;
         self.renderer = Some(Executor::open(
             gpu,
             translator,
             cache,
             self.texture_owners.clone(),
+            Box::new(window),
+            prepare_sources,
+            prepare_archives,
         )?);
         Ok(())
     }
@@ -156,34 +235,96 @@ impl Runtime {
 
 impl Executor {
     fn open(
-        gpu: vk::GameRenderer,
+        mut gpu: vk::GameRenderer,
         translator: &Path,
         cache: &Path,
         texture_owners: crate::texture_lifetime::Owners,
+        window: preparation::Window,
+        prepare_sources: impl FnOnce(
+            &mut dyn FnMut(usize, usize) -> Result<(), Error>,
+        ) -> Result<(), Error>,
+        prepare_archives: bool,
     ) -> Result<Self, Error> {
+        let preparation_started = std::time::Instant::now();
+        let capture_only = std::env::var("ZELDA_SHADER_CAPTURE_MIGRATION").as_deref() == Ok("1");
+        if capture_only {
+            eprintln!(
+                "nvn: CAPTURE-ONLY shader migration; unresolved legacy inputs may run to capture current native provenance; NOT a readiness or performance check; remove ZELDA_SHADER_CAPTURE_MIGRATION after this capture"
+            );
+        } else {
+            eprintln!(
+                "nvn: pipeline preparation PREPARING; discovering archive programs and validating static eligibility, known dependencies and graphics recipes"
+            );
+        }
+        let mut screen = preparation::Screen::new(window, capture_only);
+        screen.show(&mut gpu, "SHADER ARCHIVES", 0, 0)?;
+        prepare_sources(&mut |done, total| screen.show(&mut gpu, "SHADER ARCHIVES", done, total))?;
         let caps = gpu.compute_caps();
+        eprintln!(
+            "nvn: bounded physical storage loads {} (BDA + shaderInt64); subword/write/atomic operations use SSBOs",
+            if gpu.buffer_device_address_supported() {
+                "enabled"
+            } else {
+                "unavailable, using SSBOs"
+            }
+        );
         let mut shaders = shader::ShaderService::open(shader::ServicePaths {
             translator: translator.into(),
             cache_dir: cache.into(),
             identity: None,
         });
         shaders.set_host(shader::HostCaps {
+            physical_storage: gpu.buffer_device_address_supported(),
             float64: caps.float64,
             storage_align: caps.storage_alignment,
             subgroup: shader::SubgroupSizes {
                 vertex: caps.subgroup_size,
                 fragment: caps.subgroup_size,
-                compute: caps.subgroup_size,
+                // Native matrix lowering requires the translator's 32-lane
+                // ABI. The backend pins compute to 32 when this is enabled;
+                // only actual matrix shaders require full subgroups.
+                compute: if caps.matrix_max_shared_memory != 0 {
+                    32
+                } else {
+                    caps.subgroup_size
+                },
             },
             gather_bits: caps.gather_bits,
         });
-        Ok(Self {
+        // Configure before the first lookup: TKHM and the shared-memory limit
+        // are part of ShaderService's translation/cache identity.
+        shaders.set_matrix_host(caps.matrix_max_shared_memory);
+        // Preparation is a startup boundary, not an opportunistic timeout.
+        // Every known source and captured pipeline recipe must finish before
+        // interactive replay. First-ever state combinations remain discoverable
+        // only when the game actually supplies their render/texture answers.
+        let pipeline_recipes = graphics::Recipes::open(cache)?;
+        shaders
+            .require_variants(&pipeline_recipes.required_variants())
+            .map_err(Error::Shader)?;
+        let prepared = shaders
+            .prepare_known_with_progress(|done, total| {
+                screen
+                    .show(&mut gpu, "SHADER SOURCES", done, total)
+                    .map_err(|error| {
+                        shader::ServiceError::PreparationFailed(format!(
+                            "preparation display: {error:?}"
+                        ))
+                    })
+            })
+            .map_err(Error::Shader)?;
+        let mut executor = Self {
             texture_owners,
             audit: audit::Audit::from_env()?,
             gpu,
             shaders,
             compute_sources: Default::default(),
+            graphics_sources: Default::default(),
             installed: HashMap::new(),
+            graphics_pipelines: HashMap::new(),
+            preparation_capture_only: capture_only,
+            pipeline_recipes,
+            preparation: Some(screen),
             pools: HashMap::new(),
             next_id: 0,
             program: None,
@@ -193,12 +334,15 @@ impl Executor {
             storage_alignment: caps.storage_alignment,
             faulted: false,
             textures: HashMap::new(),
+            texture_cache: Default::default(),
+            texture_coverage: HashMap::new(),
             texture_residents: HashSet::new(),
             graphics: graphics::State::default(),
             viewport_size: [0.; 2],
             point_size: 1.,
-            storage_addresses: vec![0; 8 * 48 * 16],
+            storage_addresses: vec![0; storage_fault::SUPPORT_BYTES],
             images: images::Images::default(),
+            bindless: Default::default(),
             window_origin_upper: false,
             depth_minus_w: true,
             queues: HashMap::new(),
@@ -215,6 +359,8 @@ impl Executor {
             image_writebacks: Vec::new(),
             recorded_image_writebacks: Vec::new(),
             buffer_writebacks: Vec::new(),
+            recorded_storage_faults: Vec::new(),
+            storage_faults: Vec::new(),
             operation_textures: Vec::new(),
             source_observation: Default::default(),
             source_epoch: 0,
@@ -222,7 +368,53 @@ impl Executor {
             cpu_buffer_reads: Vec::new(),
             canonical_release_pending: false,
             recording_budget_yield: false,
-        })
+        };
+        executor.preparation_progress("NATIVE HELPERS", 0, 1)?;
+        executor
+            .gpu
+            .prepare_builtin_pipelines()
+            .map_err(Error::Renderer)?;
+        executor.preparation_progress("NATIVE HELPERS", 1, 1)?;
+        executor
+            .gpu
+            .begin_pipeline_preparation()
+            .map_err(Error::Renderer)?;
+        let preparation = (|| {
+            executor.prepare_compute(prepared)?;
+            if prepare_archives {
+                executor.prepare_archive_native(&cache.join("native-source"))?;
+            } else {
+                eprintln!(
+                    "nvn: archive native preparation not requested by captured-only renderer entry; whole-world coverage not claimed"
+                );
+            }
+            executor.prepare_graphics_recipes()
+        })();
+        executor.shaders.finish_preparation();
+        executor.gpu.finish_pipeline_preparation();
+        preparation?;
+        let count = executor.installed.len() + executor.graphics_pipelines.len();
+        if capture_only {
+            eprintln!(
+                "nvn: CAPTURE-ONLY migration active compute={} graphics={} elapsed_ms={}; recording live current inputs/recipes; NOT READY and not performance acceptance; unresolved legacy dependencies remain preserved",
+                executor.installed.len(),
+                executor.graphics_pipelines.len(),
+                preparation_started.elapsed().as_millis()
+            );
+            executor.preparation_progress("CAPTURE ACTIVE", count, count)?;
+        } else {
+            eprintln!(
+                "nvn: pipeline preparation READY compute={} graphics={} elapsed_ms={}; admitted static compute and known native recipes retained; unresolved binding/material/pass specializations remain live, not whole-world PSO completeness",
+                executor.installed.len(),
+                executor.graphics_pipelines.len(),
+                preparation_started.elapsed().as_millis()
+            );
+            executor.preparation_progress("READY", count, count)?;
+        }
+        if let Some(screen) = executor.preparation.take() {
+            screen.finish(&mut executor.gpu)?;
+        }
+        Ok(executor)
     }
 
     fn id(&mut self) -> Result<u64, Error> {
@@ -243,18 +435,6 @@ impl Executor {
                 | Body::ClearTex(_)
         ) {
             self.begin_source_observation(runtime);
-        }
-        // These operations consume or mutate canonical bytes outside image
-        // resolution / buffer range exposure. Preserve completed image owners
-        // before their existing CPU-side reads, without draining queued jobs.
-        match command {
-            Body::DispatchInd(d) => {
-                self.materialize_texture_address(runtime, d.indirect.value(), 12)?
-            }
-            Body::DrawIdxInd(d) => {
-                self.materialize_texture_address(runtime, d.indirect.value(), 20)?
-            }
-            _ => {}
         }
         if let Body::BindState(bind) = command {
             if bind.kind == crate::record::BindStateKind::RecordingMode {
@@ -311,12 +491,7 @@ impl Executor {
                 )?;
             }
             Body::DispatchInd(dispatch) => {
-                let bytes = runtime.gpu_read(dispatch.indirect.value(), 12)?;
-                let mut groups = [0; 3];
-                for (group, bytes) in groups.iter_mut().zip(bytes.chunks_exact(4)) {
-                    *group = u32::from_le_bytes(bytes.try_into().unwrap());
-                }
-                let _step = self.compute(runtime, groups)?;
+                let _step = self.compute_indirect(runtime, dispatch.indirect.value())?;
             }
             Body::PushConst(push) => {
                 let table = usize::try_from(push.table).map_err(|_| Error::Argument)?;
