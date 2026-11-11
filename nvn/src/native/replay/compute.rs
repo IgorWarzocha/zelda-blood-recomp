@@ -11,7 +11,7 @@ impl Executor {
         runtime: &Runtime,
         groups: [u32; 3],
     ) -> Result<ComputeStep, Error> {
-        self.compute_arguments(runtime, groups, None)
+        self.compute_arguments(runtime, groups, None, None)
     }
 
     pub(super) fn compute_indirect(
@@ -21,7 +21,7 @@ impl Executor {
     ) -> Result<ComputeStep, Error> {
         if let Some(args) = self.indirect_arguments(runtime, address, 12)? {
             super::indirect::report("compute", true, "resident-arguments");
-            self.compute_arguments(runtime, [0; 3], Some(args))
+            self.compute_arguments(runtime, [0; 3], Some(args), Some(address))
         } else {
             super::indirect::report("compute", false, "unaligned-or-noncontiguous-arguments");
             self.materialize_texture_address(runtime, address, 12)?;
@@ -29,7 +29,7 @@ impl Executor {
             let groups = std::array::from_fn(|i| {
                 u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
             });
-            self.compute(runtime, groups)
+            self.compute_arguments(runtime, groups, None, Some(address))
         }
     }
 
@@ -38,6 +38,7 @@ impl Executor {
         runtime: &Runtime,
         groups: [u32; 3],
         indirect: Option<vk::graphics::IndirectBuffer>,
+        indirect_guest: Option<u64>,
     ) -> Result<ComputeStep, Error> {
         let mut timing = super::phase_profile::Span::begin("compute", "launch-answers");
         let cpu_started = self.audit.readback_start();
@@ -51,7 +52,7 @@ impl Executor {
             .find(|stage| stage.stage == shader::Stage::Compute)
             .ok_or_else(|| Error::Unsupported("bound program has no compute stage".into()))?;
         if let Some(source) = &stage.native {
-            return self.native_compute(runtime, serial, source, groups, indirect);
+            return self.native_compute(runtime, serial, source, groups, indirect, indirect_guest);
         }
         let mut answers = shader::Answers::default();
         self.texture_answers(runtime, &mut answers, 5)?;

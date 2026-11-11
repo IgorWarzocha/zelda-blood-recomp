@@ -41,11 +41,20 @@ impl CompletionWork {
             );
             let hardware_wait_started = std::time::Instant::now();
             let completed = if let Some(token) = self.submitted.token {
-                let completed = if self.wait {
-                    Some(self.submitted.waiter.wait(token).map_err(Error::Renderer)?)
-                } else {
-                    self.submitted.waiter.poll().map_err(Error::Renderer)?
-                };
+                let completed =
+                    if self.wait {
+                        Some(self.submitted.waiter.wait(token).map_err(|error| {
+                        crate::native::replay::storage_fault::Submitted::pending_native_contexts(
+                            &self.submitted.faults, Error::Renderer(error),
+                        )
+                    })?)
+                    } else {
+                        self.submitted.waiter.poll().map_err(|error| {
+                        crate::native::replay::storage_fault::Submitted::pending_native_contexts(
+                            &self.submitted.faults, Error::Renderer(error),
+                        )
+                    })?
+                    };
                 if !completed.is_some_and(|completed| completed.covers(token)) {
                     return Ok(false);
                 }

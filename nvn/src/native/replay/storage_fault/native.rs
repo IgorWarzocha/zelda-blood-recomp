@@ -20,6 +20,10 @@ pub(in crate::native::replay) struct NativeContext {
     omitted_spans: usize,
     physical_uses: Vec<(u64, u64, u64, bool)>,
     omitted_uses: usize,
+    local_size: [u32; 3],
+    local_bytes: u32,
+    shared_bytes: u32,
+    launch: Option<Launch>,
 }
 
 #[derive(Debug)]
@@ -45,6 +49,105 @@ struct State {
     fault_bytes: u64,
     expected_cookie: u32,
     root_words: Vec<u32>,
+}
+
+#[derive(Debug)]
+struct Launch {
+    // None for resident indirect dispatch: these are not GPU-observed counts.
+    cpu_dispatch_groups: Option<[u32; 3]>,
+    indirect_guest: Option<u64>,
+    indirect_bytes: u64,
+    indirect_gpu_buffer_offset: Option<(u64, u64)>,
+    pool: Option<crate::native::virtual_pool::PoolInfo>,
+    spans: Vec<crate::native::virtual_pool::Span>,
+    provenance: Vec<crate::native::provenance::RangeFacts>,
+    queued_authoritative_cpu_words: Option<[u32; 3]>,
+    unavailable_facts: Vec<String>,
+}
+
+impl Check {
+    pub(in crate::native::replay) fn native_launch(
+        &mut self,
+        executor: &Executor,
+        runtime: &Runtime,
+        groups: [u32; 3],
+        indirect: Option<vk::graphics::IndirectBuffer>,
+        guest: Option<u64>,
+    ) -> Result<(), Error> {
+        let mut launch = Launch {
+            cpu_dispatch_groups: indirect.is_none().then_some(groups),
+            indirect_guest: guest,
+            indirect_bytes: if guest.is_some() { 12 } else { 0 },
+            indirect_gpu_buffer_offset: indirect.map(|args| (args.buffer, args.offset)),
+            pool: None,
+            spans: Vec::new(),
+            provenance: Vec::new(),
+            queued_authoritative_cpu_words: None,
+            unavailable_facts: Vec::new(),
+        };
+        if let Some(address) = guest {
+            match runtime.gpu_pool(address) {
+                Ok(pool) => launch.pool = Some(pool),
+                Err(error) => launch.unavailable_facts.push(format!("pool: {error:?}")),
+            }
+            match runtime.gpu_spans(address, 12) {
+                Ok(spans) => {
+                    for span in spans.into_iter().take(12) {
+                        match runtime.resource_provenance(span) {
+                            Ok(facts) => launch.provenance.push(facts),
+                            Err(error) => launch
+                                .unavailable_facts
+                                .push(format!("provenance: {error:?}")),
+                        }
+                        launch.spans.push(span);
+                    }
+                }
+                Err(error) => launch.unavailable_facts.push(format!("spans: {error:?}")),
+            }
+            match executor
+                .queued_pool_cpu_inputs(runtime, super::super::Range { address, size: 12 })
+            {
+                Ok(parts) => {
+                    let mut bytes = [0; 12];
+                    let mut covered = [false; 12];
+                    for part in parts {
+                        let start = part.output.start.min(12) as usize;
+                        let end = part.output.end.min(12) as usize;
+                        if start >= end {
+                            continue;
+                        }
+                        if let Some(input) = part
+                            .bytes
+                            .get(part.offset..part.offset.saturating_add(end - start))
+                        {
+                            bytes[start..end].copy_from_slice(input);
+                            covered[start..end].fill(true);
+                        }
+                    }
+                    if covered.iter().all(|covered| *covered) {
+                        launch.queued_authoritative_cpu_words = Some(std::array::from_fn(|i| {
+                            u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+                        }));
+                    } else {
+                        launch.unavailable_facts.push(
+                            "GPU-owned or uncaptured argument bytes: actual GPU groups unknown"
+                                .into(),
+                        );
+                    }
+                }
+                Err(error) => launch.unavailable_facts.push(format!(
+                    "queued CPU arguments unavailable (no wait): {error:?}"
+                )),
+            }
+        }
+        let context = self
+            .native_context
+            .as_mut()
+            .and_then(Arc::get_mut)
+            .ok_or(Error::Argument)?;
+        context.launch = Some(launch);
+        Ok(())
+    }
 }
 
 impl NativeContext {
@@ -118,6 +221,10 @@ impl NativeContext {
             omitted_spans: 0,
             physical_uses: Vec::new(),
             omitted_uses: 0,
+            local_size: info.local_size,
+            local_bytes: info.local_bytes,
+            shared_bytes: info.shared_bytes,
+            launch: None,
         }
     }
 

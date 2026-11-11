@@ -261,6 +261,21 @@ impl Recorded {
 }
 
 impl Submitted {
+    pub(in crate::native) fn pending_native_contexts(batches: &[Self], error: Error) -> Error {
+        let count = batches
+            .iter()
+            .map(|batch| batch.checks.len())
+            .sum::<usize>();
+        let contexts: Vec<_> = batches
+            .iter()
+            .rev()
+            .flat_map(|batch| batch.checks.iter().rev())
+            .take(2)
+            .map(|check| (check.stage, check.key, &check.native_context))
+            .collect();
+        error.context(format!("hardware proof failed; latest immutable pending verdicts (not established faulting commands)={contexts:#x?}; omitted_checks={}; no GPU verdict bytes inspected or canonical results published", count.saturating_sub(2)))
+    }
+
     pub(in crate::native) fn count(&self) -> u64 {
         self.checks.len() as u64
     }

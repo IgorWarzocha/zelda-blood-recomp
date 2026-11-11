@@ -19,10 +19,11 @@ impl Executor {
         source: &n::Source,
         groups: [u32; 3],
         indirect: Option<g::IndirectBuffer>,
+        indirect_guest: Option<u64>,
     ) -> Result<ComputeStep, Error> {
         let mut transients = Vec::new();
         let result = (|| {
-            let shader = self.prepare_native_shader(
+            let mut shader = self.prepare_native_shader(
                 runtime,
                 serial,
                 source,
@@ -32,6 +33,9 @@ impl Executor {
             if shader.artifact.stage != n::Stage::Compute {
                 return Err(Error::Argument);
             }
+            shader
+                .fault
+                .native_launch(self, runtime, groups, indirect, indirect_guest)?;
             let key = key(&shader.artifact, &shader.declarations);
             let id = if let Some(&id) = self.native_pipelines.get(&key) {
                 id
