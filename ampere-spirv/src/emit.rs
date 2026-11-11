@@ -790,8 +790,24 @@ impl Gen {
                     self.module.branch(cont);
                 }
             }
-            Term::Indirect { reg, guard, fall } => {
-                let raw = self.reg(reg);
+            Term::Indirect {
+                reg,
+                uniform,
+                guard,
+                fall,
+            } => {
+                let raw = if uniform {
+                    self.operand(
+                        Operand {
+                            val: Val::Ur(reg),
+                            abs: false,
+                            neg: false,
+                        },
+                        false,
+                    )?
+                } else {
+                    self.reg(reg)
+                };
                 let shift = self.uconst(4);
                 let index = self.module.with_id(194, self.uint_ty, &[raw, shift]);
                 let condition = self.guard(guard);

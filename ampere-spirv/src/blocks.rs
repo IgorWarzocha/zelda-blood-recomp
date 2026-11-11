@@ -19,6 +19,7 @@ pub(crate) enum Term {
     },
     Indirect {
         reg: u8,
+        uniform: bool,
         guard: Guard,
         fall: usize,
     },
@@ -91,10 +92,15 @@ pub(crate) fn plan(words: &[crate::instruction::Word], insts: &[Inst]) -> Plan {
                     },
                     body_end: index,
                 },
-                Inst::Indirect { reg, guard } => Step {
+                Inst::Indirect {
+                    reg,
+                    uniform,
+                    guard,
+                } => Step {
                     index,
                     term: Term::Indirect {
                         reg,
+                        uniform,
                         guard,
                         fall: end,
                     },

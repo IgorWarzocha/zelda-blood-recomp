@@ -126,6 +126,7 @@ pub(crate) enum Inst {
     },
     Indirect {
         reg: u8,
+        uniform: bool,
         guard: Guard,
     },
     Alu {
@@ -551,8 +552,12 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
             if index as i64 * 16 + 16 + relative != 0 {
                 return Err(mode);
             }
+            if opcode == 0x958 && word.bits(24, 8) >= 64 {
+                return Err(mode);
+            }
             Ok(Inst::Indirect {
                 reg: word.bits(24, 8) as u8,
+                uniform: opcode == 0x958,
                 guard,
             })
         }
@@ -695,6 +700,7 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
         0x89c => plop(word, guard),
         0x950 => Ok(Inst::Indirect {
             reg: word.bits(24, 8) as u8,
+            uniform: false,
             guard,
         }),
         0x923 => Ok(Inst::Alu {

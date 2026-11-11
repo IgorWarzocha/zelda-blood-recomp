@@ -51,7 +51,12 @@ pub(super) fn targets(words: &[Word], insts: &[Inst]) -> Option<BTreeSet<usize>>
             return None;
         }
         let ret = (target..insts.len()).find(|&at| matches!(insts[at], Inst::Indirect { .. }))?;
-        let Inst::Indirect { reg, guard } = insts[ret] else {
+        let Inst::Indirect {
+            reg,
+            guard,
+            uniform: false,
+        } = insts[ret]
+        else {
             return None;
         };
         if words[ret].opcode() != 0x950
