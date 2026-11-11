@@ -312,7 +312,7 @@ impl Executor {
             .gpu
             .record_texture_readbacks(&requests)
             .map_err(Error::Renderer)?;
-        self.finish_replay_recording(runtime)?;
+        self.finish_replay_recording()?;
         let ticket = self
             .gpu
             .submitted_batch()

@@ -17,7 +17,7 @@ impl Runtime {
             if release {
                 renderer.record_canonical_release(self, false)?;
             }
-            renderer.finish_replay_recording(self)?;
+            renderer.finish_replay_recording()?;
             renderer.canonical_release_pending = release;
             renderer.cpu_materialization_required = false;
             renderer.cpu_buffer_reads.clear();
@@ -38,6 +38,26 @@ impl Runtime {
         }
         if let Some(mut renderer) = self.renderer.take() {
             let result = renderer.materialize_texture_address(self, address, size);
+            self.renderer = Some(renderer);
+            result?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::native) fn materialize_range_visibility(
+        &mut self,
+        address: u64,
+        size: u64,
+    ) -> Result<(), Error> {
+        if self.replay_in_flight() {
+            return Err(Error::Unsupported(
+                "range visibility requires renderer admission".into(),
+            ));
+        }
+        if let Some(mut renderer) = self.renderer.take() {
+            let result = renderer
+                .publish_buffer_prefix(self)
+                .and_then(|_| renderer.materialize_texture_address(self, address, size));
             self.renderer = Some(renderer);
             result?;
         }
