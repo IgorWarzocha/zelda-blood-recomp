@@ -34,10 +34,19 @@ pub(super) struct Resident {
     pub(super) _dirty_lease: crate::texture_lifetime::Leases,
     pub(super) unsnapshotted: bool,
     force_snapshot: bool,
+    // A promoted non-resident volume preserves its old prefix CPU visibility,
+    // but records one asynchronous snapshot rather than host-waiting per slice.
+    prefix_snapshot: bool,
     cpu_stamp: Option<::memory::CpuWriteStamp>,
     // Exact canonical bytes superseded by a later clear on another native
     // image. They must not be published from this historical image again.
     pub(super) overwritten: Vec<std::ops::Range<usize>>,
+}
+
+impl Resident {
+    pub(super) fn require_prefix_snapshot(&mut self) {
+        self.force_snapshot |= self.prefix_snapshot;
+    }
 }
 
 fn overlaps(a: u64, n: u64, b: u64, m: u64) -> bool {
@@ -56,6 +65,7 @@ mod discard;
 mod materialize;
 mod overwrite;
 mod ownership;
+mod volumes;
 pub(in crate::native::replay) use overwrite::ClearOverwrite;
 mod pool;
 mod runtime;

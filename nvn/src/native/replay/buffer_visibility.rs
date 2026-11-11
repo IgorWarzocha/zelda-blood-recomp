@@ -8,6 +8,7 @@ impl Executor {
             || self.cpu_materialization_required
             || !self.release_events.is_empty()
             || !self.counter_reports.is_empty()
+            || self.forced_texture_release()
     }
 
     pub(in crate::native) fn record_canonical_release(
@@ -46,11 +47,7 @@ impl Executor {
     }
 
     /// All driver submission/binding happens in the owned loan, never State.
-    pub(in crate::native) fn finish_replay_recording(
-        &mut self,
-        runtime: &Runtime,
-    ) -> Result<(), Error> {
-        self.queue_deferred_volume_writes(runtime)?;
+    pub(in crate::native) fn finish_replay_recording(&mut self) -> Result<(), Error> {
         self.gpu.flush_recorded().map_err(Error::Renderer)?;
         if let Some(recorded) = self.gpu.take_recorded_counters() {
             let batch = self.gpu.submitted_batch().ok_or(Error::Argument)?;
@@ -129,7 +126,25 @@ impl Executor {
         include_device_only: bool,
     ) -> Result<(), Error> {
         self.record_canonical_release(runtime, include_device_only)?;
-        self.finish_replay_recording(runtime)?;
+        self.complete_recorded_prefix(runtime)
+    }
+
+    pub(in crate::native) fn publish_buffer_prefix(
+        &mut self,
+        runtime: &Runtime,
+    ) -> Result<(), Error> {
+        // Visibility loans advance a global canonical epoch frontier. Retain
+        // the buffer-prefix contract until interval completion owns it; only
+        // image materialization is narrowed to the named range here.
+        self.snapshot_buffer_writes(true)?;
+        if self.recorded_buffer_writebacks.is_empty() && self.buffer_writebacks.is_empty() {
+            return Ok(());
+        }
+        self.complete_recorded_prefix(runtime)
+    }
+
+    fn complete_recorded_prefix(&mut self, runtime: &Runtime) -> Result<(), Error> {
+        self.finish_replay_recording()?;
         if let Some(token) = self.gpu.submitted() {
             let completed = self.gpu.wait_submitted(token).map_err(Error::Renderer)?;
             self.validate_storage_faults(runtime, &completed)?;

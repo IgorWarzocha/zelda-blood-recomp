@@ -77,9 +77,6 @@ pub(super) struct Executor {
     // Only eligible physical image owners, so source binds need not scan the
     // entire sampled-texture catalog to resolve deferred aliases.
     texture_residents: HashSet<u64>,
-    // 3D slice writes accumulated until prefix submission. One canonical copy
-    // covers the volume; per-slice host fences serialize area load and play.
-    deferred_volume_writes: HashMap<u64, Vec<crate::record::AttachedTexture>>,
     graphics: graphics::State,
     viewport_size: [f32; 2],
     point_size: f32,
@@ -348,7 +345,6 @@ impl Executor {
             texture_cache: Default::default(),
             texture_coverage: HashMap::new(),
             texture_residents: HashSet::new(),
-            deferred_volume_writes: HashMap::new(),
             graphics: graphics::State::default(),
             viewport_size: [0.; 2],
             point_size: 1.,

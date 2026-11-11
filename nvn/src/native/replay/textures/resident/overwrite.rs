@@ -333,6 +333,7 @@ impl Executor {
             _dirty_lease: Default::default(),
             unsnapshotted: false,
             force_snapshot: false,
+            prefix_snapshot: false,
             cpu_stamp: clear.stamp,
             overwritten: Vec::new(),
         });
