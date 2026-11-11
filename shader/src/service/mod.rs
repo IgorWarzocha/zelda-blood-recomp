@@ -4,6 +4,7 @@
 //! shader or asks `totk_xlate --serve` to translate it.
 
 mod api;
+pub mod benchmark;
 mod error;
 mod fail;
 mod input;

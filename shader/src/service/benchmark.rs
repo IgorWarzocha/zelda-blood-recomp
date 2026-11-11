@@ -1,0 +1,178 @@
+//! Replay checksummed real full-answer captures through the owning service.
+//! No Vulkan device, invented shader inputs, or alternative compiler path.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use super::{ServicePaths, ShaderService};
+use crate::{HostCaps, ShaderRequest, SubgroupSizes, TranslatedShader};
+
+/// CLI entry used by `captured-preparation`. Cache must not already exist.
+pub fn run(args: &[String]) -> Result<(), String> {
+    if args.len() != 12 {
+        return Err("usage: captured-preparation serial|parallel startup|runtime CAPTURE_ROOT NEW_CACHE TRANSLATOR PHYSICAL_STORAGE FLOAT64 STORAGE_ALIGN SUBGROUP GATHER_BITS GEOMETRY_SUBGROUP MATRIX_SHARED; booleans are 0|1; geometry 0 means unset".into());
+    }
+    let parallel = match args[0].as_str() {
+        "parallel" => true,
+        "serial" => false,
+        _ => return Err("mode must be serial|parallel".into()),
+    };
+    let startup = match args[1].as_str() {
+        "startup" => true,
+        "runtime" => false,
+        _ => return Err("phase must be startup|runtime".into()),
+    };
+    let capture = PathBuf::from(&args[2]);
+    let cache = PathBuf::from(&args[3]);
+    let translator = PathBuf::from(&args[4]);
+    let number = |index: usize| args[index].parse::<u32>().map_err(|e| e.to_string());
+    let boolean = |index| match number(index)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err("boolean must be 0|1".to_string()),
+    };
+    let matrix_shared = number(11)?;
+    let host = HostCaps {
+        physical_storage: boolean(5)?,
+        float64: boolean(6)?,
+        storage_align: number(7)?,
+        subgroup: SubgroupSizes {
+            vertex: number(8)?,
+            fragment: number(8)?,
+            compute: if matrix_shared == 0 { number(8)? } else { 32 },
+        },
+        gather_bits: number(9)?,
+    };
+    // The final two values are geometry subgroup and matrix shared memory.
+    let geometry = number(10)?;
+    if cache.exists() {
+        return Err(
+            "benchmark cache already exists; choose a new directory (never cleared)".into(),
+        );
+    }
+    let variants = super::variants::known(&capture).map_err(|e| format!("{e:?}"))?;
+    if variants.is_empty() {
+        return Err("no real full-answer .variant captures found".into());
+    }
+    let sources = variants
+        .iter()
+        .map(|id| super::variants::read(&capture, id))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("{e:?}"))?;
+    let requests = sources
+        .iter()
+        .map(|s| ShaderRequest {
+            stage: s.stage,
+            control: &s.control,
+            code: &s.code,
+            c1: &s.c1,
+            answers: &s.answers,
+        })
+        .collect::<Vec<_>>();
+    let mut raw = Vec::new();
+    for id in &variants {
+        let path = capture
+            .join("variants")
+            .join(format!("{}.variant", crate::identity::hex_encode(id)));
+        raw.extend_from_slice(&crate::sha256::sha256(
+            &std::fs::read(path).map_err(|e| e.to_string())?,
+        ));
+    }
+    println!(
+        "captures={} capture_digest={} mode={} budget={} workers_limit={} host={host:?} geometry={geometry} matrix_shared={matrix_shared} cache={}",
+        requests.len(),
+        crate::identity::hex_encode(&crate::sha256::sha256(&raw)),
+        args[0],
+        args[1],
+        if parallel {
+            super::translate::worker_limit(startup)
+        } else {
+            1
+        },
+        cache.display()
+    );
+    let paths = ServicePaths {
+        translator,
+        cache_dir: cache,
+        identity: None,
+    };
+    println!(
+        "compiler_identity={}",
+        crate::identity::hex_encode(&super::input::resolve_identity(&paths))
+    );
+    let open = || {
+        let mut service = ShaderService::open(paths.clone());
+        service.set_host(host);
+        if geometry != 0 {
+            service.set_geometry_host(geometry);
+        }
+        service.set_matrix_host(matrix_shared);
+        super::state::lock(&service.shared).preparing = startup;
+        service
+    };
+    let mut service = open();
+    let expected = measure(&mut service, &requests, parallel, "cold")?;
+    service.finish_preparation();
+    drop(service);
+    let mut service = open();
+    let disk = measure(&mut service, &requests, parallel, "disk_warm")?;
+    if disk != expected {
+        return Err("disk-warm output differs from cold".into());
+    }
+    drop(disk);
+    let memory = measure(&mut service, &requests, parallel, "memory_warm")?;
+    if memory != expected {
+        return Err("memory-warm output differs from cold".into());
+    }
+    drop(memory);
+    service.finish_preparation();
+    let fingerprints = expected
+        .iter()
+        .flat_map(|shader| crate::sha256::sha256(format!("{shader:?}").as_bytes()))
+        .collect::<Vec<_>>();
+    println!(
+        "output_digest={} full_output_equality=cold/disk/memory-PASS",
+        crate::identity::hex_encode(&crate::sha256::sha256(&fingerprints))
+    );
+    Ok(())
+}
+
+fn measure(
+    service: &mut ShaderService,
+    requests: &[ShaderRequest<'_>],
+    parallel: bool,
+    phase: &str,
+) -> Result<Vec<TranslatedShader>, String> {
+    let before = service.counts();
+    let started = Instant::now();
+    let outputs = if parallel {
+        service.get_many(requests)
+    } else {
+        // The pre-pool service's synchronous path: one compiler child and the
+        // owner lock held through cache IO, translation and validation.
+        let mut state = super::state::lock(&service.shared);
+        requests
+            .iter()
+            .map(|r| super::resolve::resolve(&mut state, r).map(super::resolve::Outcome::shader))
+            .collect()
+    }
+    .map_err(|e| format!("{phase}: {e:?}"))?;
+    let elapsed = started.elapsed();
+    let counts = service.counts();
+    if counts.failures != before.failures
+        || (phase != "cold" && counts.translated != before.translated)
+    {
+        return Err(format!(
+            "{phase}: failed shader or unexpected warm compilation"
+        ));
+    }
+    println!(
+        "phase={phase} requests={} elapsed_ms={:.3} translated={} failures={} keys={}",
+        requests.len(),
+        elapsed.as_secs_f64() * 1000.0,
+        counts.translated - before.translated,
+        counts.failures - before.failures,
+        counts.keys
+    );
+    Ok(outputs)
+}

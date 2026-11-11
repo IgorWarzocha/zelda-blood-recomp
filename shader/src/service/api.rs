@@ -14,7 +14,7 @@ use crate::types::{CONTROL_BYTES, InputId, ShaderRequest, TranslatedShader};
 /// Shader service. Host setters are recorded and, when they are not the
 /// translator defaults, folded into the cache identity.
 pub struct ShaderService {
-    shared: Arc<Shared>,
+    pub(super) shared: Arc<Shared>,
 }
 
 impl Default for ShaderService {

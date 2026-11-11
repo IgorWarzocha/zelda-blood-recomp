@@ -1,0 +1,7 @@
+- This service owns request identity, full-answer capture, worker scheduling and cache publication. Native source provenance belongs to `ampere`; Vulkan pipeline preparation belongs to NVN/VK.
+- `InputId` masks unused answers. Exact `.variant` tokens retain full answers. Never reconstruct graphics recipes from Cartesian combinations of masked inputs.
+- Keep compiler exchange, optimisation and reflection outside the owner mutex. Learn an unknown code's answer mask once before parallelising its final keys; preserve original completion tickets when keys change.
+- Run `python3 shader/tools/benchmark_preparation.py --help` from the repo root for the real-request benchmark. Supply a private cache root containing checksummed `variants/*.variant`, the current translator with its `.id`, actual device facts and a NEW ignored results directory under `build/diagnostics`.
+- The benchmark replays current portable captures through the original one-child locked resolver and the normal six-startup/four-runtime worker budgets. It never clears the user's cache. Cold means fresh shader-output cache, not flushed OS caches.
+- Require identical capture/compiler/full-output digests and zero warm compilations. Cold, disk-warm and memory-warm timings are separate. Resource sampling must include children spawned by worker threads.
+- This boundary excludes native-original rehydration, archive discovery and GPU pipeline preparation. Its speedup does not establish rendering or playability.
