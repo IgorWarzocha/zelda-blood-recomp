@@ -34,8 +34,8 @@ pub(super) fn allocate_preferred(
     let index = memory_type(props, requirements.memory_type_bits, flags | preferred)
         .or_else(|| memory_type(props, requirements.memory_type_bits, flags))
         .ok_or(Error::Memory)?;
-    let mut address = vk::MemoryAllocateFlagsInfo::default()
-        .flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+    let mut address =
+        vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
     let mut info = vk::MemoryAllocateInfo::default()
         .allocation_size(requirements.size)
         .memory_type_index(index);
@@ -57,7 +57,11 @@ pub(super) fn allocate_preferred(
         let (class, seen) = if flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL) {
             (
                 "device-local",
-                if resource == "buffer" { &DEVICE_BUFFER } else { &DEVICE_IMAGE },
+                if resource == "buffer" {
+                    &DEVICE_BUFFER
+                } else {
+                    &DEVICE_IMAGE
+                },
             )
         } else if preferred.contains(vk::MemoryPropertyFlags::HOST_CACHED) {
             ("download", &DOWNLOAD)
@@ -67,14 +71,19 @@ pub(super) fn allocate_preferred(
         if seen.fetch_or(1u32 << index, Ordering::Relaxed) & (1u32 << index) == 0 {
             let kind = props.memory_types[index as usize];
             let heap = props.memory_heaps[kind.heap_index as usize];
-            eprintln!("vk allocation: resource={resource} class={class} type={index} heap={} flags={:?} heap_flags={:?} heap_size={:#x} allocation_size={:#x}",
-                kind.heap_index, kind.property_flags, heap.flags, heap.size, requirements.size);
+            eprintln!(
+                "vk allocation: resource={resource} class={class} type={index} heap={} flags={:?} heap_flags={:?} heap_size={:#x} allocation_size={:#x}",
+                kind.heap_index, kind.property_flags, heap.flags, heap.size, requirements.size
+            );
         }
     }
     if !preferred.is_empty() {
         let selected = props.memory_types[index as usize].property_flags;
         let fallback = !selected.contains(preferred);
-        if fallback || std::env::var_os("ZELDA_GPU_MEMORY_AUDIT").is_some_and(|value| value == "1") {
+        if fallback
+            || preferred.contains(vk::MemoryPropertyFlags::HOST_CACHED)
+            || std::env::var_os("ZELDA_GPU_MEMORY_AUDIT").is_some_and(|value| value == "1")
+        {
             static READBACK_SELECTION: std::sync::Once = std::sync::Once::new();
             static READBACK_FALLBACK: std::sync::Once = std::sync::Once::new();
             let once = if fallback {

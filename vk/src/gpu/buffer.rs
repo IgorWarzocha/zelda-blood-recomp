@@ -12,9 +12,10 @@ pub(super) struct Buffer {
     pub(super) capacity: vk::DeviceSize,
     pub(super) allocation_size: vk::DeviceSize,
     host_access: bool,
-    // Only private snapshot allocations are mapped persistently. Imported
-    // guest pages must continue through PinnedHostRange's watched access.
-    snapshot_mapping: Option<usize>,
+    // Private snapshots and readback allocations retain their mappings through
+    // pool reuse. Imported guest pages keep PinnedHostRange's watched access.
+    host_mapping: Option<usize>,
+    snapshot: bool,
     // Released only after destroy has freed both Vulkan handles.
     imported: Option<::memory::PinnedHostRange>,
 }
@@ -65,12 +66,13 @@ impl Buffer {
                 | vk::MemoryPropertyFlags::HOST_COHERENT,
         )?;
         match unsafe { device.map_memory(buffer.memory, 0, size, vk::MemoryMapFlags::empty()) } {
-            Ok(pointer) => buffer.snapshot_mapping = Some(pointer as usize),
+            Ok(pointer) => buffer.host_mapping = Some(pointer as usize),
             Err(_) => {
                 buffer.destroy(device);
                 return Err(Error::Memory);
             }
         }
+        buffer.snapshot = true;
         Ok(buffer)
     }
 
@@ -96,14 +98,22 @@ impl Buffer {
         props: &vk::PhysicalDeviceMemoryProperties,
         size: vk::DeviceSize,
     ) -> Result<Self, Error> {
-        Self::create_preferred(
+        let mut buffer = Self::create_preferred(
             device,
             props,
             size,
             vk::BufferUsageFlags::TRANSFER_DST,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             vk::MemoryPropertyFlags::HOST_CACHED,
-        )
+        )?;
+        match unsafe { device.map_memory(buffer.memory, 0, size, vk::MemoryMapFlags::empty()) } {
+            Ok(pointer) => buffer.host_mapping = Some(pointer as usize),
+            Err(_) => {
+                buffer.destroy(device);
+                return Err(Error::Memory);
+            }
+        }
+        Ok(buffer)
     }
 
     fn create_preferred(
@@ -150,7 +160,8 @@ impl Buffer {
             capacity: size,
             allocation_size: requirements.size,
             host_access: flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE),
-            snapshot_mapping: None,
+            host_mapping: None,
+            snapshot: false,
             imported: None,
         })
     }
@@ -258,7 +269,8 @@ impl Buffer {
             capacity: size,
             allocation_size: size,
             host_access: true,
-            snapshot_mapping: None,
+            host_mapping: None,
+            snapshot: false,
             imported: Some(range),
         })
     }
@@ -315,7 +327,7 @@ impl Buffer {
         if range.is_empty() {
             return Ok(read(&[]));
         }
-        if let Some(pointer) = self.snapshot_mapping {
+        if let Some(pointer) = self.host_mapping {
             let bytes = unsafe {
                 std::slice::from_raw_parts((pointer as *const u8).add(range.start), range.len())
             };
@@ -367,7 +379,7 @@ impl Buffer {
                 Error::Memory
             });
         }
-        if let Some(pointer) = self.snapshot_mapping {
+        if let Some(pointer) = self.host_mapping {
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     bytes.as_ptr(),
@@ -396,12 +408,12 @@ impl Buffer {
     }
 
     pub(super) fn is_snapshot(&self) -> bool {
-        self.snapshot_mapping.is_some()
+        self.snapshot
     }
 
     pub(super) fn destroy(&self, device: &ash::Device) {
         unsafe {
-            if self.snapshot_mapping.is_some() {
+            if self.host_mapping.is_some() {
                 device.unmap_memory(self.memory);
             }
             device.destroy_buffer(self.buffer, None);
