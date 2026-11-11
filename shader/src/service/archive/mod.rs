@@ -72,12 +72,7 @@ impl ArchivePreparation {
     }
 
     fn ticket(&self, source: &SourceStage) -> CacheKey {
-        let mut bytes = b"ZELDA_ARCHIVE_STATIC_1".to_vec();
-        bytes.extend_from_slice(&self.identity);
-        bytes.extend_from_slice(env!("ZELDA_AMPERE_ID").as_bytes());
-        bytes.extend_from_slice(&(source.stage as u32).to_le_bytes());
-        bytes.extend_from_slice(&source.source);
-        CacheKey::from(crate::sha256::sha256(&bytes))
+        admission_ticket(&self.identity, source)
     }
 
     fn classified(
@@ -135,7 +130,62 @@ struct Pending {
     key: CacheKey,
 }
 
+fn admission_ticket(identity: &[u8; 32], source: &SourceStage) -> CacheKey {
+    let mut bytes = b"ZELDA_ARCHIVE_STATIC_1".to_vec();
+    bytes.extend_from_slice(identity);
+    bytes.extend_from_slice(env!("ZELDA_AMPERE_ID").as_bytes());
+    bytes.extend_from_slice(&(source.stage as u32).to_le_bytes());
+    bytes.extend_from_slice(&source.source);
+    CacheKey::from(crate::sha256::sha256(&bytes))
+}
+
 impl ShaderService {
+    /// Rehydrate one admitted module for a bounded native shader-part group.
+    /// No full-binding input is invented and no CPU cache entry is retained.
+    pub fn cached_archive_shader(
+        &self,
+        artifact: &ArchiveSourceArtifact,
+    ) -> Result<TranslatedShader, ServiceError> {
+        let state = lock(&self.shared);
+        super::resolve::host_of(&state)?;
+        if identity::cache_key(&state.identity, &artifact.input_id) != artifact.cache_key {
+            return Err(ServiceError::HostContract);
+        }
+        let ticket = admission_ticket(
+            &state.identity,
+            &SourceStage {
+                stage: artifact.stage,
+                source: artifact.source,
+            },
+        );
+        let admission = certificate::read(&state.cache_dir.join("archive-preparation"), &ticket)?;
+        if !matches!(admission, Some(ArchiveResult::Ready { key, input })
+            if key == artifact.cache_key && input == artifact.input_id)
+        {
+            return Err(ServiceError::PreparationFailed(
+                "native shader-part source has no current exact archive admission".into(),
+            ));
+        }
+        let entry = super::pair::read_pair(
+            &state,
+            &artifact.cache_key,
+            artifact.input_id,
+            crate::reflect::ReflectFlags {
+                require_c0: false,
+                lowered_body: true,
+            },
+        )
+        .ok_or(ServiceError::MalformedOutput)?;
+        if entry.shader.stage != artifact.stage
+            || entry.use_mask.slots != 0
+            || entry.use_mask.attrs != 0
+            || entry.use_mask.fouts != 0
+        {
+            return Err(ServiceError::CacheConflict);
+        }
+        Ok(entry.shader)
+    }
+
     /// Read every deduplicated shipped source, not just encountered requests.
     /// The normal source-discovery owner must have completed this inventory.
     pub fn archive_preparation(
