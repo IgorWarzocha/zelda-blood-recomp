@@ -216,11 +216,15 @@ impl Runtime {
             let source = source.ok_or_else(|| {
                 Error::FrameDump("exact source missing at present capture".into())
             })?;
-            let producer = self
+            let inputs = self.frame_dump.as_ref().is_some_and(|dump| dump.inputs);
+            let mut producer = self
                 .renderer
                 .as_ref()
                 .ok_or_else(|| Error::FrameDump("presentation renderer is not open".into()))?
-                .capture_source_provenance(self, &source)?;
+                .capture_source_provenance(self, &source, inputs)?;
+            if inputs {
+                producer.capture_inputs(self.renderer.as_mut().ok_or(Error::Argument)?);
+            }
             let image = self
                 .renderer
                 .as_mut()

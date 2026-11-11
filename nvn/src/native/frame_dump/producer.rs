@@ -1,4 +1,4 @@
-//! Selected-source producer evidence from immutable replay history. No GPU work.
+//! Selected-source producer evidence; optional exact-input readback is explicit.
 use super::*;
 use crate::native::{Runtime, replay::Executor};
 use std::{collections::HashSet, fmt::Write as _, path::Path, sync::Arc};
@@ -6,6 +6,14 @@ use std::{collections::HashSet, fmt::Write as _, path::Path, sync::Arc};
 pub(in crate::native) struct CaptureProducer {
     text: String,
     stages: Vec<(String, Arc<shader::native::Artifact>)>,
+    input: Option<CaptureInput>,
+}
+
+struct CaptureInput {
+    identity: crate::native::provenance::ImageIdentity,
+    pipeline: u64,
+    binding: u32,
+    bytes: Option<Vec<u8>>,
 }
 
 impl Executor {
@@ -13,6 +21,7 @@ impl Executor {
         &self,
         runtime: &Runtime,
         source: &Source,
+        inputs: bool,
     ) -> Result<CaptureProducer, Error> {
         let texture = runtime
             .textures
@@ -24,7 +33,7 @@ impl Executor {
         let spans = runtime.gpu_spans(texture.storage, size)?;
         let mut result = CaptureProducer {
             text: format!(
-                "schema=1 observation=selected_present_source_not_scanout\nsource_gpu_image={} texture_serial={} guest_storage={:#x} description={:?}\nhistory=latest_overlapping_backing_writers_not_per_texel_final_store_proof\ninput_identities_and_writer_facts=immutable_at_actual_native_draw\ninput_contents=not_captured no_extra_input_download_or_wait\nomitted_source_spans={}\n",
+                "schema=1 observation=selected_present_source_not_scanout\nsource_gpu_image={} texture_serial={} guest_storage={:#x} description={:?}\nhistory=latest_overlapping_backing_writers_not_per_texel_final_store_proof\ninput_identities_and_writer_facts=immutable_at_actual_native_draw\ninput_contents=optional_selected_B10_consumer enabled={inputs} max_inputs=1\nomitted_source_spans={}\n",
                 source.image,
                 source.serial,
                 texture.storage,
@@ -32,12 +41,14 @@ impl Executor {
                 spans.len().saturating_sub(16)
             ),
             stages: Vec::new(),
+            input: None,
         };
         result.text.push_str(
             "image_bindings=bound_alternatives_not_proof_of_executed_descriptor_selection\n",
         );
         let mut seen = HashSet::new();
         let mut artifacts = HashSet::new();
+        let mut selected_inputs = false;
         const TEXT_BUDGET: usize = 4 * 1024 * 1024;
         for span in spans.into_iter().take(16) {
             let facts = runtime.resource_provenance(span)?;
@@ -69,6 +80,40 @@ impl Executor {
                 );
                 if !matches_image {
                     continue;
+                }
+                if inputs && !selected_inputs {
+                    selected_inputs = true;
+                    for binding in &draw.images {
+                        if binding.descriptor_kind != Some(2) {
+                            continue;
+                        }
+                        let Some(texture) = &binding.texture else {
+                            continue;
+                        };
+                        // The requested diagnostic boundary is the exact B10
+                        // mip-zero 2D input, not arbitrary depth/array aliases.
+                        if texture.image == source.image
+                            || draw
+                                .outputs
+                                .iter()
+                                .any(|&(_, image)| image == texture.image)
+                            || !texture
+                                .view_key
+                                .starts_with(b"B10G11R11_UFLOAT_PACK32/TYPE_2D/0/1/0/1/")
+                        {
+                            continue;
+                        }
+                        result.input = Some(CaptureInput {
+                            identity: texture.clone(),
+                            pipeline: draw.pipeline,
+                            binding: binding.binding,
+                            bytes: None,
+                        });
+                        break;
+                    }
+                    if result.input.is_none() {
+                        result.text.push_str("input_readback=NOT_CAPTURED latest_matching_writer_has_no_eligible_nonalias_B10_input\n");
+                    }
                 }
                 for (identity, artifact) in &draw.stages {
                     if !artifacts.insert((draw.pipeline, artifact.fingerprint)) {
@@ -108,6 +153,39 @@ impl Executor {
 }
 
 impl CaptureProducer {
+    pub(in crate::native) fn capture_inputs(&mut self, renderer: &mut Executor) {
+        let Some(input) = &mut self.input else { return };
+        let started = Instant::now();
+        let _ = writeln!(
+            self.text,
+            "input_readback_begin pipeline={} binding={} identity={:#x?} max_inputs=1 max_raw_bytes=8388608 extra_consumer_waits_at_most=1",
+            input.pipeline, input.binding, input.identity
+        );
+        match renderer.capture_producer_input(&input.identity) {
+            Ok(bytes) => {
+                let _ = writeln!(
+                    self.text,
+                    "input_readback=CAPTURED gpu_image={} generation={} format=B10G11R11_UFLOAT_PACK32 layout=tightly_packed_rows width={} height={} row_bytes={} byte_len={} elapsed_us={}",
+                    input.identity.image,
+                    input.identity.write_generation.unwrap(),
+                    input.identity.description.width,
+                    input.identity.description.height,
+                    u64::from(input.identity.description.width) * 4,
+                    bytes.len(),
+                    started.elapsed().as_micros()
+                );
+                input.bytes = Some(bytes);
+            }
+            Err(error) => {
+                let _ = writeln!(
+                    self.text,
+                    "input_readback=INCOMPLETE error={error:?} elapsed_us={}",
+                    started.elapsed().as_micros()
+                );
+            }
+        }
+    }
+
     pub(super) fn write(&self, raw_path: &Path) -> std::io::Result<()> {
         let write = |suffix: &str, bytes: &[u8]| -> std::io::Result<()> {
             let mut path = raw_path.as_os_str().to_os_string();
@@ -120,6 +198,18 @@ impl CaptureProducer {
             std::io::Write::write_all(&mut file, bytes)
         };
         write(".producer.txt", self.text.as_bytes())?;
+        if let Some(input) = &self.input {
+            if let Some(bytes) = &input.bytes {
+                write(
+                    &format!(
+                        ".input-image-{}-generation-{}.b10g11r11.raw",
+                        input.identity.image,
+                        input.identity.write_generation.unwrap()
+                    ),
+                    bytes,
+                )?;
+            }
+        }
         // Compiler Arcs are already retained by real replay. Only selected,
         // exact-output producer stages are serialized, never invented shaders.
         let mut bytes_written = 0usize;

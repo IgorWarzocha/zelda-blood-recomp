@@ -62,10 +62,11 @@ pub(in crate::native) struct ImageInput {
     pub provenance_error: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(in crate::native) struct ImageIdentity {
     pub serial: u64,
     pub image: u64,
+    pub write_generation: Option<u64>,
     pub storage: u64,
     pub description: super::texture_layout::TexDesc,
     pub view_key: Vec<u8>,

@@ -17,6 +17,7 @@ pub(super) struct FrameDump {
     source_ordinal: u64,
     started: Instant,
     after_ms: u64,
+    pub(in crate::native) inputs: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -55,18 +56,30 @@ impl FrameDump {
         let after = std::env::var_os("ZELDA_FRAME_DUMP_AFTER_MS");
         let count = std::env::var_os("ZELDA_FRAME_DUMP_COUNT");
         let trigger = std::env::var_os("ZELDA_FRAME_DUMP_TRIGGER");
+        let inputs = std::env::var_os("ZELDA_FRAME_DUMP_INPUTS");
         let Some(at) = at else {
             if path.is_some()
                 || stage.is_some()
                 || after.is_some()
                 || count.is_some()
                 || trigger.is_some()
+                || inputs.is_some()
             {
                 return Err(Error::FrameDump(
-                    "ZELDA_FRAME_DUMP_PATH/STAGE/AFTER_MS/COUNT/TRIGGER requires ZELDA_FRAME_DUMP_AT".into(),
+                    "ZELDA_FRAME_DUMP_PATH/STAGE/AFTER_MS/COUNT/TRIGGER/INPUTS requires ZELDA_FRAME_DUMP_AT".into(),
                 ));
             }
             return Ok(None);
+        };
+        let inputs = match inputs.as_deref().and_then(|value| value.to_str()) {
+            None if inputs.is_none() => false,
+            Some("0") => false,
+            Some("1") => true,
+            _ => {
+                return Err(Error::FrameDump(
+                    "ZELDA_FRAME_DUMP_INPUTS must be 0 or 1".into(),
+                ));
+            }
         };
         let count = match count {
             None => 1,
@@ -138,6 +151,7 @@ impl FrameDump {
             source_ordinal: 0,
             started: Instant::now(),
             after_ms,
+            inputs,
         }))
     }
 

@@ -3,6 +3,54 @@ use super::*;
 use std::sync::Arc;
 
 impl Executor {
+    pub(in crate::native) fn capture_producer_input(
+        &mut self,
+        texture: &crate::native::provenance::ImageIdentity,
+    ) -> Result<Vec<u8>, Error> {
+        let expected = texture
+            .write_generation
+            .ok_or_else(|| Error::FrameDump("input write generation unavailable at draw".into()))?;
+        let current = self
+            .gpu
+            .texture_write_generation(texture.image)
+            .map_err(Error::Renderer)?;
+        if current != expected {
+            return Err(Error::FrameDump(format!(
+                "input changed after draw: image={} expected_generation={expected} current_generation={current}",
+                texture.image
+            )));
+        }
+        let desc = texture.description;
+        let bytes = u64::from(desc.width) * u64::from(desc.height) * 4;
+        if desc.target != 1
+            || desc.format != 0x3f
+            || desc.depth != 1
+            || desc.levels != 1
+            || desc.samples > 1
+            || bytes > 8 * 1024 * 1024
+        {
+            return Err(Error::FrameDump(
+                "selected input is outside the bounded single-sample B10 mip-zero boundary".into(),
+            ));
+        }
+        let data = self
+            .gpu
+            .download_texture(texture.image, 0, 0)
+            .map_err(Error::Renderer)?;
+        if data.len() as u64 != bytes
+            || self
+                .gpu
+                .texture_write_generation(texture.image)
+                .map_err(Error::Renderer)?
+                != expected
+        {
+            return Err(Error::FrameDump(
+                "input readback size or immutable generation changed".into(),
+            ));
+        }
+        Ok(data)
+    }
+
     /// Armed present capture only. Snapshot input identities at this actual
     /// draw, not from whatever happens to be bound when it later presents.
     pub(super) fn capture_native_draw(
@@ -32,6 +80,7 @@ impl Executor {
                     Some(p::ImageIdentity {
                         serial,
                         image: gpu.id,
+                        write_generation: self.gpu.texture_write_generation(gpu.id).ok(),
                         storage: texture.storage,
                         description: texture.desc,
                         view_key: key.clone(),
