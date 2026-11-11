@@ -1,27 +1,122 @@
 //! Guest Ampere programs to SPIR-V, with no Maxwell image and no `totk_xlate`.
 //!
-//! [`translate`] covers the stages and opcodes used by captured game programs.
-//! The running nvn and vk pipeline does not call this crate yet.
+//! [`compile`] consumes immutable original sources and actual runtime resource
+//! types through `shader::native`. [`translate`] is the unspecialized byte API.
 
 #![forbid(unsafe_code)]
 
+mod analysis;
 mod attribute;
 mod blocks;
 mod decode;
 mod emit;
 mod error;
 mod instruction;
+pub mod interface;
+mod interface_reflect;
+mod mesh_info;
 mod program;
+mod sha256;
 mod spirv;
+mod texture;
+pub use sha256::sha256;
 
+pub use analysis::analyze;
 pub use error::Error;
 pub use program::Stage;
+pub use program::inspect;
 
-/// SPIR-V 1.4 bytes for one guest Ampere program.
+/// Compile the original native source against actual resident resource types.
+/// Descriptor counts and scalar classes belong to the specialization identity.
+pub fn compile(
+    control: &[u8],
+    code: &[u8],
+    task: Option<(&[u8], &[u8])>,
+    specialization: &interface::Specialization,
+) -> Result<interface::Artifact, Error> {
+    use interface::*;
+    let mut guest = program::decode(control, code)?;
+    if matches!(guest.stage, Stage::Task | Stage::Mesh) {
+        guest.mesh = Some(mesh_info::Info::parse(control, code, task, guest.stage)?);
+    }
+    let instructions = decode::decode(&guest.words)?;
+    let analysis = analysis::analyze_program(&guest, &instructions);
+    let bytes = emit::native_module(&guest, &instructions, specialization)?;
+    let mut identity = bytes.clone();
+    identity.extend_from_slice(&ABI_VERSION.to_le_bytes());
+    identity.extend_from_slice(&(guest.stage.native_index() as u32).to_le_bytes());
+    let fingerprint = sha256(&identity);
+    let spirv: Vec<u32> = bytes
+        .chunks_exact(4)
+        .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+        .collect();
+    let (inputs, outputs, writes_shading_rate) = interface_reflect::reflect(&spirv)?;
+    let mut cooperative_matrix = false;
+    let mut at = 5;
+    while at < spirv.len() {
+        let count = (spirv[at] >> 16) as usize;
+        if count == 0 || at + count > spirv.len() {
+            return Err(Error::Code);
+        }
+        cooperative_matrix |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&6022);
+        at += count;
+    }
+    let warps = guest.words.iter().any(|word| {
+        matches!(
+            word.opcode(),
+            0x23c | 0x83b | 0x23a | 0x806 | 0x886 | 0x589 | 0x989 | 0xf89 | 0x3a1 | 0x3c4 | 0x3c2
+        ) || (matches!(word.opcode(), 0x919 | 0x9c3) && matches!(word.bits(72, 8), 0 | 56..=60))
+    });
+    Ok(Artifact {
+        fingerprint,
+        abi_version: ABI_VERSION,
+        stage: guest.stage,
+        spirv,
+        local_size: guest.local_size,
+        program: guest.info,
+        interface: Interface {
+            constants: analysis.constants,
+            images: specialization.images.clone(),
+            samplers: specialization.samplers.clone(),
+            image_uses: analysis.images,
+            inputs,
+            outputs,
+            global_access: analysis.global_access,
+            local_bytes: guest.info.local_bytes,
+            shared_bytes: guest.info.shared_bytes,
+            required_subgroup: warps.then_some(32),
+            writes_shading_rate,
+            required_features: RequiredFeatures {
+                cooperative_matrix,
+                storage8: true,
+                storage16: true,
+                buffer_int64_atomics: guest.words.iter().any(|word| {
+                    matches!(word.opcode(), 0x98e | 0x9a8 | 0x3a8 | 0x3a9)
+                        && matches!(word.bits(73, 3), 2 | 5)
+                }),
+                storage_image_read_without_format: specialization
+                    .images
+                    .iter()
+                    .any(|i| i.kind == ImageKind::Storage && i.access & ACCESS_READ != 0),
+                storage_image_write_without_format: specialization
+                    .images
+                    .iter()
+                    .any(|i| i.kind == ImageKind::Storage && i.access & ACCESS_WRITE != 0),
+                ..Default::default()
+            },
+        },
+    })
+}
+
+/// Native ABI SPIR-V without resource or stage specialization. Useful for
+/// source diagnostics, not a substitute for actual runtime binding facts.
 pub fn translate(control: &[u8], code: &[u8]) -> Result<Vec<u8>, Error> {
-    let guest = program::decode(control, code)?;
-    let insts = decode::decode(&guest.words)?;
-    emit::module(&guest, &insts)
+    let artifact = compile(control, code, None, &Default::default())?;
+    Ok(artifact
+        .spirv
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect())
 }
 
 /// Vertex entry kept for callers that already ask for that stage.

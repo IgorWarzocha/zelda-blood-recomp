@@ -1,12 +1,17 @@
+use std::collections::{HashMap, HashSet};
+
 /// SPIR-V 1.4 module assembled in specification order.
 pub(crate) struct Module {
     next: u32,
     capabilities: Vec<u32>,
+    extensions: Vec<u32>,
     imports: Vec<u32>,
     entry: Vec<u32>,
     annotations: Vec<u32>,
     types: Vec<u32>,
     code: Vec<u32>,
+    type_ids: HashMap<(u32, Vec<u32>), u32>,
+    decoration_ids: HashSet<Vec<u32>>,
 }
 
 impl Module {
@@ -14,11 +19,14 @@ impl Module {
         Self {
             next: 1,
             capabilities: Vec::new(),
+            extensions: Vec::new(),
             imports: Vec::new(),
             entry: Vec::new(),
             annotations: Vec::new(),
             types: Vec::new(),
             code: Vec::new(),
+            type_ids: HashMap::new(),
+            decoration_ids: HashSet::new(),
         }
     }
 
@@ -48,6 +56,22 @@ impl Module {
         put(&mut self.imports, 14, &[0, 1]);
     }
 
+    pub(crate) fn physical_memory_model(&mut self, vulkan: bool) {
+        self.capability_raw(11); // Int64
+        self.capability_raw(5347); // PhysicalStorageBufferAddresses
+        self.extension("SPV_KHR_physical_storage_buffer");
+        if vulkan {
+            self.extension("SPV_KHR_vulkan_memory_model");
+            self.capability_raw(5345);
+            self.capability_raw(5346);
+        }
+        put(&mut self.imports, 14, &[5348, if vulkan { 3 } else { 1 }]);
+    }
+
+    pub(crate) fn extension(&mut self, name: &str) {
+        put(&mut self.extensions, 10, &literal(name));
+    }
+
     pub(crate) fn entry(&mut self, model: u32, function: u32, interface: &[u32]) {
         let mut operands = vec![model, function];
         operands.extend(literal("main"));
@@ -58,7 +82,7 @@ impl Module {
     pub(crate) fn decorate(&mut self, target: u32, decoration: u32, extra: &[u32]) {
         let mut operands = vec![target, decoration];
         operands.extend_from_slice(extra);
-        put(&mut self.annotations, 71, &operands);
+        self.annotation(71, &operands);
     }
 
     pub(crate) fn member_decorate(
@@ -68,11 +92,7 @@ impl Module {
         decoration: u32,
         value: u32,
     ) {
-        put(
-            &mut self.annotations,
-            72,
-            &[structure, member, decoration, value],
-        );
+        self.annotation(72, &[structure, member, decoration, value]);
     }
 
     pub(crate) fn type_void(&mut self) -> u32 {
@@ -85,6 +105,21 @@ impl Module {
 
     pub(crate) fn type_float(&mut self) -> u32 {
         self.ty(22, &[32])
+    }
+
+    pub(crate) fn type_half(&mut self) -> u32 {
+        self.ty(22, &[16])
+    }
+
+    pub(crate) fn type_cooperative_matrix(
+        &mut self,
+        half: u32,
+        scope: u32,
+        rows: u32,
+        columns: u32,
+        use_: u32,
+    ) -> u32 {
+        self.ty(4456, &[half, scope, rows, columns, use_])
     }
 
     pub(crate) fn type_vector(&mut self, element: u32, count: u32) -> u32 {
@@ -106,6 +141,23 @@ impl Module {
     pub(crate) fn constant(&mut self, ty: u32, bits: u32) -> u32 {
         let id = self.id();
         put(&mut self.types, 43, &[ty, id, bits]);
+        id
+    }
+
+    pub(crate) fn constant64(&mut self, ty: u32, bits: u64) -> u32 {
+        let id = self.id();
+        put(
+            &mut self.types,
+            43,
+            &[ty, id, bits as u32, (bits >> 32) as u32],
+        );
+        id
+    }
+
+    pub(crate) fn spec_constant(&mut self, ty: u32, bits: u32, spec_id: u32) -> u32 {
+        let id = self.id();
+        put(&mut self.types, 50, &[ty, id, bits]);
+        self.decorate(id, 1, &[spec_id]);
         id
     }
 
@@ -133,6 +185,14 @@ impl Module {
         let id = self.id();
         put(&mut self.code, 61, &[ty, id, pointer]);
         id
+    }
+
+    pub(crate) fn load_aligned(&mut self, ty: u32, pointer: u32, alignment: u32) -> u32 {
+        self.with_id(61, ty, &[pointer, 2, alignment])
+    }
+
+    pub(crate) fn store_aligned(&mut self, pointer: u32, value: u32, alignment: u32) {
+        put(&mut self.code, 62, &[pointer, value, 2, alignment]);
     }
 
     pub(crate) fn store(&mut self, pointer: u32, value: u32) {
@@ -230,12 +290,36 @@ impl Module {
         self.ty(28, &[element, length])
     }
 
-    pub(crate) fn type_vector_n(&mut self, element: u32, count: u32) -> u32 {
-        self.type_vector(element, count)
-    }
-
     pub(crate) fn type_image(&mut self, sampled_ty: u32, dim: u32) -> u32 {
         self.ty(25, &[sampled_ty, dim, 0, 0, 0, 1, 0])
+    }
+
+    pub(crate) fn native_image_type(
+        &mut self,
+        scalar: u32,
+        dim: u32,
+        depth: bool,
+        arrayed: bool,
+        multisampled: bool,
+        storage: bool,
+        format: u32,
+    ) -> u32 {
+        self.ty(
+            25,
+            &[
+                scalar,
+                dim,
+                u32::from(depth),
+                u32::from(arrayed),
+                u32::from(multisampled),
+                if storage { 2 } else { 1 },
+                format,
+            ],
+        )
+    }
+
+    pub(crate) fn type_sampler(&mut self) -> u32 {
+        self.ty(26, &[])
     }
 
     pub(crate) fn type_sampled_image(&mut self, image: u32) -> u32 {
@@ -268,6 +352,7 @@ impl Module {
         let mut words = vec![0x0723_0203, 0x0001_0400, 0, self.next, 0];
         for section in [
             self.capabilities,
+            self.extensions,
             self.imports,
             self.entry,
             self.annotations,
@@ -280,11 +365,24 @@ impl Module {
     }
 
     fn ty(&mut self, opcode: u32, operands: &[u32]) -> u32 {
+        let key = (opcode, operands.to_vec());
+        if let Some(&id) = self.type_ids.get(&key) {
+            return id;
+        }
         let id = self.id();
         let mut all = vec![id];
         all.extend_from_slice(operands);
         put(&mut self.types, opcode, &all);
+        self.type_ids.insert(key, id);
         id
+    }
+
+    fn annotation(&mut self, opcode: u32, operands: &[u32]) {
+        let mut key = vec![opcode];
+        key.extend_from_slice(operands);
+        if self.decoration_ids.insert(key) {
+            put(&mut self.annotations, opcode, operands);
+        }
     }
 }
 

@@ -5,6 +5,7 @@ use crate::instruction::Word;
 pub(crate) struct Guard {
     pub slot: u8,
     pub negate: bool,
+    pub uniform: bool,
 }
 
 impl Guard {
@@ -12,6 +13,7 @@ impl Guard {
         Self {
             slot: 7,
             negate: false,
+            uniform: false,
         }
     }
 
@@ -96,6 +98,7 @@ pub(crate) enum Alu {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Cmp {
+    Float(u8),
     False,
     Lt,
     Eq,
@@ -109,7 +112,13 @@ pub(crate) enum Cmp {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Inst {
     Nop,
-    Exit,
+    Native {
+        word: Word,
+        guard: Guard,
+    },
+    Exit {
+        guard: Guard,
+    },
     Kill {
         guard: Guard,
     },
@@ -133,6 +142,8 @@ pub(crate) enum Inst {
     },
     SetPred {
         dest: u8,
+        second: u8,
+        uniform: bool,
         floating: bool,
         cmp: Cmp,
         a: Operand,
@@ -325,6 +336,48 @@ pub(crate) enum Inst {
     },
 }
 
+impl Inst {
+    /// Move execution predication to structured control flow around the whole
+    /// instruction. Masking only the destination still performs illegal loads,
+    /// atomics and stores for inactive lanes.
+    pub(crate) fn take_guard(&mut self) -> Guard {
+        let guard = match self {
+            Self::Native { guard, .. }
+            | Self::Alu { guard, .. }
+            | Self::SetPred { guard, .. }
+            | Self::Sel { guard, .. }
+            | Self::Mem { guard, .. }
+            | Self::Tex { guard, .. }
+            | Self::Ipa { guard, .. }
+            | Self::AttrLoad { guard, .. }
+            | Self::AttrStore { guard, .. }
+            | Self::Special { guard, .. }
+            | Self::Plop { guard, .. }
+            | Self::Ldc { guard, .. }
+            | Self::Swz { guard, .. }
+            | Self::Prmt { guard, .. }
+            | Self::TexSize { guard, .. }
+            | Self::Shuffle { guard, .. }
+            | Self::Gather { guard, .. }
+            | Self::QueryLod { guard, .. }
+            | Self::TexGrad { guard, .. }
+            | Self::Fetch { guard, .. }
+            | Self::R2p { guard, .. }
+            | Self::P2r { guard, .. }
+            | Self::Vote { guard, .. }
+            | Self::Local { guard, .. }
+            | Self::CBufLoad { guard, .. }
+            | Self::Atom { guard, .. }
+            | Self::Match { guard, .. }
+            | Self::Transpose { guard, .. } => guard,
+            _ => return Guard::always(),
+        };
+        let original = *guard;
+        *guard = Guard::always();
+        original
+    }
+}
+
 pub(crate) fn decode(words: &[Word]) -> Result<Vec<Inst>, Error> {
     let mut insts = Vec::with_capacity(words.len());
     for (index, word) in words.iter().copied().enumerate() {
@@ -344,6 +397,100 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
         index,
         opcode: word.opcode(),
     };
+    if matches!(
+        word.opcode(),
+        0x324
+            | 0xfae
+            | 0x91a
+            | 0x9af
+            | 0x899
+            | 0x299
+            | 0x499
+            | 0xb82
+            | 0xab9
+            | 0xabb
+            | 0x209
+            | 0x809
+            | 0xa09
+            | 0xc09
+            | 0x219
+            | 0x819
+            | 0xa19
+            | 0xc19
+            | 0x924
+            | 0x210
+            | 0x810
+            | 0xa10
+            | 0xc10
+            | 0x290
+            | 0x890
+            | 0x212
+            | 0x812
+            | 0xa12
+            | 0xc12
+            | 0x292
+            | 0x892
+            | 0x81c
+            | 0x89c
+            | 0x23c
+            | 0x240
+            | 0x840
+            | 0x83b
+            | 0x23a
+            | 0x806
+            | 0x886
+            | 0x589
+            | 0x989
+            | 0xf89
+            | 0x3a1
+            | 0x3c4
+            | 0x3c2
+            | 0x387
+            | 0x983
+            | 0x987
+            | 0x388
+            | 0x984
+            | 0x988
+            | 0x381
+            | 0x981
+            | 0x386
+            | 0x986
+            | 0x992
+            | 0x9ab
+            | 0xb1d
+            | 0x923
+            | 0x927
+            | 0xb60
+            | 0xf60
+            | 0x361
+            | 0xb63
+            | 0xf63
+            | 0xb69
+            | 0xf69
+            | 0x36a
+            | 0xb66
+            | 0xf66
+            | 0x367
+            | 0xb6c
+            | 0xf6c
+            | 0xb6f
+            | 0x370
+            | 0xb97
+            | 0xb9b
+            | 0x593
+            | 0x59f
+            | 0x998
+            | 0x99c
+            | 0x98e
+            | 0x9a8
+            | 0x3a8
+            | 0x3a9
+            | 0xf8c
+            | 0x38c
+            | 0x38d
+    ) {
+        return Ok(Inst::Native { word, guard });
+    }
     match opcode {
         0x918 => {
             if word.word(1) != 0 || word.word(2) != 0 {
@@ -357,7 +504,7 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
             if word.bits(84, 2) != 0 {
                 return Err(mode);
             }
-            Ok(Inst::Exit)
+            Ok(Inst::Exit { guard })
         }
         0x95b => {
             if word.word(1) != 0 || word.word(2) != 0x0380_0000 {
@@ -569,6 +716,33 @@ fn guard(word: Word) -> Guard {
     Guard {
         slot: (predicate & 7) as u8,
         negate: predicate & 8 != 0,
+        uniform: matches!(
+            word.opcode(),
+            0x2a4
+                | 0x4a4
+                | 0x8a4
+                | 0x891
+                | 0x890
+                | 0x290
+                | 0x292
+                | 0x892
+                | 0x291
+                | 0x896
+                | 0x8a5
+                | 0xabb
+                | 0xab9
+                | 0xc82
+                | 0x882
+                | 0x899
+                | 0x299
+                | 0x499
+                | 0x28c
+                | 0x88c
+                | 0x287
+                | 0x887
+                | 0x89c
+                | 0x883
+        ),
     }
 }
 
@@ -581,20 +755,19 @@ fn zero_op() -> Operand {
 }
 
 fn bank(word: Word) -> u32 {
-    let value = word.bits(54, 5);
-    if value == 24 { 17 } else { value }
+    word.bits(54, 5)
 }
 
 fn cbuf(word: Word) -> Result<Val, ()> {
     let byte = word.bits(38, 16);
     let bank = bank(word);
-    if word.bits(91, 1) != 0 || bank >= 18 || !byte.is_multiple_of(4) {
+    if word.bits(91, 1) != 0 || (bank >= 18 && bank != 24) || !byte.is_multiple_of(4) {
         return Err(());
     }
     Ok(Val::CBuf { bank, byte })
 }
 
-fn source(word: Word, which: u32, floating: bool) -> Result<Operand, ()> {
+pub(crate) fn source(word: Word, which: u32, floating: bool) -> Result<Operand, ()> {
     let form = word.bits(9, 3);
     if which == 0 {
         return Ok(Operand {
@@ -674,9 +847,6 @@ fn branch(index: usize, word: Word, opcode: u32, guard: Guard, len: usize) -> Re
     )?;
     if opcode == 0x947 && word.bits(32, 2) == 2 {
         return Ok(Inst::Nop);
-    }
-    if target == index && guard.is_always() {
-        return Ok(Inst::Exit);
     }
     Ok(Inst::Branch { target, guard })
 }
@@ -800,6 +970,7 @@ fn sel(word: Word, floating: bool, guard: Guard, mode: Error) -> Result<Inst, Er
         cond: Guard {
             slot: (cond_bits & 7) as u8,
             negate: cond_bits & 8 != 0,
+            uniform: false,
         },
         a: source(word, 0, floating).map_err(|()| mode)?,
         b: source(word, 1, floating).map_err(|()| mode)?,
@@ -817,19 +988,25 @@ fn setp(word: Word, floating: bool, guard: Guard, mode: Error) -> Result<Inst, E
     } else {
         word.bits(76, 3)
     };
-    let cmp = match raw & 7 {
-        0 => Cmp::False,
-        1 => Cmp::Lt,
-        2 => Cmp::Eq,
-        3 => Cmp::Le,
-        4 => Cmp::Gt,
-        5 => Cmp::Ne,
-        6 => Cmp::Ge,
-        _ => Cmp::True,
+    let cmp = if floating {
+        Cmp::Float(raw as u8)
+    } else {
+        match raw & 7 {
+            0 => Cmp::False,
+            1 => Cmp::Lt,
+            2 => Cmp::Eq,
+            3 => Cmp::Le,
+            4 => Cmp::Gt,
+            5 => Cmp::Ne,
+            6 => Cmp::Ge,
+            _ => Cmp::True,
+        }
     };
     let input = word.bits(87, 4);
     Ok(Inst::SetPred {
         dest: word.bits(81, 3) as u8,
+        second: word.bits(84, 3) as u8,
+        uniform: false,
         floating,
         cmp,
         a: source(word, 0, floating).map_err(|()| mode)?,
@@ -839,6 +1016,7 @@ fn setp(word: Word, floating: bool, guard: Guard, mode: Error) -> Result<Inst, E
         input: Guard {
             slot: (input & 7) as u8,
             negate: input & 8 != 0,
+            uniform: false,
         },
         guard,
     })
@@ -1103,11 +1281,7 @@ fn i2f(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
         a: if word.opcode() == 0xd06 {
             reg_or_ur(word, 32, true)
         } else {
-            source(word, 1, false).unwrap_or(Operand {
-                val: Val::Reg(word.bits(32, 8) as u8),
-                abs: false,
-                neg: false,
-            })
+            source(word, 1, false).map_err(|_| mode)?
         },
         b: zero_op(),
         c: zero_op(),
@@ -1204,13 +1378,7 @@ fn ipa(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
 fn attr_load(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
     let address = word.bits(40, 10);
     let count = word.bits(74, 2) + 1;
-    if word.bits(77, 1) != 0
-        || word.bits(76, 1) != 0
-        || word.bits(79, 1) != 0
-        || word.bits(24, 8) != 255
-        || word.bits(32, 8) != 255
-        || !address.is_multiple_of(4)
-    {
+    if word.bits(77, 1) != 0 || word.bits(24, 8) != 255 || !address.is_multiple_of(4) {
         return Err(mode);
     }
     Ok(Inst::AttrLoad {
@@ -1224,14 +1392,9 @@ fn attr_load(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
 fn attr_store(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
     let address = word.bits(40, 10);
     let count = word.bits(74, 2) + 1;
-    if address == 0x5c && count == 1 {
-        return Ok(Inst::Nop);
-    }
     if word.bits(77, 1) != 0
-        || word.bits(76, 1) != 0
         || word.bits(79, 1) != 0
         || word.bits(24, 8) != 255
-        || word.bits(64, 8) != 255
         || !address.is_multiple_of(4)
     {
         return Err(mode);
@@ -1306,6 +1469,7 @@ fn guard_field(word: Word, bit: u32) -> Guard {
     Guard {
         slot: (value & 7) as u8,
         negate: value & 8 != 0,
+        uniform: false,
     }
 }
 
@@ -1326,7 +1490,7 @@ fn plop(word: Word, guard: Guard) -> Result<Inst, Error> {
 fn ldc(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
     let width = word.bits(73, 3);
     let mode_bits = word.bits(78, 2);
-    if width > 5 || (mode_bits != 0 && mode_bits != 2) || bank(word) >= 18 {
+    if width > 5 || (mode_bits != 0 && mode_bits != 2) || (bank(word) >= 18 && bank(word) != 24) {
         return Err(mode);
     }
     let offset = word.bits(38, 16) as i16 as i32;
@@ -1343,16 +1507,7 @@ fn ldc(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
 
 fn fset(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
     let raw = word.bits(76, 4);
-    let cmp = match raw & 7 {
-        0 => Cmp::False,
-        1 => Cmp::Lt,
-        2 => Cmp::Eq,
-        3 => Cmp::Le,
-        4 => Cmp::Gt,
-        5 => Cmp::Ne,
-        6 => Cmp::Ge,
-        _ => Cmp::True,
-    };
+    let cmp = Cmp::Float(raw as u8);
     Ok(Inst::Alu {
         dest: Dest::Reg(word.bits(16, 8) as u8),
         op: Alu::Bits {
@@ -1384,7 +1539,7 @@ fn frnd(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
     })
 }
 
-fn mulhi(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
+fn mulhi(word: Word, guard: Guard, _mode: Error) -> Result<Inst, Error> {
     Ok(Inst::Alu {
         dest: Dest::Reg(word.bits(16, 8) as u8),
         op: Alu::MulHi,
@@ -1560,7 +1715,10 @@ fn usel(word: Word, opcode: u32, guard: Guard) -> Result<Inst, Error> {
     Ok(Inst::Sel {
         dest: Dest::Ur(word.bits(16, 8) as u8),
         floating: false,
-        cond: guard_field(word, 87),
+        cond: Guard {
+            uniform: true,
+            ..guard_field(word, 87)
+        },
         a: reg_or_ur(word, 24, true),
         b,
         guard,
@@ -1825,13 +1983,18 @@ fn ucmp(word: Word, opcode: u32, guard: Guard) -> Result<Inst, Error> {
     };
     Ok(Inst::SetPred {
         dest: word.bits(81, 3) as u8,
+        second: word.bits(84, 3) as u8,
+        uniform: true,
         floating: false,
         cmp,
         a: reg_or_ur(word, 24, true),
         b,
         signed: word.bits(73, 1) != 0,
         combine: word.bits(74, 2) as u8,
-        input: guard_field(word, 87),
+        input: Guard {
+            uniform: true,
+            ..guard_field(word, 87)
+        },
         guard,
     })
 }

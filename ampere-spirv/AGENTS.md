@@ -1,6 +1,6 @@
-- This crate reads a guest NVN2 Ampere program and writes SPIR-V for the Radeon. nvn, vk, and `totk_xlate` do not call it.
-- `translate` covers the captured vertex, fragment, compute, task, and mesh programs. A program that still uses an unknown opcode or mode is an error.
-- Constant words are a storage buffer at set 0, binding 0, indexed as `bank * 16384 + byte / 4`. Global memory is set 0, binding 1, addressed in bytes. Sampled images are fixed arrays of 4096 at set 0, bindings 2 (2D), 3 (3D) and 4 (cube). Local and shared memory are set 0, binding 5.
-- Outside a fragment shader, samples that need implicit derivatives use explicit LOD 0. Half-precision matrix multiply (`0x23c`) is the half fused multiply-add of that instruction's registers.
-- `ampere-spirv <control> <code> <output.spv>` writes one module. `ampere-spirv scan <originals-dir> --list` names every captured program that translates or fails. `tools/coverage.py <originals-dir>` runs that scan. Check modules with `spirv-val --target-env vulkan1.4`. Keep captured programs out of the repository.
-- On the captured set, 55671 of 55671 programs translate.
+- `compile` is the direct native API consumed through `shader::native`; `translate` uses the same compiler without specialization. Standalone scan success does not establish native semantics or playability.
+- Keep compiler/runtime ABI ownership in `interface.rs`: stage-root BDA push order is V/TC/TE/G/F/C/T/M, distinct from NVN binding order. Never restore flattened global RAM, dummy image arrays or combined-handle Cartesian products.
+- Missing resources fault only on executed access. Resource analysis is not execution proof; static CB64 provenance does not prove an allocation extent or permission to read later CPU memory.
+- Ampere warp size is 32 even on a host wave64. `0x23c` is warp matrix multiply, not per-register HFMA. Predicate and uniform-predicate banks are independent; LUT index is A*4+B*2+C.
+- Keep derivatives outside typed-descriptor dispatch branches. Task/mesh ISBE addresses are linear bytes without an extra lane offset; entry wrappers publish outputs only after guest invocations finish.
+- Validate captured native sources with `ampere-spirv native <control> <code> <out.spv> [task-control task-code]` and `spirv-val --target-env vulkan1.4`. This CLI deliberately has no invented resource specialization; raw success cannot validate typed image paths. Captures stay private in build/.

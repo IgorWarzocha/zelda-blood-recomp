@@ -6,6 +6,7 @@ use crate::decode::{Alu, Cmp, Dest, Guard, Inst, Operand, Val};
 use crate::error::Error;
 use crate::program::{Guest, Stage};
 use crate::spirv::Module;
+mod native;
 
 struct Gen {
     module: Module,
@@ -30,6 +31,7 @@ struct Gen {
     false_id: u32,
     regs: Vec<u32>,
     preds: Vec<u32>,
+    upreds: Vec<u32>,
     urs: Vec<u32>,
     pc: u32,
     uints: BTreeMap<u32, u32>,
@@ -38,6 +40,7 @@ struct Gen {
     local: u32,
     images: BTreeMap<u8, (u32, u32, u32, u32)>,
     inputs: BTreeMap<Slot, u32>,
+    input_types: BTreeMap<Slot, u32>,
     outputs: BTreeMap<Slot, u32>,
     builtins: BTreeMap<u32, u32>,
     position: Option<u32>,
@@ -47,9 +50,22 @@ struct Gen {
     zero: u32,
     one: u32,
     index0: u32,
+    native: Option<native::State>,
 }
 
-pub(crate) fn module(guest: &Guest, insts: &[Inst]) -> Result<Vec<u8>, Error> {
+pub(crate) fn native_module(
+    guest: &Guest,
+    insts: &[Inst],
+    specialization: &crate::interface::Specialization,
+) -> Result<Vec<u8>, Error> {
+    module_inner(guest, insts, Some(specialization))
+}
+
+fn module_inner(
+    guest: &Guest,
+    insts: &[Inst],
+    specialization: Option<&crate::interface::Specialization>,
+) -> Result<Vec<u8>, Error> {
     let mut module = Module::new();
     module.capability_shader();
     module.capability_raw(2);
@@ -60,10 +76,15 @@ pub(crate) fn module(guest: &Guest, insts: &[Inst]) -> Result<Vec<u8>, Error> {
     module.capability_raw(63);
     module.capability_raw(64);
     module.capability_raw(65);
+    module.capability_raw(67);
     let glsl = module.import_glsl();
-    module.memory_model();
+    if specialization.is_some() {
+        module.physical_memory_model(specialization.is_some_and(|s| s.cooperative_matrix));
+    } else {
+        module.memory_model();
+    }
     let function = module.id();
-    let mut code = Gen::prepare(&mut module, glsl, guest, insts)?;
+    let mut code = Gen::prepare(&mut module, glsl, guest, insts, specialization)?;
     let steps = blocks::steps(insts);
     let mut labels = Vec::with_capacity(steps.len());
     for _ in &steps {
@@ -90,11 +111,21 @@ pub(crate) fn module(guest: &Guest, insts: &[Inst]) -> Result<Vec<u8>, Error> {
     code.module.selection_merge(after);
     code.module.switch(pc, missing, &cases);
     code.module.label_id(missing);
+    if code.native.is_some() {
+        let shift = code.uconst(4);
+        let byte = code.module.with_id(196, code.uint_ty, &[pc, shift]);
+        let address = code.native_widen(byte);
+        code.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
+    }
     code.module.ret();
     for (ordinal, step) in steps.iter().enumerate() {
         code.module.label_id(labels[ordinal]);
-        if step.body {
-            code.inst(guest.stage, &insts[step.index])?;
+        for index in step.index..step.body_end {
+            if let Some(native) = &mut code.native {
+                native.site = index as u32 * 16;
+                native.instruction = Some(guest.words[index]);
+            }
+            code.inst(guest.stage, &insts[index])?;
         }
         code.term(&step.term, exit, after)?;
     }
@@ -103,7 +134,7 @@ pub(crate) fn module(guest: &Guest, insts: &[Inst]) -> Result<Vec<u8>, Error> {
     code.module.label_id(cont);
     code.module.branch(head);
     code.module.label_id(exit);
-    code.module.ret();
+    code.native_return();
     code.module.function_end();
     let mut interface = Vec::new();
     interface.extend(code.inputs.values().copied());
@@ -112,9 +143,13 @@ pub(crate) fn module(guest: &Guest, insts: &[Inst]) -> Result<Vec<u8>, Error> {
     if let Some(position) = code.position {
         interface.push(position);
     }
-    interface.push(code.cbuf);
-    interface.push(code.memory);
-    interface.push(code.local);
+    if let Some(native) = &code.native {
+        interface.extend(native.interface());
+    } else {
+        interface.push(code.cbuf);
+        interface.push(code.memory);
+        interface.push(code.local);
+    }
     interface.extend(code.images.values().map(|(var, ..)| *var));
     let model = match guest.stage {
         Stage::Vertex => 0,
@@ -124,13 +159,30 @@ pub(crate) fn module(guest: &Guest, insts: &[Inst]) -> Result<Vec<u8>, Error> {
         Stage::Fragment => 4,
         Stage::Compute | Stage::Task | Stage::Mesh => 5,
     };
+    let (model, function) = if guest.mesh.is_some() {
+        (
+            if guest.stage == Stage::Task {
+                5364
+            } else {
+                5365
+            },
+            code.native_mesh_entry(function)?,
+        )
+    } else {
+        (model, function)
+    };
     code.module.entry(model, function, &interface);
     if guest.stage == Stage::Fragment {
         code.module.execution_mode(function, 7, &[]);
+        if guest.info.fragment_depth {
+            code.module.execution_mode(function, 12, &[]);
+        }
     }
     if matches!(guest.stage, Stage::Compute | Stage::Task | Stage::Mesh) {
         code.module.execution_mode(function, 17, &guest.local_size);
     }
+    code.native_mesh_modes(function);
+    code.native_vertex_modes(function);
     Ok(code.module.finish())
 }
 
@@ -140,6 +192,7 @@ impl Gen {
         glsl: u32,
         guest: &Guest,
         insts: &[Inst],
+        specialization: Option<&crate::interface::Specialization>,
     ) -> Result<Self, Error> {
         let bool_ty = module.type_bool();
         let uint_ty = module.type_int(32, 0);
@@ -165,18 +218,55 @@ impl Gen {
         let one = module.constant(uint_ty, 1);
         let index0 = zero;
         let length = module.constant(uint_ty, 4096);
-        let cbuf = storage(module, uint_ty, 0);
-        let memory = storage(module, uint_ty, 1);
-        let local = storage(module, uint_ty, 5);
+        let native = specialization
+            .map(|spec| native::State::declare(module, guest, insts, spec, uint_ty))
+            .transpose()?;
+        let (cbuf, memory, local) = if native.is_some() {
+            (0, 0, 0)
+        } else {
+            (
+                storage(module, uint_ty, 0),
+                storage(module, uint_ty, 1),
+                storage(module, uint_ty, 5),
+            )
+        };
         let mut images = BTreeMap::new();
-        for (key, dim, binding) in [(1u8, 1u32, 2u32), (2, 2, 3), (3, 3, 4)] {
+        for (key, dim, binding) in if native.is_some() {
+            Vec::new()
+        } else {
+            vec![(1u8, 1u32, 2u32), (2, 2, 3), (3, 3, 4)]
+        } {
             images.insert(key, image_array(module, float_ty, dim, binding, length));
         }
         let mut inputs = BTreeMap::new();
         let mut outputs = BTreeMap::new();
         let mut builtins = BTreeMap::new();
         let mut position = None;
-        for inst in insts {
+        for (instruction_index, inst) in insts.iter().enumerate() {
+            if specialization.is_some()
+                && matches!(
+                    guest.stage,
+                    Stage::Geometry | Stage::TessControl | Stage::TessEval
+                )
+                && matches!(inst, Inst::AttrLoad { .. } | Inst::AttrStore { .. })
+            {
+                continue;
+            }
+            if specialization.is_some()
+                && matches!(inst, Inst::AttrLoad { .. } | Inst::AttrStore { .. })
+            {
+                let word = guest.words[instruction_index];
+                let load = word.opcode() == 0x321;
+                if word.bits(76, 1) != 0
+                    || word.bits(79, 1) != 0
+                    || word.bits(if load { 32 } else { 64 }, 8) != 255
+                {
+                    return Err(Error::Mode {
+                        index: instruction_index,
+                        opcode: word.opcode(),
+                    });
+                }
+            }
             match *inst {
                 Inst::AttrLoad { address, count, .. } => {
                     for lane in 0..count {
@@ -195,6 +285,7 @@ impl Gen {
                             address + u32::from(lane) * 4,
                             guest.stage,
                             true,
+                            specialization,
                         )?;
                     }
                 }
@@ -213,6 +304,7 @@ impl Gen {
                     address,
                     guest.stage,
                     true,
+                    specialization,
                 )?,
                 Inst::AttrStore { address, count, .. } => {
                     for lane in 0..count {
@@ -231,10 +323,16 @@ impl Gen {
                             address + u32::from(lane) * 4,
                             guest.stage,
                             false,
+                            specialization,
                         )?;
                     }
                 }
-                Inst::Transpose { .. } => {
+                Inst::Transpose { .. }
+                | Inst::Native { .. }
+                | Inst::Vote { .. }
+                | Inst::Shuffle { .. }
+                | Inst::Match { .. }
+                | Inst::Alu { op: Alu::Redux, .. } => {
                     declare_builtin(
                         module,
                         &mut builtins,
@@ -257,6 +355,40 @@ impl Gen {
                     );
                 }
                 _ => {}
+            }
+        }
+        let mut input_types = BTreeMap::new();
+        if let Some(spec) = specialization {
+            for io in &spec.inputs {
+                let slot = Slot::User {
+                    location: io.location as u8,
+                    component: io.component,
+                };
+                let ty = match io.scalar {
+                    crate::interface::Scalar::Float => float_ty,
+                    crate::interface::Scalar::Sint => int_ty,
+                    crate::interface::Scalar::Uint => uint_ty,
+                };
+                input_types.insert(slot, ty);
+            }
+            for inst in insts {
+                if let Inst::Ipa {
+                    address,
+                    flat,
+                    centroid,
+                    ..
+                } = *inst
+                {
+                    if let Some(slot) = attribute::slot(address)
+                        && let Some(&variable) = inputs.get(&slot)
+                    {
+                        if flat {
+                            module.decorate(variable, 14, &[]);
+                        } else if centroid {
+                            module.decorate(variable, 16, &[]);
+                        }
+                    }
+                }
             }
         }
         let _ = (vec2, vec3f, int_ty);
@@ -286,6 +418,7 @@ impl Gen {
             false_id,
             regs: Vec::new(),
             preds: Vec::new(),
+            upreds: Vec::new(),
             urs: Vec::new(),
             pc: 0,
             uints: BTreeMap::from([(0, zero), (1, one)]),
@@ -294,6 +427,7 @@ impl Gen {
             local,
             images,
             inputs,
+            input_types,
             outputs,
             builtins,
             position,
@@ -303,6 +437,7 @@ impl Gen {
             one,
             index0,
             stage: guest.stage,
+            native,
         })
     }
 }
@@ -354,7 +489,7 @@ fn image_array(
     (var, element, sampled, image)
 }
 
-fn position_var(module: &mut Module, float_ty: u32, vec4: u32) -> u32 {
+fn position_var(module: &mut Module, _float_ty: u32, vec4: u32) -> u32 {
     let block = module.type_struct(&[vec4]);
     module.decorate(block, 2, &[]);
     module.member_decorate(block, 0, 11, 0);
@@ -367,7 +502,7 @@ fn declare_slot(
     inputs: &mut BTreeMap<Slot, u32>,
     outputs: &mut BTreeMap<Slot, u32>,
     position: &mut Option<u32>,
-    in_float: u32,
+    _in_float: u32,
     out_float: u32,
     float_ty: u32,
     vec2: u32,
@@ -377,11 +512,26 @@ fn declare_slot(
     address: u32,
     stage: Stage,
     load: bool,
+    specialization: Option<&crate::interface::Specialization>,
 ) -> Result<(), Error> {
     let Some(slot) = attribute::slot(address) else {
+        if specialization.is_some() {
+            return Err(Error::Attribute {
+                index: 0,
+                address: address as u16,
+            });
+        }
         return Ok(());
     };
     match (slot, load, stage) {
+        (Slot::ShadingRate, false, _) => {
+            module.extension("SPV_KHR_fragment_shading_rate");
+            module.capability_raw(4422);
+            let pointer = module.type_pointer(3, uint_ty);
+            let variable = module.variable(pointer, 3);
+            module.decorate(variable, 11, &[4432]);
+            outputs.insert(slot, variable);
+        }
         (Slot::Position(_), true, Stage::Fragment) => {
             builtin_var(module, inputs, "frag", uint_ty, bool_ty, vec2, vec4, 15, 4);
         }
@@ -398,7 +548,24 @@ fn declare_slot(
             true,
             _,
         ) => {
-            scalar_io(module, inputs, slot, in_float, 1, location, component);
+            let fact = specialization.and_then(|spec| {
+                spec.inputs
+                    .iter()
+                    .find(|io| io.location == u32::from(location) && io.component == component)
+            });
+            let scalar = match fact.map(|f| f.scalar) {
+                Some(crate::interface::Scalar::Sint) => module.type_int(32, 1),
+                Some(crate::interface::Scalar::Uint) => uint_ty,
+                _ => float_ty,
+            };
+            let pointer = module.type_pointer(1, scalar);
+            scalar_io(module, inputs, slot, pointer, 1, location, component);
+            if let Some(fact) = fact
+                && (fact.flat
+                    || (stage == Stage::Fragment && fact.scalar != crate::interface::Scalar::Float))
+            {
+                module.decorate(inputs[&slot], 14, &[]);
+            }
         }
         (
             Slot::User {
@@ -501,6 +668,11 @@ fn declare_builtin(
     fragment: bool,
 ) {
     let (ty, builtin) = match id {
+        132 if fragment => {
+            module.extension("SPV_KHR_fragment_shading_rate");
+            module.capability_raw(4422);
+            (uint_ty, 4444)
+        }
         0 | 56 | 57 | 58 | 59 | 60 => (uint_ty, 41),
         19 => (bool_ty, 23),
         32 | 33 | 34 | 35 => (vec3u, 27),
@@ -526,8 +698,12 @@ impl Gen {
         self.module.label();
         self.regs = (0..255).map(|_| self.module.fn_var(self.fn_uint)).collect();
         self.preds = (0..7).map(|_| self.module.fn_var(self.fn_bool)).collect();
+        self.upreds = (0..7).map(|_| self.module.fn_var(self.fn_bool)).collect();
         self.urs = (0..64).map(|_| self.module.fn_var(self.fn_uint)).collect();
         self.pc = self.module.fn_var(self.fn_uint);
+        if let Some(native) = &mut self.native {
+            native.function_variables(&mut self.module, self.uint_ty);
+        }
         for reg in self.regs.clone() {
             self.store(reg, self.zero);
         }
@@ -537,8 +713,13 @@ impl Gen {
         for pred in self.preds.clone() {
             self.store(pred, self.false_id);
         }
+        for pred in self.upreds.clone() {
+            self.store(pred, self.false_id);
+        }
         self.store(self.pc, self.zero);
-        if guest.stage == Stage::Vertex
+        self.native_open();
+        if self.native.is_none()
+            && guest.stage == Stage::Vertex
             && let Some(position) = self.position
         {
             for component in 0u32..4 {
@@ -551,7 +732,21 @@ impl Gen {
 
     fn term(&mut self, term: &Term, exit: u32, cont: u32) -> Result<(), Error> {
         match *term {
-            Term::Exit => self.module.ret(),
+            Term::Exit { guard, fall } => {
+                if guard.is_always() {
+                    self.native_return();
+                } else {
+                    let condition = self.guard(guard);
+                    let returned = self.module.id();
+                    let merge = self.module.id();
+                    self.module.selection_merge(merge);
+                    self.module.branch_cond(condition, returned, merge);
+                    self.module.label_id(returned);
+                    self.native_return();
+                    self.module.label_id(merge);
+                    self.goto(fall, cont, exit);
+                }
+            }
             Term::Fall(next) => self.goto(next, cont, exit),
             Term::Jump {
                 target,
@@ -571,14 +766,19 @@ impl Gen {
                     self.module.branch(cont);
                 }
             }
-            Term::Indirect { reg } => {
+            Term::Indirect { reg, guard, fall } => {
                 let raw = self.reg(reg);
                 let shift = self.uconst(4);
                 let index = self.module.with_id(194, self.uint_ty, &[raw, shift]);
+                let condition = self.guard(guard);
+                let fall = self.uconst(fall as u32);
+                let index = self
+                    .module
+                    .with_id(169, self.uint_ty, &[condition, index, fall]);
                 self.store(self.pc, index);
                 self.module.branch(cont);
             }
-            Term::Kill(guard) => {
+            Term::Kill { guard, fall } => {
                 if guard.is_always() {
                     self.module.kill();
                 } else {
@@ -590,7 +790,7 @@ impl Gen {
                     self.module.label_id(killed);
                     self.module.kill();
                     self.module.label_id(merge);
-                    self.module.branch(cont);
+                    self.goto(fall, cont, exit);
                 }
             }
         }
@@ -608,9 +808,41 @@ impl Gen {
     }
 
     fn inst(&mut self, stage: Stage, inst: &Inst) -> Result<(), Error> {
+        if let Inst::Native { word, guard } = *inst {
+            if word.opcode() == 0x3c2 {
+                return self.native_instruction(word, guard);
+            }
+        }
+        let mut instruction = *inst;
+        let guard = instruction.take_guard();
+        if guard.is_always() {
+            return self.unconditional_inst(stage, &instruction);
+        }
+        let condition = self.guard(guard);
+        let body = self.module.id();
+        let merge = self.module.id();
+        self.module.selection_merge(merge);
+        self.module.branch_cond(condition, body, merge);
+        self.module.label_id(body);
+        self.unconditional_inst(stage, &instruction)?;
+        self.module.branch(merge);
+        self.module.label_id(merge);
+        Ok(())
+    }
+
+    fn unconditional_inst(&mut self, stage: Stage, inst: &Inst) -> Result<(), Error> {
+        if self
+            .native
+            .as_ref()
+            .is_some_and(|n| n.vertex_stage.is_some())
+            && matches!(inst, Inst::AttrLoad { .. } | Inst::AttrStore { .. })
+        {
+            return self.native_vertex_attribute();
+        }
         match *inst {
+            Inst::Native { word, guard } => self.native_instruction(word, guard)?,
             Inst::Nop
-            | Inst::Exit
+            | Inst::Exit { .. }
             | Inst::Kill { .. }
             | Inst::Branch { .. }
             | Inst::Indirect { .. } => {}
@@ -632,6 +864,8 @@ impl Gen {
             }
             Inst::SetPred {
                 dest,
+                second,
+                uniform,
                 floating,
                 cmp,
                 a,
@@ -639,19 +873,30 @@ impl Gen {
                 signed,
                 combine,
                 input,
-                guard,
+                guard: _,
             } => {
-                if guard.is_always() || dest == 7 {
-                    let bit = self.compare(floating, signed, cmp, a, b)?;
-                    let input = self.guard(input);
-                    let combined = match combine {
-                        0 => self.module.with_id(167, self.bool_ty, &[bit, input]),
-                        1 => self.module.with_id(166, self.bool_ty, &[bit, input]),
-                        _ => self.module.with_id(164, self.bool_ty, &[bit, input]),
-                    };
-                    if dest < 7 {
-                        self.store(self.preds[dest as usize], combined);
+                let bit = self.compare(floating, signed, cmp, a, b)?;
+                let input = self.guard(input);
+                for (target, invert) in [(dest, false), (second, true)] {
+                    if target == 7 {
+                        continue;
                     }
+                    let value = if invert {
+                        self.module.with_id(168, self.bool_ty, &[bit])
+                    } else {
+                        bit
+                    };
+                    let combined = match combine {
+                        0 => self.module.with_id(167, self.bool_ty, &[value, input]),
+                        1 => self.module.with_id(166, self.bool_ty, &[value, input]),
+                        _ => self.module.with_id(164, self.bool_ty, &[value, input]),
+                    };
+                    let pointer = if uniform {
+                        self.upreds[target as usize]
+                    } else {
+                        self.preds[target as usize]
+                    };
+                    self.store(pointer, combined);
                 }
             }
             Inst::Sel {
@@ -1141,6 +1386,38 @@ impl Gen {
         a: Operand,
         b: Operand,
     ) -> Result<u32, Error> {
+        if let Cmp::Float(code) = cmp {
+            if code == 0 {
+                return Ok(self.false_id);
+            }
+            if code == 15 {
+                return Ok(self.true_id);
+            }
+            let left = self.operand(a, true)?;
+            let right = self.operand(b, true)?;
+            let left = self.bitcast(self.float_ty, left);
+            let right = self.bitcast(self.float_ty, right);
+            if code == 7 || code == 8 {
+                let a_nan = self.module.with_id(156, self.bool_ty, &[left]);
+                let b_nan = self.module.with_id(156, self.bool_ty, &[right]);
+                let any = self.module.with_id(166, self.bool_ty, &[a_nan, b_nan]);
+                return Ok(if code == 8 {
+                    any
+                } else {
+                    self.module.with_id(168, self.bool_ty, &[any])
+                });
+            }
+            let opcode = match code & 7 {
+                1 => 184,
+                2 => 180,
+                3 => 188,
+                4 => 186,
+                5 => 182,
+                6 => 190,
+                _ => unreachable!(),
+            } + u32::from(code >= 8);
+            return Ok(self.module.with_id(opcode, self.bool_ty, &[left, right]));
+        }
         if matches!(cmp, Cmp::False) {
             return Ok(self.false_id);
         }
@@ -1220,9 +1497,9 @@ impl Gen {
                 continue;
             }
             let mut term = ones;
-            term = self.mask(term, a, bit & 1 != 0);
+            term = self.mask(term, a, bit & 4 != 0);
             term = self.mask(term, b, bit & 2 != 0);
-            term = self.mask(term, c, bit & 4 != 0);
+            term = self.mask(term, c, bit & 1 != 0);
             acc = self.module.with_id(197, self.uint_ty, &[acc, term]);
         }
         Ok(acc)
@@ -1375,10 +1652,10 @@ impl Gen {
             let one = self
                 .module
                 .with_id(169, self.uint_ty, &[bit, self.one, self.zero]);
-            let shifted = if lane == 0 {
+            let shifted = if lane == 2 {
                 one
             } else {
-                let amount = self.uconst(lane as u32);
+                let amount = self.uconst(2 - lane as u32);
                 self.module.with_id(196, self.uint_ty, &[one, amount])
             };
             index = self.module.with_id(197, self.uint_ty, &[index, shifted]);
@@ -1411,6 +1688,25 @@ impl Gen {
         let base = self.reg(addr);
         let disp = self.uconst(offset as u32);
         let sum = self.module.with_id(128, self.uint_ty, &[base, disp]);
+        if let Some(native) = &self.native {
+            let site = native.site;
+            for lane in 0..words {
+                let bump = self.uconst(u32::from(lane) * 4);
+                let at = self.module.with_id(128, self.uint_ty, &[sum, bump]);
+                let (bank, byte) = if flat {
+                    let shift = self.uconst(16);
+                    let bank = self.module.with_id(194, self.uint_ty, &[at, shift]);
+                    let mask = self.uconst(0xffff);
+                    let byte = self.module.with_id(199, self.uint_ty, &[at, mask]);
+                    (bank, byte)
+                } else {
+                    (self.uconst(bank), at)
+                };
+                let value = self.native_cbuf(bank, byte, site);
+                self.write(Dest::Reg(dest.wrapping_add(lane)), value, guard);
+            }
+            return Ok(());
+        }
         let two = self.uconst(2);
         let word = self.module.with_id(194, self.uint_ty, &[sum, two]);
         for lane in 0..words {
@@ -1497,6 +1793,15 @@ impl Gen {
     }
 
     fn cbuf_word(&mut self, bank: u32, word: u32) -> Result<u32, Error> {
+        if let Some(native) = &self.native {
+            let site = native.site;
+            if bank == 24 {
+                return Ok(self.zero);
+            }
+            let bank = self.uconst(bank);
+            let byte = self.uconst(word * 4);
+            return Ok(self.native_cbuf(bank, byte, site));
+        }
         let index = self.uconst(bank * 16384 + word);
         let pointer = self
             .module
@@ -1505,6 +1810,17 @@ impl Gen {
     }
 
     fn cbuf_indexed(&mut self, bank: u32, word: u32, reg: u8) -> Result<u32, Error> {
+        if let Some(native) = &self.native {
+            let site = native.site;
+            if bank == 24 {
+                return Ok(self.zero);
+            }
+            let base = self.uconst(word * 4);
+            let index = self.reg(reg);
+            let byte = self.module.with_id(128, self.uint_ty, &[base, index]);
+            let bank = self.uconst(bank);
+            return Ok(self.native_cbuf(bank, byte, site));
+        }
         let base = self.uconst(bank * 16384 + word);
         let index = self.reg(reg);
         let two = self.uconst(2);
@@ -1536,7 +1852,7 @@ impl Gen {
 
     fn transpose(&mut self, dest: u8, src: u8, guard: Guard) -> Result<(), Error> {
         let value = self.reg(src);
-        let lane = self.builtin_uint(41);
+        let lane = self.native_lane();
         let three = self.uconst(3);
         let eight = self.uconst(8);
         let four = self.uconst(4);
@@ -1544,14 +1860,9 @@ impl Gen {
         let base = self.module.with_id(132, self.uint_ty, &[low, eight]);
         let high = self.module.with_id(194, self.uint_ty, &[lane, three]);
         let from = self.module.with_id(128, self.uint_ty, &[base, high]);
-        let scope = self.uconst(3);
-        let row = self
-            .module
-            .with_id(345, self.uint_ty, &[scope, value, from]);
+        let row = self.native_shuffle(value, from);
         let other_lane = self.module.with_id(128, self.uint_ty, &[from, four]);
-        let other = self
-            .module
-            .with_id(345, self.uint_ty, &[scope, value, other_lane]);
+        let other = self.native_shuffle(value, other_lane);
         let low_half = self.uconst(0xffff);
         let row_low = self.module.with_id(199, self.uint_ty, &[row, low_half]);
         let sixteen = self.uconst(16);
@@ -1847,7 +2158,12 @@ impl Gen {
             if mask & (1 << bit) == 0 {
                 continue;
             }
-            let flag = self.module.load(self.bool_ty, self.preds[bit]);
+            let pointer = if uniform {
+                self.upreds[bit]
+            } else {
+                self.preds[bit]
+            };
+            let flag = self.module.load(self.bool_ty, pointer);
             let bit_value = self.uconst(1 << bit);
             let one = self
                 .module
@@ -2001,6 +2317,12 @@ impl Gen {
 
     fn read_attr(&mut self, stage: Stage, address: u32, _load: bool) -> Result<u32, Error> {
         let Some(slot) = attribute::slot(address) else {
+            if self.native.is_some() {
+                return Err(Error::Attribute {
+                    index: self.native.as_ref().unwrap().site as usize / 16,
+                    address: address as u16,
+                });
+            }
             return Ok(self.zero);
         };
         let float = match (slot, stage) {
@@ -2021,7 +2343,17 @@ impl Gen {
                     index: 0,
                     address: address as u16,
                 })?;
-                self.module.load(self.float_ty, var)
+                let ty = self
+                    .input_types
+                    .get(&slot)
+                    .copied()
+                    .unwrap_or(self.float_ty);
+                let value = self.module.load(ty, var);
+                return Ok(if ty == self.uint_ty {
+                    value
+                } else {
+                    self.bitcast(self.uint_ty, value)
+                });
             }
             (Slot::VertexIndex | Slot::InstanceIndex | Slot::PrimitiveId, _) => {
                 let var = *self.inputs.get(&slot).ok_or(Error::Attribute {
@@ -2040,6 +2372,12 @@ impl Gen {
                     .module
                     .with_id(169, self.uint_ty, &[bit, self.one, self.zero]));
             }
+            _ if self.native.is_some() => {
+                return Err(Error::Attribute {
+                    index: self.native.as_ref().unwrap().site as usize / 16,
+                    address: address as u16,
+                });
+            }
             _ => return Ok(self.zero),
         };
         Ok(self.bitcast(self.uint_ty, float))
@@ -2047,9 +2385,23 @@ impl Gen {
 
     fn write_attr(&mut self, address: u32, value: u32) -> Result<(), Error> {
         let Some(slot) = attribute::slot(address) else {
+            if self.native.is_some() {
+                return Err(Error::Attribute {
+                    index: self.native.as_ref().unwrap().site as usize / 16,
+                    address: address as u16,
+                });
+            }
             return Ok(());
         };
         match slot {
+            Slot::ShadingRate => {
+                let variable = *self.outputs.get(&slot).ok_or(Error::Attribute {
+                    index: 0,
+                    address: address as u16,
+                })?;
+                let value = self.native_map_rate(value)?;
+                self.module.store(variable, value);
+            }
             Slot::Position(component) => {
                 let position = self.position.ok_or(Error::Attribute {
                     index: 0,
@@ -2066,15 +2418,29 @@ impl Gen {
                 let float = self.bitcast(self.float_ty, value);
                 self.module.store(var, float);
             }
+            _ if self.native.is_some() => {
+                return Err(Error::Attribute {
+                    index: self.native.as_ref().unwrap().site as usize / 16,
+                    address: address as u16,
+                });
+            }
             _ => {}
         }
         Ok(())
     }
 
     fn special(&mut self, id: u32) -> Result<u32, Error> {
+        if matches!(id, 17 | 29)
+            && self
+                .native
+                .as_ref()
+                .is_some_and(|n| n.vertex_stage.is_some())
+        {
+            return self.native_vertex_special(id);
+        }
         match id {
-            0 | 56 | 57 => {
-                let lane = self.builtin_uint(41);
+            0 | 56..=60 => {
+                let lane = self.native_lane();
                 if id == 0 {
                     return Ok(lane);
                 }
@@ -2082,7 +2448,14 @@ impl Gen {
                 if id == 56 {
                     return Ok(shifted);
                 }
-                Ok(self.module.with_id(130, self.uint_ty, &[shifted, self.one]))
+                let lt = self.module.with_id(130, self.uint_ty, &[shifted, self.one]);
+                let le = self.module.with_id(197, self.uint_ty, &[lt, shifted]);
+                Ok(match id {
+                    57 => lt,
+                    58 => le,
+                    59 => self.module.with_id(200, self.uint_ty, &[le]),
+                    _ => self.module.with_id(200, self.uint_ty, &[lt]),
+                })
             }
             19 => {
                 let var = self.builtins.get(&23).copied().ok_or(Error::Mode {
@@ -2097,7 +2470,32 @@ impl Gen {
             33 | 34 | 35 => self.vec_lane(27, id - 33),
             37 | 38 | 39 => self.vec_lane(26, id - 37),
             32 => self.packed_tid(),
+            132 if self.native.is_some() => {
+                if self.stage != Stage::Fragment {
+                    return Err(Error::Mode {
+                        index: 0,
+                        opcode: 132,
+                    });
+                }
+                let rate = self.builtin_uint(4444);
+                let mask = self.uconst(3);
+                let two = self.uconst(2);
+                let width = self.module.with_id(194, self.uint_ty, &[rate, two]);
+                let width = self.module.with_id(199, self.uint_ty, &[width, mask]);
+                let height = self.module.with_id(199, self.uint_ty, &[rate, mask]);
+                let width = self.module.with_id(196, self.uint_ty, &[self.one, width]);
+                let height = self.module.with_id(196, self.uint_ty, &[self.one, height]);
+                let eight = self.uconst(8);
+                let sixteen = self.uconst(16);
+                let width = self.module.with_id(196, self.uint_ty, &[width, eight]);
+                let height = self.module.with_id(196, self.uint_ty, &[height, sixteen]);
+                Ok(self.module.with_id(197, self.uint_ty, &[width, height]))
+            }
             132 => Ok(self.uconst(0x0001_0100)),
+            _ if self.native.is_some() => Err(Error::Mode {
+                index: self.native.as_ref().unwrap().site as usize / 16,
+                opcode: id,
+            }),
             _ => Ok(self.zero),
         }
     }
@@ -2180,9 +2578,12 @@ impl Gen {
                 self.true_id
             };
         }
-        let value = self
-            .module
-            .load(self.bool_ty, self.preds[guard.slot as usize]);
+        let pointer = if guard.uniform {
+            self.upreds[guard.slot as usize]
+        } else {
+            self.preds[guard.slot as usize]
+        };
+        let value = self.module.load(self.bool_ty, pointer);
         if guard.negate {
             self.module.with_id(168, self.bool_ty, &[value])
         } else {

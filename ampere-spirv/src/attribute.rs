@@ -9,6 +9,7 @@ pub(crate) enum Slot {
     FrontFacing,
     PrimitiveId,
     PointCoord(u8),
+    ShadingRate,
 }
 
 pub(crate) fn slot(address: u32) -> Option<Slot> {
@@ -16,6 +17,7 @@ pub(crate) fn slot(address: u32) -> Option<Slot> {
         return None;
     }
     match address {
+        0x05c => return Some(Slot::ShadingRate),
         0x060 => return Some(Slot::PrimitiveId),
         0x2f8 => return Some(Slot::InstanceIndex),
         0x2fc => return Some(Slot::VertexIndex),

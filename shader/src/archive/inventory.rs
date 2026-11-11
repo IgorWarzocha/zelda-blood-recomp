@@ -30,6 +30,14 @@ pub struct SourceInventory {
 impl SourceInventory {
     pub fn load(native_source_root: &Path) -> Result<Self, Error> {
         let path = ampere::source_directory(native_source_root).join(FILE);
+        Self::load_path(&path)
+    }
+
+    pub fn load_native(native_source_root: &Path) -> Result<Self, Error> {
+        Self::load_path(&native_source_root.join("native-programs.inventory"))
+    }
+
+    fn load_path(path: &Path) -> Result<Self, Error> {
         let data =
             fs::read(&path).map_err(|err| Error(format!("read {}: {err}", path.display())))?;
         if data.len() < 44 || data.get(..8) != Some(MAGIC) {
@@ -96,6 +104,17 @@ impl SourceInventory {
 
     pub(super) fn save(&self, native_source_root: &Path) -> Result<(), Error> {
         let directory = ampere::source_directory(native_source_root);
+        self.save_path(&directory.join(FILE))
+    }
+
+    pub(super) fn save_native(&self, native_source_root: &Path) -> Result<(), Error> {
+        self.save_path(&native_source_root.join("native-programs.inventory"))
+    }
+
+    fn save_path(&self, path: &Path) -> Result<(), Error> {
+        let directory = path
+            .parent()
+            .ok_or_else(|| Error("inventory parent".into()))?;
         fs::create_dir_all(&directory)
             .map_err(|err| Error(format!("create static inventory: {err}")))?;
         let mut data = MAGIC.to_vec();
@@ -111,7 +130,6 @@ impl SourceInventory {
         }
         let checksum = crate::sha256::sha256(&data);
         data.extend_from_slice(&checksum);
-        let path = directory.join(FILE);
         let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
         fs::write(&tmp, data)
             .and_then(|_| fs::rename(&tmp, &path))

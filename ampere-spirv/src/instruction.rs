@@ -1,5 +1,5 @@
 /// One 16-byte guest Ampere instruction.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Word([u32; 4]);
 
 impl Word {

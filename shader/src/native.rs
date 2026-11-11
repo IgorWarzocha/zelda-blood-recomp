@@ -1,0 +1,185 @@
+//! Direct native Ampere compilation and owned source identity.
+//!
+//! This boundary does not accept already-lowered Maxwell bytes. The runtime
+//! retains the original immutable source, including its paired task producer.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
+
+pub use ampere_spirv::analyze;
+pub use ampere_spirv::inspect;
+pub use ampere_spirv::{Error, Stage, interface::*};
+mod persistence;
+
+#[derive(Clone, Debug)]
+pub struct Source {
+    control: Arc<[u8]>,
+    code: Arc<[u8]>,
+    task: Option<Arc<Source>>,
+    task_identity: Option<u64>,
+    identity: OnceLock<[u8; 32]>,
+    analysis: OnceLock<Result<Arc<Analysis>, Error>>,
+    info: OnceLock<Result<ProgramInfo, Error>>,
+}
+
+impl Source {
+    pub fn new(control: &[u8], code: &[u8], task: Option<Arc<Source>>) -> Self {
+        let normalized = (|| {
+            let length = |at| {
+                control
+                    .get(at..at + 4)
+                    .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()) as usize)
+            };
+            let controls = match length(0x30)? {
+                0 => 0xd8,
+                count => count,
+            };
+            let codes = length(0x38)?.max(length(0x44)?);
+            Some((control.get(..controls)?, code.get(..codes)?))
+        })();
+        let (control, code) = normalized.unwrap_or((control, code));
+        let task_identity = task
+            .as_ref()
+            .and_then(|task| crate::ampere::identity(task.control(), task.code()).ok());
+        Self {
+            control: Arc::from(control),
+            code: Arc::from(code),
+            task,
+            task_identity,
+            identity: OnceLock::new(),
+            analysis: OnceLock::new(),
+            info: OnceLock::new(),
+        }
+    }
+
+    pub fn identity(&self) -> [u8; 32] {
+        *self.identity.get_or_init(|| {
+            let mut bytes = b"NATIVE-AMPERE-SOURCE-1".to_vec();
+            for part in [&*self.control, &*self.code] {
+                bytes.extend_from_slice(&(part.len() as u64).to_le_bytes());
+                bytes.extend_from_slice(part);
+            }
+            if let Some(task) = &self.task {
+                bytes.extend_from_slice(&task.identity());
+                bytes.extend_from_slice(&self.task_identity.unwrap_or(0).to_le_bytes());
+            }
+            crate::sha256::sha256(&bytes)
+        })
+    }
+
+    pub fn control(&self) -> &[u8] {
+        &self.control
+    }
+    pub fn code(&self) -> &[u8] {
+        &self.code
+    }
+    pub fn task(&self) -> Option<&Arc<Source>> {
+        self.task.as_ref()
+    }
+
+    pub fn info(&self) -> Result<ProgramInfo, Error> {
+        *self.info.get_or_init(|| inspect(&self.control, &self.code))
+    }
+
+    pub fn analysis(&self) -> Result<Arc<Analysis>, Error> {
+        self.analysis
+            .get_or_init(|| analyze(&self.control, &self.code).map(Arc::new))
+            .clone()
+    }
+
+    pub fn load_original(root: &std::path::Path, identity: &[u8; 32]) -> Result<Self, String> {
+        let (control, code, task) = crate::ampere::provenance::load_original(root, identity)?;
+        let task_identity = task.as_ref().map(|(_, id)| *id);
+        let task = task.map(|(control, _)| Arc::new(Self::new(&control, &[], None)));
+        let mut source = Self::new(&control, &code, task);
+        source.task_identity = task_identity;
+        Ok(source)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum CompileFailure {
+    Shader(Error),
+    SourcePersistence(String),
+}
+
+impl std::fmt::Display for CompileFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Shader(error) => error.fmt(f),
+            Self::SourcePersistence(error) => write!(f, "native source persistence: {error}"),
+        }
+    }
+}
+impl std::error::Error for CompileFailure {}
+impl From<Error> for CompileFailure {
+    fn from(error: Error) -> Self {
+        Self::Shader(error)
+    }
+}
+
+#[derive(Default)]
+pub struct Compiler {
+    artifacts: HashMap<[u8; 32], Arc<Artifact>>,
+    directory: Option<PathBuf>,
+    persisted: HashSet<[u8; 32]>,
+}
+
+impl Compiler {
+    pub fn set_directory(&mut self, directory: &std::path::Path) {
+        if self.directory.as_deref() != Some(directory) {
+            self.directory = Some(directory.to_path_buf());
+            self.persisted.clear();
+        }
+    }
+
+    pub fn compile(
+        &mut self,
+        source: &Source,
+        specialization: &Specialization,
+    ) -> Result<Arc<Artifact>, CompileFailure> {
+        self.remember(source)?;
+        self.compile_remembered(source, specialization)
+    }
+
+    /// Retain the immutable producer before analysis can reject a new opcode.
+    pub fn remember(&mut self, source: &Source) -> Result<(), CompileFailure> {
+        if let Some(root) = &self.directory {
+            if !self.persisted.contains(&source.identity()) {
+                persistence::remember(root, source).map_err(CompileFailure::SourcePersistence)?;
+                self.persisted.insert(source.identity());
+            }
+        }
+        Ok(())
+    }
+
+    fn compile_remembered(
+        &mut self,
+        source: &Source,
+        specialization: &Specialization,
+    ) -> Result<Arc<Artifact>, CompileFailure> {
+        let mut key = source.identity().to_vec();
+        key.extend_from_slice(&ABI_VERSION.to_le_bytes());
+        // All specialization fields are integer/enumerated facts with stable
+        // Debug output; this cache is process-local, not an on-disk file ABI.
+        key.extend_from_slice(format!("{specialization:?}").as_bytes());
+        let key = crate::sha256::sha256(&key);
+        if let Some(artifact) = self.artifacts.get(&key) {
+            return Ok(Arc::clone(artifact));
+        }
+        let artifact = Arc::new(ampere_spirv::compile(
+            &source.control,
+            &source.code,
+            source
+                .task
+                .as_ref()
+                .map(|task| (&*task.control, &*task.code)),
+            specialization,
+        )?);
+        self.artifacts.insert(key, Arc::clone(&artifact));
+        Ok(artifact)
+    }
+}

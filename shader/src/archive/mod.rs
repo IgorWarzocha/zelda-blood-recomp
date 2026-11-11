@@ -36,7 +36,7 @@ pub const RUNTIME_SPECIALIZATION: &str = "texture shape/sample type; storage-ima
 
 pub struct Discovery {
     dictionaries: HashMap<u32, Vec<u8>>,
-    lowering: lowering::Pool,
+    lowering: Option<lowering::Pool>,
     seen: HashSet<[u8; 32]>,
     progress: Progress,
     started: Instant,
@@ -49,7 +49,21 @@ impl Discovery {
         let lowering = lowering::Pool::new(native_source_directory);
         Self {
             dictionaries: HashMap::new(),
-            lowering,
+            lowering: Some(lowering),
+            seen: HashSet::new(),
+            progress: Progress::default(),
+            started: Instant::now(),
+            root: native_source_directory.to_path_buf(),
+            inventory: SourceInventory::default(),
+        }
+    }
+
+    /// Discover and retain native originals without constructing Maxwell or
+    /// starting the legacy translator. Specialization consumes these sources.
+    pub fn new_native(native_source_directory: &Path) -> Self {
+        Self {
+            dictionaries: HashMap::new(),
+            lowering: None,
             seen: HashSet::new(),
             progress: Progress::default(),
             started: Instant::now(),
@@ -87,7 +101,9 @@ impl Discovery {
         if let Err(err) = result {
             return Err(Error(format!("{name}: {}", err.0)));
         }
-        self.lowering.poll(&mut self.progress)?;
+        if let Some(lowering) = &mut self.lowering {
+            lowering.poll(&mut self.progress)?;
+        }
         self.progress.archives += 1;
         eprintln!(
             "shader: discovering archive={name} archives={} programs={} unique_stages={} elapsed_ms={}",
@@ -111,8 +127,12 @@ impl Discovery {
         mut self,
         pulse: &mut dyn FnMut() -> Result<(), Error>,
     ) -> Result<Progress, Error> {
-        self.lowering.finish(&mut self.progress, pulse)?;
-        self.inventory.save(&self.root)?;
+        if let Some(lowering) = &mut self.lowering {
+            lowering.finish(&mut self.progress, pulse)?;
+            self.inventory.save(&self.root)?;
+        } else {
+            self.inventory.save_native(&self.root)?;
+        }
         eprintln!(
             "shader: static sources prepared archives={} programs={} unique_stages={} compute={} graphics={} elapsed_ms={}; runtime specialization still requires {RUNTIME_SPECIALIZATION}",
             self.progress.archives,
@@ -178,7 +198,9 @@ impl Discovery {
     ) -> Result<(), Error> {
         self.progress.programs += 1;
         if self.progress.programs % 128 == 0 {
-            self.lowering.poll(&mut self.progress)?;
+            if let Some(lowering) = &mut self.lowering {
+                lowering.poll(&mut self.progress)?;
+            }
             pulse()?;
         }
         let task = stages
@@ -207,17 +229,34 @@ impl Discovery {
             if !self.seen.insert(digest) {
                 continue;
             }
-            self.lowering.submit(
-                lowering::Job {
-                    label: label.to_owned(),
-                    stage: stage.stage,
-                    control: stage.control.to_vec(),
-                    code: stage.code.to_vec(),
-                    task: pairing.map(|(control, id)| (control.to_vec(), id)),
-                },
-                &mut self.progress,
-                pulse,
-            )?;
+            if let Some(lowering) = &mut self.lowering {
+                lowering.submit(
+                    lowering::Job {
+                        label: label.to_owned(),
+                        stage: stage.stage,
+                        control: stage.control.to_vec(),
+                        code: stage.code.to_vec(),
+                        task: pairing.map(|(control, id)| (control.to_vec(), id)),
+                    },
+                    &mut self.progress,
+                    pulse,
+                )?;
+            } else {
+                ampere::provenance::remember_original(
+                    &self.root,
+                    &digest,
+                    stage.control,
+                    stage.code,
+                    pairing,
+                )
+                .map_err(|error| Error(format!("{label}: retain native original: {error}")))?;
+                self.progress.unique_stages += 1;
+                if stage.stage == crate::Stage::Compute {
+                    self.progress.compute_stages += 1;
+                } else {
+                    self.progress.graphics_stages += 1;
+                }
+            }
         }
         if !program_stages.is_empty() {
             self.inventory.programs.push(SourceProgram {

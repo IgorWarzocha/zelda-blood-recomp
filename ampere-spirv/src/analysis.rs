@@ -1,0 +1,186 @@
+//! Source resource expressions, before runtime type specialization.
+use std::collections::BTreeMap;
+
+use crate::{
+    Error,
+    decode::{Inst, Operand, Val},
+    interface::*,
+    program,
+};
+
+pub fn analyze(control: &[u8], code: &[u8]) -> Result<Analysis, Error> {
+    let guest = program::decode(control, code)?;
+    let instructions = crate::decode::decode(&guest.words)?;
+    Ok(analyze_program(&guest, &instructions))
+}
+
+pub(crate) fn analyze_program(guest: &program::Guest, instructions: &[Inst]) -> Analysis {
+    let mut banks: BTreeMap<u8, ConstantUse> = BTreeMap::new();
+    let mut images = Vec::new();
+    let mut global_access = 0;
+    let mut bank = |bank: u32, byte: u32, bytes: u32, indexed: bool| {
+        if bank < CBUF_COUNT as u32 {
+            let used = banks.entry(bank as u8).or_insert(ConstantUse {
+                bank: bank as u8,
+                minimum_bytes: 0,
+                indexed: false,
+            });
+            used.minimum_bytes = used.minimum_bytes.max(byte.saturating_add(bytes));
+            used.indexed |= indexed;
+        }
+    };
+    for (index, instruction) in instructions.iter().enumerate() {
+        let raw = guest.words[index];
+        if let Some(image) = image_use(raw, index as u32 * 16) {
+            if let ImageHandle::Constant { bank: b, byte } = image.handle {
+                bank(u32::from(b), byte, 8, false);
+            }
+            images.push(image);
+            continue;
+        }
+        let mut operand = |operand: Operand| {
+            if let Val::CBuf { bank: b, byte } = operand.val {
+                bank(b, byte, 4, false);
+            }
+        };
+        match *instruction {
+            Inst::Alu { a, b, c, .. } => {
+                operand(a);
+                operand(b);
+                operand(c);
+            }
+            Inst::SetPred { a, b, .. } | Inst::Sel { a, b, .. } => {
+                operand(a);
+                operand(b);
+            }
+            Inst::CBufLoad {
+                bank: b,
+                byte,
+                words,
+                index,
+                ..
+            } => {
+                bank(b, byte, u32::from(words) * 4, index.is_some());
+            }
+            Inst::Ldc {
+                bank: b,
+                offset,
+                words,
+                flat,
+                ..
+            } => {
+                if flat {
+                    for b in 0..CBUF_COUNT as u32 {
+                        bank(b, 0, 0, true);
+                    }
+                } else {
+                    bank(b, offset.max(0) as u32, u32::from(words) * 4, true);
+                }
+            }
+            Inst::Mem { store, .. } => {
+                global_access |= if store { ACCESS_WRITE } else { ACCESS_READ }
+            }
+            Inst::Atom { .. } => global_access |= ACCESS_READ | ACCESS_WRITE,
+            Inst::Native { word, .. } => match word.opcode() {
+                0xb82 if word.bits(78, 2) == 2 => {
+                    for b in 0..CBUF_COUNT as u32 {
+                        bank(b, 0, 0, true);
+                    }
+                }
+                0xb82 | 0xab9 | 0xabb => {
+                    let width = word.bits(73, 3);
+                    let bytes = if width < 2 {
+                        1
+                    } else if width < 4 {
+                        2
+                    } else {
+                        4 << (width - 4)
+                    };
+                    bank(
+                        word.bits(54, 5),
+                        word.bits(38, 16),
+                        bytes,
+                        word.opcode() != 0xab9,
+                    );
+                }
+                0xa10 | 0xa12 | 0xa09 | 0xa19 => {
+                    bank(word.bits(54, 5), word.bits(38, 16), 4, false)
+                }
+                0x381 | 0x981 | 0xfae => global_access |= ACCESS_READ,
+                0x386 | 0x986 => global_access |= ACCESS_WRITE,
+                0x98e | 0x9a8 | 0x3a8 | 0x3a9 => global_access |= ACCESS_READ | ACCESS_WRITE,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    let (global_roots, unresolved_global) = provenance::roots(&guest.words, &instructions);
+    Analysis {
+        program: guest.info,
+        constants: banks.into_values().collect(),
+        images,
+        global_access,
+        global_roots,
+        unresolved_global,
+    }
+}
+
+mod provenance;
+
+pub(crate) fn image_use(word: crate::instruction::Word, instruction: u32) -> Option<ImageUse> {
+    let op = word.opcode();
+    let (kind, access) = match op {
+        0xb97 => (ImageKind::Storage, ACCESS_READ),
+        0xb9b => (
+            ImageKind::Storage,
+            ACCESS_WRITE
+                | if word.bits(72, 4) != 15 {
+                    ACCESS_READ
+                } else {
+                    0
+                },
+        ),
+        0x593 | 0x59f => (ImageKind::Storage, ACCESS_READ | ACCESS_WRITE),
+        0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63 | 0xb69 | 0xf69 | 0x36a | 0xb66 | 0xf66 | 0x367
+        | 0xb6c | 0xf6c | 0xb6f | 0x370 => (ImageKind::Sampled, ACCESS_READ),
+        _ => return None,
+    };
+    let handle = match op {
+        0xf60 | 0xf63 | 0xf69 | 0xf66 | 0xf6c => ImageHandle::Register {
+            index: word.bits(40, 6) as u8,
+            uniform: true,
+        },
+        0x361 => ImageHandle::Register {
+            index: crate::texture::operands(word).handle?,
+            uniform: false,
+        },
+        0x367 => ImageHandle::Register {
+            index: {
+                let count = [1u32, 2, 3, 0, 0, 3, 0, 0][word.bits(61, 3) as usize];
+                let in_a = (count + 1).div_ceil(2);
+                (word.bits(32, 8) + count - in_a).min(255) as u8
+            },
+            uniform: false,
+        },
+        0x370 => ImageHandle::Register {
+            index: word.bits(24, 8) as u8,
+            uniform: false,
+        },
+        0x36a => ImageHandle::Register {
+            index: word.bits(32, 8) as u8,
+            uniform: false,
+        },
+        _ => ImageHandle::Constant {
+            bank: word.bits(54, 5) as u8,
+            byte: word.bits(40, 14) * 4,
+        },
+    };
+    Some(ImageUse {
+        instruction,
+        opcode: op,
+        handle,
+        kind,
+        dimension: word.bits(61, 3) as u8,
+        access,
+    })
+}

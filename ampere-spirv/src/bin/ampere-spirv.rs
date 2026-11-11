@@ -22,6 +22,46 @@ fn run() -> Result<(), String> {
                 .into(),
         );
     };
+    if first == "native" {
+        let (Some(control), Some(code), Some(output)) = (args.next(), args.next(), args.next())
+        else {
+            return Err(
+                "usage: ampere-spirv native <control> <code> <output.spv> [task-control task-code]"
+                    .into(),
+            );
+        };
+        let control = fs::read(&control).map_err(|e| e.to_string())?;
+        let code = fs::read(&code).map_err(|e| e.to_string())?;
+        let task = if let Some(control) = args.next() {
+            let code = args.next().ok_or("paired task code required")?;
+            Some((
+                fs::read(control).map_err(|e| e.to_string())?,
+                fs::read(code).map_err(|e| e.to_string())?,
+            ))
+        } else {
+            None
+        };
+        if args.next().is_some() {
+            return Err("unexpected native argument".into());
+        }
+        let artifact = ampere_spirv::compile(
+            &control,
+            &code,
+            task.as_ref().map(|(c, b)| (c.as_slice(), b.as_slice())),
+            &Default::default(),
+        )
+        .map_err(|e| e.to_string())?;
+        eprintln!(
+            "native stage={:?} ABI={} resource specialization absent: executed image handles fault",
+            artifact.stage, artifact.abi_version
+        );
+        let bytes: Vec<_> = artifact
+            .spirv
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        return fs::write(output, bytes).map_err(|e| e.to_string());
+    }
     if first.to_string_lossy() == "scan" {
         let Some(dir) = args.next() else {
             return Err("usage: ampere-spirv scan <originals-dir> [--list]".into());
@@ -40,6 +80,7 @@ fn run() -> Result<(), String> {
         fs::read(&first).map_err(|err| format!("read {}: {err}", first.to_string_lossy()))?;
     let code = fs::read(&code).map_err(|err| format!("read {}: {err}", code.to_string_lossy()))?;
     let module = ampere_spirv::translate(&control, &code).map_err(|err| err.to_string())?;
+    eprintln!("native ABI: resource specialization absent; executed image handles fault");
     fs::write(&output, module).map_err(|err| format!("write {}: {err}", output.to_string_lossy()))
 }
 
@@ -58,6 +99,9 @@ fn reason_key(err: &str) -> String {
 }
 
 fn scan(dir: &Path, list: bool) -> Result<usize, String> {
+    eprintln!(
+        "native source scan without runtime resource/stage specialization; not execution validation"
+    );
     let mut ok = 0usize;
     let mut fail = 0usize;
     let mut reasons = BTreeMap::<String, usize>::new();

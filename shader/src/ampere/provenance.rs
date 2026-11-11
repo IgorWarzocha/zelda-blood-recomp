@@ -61,7 +61,7 @@ fn original_path(root: &Path, source: &[u8; 32]) -> std::path::PathBuf {
         .join(format!("{}.source", crate::identity::hex_encode(source)))
 }
 
-pub(super) fn remember_original(
+pub(crate) fn remember_original(
     root: &Path,
     source: &[u8; 32],
     control: &[u8],
@@ -193,6 +193,19 @@ fn current_source(root: &Path, source: &[u8; 32], cache: &mut Cache) -> Result<P
 }
 
 type Original<'a> = (&'a [u8], &'a [u8], Option<(&'a [u8], u64)>);
+
+pub(crate) fn load_original(
+    root: &Path,
+    source: &[u8; 32],
+) -> Result<(Vec<u8>, Vec<u8>, Option<(Vec<u8>, u64)>), String> {
+    let data = read(&original_path(root, source))?;
+    let (control, code, task) = original_data(&data, source)?;
+    Ok((
+        control.to_vec(),
+        code.to_vec(),
+        task.map(|(c, id)| (c.to_vec(), id)),
+    ))
+}
 
 fn original_data<'a>(data: &'a [u8], source: &[u8; 32]) -> Result<Original<'a>, String> {
     if data.len() < 72 || &data[..8] != ORIGINAL || data[8..40] != *source {
