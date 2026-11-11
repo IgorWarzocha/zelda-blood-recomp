@@ -150,6 +150,14 @@ impl Executor {
         }
         let stage = info.stage.nvn_index();
         let mut uses = Vec::new();
+        let mut fault_context = storage_fault::NativeContext::new(
+            runtime,
+            serial,
+            info,
+            &self.ubos[stage][..usize::from(info.driver.uniform_buffers)],
+            &self.ssbos[stage][..usize::from(info.driver.storage_buffers)],
+            self.producer_fact(runtime),
+        );
         let mut root = n::RootState::default();
         if matches!(info.stage, n::Stage::Task | n::Stage::Mesh) {
             root.first_mesh_group = self.graphics.native_mesh_first();
@@ -210,6 +218,7 @@ impl Executor {
             let (offset, size) = append_state(&mut arena, &data)?;
             internal_banks.push((bank, offset, size));
             if bank == 0 {
+                fault_context.driver(&data);
                 driver = Some((offset, size));
             }
         }
@@ -299,10 +308,11 @@ impl Executor {
             )?
             .0
         };
+        let state_id = self.id()?;
         let mut fault_words = [0; n::FAULT_WORDS];
         fault_words[0] = 1;
+        fault_words[7] = storage_fault::NativeContext::cookie(state_id);
         let fault_offset = append_state(&mut arena, &bytes(fault_words))?.0;
-        let state_id = self.id()?;
         let state_size = arena.len() as u64;
         let mut address = 0;
         self.gpu
@@ -335,6 +345,15 @@ impl Executor {
             write: true,
             stages: flags(info.stage),
         });
+        fault_context.allocation(
+            state_id,
+            state_size,
+            address,
+            fault_offset,
+            &root,
+            &spans,
+            &uses,
+        );
         let root = address;
         let driver = driver.map(|(offset, size)| (state_id, offset, u64::from(size)));
         Ok(Prepared {
@@ -352,6 +371,7 @@ impl Executor {
                 fault_offset,
                 portable_stage(info.stage),
                 source.identity(),
+                fault_context,
             ),
             driver,
         })

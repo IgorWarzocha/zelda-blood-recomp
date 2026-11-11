@@ -2,6 +2,8 @@
 //! preflight. A command with unavailable alternatives checks its real miss latch
 //! before any outputs or completion callbacks can be published.
 mod capture;
+mod native;
+pub(super) use native::NativeContext;
 
 use super::{Error, Executor, Runtime};
 use shader::{CacheKey, Resource, Stage, TranslatedShader};
@@ -217,6 +219,7 @@ pub(super) struct Check {
     key: CacheKey,
     native_table: bool,
     direct_native: bool,
+    native_context: Option<Arc<NativeContext>>,
     context: Option<Arc<Context>>,
     capture: Option<Arc<capture::Inputs>>,
 }
@@ -315,12 +318,19 @@ pub(super) fn check(
         key: shader.cache_key,
         native_table: shader.textures.iter().any(|r| r.native_table == 1),
         direct_native: false,
+        native_context: None,
         context: (!context.candidates.is_empty()).then(|| Arc::new(context)),
         capture: None,
     }
 }
 
-pub(super) fn native_check(buffer: u64, offset: u64, stage: Stage, identity: [u8; 32]) -> Check {
+pub(super) fn native_check(
+    buffer: u64,
+    offset: u64,
+    stage: Stage,
+    identity: [u8; 32],
+    context: NativeContext,
+) -> Check {
     Check {
         buffer,
         offset,
@@ -328,6 +338,7 @@ pub(super) fn native_check(buffer: u64, offset: u64, stage: Stage, identity: [u8
         key: identity.into(),
         native_table: false,
         direct_native: true,
+        native_context: Some(Arc::new(context)),
         context: None,
         capture: None,
     }
@@ -448,14 +459,30 @@ impl Check {
             u32::from_le_bytes(bytes[word * 4..word * 4 + 4].try_into().unwrap())
         });
         if self.direct_native {
+            let expected_cookie = self
+                .native_context
+                .as_ref()
+                .and_then(|context| context.expected_cookie());
+            if expected_cookie != Some(words[7]) {
+                return Err(Error::Unsupported(format!(
+                    "native Ampere fault verdict allocation cookie mismatch: expected={expected_cookie:#x?} observed={:#x} fault_words={words:#x?} immutable_native_context={:#x?}; command outputs/completion not published",
+                    words[7], self.native_context
+                )));
+            }
             if words[0] != 1 {
                 return Err(Error::Unsupported("native Ampere fault verdict was not enabled; command outputs/completion not published".into()));
             }
             if words[1] != 0 {
                 let address = u64::from(words[2]) | (u64::from(words[3]) << 32);
                 return Err(Error::Unsupported(format!(
-                    "executed native Ampere access has no coherent resource: stage={:?} source={:?} misses={} first_address={address:#x} native_site=+{:#x} access={:#x} bytes={}; command outputs/completion not published",
-                    self.stage, self.key, words[1], words[4], words[5], words[6]
+                    "executed native Ampere access has no coherent resource: stage={:?} source={:?} misses={} first_address={address:#x} native_site=+{:#x} access={:#x} bytes={} fault_words={words:#x?} immutable_native_context={:#x?}; command outputs/completion not published",
+                    self.stage,
+                    self.key,
+                    words[1],
+                    words[4],
+                    words[5],
+                    words[6],
+                    self.native_context
                 )));
             }
             return Ok(());
