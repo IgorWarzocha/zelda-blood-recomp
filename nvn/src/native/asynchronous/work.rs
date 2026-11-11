@@ -63,8 +63,8 @@ impl ReplayWork {
             }
             Err(error) => result.and(Err(error)),
         };
-        if result.is_err() {
-            self.runtime.fault_pending_writes();
+        if let Err(error) = &result {
+            self.runtime.fault_pending_writes(error.clone());
         }
         // Any renderer unwound inside execute is dropped outside the producer
         // lock; GameRenderer owns device-idle teardown before imported pins.
@@ -133,9 +133,6 @@ impl Runtime {
         }
         if self.replay_in_flight() {
             return Ok(None);
-        }
-        if self.asynchronous.replay_faulted {
-            return Err(Error::Renderer(vk::Error::Device));
         }
         self.ensure_replay_healthy()?;
         // Resource backpressure, not an operation-completion policy. Several
@@ -253,7 +250,7 @@ impl Runtime {
             job,
         } = work;
         if self.asynchronous.in_flight != Some(epoch) {
-            self.fault_pending_writes();
+            self.fault_pending_writes(Error::Argument);
             return Err(Error::Argument);
         }
         self.renderer = runtime.renderer.take();
@@ -270,7 +267,7 @@ impl Runtime {
                     .entry(queue)
                     .or_default()
                     .push_front(job);
-                self.fault_replay();
+                self.fault_replay_with(&error);
                 return Err(
                     error.context(format!("owned replay queue {queue:#x}, epoch {}", epoch.0))
                 );
@@ -282,7 +279,7 @@ impl Runtime {
                 .entry(queue)
                 .or_default()
                 .push_front(job);
-            self.fault_replay();
+            self.fault_replay_with(&error);
             return Err(error);
         }
         let renderer = self.renderer.as_mut().ok_or(Error::Argument)?;
@@ -292,7 +289,7 @@ impl Runtime {
             .as_ref()
             .is_some_and(|c| c.queries.scope() != queue)
         {
-            self.fault_replay();
+            self.fault_replay_with(&Error::Argument);
             return Err(Error::Argument);
         }
         let retained_bytes = images

@@ -60,7 +60,7 @@ use std::sync::{Arc, Mutex};
 
 pub use names::PROCEDURES;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Error {
     Context {
         operation: String,

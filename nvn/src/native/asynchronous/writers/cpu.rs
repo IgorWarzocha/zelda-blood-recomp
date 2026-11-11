@@ -146,9 +146,6 @@ impl Runtime {
     }
 
     pub fn reserve_cpu_access(&self, ranges: &[(u64, u64)]) -> Result<CpuAccess, Error> {
-        if self.asynchronous.replay_faulted {
-            return Err(Error::Renderer(vk::Error::Device));
-        }
         self.cpu_access_reservations().reserve_cpu_access(ranges)
     }
 

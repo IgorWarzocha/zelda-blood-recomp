@@ -1,0 +1,1 @@
+- Publish the first typed replay failure in the shared coordinator before waking workers. A stopped software epoch is not evidence of Vulkan device loss; later recording, completion and CPU-admission observers must retain the original cause.

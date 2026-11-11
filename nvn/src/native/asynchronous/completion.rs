@@ -122,8 +122,8 @@ impl CompletionWork {
                 "GPU completion panicked; canonical/frontier publication withheld".into(),
             ))
         });
-        if result.is_err() {
-            self.runtime.fault_pending_writes();
+        if let Err(error) = &result {
+            self.runtime.fault_pending_writes(error.clone());
         }
         CompletionResult { work: self, result }
     }
@@ -145,8 +145,13 @@ impl Runtime {
     }
 
     pub fn fault_replay(&mut self) {
-        self.asynchronous.replay_faulted = true;
-        self.fault_pending_writes();
+        self.fault_pending_writes(Error::Unsupported(
+            "GPU replay stopped by its owner without a retained lower-level cause".into(),
+        ));
+    }
+
+    pub(super) fn fault_replay_with(&mut self, error: &Error) {
+        self.fault_pending_writes(error.clone());
     }
 
     pub fn completion_pending(&self) -> bool {
@@ -175,7 +180,7 @@ impl Runtime {
         let CompletionResult { work, result } = completion;
         let submitted = work.submitted;
         if self.asynchronous.completion_in_flight != Some(submitted.epoch) {
-            self.fault_replay();
+            self.fault_replay_with(&Error::Argument);
             return Err(Error::Argument);
         }
         self.asynchronous.completion_in_flight = None;
@@ -187,7 +192,7 @@ impl Runtime {
             }
             Err(error) => {
                 self.asynchronous.submitted.push_front(submitted);
-                self.fault_replay();
+                self.fault_replay_with(&error);
                 return Err(error);
             }
             Ok(true) => {}
@@ -197,7 +202,7 @@ impl Runtime {
         if submitted.canonical {
             if let Err(error) = self.complete_pending_writes_through(submitted.epoch) {
                 self.asynchronous.submitted.push_front(submitted);
-                self.fault_replay();
+                self.fault_replay_with(&error);
                 return Err(error);
             }
         }

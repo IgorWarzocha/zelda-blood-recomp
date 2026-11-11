@@ -43,8 +43,8 @@ impl Runtime {
 
     pub fn commit_shutdown_work(&mut self, completion: ShutdownCompletion) -> Result<(), Error> {
         self.renderer = completion.work.runtime.renderer;
-        if completion.result.is_err() {
-            self.fault_replay();
+        if let Err(error) = &completion.result {
+            self.fault_replay_with(error);
         }
         completion.result
     }

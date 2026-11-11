@@ -57,8 +57,8 @@ impl VisibilityWork {
                 "GPU visibility materialization panicked".into(),
             ))
         });
-        if result.is_err() {
-            self.runtime.fault_pending_writes();
+        if let Err(error) = &result {
+            self.runtime.fault_pending_writes(error.clone());
         }
         VisibilityCompletion { work: self, result }
     }
@@ -274,13 +274,13 @@ impl Runtime {
     ) -> Result<(), Error> {
         let VisibilityCompletion { mut work, result } = completion;
         if self.asynchronous.in_flight != Some(work.epoch) {
-            self.fault_replay();
+            self.fault_replay_with(&Error::Argument);
             return Err(Error::Argument);
         }
         self.renderer = work.runtime.renderer.take();
         self.asynchronous.in_flight = None;
         if let Err(error) = result {
-            self.fault_replay();
+            self.fault_replay_with(&error);
             return Err(error);
         }
         self.finish_recording_writes(work.epoch)?;

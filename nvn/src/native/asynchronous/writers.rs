@@ -43,7 +43,7 @@ pub(super) struct Writers {
     // Fault verdicts are physical checks, not canonical/frontier completion.
     // Internal yielded prefixes can validate these before a later CPU release.
     fault_checks: std::collections::BTreeMap<u64, u64>,
-    faulted: bool,
+    failure: Option<Error>,
     intervals: std::collections::BTreeMap<u64, Vec<(u64, u64)>>,
     accesses: HashMap<u64, Access>,
     // Survives renderer loans and released epochs in the texture experiment.
@@ -53,8 +53,8 @@ pub(super) struct Writers {
 
 impl Writers {
     fn healthy(&self) -> Result<(), Error> {
-        if self.faulted {
-            return Err(Error::Renderer(vk::Error::Device));
+        if let Some(error) = &self.failure {
+            return Err(error.clone());
         }
         Ok(())
     }
@@ -238,9 +238,11 @@ impl Runtime {
         Ok(())
     }
 
-    pub(super) fn fault_pending_writes(&self) {
+    pub(super) fn fault_pending_writes(&self, error: Error) {
         if let Ok(mut writers) = self.asynchronous.writers.state.lock() {
-            writers.faulted = true;
+            // Publish the original typed cause BEFORE waking another worker.
+            // A later observer must not relabel a guest guard miss as device loss.
+            writers.failure.get_or_insert(error);
         }
         self.asynchronous.writers.released.notify_all();
     }
