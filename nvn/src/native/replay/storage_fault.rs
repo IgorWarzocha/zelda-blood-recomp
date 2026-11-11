@@ -510,8 +510,8 @@ impl Check {
                 .and_then(|context| context.expected_cookie());
             if expected_cookie != Some(words[7]) {
                 return Err(Error::Unsupported(format!(
-                    "native Ampere fault verdict allocation cookie mismatch: expected={expected_cookie:#x?} observed={:#x} fault_words={words:#x?} immutable_native_context={:#x?}; command outputs/completion not published",
-                    words[7], self.native_context
+                    "native Ampere fault verdict allocation cookie mismatch: stage={:?} source={:?} expected={expected_cookie:#x?} observed={:#x} fault_words={words:#x?} immutable_native_context={:#x?}; command outputs/completion not published",
+                    self.stage, self.key, words[7], self.native_context
                 )));
             }
             if words[0] != 1 {
