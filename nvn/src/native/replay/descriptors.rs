@@ -167,7 +167,16 @@ impl Executor {
                 bindings.push(binding(resource.binding, element, range));
             }
         }
-        let mut fault_check_required = shader.textures.iter().any(|r| r.native_table == 1);
+        // A mapped candidate does not prove the executed helper's address,
+        // OpArrayLength, alignment and support-validity predicates succeed.
+        // The captured forest FS returns zero after a failed predicate when
+        // this latch is disabled. Never publish that as a successful material
+        // read; existing immutable fault tickets validate without a queue wait.
+        let mut fault_check_required = shader.textures.iter().any(|r| r.native_table == 1)
+            || shader
+                .storage_buffers
+                .iter()
+                .any(|r| r.flags & shader::SSBO_GUARDED != 0);
         for (resource, candidate) in shader.storage_buffers.iter().zip(storage_ranges) {
             if storage_fault::is_buffer(resource) {
                 continue;
