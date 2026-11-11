@@ -17,7 +17,6 @@ pub use evidence::{
 struct Storage {
     buffer: Mutex<Option<Buffer>>,
     lifetime: Arc<DeviceLifetime>,
-    pooled: bool,
 }
 impl Drop for Storage {
     fn drop(&mut self) {
@@ -29,11 +28,7 @@ impl Drop for Storage {
         {
             // The recording's deferred-release Arc survives real completion;
             // CPU tickets survive it as needed. Only their final drop recycles.
-            if self.pooled {
-                self.lifetime.recycle_buffer(Kind::Readback, buffer);
-            } else {
-                buffer.destroy(&self.lifetime.logical.device);
-            }
+            self.lifetime.recycle_buffer(Kind::Readback, buffer);
         }
     }
 }
@@ -232,14 +227,7 @@ impl GameRenderer {
         } else {
             total
         };
-        let pooled = marker.is_none();
-        let staging = if pooled {
-            self.pooled_buffer(Kind::Readback, staging_size)?
-        } else {
-            static REPORTED: std::sync::Once = std::sync::Once::new();
-            REPORTED.call_once(|| eprintln!("vk: EXPERIMENT native readback evidence uses fresh coherent staging/maps; pool reuse excluded, original physical/CPU lifetime and marker verdicts retained"));
-            Buffer::readback(&self.logical.device, &self.adapter.memory, staging_size)?
-        };
+        let staging = self.pooled_buffer(Kind::Readback, staging_size)?;
         let result = (|| {
             let command = self.recording_command()?;
             let accesses = requests
@@ -297,7 +285,7 @@ impl GameRenderer {
                 submitted: None,
                 staging_buffer: staging.buffer.as_raw(),
                 staging_memory: staging.memory.as_raw(),
-                staging_policy: "fresh-evidence-experiment",
+                staging_policy: "physically-retired-pool",
                 marker_offset,
                 marker_expected,
                 marker_observed: None,
@@ -308,7 +296,6 @@ impl GameRenderer {
         let storage = Arc::new(Storage {
             buffer: Mutex::new(Some(staging)),
             lifetime: self.lifetime.clone(),
-            pooled,
         });
         let retained = storage.clone();
         self.defer_release(move |_| drop(retained));
