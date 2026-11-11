@@ -1,6 +1,7 @@
-Build a game-specific native PC recompilation that plays well. Acceptance includes
-prerecorded movies, real gameplay, frame pacing and responsive input. Booting,
-compiling and occupying more cores or memory are not performance acceptance.
+Build a game-specific native Zelda PC recompilation, not merely correct Rust.
+The goal is full-speed 60 FPS movies and playable 60 FPS gameplay with correct
+audio, frame pacing and responsive input on Igor's normal desktop. Every module
+serves that goal; local correctness or benchmark wins are not game acceptance.
 
 - Move fast. Go bold. Try substantial, reversible architecture experiments;
   do not substitute tiny safe optimisations for making the game playable.
@@ -37,6 +38,10 @@ compiling and occupying more cores or memory are not performance acceptance.
 - Trace the relevant working C or upstream boundary briefly, then implement
   and run. Establish cross-crate ownership without turning discovery into an
   exhaustive audit or patching another failing address in isolation.
+- Think like a recompiler and emulator engineer: eliminate repeated translation,
+  dispatch and memory-access overhead; retain useful specialisations and GPU
+  residency; replace global waits with real dependencies. Borrow proven upstream
+  mechanisms where they fit. AOT and native APIs alone do not guarantee speed.
 - Profile the actual game path. Remove demonstrated serialisation before adding
   workers or tuning affinity. Do not optimise only an unused or narrow fast path.
 - Make evidence-backed trade-offs and state their limits. Conservative fallbacks
