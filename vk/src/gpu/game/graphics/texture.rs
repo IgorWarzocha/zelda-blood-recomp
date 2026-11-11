@@ -10,6 +10,8 @@ use ash::vk;
 pub(in super::super) struct Texture {
     pub handle: vk::Image,
     pub memory: vk::DeviceMemory,
+    pub allocation_bytes: u64,
+    allocation_total: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub format: vk::Format,
     pub extent: vk::Extent3D,
     pub levels: u32,
@@ -55,6 +57,8 @@ impl Texture {
             device.destroy_image(self.handle, None);
             device.free_memory(self.memory, None);
         }
+        self.allocation_total
+            .fetch_sub(self.allocation_bytes, std::sync::atomic::Ordering::AcqRel);
     }
     pub(super) fn initialized(&self, view: &View) -> bool {
         (view.base_layer..view.base_layer + view.layers).all(|layer| {
@@ -114,6 +118,32 @@ fn block_view_compatible(base: vk::Format, view: vk::Format) -> bool {
     }
 }
 impl GameRenderer {
+    /// Includes physically retained images already removed from the ID map.
+    pub fn allocated_texture_bytes(&self) -> u64 {
+        self.graphics
+            .texture_allocated
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn texture_allocation_bytes(&self, id: u64) -> Result<u64, Error> {
+        self.graphics
+            .images
+            .get(&id)
+            .map(|image| image.allocation_bytes)
+            .ok_or(Error::Missing)
+    }
+
+    /// Keep substantial VRAM residency without consuming the entire desktop.
+    pub fn texture_cache_budget_bytes(&self) -> u64 {
+        let local: u64 = self.adapter.memory.memory_heaps
+            [..self.adapter.memory.memory_heap_count as usize]
+            .iter()
+            .filter(|heap| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+            .map(|heap| heap.size)
+            .sum();
+        (local / 2).clamp(512 * 1024 * 1024, 8 * 1024 * 1024 * 1024)
+    }
+
     pub fn create_texture(&mut self, id: u64, spec: &TextureSpec<'_>) -> Result<(), Error> {
         if self.is_faulted() {
             return Err(Error::Device);
@@ -357,6 +387,8 @@ impl GameRenderer {
         let image = Texture {
             handle,
             memory,
+            allocation_bytes: requirements.size,
+            allocation_total: self.graphics.texture_allocated.clone(),
             format: spec.format,
             extent: e,
             levels: spec.levels,
@@ -369,6 +401,9 @@ impl GameRenderer {
             cube,
             attachment_slices,
         };
+        self.graphics
+            .texture_allocated
+            .fetch_add(requirements.size, std::sync::atomic::Ordering::AcqRel);
         self.graphics.images.insert(id, image);
         let command = self.begin_graphics().map_err(|error| {
             texture_failure(id, spec, "begin-image-layout-command", &[]);

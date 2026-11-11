@@ -35,6 +35,7 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct Graphics {
+    texture_allocated: std::sync::Arc<std::sync::atomic::AtomicU64>,
     shading_rate: shading_rate::Converter,
     pub(super) astc: astc::Decoder,
     detiler: detile::Detiler,
