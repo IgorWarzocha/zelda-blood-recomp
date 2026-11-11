@@ -43,6 +43,10 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn bound_programs(&self) -> [Option<u64>; 8] {
+        self.snapshot.programs
+    }
+
     pub(super) fn attachment_serials(&self) -> impl Iterator<Item = u64> + '_ {
         self.snapshot.targets.iter().flat_map(|targets| {
             targets

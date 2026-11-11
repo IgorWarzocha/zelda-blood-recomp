@@ -23,6 +23,7 @@ mod preflight;
 mod preparation;
 mod present;
 mod progress;
+mod provenance;
 mod queue_state;
 mod readonly_storage;
 mod retire;
@@ -63,6 +64,8 @@ pub(super) struct Executor {
     readonly_storage: readonly_storage::Cache,
     next_id: u64,
     program: Option<u64>,
+    producer_command: Option<crate::native::provenance::Command>,
+    producer_compute_key: Option<shader::CacheKey>,
     ubos: [[Range; 18]; 8],
     ssbos: [[Range; 16]; 8],
     roots: [[[u32; 64]; 8]; 8],
@@ -331,6 +334,8 @@ impl Executor {
             readonly_storage: Default::default(),
             next_id: 0,
             program: None,
+            producer_command: None,
+            producer_compute_key: None,
             ubos: [[Range::default(); 18]; 8],
             ssbos: [[Range::default(); 16]; 8],
             roots: [[[0; 64]; 8]; 8],

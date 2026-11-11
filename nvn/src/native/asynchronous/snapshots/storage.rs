@@ -73,7 +73,7 @@ impl Runtime {
         &mut self,
         span: Span,
         observation: &mut ::memory::CpuWriteObservation,
-    ) -> Result<(Arc<Vec<u8>>, Vec<std::ops::Range<usize>>), Error> {
+    ) -> Result<(Arc<Vec<u8>>, Vec<std::ops::Range<usize>>, u64), Error> {
         let key = (span.serial, span.offset, span.size);
         let address = span.cpu_address.ok_or(Error::Argument)?;
         let version = self.canonical_source_version(span.serial, span.offset, span.size)?;
@@ -107,7 +107,7 @@ impl Runtime {
                         sources.hits, sources.reads, span.size
                     );
                 }
-                return Ok((bytes, changed));
+                return Ok((bytes, changed, version));
             }
             if old.version == version {
                 previous = Some((old.bytes, old.cpu_changed));
@@ -191,6 +191,6 @@ impl Runtime {
             static REPORT: std::sync::Once = std::sync::Once::new();
             REPORT.call_once(|| eprintln!("nvn: queued storage source has no reusable CPU-write proof or exceeds 128 MiB; fresh immutable capture retained"));
         }
-        Ok((bytes, changed))
+        Ok((bytes, changed, version))
     }
 }

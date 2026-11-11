@@ -124,6 +124,64 @@ impl Executor {
             self.retire_pools(runtime)?;
             while let Some(command) = pending.commands.get(pending.cursor) {
                 runtime.ensure_replay_healthy()?;
+                self.producer_command = Some(crate::native::provenance::Command {
+                    queue,
+                    submission: sequence,
+                    cursor: pending.cursor,
+                    operation: command.op().name(),
+                    parameters: match command {
+                        Body::CopyB2B(c) => Some((
+                            "source,destination,size",
+                            [c.src.value(), c.dst.value(), c.size, 0],
+                        )),
+                        Body::ClearBuf(c) => Some((
+                            "destination,size,value",
+                            [c.address.value(), c.size, u64::from(c.value), 0],
+                        )),
+                        Body::UpdateUb(c) => Some((
+                            "destination,byte_count",
+                            [c.dst.value(), c.data.len() as u64, 0, 0],
+                        )),
+                        Body::Dispatch(c) => Some((
+                            "groups_x,groups_y,groups_z,caller",
+                            [
+                                c.x as u32 as u64,
+                                c.y as u32 as u64,
+                                c.z as u32 as u64,
+                                c.caller.value(),
+                            ],
+                        )),
+                        Body::DispatchInd(c) => Some((
+                            "indirect,caller",
+                            [c.indirect.value(), c.caller.value(), 0, 0],
+                        )),
+                        Body::CopyB2T(c) => Some((
+                            "source,texture,flags",
+                            [
+                                c.source.value(),
+                                c.texture.value(),
+                                c.flags as u32 as u64,
+                                0,
+                            ],
+                        )),
+                        Body::CopyT2B(c) => Some((
+                            "texture,destination,flags",
+                            [
+                                c.texture.value(),
+                                c.destination.value(),
+                                c.flags as u32 as u64,
+                                0,
+                            ],
+                        )),
+                        Body::CopyT2T(c) => Some((
+                            "source_texture,destination_texture,flags",
+                            [c.src.value(), c.dst.value(), c.flags as u32 as u64, 0],
+                        )),
+                        Body::ClearTex(c) => Some(("texture", [c.texture.value(), 0, 0, 0])),
+                        _ => None,
+                    },
+                });
+                self.producer_compute_key = None;
                 let release = matches!(command, Body::SignalEvent(_));
                 if matches!(command, Body::WaitEvent(_)) {
                     if let Some(epoch) = self.release_epoch {

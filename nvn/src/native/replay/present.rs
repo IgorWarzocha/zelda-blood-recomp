@@ -19,6 +19,8 @@ impl Executor {
             // prior shader fault latches before any hook or host presentation.
             return Ok(Some(super::ReplayProgress::Blocked(epoch)));
         }
+        self.producer_command = None;
+        self.producer_compute_key = None;
         self.begin_source_observation(runtime);
         self.operation_textures.clear();
         match self.texture_view(runtime, texture, false) {

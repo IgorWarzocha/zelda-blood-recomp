@@ -115,7 +115,7 @@ impl Runtime {
             )))?;
             for span in spans {
                 span.cpu_address.ok_or(Error::Argument)?;
-                let (bytes, cpu_changed) = if storage {
+                let (bytes, cpu_changed, canonical_version) = if storage {
                     self.capture_storage_source(span, &mut observation)?
                 } else {
                     (
@@ -125,6 +125,7 @@ impl Runtime {
                             span.size as usize,
                         )?),
                         Vec::new(),
+                        self.canonical_source_version(span.serial, span.offset, span.size)?,
                     )
                 };
                 packet.ranges.push(Snapshot {
@@ -133,6 +134,9 @@ impl Runtime {
                     bytes,
                     invalid: Vec::new(),
                     cpu_changed,
+                    canonical_version,
+                    last_invalidation: None,
+                    first_full_invalidation: None,
                 });
             }
         }
@@ -262,6 +266,10 @@ impl Runtime {
                 )?);
                 r.invalid.clear();
                 r.cpu_changed.clear();
+                r.canonical_version =
+                    self.canonical_source_version(r.serial, r.offset, r.bytes.len() as u64)?;
+                r.last_invalidation = None;
+                r.first_full_invalidation = None;
             }
             Ok(())
         })();
@@ -270,12 +278,19 @@ impl Runtime {
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
-        for &(written, ticket, serial, offset, size) in &v.writes {
+        for event in &v.writes {
+            let (written, ticket, serial, offset, size) = (
+                event.epoch,
+                event.ticket,
+                event.serial,
+                event.offset,
+                event.size,
+            );
             if written > read_epoch {
                 for r in &mut p.ranges {
                     if r.serial == serial && overlaps(r.offset, r.bytes.len() as u64, offset, size)
                     {
-                        r.invalidate(offset, size, ticket < p.ticket);
+                        r.invalidate(offset, size, ticket < p.ticket, event.facts());
                     }
                 }
             }
@@ -294,12 +309,19 @@ impl Runtime {
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
-        for &(epoch, ticket, serial, offset, size) in &v.writes {
+        for event in &v.writes {
+            let (epoch, ticket, serial, offset, size) = (
+                event.epoch,
+                event.ticket,
+                event.serial,
+                event.offset,
+                event.size,
+            );
             if epoch > p.epoch {
                 for r in &mut p.ranges {
                     if r.serial == serial && overlaps(r.offset, r.bytes.len() as u64, offset, size)
                     {
-                        r.invalidate(offset, size, ticket < p.ticket);
+                        r.invalidate(offset, size, ticket < p.ticket, event.facts());
                     }
                 }
             }
@@ -333,7 +355,7 @@ impl Runtime {
             .lock()
             .map_err(|_| Error::Argument)?;
         if let Some(epoch) = oldest {
-            v.writes.retain(|w| w.0 > epoch);
+            v.writes.retain(|w| w.epoch > epoch);
         } else {
             v.writes.clear();
         }

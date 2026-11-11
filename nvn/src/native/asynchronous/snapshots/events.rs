@@ -48,7 +48,11 @@ impl Runtime {
             v.cpu_epoch
         };
         if producer.is_some() {
-            v.written(&aliases, self.canonical_source_ticket)?;
+            v.written(
+                &aliases,
+                self.canonical_source_ticket,
+                "completed-gpu-event-word",
+            )?;
         }
         // Source invalidation, provenance, and the release word share this
         // lock. No observer can pair a new source version with the old word.

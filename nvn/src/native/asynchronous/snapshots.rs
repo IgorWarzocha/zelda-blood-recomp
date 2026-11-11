@@ -1,5 +1,6 @@
 //! Shared visibility state and exact GPU mutation/source-version publication.
 mod events;
+mod provenance;
 pub(super) mod storage;
 mod uniforms;
 use super::*;
@@ -7,7 +8,8 @@ use super::*;
 pub(super) struct Visibility {
     epoch: u64,
     // Physical publication epoch plus logical guest job which recorded it.
-    writes: Vec<(u64, u64, u64, u64, u64)>,
+    writes: Vec<crate::native::provenance::Mutation>,
+    producers: HashMap<u64, crate::native::provenance::Writers>,
     // Current GPU mutation intervals per live physical backing. Disjoint
     // neighbours do not invalidate a source; this is not mutation history.
     texture_sources: HashMap<u64, super::source_versions::Versions>,
@@ -34,6 +36,9 @@ struct Snapshot {
     bytes: std::sync::Arc<Vec<u8>>,
     invalid: Vec<std::ops::Range<usize>>,
     cpu_changed: Vec<std::ops::Range<usize>>,
+    canonical_version: u64,
+    last_invalidation: Option<crate::native::provenance::Invalidation>,
+    first_full_invalidation: Option<crate::native::provenance::Invalidation>,
 }
 
 #[derive(Clone)]
@@ -47,10 +52,17 @@ pub(in crate::native) struct CapturedInputPart {
 }
 
 impl Snapshot {
-    fn invalidate(&mut self, offset: u64, size: u64, preserve_cpu_changes: bool) {
+    fn invalidate(
+        &mut self,
+        offset: u64,
+        size: u64,
+        preserve_cpu_changes: bool,
+        cause: crate::native::provenance::Invalidation,
+    ) {
         let lo = self.offset.max(offset);
         let hi = (self.offset + self.bytes.len() as u64).min(offset.saturating_add(size));
         if lo < hi {
+            let before = self.invalid.len();
             let range = (lo - self.offset) as usize..(hi - self.offset) as usize;
             let mut at = range.start;
             for changed in self.cpu_changed.iter().filter(|_| preserve_cpu_changes) {
@@ -65,6 +77,7 @@ impl Snapshot {
             if at < range.end {
                 self.invalid.push(at..range.end);
             }
+            let affected = self.invalid.len() != before;
             self.invalid.sort_unstable_by_key(|r| r.start);
             let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(self.invalid.len());
             for range in self.invalid.drain(..) {
@@ -77,6 +90,15 @@ impl Snapshot {
                 merged.push(range);
             }
             self.invalid = merged;
+            if affected {
+                self.last_invalidation = Some(cause.clone());
+            }
+            if affected
+                && self.first_full_invalidation.is_none()
+                && matches!(self.invalid.as_slice(), [r] if r.start == 0 && r.end == self.bytes.len())
+            {
+                self.first_full_invalidation = Some(cause);
+            }
         }
     }
 }
@@ -125,13 +147,14 @@ impl Visibility {
         &mut self,
         aliases: &[crate::native::virtual_pool::Span],
         source_ticket: Option<u64>,
+        kind: &'static str,
     ) -> Result<(), Error> {
         // Canonical completion can run while another job records. It is NOT
         // that active job's producer. Its already-recorded GPU results cannot
         // supersede proven newer CPU deltas simply because publication is late.
         // Missing provenance retains ordinary invalidation, never an invented
         // "older producer" permission to keep CPU overwrite authority.
-        self.invalidated_by(aliases, source_ticket.unwrap_or(u64::MAX))?;
+        self.invalidated_by(aliases, source_ticket.unwrap_or(u64::MAX), kind, None)?;
         for alias in aliases {
             self.canonical_sources
                 .entry(alias.serial)
@@ -143,15 +166,22 @@ impl Visibility {
 
     /// Ordered GPU content invalidates captured CPU inputs immediately, but
     /// this does not claim that canonical guest bytes have been written back.
-    fn invalidated(&mut self, aliases: &[crate::native::virtual_pool::Span]) -> Result<(), Error> {
+    fn invalidated(
+        &mut self,
+        aliases: &[crate::native::virtual_pool::Span],
+        producer: std::sync::Arc<crate::native::provenance::Producer>,
+    ) -> Result<(), Error> {
         let ticket = self.active.as_ref().map_or(u64::MAX, |p| p.ticket);
-        self.invalidated_by(aliases, ticket)
+        self.record_producer(aliases, producer.clone(), "buffer-declared-write", &[]);
+        self.invalidated_by(aliases, ticket, "recorded-buffer-write", Some(producer))
     }
 
     fn invalidated_by(
         &mut self,
         aliases: &[crate::native::virtual_pool::Span],
         ticket: u64,
+        kind: &'static str,
+        producer: Option<std::sync::Arc<crate::native::provenance::Producer>>,
     ) -> Result<(), Error> {
         self.epoch = self.epoch.checked_add(1).ok_or(Error::Argument)?;
         let epoch = self.epoch;
@@ -160,8 +190,15 @@ impl Visibility {
                 .entry(alias.serial)
                 .or_default()
                 .write(alias.offset, alias.size, epoch)?;
-            self.writes
-                .push((epoch, ticket, alias.serial, alias.offset, alias.size));
+            let event = crate::native::provenance::Mutation {
+                epoch,
+                ticket,
+                serial: alias.serial,
+                offset: alias.offset,
+                size: alias.size,
+                kind,
+                producer: producer.as_ref().map(std::sync::Arc::downgrade),
+            };
             if let Some(packet) = &mut self.active {
                 for range in &mut packet.ranges {
                     if range.serial == alias.serial
@@ -172,10 +209,16 @@ impl Visibility {
                             alias.size,
                         )
                     {
-                        range.invalidate(alias.offset, alias.size, ticket < packet.ticket);
+                        range.invalidate(
+                            alias.offset,
+                            alias.size,
+                            ticket < packet.ticket,
+                            event.facts(),
+                        );
                     }
                 }
             }
+            self.writes.push(event);
         }
         Ok(())
     }
@@ -206,13 +249,24 @@ impl Runtime {
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
-            .written(&aliases, self.canonical_source_ticket)
+            .written(
+                &aliases,
+                self.canonical_source_ticket,
+                if self.canonical_completion {
+                    "canonical-completion"
+                } else if self.replay_recording {
+                    "canonical-replay-write"
+                } else {
+                    "canonical-host-write"
+                },
+            )
     }
 
     pub(in crate::native) fn invalidate_gpu_uniform_ranges(
         &self,
         serial: u64,
         ranges: &[(u64, u64)],
+        producer: std::sync::Arc<crate::native::provenance::Producer>,
     ) -> Result<(), Error> {
         let aliases = self.gpu_write_range_aliases(serial, ranges)?;
         if aliases.is_empty() {
@@ -222,7 +276,7 @@ impl Runtime {
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
-            .invalidated(&aliases)
+            .invalidated(&aliases, producer)
     }
 
     fn gpu_write_range_aliases(
@@ -313,6 +367,9 @@ impl Runtime {
             .retain(|serial, _| live.contains(serial));
         visibility
             .canonical_sources
+            .retain(|serial, _| live.contains(serial));
+        visibility
+            .producers
             .retain(|serial, _| live.contains(serial));
         Ok(())
     }

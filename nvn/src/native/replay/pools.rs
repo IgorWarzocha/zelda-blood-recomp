@@ -83,6 +83,7 @@ impl Executor {
         }
         let recorded = self.gpu.recorded().ok_or(Error::Argument)?;
         let epoch = runtime.active_replay_epoch()?;
+        let producer = self.producer_fact(runtime);
         for pool in self.pools.values() {
             let mut spans: Vec<_> = ranges
                 .iter()
@@ -101,7 +102,11 @@ impl Executor {
                 .iter()
                 .map(|range| (range.start as u64, range.len() as u64))
                 .collect();
-            runtime.invalidate_gpu_uniform_ranges(pool.shadow.span.serial, &invalidated)?;
+            runtime.invalidate_gpu_uniform_ranges(
+                pool.shadow.span.serial,
+                &invalidated,
+                producer.clone(),
+            )?;
             for range in spans {
                 pool.shadow.record_writer(
                     range.start as u64,

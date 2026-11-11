@@ -18,6 +18,7 @@ pub(super) struct Context {
     support_binding: Option<(u64, u64, u64)>,
     candidates: Vec<CandidateFacts>,
     omitted_candidates: usize,
+    omitted_provenance: usize,
 }
 
 struct CandidateFacts {
@@ -39,6 +40,8 @@ struct CandidateFacts {
     writable_alias: Option<(&'static str, u64)>,
     support_words: [u32; 4],
     validity_word: u32,
+    producer_provenance: Option<crate::native::provenance::RangeFacts>,
+    provenance_error: Option<String>,
 }
 
 impl std::fmt::Debug for Context {
@@ -48,6 +51,7 @@ impl std::fmt::Debug for Context {
             .field("support_binding", &self.support_binding)
             .field("candidates", &self.candidates)
             .field("omitted_candidates", &self.omitted_candidates)
+            .field("omitted_provenance", &self.omitted_provenance)
             .finish()
     }
 }
@@ -73,6 +77,8 @@ impl std::fmt::Debug for CandidateFacts {
             .field("writable_alias", &self.writable_alias)
             .field("support_words", &self.support_words)
             .field("validity_word", &self.validity_word)
+            .field("producer_provenance", &self.producer_provenance)
+            .field("provenance_error", &self.provenance_error)
             .finish()
     }
 }
@@ -84,6 +90,7 @@ impl Context {
             support_binding: None,
             candidates: Vec::new(),
             omitted_candidates: 0,
+            omitted_provenance: 0,
         }
     }
 
@@ -126,6 +133,8 @@ impl Context {
             writable_alias: None,
             support_words: [0; 4],
             validity_word: 0,
+            producer_provenance: None,
+            provenance_error: None,
         });
     }
 
@@ -153,6 +162,22 @@ impl Context {
         for candidate in &mut self.candidates {
             if candidate.binding == binding {
                 candidate.descriptor = Some(range);
+            }
+        }
+    }
+
+    pub(super) fn producers(&mut self, runtime: &Runtime) {
+        self.omitted_provenance = self.candidates.len().saturating_sub(2);
+        for candidate in self.candidates.iter_mut().take(2) {
+            let Some(mut span) = candidate.first_span else {
+                continue;
+            };
+            if candidate.candidate_size != 0 {
+                span.size = span.size.min(candidate.candidate_size);
+            }
+            match runtime.resource_provenance(span) {
+                Ok(facts) => candidate.producer_provenance = Some(facts),
+                Err(error) => candidate.provenance_error = Some(format!("{error:?}")),
             }
         }
     }

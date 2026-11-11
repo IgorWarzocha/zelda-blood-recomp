@@ -292,6 +292,7 @@ impl Executor {
         let range = self.transient(&support, transients)?;
         bindings.push(binding(0, 0, range));
         let fault_check = fault_check_buffer.map(|buffer| {
+            fault_context.producers(runtime);
             storage_fault::check(
                 buffer,
                 shader,

@@ -67,6 +67,7 @@ impl Executor {
         let shader = self
             .compute_sources
             .resolve(serial, stage, &answers, &mut self.shaders)?;
+        self.producer_compute_key = Some(shader.cache_key);
         self.begin_bindless_command();
         timing.advance("resource-preflight");
         let mut issues = super::preflight::Issues::default();

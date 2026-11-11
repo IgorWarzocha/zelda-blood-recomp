@@ -46,6 +46,23 @@ impl Executor {
         serial: u64,
         writes: &[AttachedTexture],
     ) -> Result<(), Error> {
+        let description = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let spans = if let Some(backing) = self
+            .textures
+            .get(&serial)
+            .and_then(|t| t.resident.as_ref())
+            .map(|r| r.backing)
+        {
+            vec![backing]
+        } else {
+            runtime.gpu_spans(
+                description.storage,
+                layout::layout(&description.desc)
+                    .map_err(texture_error)?
+                    .size,
+            )?
+        };
+        runtime.record_image_producer(&spans, self.producer_fact(runtime), writes)?;
         if let Some(texture) = self.textures.get_mut(&serial) {
             texture.source = None;
         }
