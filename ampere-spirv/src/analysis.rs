@@ -106,6 +106,14 @@ pub(crate) fn analyze_program(guest: &program::Guest, instructions: &[Inst]) -> 
                 0xa10 | 0xa12 | 0xa09 | 0xa19 => {
                     bank(word.bits(54, 5), word.bits(38, 16), 4, false)
                 }
+                0xa11 | 0xa24 | 0x624 | 0xa27 | 0x625 => {
+                    bank(
+                        word.bits(54, 5),
+                        word.bits(38, 16),
+                        if word.opcode() == 0x625 { 8 } else { 4 },
+                        false,
+                    );
+                }
                 0x381 | 0x981 | 0xfae => global_access |= ACCESS_READ,
                 0x386 | 0x986 => global_access |= ACCESS_WRITE,
                 0x98e | 0x9a8 | 0x3a8 | 0x3a9 => global_access |= ACCESS_READ | ACCESS_WRITE,

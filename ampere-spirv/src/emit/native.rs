@@ -1,5 +1,6 @@
 //! Resident native-address ABI. No guest address is used as a host pointer.
 use super::*;
+mod addressing;
 mod arithmetic;
 mod sampling;
 use crate::interface::*;
@@ -229,6 +230,11 @@ impl Gen {
         guard: Guard,
     ) -> Result<(), Error> {
         match word.opcode() {
+            0x211 | 0x811 | 0xa11 | 0xc11 | 0x291 | 0x891 => self.native_lea(word),
+            0x224 | 0x424 | 0x624 | 0x824 | 0xa24 | 0xc24 | 0xe24 | 0x2a4 | 0x4a4 | 0x8a4
+            | 0x225 | 0x227 | 0x625 | 0x825 | 0x827 | 0xa27 | 0x2a5 | 0x8a5 => {
+                self.native_imad(word)
+            }
             0xfae => self.native_global_to_shared(word),
             0x209 | 0x809 | 0xa09 | 0xc09 => self.native_float_minmax(word),
             0x219 | 0x819 | 0xa19 | 0xc19 | 0x899 | 0x299 | 0x499 => self.native_funnel_shift(word),

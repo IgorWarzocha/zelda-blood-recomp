@@ -400,6 +400,30 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
     if matches!(
         word.opcode(),
         0x324
+            | 0x211
+            | 0x811
+            | 0xa11
+            | 0xc11
+            | 0x291
+            | 0x891
+            | 0x224
+            | 0x424
+            | 0x624
+            | 0x824
+            | 0xa24
+            | 0xc24
+            | 0xe24
+            | 0x2a4
+            | 0x4a4
+            | 0x8a4
+            | 0x225
+            | 0x227
+            | 0x625
+            | 0x825
+            | 0x827
+            | 0xa27
+            | 0x2a5
+            | 0x8a5
             | 0xfae
             | 0x91a
             | 0x9af
