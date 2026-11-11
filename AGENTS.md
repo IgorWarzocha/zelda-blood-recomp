@@ -45,8 +45,10 @@ compiling and occupying more cores or memory are not performance acceptance.
   replies and frames to conceal missing behaviour.
 - No tests, synthetic inputs or test scaffolding unless Igor asks. Each agent owns
   before/after benchmarks at its module boundary using captured real workloads
-  and scoped builds. Coordinate shared GPU use. Whole-game acceptance stays with
-  the integrating agent; local speedups do not establish playability.
+  and scoped builds. Run bounded CPU/GPU measurements autonomously; coordinate
+  short, uncontended timing windows directly with peers, not through the parent.
+  Whole-game acceptance stays with the integrating agent; local speedups do not
+  establish playability.
 - Commit each coherent runnable change, including experiments, with validation
   status. Keep it reversible; do not accumulate changes waiting for acceptance.
 - Own compiler sources and build recipes here. Do not use the C checkout as an
