@@ -105,7 +105,9 @@ impl GameRenderer {
             };
             let address = self.buffer_device_address(buffer, offset, size)?;
             let info = descriptor_heap::TexelInfo::new(format, address, size);
-            let encode = |kind, supported| -> Result<Option<descriptor_heap::Bytes>, Error> {
+            let encode = |kind: vk::DescriptorType,
+                          supported: bool|
+             -> Result<Option<descriptor_heap::Bytes>, Error> {
                 if !supported {
                     return Ok(None);
                 }

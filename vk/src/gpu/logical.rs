@@ -160,7 +160,8 @@ impl Logical {
                 .instance()
                 .get_physical_device_features2(adapter.physical, &mut query)
         };
-        let shader_int64 = query.features.shader_int64 != 0;
+        let queried_core = query.features;
+        let shader_int64 = queried_core.shader_int64 != 0;
         let maintenance5_enabled = has_maintenance5 && maintenance5_query.maintenance5 != 0;
         let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
         let mut subgroup_control = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
@@ -196,10 +197,10 @@ impl Logical {
         let mut native_shader_stages = vk::ShaderStageFlags::VERTEX
             | vk::ShaderStageFlags::FRAGMENT
             | vk::ShaderStageFlags::COMPUTE;
-        if query.features.geometry_shader != 0 {
+        if queried_core.geometry_shader != 0 {
             native_shader_stages |= vk::ShaderStageFlags::GEOMETRY;
         }
-        if query.features.tessellation_shader != 0 {
+        if queried_core.tessellation_shader != 0 {
             native_shader_stages |= vk::ShaderStageFlags::TESSELLATION_CONTROL
                 | vk::ShaderStageFlags::TESSELLATION_EVALUATION;
         }
