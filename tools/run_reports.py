@@ -100,7 +100,7 @@ def report(out, role, phase):
 def publish(out, destinations, phase):
     """Called at real runner boundaries, never a polling worker or another build."""
     for role, terminal in destinations:
-        command = ["hc", "run", "--bg", "--rm", "--parent", terminal,
+        command = ["hc", "run", "--bg", "--parent", terminal,
                    "--cwd", str(out), sys.executable, str(Path(__file__).resolve()),
                    "--out", str(out), "--scope", role, "--phase", phase]
         delivery = subprocess.run(command, capture_output=True, text=True)
