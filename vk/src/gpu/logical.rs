@@ -29,6 +29,8 @@ pub(super) struct Logical {
     pub(super) buffer_device_address: bool,
     pub(super) null_descriptor: bool,
     pub(super) native_bindless: bool,
+    pub(super) native_graphics: Option<super::native_graphics::Native>,
+    pub(super) shader_libraries: super::game::graphics::libraries::Cache,
     pub(super) shading_rate: Option<super::shading_rate::Capabilities>,
     pub(super) attachment_feedback: bool,
     pub(super) pipeline_cache: super::pipeline_cache::PipelineCache,
@@ -111,6 +113,7 @@ impl Logical {
                 .instance()
                 .get_physical_device_features2(adapter.physical, &mut query)
         };
+        let shader_int64 = query.features.shader_int64 != 0;
         let provoking_last = has_provoking && provoking.provoking_vertex_last != 0;
         let attachment_feedback = has_feedback && feedback.attachment_feedback_loop_layout != 0;
         let null_descriptor = has_robustness2 && robustness2.null_descriptor != 0;
@@ -123,6 +126,20 @@ impl Logical {
         let mesh_enabled = has_mesh && mesh.mesh_shader != 0;
         let task = mesh_enabled && mesh.task_shader != 0;
         let depth_clip_control = has_clip && clip.depth_clip_control != 0;
+        let native_graphics = has(super::descriptor_heap::NAME)
+            && has(ash::ext::graphics_pipeline_library::NAME)
+            && has(ash::khr::pipeline_library::NAME)
+            && has(ash::ext::extended_dynamic_state3::NAME)
+            && has(ash::khr::maintenance5::NAME)
+            && provoking_last
+            && depth_clip_control
+            && null_descriptor
+            && supported12.buffer_device_address != 0
+            && shader_int64
+            && super::native_graphics::supported(loaded, adapter);
+        eprintln!(
+            "vk: experimental layout-independent descriptor-heap/GPL native shader parts enabled={native_graphics}; unsupported devices retain monolithic pipelines; real-game acceptance pending"
+        );
         let index_type_uint8 = has_index8 && index8.index_type_uint8 != 0;
         if index_type_uint8 {
             eprintln!("vk: native uint8 indices enabled (restart index 0xff)");
@@ -142,6 +159,15 @@ impl Logical {
             );
         }
         let mut extensions = vec![ash::khr::swapchain::NAME.as_ptr()];
+        if native_graphics {
+            extensions.extend([
+                super::descriptor_heap::NAME.as_ptr(),
+                ash::ext::graphics_pipeline_library::NAME.as_ptr(),
+                ash::khr::pipeline_library::NAME.as_ptr(),
+                ash::ext::extended_dynamic_state3::NAME.as_ptr(),
+                ash::khr::maintenance5::NAME.as_ptr(),
+            ]);
+        }
         if memory_budget {
             extensions.push(ash::ext::memory_budget::NAME.as_ptr());
         }
@@ -238,6 +264,26 @@ impl Logical {
             .features(supported)
             .push_next(&mut rendering)
             .push_next(&mut timeline);
+        let mut heap_features = super::descriptor_heap::Features::default();
+        heap_features.descriptor_heap = native_graphics.into();
+        let mut library_features = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default()
+            .graphics_pipeline_library(native_graphics);
+        let mut maintenance5 =
+            vk::PhysicalDeviceMaintenance5FeaturesKHR::default().maintenance5(native_graphics);
+        let mut dynamic3 = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default()
+            .extended_dynamic_state3_depth_clamp_enable(native_graphics)
+            .extended_dynamic_state3_sample_mask(native_graphics)
+            .extended_dynamic_state3_alpha_to_coverage_enable(native_graphics)
+            .extended_dynamic_state3_polygon_mode(native_graphics)
+            .extended_dynamic_state3_provoking_vertex_mode(native_graphics)
+            .extended_dynamic_state3_depth_clip_negative_one_to_one(native_graphics);
+        if native_graphics {
+            features = features
+                .push_next(&mut heap_features)
+                .push_next(&mut library_features)
+                .push_next(&mut maintenance5)
+                .push_next(&mut dynamic3);
+        }
         let mut null_features =
             vk::PhysicalDeviceRobustness2FeaturesEXT::default().null_descriptor(null_descriptor);
         if null_descriptor {
@@ -299,6 +345,16 @@ impl Logical {
             .map(|_| ash::ext::external_memory_host::Device::new(loaded.instance(), &device));
         let mesh =
             mesh_enabled.then(|| ash::ext::mesh_shader::Device::new(loaded.instance(), &device));
+        let native_graphics = if native_graphics {
+            Some(super::native_graphics::Native::load(
+                loaded,
+                adapter,
+                &device,
+                shading_rate.is_some(),
+            )?)
+        } else {
+            None
+        };
         Ok(Self {
             device,
             queue,
@@ -323,6 +379,8 @@ impl Logical {
                 && supported.shader_int64 != 0,
             null_descriptor,
             native_bindless,
+            native_graphics,
+            shader_libraries: Default::default(),
             shading_rate,
             attachment_feedback,
             pipeline_cache,
@@ -330,6 +388,7 @@ impl Logical {
     }
 
     pub(super) fn destroy(&self) {
+        self.shader_libraries.destroy(&self.device);
         self.pipeline_cache.destroy(&self.device);
         unsafe {
             self.device.destroy_command_pool(self.pool, None);

@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Debug)]
+pub(in crate::gpu::game::graphics) struct Sampler {
+    pub handle: vk::Sampler,
+    pub heap: Option<crate::gpu::descriptor_heap::Bytes>,
+}
+
 impl GameRenderer {
     pub fn create_sampler(
         &mut self,
@@ -56,7 +62,32 @@ impl GameRenderer {
         }
         let sampler = unsafe { self.logical.device.create_sampler(spec, None) }
             .map_err(|_| Error::Unsupported)?;
-        self.graphics.samplers.insert(id, sampler);
+        // Encode the same validated facts used by vkCreateSampler, once, not
+        // a newly invented default or a repeated per-draw descriptor query.
+        let heap = if let Some(native) = &self.logical.native_graphics {
+            let mut bytes =
+                crate::gpu::descriptor_heap::Bytes::new(native.heap.properties.sampler_size)?;
+            if let Err(error) =
+                native
+                    .heap
+                    .sampler(&self.logical.device, spec, bytes.as_mut_slice())
+            {
+                unsafe {
+                    self.logical.device.destroy_sampler(sampler, None);
+                }
+                return Err(error);
+            }
+            Some(bytes)
+        } else {
+            None
+        };
+        self.graphics.samplers.insert(
+            id,
+            Sampler {
+                handle: sampler,
+                heap,
+            },
+        );
         Ok(())
     }
 }

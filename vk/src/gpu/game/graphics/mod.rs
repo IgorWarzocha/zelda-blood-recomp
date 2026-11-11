@@ -14,6 +14,8 @@ mod descriptors;
 mod detile;
 pub use detile::TextureDetile;
 mod download;
+mod heap;
+pub(in crate::gpu) mod libraries;
 pub use download::{RecordedTextureReadback, RgbaImage, TextureReadback, TextureReadbackTicket};
 mod draw;
 mod mesh;
@@ -41,7 +43,7 @@ pub struct Graphics {
     detiler: detile::Detiler,
     pub(super) images: HashMap<u64, texture::Texture>,
     views: HashMap<u64, texture::View>,
-    samplers: HashMap<u64, vk::Sampler>,
+    samplers: HashMap<u64, texture::sampler::Sampler>,
     pipelines: HashMap<u64, pipeline::Pipeline>,
     overlays: [Option<overlay::Overlay>; super::present::PRESENT_SLOTS],
     pub(super) present: Option<super::present::Present>,
@@ -62,7 +64,7 @@ impl Graphics {
             pipeline.destroy(device);
         }
         for (_, sampler) in self.samplers.drain() {
-            unsafe { device.destroy_sampler(sampler, None) };
+            unsafe { device.destroy_sampler(sampler.handle, None) };
         }
         for (_, view) in self.views.drain() {
             unsafe { device.destroy_image_view(view.handle, None) };

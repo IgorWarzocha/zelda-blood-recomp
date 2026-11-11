@@ -19,6 +19,14 @@ pub(super) struct Pipeline {
     pub writes_sample_mask: bool,
     pub shading_rate: super::ShadingRateState,
     pub guest_primitive_rates: [u32; 16],
+    pub heap: Option<super::heap::Plan>,
+    pub pre_raster: Option<std::sync::Arc<super::libraries::Library>>,
+    pub fragment: Option<std::sync::Arc<super::libraries::Library>>,
+    pub depth_state: super::DepthState,
+    pub sample_mask: u32,
+    pub alpha_to_coverage: bool,
+    pub raster: super::RasterState,
+    pub negative_one_to_one: bool,
 }
 impl Pipeline {
     pub(super) fn destroy(self, device: &ash::Device) {
@@ -83,7 +91,7 @@ impl GameRenderer {
 /// across compiler threads. All installed objects remain owned by GameRenderer.
 pub(super) struct GraphicsCompiler {
     loaded: std::sync::Arc<crate::gpu::instance::Loaded>,
-    logical: std::sync::Arc<crate::gpu::logical::Logical>,
+    pub(super) logical: std::sync::Arc<crate::gpu::logical::Logical>,
     physical: vk::PhysicalDevice,
     lifetime: std::sync::Arc<super::super::submission::DeviceLifetime>,
 }
@@ -172,6 +180,30 @@ impl GraphicsCompiler {
                 *encoded = caps.refine(*encoded, writes_sample_mask && !caps.shader_sample_mask)?;
             }
         }
+        let heap_stages = if spec.native_shader_parts && self.logical.native_graphics.is_some() {
+            Some(super::heap::stages(spec)?)
+        } else {
+            None
+        };
+        let heap_plan = heap_stages
+            .as_ref()
+            .map(|stages| super::heap::Plan::new(stages))
+            .transpose()?;
+        let pre_raster = heap_stages
+            .as_ref()
+            .map(|stages| self.pre_raster_library(stages, shading_rate.primitive_rates, cache))
+            .transpose()?;
+        let fragment = heap_stages
+            .as_ref()
+            .filter(|stages| {
+                stages
+                    .iter()
+                    .any(|s| s.stage == vk::ShaderStageFlags::FRAGMENT)
+            })
+            .map(|stages| {
+                self.shader_library(super::GraphicsShaderPart::Fragment, stages, [0; 16], cache)
+            })
+            .transpose()?;
         let device = &self.logical.device;
         let vk_bindings: Vec<_> = bindings
             .iter()
@@ -183,37 +215,56 @@ impl GraphicsCompiler {
                     .stage_flags(b.stages)
             })
             .collect();
-        let set_layout = unsafe {
-            device.create_descriptor_set_layout(
-                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&vk_bindings),
-                None,
-            )
-        }
-        .map_err(|error| {
-            validate::pipeline_failure(spec, "create_descriptor_set_layout", &[]);
-            eprintln!("vk.pipeline_failure result={error:?}");
-            Error::Pipeline
-        })?;
-        let layout = match unsafe {
-            device.create_pipeline_layout(
-                &vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout]),
-                None,
-            )
-        } {
-            Ok(layout) => layout,
-            Err(error) => {
-                validate::pipeline_failure(spec, "create_pipeline_layout", &[]);
+        let set_layout = if heap_stages.is_some() {
+            vk::DescriptorSetLayout::null()
+        } else {
+            unsafe {
+                device.create_descriptor_set_layout(
+                    &vk::DescriptorSetLayoutCreateInfo::default().bindings(&vk_bindings),
+                    None,
+                )
+            }
+            .map_err(|error| {
+                validate::pipeline_failure(spec, "create_descriptor_set_layout", &[]);
                 eprintln!("vk.pipeline_failure result={error:?}");
-                unsafe { device.destroy_descriptor_set_layout(set_layout, None) };
-                return Err(Error::Pipeline);
+                Error::Pipeline
+            })?
+        };
+        let layout = if heap_stages.is_some() {
+            vk::PipelineLayout::null()
+        } else {
+            match unsafe {
+                device.create_pipeline_layout(
+                    &vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout]),
+                    None,
+                )
+            } {
+                Ok(layout) => layout,
+                Err(error) => {
+                    validate::pipeline_failure(spec, "create_pipeline_layout", &[]);
+                    eprintln!("vk.pipeline_failure result={error:?}");
+                    unsafe { device.destroy_descriptor_set_layout(set_layout, None) };
+                    return Err(Error::Pipeline);
+                }
             }
         };
         let mut modules = Vec::new();
         let result = (|| {
-            for stage in spec.stages {
+            for (index, stage) in spec.stages.iter().enumerate() {
+                if if stage.stage == vk::ShaderStageFlags::FRAGMENT {
+                    fragment.is_some()
+                } else {
+                    pre_raster.is_some()
+                } {
+                    modules.push(vk::ShaderModule::null());
+                    continue;
+                }
+                let code = heap_stages
+                    .as_ref()
+                    .map_or(stage.spirv, |stages| stages[index].words.as_ref());
                 let module = unsafe {
                     device.create_shader_module(
-                        &vk::ShaderModuleCreateInfo::default().code(stage.spirv),
+                        &vk::ShaderModuleCreateInfo::default().code(code),
                         None,
                     )
                 }
@@ -242,16 +293,42 @@ impl GraphicsCompiler {
             let rate_specialization = vk::SpecializationInfo::default()
                 .map_entries(&rate_entries)
                 .data(&rate_data);
+            let heap_mappings: Vec<_> = if let Some(stages) = &heap_stages {
+                let native = self.logical.native_graphics.as_ref().ok_or(Error::Phase)?;
+                stages
+                    .iter()
+                    .map(|s| s.mappings(&native.heap.properties))
+                    .collect::<Result<_, _>>()?
+            } else {
+                vec![Vec::new(); spec.stages.len()]
+            };
+            let mut heap_infos: Vec<_> = heap_mappings
+                .iter()
+                .map(|m| crate::gpu::descriptor_heap::MappingInfo::new(m))
+                .collect();
             let stages: Vec<_> = spec
                 .stages
                 .iter()
                 .zip(&modules)
-                .map(|(s, &m)| {
-                    vk::PipelineShaderStageCreateInfo::default()
+                .zip(heap_infos.iter_mut())
+                .filter(|((s, _), _)| {
+                    if s.stage == vk::ShaderStageFlags::FRAGMENT {
+                        fragment.is_none()
+                    } else {
+                        pre_raster.is_none()
+                    }
+                })
+                .map(|((s, &m), mapping)| {
+                    let stage = vk::PipelineShaderStageCreateInfo::default()
                         .stage(s.stage)
                         .module(m)
                         .name(c"main")
-                        .specialization_info(&rate_specialization)
+                        .specialization_info(&rate_specialization);
+                    if heap_stages.is_some() {
+                        stage.push_next(mapping)
+                    } else {
+                        stage
+                    }
                 })
                 .collect();
             let vertex = vk::PipelineVertexInputStateCreateInfo::default()
@@ -288,10 +365,16 @@ impl GraphicsCompiler {
                 raster = raster.push_next(&mut provoking);
             }
             let sample_mask = [spec.sample_mask];
-            let multisample = vk::PipelineMultisampleStateCreateInfo::default()
+            let mut multisample = vk::PipelineMultisampleStateCreateInfo::default()
                 .rasterization_samples(vk::SampleCountFlags::TYPE_1)
                 .sample_mask(&sample_mask)
                 .alpha_to_coverage_enable(spec.alpha_to_coverage);
+            if fragment.is_some() {
+                // GPL common state must match the FS library exactly. These
+                // two varying values are supplied by dynamic commands instead.
+                multisample = vk::PipelineMultisampleStateCreateInfo::default()
+                    .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+            }
             let d = &spec.depth;
             let depth = vk::PipelineDepthStencilStateCreateInfo::default()
                 .depth_test_enable(d.test)
@@ -306,8 +389,20 @@ impl GraphicsCompiler {
                 .blend_constants(spec.blend_constants)
                 .logic_op_enable(spec.logic_op.is_some())
                 .logic_op(spec.logic_op.unwrap_or(vk::LogicOp::COPY));
-            let dynamic = vk::PipelineDynamicStateCreateInfo::default()
-                .dynamic_states(&[vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR]);
+            let dynamic_states = if pre_raster.is_some() {
+                let native = self.logical.native_graphics.as_ref().ok_or(Error::Phase)?;
+                let mut states = native.raster_states();
+                // The output subset shares multisample state with the fragment
+                // subset; both declare the varying coverage controls dynamic.
+                if fragment.is_some() {
+                    states.extend(native.fragment_states());
+                }
+                states
+            } else {
+                vec![vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR]
+            };
+            let dynamic =
+                vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
             let colors: Vec<_> = spec.colors.iter().map(|c| c.format).collect();
             let mut rendering = vk::PipelineRenderingCreateInfo::default()
                 .color_attachment_formats(&colors)
@@ -348,6 +443,35 @@ impl GraphicsCompiler {
                     .vertex_input_state(&vertex)
                     .input_assembly_state(&assembly);
             }
+            let mut flags2 = vk::PipelineCreateFlags2CreateInfoKHR::default().flags(
+                vk::PipelineCreateFlags2KHR::from_raw(
+                    u64::from(info.flags.as_raw()) | crate::gpu::descriptor_heap::PIPELINE_FLAG,
+                ),
+            );
+            if heap_stages.is_some() {
+                info = info.push_next(&mut flags2);
+            }
+            let libraries: Vec<_> = pre_raster
+                .iter()
+                .chain(fragment.iter())
+                .map(|library| library.handle)
+                .collect();
+            let mut links = vk::PipelineLibraryCreateInfoKHR::default().libraries(&libraries);
+            let mut subsets = vk::GraphicsPipelineLibraryCreateInfoEXT::default().flags(
+                (if fragment.is_none() {
+                    vk::GraphicsPipelineLibraryFlagsEXT::FRAGMENT_SHADER
+                } else {
+                    vk::GraphicsPipelineLibraryFlagsEXT::empty()
+                }) | vk::GraphicsPipelineLibraryFlagsEXT::FRAGMENT_OUTPUT_INTERFACE
+                    | if mesh {
+                        vk::GraphicsPipelineLibraryFlagsEXT::empty()
+                    } else {
+                        vk::GraphicsPipelineLibraryFlagsEXT::VERTEX_INPUT_INTERFACE
+                    },
+            );
+            if pre_raster.is_some() {
+                info = info.push_next(&mut links).push_next(&mut subsets);
+            }
             match cache.create_graphics(device, &[info]) {
                 Ok(pipelines) => Ok(pipelines[0]),
                 Err((pipelines, error)) => {
@@ -360,7 +484,10 @@ impl GraphicsCompiler {
                 }
             }
         })();
-        for module in modules {
+        for module in modules
+            .into_iter()
+            .filter(|module| *module != vk::ShaderModule::null())
+        {
             unsafe { device.destroy_shader_module(module, None) };
         }
         let handle = match result {
@@ -388,6 +515,14 @@ impl GraphicsCompiler {
             task,
             shading_rate,
             guest_primitive_rates: spec.shading_rate.primitive_rates,
+            heap: heap_plan,
+            pre_raster,
+            fragment,
+            depth_state: spec.depth,
+            sample_mask: spec.sample_mask,
+            alpha_to_coverage: spec.alpha_to_coverage,
+            raster: spec.raster,
+            negative_one_to_one: spec.negative_one_to_one,
             writes_sample_mask,
         })
     }

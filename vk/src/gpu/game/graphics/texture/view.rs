@@ -160,6 +160,24 @@ impl GameRenderer {
                 eprintln!("vk.view_failure result={error:?} available_features={features:?} required_features={required:?}");
                 Error::Unsupported
             })?;
+        let heap = if let Some(native) = &self.logical.native_graphics {
+            match super::super::heap::view::descriptors(
+                &native.heap,
+                &self.logical.device,
+                &info,
+                effective_usage,
+            ) {
+                Ok(heap) => heap,
+                Err(error) => {
+                    unsafe {
+                        self.logical.device.destroy_image_view(handle, None);
+                    }
+                    return Err(error);
+                }
+            }
+        } else {
+            std::array::from_fn(|_| None)
+        };
         self.graphics.views.insert(
             id,
             View {
@@ -173,6 +191,7 @@ impl GameRenderer {
                 layers: spec.layers,
                 usage: effective_usage,
                 depth_slice,
+                heap,
             },
         );
         Ok(())

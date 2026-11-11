@@ -15,6 +15,7 @@ pub(super) enum Kind {
     Transfer,
     Upload,
     Readback,
+    DescriptorHeap,
 }
 
 #[derive(Default)]
@@ -166,6 +167,20 @@ impl GameRenderer {
                 )?,
                 Kind::Upload => Buffer::upload_staging(device, props, capacity)?,
                 Kind::Readback => Buffer::readback(device, props, capacity)?,
+                Kind::DescriptorHeap => {
+                    if self.logical.native_graphics.is_none() {
+                        return Err(Error::Unsupported);
+                    }
+                    Buffer::snapshot(
+                        device,
+                        props,
+                        capacity,
+                        super::super::descriptor_heap::BUFFER_USAGE
+                            | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
+                            | vk::BufferUsageFlags::UNIFORM_BUFFER
+                            | vk::BufferUsageFlags::STORAGE_BUFFER,
+                    )?
+                }
             }
         };
         buffer.size = size;

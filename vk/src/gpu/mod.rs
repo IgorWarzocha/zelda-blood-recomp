@@ -8,11 +8,13 @@
 mod adapter;
 mod buffer;
 mod cooperative;
+mod descriptor_heap;
 mod fence;
 mod game;
 mod instance;
 mod logical;
 mod memory;
+mod native_graphics;
 mod pipeline_cache;
 mod shading_rate;
 

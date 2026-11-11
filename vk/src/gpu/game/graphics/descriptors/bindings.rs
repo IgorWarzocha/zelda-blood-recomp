@@ -93,7 +93,7 @@ impl GameRenderer {
         if kind == vk::DescriptorType::SAMPLER || kind == vk::DescriptorType::COMBINED_IMAGE_SAMPLER
         {
             if let Some(sampler) = bound.sampler.and_then(|id| self.graphics.samplers.get(&id)) {
-                info = info.sampler(*sampler);
+                info = info.sampler(sampler.handle);
             } else if bound.sampler.is_none() {
                 validation.require(
                     false,

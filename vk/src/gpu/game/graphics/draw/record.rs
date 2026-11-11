@@ -8,6 +8,7 @@ impl GameRenderer {
         depth: Option<&vk::RenderingAttachmentInfo<'_>>,
         stencil: Option<&vk::RenderingAttachmentInfo<'_>>,
         set: vk::DescriptorSet,
+        heap: Option<&super::super::heap::Bound>,
         mesh: Option<MeshDispatch>,
         shading_rate: Option<&super::super::shading_rate::Attachment>,
         feedback: &[u64],
@@ -19,6 +20,26 @@ impl GameRenderer {
             .pipelines
             .get(&packet.pipeline)
             .ok_or(Error::Missing)?;
+        if pipeline.heap.is_some() != heap.is_some() {
+            return Err(Error::Phase);
+        }
+        let raster = pipeline.pre_raster.as_ref().map(|_| {
+            (
+                pipeline.raster,
+                pipeline.negative_one_to_one,
+                pipeline.shading_rate,
+            )
+        });
+        let fragment = pipeline.fragment.as_ref().map(|_| {
+            (
+                pipeline.depth_state,
+                pipeline.sample_mask,
+                pipeline.alpha_to_coverage,
+            )
+        });
+        if raster.is_some() && self.logical.native_graphics.is_none() {
+            return Err(Error::Phase);
+        }
         let (pipeline, layout) = (pipeline.handle, pipeline.layout);
         let device = self.logical.device.clone();
         // Zero attachments is a native dynamic-rendering pass, not a reason
@@ -43,20 +64,53 @@ impl GameRenderer {
             rendering = rendering.push_next(&mut rate_attachment);
         }
         super::super::command::memory_barrier(&device, command);
+        if let Some(heap) = heap {
+            let native = self.logical.native_graphics.as_ref().ok_or(Error::Phase)?;
+            let barrier = vk::MemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::HOST)
+                .src_access_mask(vk::AccessFlags2::HOST_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::ALL_GRAPHICS)
+                .dst_access_mask(
+                    crate::gpu::descriptor_heap::HEAP_READ | vk::AccessFlags2::SHADER_READ,
+                );
+            unsafe {
+                device.cmd_pipeline_barrier2(
+                    command,
+                    &vk::DependencyInfo::default().memory_barriers(&[barrier]),
+                );
+                heap.bind(&native.heap, command);
+            }
+        }
         let profile = self.profile_draw_prepare(command, packet, mesh, pipeline)?;
         self.transition_feedback(command, feedback, true);
         unsafe {
             device.cmd_begin_rendering(command, &rendering);
             self.counter_begin(command, true, mesh.is_some())?;
             device.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, pipeline);
-            device.cmd_bind_descriptor_sets(
-                command,
-                vk::PipelineBindPoint::GRAPHICS,
-                layout,
-                0,
-                &[set],
-                &[],
-            );
+            if let Some((raster, negative_one, rate)) = &raster {
+                self.logical
+                    .native_graphics
+                    .as_ref()
+                    .ok_or(Error::Phase)?
+                    .raster(&device, command, raster, *negative_one, rate);
+            }
+            if let Some((depth, mask, coverage)) = &fragment {
+                self.logical
+                    .native_graphics
+                    .as_ref()
+                    .ok_or(Error::Phase)?
+                    .fragment(&device, command, depth, *mask, *coverage);
+            }
+            if heap.is_none() {
+                device.cmd_bind_descriptor_sets(
+                    command,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    layout,
+                    0,
+                    &[set],
+                    &[],
+                );
+            }
             device.cmd_set_viewport(command, 0, &[packet.viewport]);
             device.cmd_set_scissor(command, 0, &[packet.scissor]);
             for vertex in packet.vertices {

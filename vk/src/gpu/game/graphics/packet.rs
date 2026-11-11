@@ -74,6 +74,9 @@ pub struct ColorState {
     pub blend: vk::PipelineColorBlendAttachmentState,
 }
 pub struct GraphicsPipeline<'a> {
+    /// Guest graphics may use layout-independent native shader parts. Host UI
+    /// owns its private descriptor sets and deliberately keeps the legacy ABI.
+    pub native_shader_parts: bool,
     pub shading_rate: ShadingRateState,
     pub sample_mask: u32,
     pub alpha_to_coverage: bool,
@@ -98,10 +101,33 @@ pub struct PreparationShaderStage {
     pub spirv: Vec<u32>,
 }
 
+/// Native graphics shader subset, not an executable pipeline. Descriptor
+/// counts are deliberately not baked into its descriptor-heap resource map.
+pub struct GraphicsShaderPreparation {
+    pub part: GraphicsShaderPart,
+    pub stages: Vec<PreparationShaderStage>,
+    pub bindings: Vec<ShaderResourceBinding>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum GraphicsShaderPart {
+    PreRaster,
+    Fragment,
+}
+
+/// A shader binding map has no runtime array cardinality. Do not turn this
+/// into a complete-pipeline DescriptorBinding with a fabricated count.
+pub struct ShaderResourceBinding {
+    pub binding: u32,
+    pub kind: vk::DescriptorType,
+    pub stages: vk::ShaderStageFlags,
+}
+
 /// An owned native graphics compilation recipe. All code, layout declarations
 /// and render state remain alive through the joined preparation batch.
 pub struct GraphicsPipelinePreparation {
     pub id: u64,
+    pub native_shader_parts: bool,
     pub shading_rate: ShadingRateState,
     pub sample_mask: u32,
     pub alpha_to_coverage: bool,
@@ -132,6 +158,7 @@ impl GraphicsPipelinePreparation {
             })
             .collect();
         compile(&GraphicsPipeline {
+            native_shader_parts: self.native_shader_parts,
             shading_rate: self.shading_rate,
             sample_mask: self.sample_mask,
             alpha_to_coverage: self.alpha_to_coverage,

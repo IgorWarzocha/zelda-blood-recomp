@@ -30,6 +30,7 @@ impl GameRenderer {
         let mut images = Vec::new();
         let mut buffer_keys = Vec::new();
         let mut image_keys = Vec::new();
+        let mut image_sources = Vec::new();
         for binding in declared {
             let is_buffer = matches!(
                 binding.kind,
@@ -78,6 +79,7 @@ impl GameRenderer {
                             validation,
                         ));
                         image_keys.push((binding.binding, element, binding.kind));
+                        image_sources.push((bound.view, bound.sampler));
                     }
                 }
             }
@@ -158,6 +160,7 @@ impl GameRenderer {
             images,
             buffer_keys,
             image_keys,
+            image_sources,
             sizes,
         }
     }

@@ -99,22 +99,41 @@ impl GameRenderer {
                 target.image_layout = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
             }
         }
-        let (pool, set) = self
-            .allocate_descriptors(set_layout, descriptors)
-            .map_err(|error| {
-                self.report_validated_draw_failure(
-                    packet,
-                    mesh,
-                    "descriptor_allocation",
-                    error,
-                    &mut validation,
-                );
-                error
-            })?;
-        validation.descriptor_allocation = Some((pool, set));
+        let heap_plan = self.graphics.pipelines[&packet.pipeline].heap.clone();
+        let descriptor_result = if let Some(plan) = heap_plan {
+            self.heap_descriptors(&plan, descriptors).map(|heap| {
+                (
+                    vk::DescriptorPool::null(),
+                    vk::DescriptorSet::null(),
+                    Some(heap),
+                )
+            })
+        } else {
+            self.allocate_descriptors(set_layout, descriptors)
+                .map(|(pool, set)| (pool, set, None))
+        };
+        let (pool, set, heap) = descriptor_result.map_err(|error| {
+            self.report_validated_draw_failure(
+                packet,
+                mesh,
+                "descriptor_allocation",
+                error,
+                &mut validation,
+            );
+            error
+        })?;
+        if heap.is_none() {
+            validation.descriptor_allocation = Some((pool, set));
+        }
         let shading_rate = match self.prepare_shading_rate(packet) {
             Ok(rate) => rate,
             Err(error) => {
+                if let Some(heap) = heap {
+                    self.defer_buffer_recycle(
+                        super::super::buffer_pool::Kind::DescriptorHeap,
+                        heap.buffer,
+                    );
+                }
                 self.defer_release(move |device| unsafe {
                     device.destroy_descriptor_pool(pool, None)
                 });
@@ -127,12 +146,16 @@ impl GameRenderer {
             depth.as_ref(),
             stencil.as_ref(),
             set,
+            heap.as_ref(),
             mesh,
             shading_rate.as_ref(),
             &feedback,
         );
         if let Some(rate) = shading_rate {
             self.defer_release(move |device| rate.destroy(device));
+        }
+        if let Some(heap) = heap {
+            self.defer_buffer_recycle(super::super::buffer_pool::Kind::DescriptorHeap, heap.buffer);
         }
         self.defer_release(move |device| unsafe { device.destroy_descriptor_pool(pool, None) });
         result.map_err(|error| {

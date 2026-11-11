@@ -346,6 +346,7 @@ impl Executor {
             .collect();
         Ok(g::GraphicsPipelinePreparation {
             id,
+            native_shader_parts: true,
             shading_rate: state
                 .shading_rate
                 .native(super::shading_rate::shader_selected(

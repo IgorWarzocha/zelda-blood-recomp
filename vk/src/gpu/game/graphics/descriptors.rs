@@ -13,10 +13,11 @@ use ash::vk;
 
 /// Resolved once, before descriptor pool allocation or GPU command recording.
 pub(super) struct ResolvedDescriptors {
-    buffers: Vec<vk::DescriptorBufferInfo>,
-    images: Vec<vk::DescriptorImageInfo>,
-    buffer_keys: Vec<(u32, u32, vk::DescriptorType)>,
-    image_keys: Vec<(u32, u32, vk::DescriptorType)>,
+    pub(super) buffers: Vec<vk::DescriptorBufferInfo>,
+    pub(super) images: Vec<vk::DescriptorImageInfo>,
+    pub(super) buffer_keys: Vec<(u32, u32, vk::DescriptorType)>,
+    pub(super) image_keys: Vec<(u32, u32, vk::DescriptorType)>,
+    pub(super) image_sources: Vec<(Option<u64>, Option<u64>)>,
     sizes: Vec<vk::DescriptorPoolSize>,
 }
 

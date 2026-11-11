@@ -12,6 +12,7 @@ impl GameRenderer {
             buffer_keys,
             image_keys,
             sizes,
+            ..
         } = resolved;
         let device = &self.logical.device;
         let pool = unsafe {

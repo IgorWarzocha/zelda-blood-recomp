@@ -1,5 +1,5 @@
 mod copy;
-mod sampler;
+pub(super) mod sampler;
 mod transfer;
 mod view;
 use super::super::GameRenderer;
@@ -36,6 +36,7 @@ pub(super) struct View {
     pub usage: vk::ImageUsageFlags,
     /// base_layer addresses a Z slice, not a Vulkan array layer.
     pub depth_slice: bool,
+    pub heap: [Option<crate::gpu::descriptor_heap::Bytes>; 4],
 }
 impl Texture {
     pub(super) fn view_extent(&self, view: &View) -> vk::Extent3D {
@@ -432,7 +433,7 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let sampler = self.graphics.samplers.remove(&id).ok_or(Error::Missing)?;
-        self.defer_release(move |device| unsafe { device.destroy_sampler(sampler, None) });
+        self.defer_release(move |device| unsafe { device.destroy_sampler(sampler.handle, None) });
         Ok(())
     }
     pub fn destroy_texture_view(&mut self, id: u64) -> Result<(), Error> {
