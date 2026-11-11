@@ -1,7 +1,6 @@
-//! One independently allocated coherent GPU buffer per physical backing.
+//! Private native GPU storage per physical backing; CPU arenas are not GPU lifetime.
 use super::{Error, Executor, Range, Runtime};
 use std::sync::Arc;
-mod canonical;
 mod shadow;
 mod writeback;
 use shadow::Shadow;
@@ -45,13 +44,18 @@ impl Executor {
         self.buffer_alias_dependency(runtime, &[span], Some(span.serial))?;
         if !self.pools.contains_key(&span.serial) {
             let id = self.id()?;
-            let canonical = canonical::import(runtime, &mut self.gpu, id, span)?;
-            let source = Shadow::new(runtime, span, canonical)?;
-            if !canonical {
-                self.gpu
-                    .create_buffer(id, span.storage_size)
-                    .map_err(Error::Renderer)?;
-            }
+            // Native guest stores bypass admission hooks. Importing these
+            // mutable CPU pages lets later arena reuse change an earlier GPU
+            // producer/consumer after recording, even when readonly queued
+            // snapshots were invalidated in favour of that GPU owner. Keep
+            // the actual native owner independent; only checked canonical
+            // publication may merge its bytes back into guest memory.
+            let source = Shadow::new(runtime, span, false)?;
+            self.gpu
+                .create_buffer(id, span.storage_size)
+                .map_err(Error::Renderer)?;
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| eprintln!("nvn: EXPERIMENT isolated native GPU pool owners: mutable guest pages are not imported as live GPU storage; queued readonly CPU slices and ordered GPU buffers remain distinct, canonical publication still requires physical completion and fault verdicts; costs shadow uploads/readbacks"));
             self.gpu
                 .set_buffer_publication(id, source.clone())
                 .map_err(Error::Renderer)?;
