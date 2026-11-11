@@ -63,15 +63,6 @@ def memory_snapshot(pid):
 
 
 def key(w, down, log):
-    # Targeted Wayland key delivery does not grant keyboard focus. The game's
-    # normal input merge deliberately ignores background keyboard state.
-    if down:
-        focus = 'hl.dsp.focus({window="address:' + w["address"] + '"})'
-        result = subprocess.run(["hyprctl", "dispatch", focus], capture_output=True, text=True)
-        if result.returncode:
-            log.write(f"focus failed rc={result.returncode}: {result.stdout} {result.stderr}\n")
-            log.flush()
-            return False
     command = ('hl.dsp.send_key_state({mods="",key="e",state="' +
                ("down" if down else "up") + '",window="address:' + w["address"] + '"})')
     result = subprocess.run(["hyprctl", "dispatch", command], capture_output=True, text=True)
