@@ -69,14 +69,7 @@ impl TextureReadbackTicket {
         if !completed.covers(self.submitted) {
             return Err(Error::Phase);
         }
-        if self
-            .storage
-            .lifetime
-            .faulted
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Err(Error::Device);
-        }
+        self.storage.lifetime.check_device_faults()?;
         let buffer = self.storage.buffer.lock().map_err(|_| Error::Device)?;
         let buffer = buffer.as_ref().ok_or(Error::Missing)?;
         self.ranges

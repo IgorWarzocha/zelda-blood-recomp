@@ -19,6 +19,20 @@ pub(super) struct DeviceLifetime {
     pub(super) buffer_pool: Mutex<super::buffer_pool::BufferPool>,
 }
 impl DeviceLifetime {
+    pub(super) fn check_device_faults(&self) -> Result<(), Error> {
+        if let Some(monitor) = &self.logical.device_fault {
+            if let Err(error) = monitor.check(&self.logical.device) {
+                self.faulted.store(true, Ordering::Release);
+                return Err(error);
+            }
+        }
+        if self.faulted.load(Ordering::Acquire) {
+            Err(Error::Device)
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn new(
         loaded: Arc<Loaded>,
         logical: Arc<Logical>,
@@ -75,15 +89,17 @@ impl CompletionWaiter {
     pub fn poll(&self) -> Result<Option<Completed>, Error> {
         let owner = &self.lifetime;
         if owner.faulted.load(Ordering::Acquire) {
-            return Err(Error::Device);
+            return owner.check_device_faults().and(Err(Error::Device));
         }
         let value = owner
             .timeline
             .completed(&owner.logical.device)
             .map_err(|error| {
+                let error = owner.check_device_faults().err().unwrap_or(error);
                 owner.faulted.store(true, Ordering::Release);
                 error
             })?;
+        owner.check_device_faults()?;
         let value = value.min(owner.accepted.load(Ordering::Acquire));
         Ok((value != 0).then_some(Completed {
             owner: owner.owner,
@@ -104,6 +120,7 @@ impl CompletionWaiter {
             .timeline
             .wait_value(&owner.logical.device, submitted.value)
             .map_err(|error| {
+                let error = owner.check_device_faults().err().unwrap_or(error);
                 owner.faulted.store(true, Ordering::Release);
                 error
             })?;
@@ -277,7 +294,11 @@ impl GameRenderer {
         let result = self
             .timeline
             .completed(&self.logical.device)
-            .and_then(|value| self.retire_submissions(value));
+            .and_then(|value| {
+                self.lifetime.check_device_faults()?;
+                self.retire_submissions(value)
+            })
+            .map_err(|error| self.lifetime.check_device_faults().err().unwrap_or(error));
         if result.is_err() {
             self.lifetime
                 .faulted

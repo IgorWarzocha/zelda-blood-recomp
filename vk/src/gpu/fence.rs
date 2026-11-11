@@ -117,7 +117,11 @@ fn submit_fence(
     info = info.wait_semaphore_infos(&waits);
     unsafe { device.queue_submit2(queue, std::slice::from_ref(&info), fence) }.map_err(|result| {
         eprintln!("vk submit: {result:?}");
-        Error::Submit
+        if result == vk::Result::ERROR_DEVICE_LOST {
+            Error::DeviceLost
+        } else {
+            Error::Submit
+        }
     })
 }
 
@@ -128,5 +132,9 @@ fn sync_err(result: vk::Result) -> Error {
 
 fn fence_err(result: vk::Result) -> Error {
     eprintln!("vk fence: {result:?}");
-    Error::Fence
+    if result == vk::Result::ERROR_DEVICE_LOST {
+        Error::DeviceLost
+    } else {
+        Error::Fence
+    }
 }

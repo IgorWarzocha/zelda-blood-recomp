@@ -9,6 +9,7 @@ mod adapter;
 mod buffer;
 mod cooperative;
 mod descriptor_heap;
+mod device_fault;
 mod fence;
 mod game;
 mod instance;

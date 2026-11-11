@@ -60,9 +60,7 @@ impl BufferReadbackTicket {
             return Err(Error::Phase);
         }
         let owner = &self.storage.lifetime;
-        if owner.faulted.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(Error::Device);
-        }
+        owner.check_device_faults()?;
         let guard = self.storage.buffer.lock().map_err(|_| Error::Device)?;
         let buffer = guard.as_ref().ok_or(Error::Missing)?;
         facts.marker_observed = Some(buffer.with_mapped_bytes_range(

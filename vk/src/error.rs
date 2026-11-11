@@ -27,8 +27,12 @@ pub enum Error {
     Spin,
     /// A sample named an image this backend has not created.
     Missing,
-    /// No discrete RADV device is available.
+    /// A discrete RADV device is unavailable or already faulted.
     Device,
+    /// Vulkan reported device loss; outstanding GPU writes are not publishable.
+    DeviceLost,
+    /// A reported device fault, including driver-masked recovery/reset.
+    DeviceFault { flags: u32 },
     /// Device memory could not be allocated.
     Memory,
     /// A shader module could not be created.

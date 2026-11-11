@@ -92,9 +92,7 @@ impl SubmittedCounters {
         if !completed.covers(self.submitted) {
             return Err(Error::Phase);
         }
-        if self.recorded.lifetime.faulted.load(Ordering::Acquire) {
-            return Err(Error::Device);
-        }
+        self.recorded.lifetime.check_device_faults()?;
         let result = self.resolve_proven();
         if result.is_err() {
             self.recorded

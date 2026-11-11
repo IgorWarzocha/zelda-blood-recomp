@@ -20,6 +20,7 @@ pub(super) struct Logical {
     pub(super) buffer_int64_atomics: bool,
     pub(super) shared_int64_atomics: bool,
     pub(super) device: ash::Device,
+    pub(super) device_fault: Option<super::device_fault::Monitor>,
     pub(super) queue: vk::Queue,
     pub(super) family: u32,
     pub(super) pool: vk::CommandPool,
@@ -72,6 +73,25 @@ impl Logical {
         let has = |name: &std::ffi::CStr| {
             available.iter().any(|extension| unsafe { std::ffi::CStr::from_ptr(extension.extension_name.as_ptr()) } == name)
         };
+        let mut fault_features = super::device_fault::Features::default();
+        if has(super::device_fault::NAME) {
+            unsafe {
+                loaded.instance().get_physical_device_features2(
+                    adapter.physical,
+                    &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut fault_features),
+                );
+            }
+        }
+        let fault_reporting = fault_features.device_fault != 0;
+        let masked_fault_reporting = fault_reporting && fault_features.report_masked != 0;
+        let lost_on_masked = fault_reporting && fault_features.lost_on_masked != 0;
+        fault_features.vendor_binary = 0;
+        fault_features.p_next = std::ptr::null_mut();
+        if !masked_fault_reporting {
+            eprintln!(
+                "vk: masked device fault reports unavailable; reset detection is limited to Vulkan-reported device loss and existing result-integrity guards"
+            );
+        }
         let capture_request = super::pipeline_capture::Request::from_env()?;
         let mut capture_features =
             vk::PhysicalDevicePipelineExecutablePropertiesFeaturesKHR::default();
@@ -248,6 +268,9 @@ impl Logical {
             );
         }
         let mut extensions = vec![ash::khr::swapchain::NAME.as_ptr()];
+        if fault_reporting {
+            extensions.push(super::device_fault::NAME.as_ptr());
+        }
         if maintenance5_enabled && !native_graphics {
             extensions.push(ash::khr::maintenance5::NAME.as_ptr());
         }
@@ -413,6 +436,9 @@ impl Logical {
             .push_next(&mut draw_parameters)
             .push_next(&mut rendering)
             .push_next(&mut timeline);
+        if fault_reporting {
+            features = features.push_next(&mut fault_features);
+        }
         if capture_request.is_some() {
             features = features.push_next(&mut capture_features);
         }
@@ -490,6 +516,22 @@ impl Logical {
                 .create_device(adapter.physical, &info, None)
         }
         .map_err(open_err)?;
+        let device_fault = if fault_reporting {
+            match super::device_fault::Monitor::load(
+                loaded.instance(),
+                &device,
+                masked_fault_reporting,
+                lost_on_masked,
+            ) {
+                Ok(monitor) => Some(monitor),
+                Err(error) => {
+                    unsafe { device.destroy_device(None) };
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
         let queue = unsafe { device.get_device_queue(adapter.family, 0) };
         let pool = command_pool(&device, adapter.family)?;
         let swapchain = ash::khr::swapchain::Device::new(loaded.instance(), &device);
@@ -514,6 +556,7 @@ impl Logical {
         Ok(Self {
             limits: adapter.limits,
             core_features: supported,
+            device_fault,
             shader_float16: supported12.shader_float16 != 0,
             shader_int8: supported12.shader_int8 != 0,
             storage_buffer8: supported12.storage_buffer8_bit_access != 0,

@@ -1,0 +1,189 @@
+//! VK_KHR_device_fault revision 1 (extension 574), owned registry ABI.
+//! Masked driver recovery does not necessarily return VK_ERROR_DEVICE_LOST;
+//! written resources are undefined and cannot establish guest completion.
+use crate::Error;
+use ash::vk;
+use std::{
+    ffi::{c_char, c_void},
+    sync::Mutex,
+};
+
+pub(super) const NAME: &std::ffi::CStr = c"VK_KHR_device_fault";
+
+#[repr(C)]
+pub(super) struct Features {
+    s_type: vk::StructureType,
+    pub p_next: *mut c_void,
+    pub device_fault: vk::Bool32,
+    pub vendor_binary: vk::Bool32,
+    pub report_masked: vk::Bool32,
+    pub lost_on_masked: vk::Bool32,
+}
+impl Default for Features {
+    fn default() -> Self {
+        Self {
+            s_type: vk::StructureType::from_raw(1_000_573_000),
+            p_next: std::ptr::null_mut(),
+            device_fault: 0,
+            vendor_binary: 0,
+            report_masked: 0,
+            lost_on_masked: 0,
+        }
+    }
+}
+unsafe impl vk::TaggedStructure for Features {
+    const STRUCTURE_TYPE: vk::StructureType = vk::StructureType::from_raw(1_000_573_000);
+}
+unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for Features {}
+unsafe impl vk::ExtendsDeviceCreateInfo for Features {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct Address {
+    kind: i32,
+    address: u64,
+    precision: u64,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vendor {
+    description: [c_char; 256],
+    code: u64,
+    data: u64,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Report {
+    s_type: vk::StructureType,
+    p_next: *mut c_void,
+    flags: u32,
+    group: u64,
+    description: [c_char; 256],
+    fault_address: Address,
+    instruction_address: Address,
+    vendor: Vendor,
+}
+impl Default for Report {
+    fn default() -> Self {
+        Self {
+            s_type: vk::StructureType::from_raw(1_000_573_002),
+            p_next: std::ptr::null_mut(),
+            flags: 0,
+            group: 0,
+            description: [0; 256],
+            fault_address: Address::default(),
+            instruction_address: Address::default(),
+            vendor: Vendor {
+                description: [0; 256],
+                code: 0,
+                data: 0,
+            },
+        }
+    }
+}
+
+type GetReports = unsafe extern "system" fn(vk::Device, u64, *mut u32, *mut Report) -> vk::Result;
+
+pub(super) struct Monitor {
+    get_reports: GetReports,
+    // Reports are consumed exactly once. Keep the first cause sticky under
+    // the same lock so another completion thread cannot miss a consumed reset.
+    fault: Mutex<Option<Error>>,
+}
+impl Monitor {
+    pub(super) fn load(
+        instance: &ash::Instance,
+        device: &ash::Device,
+        masked: bool,
+        lost_on_masked: bool,
+    ) -> Result<Self, Error> {
+        let function = unsafe {
+            instance.get_device_proc_addr(device.handle(), c"vkGetDeviceFaultReportsKHR".as_ptr())
+        }
+        .ok_or(Error::Unsupported)?;
+        let get_reports =
+            unsafe { std::mem::transmute::<unsafe extern "system" fn(), GetReports>(function) };
+        eprintln!(
+            "vk: KHR device fault monitoring enabled masked_reports={masked} device_lost_on_masked={lost_on_masked}; nonblocking fault checks gate completion, publication and resource retirement"
+        );
+        Ok(Self {
+            get_reports,
+            fault: Mutex::new(None),
+        })
+    }
+
+    pub(super) fn check(&self, device: &ash::Device) -> Result<(), Error> {
+        let mut fault = self.fault.lock().map_err(|_| Error::Device)?;
+        if let Some(error) = *fault {
+            return Err(error);
+        }
+        let mut reports = [Report::default(); 4];
+        let mut count = reports.len() as u32;
+        let result =
+            unsafe { (self.get_reports)(device.handle(), 0, &mut count, reports.as_mut_ptr()) };
+        if result == vk::Result::TIMEOUT {
+            return Ok(());
+        }
+        if result != vk::Result::SUCCESS && result != vk::Result::INCOMPLETE {
+            eprintln!(
+                "vk: device fault report query failed: {result:?}; refusing completion/publication"
+            );
+            *fault = Some(Error::Device);
+            return Err(Error::Device);
+        }
+        if count == 0 {
+            if result == vk::Result::SUCCESS {
+                return Ok(());
+            }
+            eprintln!(
+                "vk: incomplete device fault report without entries; refusing completion/publication"
+            );
+            *fault = Some(Error::Device);
+            return Err(Error::Device);
+        }
+        let error = Error::DeviceFault {
+            flags: reports[0].flags,
+        };
+        *fault = Some(error);
+        for report in reports.iter().take((count as usize).min(reports.len())) {
+            eprintln!(
+                "vk: DEVICE FAULT masked={} device_lost={} watchdog_timeout={} flags={:#x} group={} description={}; GPU writes may be undefined, no completion/guest outputs will be published",
+                report.flags & 1 == 0,
+                report.flags & 1 != 0,
+                report.flags & 16 != 0,
+                report.flags,
+                report.group,
+                description(&report.description)
+            );
+            if report.flags & 2 != 0 {
+                eprintln!("vk: device fault address={:#x?}", report.fault_address);
+            }
+            if report.flags & 4 != 0 {
+                eprintln!(
+                    "vk: device fault instruction={:#x?}",
+                    report.instruction_address
+                );
+            }
+            if report.flags & 8 != 0 {
+                eprintln!(
+                    "vk: device fault vendor description={} code={:#x} data={:#x}",
+                    description(&report.vendor.description),
+                    report.vendor.code,
+                    report.vendor.data
+                );
+            }
+        }
+        if result == vk::Result::INCOMPLETE {
+            eprintln!(
+                "vk: additional device fault reports omitted after first fatal report (capture limit=4)"
+            );
+        }
+        Err(error)
+    }
+}
+
+fn description(chars: &[c_char; 256]) -> String {
+    let end = chars.iter().position(|&ch| ch == 0).unwrap_or(chars.len());
+    String::from_utf8_lossy(&chars[..end].iter().map(|&ch| ch as u8).collect::<Vec<_>>())
+        .into_owned()
+}

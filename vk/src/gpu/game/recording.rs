@@ -181,9 +181,7 @@ impl GameRenderer {
         acquire: Option<vk::Semaphore>,
         ready: Option<vk::Semaphore>,
     ) -> Result<Option<SubmittedBatch>, Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
+        self.lifetime.check_device_faults()?;
         let Some(recorded) = self.recorded() else {
             if self.submissions.recording.is_some() {
                 return Err(Error::Phase);
