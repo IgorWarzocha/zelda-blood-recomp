@@ -277,10 +277,38 @@ impl ShaderService {
         super::prewarm::run_with_progress(&self.shared, &mut progress)
     }
 
-    /// Release preparation compiler heaps before gameplay. Live misses lazily
-    /// restart the same bounded pool with the smaller runtime CPU budget.
+    /// Release preparation compiler heaps and redundant CPU source/artifact
+    /// copies. Returned modules are independently owned; checked disk artifacts
+    /// and native GPU objects remain available. Live requests reload on demand.
     pub fn finish_preparation(&mut self) {
         super::translate::stop_workers(&self.shared, false, false);
+        let (artifacts, sources, lowerer) = {
+            let mut state = self.guard();
+            let lowerer = state.lowerer.fork();
+            (
+                std::mem::take(&mut state.cache),
+                std::mem::take(&mut state.rebased_sources),
+                std::mem::replace(&mut state.lowerer, lowerer),
+            )
+        };
+        let spirv_bytes: usize = artifacts
+            .values()
+            .map(|entry| entry.shader.spirv.capacity() * std::mem::size_of::<u32>())
+            .sum();
+        let source_bytes: usize = sources
+            .values()
+            .map(|source| source.control.capacity() + source.code.capacity())
+            .sum();
+        if !artifacts.is_empty() || !sources.is_empty() {
+            eprintln!(
+                "shader: preparation CPU copies released artifacts={} spirv_bytes={spirv_bytes} rebased_sources={} source_bytes={source_bytes}; reflection also released, checked disk artifacts/native GPU objects retained",
+                artifacts.len(),
+                sources.len(),
+            );
+        }
+        // Drop potentially large owned vectors and the synchronous compiler
+        // outside the service mutex. Keep small use/variant identity indexes.
+        drop((artifacts, sources, lowerer));
     }
 
     /// Compile independent live stages together, preserving exact request order.
