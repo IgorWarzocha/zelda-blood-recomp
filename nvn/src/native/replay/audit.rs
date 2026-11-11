@@ -3,6 +3,7 @@
 mod executor;
 mod format;
 mod image_read;
+mod world;
 use super::Error;
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
@@ -31,6 +32,7 @@ pub(super) struct Audit {
     limit: usize,
     trigger: Option<PathBuf>,
     triggered: AtomicBool,
+    world: Option<world::World>,
 }
 
 impl Audit {
@@ -61,6 +63,7 @@ impl Audit {
                 ));
             }
         };
+        let world = world::World::from_env(trigger.is_some(), read_images)?;
         if (read_images || after_ms != 0 || trigger.is_some() || limit != LIMIT)
             && std::env::var_os("ZELDA_GPU_AUDIT_PATH").is_none()
         {
@@ -95,19 +98,22 @@ impl Audit {
             limit,
             trigger,
             triggered: AtomicBool::new(false),
+            world,
         };
         if let Some(file) = &mut audit.file {
-            writeln!(file,"gpu-audit-v2 max_records={limit} input_prefix_bytes={SAMPLE} after_ms={after_ms} trigger={:?} read_images={read_images} timing=cpu_wall_not_gpu_timestamp output=existing_readback_only input=opt_in_bound_sampled_views_not_dynamic_access_proof paired_compute_op=attempted_dispatch_ordinal",audit.trigger)
+            writeln!(file,"gpu-audit-v2 max_records={limit} input_prefix_bytes={SAMPLE} after_ms={after_ms} trigger={:?} read_images={read_images} world_boundary={} timing=cpu_wall_not_gpu_timestamp output=existing_readback_only_except_explicit_world_boundary input=opt_in_bound_sampled_views_not_dynamic_access_proof paired_compute_op=attempted_dispatch_ordinal",audit.trigger,audit.world.is_some())
                 .map_err(|error|Error::Unsupported(format!("GPU audit header write: {error}")))?;
         }
         Ok(audit)
     }
 
     pub(super) fn enabled(&self) -> bool {
-        self.file.is_some()
-            && self
-                .started
-                .is_some_and(|start| start.elapsed().as_millis() >= u128::from(self.after_ms))
+        self.file.is_some() && self.scene_enabled()
+    }
+
+    fn scene_enabled(&self) -> bool {
+        self.started
+            .is_some_and(|start| start.elapsed().as_millis() >= u128::from(self.after_ms))
             && self.trigger.as_ref().is_none_or(|path| {
                 self.triggered.load(Ordering::Relaxed)
                     || if path.is_file() {

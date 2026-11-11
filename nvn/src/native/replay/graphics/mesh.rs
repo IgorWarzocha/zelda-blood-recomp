@@ -107,6 +107,45 @@ impl Executor {
                 &written,
             )?;
             let scissor = self.device_scissor(&state, targets.area)?;
+            for stage in &shaders.stages {
+                self.audit_world_prepare_draw(
+                    runtime,
+                    pipeline,
+                    &stage.shader,
+                    &stage.control,
+                    &stage.code,
+                    targets
+                        .colors
+                        .first()
+                        .and_then(|c| c.view)
+                        .zip(targets.color_formats.first().copied()),
+                    targets.depth.map(|d| (d.view, targets.depth_format)),
+                )?;
+            }
+            self.audit_world_consumer(
+                runtime,
+                images.iter().filter(|image| {
+                    shaders.declared.iter().any(|b| {
+                        b.binding == image.binding
+                            && matches!(
+                                b.kind,
+                                v::DescriptorType::SAMPLED_IMAGE
+                                    | v::DescriptorType::COMBINED_IMAGE_SAMPLER
+                            )
+                    })
+                }),
+                targets.colors.iter().filter_map(|c| c.view),
+                || {
+                    format!(
+                        "mesh pipeline={pipeline} shaders={:?}",
+                        shaders
+                            .stages
+                            .iter()
+                            .map(|s| s.shader.cache_key)
+                            .collect::<Vec<_>>()
+                    )
+                },
+            )?;
             if !self.reported_draw {
                 eprintln!("nvn: first mesh draw submit pipeline={pipeline}, groups={groups}");
             }
@@ -139,6 +178,11 @@ impl Executor {
                     dispatch: g::MeshDispatch::Direct([groups, 1, 1]),
                 })
                 .map_err(Error::Renderer)?;
+            self.audit_world_drawn(
+                pipeline,
+                targets.colors.first().and_then(|c| c.view),
+                targets.depth.map(|d| d.view),
+            );
             self.retain_bindless();
             self.record_buffer_writes(runtime, &written)?;
             self.record_storage_fault_checks(runtime, &storage_faults)?;

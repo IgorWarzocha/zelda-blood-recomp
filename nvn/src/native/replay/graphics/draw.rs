@@ -363,7 +363,44 @@ impl Executor {
                     &stage.control,
                     &stage.code,
                 );
+                self.audit_world_prepare_draw(
+                    runtime,
+                    pipeline,
+                    &stage.shader,
+                    &stage.control,
+                    &stage.code,
+                    targets
+                        .colors
+                        .first()
+                        .and_then(|c| c.view)
+                        .zip(targets.color_formats.first().copied()),
+                    targets.depth.map(|d| (d.view, targets.depth_format)),
+                )?;
             }
+            self.audit_world_consumer(
+                runtime,
+                images.iter().filter(|image| {
+                    shaders.declared.iter().any(|b| {
+                        b.binding == image.binding
+                            && matches!(
+                                b.kind,
+                                v::DescriptorType::SAMPLED_IMAGE
+                                    | v::DescriptorType::COMBINED_IMAGE_SAMPLER
+                            )
+                    })
+                }),
+                targets.colors.iter().filter_map(|c| c.view),
+                || {
+                    format!(
+                        "graphics pipeline={pipeline} shaders={:?}",
+                        shaders
+                            .stages
+                            .iter()
+                            .map(|s| s.shader.cache_key)
+                            .collect::<Vec<_>>()
+                    )
+                },
+            )?;
             if !self.reported_draw {
                 eprintln!(
                     "nvn: first graphics draw submit pipeline={pipeline}, count={}, instances={}, indirect={indirect:?}",
@@ -402,6 +439,11 @@ impl Executor {
             self.audit
                 .phase(audit.and(physical), "draw-record", drawn.is_ok());
             drawn?;
+            self.audit_world_drawn(
+                pipeline,
+                targets.colors.first().and_then(|c| c.view),
+                targets.depth.map(|d| d.view),
+            );
             let readback = self.audit.readback_start();
             timing.mark(phase, "buffer-writeback");
             self.retain_bindless();

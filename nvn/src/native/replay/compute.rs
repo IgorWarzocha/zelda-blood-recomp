@@ -153,6 +153,25 @@ impl Executor {
             self.audit.bindings(&bindings, &images);
             self.audit_images(runtime, &images);
             self.audit_shader(runtime, serial, &shader, &stage.control, &stage.code);
+            self.audit_world_consumer(
+                runtime,
+                images.iter().filter(|image| {
+                    shader
+                        .textures
+                        .iter()
+                        .any(|r| u32::from(r.binding) == image.binding)
+                }),
+                images
+                    .iter()
+                    .filter(|image| {
+                        shader
+                            .images
+                            .iter()
+                            .any(|r| u32::from(r.binding) == image.binding)
+                    })
+                    .filter_map(|b| b.view),
+                || format!("compute pipeline={id} shader={:?}", shader.cache_key),
+            )?;
             self.audit_compute_image_inputs(runtime, serial, &shader, &images)?;
             if !self.reported_dispatch {
                 eprintln!(
