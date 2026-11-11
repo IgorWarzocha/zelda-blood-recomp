@@ -20,7 +20,10 @@ mod sha256;
 mod types;
 
 pub use service::benchmark;
-pub use service::{AsyncLookup, ServiceCounts, ServiceError, ServicePaths, ShaderService};
+pub use service::{
+    ArchivePreparation, ArchivePreparationStats, AsyncLookup, ServiceCounts, ServiceError,
+    ServicePaths, ShaderService,
+};
 pub use types::{
     AnswerError, Answers, C0_ROOT_TABLES, C0_ROOT_WORDS, C0Layout, CONTROL_BYTES, CacheKey,
     FRAG_OUT_SLOTS, GEOMETRY_PASSTHROUGH_VERSION, GEOMETRY_VERSION, GeometryContract,

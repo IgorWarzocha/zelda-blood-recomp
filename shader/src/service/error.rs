@@ -22,6 +22,8 @@ pub enum ServiceError {
     TranslatorUnavailable,
     /// The translator rejected the program, or this key already failed.
     TranslationFailed(String),
+    /// Valid archive source whose translation needs actual binding/material facts.
+    RuntimeSpecializationRequired(String),
     /// Translator output or a cached pair did not match the request.
     MalformedOutput,
     /// A cached shader's stage or geometry contract does not match this request.

@@ -435,7 +435,8 @@ pub struct TranslatedShader {
     pub cache_key: CacheKey,
     pub input_id: InputId,
     /// Exact captured full-source/Answers recipe for this request, not the
-    /// cached artifact's first caller. Zero is only an unattached cache parse.
+    /// cached artifact's first caller. Zero is an unattached cache parse or an
+    /// archive-only source admission with no encountered full-binding recipe.
     pub source_variant: [u8; 32],
     pub stage: Stage,
     pub spirv: Vec<u32>,

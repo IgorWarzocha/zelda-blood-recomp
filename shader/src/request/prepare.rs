@@ -106,6 +106,7 @@ pub(crate) fn prepare(
     };
     Ok((
         Prepared {
+            source_only: false,
             stage,
             stage_name,
             length,

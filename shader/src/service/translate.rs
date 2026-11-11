@@ -80,6 +80,11 @@ pub(crate) fn translate(
     if !reply.starts_with("ok ") {
         let _ = fs::remove_file(pair_path(&state.cache_dir, &key, "spv"));
         let _ = fs::remove_file(pair_path(&state.cache_dir, &key, "res.json"));
+        if prepared.source_only {
+            if let Some((_, fact)) = reply.split_once("RuntimeSpecializationRequiredException: ") {
+                return Err(ServiceError::RuntimeSpecializationRequired(fact.to_owned()));
+            }
+        }
         return Err(fail_key(state, key, ServiceError::TranslationFailed(reply)));
     }
     let Some(mut entry) = read_pair(state, &key, prepared.input_id, reflect_flags(prepared)) else {
@@ -87,6 +92,15 @@ pub(crate) fn translate(
     };
     if !entry_matches(&entry, prepared) {
         return Err(fail_key(state, key, ServiceError::MalformedOutput));
+    }
+    if prepared.source_only
+        && (entry.use_mask.slots != 0 || entry.use_mask.attrs != 0 || entry.use_mask.fouts != 0)
+    {
+        let _ = fs::remove_file(pair_path(&state.cache_dir, &key, "spv"));
+        let _ = fs::remove_file(pair_path(&state.cache_dir, &key, "res.json"));
+        return Err(ServiceError::RuntimeSpecializationRequired(
+            "compiler output retains binding-dependent answer fields".into(),
+        ));
     }
     if !prepared.final_key {
         let mask = entry.use_mask;
@@ -104,15 +118,20 @@ pub(crate) fn translate(
         entry.shader.cache_key = final_key;
         entry.shader.input_id = input;
     }
-    store_input(
-        state,
-        &entry.shader.input_id,
-        control,
-        code,
-        c1,
-        answers,
-        prepared,
-    )?;
+    if !prepared.source_only {
+        // Archive-only artifacts have no encountered full-binding recipe.
+        // Their checked source admission is separate from captured .in/variants,
+        // so the captured warmup cannot grow an unbounded all-asset SPIR-V Vec.
+        store_input(
+            state,
+            &entry.shader.input_id,
+            control,
+            code,
+            c1,
+            answers,
+            prepared,
+        )?;
+    }
     state.translated += 1;
     eprintln!(
         "shader: SPIR-V validated key={hex} words={} elapsed_ms={}",
@@ -183,12 +202,14 @@ fn worker(shared: Arc<Shared>, epoch: u64, mut compiler: State) {
                 // Learn once, then expose independent specializations of the
                 // same code too. Original completion tickets stay immutable.
                 if state.queue.iter().any(|job| {
-                    !job.prepared.final_key && state.uses.contains_key(&job.prepared.code_hash)
+                    !job.prepared.source_only
+                        && !job.prepared.final_key
+                        && state.uses.contains_key(&job.prepared.code_hash)
                 }) {
                     let masks = state.uses.clone();
                     let identity = state.identity;
                     for job in &mut state.queue {
-                        if !job.prepared.final_key {
+                        if !job.prepared.source_only && !job.prepared.final_key {
                             if let Some(mask) = masks.get(&job.prepared.code_hash) {
                                 job.prepared.input_id = identity::input_id(
                                     &job.prepared.code_hash,
@@ -215,7 +236,14 @@ fn worker(shared: Arc<Shared>, epoch: u64, mut compiler: State) {
                         state.learning_codes.insert(job.prepared.code_hash);
                     }
                     state.active_jobs.insert(job.prepared.key);
-                    compiler.uses.clone_from(&state.uses);
+                    // A worker resolves this code only. Copying the complete
+                    // all-world use map per job turns source preparation quadratic.
+                    compiler.uses.clear();
+                    if !job.prepared.source_only {
+                        if let Some(mask) = state.uses.get(&job.prepared.code_hash) {
+                            compiler.uses.insert(job.prepared.code_hash, *mask);
+                        }
+                    }
                     break job;
                 }
                 state = shared
@@ -237,7 +265,18 @@ fn worker(shared: Arc<Shared>, epoch: u64, mut compiler: State) {
         // request-local persistence happen WITHOUT the service's global mutex.
         // Re-resolve after earlier same-code jobs may have learned a use mask.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            super::resolve::resolve(&mut compiler, &request)
+            if job.prepared.source_only {
+                translate(
+                    &mut compiler,
+                    &job.prepared,
+                    request.control,
+                    request.code,
+                    request.c1,
+                    request.answers,
+                )
+            } else {
+                super::resolve::resolve(&mut compiler, &request)
+            }
         }))
         .unwrap_or_else(|_| {
             Err(ServiceError::TranslationFailed(
@@ -257,6 +296,30 @@ fn worker(shared: Arc<Shared>, epoch: u64, mut compiler: State) {
         state.active_jobs.remove(&key);
         if state.worker_epoch == epoch && !state.shutdown {
             state.merge_compiler(&mut compiler);
+            if job.prepared.source_only {
+                let result = match outcome {
+                    Ok(outcome) => {
+                        let shader = outcome.shader();
+                        super::archive::ArchiveResult::Ready {
+                            key: shader.cache_key,
+                            input: shader.input_id,
+                        }
+                    }
+                    Err(ServiceError::RuntimeSpecializationRequired(fact)) => {
+                        super::archive::ArchiveResult::Deferred(fact)
+                    }
+                    Err(
+                        error @ (ServiceError::TranslationFailed(_) | ServiceError::BadProgram(_)),
+                    ) => super::archive::ArchiveResult::Unsupported(format!("{error:?}")),
+                    Err(error) => super::archive::ArchiveResult::Failed(error),
+                };
+                state.failed.remove(&key);
+                state.waits.remove(&ticket);
+                state.archive_results.insert(ticket, result);
+                shared.done.notify_all();
+                shared.work.notify_all();
+                continue;
+            }
             match outcome {
                 Ok(_) => {
                     state.waits.remove(&ticket);

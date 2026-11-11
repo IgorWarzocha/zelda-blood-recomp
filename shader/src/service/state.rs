@@ -61,6 +61,7 @@ pub(crate) struct State {
     pub busy_codes: HashMap<[u8; 32], usize>,
     pub learning_codes: HashSet<[u8; 32]>,
     pub active_jobs: HashSet<CacheKey>,
+    pub archive_results: HashMap<CacheKey, super::archive::ArchiveResult>,
     pub preparing: bool,
     pub shutdown: bool,
 }
@@ -97,6 +98,7 @@ impl State {
             busy_codes: HashMap::new(),
             learning_codes: HashSet::new(),
             active_jobs: HashSet::new(),
+            archive_results: HashMap::new(),
             preparing: false,
             shutdown: false,
         }

@@ -9,6 +9,9 @@ use crate::{HostCaps, ShaderRequest, SubgroupSizes, TranslatedShader};
 
 /// CLI entry used by `captured-preparation`. Cache must not already exist.
 pub fn run(args: &[String]) -> Result<(), String> {
+    if args.first().is_some_and(|mode| mode == "archives") {
+        return archive_run(&args[1..]);
+    }
     if args.len() != 14 && !(args.len() == 15 && args[14] == "--current-native") {
         return Err("usage: captured-preparation serial|parallel startup|runtime CAPTURE_ROOT NEW_CACHE TRANSLATOR PHYSICAL_STORAGE FLOAT64 STORAGE_ALIGN SUBGROUP GATHER_BITS GEOMETRY_SUBGROUP MATRIX_SHARED MAX_REQUESTS cold|disk|memory [--current-native]; booleans are 0|1; geometry 0 means unset; MAX_REQUESTS=0 selects all; --current-native requires exact native-source provenance/originals".into());
     }
@@ -174,6 +177,77 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "PASS"
         }
     );
+    Ok(())
+}
+
+/// Offline source preparation using the production pull API and actual inventory.
+/// A batch limit is only for bounded inspection, never normal readiness coverage.
+fn archive_run(args: &[String]) -> Result<(), String> {
+    if args.len() != 11 {
+        return Err("usage: captured-preparation archives NATIVE_SOURCE_ROOT CACHE TRANSLATOR PHYSICAL_STORAGE FLOAT64 STORAGE_ALIGN SUBGROUP GATHER_BITS GEOMETRY_SUBGROUP MATRIX_SHARED MAX_BATCHES; supply actual device facts; MAX_BATCHES=0 prepares the whole inventory, nonzero is explicitly partial inspection".into());
+    }
+    let number = |at: usize| args[at].parse::<u32>().map_err(|e| e.to_string());
+    let boolean = |at| match number(at)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err("boolean must be 0|1".to_owned()),
+    };
+    let matrix = number(9)?;
+    let mut service = ShaderService::open(ServicePaths {
+        translator: PathBuf::from(&args[2]),
+        cache_dir: PathBuf::from(&args[1]),
+        identity: None,
+    });
+    service.set_host(HostCaps {
+        physical_storage: boolean(3)?,
+        float64: boolean(4)?,
+        storage_align: number(5)?,
+        subgroup: SubgroupSizes {
+            vertex: number(6)?,
+            fragment: number(6)?,
+            compute: if matrix == 0 { number(6)? } else { 32 },
+        },
+        gather_bits: number(7)?,
+    });
+    let geometry = number(8)?;
+    if geometry != 0 {
+        service.set_geometry_host(geometry);
+    }
+    service.set_matrix_host(matrix);
+    let mut plan = service
+        .archive_preparation(std::path::Path::new(&args[0]))
+        .map_err(|e| format!("{e:?}"))?;
+    let limit = number(10)? as usize;
+    let mut batches = 0;
+    while let Some(shaders) = service
+        .prepare_archive_batch(&mut plan, |_, _| Ok(()))
+        .map_err(|e| format!("{e:?}"))?
+    {
+        batches += 1;
+        for shader in shaders {
+            println!(
+                "archive_source stage={:?} input={:?} key={:?} words={} source_only=true native_pipeline=NOT_PREPARED",
+                shader.stage,
+                shader.input_id,
+                shader.cache_key,
+                shader.spirv.len()
+            );
+        }
+        service.finish_preparation();
+        if limit != 0 && batches == limit {
+            break;
+        }
+    }
+    let stats = plan.stats();
+    println!(
+        "archive_source_summary stats={stats:?} coverage={} native_pipeline=NOT_PREPARED",
+        if stats.completed == stats.total {
+            "whole-inventory-classified"
+        } else {
+            "PARTIAL-INSPECTION"
+        }
+    );
+    service.finish_preparation();
     Ok(())
 }
 

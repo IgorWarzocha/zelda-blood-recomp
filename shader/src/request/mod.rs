@@ -34,6 +34,7 @@ pub(crate) struct HostState {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Prepared {
+    pub source_only: bool,
     pub stage: Stage,
     pub stage_name: &'static str,
     pub length: u32,

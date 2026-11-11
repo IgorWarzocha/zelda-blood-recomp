@@ -47,6 +47,7 @@ static class SwshXlate
         public int StorageFaultBinding { get; private set; } = -1;
         public int StorageCandidatesVersion { get; }
         public MeshShaderInfo Mesh { get; }
+        bool ArchiveStatic => _job["archive_static"]?.GetValue<bool>() == true;
         public MeshShaderInfo QueryMeshShaderInfo() => Mesh;
         public int GeometryVersion { get; }
         public string GeometryInputName { get; }
@@ -246,6 +247,7 @@ static class SwshXlate
         }
         public SamplerType QuerySamplerType(int handle, int cbufSlot = -1)
         {
+            if (ArchiveStatic) throw new RuntimeSpecializationRequiredException($"sampled texture shape at handle {handle:X}, cbuf {cbufSlot}");
             int slot = TexSlot(handle, cbufSlot);
             if (slot >= 0) TexQueried.Add(slot);
             string t = slot >= 0 ? Get("tex", slot) ?? Get("img", slot) : null;
@@ -264,6 +266,7 @@ static class SwshXlate
         // R32* are representative formats, not requests to reinterpret the bound view's texel layout.
         public TextureFormat QuerySampledTextureFormat(int handle, int cbufSlot = -1)
         {
+            if (ArchiveStatic) throw new RuntimeSpecializationRequiredException($"sampled texture numeric type at handle {handle:X}, cbuf {cbufSlot}");
             int slot = TexSlot(handle, cbufSlot);
             if (slot >= 0) TexQueried.Add(slot);
             string f = _job["tex"] is JsonObject t && slot >= 0 && t[slot.ToString()] is JsonObject o ? (string)o["fmt"] : null;
@@ -274,6 +277,7 @@ static class SwshXlate
         }
         public TextureFormat QueryTextureFormat(int handle, int cbufSlot = -1)
         {
+            if (ArchiveStatic) throw new RuntimeSpecializationRequiredException($"storage image format at handle {handle:X}, cbuf {cbufSlot}");
             int slot = TexSlot(handle, cbufSlot);
             if (slot >= 0) ImgQueried.Add(slot);
             string f = _job["img"] is JsonObject t && slot >= 0 && t[slot.ToString()] is JsonObject o ? (string)o["fmt"] : null;
@@ -298,7 +302,8 @@ static class SwshXlate
             bool earlyZ = _job["early_fragment_tests"] is JsonValue ez && ez.TryGetValue<bool>(out bool eb) && eb;
             return new GpuGraphicsState(earlyZ, GeometryInput, false, TessPatchType.Triangles, TessSpacing.EqualSpacing,
                 false, false, false, depthMinusW, false, 1f, AlphaTestOp.Always, 0f, attr, false, fout, false,
-                false /* 不做 Y 取反 | no Y flip */, true /* 原点左上 | origin upper-left */, false);
+                false /* 不做 Y 取反 | no Y flip */, true /* 原点左上 | origin upper-left */, false,
+                archiveUnresolvedIo: ArchiveStatic);
         }
         public bool QueryHostSupportsDepthClipControl() => true;
         public bool QueryHostSupportsGeometryShaderPassthrough() => false;

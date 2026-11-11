@@ -4,6 +4,7 @@
 //! shader or asks `totk_xlate --serve` to translate it.
 
 mod api;
+mod archive;
 pub mod benchmark;
 mod error;
 mod fail;
@@ -21,4 +22,5 @@ mod translate;
 mod variants;
 
 pub use api::ShaderService;
+pub use archive::{ArchivePreparation, ArchivePreparationStats};
 pub use error::{AsyncLookup, ServiceCounts, ServiceError, ServicePaths};

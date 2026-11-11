@@ -33,6 +33,11 @@ pub(crate) fn translation_line(
         out.push_str(&format!("{byte:02x}"));
     }
     out.push('"');
+    if prepared.source_only {
+        // Unprovided binding answers remain unknown; the compiler must defer
+        // on any actual query, never accept its ordinary runtime defaults.
+        out.push_str(",\"archive_static\":true");
+    }
     if magic_at(control, 0x858, b"DKRBANK1") {
         out.push_str(&format!(
             ",\"native_register_banks\":true,\"storage_candidates_version\":{STORAGE_CANDIDATES_VERSION},\"native_bindless_version\":10"
