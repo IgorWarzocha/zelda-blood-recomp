@@ -75,6 +75,10 @@ serves that goal; local correctness or benchmark wins are not game acceptance.
 - Sub-agents must inherit the parent model with Fast off. Do not request
   grok-4.7-high-fast or another Fast variant.
 - Delegate distinct implementation scopes in parallel, then let the batch finish.
+- Keep area ownership split across CPU/recompiler, kernel/scheduling, shader
+  compiler, NVN/resources and Vulkan/presentation. Activate owners for concrete
+  work. Delegate audio to a dedicated sixth owner when needed; the integrating
+  agent does not implement audio changes.
   Owners may build and benchmark their frozen modules. Do not overlap edits or
   builds against moving dependencies. End the turn while agents work, then
   integrate and validate the completed batch.
