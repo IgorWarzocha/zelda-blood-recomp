@@ -3,6 +3,7 @@ use super::*;
 mod complete;
 mod progress;
 mod record;
+mod tiled;
 pub(super) use progress::CanonicalProgress;
 
 #[derive(Default)]
@@ -12,8 +13,16 @@ pub(super) struct Canonical {
     pub bytes: Vec<u8>,
 }
 
-pub(in crate::native) type ImageWriteback = Writeback<g::TextureReadbackTicket>;
-pub(in crate::native) type RecordedImageWriteback = Writeback<g::RecordedTextureReadback>;
+pub(in crate::native) enum RecordedTicket {
+    Linear(g::RecordedTextureReadback),
+    Tiled(vk::RecordedBufferReadback),
+}
+pub(in crate::native) enum Ticket {
+    Linear(g::TextureReadbackTicket),
+    Tiled(vk::BufferReadbackTicket),
+}
+pub(in crate::native) type ImageWriteback = Writeback<Ticket>;
+pub(in crate::native) type RecordedImageWriteback = Writeback<RecordedTicket>;
 pub(in crate::native) struct Writeback<T> {
     _texture_lease: crate::texture_lifetime::Leases,
     ticket: T,

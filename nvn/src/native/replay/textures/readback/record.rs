@@ -117,6 +117,9 @@ impl Executor {
         let written_ranges = self.coverage_for_subresources(serial, description, &specs)?;
         let subresources: std::collections::BTreeSet<_> = specs.keys().copied().collect();
         let gpu = self.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let gpu_id = gpu.id;
+        let shadow = gpu.shadow.clone();
+        let progress = gpu.progress.clone();
         let aspects = if info.depth && info.stencil {
             vec![v::ImageAspectFlags::DEPTH, v::ImageAspectFlags::STENCIL]
         } else if info.depth {
@@ -137,12 +140,28 @@ impl Executor {
                 })
             })
             .collect();
-        let ticket = self
-            .gpu
-            .record_texture_readbacks(&requests)
-            .map_err(Error::Renderer)?;
-        let shadow = gpu.shadow.clone();
-        let progress = gpu.progress.clone();
+        let native_tiled = !self.audit.enabled()
+            && !info.depth && !info.stencil && !info.expand_rgb
+            && info.conversion == layout::Conversion::None
+            && !(0x79..=0x94).contains(&description.format)
+            // Vulkan's guaranteed storage range, not a device-specific guess.
+            && allocation.size <= 128 * 1024 * 1024;
+        let ticket = if native_tiled {
+            RecordedTicket::Tiled(self.record_tiled_image(
+                serial,
+                description,
+                allocation.size,
+                &subresources,
+            )?)
+        } else {
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| eprintln!("nvn: image canonical CPU retile fallback: converted/depth/ASTC, oversized storage, or image auditing"));
+            RecordedTicket::Linear(
+                self.gpu
+                    .record_texture_readbacks(&requests)
+                    .map_err(Error::Renderer)?,
+            )
+        };
         let generation = progress.next(written_ranges.clone())?;
         Ok(Writeback {
             _texture_lease: runtime.texture_owners.lease([serial]),
@@ -157,7 +176,7 @@ impl Executor {
             subresources,
             storage: texture.storage,
             serial,
-            gpu: gpu.id,
+            gpu: gpu_id,
             retained_bytes: allocation.size.saturating_mul(2),
         })
     }

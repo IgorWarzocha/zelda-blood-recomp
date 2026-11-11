@@ -8,7 +8,16 @@ impl RecordedImageWriteback {
         self,
         batch: vk::SubmittedBatch,
     ) -> Result<ImageWriteback, Error> {
-        let ticket = batch.bind_readback(self.ticket).map_err(Error::Renderer)?;
+        let ticket = match self.ticket {
+            RecordedTicket::Linear(ticket) => {
+                Ticket::Linear(batch.bind_readback(ticket).map_err(Error::Renderer)?)
+            }
+            RecordedTicket::Tiled(ticket) => Ticket::Tiled(
+                batch
+                    .bind_buffer_readback(ticket)
+                    .map_err(Error::Renderer)?,
+            ),
+        };
         Ok(Writeback {
             ticket,
             _texture_lease: self._texture_lease,
@@ -33,7 +42,10 @@ impl ImageWriteback {
         self.retained_bytes
     }
     pub(in crate::native) fn submitted(&self) -> vk::Submitted {
-        self.ticket.submitted()
+        match &self.ticket {
+            Ticket::Linear(ticket) => ticket.submitted(),
+            Ticket::Tiled(ticket) => ticket.submitted(),
+        }
     }
     pub(in crate::native) fn apply(
         &self,
@@ -53,12 +65,31 @@ impl ImageWriteback {
             self.progress.validate(self.generation)?;
             state.bytes.clone()
         };
-        let mut downloaded = self
-            .ticket
-            .read(completed)
-            .map_err(Error::Renderer)?
-            .into_iter();
         let mut storage = expected.clone();
+        let ticket = match &self.ticket {
+            Ticket::Linear(ticket) => ticket,
+            Ticket::Tiled(ticket) => {
+                ticket
+                    .with_ranges(completed, |ranges| -> Result<(), Error> {
+                        let [bytes] = ranges else {
+                            return Err(Error::Argument);
+                        };
+                        if bytes.len() != storage.len() {
+                            return Err(Error::Argument);
+                        }
+                        // Raw scratch contains complete selected mip/layers, but
+                        // only declared texels become canonical. Never publish its
+                        // zero padding or unwritten slices over independent CPU bytes.
+                        for range in self.written_ranges.iter() {
+                            storage[range.clone()].copy_from_slice(&bytes[range.clone()]);
+                        }
+                        Ok(())
+                    })
+                    .map_err(Error::Renderer)??;
+                return self.publish(runtime, &expected, storage);
+            }
+        };
+        let mut downloaded = ticket.read(completed).map_err(Error::Renderer)?.into_iter();
         let description = self.description;
         let info = self.info;
         let started = audit.as_deref().and_then(|a| a.readback_start());
@@ -132,9 +163,13 @@ impl ImageWriteback {
         if downloaded.next().is_some() {
             return Err(Error::Argument);
         }
+        self.publish(runtime, &expected, storage)
+    }
+
+    fn publish(&self, runtime: &Runtime, expected: &[u8], storage: Vec<u8>) -> Result<(), Error> {
         let mut state = self.shadow.lock().map_err(|_| Error::Argument)?;
         self.progress.validate(self.generation)?;
-        if state.bytes != expected {
+        if state.bytes.as_slice() != expected {
             return Err(Error::Argument);
         }
         runtime.gpu_write_ranges_if_unchanged(
