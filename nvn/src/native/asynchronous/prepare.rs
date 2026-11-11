@@ -155,6 +155,7 @@ impl Runtime {
             .copied()
             .unwrap_or([None; 8]);
         let mut storage_ranges = Vec::new();
+        let mut fixed_ranges = Vec::new();
         let mut vertex_inputs = self
             .asynchronous
             .vertex_inputs
@@ -162,7 +163,7 @@ impl Runtime {
             .cloned()
             .unwrap_or_default();
         for c in &p.commands {
-            vertex_inputs.record(self, c, &mut storage_ranges)?;
+            vertex_inputs.record(c, &mut fixed_ranges)?;
             if let Body::BindProgram(binding) = c {
                 self.capture_program_binding(&mut programs, binding)?;
             }
@@ -191,7 +192,9 @@ impl Runtime {
         }
         storage_ranges.sort_unstable_by_key(|r| (r.address, r.size));
         storage_ranges.dedup_by_key(|r| (r.address, r.size));
-        let packet = self.capture_uniforms(ranges, storage_ranges)?;
+        fixed_ranges.sort_unstable_by_key(|r| (r.address, r.size));
+        fixed_ranges.dedup_by_key(|r| (r.address, r.size));
+        let packet = self.capture_uniforms(ranges, storage_ranges, fixed_ranges)?;
         self.asynchronous.bindings.insert(p.queue, bindings);
         self.asynchronous.storage_bindings.insert(p.queue, storage);
         self.asynchronous.program_bindings.insert(p.queue, programs);

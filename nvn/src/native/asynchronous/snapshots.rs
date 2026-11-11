@@ -87,7 +87,7 @@ impl Packet {
         let n = MISSING.fetch_add(1, Ordering::Relaxed) + 1;
         if n.is_power_of_two() {
             eprintln!(
-                "nvn: queued storage candidate absent count={n} address={:#x} size={:#x}; retained failure defers to actual resource selection, guarded alternatives still require an executed GPU fault: {error:?}",
+                "nvn: queued buffer candidate unavailable count={n} address={:#x} size={:#x}; retained failure defers to actual resource selection, guarded alternatives still require an executed GPU fault: {error:?}",
                 range.address, range.size
             );
         }

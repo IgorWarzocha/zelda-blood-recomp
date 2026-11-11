@@ -276,6 +276,11 @@ impl Executor {
                         .ok_or(Error::Argument)?
                 };
                 let (buffer, offset, size) = if stride == 1 && !self.gpu.supports_uint8_indices() {
+                    if let Some(error) =
+                        runtime.captured_storage_failure(Range { address, size })?
+                    {
+                        return Err(error.context("queued UINT8 index input before widening"));
+                    }
                     ty = v::IndexType::UINT16;
                     self.materialize_texture_address(runtime, address, size)?;
                     let bytes = runtime.uniform_read(

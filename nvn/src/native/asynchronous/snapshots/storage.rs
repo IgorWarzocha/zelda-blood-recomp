@@ -36,6 +36,14 @@ pub(super) fn missing_memory(error: &Error) -> bool {
     }
 }
 
+pub(super) fn unavailable_fixed_input(error: &Error) -> bool {
+    match error {
+        Error::Memory { .. } | Error::Argument => true,
+        Error::Context { source, .. } => unavailable_fixed_input(source),
+        _ => false,
+    }
+}
+
 impl Runtime {
     /// An absent candidate may be an unused binding or shader alternative.
     /// Retain its queue-time failure for real use, including later remapping.
@@ -52,7 +60,8 @@ impl Runtime {
             return Ok(None);
         };
         Ok(packet.missing_storage.iter().find_map(|(missing, error)| {
-            (missing.address == range.address && (range.size == 0 || missing.size == range.size))
+            (missing.address == range.address
+                && (range.size == 0 || missing.size == 0 || missing.size == range.size))
                 .then(|| error.clone())
         }))
     }

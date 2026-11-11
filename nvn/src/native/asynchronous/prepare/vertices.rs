@@ -27,12 +27,7 @@ fn index_stride(kind: i32) -> Result<u64, Error> {
 }
 
 impl VertexInputs {
-    pub(super) fn record(
-        &mut self,
-        runtime: &Runtime,
-        command: &Body,
-        ranges: &mut Vec<Range>,
-    ) -> Result<(), Error> {
+    pub(super) fn record(&mut self, command: &Body, ranges: &mut Vec<Range>) -> Result<(), Error> {
         match command {
             Body::BindVattr(bind) => {
                 let selected = slots(bind.first, bind.count)?;
@@ -62,12 +57,12 @@ impl VertexInputs {
             }
             Body::DrawIdxInd(draw) => {
                 index_stride(draw.index_type)?;
-                // Counts stay GPU-owned. Capture the same mapped tail which
-                // the native indirect index binding can actually consume.
-                let span = runtime.gpu_contiguous(draw.index_buffer.value())?;
+                // Counts stay GPU-owned. The typed capture boundary resolves
+                // this mapped tail or retains its exact mapping failure for
+                // the actual native index consumer, not unrelated streams.
                 ranges.push(Range {
                     address: draw.index_buffer.value(),
-                    size: span.size,
+                    size: 0,
                 });
             }
             _ => return Ok(()),
@@ -83,7 +78,7 @@ impl VertexInputs {
             }
             let stream = (attribute >> 27) as usize;
             let range = *self.buffers.get(stream).ok_or(Error::Argument)?;
-            if streams & (1 << stream) == 0 && range.address != 0 && range.size != 0 {
+            if streams & (1 << stream) == 0 && range.address != 0 {
                 ranges.push(range);
             }
             streams |= 1 << stream;
