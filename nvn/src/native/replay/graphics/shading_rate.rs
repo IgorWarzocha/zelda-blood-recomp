@@ -85,16 +85,107 @@ impl State {
                 ));
             }
         }
-        Err(Error::Unsupported(format!(
-            "NVN shading-rate palettes cannot be factored exactly into native KHR primitive/image MIN or MAX: {:016x?}",
-            self.palettes
-        )))
+        // Nonseparable palettes still admit useful coverage-preserving native
+        // approximations. MAX(row minima, column minima) is always finer. Also
+        // try each actual row as a MIN image factor, then choose the largest
+        // safe primitive factors and grow the image factor under those limits.
+        // This bounded 16-row search is not exact invocation emulation.
+        let mut primitive = [10; 16];
+        let mut attachment = primitive;
+        for r in 0..16 {
+            for c in 0..16 {
+                primitive[r] = combine(primitive[r], table[r][c], true);
+                attachment[c] = combine(attachment[c], table[r][c], true);
+            }
+        }
+        let mut best = (primitive, attachment, false);
+        let mut best_score = score(&table, &best)?;
+        for anchor in table {
+            let primitive = std::array::from_fn(|r| safe_factor(anchor.into_iter().zip(table[r])));
+            let attachment = std::array::from_fn(|c| {
+                safe_factor(primitive.into_iter().zip(table.map(|row| row[c])))
+            });
+            let candidate = (primitive, attachment, true);
+            let candidate_score = score(&table, &candidate)?;
+            if candidate_score > best_score {
+                best = candidate;
+                best_score = candidate_score;
+            }
+        }
+        let (primitive, attachment, minimum) = best;
+        let mut refined = 0;
+        let mut coarse = 0;
+        let mut extra = 1;
+        for r in 0..16 {
+            for c in 0..16 {
+                let native = combine(primitive[r], attachment[c], minimum);
+                refined += usize::from(native != table[r][c]);
+                coarse += usize::from(native != 0);
+                extra = extra.max(area(table[r][c]) / area(native));
+            }
+        }
+        static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!(
+                "nvn.shading_rate_fallback: nonseparable palettes use conservative finer native {} factors; first_table refined_entries={refined}/256 coarse_entries={coarse}/256 fragment_invocations_up_to={extra}x before device-rate refinement; all coverage retained, invocation frequency/derivatives/interpolation/side effects may differ; palettes={:016x?}",
+                if minimum { "MIN" } else { "MAX" },
+                self.palettes
+            );
+        }
+        Ok((
+            g::ShadingRateState {
+                primitive_rates: primitive,
+                combiner: if minimum {
+                    v::FragmentShadingRateCombinerOpKHR::MIN
+                } else {
+                    v::FragmentShadingRateCombinerOpKHR::MAX
+                },
+            },
+            attachment,
+        ))
     }
 }
 
 fn combine(a: u32, b: u32, minimum: bool) -> u32 {
     let component = |a: u32, b: u32| if minimum { a.min(b) } else { a.max(b) };
     (component(a >> 2, b >> 2) << 2) | component(a & 3, b & 3)
+}
+
+/// Largest MIN factor satisfying min(factor, other) <= target on each axis.
+fn safe_factor(pairs: impl Iterator<Item = (u32, u32)>) -> u32 {
+    let (mut x, mut y) = (2, 2);
+    for (other, target) in pairs {
+        if other >> 2 > target >> 2 {
+            x = x.min(target >> 2);
+        }
+        if other & 3 > target & 3 {
+            y = y.min(target & 3);
+        }
+    }
+    (x << 2) | y
+}
+
+fn area(rate: u32) -> u32 {
+    1 << ((rate >> 2) + (rate & 3))
+}
+
+/// Score saved invocations against full rate; validate all 256 entries before
+/// any approximate factorization can reach native pipeline specialization.
+fn score(table: &[[u32; 16]; 16], candidate: &([u32; 16], [u32; 16], bool)) -> Result<u32, Error> {
+    let mut saved = 0;
+    for r in 0..16 {
+        for c in 0..16 {
+            let rate = combine(candidate.0[r], candidate.1[c], candidate.2);
+            let target = table[r][c];
+            if rate >> 2 > target >> 2 || rate & 3 > target & 3 {
+                return Err(Error::Unsupported(
+                    "NVN conservative shading-rate factors exceeded a guest palette entry".into(),
+                ));
+            }
+            saved += 16 - 16 / area(rate);
+        }
+    }
+    Ok(saved)
 }
 
 /// No VPRS output means selector zero, not an arbitrary primitive palette.
