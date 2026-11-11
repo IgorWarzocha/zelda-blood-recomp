@@ -1,0 +1,104 @@
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::Path;
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("ampere-spirv: {message}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    let mut args = env::args_os().skip(1);
+    let Some(first) = args.next() else {
+        return Err(
+            "usage: ampere-spirv <control> <code> <output.spv> | scan <originals-dir> [--list]"
+                .into(),
+        );
+    };
+    if first.to_string_lossy() == "scan" {
+        let Some(dir) = args.next() else {
+            return Err("usage: ampere-spirv scan <originals-dir> [--list]".into());
+        };
+        let list = args.next().is_some_and(|flag| flag == "--list");
+        let failed = scan(Path::new(&dir), list)?;
+        if failed > 0 {
+            return Err(format!("{failed} programs failed"));
+        }
+        return Ok(());
+    }
+    let (Some(code), Some(output)) = (args.next(), args.next()) else {
+        return Err("usage: ampere-spirv <control> <code> <output.spv>".into());
+    };
+    let control =
+        fs::read(&first).map_err(|err| format!("read {}: {err}", first.to_string_lossy()))?;
+    let code = fs::read(&code).map_err(|err| format!("read {}: {err}", code.to_string_lossy()))?;
+    let module = ampere_spirv::translate(&control, &code).map_err(|err| err.to_string())?;
+    fs::write(&output, module).map_err(|err| format!("write {}: {err}", output.to_string_lossy()))
+}
+
+fn reason_key(err: &str) -> String {
+    let words: Vec<_> = err.split_whitespace().collect();
+    if err.starts_with("unsupported opcode") && words.len() >= 3 {
+        return format!("opcode {}", words[2]);
+    }
+    if err.starts_with("unsupported mode") && words.len() >= 3 {
+        return format!("mode {}", words[2]);
+    }
+    if err.starts_with("attribute") {
+        return err.to_string();
+    }
+    err.to_string()
+}
+
+fn scan(dir: &Path, list: bool) -> Result<usize, String> {
+    let mut ok = 0usize;
+    let mut fail = 0usize;
+    let mut reasons = BTreeMap::<String, usize>::new();
+    for entry in fs::read_dir(dir).map_err(|err| err.to_string())? {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.ends_with(".source") {
+            continue;
+        }
+        let bytes = fs::read(entry.path()).map_err(|err| err.to_string())?;
+        if bytes.len() < 104 || &bytes[..8] != b"TKNOR001" {
+            continue;
+        }
+        let body = &bytes[..bytes.len() - 32];
+        let control_len = u64::from_le_bytes(body[40..48].try_into().unwrap()) as usize;
+        let code_len = u64::from_le_bytes(body[48..56].try_into().unwrap()) as usize;
+        let control = &body[72..72 + control_len];
+        let code = &body[72 + control_len..72 + control_len + code_len];
+        match ampere_spirv::translate(control, code) {
+            Ok(_) => {
+                ok += 1;
+                if list {
+                    println!("ok {name}");
+                }
+            }
+            Err(err) => {
+                fail += 1;
+                let reason = err.to_string();
+                if list {
+                    println!("fail {name} {reason}");
+                }
+                *reasons.entry(reason_key(&reason)).or_default() += 1;
+            }
+        }
+    }
+    println!("translated {ok} failed {fail}");
+    let mut rows: Vec<_> = reasons.into_iter().collect();
+    rows.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    for (reason, count) in rows.into_iter().take(40) {
+        println!("{count:6} {reason}");
+    }
+    Ok(fail)
+}
