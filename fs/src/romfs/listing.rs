@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use crate::{CallError, DirectoryEntry, DirectoryMode, EntryKind, HostFault};
 
 use super::overlay::{self, lower_added};
-use super::path::{alias_len, relative_ok};
+use super::path::{collapsed_request, relative_ok};
 use super::{RomFs, guest_file_size};
 
 /// `directory_prefix` in `romfs.c` writes into a 4096-byte buffer.
@@ -13,23 +13,15 @@ const DIRECTORY_PREFIX_CAP: usize = 4096;
 
 impl RomFs {
     pub(crate) fn directory_prefix(&self, path: &str) -> Option<String> {
-        let len = alias_len(&self.aliases, path)?;
-        let bytes = path.as_bytes();
-        if bytes.get(len) != Some(&b':') || bytes.get(len + 1) != Some(&b'/') {
-            return None;
-        }
-        let mut rest = &path[len + 2..];
-        while let Some(stripped) = rest.strip_prefix('/') {
-            rest = stripped;
-        }
-        if !rest.is_empty() && !relative_ok(rest) {
+        let rest = collapsed_request(&self.aliases, path)?;
+        if !rest.is_empty() && !relative_ok(&rest) {
             return None;
         }
         // The extra two bytes are the slash `directory_prefix` may append and the NUL.
         if rest.len().saturating_add(2) > DIRECTORY_PREFIX_CAP {
             return None;
         }
-        let mut prefix = rest.to_owned();
+        let mut prefix = rest;
         if !prefix.is_empty() && !prefix.ends_with('/') {
             prefix.push('/');
         }

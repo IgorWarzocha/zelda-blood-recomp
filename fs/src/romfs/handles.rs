@@ -44,7 +44,7 @@ impl RomFs {
         let relative =
             file_relative(&self.aliases, path).ok_or(CallError::Guest(FsResult::PATH_NOT_FOUND))?;
         let located = self
-            .locate(relative)
+            .locate(&relative)
             .ok_or(CallError::Guest(FsResult::PATH_NOT_FOUND))?;
         let overlay = open_overlay(located.overlay)?;
         let slot = alloc_file(&mut self.files, &mut self.free_files)?;
