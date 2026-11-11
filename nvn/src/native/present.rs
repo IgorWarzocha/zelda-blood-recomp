@@ -76,7 +76,10 @@ impl Runtime {
         Ok(Outcome::Done)
     }
 
-    pub(super) fn perform_present(&mut self, present: &Presentation) -> Result<(), Error> {
+    pub(super) fn perform_present(
+        &mut self,
+        present: &Presentation,
+    ) -> Result<super::ReplayProgress, Error> {
         let Presentation {
             texture: attached,
             window,
@@ -89,14 +92,23 @@ impl Runtime {
         if &bytes[..4] != b"WIND" {
             return Err(Error::Object(window));
         }
-        let overlay = match self.present_hooks {
-            Some((before, _)) => before().map_err(Error::PresentHook)?,
-            None => None,
-        };
         let mut renderer = self
             .renderer
             .take()
             .ok_or_else(|| Error::Unsupported("presentation renderer is not open".into()))?;
+        let prepared = renderer.prepare_present_source(self, attached);
+        self.renderer = Some(renderer);
+        match prepared.map_err(|error| {
+            error.context(format!("prepare present source texture_serial={serial}"))
+        })? {
+            Some(progress) => return Ok(progress),
+            None => {}
+        }
+        let overlay = match self.present_hooks {
+            Some((before, _)) => before().map_err(Error::PresentHook)?,
+            None => None,
+        };
+        let mut renderer = self.renderer.take().ok_or(Error::Argument)?;
         let previous_extent = std::mem::replace(&mut self.window_extent, extent);
         let result = renderer.present(self, attached, crop, overlay.as_ref());
         self.window_extent = previous_extent;
@@ -118,7 +130,7 @@ impl Runtime {
         };
         if self.frame_dump.is_none() {
             self.asynchronous.present_result = Some(pending);
-            return Ok(());
+            return Ok(super::ReplayProgress::Complete);
         }
         // Exact source capture is opt-in and must precede reuse of this image.
         // Its synchronous readback does not impose a normal present wait.
@@ -126,7 +138,8 @@ impl Runtime {
         let completed = renderer.complete_gpu_prefix(self);
         self.renderer = Some(renderer);
         completed?;
-        self.publish_present(pending, Some(source))
+        self.publish_present(pending, Some(source))?;
+        Ok(super::ReplayProgress::Complete)
     }
 
     fn publish_present(

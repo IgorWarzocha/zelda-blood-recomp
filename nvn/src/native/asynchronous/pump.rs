@@ -2,6 +2,11 @@
 use super::*;
 impl Runtime {
     pub(super) fn job_ready(&self, job: &Job) -> Result<bool, Error> {
+        if let Some(epoch) = job.blocked {
+            if !self.canonical_epoch_done(epoch)? {
+                return Ok(false);
+            }
+        }
         Ok(match &job.kind {
             Kind::Commands { waits, .. } => waits.iter().all(|&t| self.ticket_done(t)),
             Kind::Present(present) => {

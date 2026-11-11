@@ -33,11 +33,12 @@ impl ReplayWork {
                 } => self
                     .runtime
                     .execute_replay(self.queue, *sequence, commands, self.job.modes),
-                Kind::Present(present) => self
-                    .runtime
-                    .perform_present(present)
-                    .map(|_| ReplayProgress::Complete),
+                Kind::Present(present) => self.runtime.perform_present(present),
             }?;
+            self.job.blocked = match progress {
+                ReplayProgress::Blocked(epoch) => Some(epoch),
+                _ => None,
+            };
             self.runtime.submit_replay_prefix(&progress)?;
             Ok(progress)
         }));
@@ -303,8 +304,8 @@ impl Runtime {
             .asynchronous
             .submitted_bytes
             .saturating_add(retained_bytes);
-        let present = matches!(job.kind, Kind::Present(_));
         let complete = matches!(progress, ReplayProgress::Complete);
+        let present = complete && matches!(job.kind, Kind::Present(_));
         let yielded = matches!(progress, ReplayProgress::Yielded);
         let job = if complete {
             Some(job)
