@@ -5,6 +5,32 @@ use std::os::fd::RawFd;
 use super::status::{FsStatus, from_errno};
 use crate::{Result, os};
 
+/// Advisory asynchronous page-cache read-ahead. Success does not guarantee
+/// residency or completion; the caller must still perform its normal reads.
+pub fn advise_willneed(file: &impl std::os::fd::AsFd, offset: u64, len: u64) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    let offset = libc::off_t::try_from(offset).map_err(|_| crate::Error::Os(libc::EINVAL))?;
+    let len = libc::off_t::try_from(len).map_err(|_| crate::Error::Os(libc::EINVAL))?;
+    if len == 0 {
+        return Ok(());
+    }
+    // SAFETY: AsFd borrows a live descriptor for this call; fadvise retains no
+    // userspace pointers. Unlike most POSIX calls it returns the error itself.
+    let result = unsafe {
+        libc::posix_fadvise(
+            file.as_fd().as_raw_fd(),
+            offset,
+            len,
+            libc::POSIX_FADV_WILLNEED,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(crate::Error::Os(result))
+    }
+}
+
 /// What changes when a file is replaced or written.
 ///
 /// On Linux, `create_time` is the status-change time.
