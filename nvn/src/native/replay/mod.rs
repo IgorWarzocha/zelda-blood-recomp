@@ -17,6 +17,7 @@ mod graphics;
 mod graphics_source;
 mod images;
 mod indirect;
+mod phase_profile;
 pub(in crate::native) mod pools;
 mod preflight;
 mod preparation;
@@ -148,6 +149,7 @@ impl Runtime {
         }
         self.native_lowering
             .set_directory(&cache.join("native-source"));
+        phase_profile::initialize();
         let gpu = vk::GameRenderer::open_with_surface_cache(
             extensions,
             create_surface,

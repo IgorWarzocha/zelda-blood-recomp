@@ -39,6 +39,7 @@ impl Executor {
         groups: [u32; 3],
         indirect: Option<vk::graphics::IndirectBuffer>,
     ) -> Result<ComputeStep, Error> {
+        let mut timing = super::phase_profile::Span::begin("compute", "launch-answers");
         let cpu_started = self.audit.readback_start();
         let serial = self
             .program
@@ -62,16 +63,20 @@ impl Executor {
             answers.shared_bytes =
                 u32::from_le_bytes(stage.control[0x868..0x86c].try_into().unwrap());
         }
+        timing.advance("shader-resolve");
         let shader = self
             .compute_sources
             .resolve(serial, stage, &answers, &mut self.shaders)?;
         self.begin_bindless_command();
+        timing.advance("resource-preflight");
         let mut issues = super::preflight::Issues::default();
         self.preflight_resources(runtime, &shader, &stage.control, &stage.code, &mut issues);
         issues.finish()?;
+        timing.advance("pipeline-install");
         let (id, installed_now) = self.install_compute_shader(&shader)?;
         let mut transients = Vec::new();
         let result = (|| {
+            timing.advance("buffer-descriptors");
             let (bindings, written, fault_check) = self.descriptors(
                 runtime,
                 &shader,
@@ -79,7 +84,9 @@ impl Executor {
                 &stage.code,
                 &mut transients,
             )?;
+            timing.advance("image-descriptors");
             let images = self.image_bindings(runtime, &shader)?;
+            timing.advance("launch-dimensions");
             // NVN shaders can load launch dimensions from the driver bank as
             // well as SPIR-V built-ins. Each descriptor owns a fresh transient:
             // patch only this layout's fields, never NVN2 roots at legacy +0x200.
@@ -130,6 +137,7 @@ impl Executor {
                     answers.local
                 );
             }
+            timing.advance("buffer-aliases");
             self.buffer_operation_aliases(
                 bindings
                     .iter()
@@ -137,6 +145,7 @@ impl Executor {
                     .chain(indirect.iter().map(|a| (a.buffer, a.offset, 12))),
                 &written,
             )?;
+            timing.advance("input-audit");
             let audit = self.audit.begin(id, || {
                 format!("op=dispatch program={serial} groups={groups:?} indirect={indirect:?}")
             });
@@ -152,6 +161,7 @@ impl Executor {
             }
             let physical = self.audit.readback_start();
             self.validate_bindless_writes(&written)?;
+            timing.advance("dispatch-record");
             let dispatched = if let Some(args) = indirect {
                 self.gpu
                     .dispatch_indirect_resources(id, args, &bindings, &images)
@@ -164,12 +174,15 @@ impl Executor {
             dispatched?;
             let readback = self.audit.readback_start();
             self.retain_bindless();
+            timing.advance("buffer-writeback");
             self.record_buffer_writes(runtime, &written)?;
+            timing.advance("storage-fault-check");
             self.check_storage_faults(fault_check.as_slice())?;
             if self.audit.enabled() {
                 self.complete_gpu_prefix(runtime)?;
             }
             self.audit_written_buffers(runtime, &written);
+            timing.advance("image-writeback");
             let result = self.image_written(runtime, &shader);
             self.audit.phase(
                 audit.and(readback),
@@ -183,6 +196,7 @@ impl Executor {
             );
             result.map(|_| ComputeStep::Recorded)
         })();
+        timing.advance("transient-retirement");
         self.audit.finish_compute();
         // On GPU failure, GameRenderer retains all resources until device-idle
         // teardown. Destroying descriptors/buffers before then would race work.

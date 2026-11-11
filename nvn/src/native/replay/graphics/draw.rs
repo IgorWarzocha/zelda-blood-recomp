@@ -34,6 +34,7 @@ impl Executor {
         phase: &mut &'static str,
         stage_index: &mut Option<usize>,
     ) -> Result<(), Error> {
+        let mut timing = super::super::phase_profile::Span::begin("draw", "decode-draw");
         let cpu_started = self.audit.readback_start();
         let mut indirect = None;
         let draw = match body {
@@ -119,7 +120,7 @@ impl Executor {
             return Ok(());
         }
         if let Some(condition) = state.condition {
-            *phase = "conditional-render-read";
+            timing.mark(phase, "conditional-render-read");
             self.materialize_texture_address(runtime, condition.address.value(), 24)?;
             let a = runtime.gpu_read(condition.address.value(), 8)?;
             let b = runtime.gpu_read(
@@ -139,14 +140,14 @@ impl Executor {
             }
         }
         if state.restart.is_some() && draw.index.is_none() {
-            *phase = "nonindexed-primitive-restart";
+            timing.mark(phase, "nonindexed-primitive-restart");
             return Err(Error::Unsupported(
                 "NVN nonindexed primitive restart".into(),
             ));
         }
         let mut transients = Vec::new();
         let result = (|| {
-            *phase = "render-targets";
+            timing.mark(phase, "render-targets");
             let targets = self.graphics_targets(runtime, &state)?;
             let default = crate::record::Viewport {
                 x: 0.,
@@ -159,16 +160,16 @@ impl Executor {
             let viewport = state.viewport.unwrap_or(default);
             self.viewport_size = [viewport.width, viewport.height];
             self.point_size = state.point_size;
-            *phase = "shader-translation-preflight";
+            timing.mark(phase, "shader-translation-preflight");
             let shaders = self.graphics_shaders(runtime, &state, &targets.color_formats)?;
-            *phase = "vertex-resources";
+            timing.mark(phase, "vertex-resources");
             let vertices = self.graphics_vertices(
                 runtime,
                 &state,
                 &shaders.stages[0].shader,
                 &mut transients,
             )?;
-            *phase = "graphics-pipeline";
+            timing.mark(phase, "graphics-pipeline");
             let pipeline =
                 self.graphics_pipeline(&state, draw.primitive, &shaders, &targets, &vertices)?;
             let mut buffers = Vec::new();
@@ -178,7 +179,7 @@ impl Executor {
             let mut support = None;
             for stage in &shaders.stages {
                 *stage_index = Some(super::super::descriptors::nvn_stage(stage.shader.stage));
-                *phase = "buffer-descriptors";
+                timing.mark(phase, "buffer-descriptors");
                 let (mut stage_buffers, stage_written, stage_fault) = self
                     .descriptors(
                         runtime,
@@ -227,7 +228,7 @@ impl Executor {
                         buffers.push(binding);
                     }
                 }
-                *phase = "image-descriptors";
+                timing.mark(phase, "image-descriptors");
                 let mut stage_images =
                     self.image_bindings(runtime, &stage.shader)
                         .map_err(|error| {
@@ -247,9 +248,9 @@ impl Executor {
                 storage_faults.extend(stage_fault);
             }
             *stage_index = None;
-            *phase = "support-descriptor";
+            timing.mark(phase, "support-descriptor");
             buffers.push(support.ok_or(Error::Argument)?);
-            *phase = "index-resource";
+            timing.mark(phase, "index-resource");
             let index = if let Some((address, kind)) = draw.index {
                 let (mut ty, stride) = enums::index(kind)?;
                 if state.restart.is_some_and(|restart| {
@@ -304,7 +305,7 @@ impl Executor {
             } else {
                 None
             };
-            *phase = "device-scissor";
+            timing.mark(phase, "device-scissor");
             self.buffer_operation_aliases(
                 buffers
                     .iter()
@@ -320,7 +321,7 @@ impl Executor {
                 &written,
             )?;
             let scissor = self.device_scissor(&state, targets.area)?;
-            *phase = "draw-input-audit";
+            timing.mark(phase, "draw-input-audit");
             let audit = self.audit.begin(pipeline, || format!("op=draw programs={:?} primitive={} count={} instances={} first={} base_vertex={} first_instance={} index={:?} indirect={indirect:?} area={:?} viewport={viewport:?} scissor={scissor:?} channel_mask={:#x} discard={}", state.programs, draw.primitive, draw.count, draw.instances, draw.first, draw.base_vertex, draw.first_instance, draw.index, targets.area, state.channel_mask, state.discard));
             self.audit.bindings(&buffers, &images);
             self.audit_images(runtime, &images);
@@ -370,7 +371,7 @@ impl Executor {
                 );
             }
             let physical = self.audit.readback_start();
-            *phase = "physical-draw";
+            timing.mark(phase, "physical-draw");
             let shading_rate = self.graphics_shading_rate(runtime, &state)?;
             for &attached in &targets.written {
                 self.bindless_image_write(runtime, attached)?;
@@ -402,22 +403,22 @@ impl Executor {
                 .phase(audit.and(physical), "draw-record", drawn.is_ok());
             drawn?;
             let readback = self.audit.readback_start();
-            *phase = "buffer-writeback";
+            timing.mark(phase, "buffer-writeback");
             self.retain_bindless();
             self.record_buffer_writes(runtime, &written)?;
-            *phase = "storage-access-check";
+            timing.mark(phase, "storage-access-check");
             self.check_storage_faults(&storage_faults)?;
             if self.audit.enabled() {
                 self.complete_gpu_prefix(runtime)?;
             }
             self.audit_written_buffers(runtime, &written);
             for stage in &shaders.stages {
-                *phase = "storage-image-writeback";
+                timing.mark(phase, "storage-image-writeback");
                 *stage_index = Some(super::super::descriptors::nvn_stage(stage.shader.stage));
                 self.image_written(runtime, &stage.shader)?;
             }
             *stage_index = None;
-            *phase = "attachment-writeback";
+            timing.mark(phase, "attachment-writeback");
             self.textures_written(runtime, &targets.written)
                 .map_err(|error| {
                     eprintln!(
@@ -441,6 +442,7 @@ impl Executor {
         {
             eprintln!("nvn.draw_failure decoded_draw={draw:?}");
         }
+        timing.advance("transient-retirement");
         if !result
             .as_ref()
             .is_err_and(|error: &Error| error.renderer_failure())
@@ -450,7 +452,7 @@ impl Executor {
                     eprintln!(
                         "nvn.draw_failure cleanup_buffer={id} prior_result={result:?} error={error:?}"
                     );
-                    *phase = "transient-buffer-cleanup";
+                    timing.mark(phase, "transient-buffer-cleanup");
                     return Err(Error::Renderer(error));
                 }
             }
