@@ -3,6 +3,18 @@ The goal is full-speed 60 FPS movies and playable 60 FPS gameplay with correct
 audio, frame pacing and responsive input on Igor's normal desktop. Every module
 serves that goal; local correctness or benchmark wins are not game acceptance.
 
+- Do not add temporary convenience workarounds or comments excusing unfinished
+  implementation. Weed them out during ordinary work, not a repository-wide sweep:
+  when you encounter one, fix the owning implementation and remove the workaround
+  and its rationale together. Do not merely delete the comment or bypass a guard.
+- Retain a workaround only for a concrete recompilation/emulation requirement or
+  hardware/API/driver limitation, such as a guest shading feature the host GPU
+  cannot express directly. Name that constraint and preserve guest semantics.
+  Missing implementation, reference precedent and "for now" are not constraints.
+- Keep comments for non-obvious hazards, invariants and necessary compatibility
+  boundaries. Remove stale explanations; never let a temporary compromise become
+  precedent or policy.
+
 - Move fast. Go bold. Try substantial, reversible architecture experiments;
   do not substitute tiny safe optimisations for making the game playable.
   Implement meaningful runnable increments, build, run the game, then keep,
