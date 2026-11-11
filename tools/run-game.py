@@ -62,14 +62,12 @@ def memory_snapshot(pid):
         return dict(unavailable=str(error))
 
 
-def key(w, down, log):
-    command = ('hl.dsp.send_key_state({mods="",key="e",state="' +
-               ("down" if down else "up") + '",window="address:' + w["address"] + '"})')
-    result = subprocess.run(["hyprctl", "dispatch", command], capture_output=True, text=True)
-    if result.returncode:
-        log.write(f"input failed rc={result.returncode}: {result.stdout} {result.stderr}\n")
-        log.flush()
-    return result.returncode == 0
+def button(path, down):
+    # Existing game-local live input works independently of desktop focus.
+    # Atomic replacement prevents a poll from observing a partially written line.
+    pending = path.with_suffix(".pending")
+    pending.write_text("A\n" if down else "\n")
+    pending.replace(path)
 
 
 def main():
@@ -111,6 +109,10 @@ def main():
     out.mkdir(parents=True)
     print(f"Run artifacts: {out}", flush=True)
     env = os.environ.copy()
+    live_input = out / "live-input.txt" if args.mode == "load" else None
+    if live_input is not None:
+        button(live_input, False)
+        env["DKB_LIVE_INPUT"] = str(live_input)
     if args.build:
         build_env = env.copy()
         for name in ("C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"):
@@ -167,6 +169,7 @@ def main():
     manifest = dict(mode=args.mode, seconds=seconds, preparation_seconds=args.preparation_seconds,
                     interrupt_at=args.interrupt_at,
                     input_delay=args.input_delay, memory_gib=args.memory_gib, command=command,
+                    live_input=str(live_input) if live_input is not None else None,
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
                     flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
@@ -181,7 +184,7 @@ def main():
                                 stderr=subprocess.STDOUT if args.mode == "load" else stderr,
                                 start_new_session=True)
         start = time.monotonic()
-        pid, held, last_window = None, False, None
+        pid, held = None, False
         captures = set()
         timed_out = False
         interrupted = False
@@ -224,12 +227,11 @@ def main():
                             dict(elapsed=elapsed, pid=pid, reason="requested stack capture" if args.interrupt_at is not None else
                                  "preparation ceiling reached" if ready_at is None else "gameplay runtime budget reached"), indent=2))
                         print(f"{elapsed:.0f}s: interrupted game for actual all-thread GDB stall capture", flush=True)
+                if live_input is not None and input_active:
+                    held = not held
+                    button(live_input, held)
                 w = window(pid) if pid else None
                 if w:
-                    last_window = w
-                    if args.mode == "load" and input_active:
-                        held = not held
-                        key(w, held, inputs)
                     marks = (10, max(10, seconds - 20), seconds - 1) if args.mode == "performance" else (int(elapsed // 10) * 10,)
                     for mark in marks:
                         if mark > 0 and elapsed >= mark and mark not in captures:
@@ -244,8 +246,8 @@ def main():
                                    if args.mode == "load" else "measuring movie cadence"), flush=True)
                 time.sleep(0.4)
         finally:
-            if held and last_window and window(pid):
-                key(last_window, False, inputs)
+            if live_input is not None:
+                button(live_input, False)
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGTERM)
                 try:
