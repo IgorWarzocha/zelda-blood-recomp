@@ -156,7 +156,8 @@ impl Executor {
                 })
             })
             .collect();
-        let native_tiled = !self.audit.enabled()
+        let world = self.audit.world_readback(serial, gpu_id)?;
+        let native_tiled = world.is_none() && !self.audit.enabled()
             && !info.depth && !info.stencil && !info.expand_rgb
             && info.conversion == layout::Conversion::None
             && !(0x79..=0x94).contains(&description.format)
@@ -195,6 +196,7 @@ impl Executor {
             serial,
             gpu: gpu_id,
             retained_bytes: allocation.size.saturating_mul(2),
+            world,
         })
     }
     pub(in crate::native::replay::textures) fn texture_write_coverage(

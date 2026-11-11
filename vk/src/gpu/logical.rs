@@ -79,7 +79,8 @@ impl Logical {
         let mut feedback = vk::PhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT::default();
         let has_robustness2 = has(ash::ext::robustness2::NAME);
         let mut robustness2 = vk::PhysicalDeviceRobustness2FeaturesEXT::default();
-        // The instance targets Vulkan 1.3; uint8 indices are not core until 1.4.
+        // Query the extension feature explicitly; device capability may differ
+        // from the instance's supported API version.
         let mut index8 = vk::PhysicalDeviceIndexTypeUint8FeaturesEXT::default();
         let has_index8 = has(ash::ext::index_type_uint8::NAME);
         let mut supported11 = vk::PhysicalDeviceVulkan11Features::default();

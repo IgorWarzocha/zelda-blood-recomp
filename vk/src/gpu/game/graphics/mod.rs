@@ -2,8 +2,8 @@
 //!
 //! This slice accepts vertex/fragment and task/mesh pipelines with set-zero
 //! buffer/image descriptors and single-sample attachments. Geometry/tessellation
-//! stages, texel-buffer descriptors, attachment feedback, multisampling, and 2D views of
-//! 3D slices need their own paths; callers must reject them rather than lower
+//! stages, texel-buffer descriptors and multisampling need their own paths;
+//! callers must reject them rather than lower
 //! them to a different operation. Uploads/readbacks are tightly packed; the NVN
 //! layer owns detiling and retiling, and retains descriptor-backed resources.
 mod astc;

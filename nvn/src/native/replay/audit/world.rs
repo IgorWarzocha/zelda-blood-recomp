@@ -1,8 +1,10 @@
 //! One selected forward HDR/depth pair, immediately before its first sampled
 //! consumer. This is an explicit physical readback, not timing acceptance.
+mod canonical;
 mod uniforms;
 use super::*;
 use crate::native::{Runtime, replay::Executor, texture_layout};
+pub(in crate::native) use canonical::WorldReadback;
 use std::os::unix::fs::DirBuilderExt;
 use vk::graphics::{self as g, api as v};
 
@@ -30,6 +32,7 @@ pub(super) struct World {
     uniforms: HashSet<shader::CacheKey>,
     pair: Option<Pair>,
     done: bool,
+    canonical: std::sync::Arc<std::sync::Mutex<canonical::Canonical>>,
 }
 
 impl World {
@@ -74,11 +77,14 @@ impl World {
                 Error::Unsupported(format!("world boundary create-new directory {path:?}: {e}"))
             })?;
         let metadata = OpenOptions::new()
-            .write(true)
+            .append(true)
             .create_new(true)
             .mode(0o600)
             .open(path.join("metadata.txt"))
             .map_err(|e| Error::Unsupported(format!("world boundary metadata: {e}")))?;
+        let canonical = std::sync::Arc::new(std::sync::Mutex::new(canonical::Canonical::new(
+            &path, &metadata,
+        )?));
         let mut world = Self {
             path,
             metadata,
@@ -86,6 +92,7 @@ impl World {
             uniforms: HashSet::new(),
             pair: None,
             done: false,
+            canonical,
         };
         world.note(format!("world-boundary-v1 selected_fragment_keys={:?} max_pixels={MAX_PIXELS} uniform_prefix_limit=4096 max_uniform_bindings_per_shader=32 images=one_B10G11R11_UFLOAT_and_matching_D32_SFLOAT extra_physical_readback=true timing_acceptance=false\nSTATUS armed; no target or completion established", world.keys))?;
         Ok(Some(world))
@@ -110,7 +117,9 @@ impl World {
 
 impl Audit {
     fn world_enabled(&self) -> bool {
-        self.world.as_ref().is_some_and(|world| !world.done) && self.scene_enabled()
+        self.world.as_ref().is_some_and(|world| {
+            !world.done && !world.canonical.lock().is_ok_and(|sink| sink.complete())
+        }) && self.scene_enabled()
     }
 }
 
@@ -338,7 +347,7 @@ impl Executor {
 
 impl Drop for World {
     fn drop(&mut self) {
-        if !self.done {
+        if !self.done && !self.canonical.lock().is_ok_and(|sink| sink.complete()) {
             let message = format!(
                 "STATUS incomplete target={:?} captured_uniform_keys={:?}; no complete forward boundary observation",
                 self.pair, self.uniforms

@@ -33,6 +33,7 @@ impl RecordedImageWriteback {
             serial: self.serial,
             gpu: self.gpu,
             retained_bytes: self.retained_bytes,
+            world: self.world,
         })
     }
 }
@@ -144,6 +145,9 @@ impl ImageWriteback {
                 crate::native::replay::texels::join_depth_stencil(info, &depth, &stencil)?
             } else {
                 let raw = downloaded.next().ok_or(Error::Argument)?;
+                if let Some(world) = &self.world {
+                    world.observe(self.raw_format, extent, level, layer, self.generation, &raw)?;
+                }
                 if let Some(audit) = audit.as_deref_mut() {
                     audit.texture_output(
                         self.serial,

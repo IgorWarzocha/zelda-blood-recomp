@@ -9,7 +9,9 @@ use std::time::Instant;
 pub(super) struct FrameDump {
     at: u64,
     path: PathBuf,
-    written: bool,
+    written: u64,
+    count: u64,
+    trigger: Option<PathBuf>,
     stage: Stage,
     source_ordinal: u64,
     started: Instant,
@@ -46,14 +48,38 @@ impl FrameDump {
         let path = std::env::var_os("ZELDA_FRAME_DUMP_PATH");
         let stage = std::env::var_os("ZELDA_FRAME_DUMP_STAGE");
         let after = std::env::var_os("ZELDA_FRAME_DUMP_AFTER_MS");
+        let count = std::env::var_os("ZELDA_FRAME_DUMP_COUNT");
+        let trigger = std::env::var_os("ZELDA_FRAME_DUMP_TRIGGER");
         let Some(at) = at else {
-            if path.is_some() || stage.is_some() || after.is_some() {
+            if path.is_some()
+                || stage.is_some()
+                || after.is_some()
+                || count.is_some()
+                || trigger.is_some()
+            {
                 return Err(Error::FrameDump(
-                    "ZELDA_FRAME_DUMP_PATH/STAGE/AFTER_MS requires ZELDA_FRAME_DUMP_AT".into(),
+                    "ZELDA_FRAME_DUMP_PATH/STAGE/AFTER_MS/COUNT/TRIGGER requires ZELDA_FRAME_DUMP_AT".into(),
                 ));
             }
             return Ok(None);
         };
+        let count = match count {
+            None => 1,
+            Some(value) => value
+                .to_str()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&n| (1..=2).contains(&n))
+                .ok_or_else(|| Error::FrameDump("ZELDA_FRAME_DUMP_COUNT must be 1 or 2".into()))?,
+        };
+        let trigger = trigger.map(PathBuf::from);
+        if trigger
+            .as_ref()
+            .is_some_and(|p| p.try_exists().unwrap_or(true))
+        {
+            return Err(Error::FrameDump(
+                "ZELDA_FRAME_DUMP_TRIGGER must not exist at startup".into(),
+            ));
+        }
         let at = at
             .to_str()
             .and_then(|s| s.parse::<u64>().ok())
@@ -93,14 +119,16 @@ impl FrameDump {
             ));
         }
         eprintln!(
-            "nvn: actual GPU frame dump enabled at {} ordinal {at}, after {after_ms} ms, output {}",
+            "nvn: actual GPU frame dump enabled at {} ordinal {at}, after {after_ms} ms, count={count}, trigger={trigger:?}, output {}",
             stage.name(),
             path.display()
         );
         Ok(Some(Self {
             at,
             path,
-            written: false,
+            written: 0,
+            count,
+            trigger,
             stage,
             source_ordinal: 0,
             started: Instant::now(),
@@ -115,7 +143,7 @@ impl FrameDump {
         physical_ordinal: u64,
         host_displayed: bool,
     ) -> Result<bool, Error> {
-        if self.written {
+        if self.written == self.count {
             return Ok(false);
         }
         self.source_ordinal = self
@@ -125,6 +153,9 @@ impl FrameDump {
         // A time floor avoids guessing frame counts while guest loading and
         // replay speed vary. It selects one real source, never another image.
         if self.after_ms != 0 && self.started.elapsed().as_millis() < u128::from(self.after_ms) {
+            return Ok(false);
+        }
+        if self.written == 0 && self.trigger.as_ref().is_some_and(|p| !p.is_file()) {
             return Ok(false);
         }
         Ok(match self.stage {
@@ -146,7 +177,14 @@ impl FrameDump {
                 "capture does not satisfy its GPU source/display stage".into(),
             ));
         }
-        let mut sidecar = self.path.as_os_str().to_os_string();
+        let path = if self.written == 0 {
+            self.path.clone()
+        } else {
+            let mut path = self.path.as_os_str().to_os_string();
+            path.push(format!(".{}", self.written + 1));
+            PathBuf::from(path)
+        };
+        let mut sidecar = path.as_os_str().to_os_string();
         sidecar.push(".json");
         let sidecar = PathBuf::from(sidecar);
         let [x, y, width, height] = source.crop;
@@ -161,6 +199,8 @@ impl FrameDump {
   "source_ordinal": {source_ordinal},
   "selection_basis": "{stage}",
   "selection_after_ms": {after_ms},
+  "capture_index": {capture_index},
+  "capture_count": {capture_count},
   "capture_elapsed_ms": {elapsed_ms},
   "window": "{window:#x}",
   "texture_serial": {serial},
@@ -199,11 +239,13 @@ impl FrameDump {
             len = image.bytes.len(),
             source_ordinal = self.source_ordinal,
             after_ms = self.after_ms,
+            capture_index = self.written + 1,
+            capture_count = self.count,
             elapsed_ms = self.started.elapsed().as_millis(),
             stage = self.stage.name()
         );
         let result = (|| -> std::io::Result<()> {
-            if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent)?;
             }
             // Reserve metadata first. A collision cannot pair a new raw image
@@ -217,7 +259,7 @@ impl FrameDump {
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
-                .open(&self.path)?;
+                .open(&path)?;
             raw.write_all(&image.bytes)?;
             raw.sync_all()?;
             json.write_all(metadata.as_bytes())?;
@@ -227,11 +269,11 @@ impl FrameDump {
         result.map_err(|error| {
             Error::FrameDump(format!(
                 "write {} and {}: {error}",
-                self.path.display(),
+                path.display(),
                 sidecar.display()
             ))
         })?;
-        self.written = true;
+        self.written += 1;
         eprintln!(
             "nvn: actual GPU frame dump complete: source_ordinal={}, present={ordinal}, host_displayed={host_displayed}, texture_serial={}, gpu_image={}, {}x{}, source_format={:?}, bytes={}, output={}, metadata={}",
             self.source_ordinal,
@@ -241,7 +283,7 @@ impl FrameDump {
             image.height,
             image.source_format,
             image.bytes.len(),
-            self.path.display(),
+            path.display(),
             sidecar.display()
         );
         Ok(())

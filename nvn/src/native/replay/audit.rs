@@ -14,6 +14,7 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
 };
+pub(in crate::native) use world::WorldReadback;
 
 const LIMIT: usize = 512;
 const SAMPLE: usize = 256;

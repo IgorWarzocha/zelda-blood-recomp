@@ -38,4 +38,5 @@ pub(in crate::native) struct Writeback<T> {
     serial: u64,
     gpu: u64,
     retained_bytes: u64,
+    world: Option<crate::native::replay::audit::WorldReadback>,
 }
