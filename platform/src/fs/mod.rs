@@ -12,7 +12,7 @@ mod status;
 mod whole;
 
 pub use append::Append;
-pub use file::{File, FileId, FsOpen, advise_willneed};
+pub use file::{File, FileId, FsOpen};
 pub use query::{
     dir_exists, file_exists, file_size, full_path, last_separator, list_extension, mkdir_all,
     set_readonly, sync_stdio,
