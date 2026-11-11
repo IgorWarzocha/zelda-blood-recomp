@@ -66,6 +66,7 @@ pub(super) struct Executor {
     storage_alignment: u32,
     faulted: bool,
     textures: HashMap<u64, textures::Texture>,
+    texture_cache: textures::TextureCache,
     texture_coverage: HashMap<[u32; 14], std::sync::Arc<[std::ops::Range<usize>]>>,
     // Only eligible physical image owners, so source binds need not scan the
     // entire sampled-texture catalog to resolve deferred aliases.
@@ -303,6 +304,7 @@ impl Executor {
             storage_alignment: caps.storage_alignment,
             faulted: false,
             textures: HashMap::new(),
+            texture_cache: Default::default(),
             texture_coverage: HashMap::new(),
             texture_residents: HashSet::new(),
             graphics: graphics::State::default(),

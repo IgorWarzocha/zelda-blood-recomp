@@ -1,6 +1,8 @@
 mod attachment;
+mod cache;
 mod coverage;
 pub(in crate::native) use attachment::attachment_write;
+pub(super) use cache::TextureCache;
 mod description;
 use description::{components, shape, texture_error};
 mod readback;
@@ -16,6 +18,9 @@ use vk::graphics::{self as g, api as v};
 
 pub(super) struct Texture {
     pub(super) id: u64,
+    pub(super) allocation_bytes: u64,
+    pub(super) canonical_bytes: u64,
+    pub(super) used_at: u64,
     shadow: std::sync::Arc<std::sync::Mutex<readback::Canonical>>,
     progress: std::sync::Arc<readback::CanonicalProgress>,
     coverage: HashMap<(u32, u32, u32, u32), std::sync::Arc<[std::ops::Range<usize>]>>,
@@ -43,6 +48,12 @@ impl Executor {
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
         let mut timing = super::phase_profile::Span::begin("texture-view", "description");
         let serial = attached.serial.value();
+        self.texture_cache.clock = self
+            .texture_cache
+            .clock
+            .checked_add(1)
+            .ok_or(Error::Argument)?;
+        let used_at = self.texture_cache.clock;
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let desc = texture.desc;
         if desc.samples > 1 || desc.target == 10 {
@@ -167,10 +178,19 @@ impl Executor {
                     },
                 )
                 .map_err(Error::Renderer)?;
+            let allocation_bytes = self
+                .gpu
+                .texture_allocation_bytes(id)
+                .map_err(Error::Renderer)?;
+            self.texture_cache.gpu_bytes += allocation_bytes;
+            self.texture_cache.canonical_bytes += geometry.size;
             self.textures.insert(
                 serial,
                 Texture {
                     id,
+                    allocation_bytes,
+                    canonical_bytes: geometry.size,
+                    used_at,
                     shadow: Default::default(),
                     progress: Default::default(),
                     coverage: Default::default(),
@@ -181,6 +201,7 @@ impl Executor {
             );
         }
         let id = self.textures[&serial].id;
+        self.textures.get_mut(&serial).unwrap().used_at = used_at;
         timing.advance("source-upload");
         if let Some(bytes) = bytes {
             self.upload_texture_storage(serial, id, desc, geometry, extent, info, astc, bytes)?;
@@ -313,6 +334,7 @@ impl Executor {
         if !self.operation_textures.contains(&serial) {
             self.operation_textures.push(serial);
         }
+        self.trim_texture_cache(runtime)?;
         Ok((
             view_id,
             format,
