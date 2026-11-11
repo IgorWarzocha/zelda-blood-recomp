@@ -92,7 +92,7 @@ impl State {
                 cache,
                 extensions,
                 |instance| {
-                    window
+                    input::window::GameWindow::attached()
                         .surface(input::window::GraphicsPtr(instance as usize))
                         .0 as u64
                 },

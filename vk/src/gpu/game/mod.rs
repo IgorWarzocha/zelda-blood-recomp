@@ -112,6 +112,14 @@ pub struct GameRenderer {
     programs: HashMap<u64, pipeline::Program>,
     graphics: graphics::Graphics,
     surface: vk::SurfaceKHR,
+    /// Startup factory, called again after `VK_ERROR_SURFACE_LOST_KHR`.
+    /// The host posts SDL surface creation to the video thread.
+    surface_factory: Box<dyn Fn(u64) -> u64 + Send>,
+    /// Vulkan has reported a lost window surface. A surface that was never
+    /// created stays `Error::Surface`.
+    surface_lost: bool,
+    next_surface_attempt: Option<std::time::Instant>,
+    surface_loss_logs: u8,
     counters: counter::Counters,
     counter_actions: Vec<counter::RecordedAction>,
     operation_profile: Option<operation_profile::Profile>,

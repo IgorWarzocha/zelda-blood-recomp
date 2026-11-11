@@ -61,9 +61,24 @@ impl DeviceLifetime {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take()
+            && surface != vk::SurfaceKHR::null()
         {
             self.loaded.destroy_surface(surface);
         }
+    }
+
+    /// Install `next` and return the previous non-null surface. The caller
+    /// destroys that handle after the swapchain that used it is gone.
+    pub(super) fn exchange_surface(&self, next: vk::SurfaceKHR) -> vk::SurfaceKHR {
+        let mut slot = self.surface.lock().unwrap_or_else(|p| p.into_inner());
+        let old = match slot.take() {
+            Some(surface) if surface != vk::SurfaceKHR::null() => surface,
+            _ => vk::SurfaceKHR::null(),
+        };
+        if next != vk::SurfaceKHR::null() {
+            *slot = Some(next);
+        }
+        old
     }
 }
 impl Drop for DeviceLifetime {

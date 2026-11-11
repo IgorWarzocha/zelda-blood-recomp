@@ -13,7 +13,7 @@ impl Runtime {
         translator: &Path,
         cache: &Path,
         extensions: &[&str],
-        create_surface: impl FnOnce(u64) -> u64,
+        create_surface: impl Fn(u64) -> u64 + Send + 'static,
     ) -> Result<(), Error> {
         self.open_renderer_configured_on(
             translator,
@@ -34,7 +34,7 @@ impl Runtime {
         translator: &Path,
         cache: &Path,
         extensions: &[&str],
-        create_surface: impl FnOnce(u64) -> u64,
+        create_surface: impl Fn(u64) -> u64 + Send + 'static,
         window: impl FnMut() -> Result<Option<[u32; 2]>, Error> + Send + 'static,
         prepare_sources: impl FnOnce(
             &mut dyn FnMut(usize, usize) -> Result<(), Error>,
@@ -57,7 +57,7 @@ impl Runtime {
         translator: &Path,
         cache: &Path,
         extensions: &[&str],
-        create_surface: impl FnOnce(u64) -> u64,
+        create_surface: impl Fn(u64) -> u64 + Send + 'static,
         window: impl FnMut() -> Result<Option<[u32; 2]>, Error> + Send + 'static,
         prepare_sources: impl FnOnce(
             &mut dyn FnMut(usize, usize) -> Result<(), Error>,

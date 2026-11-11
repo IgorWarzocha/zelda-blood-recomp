@@ -10,10 +10,12 @@ impl GameRenderer {
     }
 
     /// The host retains its SDL window until this renderer is dropped. The
-    /// callback creates the surface on SDL's video thread using this instance.
+    /// callback creates the surface for this instance, including a replacement
+    /// after `VK_ERROR_SURFACE_LOST_KHR`. It may run again from the replay
+    /// thread; SDL surface creation itself still belongs on the video thread.
     pub fn open_with_surface(
         required_extensions: &[&str],
-        create_surface: impl FnOnce(u64) -> u64,
+        create_surface: impl Fn(u64) -> u64 + Send + 'static,
     ) -> Result<Self, Error> {
         Self::open_with_surface_cache(required_extensions, create_surface, None)
     }
@@ -22,11 +24,13 @@ impl GameRenderer {
     /// This does not recreate pipelines or prewarm unseen graphics state.
     pub fn open_with_surface_cache(
         required_extensions: &[&str],
-        create_surface: impl FnOnce(u64) -> u64,
+        create_surface: impl Fn(u64) -> u64 + Send + 'static,
         cache_directory: Option<&std::path::Path>,
     ) -> Result<Self, Error> {
         let loaded = Loaded::open_extensions(required_extensions)?;
-        let surface = vk::SurfaceKHR::from_raw(create_surface(loaded.instance().handle().as_raw()));
+        let surface_factory: Box<dyn Fn(u64) -> u64 + Send> = Box::new(create_surface);
+        let surface =
+            vk::SurfaceKHR::from_raw(surface_factory(loaded.instance().handle().as_raw()));
         if surface == vk::SurfaceKHR::null() && !required_extensions.is_empty() {
             loaded.destroy();
             return Err(Error::Surface);
@@ -86,6 +90,10 @@ impl GameRenderer {
             programs: HashMap::new(),
             graphics: graphics::Graphics::default(),
             surface,
+            surface_factory,
+            surface_lost: false,
+            next_surface_attempt: None,
+            surface_loss_logs: 0,
             counters: Default::default(),
             counter_actions: Vec::new(),
             operation_profile,
