@@ -48,6 +48,7 @@ pub(super) struct Scheduler {
     preparing: HashMap<u64, prepare::Preparation>,
     next_prepare: u64,
     bindings: HashMap<u64, [[super::replay::Range; 18]; 8]>,
+    storage_bindings: HashMap<u64, [[super::replay::Range; 16]; 8]>,
     visibility: std::sync::Arc<Mutex<snapshots::Visibility>>,
     queued_bytes: usize,
     next_replay_epoch: u64,
@@ -61,7 +62,6 @@ pub(super) struct Scheduler {
     completion_present: bool,
     writers: std::sync::Arc<writers::Coordinator>,
     pub(in crate::native) counters: std::sync::Arc<Mutex<super::replay::counter::Ledger>>,
-    replay_faulted: bool,
     stopped: bool,
     pub(super) present_result: Option<super::present::Pending>,
 }
@@ -120,7 +120,7 @@ impl Runtime {
                 Kind::Present(_) => "present",
             };
             eprintln!(
-                "nvn: async enqueue queue={queue:#x}, ticket={ticket}, kind={kind_name}, uniform_bytes={}",
+                "nvn: async enqueue queue={queue:#x}, ticket={ticket}, kind={kind_name}, captured_input_bytes={}",
                 packet.len()
             );
         }
@@ -162,6 +162,7 @@ impl Runtime {
     }
     pub(super) fn reset_async_queue(&mut self, queue: u64) {
         self.asynchronous.bindings.remove(&queue);
+        self.asynchronous.storage_bindings.remove(&queue);
         self.asynchronous.last.remove(&queue);
         self.asynchronous.queues.remove(&queue);
     }
@@ -234,9 +235,7 @@ impl Runtime {
     /// access reservation. Imported CPU copies must use a live CpuAccess token.
     pub(super) fn cpu_read_completed(&mut self, address: u64, size: u64) -> Result<(), Error> {
         address.checked_add(size).ok_or(Error::Argument)?;
-        if self.asynchronous.replay_faulted {
-            return Err(Error::Renderer(vk::Error::Device));
-        }
+        self.ensure_replay_healthy()?;
         if self.renderer.as_ref().is_some_and(|r| !r.healthy()) {
             return Err(Error::Renderer(vk::Error::Device));
         }

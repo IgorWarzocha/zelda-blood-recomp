@@ -2,8 +2,10 @@ use super::{Error, Executor, Range, Runtime};
 use super::{storage::Candidate, storage_fault};
 use shader::{C0Layout, TranslatedShader};
 
+mod readonly_alias;
+
 impl Executor {
-    fn gpu_uniform(
+    pub(super) fn gpu_uniform(
         &mut self,
         runtime: &Runtime,
         uniform: Range,
@@ -185,7 +187,11 @@ impl Executor {
                 .storage_buffers
                 .iter()
                 .any(|r| r.flags & shader::SSBO_GUARDED != 0);
-        for (resource, candidate) in shader.storage_buffers.iter().zip(storage_ranges) {
+        for (resource, candidate) in shader
+            .storage_buffers
+            .iter()
+            .zip(storage_ranges.iter().copied())
+        {
             if storage_fault::is_buffer(resource) {
                 continue;
             }
@@ -236,11 +242,19 @@ impl Executor {
                 // snapshot; later CPU access waits for this physical epoch.
                 runtime.pending_gpu_spans(&spans)?;
             }
-            let private = self.bindless_source_binding(shader, resource);
+            let mut private = self.bindless_source_binding(shader, resource);
             if private.is_some() && resource.flags & shader::SSBO_WRITTEN != 0 {
                 return Err(Error::Unsupported(
                     "native bindless source is writable in its consumer command".into(),
                 ));
+            }
+            if private.is_none() && resource.flags & shader::SSBO_WRITTEN == 0 {
+                if self.writable_storage_alias(runtime, shader, &storage_ranges, range)? {
+                    static REPORT: std::sync::Once = std::sync::Once::new();
+                    REPORT.call_once(|| eprintln!("nvn: readonly storage queue snapshot withheld for a same-command writable alias; canonical bindings retained without a private read/write split"));
+                } else {
+                    private = self.readonly_storage_snapshot(runtime, range, transients)?;
+                }
             }
             let range = private
                 .map(Ok)

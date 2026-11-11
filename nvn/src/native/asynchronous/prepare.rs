@@ -139,26 +139,40 @@ impl Runtime {
             .copied()
             .unwrap_or([[Default::default(); 18]; 8]);
         let mut ranges: Vec<_> = bindings.iter().flatten().copied().collect();
+        let mut storage = self
+            .asynchronous
+            .storage_bindings
+            .get(&p.queue)
+            .copied()
+            .unwrap_or([[Default::default(); 16]; 8]);
+        let mut storage_ranges: Vec<_> = storage.iter().flatten().copied().collect();
         for c in &p.commands {
-            if let Body::BindUbo(b) = c {
+            if let Body::BindUbo(b) | Body::BindSsbo(b) = c {
                 let stage = usize::try_from(b.stage)
                     .ok()
                     .filter(|&n| n < 8)
                     .ok_or(Error::Argument)?;
+                let is_storage = matches!(c, Body::BindSsbo(_));
                 let slot = usize::try_from(b.index)
                     .ok()
-                    .filter(|&n| n < 18)
+                    .filter(|&n| n < if is_storage { 16 } else { 18 })
                     .ok_or(Error::Argument)?;
                 let range = super::super::replay::Range {
                     address: b.address.value(),
                     size: b.size,
                 };
-                bindings[stage][slot] = range;
-                ranges.push(range);
+                if is_storage {
+                    storage[stage][slot] = range;
+                    storage_ranges.push(range);
+                } else {
+                    bindings[stage][slot] = range;
+                    ranges.push(range);
+                }
             }
         }
-        let packet = self.capture_uniforms(ranges)?;
+        let packet = self.capture_uniforms(ranges, storage_ranges)?;
         self.asynchronous.bindings.insert(p.queue, bindings);
+        self.asynchronous.storage_bindings.insert(p.queue, storage);
         let sequence = self.recordings.issue_owned();
         self.issue(
             p.queue,

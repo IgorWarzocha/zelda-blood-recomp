@@ -41,6 +41,20 @@ pub(super) struct State {
     // one guest command. Queue-state swapping retains the exact next launch.
     mesh_indirect: Option<(crate::record::DrawMeshIndirect, u32, u32)>,
 }
+
+impl State {
+    pub(super) fn attachment_serials(&self) -> impl Iterator<Item = u64> + '_ {
+        self.snapshot.targets.iter().flat_map(|targets| {
+            targets
+                .color
+                .iter()
+                .take(targets.count as usize)
+                .flatten()
+                .chain(targets.depth.iter())
+                .map(|attached| attached.serial.value())
+        })
+    }
+}
 impl Default for State {
     fn default() -> Self {
         Self {

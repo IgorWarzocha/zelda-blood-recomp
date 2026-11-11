@@ -24,14 +24,16 @@ pub(super) struct Packet {
 struct Snapshot {
     serial: u64,
     offset: u64,
-    bytes: Vec<u8>,
+    bytes: std::sync::Arc<Vec<u8>>,
     valid: Vec<bool>,
+    all_valid: bool,
 }
 impl Snapshot {
     fn invalidate(&mut self, offset: u64, size: u64) {
         let lo = self.offset.max(offset);
         let hi = (self.offset + self.bytes.len() as u64).min(offset.saturating_add(size));
         if lo < hi {
+            self.all_valid = false;
             self.valid[(lo - self.offset) as usize..(hi - self.offset) as usize].fill(false);
         }
     }

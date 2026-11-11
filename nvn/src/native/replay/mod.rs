@@ -24,6 +24,7 @@ mod preparation;
 mod present;
 mod progress;
 mod queue_state;
+mod readonly_storage;
 mod retire;
 mod source_variants;
 mod storage;
@@ -59,6 +60,7 @@ pub(super) struct Executor {
     pipeline_recipes: graphics::Recipes,
     preparation: Option<preparation::Screen>,
     pools: HashMap<u64, pools::Pool>,
+    readonly_storage: readonly_storage::Cache,
     next_id: u64,
     program: Option<u64>,
     ubos: [[Range; 18]; 8],
@@ -326,6 +328,7 @@ impl Executor {
             pipeline_recipes,
             preparation: Some(screen),
             pools: HashMap::new(),
+            readonly_storage: Default::default(),
             next_id: 0,
             program: None,
             ubos: [[Range::default(); 18]; 8],

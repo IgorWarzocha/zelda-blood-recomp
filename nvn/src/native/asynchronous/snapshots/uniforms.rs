@@ -1,10 +1,11 @@
-//! Imported CPU uniforms: capture, ordered invalidation and packet ownership.
+//! Imported CPU shader inputs: capture, ordered invalidation and packet ownership.
 use super::*;
 
 impl Runtime {
     pub(in crate::native::asynchronous) fn capture_uniforms(
         &self,
         ranges: Vec<crate::native::replay::Range>,
+        storage: Vec<crate::native::replay::Range>,
     ) -> Result<Packet, Error> {
         let visibility = self
             .asynchronous
@@ -18,7 +19,11 @@ impl Runtime {
         };
         drop(visibility);
         let mut intervals = Vec::new();
-        for range in ranges {
+        for (range, uniform) in ranges
+            .into_iter()
+            .map(|r| (r, true))
+            .chain(storage.into_iter().map(|r| (r, false)))
+        {
             if range.address == 0 || range.size == 0 {
                 continue;
             }
@@ -28,7 +33,13 @@ impl Runtime {
             if pool.flags & 0x309 != 0 || pool.cpu_base.is_none() {
                 continue;
             }
-            let length = range.size.min(65536);
+            // Storage input lifetime is identical to uniforms, but storage
+            // descriptors are not limited to the uniform bank's 64 KiB.
+            let length = if uniform {
+                range.size.min(65536)
+            } else {
+                range.size
+            };
             let start = range.address & !255;
             let end = range
                 .address
@@ -57,8 +68,13 @@ impl Runtime {
                 packet.ranges.push(Snapshot {
                     serial: span.serial,
                     offset: span.offset,
-                    bytes: self.gpu_storage_read(span.serial, span.offset, span.size as usize)?,
+                    bytes: std::sync::Arc::new(self.gpu_storage_read(
+                        span.serial,
+                        span.offset,
+                        span.size as usize,
+                    )?),
                     valid: vec![true; span.size as usize],
+                    all_valid: true,
                 });
             }
         }
@@ -147,6 +163,41 @@ impl Runtime {
         Ok((bytes, covered))
     }
 
+    /// Fast immutable source witness; retaining the Arc prevents identity reuse.
+    /// Return only a fully valid, contiguous captured interval. Mixed inputs
+    /// still use per-byte composition, never a later CPU recapture.
+    pub(in crate::native) fn captured_storage_source(
+        &self,
+        address: u64,
+        size: u64,
+    ) -> Result<Option<(std::sync::Arc<Vec<u8>>, usize)>, Error> {
+        let spans = self.gpu_spans(address, size)?;
+        let [span] = spans.as_slice() else {
+            return Ok(None);
+        };
+        let visibility = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?;
+        let Some(packet) = &visibility.active else {
+            return Ok(None);
+        };
+        for r in &packet.ranges {
+            if r.serial != span.serial || span.offset < r.offset {
+                continue;
+            }
+            let start = usize::try_from(span.offset - r.offset).map_err(|_| Error::Argument)?;
+            let end = start
+                .checked_add(usize::try_from(size).map_err(|_| Error::Argument)?)
+                .ok_or(Error::Argument)?;
+            if end <= r.bytes.len() && (r.all_valid || r.valid[start..end].iter().all(|v| *v)) {
+                return Ok(Some((r.bytes.clone(), start)));
+            }
+        }
+        Ok(None)
+    }
+
     pub(in crate::native) fn acquire_uniforms(&self, epoch: u64) -> Result<(), Error> {
         let mut v = self
             .asynchronous
@@ -166,8 +217,13 @@ impl Runtime {
         // during the copy remains in history and invalidates its exact aliases.
         let refreshed = (|| {
             for r in &mut p.ranges {
-                r.bytes = self.gpu_storage_read(r.serial, r.offset, r.bytes.len())?;
+                r.bytes = std::sync::Arc::new(self.gpu_storage_read(
+                    r.serial,
+                    r.offset,
+                    r.bytes.len(),
+                )?);
                 r.valid.fill(true);
+                r.all_valid = true;
             }
             Ok(())
         })();
