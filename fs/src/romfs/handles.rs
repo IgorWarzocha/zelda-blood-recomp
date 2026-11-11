@@ -28,9 +28,9 @@ impl std::fmt::Debug for OpenRom {
 }
 
 pub(crate) struct Located {
-    size: u64,
-    base: u64,
-    overlay: Option<(String, super::overlay::FileIdentity, [u8; 32])>,
+    pub(super) size: u64,
+    pub(super) base: u64,
+    pub(super) overlay: Option<(String, super::overlay::FileIdentity, [u8; 32])>,
 }
 
 impl RomFs {
@@ -48,6 +48,7 @@ impl RomFs {
             .ok_or(CallError::Guest(FsResult::PATH_NOT_FOUND))?;
         let overlay = open_overlay(located.overlay)?;
         let slot = alloc_file(&mut self.files, &mut self.free_files)?;
+        self.prefetch_scene(relative);
         self.files[slot] = Some(OpenRom {
             size: located.size,
             base: located.base,
@@ -73,7 +74,8 @@ impl RomFs {
         if want == 0 {
             return Ok(0);
         }
-        if overlay {
+        let started = self.prefetch.started();
+        let result = if overlay {
             let file = self
                 .files
                 .get(slot)
@@ -81,7 +83,7 @@ impl RomFs {
                 .and_then(|open| open.overlay.as_ref())
                 .ok_or(CallError::Host(HostFault::Romfs))?;
             file.read_exact_at(&mut buffer[..want], start)
-                .map_err(|_| CallError::Host(HostFault::Romfs))?;
+                .map_err(|_| CallError::Host(HostFault::Romfs))
         } else {
             let at = base
                 .checked_add(start)
@@ -92,8 +94,14 @@ impl RomFs {
                 .ok_or(CallError::Host(HostFault::Romfs))?;
             image
                 .read_exact_at(&mut buffer[..want], at)
-                .map_err(|_| CallError::Host(HostFault::Romfs))?;
-        }
+                .map_err(|_| CallError::Host(HostFault::Romfs))
+        };
+        self.prefetch.read_done(
+            started,
+            if result.is_ok() { want } else { 0 },
+            result.is_err(),
+        );
+        result?;
         Ok(want as u64)
     }
 
@@ -154,7 +162,7 @@ impl RomFs {
     }
 }
 
-fn open_overlay(
+pub(super) fn open_overlay(
     overlay: Option<(String, super::overlay::FileIdentity, [u8; 32])>,
 ) -> Result<Option<File>, CallError> {
     let Some((path, expect, digest)) = overlay else {

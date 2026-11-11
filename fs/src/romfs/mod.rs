@@ -16,8 +16,10 @@ mod manifest_json;
 mod options;
 mod overlay;
 mod path;
+mod prefetch;
 mod prepared;
 mod proof;
+mod scene;
 
 pub use error::LoadError;
 pub use options::{IndexExpectation, LoadOptions, Patches, VerifyMode};
@@ -58,6 +60,7 @@ pub struct RomFs {
     free_dirs: Vec<u32>,
     xbox_prompts_ready: bool,
     xbox_prompts_active: bool,
+    prefetch: prefetch::State,
 }
 
 impl Default for RomFs {
@@ -75,6 +78,7 @@ impl Default for RomFs {
             free_dirs: Vec::new(),
             xbox_prompts_ready: false,
             xbox_prompts_active: false,
+            prefetch: prefetch::State::default(),
         }
     }
 }
