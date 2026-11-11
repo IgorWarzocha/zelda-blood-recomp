@@ -1,0 +1,4 @@
+- Each area owner owns its matching public Python module here; parent owns collector/delivery and `_shared.py`. Add focused diagnostics in your module, not role branches in `run_reports.py` or another daemon.
+- Public filename is the `--report-to` scope. Export `collect(out: Path, phase: str) -> iterable[str]`; phases are `build`, `checkpoint`, `exit`. Collector imports only selected scopes, forwards bounded results to their configured owners, and reports exceptions visibly.
+- Read only the exact run's existing artifacts. Use `_shared.logs`, `memory`, and `captures` for bounded reads; include source paths/line numbers. No new GPU work, waits, process control, network access, test inputs or whole-log dumps. Coordinate genuinely new capture requirements with the runtime owner.
+- Diagnostic execution is separate from game acceptance. Missing evidence is unknown, never a successful check. Keep audio opt-in; do not message every owner about unrelated findings.
