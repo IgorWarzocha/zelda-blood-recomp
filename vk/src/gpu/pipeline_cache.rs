@@ -13,7 +13,11 @@ use std::{
 use super::{adapter::Adapter, instance::Loaded};
 use ash::vk;
 
-const MAX_BLOB: u64 = 256 * 1024 * 1024;
+// A complete game archive already exceeds 256 MiB of real driver data. This
+// multi-GiB corruption/allocation guard is shared by load and save, not an
+// eviction policy which throws away successful native compilation.
+const MAX_BLOB: u64 = 8 * 1024 * 1024 * 1024;
+const ENVELOPE_BYTES: u64 = 24;
 const MAGIC: &[u8; 8] = b"ZVKPC001";
 
 struct State {
@@ -380,27 +384,47 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn read_blob(path: &Path, p: &vk::PhysicalDeviceProperties) -> std::io::Result<Vec<u8>> {
-    let file = fs::File::open(path)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_BLOB + 25).read_to_end(&mut bytes)?;
+    let mut file = fs::File::open(path)?;
+    let metadata = file.metadata()?;
     let invalid = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "incompatible or corrupt Vulkan cache file",
         )
     };
-    if bytes.len() < 24 + 32 || bytes.len() as u64 > MAX_BLOB + 24 {
-        return Err(invalid());
-    }
-    let length = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
-    let checksum = u64::from_le_bytes(bytes[16..24].try_into().unwrap());
-    if &bytes[..8] != MAGIC
-        || length != (bytes.len() - 24) as u64
-        || checksum != fingerprint(&bytes[24..])
+    // Reject oversized/truncated files before allocating or reading their body.
+    // Keep the envelope separate: draining it from a multi-GiB Vec would move
+    // every byte just before the driver consumes the same allocation.
+    if !metadata.is_file()
+        || metadata.len() < ENVELOPE_BYTES + 32
+        || metadata.len() > MAX_BLOB + ENVELOPE_BYTES
     {
         return Err(invalid());
     }
-    bytes.drain(..24);
+    let mut envelope = [0u8; ENVELOPE_BYTES as usize];
+    file.read_exact(&mut envelope)?;
+    let length = u64::from_le_bytes(envelope[8..16].try_into().unwrap());
+    let checksum = u64::from_le_bytes(envelope[16..24].try_into().unwrap());
+    if &envelope[..8] != MAGIC
+        || length < 32
+        || length > MAX_BLOB
+        || length != metadata.len() - ENVELOPE_BYTES
+    {
+        return Err(invalid());
+    }
+    let capacity = usize::try_from(length).map_err(|_| invalid())?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(capacity)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::OutOfMemory, error))?;
+    Read::by_ref(&mut file)
+        .take(length)
+        .read_to_end(&mut bytes)?;
+    let mut trailing = [0u8; 1];
+    if bytes.len() != capacity || file.read(&mut trailing)? != 0 || checksum != fingerprint(&bytes)
+    {
+        return Err(invalid());
+    }
     let word = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
     if word(0) < 32
         || word(0) as usize > bytes.len()
@@ -415,10 +439,20 @@ fn read_blob(path: &Path, p: &vk::PhysicalDeviceProperties) -> std::io::Result<V
 }
 
 fn persist(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if bytes.len() < 32 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "pipeline cache is missing its Vulkan header",
+        ));
+    }
     if bytes.len() as u64 > MAX_BLOB {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "pipeline cache exceeds 256 MiB limit",
+            format!(
+                "pipeline cache bytes={} exceeds {} GiB safety budget",
+                bytes.len(),
+                MAX_BLOB / (1024 * 1024 * 1024)
+            ),
         ));
     }
     fs::create_dir_all(path.parent().unwrap())?;
