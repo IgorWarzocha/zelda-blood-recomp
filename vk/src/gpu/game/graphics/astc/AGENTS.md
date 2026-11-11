@@ -1,0 +1,1 @@
+- Resident ASTC uploads share `Decoder.workspace` across recordings/submissions. Its descriptor bindings stay immutable; queue barriers order scratch reuse. Grow by replacing the workspace and deferring its old buffers/set through physical completion, never by rewriting a live set. Decoder teardown requires device idle.

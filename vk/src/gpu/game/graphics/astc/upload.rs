@@ -20,13 +20,15 @@ struct Chunk {
 }
 
 #[derive(Default)]
-struct Resources {
+pub(super) struct Resources {
     buffers: Vec<Buffer>,
     pool: vk::DescriptorPool,
+    set: vk::DescriptorSet,
+    tables_ready: bool,
 }
 
 impl Resources {
-    fn destroy(self, device: &ash::Device) {
+    pub(super) fn destroy(self, device: &ash::Device) {
         unsafe { device.destroy_descriptor_pool(self.pool, None) };
         for buffer in self.buffers {
             buffer.destroy(device);
@@ -252,8 +254,34 @@ impl GameRenderer {
         let pipeline = decoder.pipeline;
         let layout = decoder.layout;
         let set_layout = decoder.descriptors;
-        let mut resources = Resources::default();
+        let cached = if resident.is_some() {
+            self.graphics.astc.workspace.take()
+        } else {
+            None
+        };
+        let mut resources = match cached {
+            Some(old) if old.buffers[0].size >= cap_input && old.buffers[1].size >= cap_output => {
+                old
+            }
+            Some(old) => {
+                // Grow both capacities monotonically. Pending command buffers
+                // retain the old immutable set and buffers until completion.
+                cap_input = cap_input.max(old.buffers[0].size);
+                cap_output = cap_output.max(old.buffers[1].size);
+                self.defer_release(move |device| old.destroy(device));
+                Resources::default()
+            }
+            None => Resources::default(),
+        };
+        if resident.is_some() {
+            cap_input = cap_input.next_power_of_two();
+            cap_output = cap_output.next_power_of_two();
+        }
+        let reused = resources.set != vk::DescriptorSet::null();
         let allocated = (|| {
+            if reused {
+                return Ok(resources.set);
+            }
             for (size, usage, flags) in [
                 (
                     cap_input,
@@ -332,6 +360,7 @@ impl GameRenderer {
                 })
                 .collect();
             unsafe { device.update_descriptor_sets(&writes, &[]) };
+            resources.set = set;
             Ok(set)
         })();
         let set = match allocated {
@@ -353,7 +382,9 @@ impl GameRenderer {
             let blocks = resources.buffers[0].buffer;
             let pixels = resources.buffers[1].buffer;
             unsafe {
-                device.cmd_update_buffer(command, resources.buffers[2].buffer, 0, &TABLES);
+                if !resources.tables_ready {
+                    device.cmd_update_buffer(command, resources.buffers[2].buffer, 0, &TABLES);
+                }
                 device.cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, pipeline);
                 device.cmd_bind_descriptor_sets(
                     command,
@@ -447,9 +478,27 @@ impl GameRenderer {
             super::super::command::memory_barrier(&device, command);
             self.finish_graphics()
         })();
-        // Descriptor sets, table/source uploads and scratch survive physical completion,
-        // including failed-submit paths. Never free them at the recording boundary.
-        self.defer_release(move |device| resources.destroy(device));
+        if result.is_ok() && resident.is_some() {
+            resources.tables_ready = true;
+            static UPLOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            static REUSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let count = UPLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let hits = REUSES.fetch_add(u64::from(reused), std::sync::atomic::Ordering::Relaxed)
+                + u64::from(reused);
+            if count.is_power_of_two() && count <= 65536 {
+                eprintln!(
+                    "vk: ASTC resident workspace uploads={count} reused={hits} input_capacity={} output_capacity={}; queue-ordered scratch and immutable descriptors/tables retained",
+                    resources.buffers[0].size, resources.buffers[1].size
+                );
+            }
+            // The entry barrier orders scratch reuse against all earlier
+            // decoder copies/dispatches, even across submissions. No host wait.
+            self.graphics.astc.workspace = Some(resources);
+        } else {
+            // CPU source staging and failed recordings still retire through
+            // physical completion, never at the recording boundary.
+            self.defer_release(move |device| resources.destroy(device));
+        }
         result?;
         for index in full {
             self.graphics
