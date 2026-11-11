@@ -4,3 +4,4 @@
 - `ZELDA_NATIVE_READBACK_EVIDENCE=1` gates physical-association diagnostics. Only native header cookie word 7 is caller-guaranteed immutable; never host-read writable counters or arbitrary guest snapshots as identity evidence.
 - A transfer marker proves readback staging identity, not source freshness. Preserve the original fault and immutable source/staging/timeline facts on the same ticket and completion boundary; do not add a wait or accept incomplete evidence as success.
 - Hardware-proof errors retain pending immutable launch/producer facts without inspecting uncompleted verdict bytes. Queued CPU argument words are not GPU-observed indirect counts; missing or GPU-owned bytes remain unknown.
+- Pending-source ledgers retain compact host identities, not GPU resources or full root contexts. Include retained sibling and prefix candidates with visible bounds; the first failed cookie does not identify the hung command.

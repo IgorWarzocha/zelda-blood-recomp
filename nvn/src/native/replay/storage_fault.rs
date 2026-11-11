@@ -3,8 +3,11 @@
 //! before any outputs or completion callbacks can be published.
 mod association;
 mod capture;
+mod ledger;
 mod native;
 mod scalars;
+pub(super) use ledger::GraphicsLaunch;
+pub(in crate::native) use ledger::{Pending, PendingSources};
 pub(super) use native::NativeContext;
 pub(super) use scalars::capture_source_from_env;
 
@@ -226,6 +229,8 @@ pub(super) struct Check {
     native_context: Option<Arc<NativeContext>>,
     context: Option<Arc<Context>>,
     capture: Option<Arc<capture::Inputs>>,
+    graphics_launch: Option<Arc<GraphicsLaunch>>,
+    pending: Option<Arc<Pending>>,
 }
 
 pub(in crate::native) struct Readback<T> {
@@ -250,10 +255,18 @@ impl Recorded {
             .sum()
     }
     pub(super) fn bind(self, batch: vk::SubmittedBatch) -> Result<Submitted, Error> {
+        let ticket = batch
+            .bind_buffer_readback(self.ticket)
+            .map_err(Error::Renderer)?;
+        for pending in self
+            .checks
+            .iter()
+            .filter_map(|check| check.pending.as_ref())
+        {
+            pending.bind(batch)?;
+        }
         Ok(Readback {
-            ticket: batch
-                .bind_buffer_readback(self.ticket)
-                .map_err(Error::Renderer)?,
+            ticket,
             checks: self.checks,
             evidence_required: self.evidence_required,
         })
@@ -305,7 +318,15 @@ impl Submitted {
             })
             .map_err(Error::Renderer)
             .and_then(|result| result);
-        association::validate(&self.ticket, completed, self.evidence_required, result)
+        association::validate(&self.ticket, completed, self.evidence_required, result)?;
+        for pending in self
+            .checks
+            .iter()
+            .filter_map(|check| check.pending.as_ref())
+        {
+            pending.complete();
+        }
+        Ok(())
     }
 }
 
@@ -346,6 +367,8 @@ pub(super) fn check(
         native_context: None,
         context: (!context.candidates.is_empty()).then(|| Arc::new(context)),
         capture: None,
+        graphics_launch: None,
+        pending: None,
     }
 }
 
@@ -368,6 +391,8 @@ pub(super) fn native_check(
         native_context: Some(Arc::new(context)),
         context: None,
         capture: None,
+        graphics_launch: None,
+        pending: None,
     }
 }
 
@@ -397,6 +422,13 @@ impl Executor {
             }
         }
         if runtime.replay_recording {
+            let operation = self.gpu.recorded();
+            let mut checks = checks.to_vec();
+            for check in &mut checks {
+                check.pending = Some(Arc::new(Pending::new(check, operation)));
+            }
+            runtime
+                .register_pending_sources(checks.iter().filter_map(|check| check.pending.as_ref()));
             let evidence = association::enabled()?;
             let requests: Vec<_> = checks
                 .iter()
@@ -412,7 +444,7 @@ impl Executor {
             let mut cookies = Vec::new();
             if evidence {
                 let mut request_index = 0;
-                for check in checks {
+                for check in &checks {
                     if check.direct_native {
                         let expected = check
                             .native_context
@@ -439,7 +471,7 @@ impl Executor {
             runtime.record_fault_checks(checks.len() as u64)?;
             self.recorded_storage_faults.push(Readback {
                 ticket,
-                checks: checks.to_vec(),
+                checks,
                 evidence_required,
             });
         } else {

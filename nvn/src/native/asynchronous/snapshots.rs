@@ -1,11 +1,13 @@
 //! Shared visibility state and exact GPU mutation/source-version publication.
 mod events;
+mod pending;
 mod provenance;
 pub(super) mod storage;
 mod uniforms;
 use super::*;
 #[derive(Default)]
 pub(super) struct Visibility {
+    pending_sources: crate::native::replay::storage_fault::PendingSources,
     epoch: u64,
     // Physical publication epoch plus logical guest job which recorded it.
     writes: Vec<crate::native::provenance::Mutation>,

@@ -306,6 +306,11 @@ impl Executor {
                 first_instance: draw.first_instance,
                 indirect,
             };
+            let launch_facts = Arc::new(super::super::storage_fault::GraphicsLaunch::new(
+                &packet,
+                draw.primitive,
+                mesh.map(|launch| launch.dispatch),
+            ));
             if let Some(launch) = mesh {
                 self.gpu
                     .draw_mesh_native(
@@ -328,7 +333,14 @@ impl Executor {
                 .collect();
             self.capture_native_draw(runtime, pipeline, &stages, &images, &targets.written);
             self.record_buffer_writes(runtime, &written)?;
-            let faults: Vec<_> = stages.iter().map(|stage| stage.fault.clone()).collect();
+            let faults: Vec<_> = stages
+                .iter()
+                .map(|stage| {
+                    let mut fault = stage.fault.clone();
+                    fault.graphics_launch(launch_facts.clone());
+                    fault
+                })
+                .collect();
             self.record_storage_fault_checks(runtime, &faults)?;
             for stage in &stages {
                 for &attached in &stage.image_writes {

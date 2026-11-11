@@ -132,6 +132,7 @@ impl CompletionWork {
                 "GPU completion panicked; canonical/frontier publication withheld".into(),
             ))
         });
+        let result = result.map_err(|error| self.runtime.pending_source_error(error));
         if let Err(error) = &result {
             self.runtime.fault_pending_writes(error.clone());
         }

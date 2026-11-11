@@ -63,6 +63,7 @@ impl ReplayWork {
             }
             Err(error) => result.and(Err(error)),
         };
+        let result = result.map_err(|error| self.runtime.pending_source_error(error));
         if let Err(error) = &result {
             self.runtime.fault_pending_writes(error.clone());
         }

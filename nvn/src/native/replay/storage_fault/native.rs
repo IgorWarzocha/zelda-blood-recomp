@@ -150,7 +150,47 @@ impl Check {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct PendingFacts {
+    program_serial: u64,
+    command: Option<crate::native::provenance::Command>,
+    replay_epoch: Option<crate::native::ReplayEpoch>,
+    before_operation_recorded: Option<vk::Recorded>,
+    local_size: [u32; 3],
+    local_bytes: u32,
+    shared_bytes: u32,
+    compute_launch: Option<PendingLaunch>,
+}
+
+#[derive(Debug)]
+struct PendingLaunch {
+    cpu_dispatch_groups: Option<[u32; 3]>,
+    indirect_guest: Option<u64>,
+    indirect_gpu_buffer_offset: Option<(u64, u64)>,
+    queued_authoritative_cpu_words: Option<[u32; 3]>,
+    actual_gpu_indirect_groups_unknown: bool,
+}
+
 impl NativeContext {
+    pub(super) fn pending_facts(&self) -> PendingFacts {
+        PendingFacts {
+            program_serial: self.program_serial,
+            command: self.command,
+            replay_epoch: self.replay_epoch,
+            before_operation_recorded: self.recorded,
+            local_size: self.local_size,
+            local_bytes: self.local_bytes,
+            shared_bytes: self.shared_bytes,
+            compute_launch: self.launch.as_ref().map(|launch| PendingLaunch {
+                cpu_dispatch_groups: launch.cpu_dispatch_groups,
+                indirect_guest: launch.indirect_guest,
+                indirect_gpu_buffer_offset: launch.indirect_gpu_buffer_offset,
+                queued_authoritative_cpu_words: launch.queued_authoritative_cpu_words,
+                actual_gpu_indirect_groups_unknown: launch.indirect_gpu_buffer_offset.is_some(),
+            }),
+        }
+    }
+
     pub(in crate::native::replay) fn cookie(buffer: u64) -> u32 {
         (buffer as u32 ^ (buffer >> 32) as u32 ^ 0x4e56_4e32).max(1)
     }
