@@ -209,7 +209,8 @@ def main():
                             game_log.seek(log_offset)
                             readiness_tail += game_log.read()
                             log_offset = game_log.tell()
-                        if "pipeline preparation READY" in readiness_tail:
+                        if ("pipeline preparation READY" in readiness_tail
+                                or "pipeline preparation finished" in readiness_tail):
                             ready_at = elapsed
                             inputs.write(f"{elapsed:.3f}s: ready; input starts after {args.input_delay:g}s of video\n")
                             inputs.flush()
