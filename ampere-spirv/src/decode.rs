@@ -923,6 +923,7 @@ fn mov(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
 }
 
 fn float_bin(word: Word, op: Alu, scaled: bool, guard: Guard, mode: Error) -> Result<Inst, Error> {
+    // Scalar floating SAT is bit 77; bit 80 selects denormal/FTZ behaviour.
     let scale = word.bits(84, 3);
     if scaled
         && (word.bits(76, 1) != 0 || scale == 0 || word.bits(81, 3) != 0 || word.bits(87, 4) != 0)
@@ -944,7 +945,7 @@ fn float_bin(word: Word, op: Alu, scaled: bool, guard: Guard, mode: Error) -> Re
         b: source(word, which_b, true).map_err(|()| mode)?,
         c: zero_op(),
         scale,
-        sat: word.bits(80, 1) != 0,
+        sat: word.bits(77, 1) != 0,
         guard,
     })
 }
@@ -960,7 +961,7 @@ fn float_tri(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
         b: source(word, 1, true).map_err(|()| mode)?,
         c: source(word, 2, true).map_err(|()| mode)?,
         scale: 4,
-        sat: word.bits(80, 1) != 0,
+        sat: word.bits(77, 1) != 0,
         guard,
     })
 }
