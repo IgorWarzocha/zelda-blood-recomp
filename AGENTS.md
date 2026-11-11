@@ -49,6 +49,9 @@ compiling and occupying more cores or memory are not performance acceptance.
   short, uncontended timing windows directly with peers, not through the parent.
   Whole-game acceptance stays with the integrating agent; local speedups do not
   establish playability.
+- Benchmark to decide, not exhaustively characterise. Default to one before/after
+  comparison within 60 seconds total. Stop once decisive; ask before extending
+  the budget. No automatic repeat matrices or rerun loops.
 - Commit each coherent runnable change, including experiments, with validation
   status. Keep it reversible; do not accumulate changes waiting for acceptance.
 - Keep module benchmarks as runnable repo scripts. At handoff, update nested
