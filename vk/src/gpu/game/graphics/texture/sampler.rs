@@ -21,12 +21,7 @@ impl GameRenderer {
         if !spec.p_next.is_null() || !spec.flags.is_empty() {
             return Err(Error::Unsupported);
         }
-        let limits = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_properties(self.adapter.physical)
-        }
-        .limits;
+        let limits = &self.adapter.limits;
         if ![
             spec.mip_lod_bias,
             spec.min_lod,
@@ -38,7 +33,8 @@ impl GameRenderer {
             || spec.mip_lod_bias.abs() > limits.max_sampler_lod_bias
             || spec.min_lod > spec.max_lod
             || (spec.anisotropy_enable != 0
-                && !(1.0..=limits.max_sampler_anisotropy).contains(&spec.max_anisotropy))
+                && (!self.logical.sampler_anisotropy
+                    || !(1.0..=limits.max_sampler_anisotropy).contains(&spec.max_anisotropy)))
         {
             return Err(Error::Unsupported);
         }
@@ -60,6 +56,26 @@ impl GameRenderer {
         {
             return Err(Error::Unsupported);
         }
+        let mut made = *spec;
+        let floor = self.logical.sampler_anisotropy_floor;
+        if floor > 0.0
+            && spec.unnormalized_coordinates == 0
+            && spec.min_filter == vk::Filter::LINEAR
+            && spec.max_lod > 0.0
+        {
+            let times = spec
+                .max_anisotropy
+                .max(floor)
+                .min(limits.max_sampler_anisotropy);
+            if times > 1.0 && (spec.anisotropy_enable == 0 || times > spec.max_anisotropy) {
+                made.anisotropy_enable = vk::TRUE;
+                made.max_anisotropy = times;
+            }
+        }
+        // One adjusted, limit-checked specification owns both native ABIs.
+        // Encoding the original guest spec here would silently undo the floor
+        // on the normal descriptor-heap path despite the sampler handle.
+        let spec = &made;
         let sampler = unsafe { self.logical.device.create_sampler(spec, None) }
             .map_err(|_| Error::Unsupported)?;
         // Encode the same validated facts used by vkCreateSampler, once, not

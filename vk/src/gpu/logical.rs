@@ -31,6 +31,8 @@ pub(super) struct Logical {
     pub(super) native_bindless: bool,
     pub(super) native_graphics: Option<super::native_graphics::Native>,
     pub(super) shader_draw_parameters: bool,
+    pub(super) sampler_anisotropy: bool,
+    pub(super) sampler_anisotropy_floor: f32,
     pub(super) shader_libraries: super::game::graphics::libraries::Cache,
     pub(super) shading_rate: Option<super::shading_rate::Capabilities>,
     pub(super) attachment_feedback: bool,
@@ -284,6 +286,29 @@ impl Logical {
                 .instance()
                 .get_physical_device_features(adapter.physical)
         };
+        // The same core feature set is enabled below. Cache this policy once
+        // per device, not once per sampler or descriptor encoding.
+        let requested_anisotropy = match std::env::var("TOTK_ANISO") {
+            Err(std::env::VarError::NotPresent) => 16,
+            Ok(text) => text
+                .trim()
+                .parse::<i32>()
+                .map_err(|_| {
+                    eprintln!("vk: TOTK_ANISO must be an integer (0 keeps guest anisotropy)");
+                    Error::Unsupported
+                })?
+                .clamp(0, 16),
+            Err(_) => return Err(Error::Unsupported),
+        };
+        let sampler_anisotropy = supported.sampler_anisotropy != 0;
+        let sampler_anisotropy_floor = if sampler_anisotropy {
+            (requested_anisotropy as f32).min(adapter.limits.max_sampler_anisotropy)
+        } else {
+            0.0
+        };
+        eprintln!(
+            "vk: sampler anisotropy floor={sampler_anisotropy_floor}x requested={requested_anisotropy}x enabled_device_feature={sampler_anisotropy}; normalized linear minification with a mip range only; higher guest requests preserved, TOTK_ANISO=0 opts out"
+        );
         let mut draw_parameters = vk::PhysicalDeviceVulkan11Features::default()
             .shader_draw_parameters(supported11.shader_draw_parameters != 0);
         eprintln!(
@@ -417,6 +442,8 @@ impl Logical {
             native_bindless,
             native_graphics,
             shader_draw_parameters: supported11.shader_draw_parameters != 0,
+            sampler_anisotropy,
+            sampler_anisotropy_floor,
             shader_libraries: Default::default(),
             shading_rate,
             attachment_feedback,
