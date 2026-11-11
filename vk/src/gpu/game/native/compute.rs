@@ -16,6 +16,12 @@ impl GameRenderer {
         if self.programs.contains_key(&id) {
             return Err(Error::Phase);
         }
+        validate_hardware(
+            words,
+            vk::ShaderStageFlags::COMPUTE,
+            options,
+            self.logical.cooperative_matrix,
+        )?;
         if !self.logical.buffer_device_address
             || self.adapter.limits.max_push_constants_size < NATIVE_ROOT_BYTES
             || options.patch_control_points != 0

@@ -124,6 +124,36 @@ pub(super) fn validate_entry(words: &[u32], stage: vk::ShaderStageFlags) -> Resu
     if found { Ok(()) } else { Err(Error::Shader) }
 }
 
+pub(super) fn validate_hardware(
+    words: &[u32],
+    stage: vk::ShaderStageFlags,
+    options: NativePipelineOptions,
+    cooperative_matrix: bool,
+) -> Result<(), Error> {
+    let mut at = 5;
+    while at < words.len() {
+        let count = (words[at] >> 16) as usize;
+        if count == 0 || count > words.len() - at {
+            return Err(Error::Shader);
+        }
+        if words[at] & 0xffff == 17 && count == 2 && words[at + 1] == 6022 {
+            // The enabled matrix configuration is the qualified compute F16
+            // wave32 tile, not blanket support for arbitrary stages/shapes.
+            if !cooperative_matrix
+                || stage != vk::ShaderStageFlags::COMPUTE
+                || !options.subgroup32.contains(stage)
+            {
+                eprintln!(
+                    "vk.native_shader: CooperativeMatrixKHR requires qualified compute wave32 hardware; recompile with cooperative_matrix disabled"
+                );
+                return Err(Error::Unsupported);
+            }
+        }
+        at += count;
+    }
+    Ok(())
+}
+
 impl GameRenderer {
     pub fn native_capabilities(&self) -> NativeCapabilities {
         NativeCapabilities {

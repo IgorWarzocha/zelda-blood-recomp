@@ -181,6 +181,12 @@ impl GraphicsCompiler {
         if let Some(options) = native {
             for stage in spec.stages {
                 super::super::native::validate_entry(stage.spirv, stage.stage)?;
+                super::super::native::validate_hardware(
+                    stage.spirv,
+                    stage.stage,
+                    options,
+                    self.logical.cooperative_matrix,
+                )?;
             }
             if !self.logical.buffer_device_address
                 || self.logical.limits.max_push_constants_size
