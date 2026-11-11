@@ -41,6 +41,17 @@ impl Executor {
         if bytes.len() as u64 != geometry.size {
             return Err(Error::Argument);
         }
+        // GPU detiling still stages the entire canonical allocation and an
+        // additional scratch image. A proven all-zero whole source needs
+        // neither transfer: issue an ordinary ordered native image clear.
+        if self.clear_zero_texture(serial, id, desc, geometry, info, astc, &bytes)? {
+            let native = self.textures.get_mut(&serial).unwrap();
+            self.texture_cache.canonical_bytes -= native.canonical_bytes;
+            native.canonical_bytes = bytes.len() as u64;
+            self.texture_cache.canonical_bytes += native.canonical_bytes;
+            shadow.lock().map_err(|_| Error::Argument)?.bytes = bytes;
+            return Ok(());
+        }
         let mut transients = Vec::new();
         let result = (|| {
             // Decode the exact canonical snapshot used by the comparisons and
@@ -220,5 +231,100 @@ impl Executor {
             }
         }
         result
+    }
+
+    fn clear_zero_texture(
+        &mut self,
+        serial: u64,
+        image: u64,
+        desc: layout::TexDesc,
+        geometry: layout::Layout,
+        info: layout::FormatInfo,
+        astc: bool,
+        bytes: &[u8],
+    ) -> Result<bool, Error> {
+        if geometry.size < 32 * 1024 * 1024
+            || astc
+            || desc.target == 2
+            || desc.samples > 1
+            || info.expand_rgb
+            || info.block.width != 1
+            || info.block.height != 1
+            || (!info.depth && !info.stencil && !(1..=123).contains(&info.format.as_raw()))
+        {
+            return Ok(false);
+        }
+        // Slice equality covers every byte, including padding and the tail;
+        // unchanged blocks use the normal vectorized comparison implementation.
+        const ZERO: [u8; 256] = [0; 256];
+        if !bytes
+            .chunks(ZERO.len())
+            .all(|block| block == &ZERO[..block.len()])
+        {
+            return Ok(false);
+        }
+        let aspect = if info.depth || info.stencil {
+            (if info.depth {
+                v::ImageAspectFlags::DEPTH
+            } else {
+                v::ImageAspectFlags::empty()
+            }) | (if info.stencil {
+                v::ImageAspectFlags::STENCIL
+            } else {
+                v::ImageAspectFlags::empty()
+            })
+        } else {
+            v::ImageAspectFlags::COLOR
+        };
+        let key = b"\0whole-storage-zero-clear".to_vec();
+        let view = if let Some(&view) = self.textures[&serial].views.get(&key) {
+            view
+        } else {
+            let view = self.id()?;
+            self.gpu
+                .create_texture_view(
+                    view,
+                    image,
+                    &g::TextureView {
+                        format: info.format,
+                        kind: shape(desc.target)?.1,
+                        aspect,
+                        base_level: 0,
+                        levels: desc.level_count(),
+                        base_layer: 0,
+                        layers: geometry.layers,
+                        components: v::ComponentMapping::default(),
+                        usage: if info.depth || info.stencil {
+                            v::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+                        } else {
+                            v::ImageUsageFlags::SAMPLED
+                        },
+                    },
+                )
+                .map_err(Error::Renderer)?;
+            self.textures
+                .get_mut(&serial)
+                .unwrap()
+                .views
+                .insert(key, view);
+            view
+        };
+        if info.depth || info.stencil {
+            self.gpu
+                .clear_depth_stencil(view, info.depth.then_some(0.0), info.stencil.then_some(0))
+        } else {
+            self.gpu.clear_color(view, [0.0; 4])
+        }
+        .map_err(Error::Renderer)?;
+        static CLEARS: AtomicU64 = AtomicU64::new(0);
+        let n = CLEARS.fetch_add(1, Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            eprintln!(
+                "nvn: whole-source zero GPU clears={n} latest_bytes={} format={:?}; exact canonical snapshot retained, full upload/detile staging avoided",
+                bytes.len(),
+                info.format
+            );
+        }
+        Ok(true)
     }
 }
