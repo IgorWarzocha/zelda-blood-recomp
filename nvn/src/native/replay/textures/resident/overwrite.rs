@@ -132,13 +132,18 @@ impl Executor {
         attached: AttachedTexture,
         aspects: v::ImageAspectFlags,
     ) -> Result<Option<ClearOverwrite>, Error> {
-        if self.audit.enabled() {
+        let serial = attached.serial.value();
+        if self.audit.enabled()
+            || self
+                .audit
+                .world_readback(serial, self.textures.get(&serial).map_or(0, |t| t.id))?
+                .is_some()
+        {
             // Explicit image auditing needs the old production readbacks too.
             static AUDIT: std::sync::Once = std::sync::Once::new();
             AUDIT.call_once(|| eprintln!("nvn: full-clear canonical consumer fallback while explicit GPU image auditing is active"));
             return Ok(None);
         }
-        let serial = attached.serial.value();
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let d = texture.desc;
         let info = layout::format_info(d.format).map_err(texture_error)?;
@@ -212,6 +217,16 @@ impl Executor {
             let cuts = project(&selected, backing, r.backing)?;
             if cuts.is_empty() {
                 continue;
+            }
+            if self
+                .audit
+                .world_readback(owner, self.textures[&owner].id)?
+                .is_some()
+            {
+                // The diagnostic pair survives the generic audit record budget.
+                // Keep its genuine historical alias consumer so the immutable
+                // readback sink can observe it before this clear replaces it.
+                return Ok(None);
             }
             // Earlier completed subresources already have canonical bytes;
             // retain only currently unsnapshotted GPU results, not historical

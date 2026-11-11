@@ -13,6 +13,17 @@ impl Executor {
         let info = layout::format_info(d.format).map_err(texture_error)?;
         let geometry = layout::layout(&d).map_err(texture_error)?;
         let view = attached.view.ok_or(Error::Argument)?;
+        if self
+            .audit
+            .world_readback(serial, self.textures.get(&serial).map_or(0, |t| t.id))?
+            .is_some()
+        {
+            eager(
+                1024,
+                "discard retains the selected world observation attachment",
+            );
+            return Ok(());
+        }
         // Both depth and stencil are discarded by the NVN operation. Restrict
         // native ownership cuts to the entire ordinary 2D subresource; complex
         // shapes retain their real writes rather than widening a discard mask.
@@ -58,6 +69,13 @@ impl Executor {
             let cuts = overwrite::project(&selected, *backing, resident.backing)?;
             if cuts.is_empty() {
                 continue;
+            }
+            if self.audit.world_readback(owner, native.id)?.is_some() {
+                eager(
+                    1024,
+                    "discard retains the selected world observation attachment",
+                );
+                return Ok(());
             }
             // Already-recorded readbacks have immutable publication coverage.
             // Complete those generations before changing ownership; neither
