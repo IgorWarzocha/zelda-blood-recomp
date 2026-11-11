@@ -407,7 +407,7 @@ impl Executor {
             self.retain_bindless();
             self.record_buffer_writes(runtime, &written)?;
             timing.mark(phase, "storage-access-check");
-            self.check_storage_faults(&storage_faults)?;
+            self.record_storage_fault_checks(runtime, &storage_faults)?;
             if self.audit.enabled() {
                 self.complete_gpu_prefix(runtime)?;
             }

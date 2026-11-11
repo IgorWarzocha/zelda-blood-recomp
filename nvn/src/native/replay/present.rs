@@ -14,6 +14,11 @@ impl Executor {
         if self.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
+        if let Some(epoch) = runtime.pending_fault_epoch()? {
+            // A real frame/scanout is an observable result. Seal and validate
+            // prior shader fault latches before any hook or host presentation.
+            return Ok(Some(super::ReplayProgress::Blocked(epoch)));
+        }
         self.begin_source_observation(runtime);
         self.operation_textures.clear();
         match self.texture_view(runtime, texture, false) {

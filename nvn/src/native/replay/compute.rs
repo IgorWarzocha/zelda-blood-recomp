@@ -177,7 +177,7 @@ impl Executor {
             timing.advance("buffer-writeback");
             self.record_buffer_writes(runtime, &written)?;
             timing.advance("storage-fault-check");
-            self.check_storage_faults(fault_check.as_slice())?;
+            self.record_storage_fault_checks(runtime, fault_check.as_slice())?;
             if self.audit.enabled() {
                 self.complete_gpu_prefix(runtime)?;
             }

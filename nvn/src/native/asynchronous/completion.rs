@@ -10,6 +10,7 @@ pub(super) struct SubmittedReplay {
     pub waiter: vk::CompletionWaiter,
     pub writes: Vec<crate::native::replay::pools::BufferWriteback>,
     pub images: Vec<crate::native::replay::textures::ImageWriteback>,
+    pub faults: Vec<crate::native::replay::storage_fault::Submitted>,
     pub counters: Option<crate::native::replay::counter::Submitted>,
     pub events: Vec<crate::record::SignalEvent>,
     pub presentation: Option<crate::native::present::Pending>,
@@ -73,11 +74,23 @@ impl CompletionWork {
                 return Err(Error::Argument);
             }
             if completed.is_none()
-                && (!self.submitted.writes.is_empty() || !self.submitted.images.is_empty())
+                && (!self.submitted.writes.is_empty()
+                    || !self.submitted.images.is_empty()
+                    || !self.submitted.faults.is_empty())
             {
                 return Err(Error::Argument);
             }
             if let Some(completed) = completed {
+                timing.advance("GPU-fault-verdicts");
+                let mut count = 0;
+                for fault in &self.submitted.faults {
+                    fault.validate(&completed)?;
+                    count += fault.count();
+                }
+                // Physical verdicts may complete on an internal prefix. This
+                // does not publish canonical bytes or advance any guest epoch.
+                self.runtime
+                    .complete_fault_checks(self.submitted.epoch, count)?;
                 timing.advance("buffer-canonical");
                 for buffer in &self.submitted.writes {
                     buffer.apply(&self.runtime, &completed)?;

@@ -109,6 +109,12 @@ impl Executor {
             .iter()
             .map(|w| w.bytes)
             .chain(self.buffer_writebacks.iter().map(|w| w.retained_bytes()))
+            .chain(self.storage_faults.iter().map(|w| w.retained_bytes()))
+            .chain(
+                self.recorded_storage_faults
+                    .iter()
+                    .map(|w| w.retained_bytes()),
+            )
             .fold(images, u64::saturating_add)
     }
 

@@ -141,7 +141,7 @@ impl Executor {
                 .map_err(Error::Renderer)?;
             self.retain_bindless();
             self.record_buffer_writes(runtime, &written)?;
-            self.check_storage_faults(&storage_faults)?;
+            self.record_storage_fault_checks(runtime, &storage_faults)?;
             for stage in &shaders.stages {
                 self.image_written(runtime, &stage.shader)?;
             }

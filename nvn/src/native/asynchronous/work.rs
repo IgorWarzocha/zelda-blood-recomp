@@ -286,7 +286,7 @@ impl Runtime {
             return Err(error);
         }
         let renderer = self.renderer.as_mut().ok_or(Error::Argument)?;
-        let (token, waiter, writes, images, counters, events, canonical) =
+        let (token, waiter, writes, images, faults, counters, events, canonical) =
             renderer.submitted_replay();
         if counters
             .as_ref()
@@ -299,6 +299,7 @@ impl Runtime {
             .iter()
             .map(|image| image.retained_bytes())
             .chain(writes.iter().map(|buffer| buffer.retained_bytes()))
+            .chain(faults.iter().map(|fault| fault.retained_bytes()))
             .fold(0, u64::saturating_add);
         self.asynchronous.submitted_bytes = self
             .asynchronous
@@ -327,6 +328,7 @@ impl Runtime {
                 waiter,
                 writes,
                 images,
+                faults,
                 counters,
                 events,
                 presentation: runtime.asynchronous.present_result.take(),

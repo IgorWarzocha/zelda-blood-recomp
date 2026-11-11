@@ -27,6 +27,7 @@ impl Executor {
         vk::CompletionWaiter,
         Vec<super::pools::BufferWriteback>,
         Vec<super::textures::ImageWriteback>,
+        Vec<super::storage_fault::Submitted>,
         Option<super::counter::Submitted>,
         Vec<crate::record::SignalEvent>,
         bool,
@@ -37,6 +38,7 @@ impl Executor {
             self.gpu.completion_waiter(),
             writes,
             std::mem::take(&mut self.image_writebacks),
+            std::mem::take(&mut self.storage_faults),
             self.submitted_counters.take(),
             std::mem::take(&mut self.release_events),
             std::mem::take(&mut self.canonical_release_pending),
@@ -55,7 +57,9 @@ impl Executor {
         } else if !self.counter_reports.is_empty() {
             return Err(Error::Argument);
         }
-        if !self.recorded_buffer_writebacks.is_empty() || !self.recorded_image_writebacks.is_empty()
+        if !self.recorded_buffer_writebacks.is_empty()
+            || !self.recorded_image_writebacks.is_empty()
+            || !self.recorded_storage_faults.is_empty()
         {
             let batch = self.gpu.submitted_batch().ok_or(Error::Argument)?;
             for recorded in std::mem::take(&mut self.recorded_buffer_writebacks) {
@@ -63,6 +67,9 @@ impl Executor {
             }
             for recorded in std::mem::take(&mut self.recorded_image_writebacks) {
                 self.image_writebacks.push(recorded.bind(batch)?);
+            }
+            for recorded in std::mem::take(&mut self.recorded_storage_faults) {
+                self.storage_faults.push(recorded.bind(batch)?);
             }
         }
         Ok(())
@@ -121,13 +128,17 @@ impl Executor {
         self.finish_replay_recording()?;
         if let Some(token) = self.gpu.submitted() {
             let completed = self.gpu.wait_submitted(token).map_err(Error::Renderer)?;
+            self.validate_storage_faults(runtime, &completed)?;
             for write in &self.buffer_writebacks {
                 write.apply(runtime, &completed)?;
             }
             for image in &self.image_writebacks {
                 image.apply(runtime, &completed)?;
             }
-        } else if !self.buffer_writebacks.is_empty() {
+        } else if !self.buffer_writebacks.is_empty()
+            || !self.image_writebacks.is_empty()
+            || !self.storage_faults.is_empty()
+        {
             return Err(Error::Argument);
         }
         self.buffer_writebacks.clear();

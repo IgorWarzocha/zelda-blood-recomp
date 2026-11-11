@@ -92,13 +92,14 @@ impl Executor {
         timing.advance("record-snapshot");
         let task = self.queue_texture_writeback(runtime, serial, writes)?;
         timing.advance("submit-snapshot");
-        self.gpu.flush_recorded().map_err(Error::Renderer)?;
+        self.finish_replay_recording()?;
         let task = task.bind(self.gpu.submitted_batch().ok_or(Error::Argument)?)?;
         timing.advance("physical-completion");
         let completed = self
             .gpu
             .wait_submitted(task.submitted())
             .map_err(Error::Renderer)?;
+        self.validate_storage_faults(runtime, &completed)?;
         timing.advance("canonical-publication");
         task.apply_audited(runtime, &completed, Some(&mut self.audit))
     }

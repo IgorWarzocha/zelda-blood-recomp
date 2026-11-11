@@ -27,7 +27,7 @@ mod queue_state;
 mod retire;
 mod source_variants;
 mod storage;
-mod storage_fault;
+pub(in crate::native) mod storage_fault;
 mod texels;
 pub(super) mod textures;
 mod transfer;
@@ -94,6 +94,8 @@ pub(super) struct Executor {
     image_writebacks: Vec<textures::ImageWriteback>,
     recorded_image_writebacks: Vec<textures::RecordedImageWriteback>,
     buffer_writebacks: Vec<pools::BufferWriteback>,
+    recorded_storage_faults: Vec<storage_fault::Recorded>,
+    storage_faults: Vec<storage_fault::Submitted>,
     operation_textures: Vec<u64>,
     source_observation: ::memory::CpuWriteObservation,
     source_epoch: u64,
@@ -357,6 +359,8 @@ impl Executor {
             image_writebacks: Vec::new(),
             recorded_image_writebacks: Vec::new(),
             buffer_writebacks: Vec::new(),
+            recorded_storage_faults: Vec::new(),
+            storage_faults: Vec::new(),
             operation_textures: Vec::new(),
             source_observation: Default::default(),
             source_epoch: 0,

@@ -40,6 +40,9 @@ pub(super) struct Writers {
     active: Option<ReplayEpoch>,
     completed: u64,
     counter_producers: Vec<(ReplayEpoch, Vec<Span>)>,
+    // Fault verdicts are physical checks, not canonical/frontier completion.
+    // Internal yielded prefixes can validate these before a later CPU release.
+    fault_checks: std::collections::BTreeMap<u64, u64>,
     faulted: bool,
     intervals: std::collections::BTreeMap<u64, Vec<(u64, u64)>>,
     accesses: HashMap<u64, Access>,
@@ -91,6 +94,65 @@ impl Writers {
 }
 
 impl Runtime {
+    pub(in crate::native) fn record_fault_checks(&self, count: u64) -> Result<(), Error> {
+        let mut writers = self.asynchronous.writers.lock()?;
+        writers.healthy()?;
+        let epoch = writers.active.ok_or(Error::Argument)?;
+        let pending = writers.fault_checks.entry(epoch.0).or_default();
+        *pending = pending.checked_add(count).ok_or(Error::Argument)?;
+        Ok(())
+    }
+
+    pub(in crate::native) fn complete_fault_checks(
+        &self,
+        epoch: ReplayEpoch,
+        count: u64,
+    ) -> Result<(), Error> {
+        if count == 0 {
+            return self.ensure_replay_healthy();
+        }
+        let mut writers = self.asynchronous.writers.lock()?;
+        writers.healthy()?;
+        let pending = writers
+            .fault_checks
+            .get_mut(&epoch.0)
+            .ok_or(Error::Argument)?;
+        *pending = pending.checked_sub(count).ok_or(Error::Argument)?;
+        if *pending == 0 {
+            writers.fault_checks.remove(&epoch.0);
+        }
+        self.asynchronous.writers.released.notify_all();
+        Ok(())
+    }
+
+    pub(in crate::native) fn pending_fault_epoch(&self) -> Result<Option<ReplayEpoch>, Error> {
+        let writers = self.asynchronous.writers.lock()?;
+        writers.healthy()?;
+        Ok(writers
+            .fault_checks
+            .last_key_value()
+            .map(|(&epoch, _)| ReplayEpoch(epoch)))
+    }
+
+    /// A synchronous canonical consumer checks its own recorded tickets and
+    /// waits only for older fault verdicts. Waiting for canonical epochs here
+    /// would deadlock on internal prefixes that this loan still needs to seal.
+    pub(in crate::native) fn wait_previous_fault_checks(&self) -> Result<(), Error> {
+        let coordinator = &self.asynchronous.writers;
+        let mut writers = coordinator.lock()?;
+        loop {
+            writers.healthy()?;
+            if !writers
+                .fault_checks
+                .keys()
+                .any(|&epoch| Some(ReplayEpoch(epoch)) != writers.active)
+            {
+                return Ok(());
+            }
+            writers = coordinator.released.wait(writers).map_err(|_| poisoned())?;
+        }
+    }
+
     pub(in crate::native) fn canonical_epoch_done(
         &self,
         epoch: ReplayEpoch,
@@ -144,6 +206,11 @@ impl Runtime {
         writers.healthy()?;
         if writers.active.is_some_and(|active| active.0 <= epoch.0) {
             return Err(Error::Argument);
+        }
+        if writers.fault_checks.range(..=epoch.0).next().is_some() {
+            return Err(Error::Unsupported(
+                "canonical release precedes GPU fault validation".into(),
+            ));
         }
         writers.intervals.retain(|&producer, _| producer > epoch.0);
         writers
