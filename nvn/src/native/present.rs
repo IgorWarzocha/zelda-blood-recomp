@@ -36,7 +36,7 @@ impl Pending {
     }
 
     pub(super) fn apply(self, runtime: &mut Runtime) -> Result<(), Error> {
-        runtime.publish_present(self, None)
+        runtime.publish_present(self, None, false)
     }
 }
 
@@ -119,6 +119,15 @@ impl Runtime {
                 u64_at(&bytes, 80)
             ))
         })?;
+        // Select before waiting: an armed diagnostic is not itself a GPU
+        // consumer. Ordinals advance once for each real resolved source.
+        let host_displayed = matches!(&outcome, vk::PresentOutcome::Displayed(_));
+        let ordinal = u64_at(&bytes, 80)
+            .checked_add(u64::from(host_displayed))
+            .ok_or(Error::Argument)?;
+        let capture = self.frame_dump.as_mut().map_or(Ok(false), |dump| {
+            dump.observe_source(ordinal, host_displayed)
+        })?;
         let pending = Pending {
             window,
             serial,
@@ -128,7 +137,7 @@ impl Runtime {
             replay_ns: std::mem::take(&mut self.replay_ns),
             after: self.present_hooks.map(|(_, after)| after),
         };
-        if self.frame_dump.is_none() {
+        if !capture {
             self.asynchronous.present_result = Some(pending);
             return Ok(super::ReplayProgress::Complete);
         }
@@ -138,7 +147,7 @@ impl Runtime {
         let completed = renderer.complete_gpu_prefix(self);
         self.renderer = Some(renderer);
         completed?;
-        self.publish_present(pending, Some(source))?;
+        self.publish_present(pending, Some(source), true)?;
         Ok(super::ReplayProgress::Complete)
     }
 
@@ -146,6 +155,7 @@ impl Runtime {
         &mut self,
         pending: Pending,
         source: Option<super::frame_dump::Source>,
+        capture: bool,
     ) -> Result<(), Error> {
         let Pending {
             window,
@@ -202,10 +212,6 @@ impl Runtime {
         };
         // Source capture is explicitly opt-in. Its ordinal and metadata are
         // separate from successful physical presentation; no renderer fallback.
-        let capture = match self.frame_dump.as_mut() {
-            Some(dump) => dump.observe_source(frame, host_displayed)?,
-            None => false,
-        };
         if capture {
             let source = source.ok_or_else(|| {
                 Error::FrameDump("exact source missing at present capture".into())
