@@ -554,6 +554,9 @@ static class SwshXlate
     static void RunSpirvOpt(params string[] args)
     {
         var start = new ProcessStartInfo(SpirvOptPath.Value) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        // Match the native renderer's Vulkan API contract. Without an explicit
+        // environment spirv-opt defaults to universal SPIR-V, not Vulkan rules.
+        start.ArgumentList.Add("--target-env=vulkan1.4");
         foreach (string arg in args) start.ArgumentList.Add(arg);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start spirv-opt");
         var stdout = process.StandardOutput.ReadToEndAsync();
