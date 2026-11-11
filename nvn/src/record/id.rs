@@ -94,7 +94,7 @@ pub enum Operand<T> {
 }
 
 pub const RECORD_ALIGN: u32 = 8;
-pub const OP_COUNT: u32 = 56;
+pub const OP_COUNT: u32 = 58;
 pub const VIRTUAL_POOL_PAGE: u64 = 0x1_0000;
 pub const DESCRIPTOR_BYTES: u32 = 32;
 

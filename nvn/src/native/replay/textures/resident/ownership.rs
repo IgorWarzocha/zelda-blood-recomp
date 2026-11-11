@@ -32,12 +32,10 @@ impl Executor {
         for owner in owners {
             let r = self.textures[&owner].resident.as_ref().unwrap();
             if spans.iter().any(|s| span_overlaps(s, &r.backing)) {
-                if !r.overwritten.is_empty()
-                    && !self.cut_owner_needed(runtime, owner, serial, &spans)?
-                {
+                if self.adopt_texture_alias(runtime, serial, owner, &spans)? {
                     continue;
                 }
-                if self.adopt_texture_alias(runtime, serial, owner, &spans)? {
+                if !self.cut_owner_needed(runtime, owner, serial, &spans)? {
                     continue;
                 }
                 self.materialize_texture(runtime, owner)?;
@@ -326,20 +324,26 @@ impl Executor {
         };
         // A previously prepared overlapping texture makes ownership ambiguous
         // within a single draw/dispatch (before either writer is reported).
-        for &other in &self.operation_textures {
+        for other in self.operation_textures.clone() {
             if other == serial {
                 continue;
             }
-            let Some(other) = runtime.textures.get(&other) else {
+            let Some(other_texture) = runtime.textures.get(&other) else {
                 continue;
             };
-            let Ok(other_layout) = layout::layout(&other.desc) else {
+            let Ok(other_layout) = layout::layout(&other_texture.desc) else {
                 continue;
             };
-            let Ok(other_spans) = runtime.gpu_spans(other.storage, other_layout.size) else {
+            let Ok(other_spans) = runtime.gpu_spans(other_texture.storage, other_layout.size)
+            else {
                 continue;
             };
             if other_spans.iter().any(|s| span_overlaps(s, span)) {
+                if let [other_span] = other_spans.as_slice()
+                    && !self.texture_texels_overlap(runtime, serial, *span, other, *other_span)?
+                {
+                    continue;
+                }
                 eager(16, "overlapping image ownership");
                 return Ok(());
             }

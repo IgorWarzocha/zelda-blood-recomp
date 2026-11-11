@@ -62,6 +62,8 @@ pub enum Op {
     VrsPalette = 53,
     VrsMode = 54,
     WaitEvent = 55,
+    DiscardColor = 56,
+    DiscardDs = 57,
 }
 
 const OP_NAMES: [&str; OP_COUNT as usize] = [
@@ -121,9 +123,11 @@ const OP_NAMES: [&str; OP_COUNT as usize] = [
     "VRS_PALETTE",
     "VRS_MODE",
     "WAIT_EVENT",
+    "DISCARD_COLOR",
+    "DISCARD_DS",
 ];
 
-const _: () = assert!(Op::End as u32 == 0 && Op::WaitEvent as u32 + 1 == OP_COUNT);
+const _: () = assert!(Op::End as u32 == 0 && Op::DiscardDs as u32 + 1 == OP_COUNT);
 
 impl Op {
     /// C trace name, the same strings as `nvn_op_name`.
@@ -189,6 +193,8 @@ impl Op {
             53 => Self::VrsPalette,
             54 => Self::VrsMode,
             55 => Self::WaitEvent,
+            56 => Self::DiscardColor,
+            57 => Self::DiscardDs,
             _ => return None,
         })
     }

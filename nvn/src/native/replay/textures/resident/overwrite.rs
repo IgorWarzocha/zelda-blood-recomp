@@ -65,6 +65,31 @@ impl ClearOverwrite {
 }
 
 impl Executor {
+    pub(in crate::native::replay::textures) fn texture_texels_overlap(
+        &mut self,
+        runtime: &Runtime,
+        a: u64,
+        a_span: Span,
+        b: u64,
+        b_span: Span,
+    ) -> Result<bool, Error> {
+        let mut coverage = Vec::new();
+        for serial in [a, b] {
+            let d = runtime
+                .textures
+                .get(&serial)
+                .ok_or(Error::Object(serial))?
+                .desc;
+            let geometry = layout::layout(&d).map_err(texture_error)?;
+            if !matches!(d.target, 1 | 7) || d.level_count() != 1 || geometry.layers != 1 {
+                return Ok(true);
+            }
+            coverage.push(self.texture_coverage(serial, d, 0, 0, 0..1)?);
+        }
+        let projected = project(&coverage[0], a_span, b_span)?;
+        Ok(intersects(&projected, &coverage[1]))
+    }
+
     pub(in crate::native::replay::textures) fn cut_owner_needed(
         &mut self,
         runtime: &Runtime,
@@ -95,22 +120,10 @@ impl Executor {
         let live = self.texture_write_coverage(runtime, owner, &dirty)?;
         let requested_texels = self.texture_coverage(serial, d, 0, 0, 0..1)?;
         let requested = project(&requested_texels, *requested, backing)?;
-        let mut left = 0;
-        let mut right = 0;
-        while left < live.len() && right < requested.len() {
-            if live[left].start < requested[right].end && requested[right].start < live[left].end {
-                return Ok(true);
-            }
-            if live[left].end <= requested[right].start {
-                left += 1
-            } else {
-                right += 1
-            }
-        }
         // Allocation overlap alone is not a dependency: none of this image's
         // texels reads the historical owner's remaining dirty bytes. Keep the
         // native owners independent instead of downloading either through RAM.
-        Ok(false)
+        Ok(intersects(&live, &requested))
     }
 
     pub(in crate::native::replay::textures) fn prepare_clear_overwrite(
@@ -321,9 +334,24 @@ impl Executor {
     }
 }
 
+fn intersects(a: &[std::ops::Range<usize>], b: &[std::ops::Range<usize>]) -> bool {
+    let (mut left, mut right) = (0, 0);
+    while left < a.len() && right < b.len() {
+        if a[left].start < b[right].end && b[right].start < a[left].end {
+            return true;
+        }
+        if a[left].end <= b[right].start {
+            left += 1;
+        } else {
+            right += 1;
+        }
+    }
+    false
+}
+
 /// Project the new writer's exact texel intervals into a historical owner's
 /// canonical coordinates, including imported CPU aliases with distinct serials.
-fn project(
+pub(super) fn project(
     ranges: &[std::ops::Range<usize>],
     writer: Span,
     owner: Span,
@@ -356,7 +384,7 @@ fn project(
     Ok(out)
 }
 
-fn merge(mut ranges: Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {
+pub(super) fn merge(mut ranges: Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {
     ranges.sort_unstable_by_key(|r| r.start);
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
     for range in ranges {

@@ -121,6 +121,14 @@ impl Executor {
                 self.graphics_clear_depth(runtime, clear)?;
                 Ok(true)
             }
+            Body::DiscardColor(index) => {
+                self.graphics_discard(runtime, Some(*index))?;
+                Ok(true)
+            }
+            Body::DiscardDs => {
+                self.graphics_discard(runtime, None)?;
+                Ok(true)
+            }
             Body::DrawMesh(draw) => {
                 self.graphics_mesh(runtime, draw)?;
                 Ok(true)

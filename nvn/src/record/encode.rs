@@ -5,7 +5,7 @@ use super::Body;
 
 pub fn encoded_len(body: &Body) -> u64 {
     let payload = match body {
-        Body::Begin | Body::End => 0,
+        Body::Begin | Body::End | Body::DiscardDs => 0,
         Body::Jump(_)
         | Body::Call(_)
         | Body::ResetCounter(_)
@@ -49,6 +49,7 @@ pub fn encoded_len(body: &Body) -> u64 {
         Body::CopyT2T(_) => 104,
         Body::ClearTex(_) => 72,
         Body::DepthClamp(_)
+        | Body::DiscardColor(_)
         | Body::RenderEnable(_)
         | Body::RasterDiscard(_)
         | Body::VrsMode(_)

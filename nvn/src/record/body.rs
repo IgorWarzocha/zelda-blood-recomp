@@ -66,6 +66,8 @@ pub enum Body {
     VrsPalette(ShadingRatePalette),
     VrsMode(Flag),
     WaitEvent(WaitEvent),
+    DiscardColor(i32),
+    DiscardDs,
 }
 
 impl Body {
@@ -127,6 +129,8 @@ impl Body {
             Self::VrsPalette(_) => Op::VrsPalette,
             Self::VrsMode(_) => Op::VrsMode,
             Self::WaitEvent(_) => Op::WaitEvent,
+            Self::DiscardColor(_) => Op::DiscardColor,
+            Self::DiscardDs => Op::DiscardDs,
         }
     }
 }

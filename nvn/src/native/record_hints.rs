@@ -1,4 +1,4 @@
-//! Hints fulfilled by the serial renderer's full barriers/owned allocations.
+//! Metadata hints covered by native allocation ownership or capability bounds.
 //! No render-enabling, shading-rate or other unimplemented work is accepted here.
 use super::{Error, Runtime};
 
@@ -6,17 +6,15 @@ impl Runtime {
     pub(super) fn record_hints(&self, name: &str, cpu: &cpu::Cpu) -> Result<bool, Error> {
         let x = cpu.x;
         match name {
-            // Execution ordering is conservative; allowing overlap or giving
-            // this sole physical queue a priority cannot require more work.
+            // These are scheduling permissions, not completion requirements.
+            // Queue priority is fixed at device creation; no work is omitted.
             "nvnCommandBufferSetComputeOverlapMode"|"nvnCommandBufferSetComputeWorkloadPriority"
             // Vulkan owns shader scratch and image/depth compression metadata.
             |"nvnCommandBufferSetShaderScratchMemory"|"nvnCommandBufferSetStencilCullCriteria"
             |"nvnCommandBufferSetColorReductionEnable"|"nvnCommandBufferSetColorReductionThresholds"
             |"nvnCommandBufferSetTiledCacheAction"|"nvnCommandBufferSetTiledCacheTileSize"
             |"nvnCommandBufferOverrideSubtileSize"|"nvnCommandBufferSetZCullZF32CompressionEnable"
-            |"nvnCommandBufferSaveZCullData"|"nvnCommandBufferRestoreZCullData"
-            // Discard permits undefined contents; retaining contents is valid.
-            |"nvnCommandBufferDiscardColor"|"nvnCommandBufferDiscardDepthStencil"=>{},
+            |"nvnCommandBufferSaveZCullData"|"nvnCommandBufferRestoreZCullData"=>{},
             "nvnCommandBufferSetPatchSize"=> {
                 if !(1..=32).contains(&(x[1] as u32)) {return Err(Error::Argument);}
                 // No patch workload can run: binding tessellation stages is

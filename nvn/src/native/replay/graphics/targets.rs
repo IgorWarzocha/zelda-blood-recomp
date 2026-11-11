@@ -12,6 +12,30 @@ pub(super) struct Targets {
     pub written: Vec<AttachedTexture>,
 }
 impl Executor {
+    pub(super) fn graphics_discard(
+        &mut self,
+        runtime: &Runtime,
+        color: Option<i32>,
+    ) -> Result<(), Error> {
+        let targets = self.graphics.snapshot.targets.as_ref().ok_or_else(|| {
+            Error::Unsupported("NVN attachment discard without render targets".into())
+        })?;
+        let attached = if let Some(index) = color {
+            let index = usize::try_from(index)
+                .ok()
+                .filter(|&i| i < targets.count as usize)
+                .ok_or(Error::Argument)?;
+            targets.color[index]
+        } else {
+            targets.depth
+        };
+        // A missing attachment has no contents to relinquish.
+        if let Some(attached) = attached {
+            self.discard_attachment(runtime, super::super::textures::attachment_write(attached))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn graphics_targets(
         &mut self,
         runtime: &Runtime,

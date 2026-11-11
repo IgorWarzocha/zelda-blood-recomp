@@ -124,6 +124,14 @@ impl Runtime {
                 width: x[3] as i32,
                 height: x[4] as i32,
             }),
+            "nvnCommandBufferDiscardColor" => {
+                let index = x[1] as i32;
+                if !(0..8).contains(&index) {
+                    return Err(Error::Argument);
+                }
+                Body::DiscardColor(index)
+            }
+            "nvnCommandBufferDiscardDepthStencil" => Body::DiscardDs,
             "nvnCommandBufferClearColor" => {
                 let bytes = self.read(x[2], 16)?;
                 let mut rgba = [0.; 4];
