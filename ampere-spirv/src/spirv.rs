@@ -32,6 +32,10 @@ impl Module {
         put(&mut self.capabilities, 17, &[1]);
     }
 
+    pub(crate) fn capability_raw(&mut self, capability: u32) {
+        put(&mut self.capabilities, 17, &[capability]);
+    }
+
     pub(crate) fn import_glsl(&mut self) -> u32 {
         let id = self.id();
         let mut operands = vec![id];
@@ -44,8 +48,8 @@ impl Module {
         put(&mut self.imports, 14, &[0, 1]);
     }
 
-    pub(crate) fn entry(&mut self, function: u32, interface: &[u32]) {
-        let mut operands = vec![0, function];
+    pub(crate) fn entry(&mut self, model: u32, function: u32, interface: &[u32]) {
+        let mut operands = vec![model, function];
         operands.extend(literal("main"));
         operands.extend_from_slice(interface);
         put(&mut self.entry, 15, &operands);
@@ -117,8 +121,12 @@ impl Module {
 
     pub(crate) fn label(&mut self) -> u32 {
         let id = self.id();
-        put(&mut self.code, 248, &[id]);
+        self.label_id(id);
         id
+    }
+
+    pub(crate) fn label_id(&mut self, id: u32) {
+        put(&mut self.code, 248, &[id]);
     }
 
     pub(crate) fn load(&mut self, ty: u32, pointer: u32) -> u32 {
@@ -159,8 +167,97 @@ impl Module {
         id
     }
 
+    pub(crate) fn code(&mut self, opcode: u32, operands: &[u32]) {
+        put(&mut self.code, opcode, operands);
+    }
+
+    pub(crate) fn with_id(&mut self, opcode: u32, ty: u32, rest: &[u32]) -> u32 {
+        let id = self.id();
+        let mut operands = vec![ty, id];
+        operands.extend_from_slice(rest);
+        put(&mut self.code, opcode, &operands);
+        id
+    }
+
+    pub(crate) fn fn_var(&mut self, pointer: u32) -> u32 {
+        let id = self.id();
+        put(&mut self.code, 59, &[pointer, id, 7]);
+        id
+    }
+
     pub(crate) fn ret(&mut self) {
         put(&mut self.code, 253, &[]);
+    }
+
+    pub(crate) fn kill(&mut self) {
+        put(&mut self.code, 252, &[]);
+    }
+
+    pub(crate) fn branch(&mut self, target: u32) {
+        put(&mut self.code, 249, &[target]);
+    }
+
+    pub(crate) fn branch_cond(&mut self, cond: u32, then: u32, otherwise: u32) {
+        put(&mut self.code, 250, &[cond, then, otherwise]);
+    }
+
+    pub(crate) fn loop_merge(&mut self, merge: u32, continue_target: u32) {
+        put(&mut self.code, 246, &[merge, continue_target, 0]);
+    }
+
+    pub(crate) fn selection_merge(&mut self, merge: u32) {
+        put(&mut self.code, 247, &[merge, 0]);
+    }
+
+    pub(crate) fn switch(&mut self, selector: u32, default: u32, cases: &[(u32, u32)]) {
+        let mut operands = vec![selector, default];
+        for (value, label) in cases {
+            operands.push(*value);
+            operands.push(*label);
+        }
+        put(&mut self.code, 251, &operands);
+    }
+
+    pub(crate) fn type_bool(&mut self) -> u32 {
+        self.ty(20, &[])
+    }
+
+    pub(crate) fn type_runtime_array(&mut self, element: u32) -> u32 {
+        self.ty(29, &[element])
+    }
+
+    pub(crate) fn type_array(&mut self, element: u32, length: u32) -> u32 {
+        self.ty(28, &[element, length])
+    }
+
+    pub(crate) fn type_vector_n(&mut self, element: u32, count: u32) -> u32 {
+        self.type_vector(element, count)
+    }
+
+    pub(crate) fn type_image(&mut self, sampled_ty: u32, dim: u32) -> u32 {
+        self.ty(25, &[sampled_ty, dim, 0, 0, 0, 1, 0])
+    }
+
+    pub(crate) fn type_sampled_image(&mut self, image: u32) -> u32 {
+        self.ty(27, &[image])
+    }
+
+    pub(crate) fn const_true(&mut self, ty: u32) -> u32 {
+        let id = self.id();
+        put(&mut self.types, 41, &[ty, id]);
+        id
+    }
+
+    pub(crate) fn const_false(&mut self, ty: u32) -> u32 {
+        let id = self.id();
+        put(&mut self.types, 42, &[ty, id]);
+        id
+    }
+
+    pub(crate) fn execution_mode(&mut self, function: u32, mode: u32, extra: &[u32]) {
+        let mut operands = vec![function, mode];
+        operands.extend_from_slice(extra);
+        put(&mut self.entry, 16, &operands);
     }
 
     pub(crate) fn function_end(&mut self) {

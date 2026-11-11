@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
+use std::path::Path;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    match translate() {
+    match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("ampere-spirv: {message}");
@@ -12,16 +14,76 @@ fn main() -> ExitCode {
     }
 }
 
-fn translate() -> Result<(), String> {
+fn run() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
-    let (Some(control), Some(code), Some(output)) = (args.next(), args.next(), args.next()) else {
+    let Some(first) = args.next() else {
+        return Err(
+            "usage: ampere-spirv <control> <code> <output.spv> | scan <originals-dir>".into(),
+        );
+    };
+    if first.to_string_lossy() == "scan" {
+        let Some(dir) = args.next() else {
+            return Err("usage: ampere-spirv scan <originals-dir>".into());
+        };
+        return scan(Path::new(&dir));
+    }
+    let (Some(code), Some(output)) = (args.next(), args.next()) else {
         return Err("usage: ampere-spirv <control> <code> <output.spv>".into());
     };
-    if args.next().is_some() {
-        return Err("usage: ampere-spirv <control> <code> <output.spv>".into());
+    let control =
+        fs::read(&first).map_err(|err| format!("read {}: {err}", first.to_string_lossy()))?;
+    let code = fs::read(&code).map_err(|err| format!("read {}: {err}", code.to_string_lossy()))?;
+    let module = ampere_spirv::translate(&control, &code).map_err(|err| err.to_string())?;
+    fs::write(&output, module).map_err(|err| format!("write {}: {err}", output.to_string_lossy()))
+}
+
+fn reason_key(err: &str) -> String {
+    let words: Vec<_> = err.split_whitespace().collect();
+    if err.starts_with("unsupported opcode") && words.len() >= 3 {
+        return format!("opcode {}", words[2]);
     }
-    let control = fs::read(&control).map_err(|err| format!("read {}: {err}", control.display()))?;
-    let code = fs::read(&code).map_err(|err| format!("read {}: {err}", code.display()))?;
-    let module = ampere_spirv::translate_vertex(&control, &code).map_err(|err| err.to_string())?;
-    fs::write(&output, module).map_err(|err| format!("write {}: {err}", output.display()))
+    if err.starts_with("unsupported mode") && words.len() >= 3 {
+        return format!("mode {}", words[2]);
+    }
+    if err.starts_with("attribute") {
+        return "attribute".into();
+    }
+    err.to_string()
+}
+
+fn scan(dir: &Path) -> Result<(), String> {
+    let mut ok = 0usize;
+    let mut fail = 0usize;
+    let mut reasons = BTreeMap::<String, usize>::new();
+    for entry in fs::read_dir(dir).map_err(|err| err.to_string())? {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.ends_with(".source") {
+            continue;
+        }
+        let bytes = fs::read(entry.path()).map_err(|err| err.to_string())?;
+        if bytes.len() < 104 || &bytes[..8] != b"TKNOR001" {
+            continue;
+        }
+        let body = &bytes[..bytes.len() - 32];
+        let control_len = u64::from_le_bytes(body[40..48].try_into().unwrap()) as usize;
+        let code_len = u64::from_le_bytes(body[48..56].try_into().unwrap()) as usize;
+        let control = &body[72..72 + control_len];
+        let code = &body[72 + control_len..72 + control_len + code_len];
+        match ampere_spirv::translate(control, code) {
+            Ok(_) => ok += 1,
+            Err(err) => {
+                fail += 1;
+                *reasons.entry(reason_key(&err.to_string())).or_default() += 1;
+            }
+        }
+    }
+    println!("translated {ok} failed {fail}");
+    let mut rows: Vec<_> = reasons.into_iter().collect();
+    rows.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    for (reason, count) in rows.into_iter().take(20) {
+        println!("{count:6} {reason}");
+    }
+    Ok(())
 }

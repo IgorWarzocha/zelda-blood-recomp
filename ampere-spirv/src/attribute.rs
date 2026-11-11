@@ -1,19 +1,29 @@
-/// Guest attribute byte, in the same map the Maxwell translator uses.
-/// Position is `0x70`. User vec4s occupy `0x80` through `0x280`.
+/// Guest attribute byte. Position is `0x70`. User vec4s occupy `0x80`..`0x280`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum Slot {
     Position(u8),
     User { location: u8, component: u8 },
+    VertexIndex,
+    InstanceIndex,
+    FragCoord(u8),
+    FrontFacing,
+    PrimitiveId,
+    PointCoord(u8),
 }
 
-pub(crate) fn slot(address: u32, load: bool) -> Option<Slot> {
+pub(crate) fn slot(address: u32) -> Option<Slot> {
     if !address.is_multiple_of(4) {
         return None;
     }
+    match address {
+        0x060 => return Some(Slot::PrimitiveId),
+        0x2f8 => return Some(Slot::InstanceIndex),
+        0x2fc => return Some(Slot::VertexIndex),
+        0x3fc => return Some(Slot::FrontFacing),
+        0x2e0..=0x2e4 => return Some(Slot::PointCoord(((address - 0x2e0) / 4) as u8)),
+        _ => {}
+    }
     if (0x70..0x80).contains(&address) {
-        if load {
-            return None;
-        }
         return Some(Slot::Position(((address - 0x70) / 4) as u8));
     }
     if (0x80..0x280).contains(&address) {

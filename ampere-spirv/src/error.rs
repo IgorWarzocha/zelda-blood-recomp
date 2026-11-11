@@ -11,8 +11,8 @@ pub enum Error {
     NotVertex,
     /// Opcode `opcode` at captured instruction `index` is outside this slice.
     Opcode { index: usize, opcode: u32 },
-    /// A supported opcode uses a mode this slice does not emit.
-    Mode { index: usize },
+    /// A supported opcode uses a mode this translator does not emit.
+    Mode { index: usize, opcode: u32 },
     /// A read of `register` at instruction `index` has no prior write.
     Register { index: usize, register: u8 },
     /// Attribute byte `address` is not a vertex input or output of this slice.
@@ -28,7 +28,9 @@ impl fmt::Display for Error {
             Self::Opcode { index, opcode } => {
                 write!(f, "unsupported opcode {opcode:#05x} at instruction {index}")
             }
-            Self::Mode { index } => write!(f, "unsupported instruction mode at {index}"),
+            Self::Mode { index, opcode } => {
+                write!(f, "unsupported mode {opcode:#05x} at instruction {index}")
+            }
             Self::Register { index, register } => {
                 write!(f, "unwritten R{register} at instruction {index}")
             }
