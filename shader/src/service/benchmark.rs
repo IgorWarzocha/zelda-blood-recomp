@@ -9,8 +9,12 @@ use crate::{HostCaps, ShaderRequest, SubgroupSizes, TranslatedShader};
 
 /// CLI entry used by `captured-preparation`. Cache must not already exist.
 pub fn run(args: &[String]) -> Result<(), String> {
-    if args.len() != 12 {
-        return Err("usage: captured-preparation serial|parallel startup|runtime CAPTURE_ROOT NEW_CACHE TRANSLATOR PHYSICAL_STORAGE FLOAT64 STORAGE_ALIGN SUBGROUP GATHER_BITS GEOMETRY_SUBGROUP MATRIX_SHARED; booleans are 0|1; geometry 0 means unset".into());
+    if args.len() != 14 {
+        return Err("usage: captured-preparation serial|parallel startup|runtime CAPTURE_ROOT NEW_CACHE TRANSLATOR PHYSICAL_STORAGE FLOAT64 STORAGE_ALIGN SUBGROUP GATHER_BITS GEOMETRY_SUBGROUP MATRIX_SHARED MAX_REQUESTS cold|disk|memory; booleans are 0|1; geometry 0 means unset; MAX_REQUESTS=0 selects all".into());
+    }
+    let cache_state = args[13].as_str();
+    if !matches!(cache_state, "cold" | "disk" | "memory") {
+        return Err("cache state must be cold|disk|memory".into());
     }
     let parallel = match args[0].as_str() {
         "parallel" => true,
@@ -50,7 +54,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "benchmark cache already exists; choose a new directory (never cleared)".into(),
         );
     }
-    let variants = super::variants::known(&capture).map_err(|e| format!("{e:?}"))?;
+    let mut variants = super::variants::known(&capture).map_err(|e| format!("{e:?}"))?;
+    let retained = variants.len();
+    let limit = number(12)? as usize;
+    if limit != 0 {
+        variants.truncate(limit);
+    }
+    println!(
+        "capture_selection=first_sorted retained={retained} selected={} limit={limit}",
+        variants.len()
+    );
     if variants.is_empty() {
         return Err("no real full-answer .variant captures found".into());
     }
@@ -114,25 +127,33 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let expected = measure(&mut service, &requests, parallel, "cold")?;
     service.finish_preparation();
     drop(service);
-    let mut service = open();
-    let disk = measure(&mut service, &requests, parallel, "disk_warm")?;
-    if disk != expected {
-        return Err("disk-warm output differs from cold".into());
+    if cache_state != "cold" {
+        let mut service = open();
+        let disk = measure(&mut service, &requests, parallel, "disk_warm")?;
+        if disk != expected {
+            return Err("disk-warm output differs from cold".into());
+        }
+        drop(disk);
+        if cache_state == "memory" {
+            let memory = measure(&mut service, &requests, parallel, "memory_warm")?;
+            if memory != expected {
+                return Err("memory-warm output differs from cold".into());
+            }
+        }
+        service.finish_preparation();
     }
-    drop(disk);
-    let memory = measure(&mut service, &requests, parallel, "memory_warm")?;
-    if memory != expected {
-        return Err("memory-warm output differs from cold".into());
-    }
-    drop(memory);
-    service.finish_preparation();
     let fingerprints = expected
         .iter()
         .flat_map(|shader| crate::sha256::sha256(format!("{shader:?}").as_bytes()))
         .collect::<Vec<_>>();
     println!(
-        "output_digest={} full_output_equality=cold/disk/memory-PASS",
-        crate::identity::hex_encode(&crate::sha256::sha256(&fingerprints))
+        "output_digest={} cache_state={cache_state} warm_equality={}",
+        crate::identity::hex_encode(&crate::sha256::sha256(&fingerprints)),
+        if cache_state == "cold" {
+            "not_run"
+        } else {
+            "PASS"
+        }
     );
     Ok(())
 }
