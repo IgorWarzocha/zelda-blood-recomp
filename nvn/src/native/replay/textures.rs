@@ -124,15 +124,25 @@ impl Executor {
             usage |= v::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
         } else if !compressed {
             usage |= v::ImageUsageFlags::COLOR_ATTACHMENT | v::ImageUsageFlags::STORAGE;
+        } else if !astc && info.block.width == 4 && info.block.height == 4 {
+            // NVN's BC encoders render integer texels containing the compressed
+            // block bits, not decoded pixels. Keep one canonical native image.
+            usage |= v::ImageUsageFlags::COLOR_ATTACHMENT;
         }
         if !self.textures.contains_key(&serial) {
             let id = self.id()?;
-            let formats = match backend_format {
-                v::Format::R8G8B8A8_SRGB | v::Format::R8G8B8A8_UNORM => {
-                    vec![v::Format::R8G8B8A8_SRGB, v::Format::R8G8B8A8_UNORM]
-                }
-                _ => vec![backend_format],
-            };
+            // Registered NVN views can reinterpret the same texel bits (e.g.
+            // RGBA8 attachment storage later used as an R32_UINT compute image).
+            // The immutable Vulkan list must permit the entire native class,
+            // not only the formats encountered when the allocation first appears.
+            let mut formats = g::compatible_texture_view_formats(backend_format);
+            if compressed && !astc && info.block.width == 4 && info.block.height == 4 {
+                formats.push(match info.block.bytes {
+                    8 => v::Format::R16G16B16A16_UINT,
+                    16 => v::Format::R32G32B32A32_UINT,
+                    _ => return Err(Error::Unsupported("compressed block byte size".into())),
+                });
+            }
             self.gpu
                 .create_texture(
                     id,
@@ -185,6 +195,18 @@ impl Executor {
         } else {
             backend_format
         };
+        let view_info = layout::format_info(
+            view.filter(|v| v.set_format)
+                .map_or(desc.format, |v| u32::from(v.format)),
+        )
+        .map_err(texture_error)?;
+        let block_view =
+            compressed && !astc && view_info.block.width == 1 && view_info.block.height == 1;
+        if block_view && view_info.block.bytes != info.block.bytes {
+            return Err(Error::Unsupported(
+                "compressed view must have one texel per equal-sized block".into(),
+            ));
+        }
         let base_level = view
             .filter(|view| view.set_levels)
             .map_or(0, |view| u32::from(view.base_level));
@@ -283,8 +305,14 @@ impl Executor {
             view_id,
             format,
             v::Extent3D {
-                width: (extent.width >> base_level).max(1),
-                height: (extent.height >> base_level).max(1),
+                width: (extent.width >> base_level).max(1).div_ceil(if block_view {
+                    info.block.width
+                } else {
+                    1
+                }),
+                height: (extent.height >> base_level)
+                    .max(1)
+                    .div_ceil(if block_view { info.block.height } else { 1 }),
                 depth: (extent.depth >> base_level).max(1),
             },
         ))

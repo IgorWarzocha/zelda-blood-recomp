@@ -1316,3 +1316,57 @@
                  }
              }
  
+--- a/src/Ryujinx.Graphics.Shader/Decoders/InstName.cs
++++ b/src/Ryujinx.Graphics.Shader/Decoders/InstName.cs
+@@ -185,5 +185,6 @@
+         Xmad,
+         IsbeNative,
+         HmmaNative,
++        AtomicCasNative,
+     }
+ }
+--- a/src/Ryujinx.Graphics.Shader/Decoders/InstTable.cs
++++ b/src/Ryujinx.Graphics.Shader/Decoders/InstTable.cs
+@@ -33,2 +33,3 @@
+             #region Instructions
++            Add("01011101001101xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", InstName.AtomicCasNative, InstEmit.AtomicCasNative, InstProps.Rd | InstProps.Ra | InstProps.Rb | InstProps.Rc);
+             Add("01011101001100xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", InstName.HmmaNative, InstEmit.HmmaNative, InstProps.Rd | InstProps.Ra | InstProps.Rb | InstProps.Rc);
+--- /dev/null
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAtomicCompare.cs
+@@ -0,0 +1,36 @@
++using System;
++using Ryujinx.Graphics.Shader.IntermediateRepresentation;
++using Ryujinx.Graphics.Shader.Translation;
++using static Ryujinx.Graphics.Shader.Instructions.InstEmitHelper;
++using static Ryujinx.Graphics.Shader.IntermediateRepresentation.OperandHelper;
++
++namespace Ryujinx.Graphics.Shader.Instructions
++{
++    static partial class InstEmit
++    {
++        // Explicit native U32/S32 CAS: separate compare/replacement operands
++        // and an already normalized address. Do not use legacy AtomCas's stub.
++        public static void AtomicCasNative(EmitterContext context)
++        {
++            ulong raw = context.CurrOp.RawOpCode;
++            int rd = (int)(raw & 255), ra = (int)((raw >> 8) & 255);
++            int compare = (int)((raw >> 20) & 255), replacement = (int)((raw >> 39) & 255);
++            bool global = (raw & (1ul << 48)) != 0;
++            // Read all sources before publishing the old value: Rd may alias
++            // either operand or an original guest address register.
++            Operand expected = GetSrcReg(context, compare), value = GetSrcReg(context, replacement);
++            Operand result;
++            if (global)
++                result = context.AtomicCompareAndSwap(StorageKind.GlobalMemory,
++                    GetSrcReg(context, ra), GetSrcReg(context, ra + 1), expected, value);
++            else
++            {
++                int shared = context.ResourceManager.SharedMemoryId;
++                if (shared < 0) throw new NotSupportedException("native CAS requires declared shared memory");
++                Operand index = context.ShiftRightU32(GetSrcReg(context, ra), Const(2));
++                result = context.AtomicCompareAndSwap(StorageKind.SharedMemory, Const(shared), index, expected, value);
++            }
++            context.Copy(GetDest(rd), result);
++        }
++    }
++}

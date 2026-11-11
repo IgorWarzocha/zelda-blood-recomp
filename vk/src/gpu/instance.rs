@@ -8,6 +8,8 @@ use ash::vk;
 
 use crate::error::Error;
 
+pub(super) const API_VERSION: u32 = vk::make_api_version(0, 1, 4, 0);
+
 pub(super) struct Loaded {
     entry: ash::Entry,
     instance: ash::Instance,
@@ -22,6 +24,13 @@ impl Loaded {
 
     pub(super) fn open_extensions(required: &[&str]) -> Result<Self, Error> {
         let entry = unsafe { ash::Entry::load() }.map_err(|_| Error::Device)?;
+        let version = unsafe { entry.try_enumerate_instance_version() }
+            .map_err(fail)?
+            .unwrap_or(vk::API_VERSION_1_0);
+        if version < API_VERSION {
+            eprintln!("vk: Vulkan 1.4 loader required, found {version:#x}");
+            return Err(Error::Unsupported);
+        }
         let supported =
             unsafe { entry.enumerate_instance_extension_properties(None) }.map_err(fail)?;
         if !has(&supported, ash::khr::surface::NAME) {
@@ -52,7 +61,7 @@ impl Loaded {
         let app = vk::ApplicationInfo::default()
             .application_name(c"zelda-rust")
             .engine_name(c"zelda-rust")
-            .api_version(vk::API_VERSION_1_3);
+            .api_version(API_VERSION);
         let info = vk::InstanceCreateInfo::default()
             .application_info(&app)
             .enabled_extension_names(&names);

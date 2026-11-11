@@ -5,11 +5,52 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Default)]
+pub(crate) struct Cancel {
+    child: Arc<Mutex<Option<Child>>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Cancel {
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        if let Some(child) = self
+            .child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            terminate(child);
+        }
+    }
+}
+
+// The translator and its spirv-opt children share a process group owned by us.
+// The unreaped Child keeps this PID from being reused while cancellation runs.
+#[allow(unsafe_code)]
+fn terminate(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        if let Ok(pid) = i32::try_from(child.id()) {
+            unsafe {
+                kill(-pid, 9);
+            }
+        }
+    }
+    let _ = child.kill();
+}
 
 pub(crate) struct Lowerer {
     executable: PathBuf,
-    child: Option<Child>,
+    pipes: Option<(ChildStdin, ChildStdout)>,
+    cancel: Cancel,
     pending: Vec<u8>,
 }
 
@@ -17,14 +58,26 @@ impl Lowerer {
     pub(crate) fn new(executable: PathBuf) -> Self {
         Self {
             executable,
-            child: None,
+            pipes: None,
+            cancel: Cancel::default(),
             pending: Vec::new(),
         }
     }
 
+    pub(crate) fn fork(&self) -> Self {
+        Self::new(self.executable.clone())
+    }
+
+    pub(crate) fn cancellation(&self) -> Cancel {
+        self.cancel.clone()
+    }
+
     pub(crate) fn exchange(&mut self, line: &str) -> Result<String, ()> {
         for _ in 0..2 {
-            if self.child.is_none() && self.start().is_err() {
+            if self.cancel.cancelled.load(Ordering::Acquire) {
+                return Err(());
+            }
+            if self.pipes.is_none() && self.start().is_err() {
                 continue;
             }
             match self.once(line) {
@@ -39,51 +92,60 @@ impl Lowerer {
         if self.executable.as_os_str().is_empty() {
             return Err(());
         }
-        let child = Command::new(&self.executable)
+        let mut command = Command::new(&self.executable);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let mut child = command
             .arg("--serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| ())?;
-        self.child = Some(child);
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            terminate(&mut child);
+            let _ = child.wait();
+            return Err(());
+        };
+        let mut owner = self.cancel.child.lock().unwrap_or_else(|e| e.into_inner());
+        if self.cancel.cancelled.load(Ordering::Acquire) {
+            terminate(&mut child);
+            let _ = child.wait();
+            return Err(());
+        }
+        *owner = Some(child);
+        self.pipes = Some((stdin, stdout));
         self.pending.clear();
         Ok(())
     }
 
     fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
+        self.pipes = None;
+        if let Some(mut child) = self
+            .cancel
+            .child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            terminate(&mut child);
             let _ = child.wait();
         }
         self.pending.clear();
     }
 
     fn once(&mut self, line: &str) -> Result<String, ()> {
-        let mut child = self.child.take().ok_or(())?;
-        let result = exchange_child(&mut child, &mut self.pending, line);
-        if result.is_ok() {
-            self.child = Some(child);
-        } else {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        result
+        let (stdin, stdout) = self.pipes.as_mut().ok_or(())?;
+        stdin
+            .write_all(line.as_bytes())
+            .and_then(|_| stdin.write_all(b"\n"))
+            .and_then(|_| stdin.flush())
+            .map_err(|_| ())?;
+        read_line(stdout, &mut self.pending)
     }
-}
-
-fn exchange_child(child: &mut Child, pending: &mut Vec<u8>, line: &str) -> Result<String, ()> {
-    let mut stdin = child.stdin.take().ok_or(())?;
-    let wrote = stdin
-        .write_all(line.as_bytes())
-        .and_then(|_| stdin.write_all(b"\n"))
-        .and_then(|_| stdin.flush());
-    child.stdin = Some(stdin);
-    wrote.map_err(|_| ())?;
-    let mut stdout = child.stdout.take().ok_or(())?;
-    let read = read_line(&mut stdout, pending);
-    child.stdout = Some(stdout);
-    read
 }
 
 impl Drop for Lowerer {

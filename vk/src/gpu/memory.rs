@@ -17,6 +17,7 @@ pub(super) fn allocate(
         flags,
         vk::MemoryPropertyFlags::empty(),
         "image",
+        false,
     )
 }
 
@@ -27,14 +28,20 @@ pub(super) fn allocate_preferred(
     flags: vk::MemoryPropertyFlags,
     preferred: vk::MemoryPropertyFlags,
     resource: &str,
+    device_address: bool,
 ) -> Result<vk::DeviceMemory, Error> {
     // Fall back only during compatible-type selection, never after allocation fails.
     let index = memory_type(props, requirements.memory_type_bits, flags | preferred)
         .or_else(|| memory_type(props, requirements.memory_type_bits, flags))
         .ok_or(Error::Memory)?;
-    let info = vk::MemoryAllocateInfo::default()
+    let mut address = vk::MemoryAllocateFlagsInfo::default()
+        .flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+    let mut info = vk::MemoryAllocateInfo::default()
         .allocation_size(requirements.size)
         .memory_type_index(index);
+    if device_address {
+        info = info.push_next(&mut address);
+    }
     let memory = unsafe { device.allocate_memory(&info, None) }.map_err(|result| {
         eprintln!("vk allocate: {result:?}");
         Error::Memory

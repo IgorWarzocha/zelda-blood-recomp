@@ -9,23 +9,35 @@ impl GameRenderer {
         limits: &vk::PhysicalDeviceLimits,
         validation: &mut Validation,
     ) -> Option<ResolvedDescriptors> {
-        // Preserve the owning resolver's conservative whole-image feedback rule.
-        // Report actual subresources below rather than imply a finer overlap test.
+        // Disjoint mip/layer ranges are ordinary simultaneous image use. For
+        // overlapping ranges, use the native feedback contract, not an LOD guess.
         if let Some(pipeline) = pipeline {
+            let feedback = self.feedback_images(packet);
             for bound in packet.images {
-                if pipeline
+                let kind = pipeline
                     .bindings
                     .iter()
-                    .any(|b| b.binding == bound.binding && b.kind == vk::DescriptorType::SAMPLER)
-                {
+                    .find(|b| b.binding == bound.binding)
+                    .map(|b| b.kind);
+                if kind == Some(vk::DescriptorType::SAMPLER) {
                     continue;
                 }
-                if let Some(view) = self.graphics.views.get(&bound.view) {
+                let Some(view_id) = bound.view else {
+                    // The owning descriptor validator checks native null
+                    // capability and kind. A null image cannot alias a target.
+                    continue;
+                };
+                if let Some(view) = self.graphics.views.get(&view_id) {
+                    validation.require(
+                        kind != Some(vk::DescriptorType::STORAGE_IMAGE) || !feedback.contains(&view.image),
+                        Error::Unsupported,
+                        format_args!("descriptor binding={} element={} storage image={:#x} cannot use attachment-feedback layout", bound.binding, bound.element, view.image),
+                    );
                     for (slot, target) in packet.colors.iter().enumerate() {
                         if let Some(target_view) =
                             target.view.and_then(|id| self.graphics.views.get(&id))
                         {
-                            validation.require(target_view.image != view.image, Error::Unsupported, format_args!("descriptor binding={} element={} view={:#x} attachment_feedback color[{slot}] view={:?} image={:#x} rule=whole_image", bound.binding, bound.element, bound.view, target.view, view.image));
+                            validation.require(!super::super::feedback::overlaps(target_view, view) || self.native_feedback_allowed(kind, view, target_view), Error::Unsupported, format_args!("descriptor binding={} element={} view={view_id:#x} attachment_feedback color[{slot}] view={:?} image={:#x} native_capability={} rule=subresource_overlap", bound.binding, bound.element, target.view, view.image, self.logical.attachment_feedback));
                         }
                     }
                     if let Some(target_view) = packet
@@ -33,7 +45,7 @@ impl GameRenderer {
                         .as_ref()
                         .and_then(|d| self.graphics.views.get(&d.view))
                     {
-                        validation.require(target_view.image != view.image, Error::Unsupported, format_args!("descriptor binding={} element={} view={:#x} attachment_feedback depth image={:#x} rule=whole_image", bound.binding, bound.element, bound.view, view.image));
+                        validation.require(!super::super::feedback::overlaps(target_view, view) || self.native_feedback_allowed(kind, view, target_view), Error::Unsupported, format_args!("descriptor binding={} element={} view={view_id:#x} attachment_feedback depth image={:#x} native_capability={} rule=subresource_overlap", bound.binding, bound.element, view.image, self.logical.attachment_feedback));
                     }
                 } else {
                     validation.require(
@@ -41,7 +53,7 @@ impl GameRenderer {
                         Error::Missing,
                         format_args!(
                             "feedback descriptor binding={} element={} view={:#x} missing",
-                            bound.binding, bound.element, bound.view
+                            bound.binding, bound.element, view_id
                         ),
                     );
                 }

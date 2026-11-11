@@ -63,6 +63,7 @@ pub(super) struct Present {
     format: vk::Format,
     extent: vk::Extent2D,
     requested: vk::Extent2D,
+    memory_sample: Option<(Instant, [u64; 2])>,
 }
 impl Present {
     pub(super) fn destroy(self, device: &ash::Device) {
@@ -139,6 +140,7 @@ impl GameRenderer {
             ));
         }
         // Submit independent work before the surface's acquire dependency.
+        self.end_frame_timestamp()?;
         self.flush_recorded()?;
         if self.graphics.present.as_ref().is_some_and(|p| {
             p.requested != window_extent || srgb_encoded_format(p.format) != source_srgb
@@ -222,7 +224,10 @@ impl GameRenderer {
         let acquire_ns = nanos(acquire_start);
         // After acquisition, failure must poison the renderer: the binary acquire
         // semaphore cannot simply be reused without consuming the signal.
-        if let Err(error) = self.blit_guest(id, crop, index, slot, overlay.is_some()) {
+        self.frame_timing.suspended = true;
+        let blit = self.blit_guest(id, crop, index, slot, overlay.is_some());
+        self.frame_timing.suspended = false;
+        if let Err(error) = blit {
             self.lifetime
                 .faulted
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -254,14 +259,24 @@ impl GameRenderer {
         if stale {
             self.retire_guest_swapchain()?;
         }
+        let present_ns = nanos(present_start);
+        let vram_usage_budget = if overlay.is_some() {
+            self.present_memory_budget()
+        } else {
+            None
+        };
         match result {
             Ok(_) => Ok(PresentOutcome::Displayed(PresentTimings {
                 acquire_ns,
                 // Submission is not a hardware-completion wait. The NVN
                 // completion owner fills this after waiting the physical prefix.
                 gpu_ns: 0,
-                present_ns: nanos(present_start),
+                present_ns,
                 replay_ns: 0,
+                vram_usage_budget,
+                native_pipelines: None,
+                preparation_capture_only: false,
+                gpu_frame_ns: self.frame_timing.completed_ns(),
             })),
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 Ok(PresentOutcome::NotDisplayed(PresentUnavailable::OutOfDate))
@@ -282,6 +297,38 @@ impl GameRenderer {
                 })
             }
         }
+    }
+
+    // The driver query is sampled, never a GPU-completion boundary. Budget and
+    // usage are estimates of process heap use, not physical residency counters.
+    fn present_memory_budget(&mut self) -> Option<[u64; 2]> {
+        if !self.logical.memory_budget {
+            return None;
+        }
+        if let Some((at, sample)) = self.graphics.present.as_ref()?.memory_sample {
+            if at.elapsed() < std::time::Duration::from_millis(500) {
+                return (sample[1] > 0).then_some(sample);
+            }
+        }
+        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        let mut memory = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
+        unsafe {
+            self.loaded
+                .instance()
+                .get_physical_device_memory_properties2(self.adapter.physical, &mut memory);
+        }
+        let mut sample = [0u64; 2];
+        for index in 0..self.adapter.memory.memory_heap_count as usize {
+            if self.adapter.memory.memory_heaps[index]
+                .flags
+                .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
+            {
+                sample[0] = sample[0].saturating_add(budget.heap_usage[index]);
+                sample[1] = sample[1].saturating_add(budget.heap_budget[index]);
+            }
+        }
+        self.graphics.present.as_mut()?.memory_sample = Some((Instant::now(), sample));
+        (sample[1] > 0).then_some(sample)
     }
 
     fn retire_guest_swapchain(&mut self) -> Result<(), Error> {

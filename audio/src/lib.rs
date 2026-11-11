@@ -8,6 +8,7 @@
 mod adpcm;
 pub mod audren;
 mod av1_decode;
+mod av1_worker;
 mod clock;
 pub mod codec;
 mod codec_flow;

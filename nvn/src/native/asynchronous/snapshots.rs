@@ -50,12 +50,6 @@ fn overlaps(a: u64, n: u64, b: u64, m: u64) -> bool {
 impl Visibility {
     fn written(&mut self, aliases: &[crate::native::virtual_pool::Span]) -> Result<(), Error> {
         self.invalidated(aliases)?;
-        for alias in aliases {
-            self.texture_sources
-                .entry(alias.serial)
-                .or_default()
-                .write(alias.offset, alias.size, self.epoch)?;
-        }
         Ok(())
     }
 
@@ -65,6 +59,10 @@ impl Visibility {
         self.epoch = self.epoch.checked_add(1).ok_or(Error::Argument)?;
         let epoch = self.epoch;
         for alias in aliases {
+            self.texture_sources
+                .entry(alias.serial)
+                .or_default()
+                .write(alias.offset, alias.size, epoch)?;
             self.writes
                 .push((epoch, alias.serial, alias.offset, alias.size));
             if let Some(packet) = &mut self.active {

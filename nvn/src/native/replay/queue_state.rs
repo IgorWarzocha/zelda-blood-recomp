@@ -26,7 +26,7 @@ impl Default for QueueState {
             graphics: graphics::State::default(),
             viewport_size: [0.; 2],
             point_size: 1.,
-            storage_addresses: vec![0; 8 * 48 * 16],
+            storage_addresses: vec![0; super::storage_fault::SUPPORT_BYTES],
             images: images::Images::default(),
             copy_strides: [0; 2],
             recording_mode: 0,
@@ -71,13 +71,9 @@ impl Executor {
 
     pub(in super::super) fn reset_queue(&mut self, queue: u64) -> Result<(), super::Error> {
         self.queue_idle(queue)?;
-        if let Some(state) = self.queues.get(&queue) {
-            for id in state.graphics.pipeline_ids() {
-                self.gpu
-                    .destroy_graphics(id)
-                    .map_err(super::Error::Renderer)?;
-            }
-        }
+        // Native pipelines are device-owned and shared across queues, including
+        // startup-prepared recipes. Reset only this queue's bindings, never the
+        // compiled objects another queue (or the next replay) can reuse.
         self.queues.remove(&queue);
         Ok(())
     }

@@ -5,6 +5,7 @@ mod buffer_publication;
 mod buffer_readback;
 mod buffer_transfer;
 mod recording;
+mod snapshot;
 mod submission;
 pub use buffer_publication::{BufferPublication, BufferUpload};
 pub use buffer_readback::{BufferReadback, BufferReadbackTicket, RecordedBufferReadback};
@@ -15,9 +16,11 @@ pub use counter::{
     CounterClock, CounterCommand, CounterResult, RecordedCounters, SubmittedCounters,
 };
 mod dispatch;
+mod frame_timing;
 pub mod graphics;
 mod operation_profile;
 mod pipeline;
+mod pipeline_preparation;
 mod present;
 pub use present::{PresentOutcome, PresentUnavailable};
 
@@ -75,6 +78,14 @@ pub struct PresentTimings {
     pub gpu_ns: u64,
     pub present_ns: u64,
     pub replay_ns: u64,
+    /// Driver estimates for this process's device-local heaps, not residency.
+    /// None when VK_EXT_memory_budget is unavailable.
+    pub vram_usage_budget: Option<[u64; 2]>,
+    /// Filled by the NVN executor, not by host presentation itself.
+    pub native_pipelines: Option<[u64; 2]>,
+    pub preparation_capture_only: bool,
+    /// Completed GPU timeline span of guest work, not GPU busy time.
+    pub gpu_frame_ns: Option<u64>,
 }
 
 pub struct GameRenderer {
@@ -92,6 +103,7 @@ pub struct GameRenderer {
     counters: counter::Counters,
     counter_actions: Vec<counter::RecordedAction>,
     operation_profile: Option<operation_profile::Profile>,
+    frame_timing: frame_timing::Timer,
     submissions: submission::Submissions,
 }
 
@@ -107,6 +119,16 @@ impl GameRenderer {
     pub fn open_with_surface(
         required_extensions: &[&str],
         create_surface: impl FnOnce(u64) -> u64,
+    ) -> Result<Self, Error> {
+        Self::open_with_surface_cache(required_extensions, create_surface, None)
+    }
+
+    /// Persist driver pipeline compilation data under the caller's profile.
+    /// This does not recreate pipelines or prewarm unseen graphics state.
+    pub fn open_with_surface_cache(
+        required_extensions: &[&str],
+        create_surface: impl FnOnce(u64) -> u64,
+        cache_directory: Option<&std::path::Path>,
     ) -> Result<Self, Error> {
         let loaded = Loaded::open_extensions(required_extensions)?;
         let surface = vk::SurfaceKHR::from_raw(create_surface(loaded.instance().handle().as_raw()));
@@ -130,7 +152,7 @@ impl GameRenderer {
                 return Err(error);
             }
         };
-        let logical = match Logical::open(&loaded, &adapter) {
+        let logical = match Logical::open(&loaded, &adapter, cache_directory) {
             Ok(logical) => logical,
             Err(error) => {
                 loaded.destroy_surface(surface);
@@ -148,6 +170,7 @@ impl GameRenderer {
             }
         };
         let command = vk::CommandBuffer::null();
+        let frame_timing = frame_timing::Timer::open(&loaded, &adapter);
         let loaded = Arc::new(loaded);
         let logical = Arc::new(logical);
         let timeline = Arc::new(timeline);
@@ -172,6 +195,7 @@ impl GameRenderer {
             counters: Default::default(),
             counter_actions: Vec::new(),
             operation_profile,
+            frame_timing,
             submissions: Default::default(),
         })
     }
@@ -257,6 +281,54 @@ impl GameRenderer {
         self.logical.host_import_alignment
     }
 
+    /// Physical loads share descriptor ownership and submission lifetime.
+    pub fn buffer_device_address_supported(&self) -> bool {
+        self.logical.buffer_device_address
+    }
+
+    /// Explicit sampled-null bindings require the real Vulkan capability.
+    pub fn native_bindless_supported(&self) -> bool {
+        self.logical.native_bindless && self.logical.null_descriptor
+    }
+
+    pub fn native_sampled_descriptor_limit(&self) -> u32 {
+        let limits = unsafe {
+            self.loaded
+                .instance()
+                .get_physical_device_properties(self.adapter.physical)
+        }
+        .limits;
+        limits
+            .max_per_stage_descriptor_sampled_images
+            .min(limits.max_per_stage_descriptor_samplers)
+            .min(limits.max_descriptor_set_sampled_images)
+            .min(limits.max_descriptor_set_samplers)
+    }
+
+    pub fn retain_until_complete<T: Send + 'static>(&mut self, value: T) {
+        self.defer_release(move |_| drop(value));
+    }
+
+    pub fn null_image_descriptor_supported(&self) -> bool {
+        self.logical.null_descriptor
+    }
+
+    pub fn buffer_device_address(&self, id: u64, offset: u64, size: u64) -> Result<u64, Error> {
+        if self.is_faulted() || !self.logical.buffer_device_address {
+            return Err(Error::Unsupported);
+        }
+        let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
+        if size == 0 || offset.checked_add(size).is_none_or(|end| end > buffer.size) {
+            return Err(Error::Memory);
+        }
+        let info = vk::BufferDeviceAddressInfo::default().buffer(buffer.buffer);
+        let address = unsafe { self.logical.device.get_buffer_device_address(&info) };
+        if address == 0 {
+            return Err(Error::Memory);
+        }
+        address.checked_add(offset).ok_or(Error::Memory)
+    }
+
     /// Imports pinned writable host pages without copying or reinitializing them.
     pub fn import_host_buffer(
         &mut self,
@@ -287,7 +359,12 @@ impl GameRenderer {
                 | vk::BufferUsageFlags::TRANSFER_DST
                 | vk::BufferUsageFlags::INDIRECT_BUFFER
                 | vk::BufferUsageFlags::VERTEX_BUFFER
-                | vk::BufferUsageFlags::INDEX_BUFFER,
+                | vk::BufferUsageFlags::INDEX_BUFFER
+                | if self.logical.buffer_device_address {
+                    vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
+                } else {
+                    vk::BufferUsageFlags::empty()
+                },
         )?;
         self.buffers.insert(id, buffer);
         Ok(())
@@ -355,11 +432,16 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let buffer = self.buffers.remove(&id).ok_or(Error::Missing)?;
+        let kind = if buffer.is_snapshot() {
+            buffer_pool::Kind::Snapshot
+        } else {
+            buffer_pool::Kind::Device
+        };
         let source = self.buffer_publications.remove(&id);
         self.forget_buffer_use(id);
         let lifetime = self.lifetime.clone();
         self.defer_release(move |_| {
-            lifetime.recycle_buffer(buffer_pool::Kind::Device, buffer);
+            lifetime.recycle_buffer(kind, buffer);
             drop(source);
         });
         Ok(())
@@ -456,6 +538,7 @@ impl GameRenderer {
         }
         let program = pipeline::Program::create(
             &self.logical.device,
+            &self.logical.pipeline_cache,
             spirv,
             bindings,
             self.logical.cooperative_matrix,
@@ -480,6 +563,7 @@ impl Drop for GameRenderer {
             .idle_proven
             .store(true, std::sync::atomic::Ordering::Release);
         self.destroy_submissions();
+        self.frame_timing.destroy(&self.logical.device);
         self.counters.destroy(&self.logical.device);
         self.graphics.destroy(&self.logical.device);
         for (_, program) in self.programs.drain() {

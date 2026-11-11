@@ -20,6 +20,16 @@ pub(super) struct ResolvedDescriptors {
     sizes: Vec<vk::DescriptorPoolSize>,
 }
 
+impl ResolvedDescriptors {
+    pub(super) fn feedback_layout(&mut self, views: &[vk::ImageView]) {
+        for info in &mut self.images {
+            if views.contains(&info.image_view) {
+                info.image_layout = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
+            }
+        }
+    }
+}
+
 impl GameRenderer {
     pub(in super::super) fn resource_descriptors(
         &self,

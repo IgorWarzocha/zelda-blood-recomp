@@ -3,7 +3,11 @@ use crate::Error;
 use ash::vk;
 
 impl Decoder {
-    pub(super) fn prepare(&mut self, device: &ash::Device) -> Result<(), Error> {
+    pub(in crate::gpu::game::graphics) fn prepare(
+        &mut self,
+        device: &ash::Device,
+        cache: &crate::gpu::pipeline_cache::PipelineCache,
+    ) -> Result<(), Error> {
         if self.pipeline != vk::Pipeline::null() {
             return Ok(());
         }
@@ -52,9 +56,7 @@ impl Decoder {
                         .module(module)
                         .name(c"main"),
                 );
-            let pipelines = unsafe {
-                device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
-            };
+            let pipelines = cache.create_compute(device, &[info]);
             unsafe { device.destroy_shader_module(module, None) };
             self.pipeline = match pipelines {
                 Ok(pipelines) => pipelines[0],

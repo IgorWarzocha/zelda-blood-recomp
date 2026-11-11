@@ -3,6 +3,7 @@
 use cfg::Settings;
 
 use super::font;
+use super::hud_font;
 use super::layout;
 use super::model::{Menu, Row};
 
@@ -19,14 +20,52 @@ pub fn paint(pixels: &mut [u8], menu: &Menu, settings: &Settings, overlay: &str,
     if menu.open {
         paint_menu(pixels, width, menu, settings, log_status);
     }
+    let font = hud_font::Font::for_height(height);
+    let label_width = overlay
+        .lines()
+        .map(|line| font.width(line.split_once('\t').map_or("", |(label, _)| label)))
+        .max()
+        .unwrap_or(0);
+    let value_width = overlay
+        .lines()
+        .map(|line| font.width(line.split_once('\t').map_or(line, |(_, value)| value)))
+        .max()
+        .unwrap_or(0);
+    let line_height = font.line_height();
+    let panel_width = label_width + value_width + 40;
+    let panel_height = overlay.lines().count() as i32 * line_height + 12;
+    let left = (width as i32 - panel_width - 12).max(0);
+    if !overlay.is_empty() {
+        rect(
+            pixels,
+            width,
+            left,
+            8,
+            panel_width,
+            panel_height,
+            [12, 16, 21, 200],
+        );
+    }
     let mut y = 12;
-    for line in overlay.lines() {
+    for (index, line) in overlay.lines().enumerate() {
         if line.is_empty() {
             continue;
         }
-        let x = width as i32 - line.len() as i32 * 8 - 16;
-        font::text(pixels, width * 4, (x, y), line, [255, 255, 255, 230]);
-        y += 14;
+        let (label, value) = line.split_once('\t').unwrap_or(("", line));
+        let color = if index == 0 {
+            [244, 247, 249, 255]
+        } else {
+            [221, 230, 236, 255]
+        };
+        font.text(pixels, width, (left + 12, y), label, [157, 175, 185, 255]);
+        font.text(
+            pixels,
+            width,
+            (left + panel_width - 12 - font.width(value), y),
+            value,
+            color,
+        );
+        y += line_height;
     }
 }
 

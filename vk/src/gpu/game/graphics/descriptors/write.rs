@@ -38,25 +38,43 @@ impl GameRenderer {
         };
         let set = sets[0];
         let mut writes = Vec::new();
-        for (&(binding, element, kind), info) in buffer_keys.iter().zip(&buffers) {
+        let mut start = 0;
+        while start < buffer_keys.len() {
+            let (binding, element, kind) = buffer_keys[start];
+            let mut end = start + 1;
+            while end < buffer_keys.len()
+                && buffer_keys[end] == (binding, element + (end - start) as u32, kind)
+            {
+                end += 1;
+            }
             writes.push(
                 vk::WriteDescriptorSet::default()
                     .dst_set(set)
                     .dst_binding(binding)
                     .dst_array_element(element)
                     .descriptor_type(kind)
-                    .buffer_info(std::slice::from_ref(info)),
+                    .buffer_info(&buffers[start..end]),
             );
+            start = end;
         }
-        for (&(binding, element, kind), info) in image_keys.iter().zip(&images) {
+        let mut start = 0;
+        while start < image_keys.len() {
+            let (binding, element, kind) = image_keys[start];
+            let mut end = start + 1;
+            while end < image_keys.len()
+                && image_keys[end] == (binding, element + (end - start) as u32, kind)
+            {
+                end += 1;
+            }
             writes.push(
                 vk::WriteDescriptorSet::default()
                     .dst_set(set)
                     .dst_binding(binding)
                     .dst_array_element(element)
                     .descriptor_type(kind)
-                    .image_info(std::slice::from_ref(info)),
+                    .image_info(&images[start..end]),
             );
+            start = end;
         }
         unsafe { device.update_descriptor_sets(&writes, &[]) };
         Ok((pool, set))

@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::state::{Entry, State};
 use crate::identity::{self, UseMask};
@@ -28,6 +29,7 @@ pub(crate) fn read_pair(
         shader: TranslatedShader {
             cache_key: *key,
             input_id: input,
+            source_variant: [0; 32],
             stage: reflection.stage,
             spirv: reflection.spirv,
             uniform_buffers: reflection.uniform_buffers,
@@ -105,11 +107,23 @@ pub(crate) fn read_u32(bytes: &[u8], index: usize) -> Option<u32> {
 }
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> bool {
-    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let tmp = PathBuf::from(format!(
+        "{}.tmp-{}-{}",
+        path.display(),
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     if fs::write(&tmp, bytes).is_err() {
+        let _ = fs::remove_file(&tmp);
         return false;
     }
-    fs::rename(&tmp, path).is_ok()
+    if fs::rename(&tmp, path).is_ok() {
+        true
+    } else {
+        let _ = fs::remove_file(&tmp);
+        false
+    }
 }
 
 pub(crate) fn path_text(path: &Path) -> String {

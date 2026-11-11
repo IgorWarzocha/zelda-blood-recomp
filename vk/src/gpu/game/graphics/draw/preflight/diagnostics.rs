@@ -204,13 +204,15 @@ impl GameRenderer {
         }
         for (n, bound) in packet.images.iter().enumerate() {
             emit!(
-                "image_descriptor[{n}] binding={} element={} view={:#x} sampler={:?}",
+                "image_descriptor[{n}] binding={} element={} view={:?} sampler={:?}",
                 bound.binding,
                 bound.element,
                 bound.view,
                 bound.sampler
             );
-            self.log_draw_view(&mut out, id, "descriptor", bound.view);
+            if let Some(view) = bound.view {
+                self.log_draw_view(&mut out, id, "descriptor", view);
+            }
             if let Some(sampler) = bound.sampler {
                 emit!(
                     "sampler id={sampler:#x} handle={:?}",

@@ -68,7 +68,7 @@ pub(crate) fn native_source(stage: Stage, table: &[u8]) -> Option<(u16, i16)> {
         _ => return None,
     };
     if table.first() != Some(&b'{')
-        || json_uint(table, "version") != Some(8)
+        || json_uint(table, "version") != Some(9)
         || json_uint(table, "cb_slot") != Some(0)
     {
         return None;

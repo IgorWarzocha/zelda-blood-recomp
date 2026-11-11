@@ -92,11 +92,21 @@ pub enum VoiceRun {
     Stopping,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct AdpcmCursor {
     pub history: [i16; 2],
     pub buffer: i32,
     pub at: u64,
+}
+
+impl Default for AdpcmCursor {
+    fn default() -> Self {
+        Self {
+            history: [0; 2],
+            buffer: -1,
+            at: 0,
+        }
+    }
 }
 
 /// DSP view of one client voice. Not a guest wire record.

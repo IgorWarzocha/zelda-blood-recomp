@@ -22,10 +22,14 @@ impl GameRenderer {
         let sub = region.image_subresource;
         let e = region.image_extent;
         let o = region.image_offset;
-        // Packed colour blocks have the same byte representation in both
-        // directions. Combined depth/stencil requires a separate packing path.
-        if texture.aspect != vk::ImageAspectFlags::COLOR
-            || sub.aspect_mask != vk::ImageAspectFlags::COLOR
+        // Depth/stencil copies select exactly one separately packed aspect.
+        if !texture.aspect.contains(sub.aspect_mask)
+            || !matches!(
+                sub.aspect_mask,
+                vk::ImageAspectFlags::COLOR
+                    | vk::ImageAspectFlags::DEPTH
+                    | vk::ImageAspectFlags::STENCIL
+            )
         {
             return Err(Error::Unsupported);
         }

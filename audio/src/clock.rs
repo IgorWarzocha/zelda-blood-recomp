@@ -64,6 +64,9 @@ fn accept_pending(voice: &mut ServerVoice) {
         if index as u32 == voice.index {
             voice.offset = 0;
             voice.loops_done = 0;
+            // A ring slot is not a buffer identity. Reusing the current slot
+            // must initialise the decoder even if its sample offset matches.
+            voice.adpcm.buffer = -1;
         }
     }
 }

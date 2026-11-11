@@ -76,6 +76,7 @@ impl State {
         &mut self,
         translator: &std::path::Path,
         cache: &std::path::Path,
+        romfs: &std::path::Path,
     ) -> Result<(), BootFault> {
         self.runtime
             .set_counter_clock(crate::ticks::now, crate::ticks::HZ)
@@ -86,11 +87,27 @@ impl State {
             return Err(fault("SDL game window is not available"));
         }
         self.runtime
-            .open_renderer_on(translator, cache, extensions, |instance| {
-                window
-                    .surface(input::window::GraphicsPtr(instance as usize))
-                    .0 as u64
-            })
+            .open_renderer_preparing_on(
+                translator,
+                cache,
+                extensions,
+                |instance| {
+                    window
+                        .surface(input::window::GraphicsPtr(instance as usize))
+                        .0 as u64
+                },
+                || {
+                    let window = input::window::GameWindow::attached();
+                    if window.close_requested() {
+                        return Err(nvn::native::Error::Unsupported(
+                            "window closed during pipeline preparation".into(),
+                        ));
+                    }
+                    let size = window.client_size();
+                    Ok(Some([size.width.max(0) as u32, size.height.max(0) as u32]))
+                },
+                |progress| crate::content::prepare_shader_sources(romfs, cache, progress),
+            )
             .map_err(fault)
     }
 }

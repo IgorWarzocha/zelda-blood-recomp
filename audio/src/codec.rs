@@ -86,7 +86,7 @@ pub struct VideoDecoder {
     pub height: u16,
     pub(crate) index: u8,
     pub(crate) vp9: Option<crate::vp9_decode::Engine>,
-    pub(crate) av1: Option<crate::av1_decode::Engine>,
+    pub(crate) av1: Option<crate::av1_worker::Engine>,
 }
 
 impl VideoDecoder {

@@ -21,13 +21,24 @@ pub(super) struct Logical {
     pub(super) index_type_uint8: bool,
     pub(super) depth_clip_control: bool,
     pub(super) calibrated_timestamps: bool,
+    pub(super) memory_budget: bool,
     pub(super) host_import: Option<ash::ext::external_memory_host::Device>,
     pub(super) host_import_alignment: Option<u64>,
     pub(super) cooperative_matrix: bool,
+    pub(super) buffer_device_address: bool,
+    pub(super) null_descriptor: bool,
+    pub(super) native_bindless: bool,
+    pub(super) shading_rate: Option<super::shading_rate::Capabilities>,
+    pub(super) attachment_feedback: bool,
+    pub(super) pipeline_cache: super::pipeline_cache::PipelineCache,
 }
 
 impl Logical {
-    pub(super) fn open(loaded: &Loaded, adapter: &Adapter) -> Result<Self, Error> {
+    pub(super) fn open(
+        loaded: &Loaded,
+        adapter: &Adapter,
+        cache_directory: Option<&std::path::Path>,
+    ) -> Result<Self, Error> {
         let available = unsafe {
             loaded
                 .instance()
@@ -40,6 +51,10 @@ impl Logical {
         let mut provoking = vk::PhysicalDeviceProvokingVertexFeaturesEXT::default();
         let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
         let mut clip = vk::PhysicalDeviceDepthClipControlFeaturesEXT::default();
+        let has_feedback = has(ash::ext::attachment_feedback_loop_layout::NAME);
+        let mut feedback = vk::PhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT::default();
+        let has_robustness2 = has(ash::ext::robustness2::NAME);
+        let mut robustness2 = vk::PhysicalDeviceRobustness2FeaturesEXT::default();
         // The instance targets Vulkan 1.3; uint8 indices are not core until 1.4.
         let mut index8 = vk::PhysicalDeviceIndexTypeUint8FeaturesEXT::default();
         let has_index8 = has(ash::ext::index_type_uint8::NAME);
@@ -57,6 +72,7 @@ impl Logical {
         let has_mesh = has(ash::ext::mesh_shader::NAME);
         let has_clip = has(ash::ext::depth_clip_control::NAME);
         let calibrated_timestamps = has(ash::ext::calibrated_timestamps::NAME);
+        let memory_budget = has(ash::ext::memory_budget::NAME);
         let host_import_alignment = if has(ash::ext::external_memory_host::NAME) {
             let mut host = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
             let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut host);
@@ -83,12 +99,26 @@ impl Logical {
         if has_index8 {
             query = query.push_next(&mut index8);
         }
+        if has_feedback {
+            query = query.push_next(&mut feedback);
+        }
+        if has_robustness2 {
+            query = query.push_next(&mut robustness2);
+        }
         unsafe {
             loaded
                 .instance()
                 .get_physical_device_features2(adapter.physical, &mut query)
         };
         let provoking_last = has_provoking && provoking.provoking_vertex_last != 0;
+        let attachment_feedback = has_feedback && feedback.attachment_feedback_loop_layout != 0;
+        let null_descriptor = has_robustness2 && robustness2.null_descriptor != 0;
+        eprintln!(
+            "vk: native null image descriptors enabled={null_descriptor}; no dummy-image fallback"
+        );
+        eprintln!(
+            "vk: native attachment feedback loops enabled={attachment_feedback}; unavailable overlapping draws fail explicitly"
+        );
         let mesh_enabled = has_mesh && mesh.mesh_shader != 0;
         let task = mesh_enabled && mesh.task_shader != 0;
         let depth_clip_control = has_clip && clip.depth_clip_control != 0;
@@ -111,6 +141,25 @@ impl Logical {
             );
         }
         let mut extensions = vec![ash::khr::swapchain::NAME.as_ptr()];
+        if memory_budget {
+            extensions.push(ash::ext::memory_budget::NAME.as_ptr());
+        }
+        if null_descriptor {
+            extensions.push(ash::ext::robustness2::NAME.as_ptr());
+        }
+        if attachment_feedback {
+            extensions.push(ash::ext::attachment_feedback_loop_layout::NAME.as_ptr());
+        }
+        let shading_rate = has(ash::khr::fragment_shading_rate::NAME)
+            .then(|| super::shading_rate::query(loaded, adapter))
+            .flatten();
+        if shading_rate.is_some() {
+            extensions.push(ash::khr::fragment_shading_rate::NAME.as_ptr());
+        } else {
+            eprintln!(
+                "vk: native KHR shading-rate attachments unavailable; bound NVN shading-rate images will fail explicitly"
+            );
+        }
         if index_type_uint8 {
             extensions.push(ash::ext::index_type_uint8::NAME.as_ptr());
         }
@@ -140,7 +189,16 @@ impl Logical {
             .synchronization2(true)
             .subgroup_size_control(cooperative_matrix)
             .compute_full_subgroups(cooperative_matrix);
+        let native_bindless = supported12.runtime_descriptor_array != 0
+            && supported12.shader_sampled_image_array_non_uniform_indexing != 0;
+        eprintln!("vk: native sampled-image descriptor arrays enabled={native_bindless}");
         let mut timeline = vk::PhysicalDeviceVulkan12Features::default()
+            .runtime_descriptor_array(native_bindless)
+            .shader_sampled_image_array_non_uniform_indexing(native_bindless)
+            .shader_storage_image_array_non_uniform_indexing(
+                supported12.shader_storage_image_array_non_uniform_indexing != 0,
+            )
+            .buffer_device_address(supported12.buffer_device_address != 0)
             .timeline_semaphore(true)
             .draw_indirect_count(supported12.draw_indirect_count != 0)
             .shader_float16(supported12.shader_float16 != 0)
@@ -174,8 +232,25 @@ impl Logical {
             .features(supported)
             .push_next(&mut rendering)
             .push_next(&mut timeline);
+        let mut null_features =
+            vk::PhysicalDeviceRobustness2FeaturesEXT::default().null_descriptor(null_descriptor);
+        if null_descriptor {
+            features = features.push_next(&mut null_features);
+        }
+        let mut feedback_features =
+            vk::PhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT::default()
+                .attachment_feedback_loop_layout(attachment_feedback);
+        if attachment_feedback {
+            features = features.push_next(&mut feedback_features);
+        }
         let mut matrix_features = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default()
             .cooperative_matrix(cooperative_matrix);
+        let mut rate_features = vk::PhysicalDeviceFragmentShadingRateFeaturesKHR::default()
+            .pipeline_fragment_shading_rate(shading_rate.is_some())
+            .attachment_fragment_shading_rate(shading_rate.is_some());
+        if shading_rate.is_some() {
+            features = features.push_next(&mut rate_features);
+        }
         if cooperative_matrix {
             features = features.push_next(&mut matrix_features);
         }
@@ -211,6 +286,8 @@ impl Logical {
         let queue = unsafe { device.get_device_queue(adapter.family, 0) };
         let pool = command_pool(&device, adapter.family)?;
         let swapchain = ash::khr::swapchain::Device::new(loaded.instance(), &device);
+        let pipeline_cache =
+            super::pipeline_cache::PipelineCache::open(loaded, adapter, &device, cache_directory);
         let host_import = host_import_alignment
             .map(|_| ash::ext::external_memory_host::Device::new(loaded.instance(), &device));
         let mesh =
@@ -230,13 +307,22 @@ impl Logical {
             index_type_uint8,
             depth_clip_control,
             calibrated_timestamps,
+            memory_budget,
             host_import,
             host_import_alignment,
             cooperative_matrix,
+            buffer_device_address: supported12.buffer_device_address != 0
+                && supported.shader_int64 != 0,
+            null_descriptor,
+            native_bindless,
+            shading_rate,
+            attachment_feedback,
+            pipeline_cache,
         })
     }
 
     pub(super) fn destroy(&self) {
+        self.pipeline_cache.destroy(&self.device);
         unsafe {
             self.device.destroy_command_pool(self.pool, None);
             self.device.destroy_device(None);

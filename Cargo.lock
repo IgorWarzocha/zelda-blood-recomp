@@ -116,6 +116,7 @@ dependencies = [
  "nvn",
  "player",
  "rt-module",
+ "shader",
 ]
 
 [[package]]
@@ -250,6 +251,9 @@ dependencies = [
 [[package]]
 name = "shader"
 version = "0.0.0"
+dependencies = [
+ "zstd",
+]
 
 [[package]]
 name = "shlex"

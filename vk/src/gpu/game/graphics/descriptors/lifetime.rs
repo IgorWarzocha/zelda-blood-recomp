@@ -41,7 +41,7 @@ impl GameRenderer {
                     .iter()
                     .find(|b| b.binding == binding.binding && b.element == element)
                     .ok_or(Error::Missing)?;
-                self.storage_image_written(bound.view)?;
+                self.storage_image_written(bound.view.ok_or(Error::Unsupported)?)?;
             }
         }
         Ok(())

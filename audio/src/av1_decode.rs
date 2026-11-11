@@ -1,6 +1,7 @@
 //! AV1 packets to I420 through dav1d. Pictures are published by the existing
 //! codec slot path. dav1d selects SIMD for the host CPU; this file sets only
-//! the thread count and the one-frame delay the guest fences require.
+//! bounded frame concurrency. Guest fences are published only after the real
+//! display-order picture completes, not after accepting its compressed input.
 
 #![allow(unsafe_code)]
 
@@ -98,7 +99,11 @@ impl Engine {
         // The first two ints are n_threads and max_frame_delay. No Intel-only flag is set.
         unsafe { dav1d_default_settings(settings.as_mut_ptr()) };
         settings[0..4].copy_from_slice(&threads.to_ne_bytes());
-        settings[4..8].copy_from_slice(&1i32.to_ne_bytes());
+        // The former low-latency setting of 1 serialized every frame even
+        // though the movie already queues owned packets. Two frame contexts
+        // allow native reference/row scheduling to overlap adjacent pictures;
+        // the outer worker separately bounds ready NV12 lookahead to 3.
+        settings[4..8].copy_from_slice(&2i32.to_ne_bytes());
         let mut ctx = std::ptr::null_mut();
         let err = unsafe { dav1d_open(&mut ctx, settings.as_ptr()) };
         if err < 0 || ctx.is_null() {
@@ -106,6 +111,7 @@ impl Engine {
                 "codec: dav1d could not initialize the AV1 decoder",
             ));
         }
+        eprintln!("codec.av1 native_decoder=dav1d threads={threads} max_frame_delay=2");
         Ok(Self {
             ctx,
             input: zero_data(),

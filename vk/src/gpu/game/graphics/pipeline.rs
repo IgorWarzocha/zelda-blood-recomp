@@ -16,6 +16,7 @@ pub(super) struct Pipeline {
     pub restart: bool,
     pub mesh: bool,
     pub task: bool,
+    pub writes_sample_mask: bool,
 }
 impl Pipeline {
     pub(super) fn destroy(self, device: &ash::Device) {
@@ -53,7 +54,49 @@ impl GameRenderer {
         Ok(())
     }
 
+    pub(super) fn compiler(&self) -> GraphicsCompiler {
+        GraphicsCompiler {
+            loaded: self.loaded.clone(),
+            logical: self.logical.clone(),
+            physical: self.adapter.physical,
+            lifetime: self.lifetime.clone(),
+        }
+    }
+
     pub(super) fn build_graphics(&self, spec: &GraphicsPipeline<'_>) -> Result<Pipeline, Error> {
+        self.compiler()
+            .build_graphics(spec, &self.logical.pipeline_cache)
+    }
+    pub fn destroy_graphics(&mut self, id: u64) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        let pipeline = self.graphics.pipelines.remove(&id).ok_or(Error::Missing)?;
+        self.defer_release(move |device| pipeline.destroy(device));
+        Ok(())
+    }
+}
+
+/// Immutable device/compiler ownership, with no queue or renderer maps shared
+/// across compiler threads. All installed objects remain owned by GameRenderer.
+pub(super) struct GraphicsCompiler {
+    loaded: std::sync::Arc<crate::gpu::instance::Loaded>,
+    logical: std::sync::Arc<crate::gpu::logical::Logical>,
+    physical: vk::PhysicalDevice,
+    lifetime: std::sync::Arc<super::super::submission::DeviceLifetime>,
+}
+
+impl GraphicsCompiler {
+    fn is_faulted(&self) -> bool {
+        self.lifetime
+            .faulted
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub(super) fn build_graphics(
+        &self,
+        spec: &GraphicsPipeline<'_>,
+        cache: &crate::gpu::pipeline_cache::PipelineCache,
+    ) -> Result<Pipeline, Error> {
         let (mesh, task, bindings) = self.validate_graphics(spec)?;
         let device = &self.logical.device;
         let vk_bindings: Vec<_> = bindings
@@ -190,14 +233,32 @@ impl GameRenderer {
                 .dynamic_state(&dynamic)
                 .layout(layout)
                 .push_next(&mut rendering);
+            let mut shading_rate = vk::PipelineFragmentShadingRateStateCreateInfoKHR::default()
+                .fragment_size(vk::Extent2D {
+                    width: 1,
+                    height: 1,
+                })
+                .combiner_ops([
+                    vk::FragmentShadingRateCombinerOpKHR::KEEP,
+                    vk::FragmentShadingRateCombinerOpKHR::REPLACE,
+                ]);
+            if self.logical.shading_rate.is_some() {
+                info = info
+                    .push_next(&mut shading_rate)
+                    .flags(vk::PipelineCreateFlags::RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_KHR);
+            }
+            // Static feedback flags avoid requiring the independent EXT
+            // dynamic-state extension. Layout selects the affected attachments.
+            if self.logical.attachment_feedback {
+                info.flags |= vk::PipelineCreateFlags::COLOR_ATTACHMENT_FEEDBACK_LOOP_EXT
+                    | vk::PipelineCreateFlags::DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_EXT;
+            }
             if !mesh {
                 info = info
                     .vertex_input_state(&vertex)
                     .input_assembly_state(&assembly);
             }
-            match unsafe {
-                device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
-            } {
+            match cache.create_graphics(device, &[info]) {
                 Ok(pipelines) => Ok(pipelines[0]),
                 Err((pipelines, error)) => {
                     validate::pipeline_failure(spec, "create_graphics_pipelines", &[]);
@@ -235,14 +296,26 @@ impl GameRenderer {
             restart: spec.primitive_restart,
             mesh,
             task,
+            writes_sample_mask: spec
+                .stages
+                .iter()
+                .any(|s| s.stage == vk::ShaderStageFlags::FRAGMENT && writes_sample_mask(s.spirv)),
         })
     }
-    pub fn destroy_graphics(&mut self, id: u64) -> Result<(), Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
+}
+
+fn writes_sample_mask(words: &[u32]) -> bool {
+    let mut at = 5;
+    while at < words.len() {
+        let count = (words[at] >> 16) as usize;
+        if count == 0 || at + count > words.len() {
+            return true;
         }
-        let pipeline = self.graphics.pipelines.remove(&id).ok_or(Error::Missing)?;
-        self.defer_release(move |device| pipeline.destroy(device));
-        Ok(())
+        // OpDecorate BuiltIn SampleMask; conservatively includes input use.
+        if words[at] & 0xffff == 71 && count == 4 && words[at + 2] == 11 && words[at + 3] == 20 {
+            return true;
+        }
+        at += count;
     }
+    false
 }

@@ -9,6 +9,23 @@ impl GameRenderer {
         limits: &vk::PhysicalDeviceLimits,
         validation: &mut Validation,
     ) -> ResolvedDescriptors {
+        // Runtime sampled-image arrays can contain thousands of elements.
+        // Index each supplied element once rather than rescanning the whole
+        // descriptor array for every declaration element. Duplicates still fail.
+        let mut buffer_index = std::collections::HashMap::new();
+        for bound in bound_buffers {
+            let entry = buffer_index
+                .entry((bound.binding, bound.element))
+                .or_insert((bound, 0usize));
+            entry.1 += 1;
+        }
+        let mut image_index = std::collections::HashMap::new();
+        for bound in bound_images {
+            let entry = image_index
+                .entry((bound.binding, bound.element))
+                .or_insert((bound, 0usize));
+            entry.1 += 1;
+        }
         let mut buffers = Vec::new();
         let mut images = Vec::new();
         let mut buffer_keys = Vec::new();
@@ -20,10 +37,8 @@ impl GameRenderer {
             );
             for element in 0..binding.count {
                 if is_buffer {
-                    let matches = bound_buffers
-                        .iter()
-                        .filter(|b| b.binding == binding.binding && b.element == element);
-                    let count = matches.clone().count();
+                    let matches = buffer_index.get(&(binding.binding, element));
+                    let count = matches.map_or(0, |v| v.1);
                     validation.require(
                         count != 0,
                         Error::Missing,
@@ -33,7 +48,7 @@ impl GameRenderer {
                         ),
                     );
                     validation.require(count <= 1, Error::Pipeline, format_args!("descriptor binding={} element={element} duplicate_buffers count={count}", binding.binding));
-                    for bound in matches {
+                    for &(bound, _) in matches {
                         if let Some(info) = self.validate_buffer_descriptor(
                             Some(binding.kind),
                             bound,
@@ -45,10 +60,8 @@ impl GameRenderer {
                         }
                     }
                 } else {
-                    let matches = bound_images
-                        .iter()
-                        .filter(|b| b.binding == binding.binding && b.element == element);
-                    let count = matches.clone().count();
+                    let matches = image_index.get(&(binding.binding, element));
+                    let count = matches.map_or(0, |v| v.1);
                     validation.require(
                         count != 0,
                         Error::Missing,
@@ -58,7 +71,7 @@ impl GameRenderer {
                         ),
                     );
                     validation.require(count <= 1, Error::Pipeline, format_args!("descriptor binding={} element={element} duplicate_images count={count}", binding.binding));
-                    for bound in matches {
+                    for &(bound, _) in matches {
                         images.push(self.validate_image_descriptor(
                             binding.kind,
                             bound,

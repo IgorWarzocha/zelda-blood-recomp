@@ -65,6 +65,15 @@ pub fn presented(sample: PresentSample) -> Result<(), Error> {
     with_session(|session| session.presented(sample))
 }
 
+/// Observe an actual distinct movie picture copied into the guest's image.
+/// Telemetry is not allowed to fail a guest codec operation.
+pub fn movie_picture(source: u64, sequence: u64, pts_ns: i64) {
+    let _ = with_session(|session| {
+        session.movie_picture(source, sequence, pts_ns);
+        Ok(())
+    });
+}
+
 pub fn validate_consumer() -> Result<(), Error> {
     with_session(|session| session.validate_consumer())
 }

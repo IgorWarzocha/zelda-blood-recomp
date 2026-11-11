@@ -12,6 +12,7 @@ pub(super) struct Program {
 impl Program {
     pub(super) fn create(
         device: &ash::Device,
+        cache: &super::super::pipeline_cache::PipelineCache,
         words: &[u32],
         bindings: &[DescriptorBinding],
         pin_subgroup32: bool,
@@ -78,8 +79,7 @@ impl Program {
         let info = vk::ComputePipelineCreateInfo::default()
             .stage(stage)
             .layout(layout);
-        let result =
-            unsafe { device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None) };
+        let result = cache.create_compute(device, &[info]);
         unsafe { device.destroy_shader_module(module, None) };
         match result {
             Ok(pipelines) => Ok(Self {

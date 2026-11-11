@@ -206,6 +206,24 @@ impl GameRenderer {
     /// Ordered CPU-captured uniform/update bytes. Upload staging is immutable
     /// until the recording's actual physical completion.
     pub fn update_buffer(&mut self, id: u64, offset: u64, bytes: &[u8]) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
+        // Launch dimensions patch a freshly captured, private C0 snapshot
+        // before its first descriptor use. Do not turn that 12-byte patch
+        // into a transfer and two queue-wide barriers. A later ordered update
+        // of a live snapshot must still retain immutable staging: prior draws
+        // may not observe bytes from a future command.
+        if buffer.is_snapshot() && !self.buffer_in_flight(id) {
+            buffer.upload(&self.logical.device, offset, bytes)?;
+            static PATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = PATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n.is_power_of_two() {
+                eprintln!("vk.snapshot pre_use_patches={n} path=direct-completion-owned");
+            }
+            return Ok(());
+        }
         self.upload(id, offset, bytes)
     }
 

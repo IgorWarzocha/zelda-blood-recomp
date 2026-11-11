@@ -25,59 +25,68 @@ impl GameRenderer {
         self.validate_bound_sampler(bound, validation);
         let mut info = vk::DescriptorImageInfo::default().image_layout(vk::ImageLayout::GENERAL);
         if kind != vk::DescriptorType::SAMPLER {
-            if let Some(view) = self.graphics.views.get(&bound.view) {
-                validation.require(
-                    kind == vk::DescriptorType::STORAGE_IMAGE
-                        || !view
-                            .aspect
-                            .contains(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL),
-                    Error::Unsupported,
-                    format_args!(
-                        "descriptor binding={} element={} combined_depth_stencil view={:#x}",
-                        bound.binding, bound.element, bound.view
-                    ),
-                );
-                let usage = if kind == vk::DescriptorType::STORAGE_IMAGE {
-                    vk::ImageUsageFlags::STORAGE
-                } else {
-                    vk::ImageUsageFlags::SAMPLED
-                };
-                validation.require(
-                    view.usage.contains(usage),
-                    Error::Unsupported,
-                    format_args!(
-                        "descriptor binding={} element={} view={:#x} required_usage={usage:?}",
-                        bound.binding, bound.element, bound.view
-                    ),
-                );
-                if let Some(image) = self.graphics.images.get(&view.image) {
+            if let Some(view_id) = bound.view {
+                if let Some(view) = self.graphics.views.get(&view_id) {
                     validation.require(
-                        kind == vk::DescriptorType::STORAGE_IMAGE || image.initialized(view),
-                        Error::Missing,
+                        kind == vk::DescriptorType::STORAGE_IMAGE
+                            || !view.aspect.contains(
+                                vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL,
+                            ),
+                        Error::Unsupported,
                         format_args!(
-                            "descriptor binding={} element={} view={:#x} uninitialized",
-                            bound.binding, bound.element, bound.view
+                            "descriptor binding={} element={} combined_depth_stencil view={:#x}",
+                            bound.binding, bound.element, view_id
                         ),
                     );
+                    let usage = if kind == vk::DescriptorType::STORAGE_IMAGE {
+                        vk::ImageUsageFlags::STORAGE
+                    } else {
+                        vk::ImageUsageFlags::SAMPLED
+                    };
+                    validation.require(
+                        view.usage.contains(usage),
+                        Error::Unsupported,
+                        format_args!(
+                            "descriptor binding={} element={} view={:#x} required_usage={usage:?}",
+                            bound.binding, bound.element, view_id
+                        ),
+                    );
+                    if let Some(image) = self.graphics.images.get(&view.image) {
+                        validation.require(
+                            kind == vk::DescriptorType::STORAGE_IMAGE || image.initialized(view),
+                            Error::Missing,
+                            format_args!(
+                                "descriptor binding={} element={} view={:#x} uninitialized",
+                                bound.binding, bound.element, view_id
+                            ),
+                        );
+                    } else {
+                        validation.require(
+                            false,
+                            Error::Missing,
+                            format_args!(
+                                "descriptor binding={} element={} image={:#x} missing",
+                                bound.binding, bound.element, view.image
+                            ),
+                        );
+                    }
+                    info = info.image_view(view.handle);
                 } else {
                     validation.require(
                         false,
                         Error::Missing,
                         format_args!(
-                            "descriptor binding={} element={} image={:#x} missing",
-                            bound.binding, bound.element, view.image
+                            "descriptor binding={} element={} view={:#x} missing",
+                            bound.binding, bound.element, view_id
                         ),
                     );
                 }
-                info = info.image_view(view.handle);
             } else {
                 validation.require(
-                    false,
-                    Error::Missing,
-                    format_args!(
-                        "descriptor binding={} element={} view={:#x} missing",
-                        bound.binding, bound.element, bound.view
-                    ),
+                    self.logical.null_descriptor && matches!(kind,
+                        vk::DescriptorType::SAMPLED_IMAGE | vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+                    Error::Unsupported,
+                    format_args!("descriptor binding={} element={} explicit null image requires native nullDescriptor and a sampled-image kind; kind={kind:?} supported={}", bound.binding, bound.element, self.logical.null_descriptor),
                 );
             }
         }

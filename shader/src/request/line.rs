@@ -35,7 +35,7 @@ pub(crate) fn translation_line(
     out.push('"');
     if magic_at(control, 0x858, b"DKRBANK1") {
         out.push_str(&format!(
-            ",\"native_register_banks\":true,\"storage_candidates_version\":{STORAGE_CANDIDATES_VERSION},\"native_bindless_version\":8"
+            ",\"native_register_banks\":true,\"storage_candidates_version\":{STORAGE_CANDIDATES_VERSION},\"native_bindless_version\":9"
         ));
     }
     if magic_at(control, 0x858, b"DKRBANK1") && magic_at(control, 0x874, b"OOTVIS01") {
@@ -198,6 +198,9 @@ pub(crate) fn translation_line(
     };
     if !host.caps.float64 {
         out.push_str(",\"softfloat64\":true");
+    }
+    if host.caps.physical_storage {
+        out.push_str(",\"physical_storage\":true");
     }
     if host.caps.storage_align != 0 {
         out.push_str(&format!(",\"sbuf_align\":{}", host.caps.storage_align));

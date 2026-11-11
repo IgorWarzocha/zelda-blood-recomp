@@ -45,7 +45,21 @@ pub fn mix(
         for row in &mut scratch {
             row.fill(0.0);
         }
-        voice::render(voice, memory, sample_rate, frame, &mut scratch)?;
+        if let Err(error) = voice::render(voice, memory, sample_rate, frame, &mut scratch) {
+            eprintln!(
+                "audio: voice decode failed id={} slot={} offset={} loops={} played={} consumed={} fraction={} cursor={:?} input={:?}",
+                voice.input.id,
+                voice.index,
+                voice.offset,
+                voice.loops_done,
+                voice.played,
+                voice.consumed,
+                voice.fraction,
+                voice.adpcm,
+                voice.input
+            );
+            return Err(error);
+        }
         apply_biquads(voice, count, frame, &mut scratch);
         if voice.input.splitter_id != UNUSED && (voice.input.splitter_id as usize) < splits.len() {
             mix_split(

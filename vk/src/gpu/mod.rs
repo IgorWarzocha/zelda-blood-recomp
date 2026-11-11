@@ -13,6 +13,8 @@ mod game;
 mod instance;
 mod logical;
 mod memory;
+mod pipeline_cache;
+mod shading_rate;
 
 mod session;
 

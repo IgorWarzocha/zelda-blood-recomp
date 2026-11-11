@@ -7,8 +7,8 @@ use super::native::{native_source, native_word_code, pointer_offsets};
 use super::scan::{Member, member, token_end};
 use crate::request::FMT_NAMES;
 use crate::types::{
-    C0Layout, Resource, SSBO_GUARDED, STORAGE_CANDIDATES_MAX, STORAGE_CANDIDATES_VERSION,
-    STORAGE_POINTER_DEPTH, Stage,
+    C0Layout, Resource, SSBO_FAULT_BUFFER, SSBO_GUARDED, SSBO_WRITTEN, STORAGE_CANDIDATES_MAX,
+    STORAGE_CANDIDATES_VERSION, STORAGE_POINTER_DEPTH, Stage,
 };
 
 pub(crate) fn finish(built: Vec<Built>) -> Vec<Resource> {
@@ -32,6 +32,7 @@ pub(crate) fn add_res(
         count: 1,
         separate: false,
         native_table: 0,
+        native_view_binding: 0,
         native_word_code: Vec::new(),
         native_byte_mask: 0,
         native_byte_residue: 0,
@@ -60,6 +61,9 @@ pub(crate) fn add_res(
                         built.handle = handle;
                         built.slot = slot;
                         built.native_table = 2;
+                        built.native_view_binding = json_uint(map, "view_binding")
+                            .and_then(|n| u16::try_from(n).ok())
+                            .unwrap_or(0);
                     }
                 }
                 return Some(built);
@@ -173,6 +177,7 @@ pub(crate) fn blank_view() -> Built {
         count: 0,
         separate: false,
         native_table: 0,
+        native_view_binding: 0,
         native_word_code: Vec::new(),
         native_byte_mask: 0,
         native_byte_residue: 0,
@@ -217,7 +222,7 @@ pub(crate) fn fmt_code(name: &str) -> u8 {
 }
 
 pub(crate) fn check_resources(kinds: &[Vec<Built>; 4], storage_version: i32) -> Option<()> {
-    let mut native_slots = 0u32;
+    let mut native_views = Vec::new();
     for kind in 2..4 {
         for resource in &kinds[kind] {
             if resource.native_table != 0
@@ -226,23 +231,45 @@ pub(crate) fn check_resources(kinds: &[Vec<Built>; 4], storage_version: i32) -> 
                 return None;
             }
             if resource.native_table != 0 {
-                native_slots |= 1 << resource.slot;
+                native_views.push((resource.binding, resource.slot, resource.handle));
             }
         }
     }
-    let mut native_maps = 0u32;
+    let mut native_maps = Vec::new();
     let mut pointer_slots = [false; STORAGE_CANDIDATES_MAX];
+    let mut fault_buffers = 0;
+    let mut guarded = false;
     for resource in &kinds[1] {
+        if resource.flags & SSBO_FAULT_BUFFER != 0 {
+            if resource.flags != (SSBO_FAULT_BUFFER | SSBO_WRITTEN)
+                || resource.slot != -2
+                || resource.cbuf_slot != -1
+                || resource.handle != 0
+                || resource.count != 1
+                || resource.native_table != 0
+                || resource.pointer_count() != 0
+                || storage_version != STORAGE_CANDIDATES_VERSION as i32
+            {
+                return None;
+            }
+            fault_buffers += 1;
+            continue;
+        }
+        guarded |= resource.flags & SSBO_GUARDED != 0;
         if resource.native_table != 0 {
             if resource.native_table != 2
                 || resource.slot < 0
                 || resource.slot >= 16
-                || native_slots & (1 << resource.slot) == 0
-                || native_maps & (1 << resource.slot) != 0
+                || !native_views.contains(&(
+                    resource.native_view_binding,
+                    resource.slot,
+                    resource.handle,
+                ))
+                || native_maps.contains(&resource.native_view_binding)
             {
                 return None;
             }
-            native_maps |= 1 << resource.slot;
+            native_maps.push(resource.native_view_binding);
         }
         let pointers = resource.pointer_count();
         if pointers > STORAGE_POINTER_DEPTH as u32
@@ -261,7 +288,9 @@ pub(crate) fn check_resources(kinds: &[Vec<Built>; 4], storage_version: i32) -> 
             pointer_slots[resource.slot as usize] = true;
         }
     }
-    if native_slots != native_maps {
+    if native_views.len() != native_maps.len()
+        || fault_buffers != usize::from(guarded || !native_views.is_empty())
+    {
         return None;
     }
     Some(())

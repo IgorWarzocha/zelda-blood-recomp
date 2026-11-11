@@ -10,11 +10,11 @@ use crate::Error;
 use ash::vk;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const DELAY: Duration = Duration::from_secs(20);
 const LIMIT: u32 = 512;
 
 pub(super) struct Profile {
     created: Instant,
+    delay: Duration,
     captured: u32,
     period_ns: f64,
     bits: u32,
@@ -27,6 +27,18 @@ impl Profile {
         if std::env::var("ZELDA_GPU_OPERATION_PROFILE").as_deref() != Ok("1") {
             return Ok(None);
         }
+        // The default bounded capture closes before the load UI appears.
+        // Select a later real-game phase without adding queries or waits.
+        let delay_ms = match std::env::var_os("ZELDA_GPU_OPERATION_PROFILE_AFTER_MS") {
+            None => 20_000,
+            Some(value) => value
+                .to_str()
+                .and_then(|value| value.parse::<u64>().ok())
+                .ok_or_else(|| {
+                    eprintln!("vk.operation_profile AFTER_MS must be unsigned milliseconds");
+                    Error::Unsupported
+                })?,
+        };
         let instance = loaded.instance();
         let families =
             unsafe { instance.get_physical_device_queue_family_properties(adapter.physical) };
@@ -43,10 +55,11 @@ impl Profile {
             return Err(Error::Unsupported);
         }
         eprintln!(
-            "vk.operation_profile armed delay_s=20 limit={LIMIT} timestamp_bits={bits} period_ns={period_ns} endpoints=ALL_COMMANDS"
+            "vk.operation_profile armed delay_ms={delay_ms} limit={LIMIT} timestamp_bits={bits} period_ns={period_ns} endpoints=ALL_COMMANDS"
         );
         Ok(Some(Self {
             created: Instant::now(),
+            delay: Duration::from_millis(delay_ms),
             captured: 0,
             period_ns,
             bits,
@@ -103,7 +116,7 @@ impl GameRenderer {
         let Some(profile) = self.operation_profile.as_mut() else {
             return Ok(None);
         };
-        if profile.captured == LIMIT || profile.created.elapsed() < DELAY {
+        if profile.captured == LIMIT || profile.created.elapsed() < profile.delay {
             return Ok(None);
         }
         let pool = unsafe {

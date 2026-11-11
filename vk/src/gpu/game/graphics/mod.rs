@@ -11,6 +11,8 @@ mod blit;
 mod clear;
 pub(super) mod command;
 mod descriptors;
+mod detile;
+pub use detile::TextureDetile;
 mod download;
 pub use download::{RecordedTextureReadback, RgbaImage, TextureReadback, TextureReadbackTicket};
 mod draw;
@@ -18,7 +20,10 @@ mod mesh;
 mod overlay;
 mod packet;
 mod pipeline;
+mod preparation;
+mod shading_rate;
 mod texture;
+pub use texture::compatible_texture_view_formats;
 mod upload;
 mod vertex;
 
@@ -30,7 +35,9 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct Graphics {
+    shading_rate: shading_rate::Converter,
     pub(super) astc: astc::Decoder,
+    detiler: detile::Detiler,
     pub(super) images: HashMap<u64, texture::Texture>,
     views: HashMap<u64, texture::View>,
     samplers: HashMap<u64, vk::Sampler>,
@@ -41,7 +48,9 @@ pub struct Graphics {
 
 impl Graphics {
     pub(super) fn destroy(&mut self, device: &ash::Device) {
+        self.shading_rate.destroy(device);
         self.astc.destroy(device);
+        self.detiler.destroy(device);
         if let Some(present) = self.present.take() {
             present.destroy(device);
         }
@@ -60,5 +69,34 @@ impl Graphics {
         for (_, image) in self.images.drain() {
             image.destroy(device);
         }
+    }
+}
+
+impl super::GameRenderer {
+    /// Compile and retain every fixed backend helper before guest interaction.
+    /// Capability-dependent helpers are only relevant when that native feature
+    /// is enabled. This creates no guest texture, draw or dispatch operation.
+    pub fn prepare_builtin_pipelines(&mut self) -> Result<(), crate::Error> {
+        let started = std::time::Instant::now();
+        let device = &self.logical.device;
+        let cache = &self.logical.pipeline_cache;
+        self.graphics.astc.prepare(device, cache)?;
+        eprintln!(
+            "vk: preparation helper ready=astc elapsed_ms={}",
+            started.elapsed().as_millis()
+        );
+        self.graphics.detiler.prepare(device, cache)?;
+        eprintln!(
+            "vk: preparation helper ready=detile elapsed_ms={}",
+            started.elapsed().as_millis()
+        );
+        if self.logical.shading_rate.is_some() {
+            self.graphics.shading_rate.prepare(device, cache)?;
+            eprintln!(
+                "vk: preparation helper ready=shading-rate elapsed_ms={}",
+                started.elapsed().as_millis()
+            );
+        }
+        Ok(())
     }
 }

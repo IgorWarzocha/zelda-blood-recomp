@@ -26,6 +26,9 @@ pub enum ServiceError {
     MalformedOutput,
     /// A cached shader's stage or geometry contract does not match this request.
     CacheConflict,
+    /// A known source dependency is missing/corrupt, or could not be persisted.
+    /// Preparation must not report ready after this error.
+    PreparationFailed(String),
 }
 
 /// Background get. A failed translation is [`ServiceError::TranslationFailed`].

@@ -385,10 +385,9 @@ impl Executor {
         let id = self.id()?;
         let length = bytes.len().max(16) as u64;
         self.gpu
-            .create_buffer(id, length)
+            .create_snapshot_buffer(id, bytes)
             .map_err(Error::Renderer)?;
         transients.push(id);
-        self.gpu.upload(id, 0, bytes).map_err(Error::Renderer)?;
         Ok((id, 0, length))
     }
 }

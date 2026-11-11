@@ -1,4 +1,5 @@
 use super::{Error, Executor, Range, Runtime};
+use super::{storage::Candidate, storage_fault};
 use shader::{C0Layout, TranslatedShader};
 
 impl Executor {
@@ -66,24 +67,51 @@ impl Executor {
         control: &[u8],
         code: &[u8],
         transients: &mut Vec<u64>,
-    ) -> Result<(Vec<vk::BufferBinding>, Vec<(u64, u64, u64)>), Error> {
+    ) -> Result<
+        (
+            Vec<vk::BufferBinding>,
+            Vec<(u64, u64, u64)>,
+            Option<storage_fault::Check>,
+        ),
+        Error,
+    > {
         let stage = nvn_stage(shader.stage);
         let mut bindings = Vec::new();
         let mut written = Vec::new();
         let mut support = support(self.viewport_size, self.point_size);
         self.storage_addresses[stage * 48 * 16..(stage + 1) * 48 * 16].fill(0);
+        let validity = storage_fault::ADDRESS_BYTES + stage * 16;
+        self.storage_addresses[validity..validity + 16].fill(0);
+        let fault_buffer = shader
+            .storage_buffers
+            .iter()
+            .find(|r| storage_fault::is_buffer(r));
+        if fault_buffer.is_none()
+            && shader
+                .storage_buffers
+                .iter()
+                .any(|r| r.flags & shader::SSBO_GUARDED != 0)
+        {
+            return Err(Error::Unsupported(
+                "guarded storage requires the candidate fault ABI".into(),
+            ));
+        }
         let mut storage_ranges = Vec::new();
         for resource in &shader.storage_buffers {
+            if storage_fault::is_buffer(resource) || resource.native_table == 2 {
+                storage_ranges.push(Candidate::Available(Range::default()));
+                continue;
+            }
             if !resource.native_word_code.is_empty() {
                 return Err(Error::Unsupported("dynamic bindless storage table".into()));
             }
             let guarded = resource.flags & shader::SSBO_GUARDED != 0;
-            let range = if guarded {
+            let candidate = if guarded {
                 self.guarded_storage(runtime, resource, shader, control, code, stage)?
             } else {
-                self.storage(runtime, resource, stage)?
+                Candidate::Available(self.storage(runtime, resource, stage)?)
             };
-            if guarded {
+            if let (true, Candidate::Available(range)) = (guarded, candidate) {
                 let slot = usize::try_from(resource.slot)
                     .ok()
                     .filter(|&slot| slot < 48)
@@ -91,11 +119,8 @@ impl Executor {
                 let at = (stage * 48 + slot) * 16;
                 self.storage_addresses[at..at + 8].copy_from_slice(&range.address.to_le_bytes());
             }
-            storage_ranges.push(range);
+            storage_ranges.push(candidate);
         }
-        support[1408..].copy_from_slice(&self.storage_addresses);
-        let range = self.transient(&support, transients)?;
-        bindings.push(binding(0, 0, range));
         for resource in &shader.uniform_buffers {
             for element in 0..resource.count.max(1) {
                 let slot = i32::from(resource.slot) + i32::from(element);
@@ -142,7 +167,32 @@ impl Executor {
                 bindings.push(binding(resource.binding, element, range));
             }
         }
-        for (resource, mut range) in shader.storage_buffers.iter().zip(storage_ranges) {
+        let mut fault_check_required = shader.textures.iter().any(|r| r.native_table == 1);
+        for (resource, candidate) in shader.storage_buffers.iter().zip(storage_ranges) {
+            if storage_fault::is_buffer(resource) {
+                continue;
+            }
+            if resource.native_table == 2 {
+                bindings.push(binding(
+                    resource.binding,
+                    0,
+                    self.bindless_map(shader, resource)?,
+                ));
+                continue;
+            }
+            let mut range = match candidate {
+                Candidate::Available(range) => range,
+                Candidate::Unavailable { .. } => {
+                    fault_check_required = true;
+                    // A Vulkan binding must exist, but its candidate-validity
+                    // bit stays clear. Neither SSBO nor BDA can select it.
+                    let placeholder = self.transient(&[0; 16], transients)?;
+                    for element in 0..resource.count.max(1) {
+                        bindings.push(binding(resource.binding, element, placeholder));
+                    }
+                    continue;
+                }
+            };
             if range.address == 0 && resource.flags & shader::SSBO_GUARDED != 0 {
                 let range = self.transient(&[0; 16], transients)?;
                 for element in 0..resource.count.max(1) {
@@ -167,20 +217,75 @@ impl Executor {
                 // snapshot; later CPU access waits for this physical epoch.
                 runtime.pending_gpu_spans(&spans)?;
             }
-            let range = self.range(runtime, range).map_err(|error| {
-                error.context(format!(
-                    "storage descriptor stage={stage}, slot={}, binding={}, flags={:#x}",
-                    resource.slot, resource.binding, resource.flags
-                ))
-            })?;
+            let private = self.bindless_source_binding(shader, resource);
+            if private.is_some() && resource.flags & shader::SSBO_WRITTEN != 0 {
+                return Err(Error::Unsupported(
+                    "native bindless source is writable in its consumer command".into(),
+                ));
+            }
+            let range = private
+                .map(Ok)
+                .unwrap_or_else(|| self.range(runtime, range))
+                .map_err(|error| {
+                    error.context(format!(
+                        "storage descriptor stage={stage}, slot={}, binding={}, flags={:#x}",
+                        resource.slot, resource.binding, resource.flags
+                    ))
+                })?;
             if resource.flags & shader::SSBO_WRITTEN != 0 {
                 written.push(range);
+            }
+            self.storage_device_address(stage, resource, range)?;
+            if resource.flags & shader::SSBO_GUARDED != 0 {
+                let slot = usize::try_from(resource.slot).map_err(|_| Error::Argument)?;
+                let at = validity + slot / 32 * 4;
+                let word =
+                    u32::from_le_bytes(self.storage_addresses[at..at + 4].try_into().unwrap());
+                self.storage_addresses[at..at + 4]
+                    .copy_from_slice(&(word | (1 << (slot % 32))).to_le_bytes());
             }
             for element in 0..resource.count.max(1) {
                 bindings.push(binding(resource.binding, element, range));
             }
         }
-        Ok((bindings, written))
+        let mut fault_check = None;
+        if let Some(resource) = fault_buffer {
+            let bytes = storage_fault::buffer(fault_check_required);
+            let range = self.transient(&bytes, transients)?;
+            bindings.push(binding(resource.binding, 0, range));
+            if fault_check_required {
+                fault_check = Some(storage_fault::check(range.0, shader));
+            }
+        }
+        support[1408..].copy_from_slice(&self.storage_addresses);
+        let range = self.transient(&support, transients)?;
+        bindings.push(binding(0, 0, range));
+        Ok((bindings, written, fault_check))
+    }
+
+    fn storage_device_address(
+        &mut self,
+        stage: usize,
+        resource: &shader::Resource,
+        (id, offset, size): (u64, u64, u64),
+    ) -> Result<(), Error> {
+        if resource.flags & shader::SSBO_GUARDED != 0 && self.gpu.buffer_device_address_supported()
+        {
+            let slot = usize::try_from(resource.slot)
+                .ok()
+                .filter(|&slot| slot < 48)
+                .ok_or(Error::Argument)?;
+            // zw describes exactly the aligned descriptor, not the guest
+            // pointer or allocation capacity. range() established coherency;
+            // retaining the SSBO binding retains its barriers and lifetime.
+            let address = self
+                .gpu
+                .buffer_device_address(id, offset, size)
+                .map_err(Error::Renderer)?;
+            let at = (stage * 48 + slot) * 16 + 8;
+            self.storage_addresses[at..at + 8].copy_from_slice(&address.to_le_bytes());
+        }
+        Ok(())
     }
 
     pub(super) fn c0(&self, layout: C0Layout, stage: usize) -> Result<Vec<u8>, Error> {
@@ -274,7 +379,7 @@ fn put_range(bytes: &mut [u8], at: usize, range: Range) -> Result<(), Error> {
     Ok(())
 }
 fn support([width, height]: [f32; 2], point_size: f32) -> Vec<u8> {
-    let mut bytes = vec![0; 1408 + 8 * 48 * 16];
+    let mut bytes = vec![0; 1408 + storage_fault::SUPPORT_BYTES];
     for index in 0..73 {
         bytes[192 + index * 16..196 + index * 16].copy_from_slice(&1f32.to_le_bytes());
     }

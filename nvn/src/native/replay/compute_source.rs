@@ -41,6 +41,11 @@ impl Sources {
                 answers,
             })
             .map_err(Error::Shader)?;
+        if translated.source_variant == [0; 32] {
+            return Err(Error::Unsupported(
+                "compute request returned no exact full-answer source variant".into(),
+            ));
+        }
         let shader = Arc::new(translated);
         // Failed requests never replace the previous successful binding, and
         // never fall back to it for a different answer record.

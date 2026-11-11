@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -28,8 +29,8 @@ def verify_vendor(vendor: Path) -> None:
 
 def selected_patches(xlate: Path, defined_minmax: bool) -> list[Path]:
     patches = sorted((xlate / "patches").glob("*.patch"))
-    if len(patches) != 36 or not (xlate / "patches" / OPTIONAL_MINMAX).is_file():
-        raise RuntimeError("expected the 36 pinned translator patches")
+    if len(patches) != 40 or not (xlate / "patches" / OPTIONAL_MINMAX).is_file():
+        raise RuntimeError("expected the 40 pinned translator patches")
     return [path for path in patches if defined_minmax or path.name != OPTIONAL_MINMAX]
 
 
@@ -39,10 +40,22 @@ def prepare(vendor: Path, xlate: Path, build: Path, defined_minmax: bool) -> Pat
     if source.exists():
         shutil.rmtree(source)
     shutil.copytree(vendor / "ryujinx", source)
+    # This disposable tree is not a Git working tree. Discovering the enclosing
+    # project makes git-style patches filter paths against build/'s prefix and
+    # silently skip them, while traditional patches happen to apply.
+    env = dict(os.environ)
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX"):
+        env.pop(name, None)
+    env["GIT_CEILING_DIRECTORIES"] = str(build.resolve().parent)
+    env["LC_ALL"] = "C"
     for patch in selected_patches(xlate, defined_minmax):
         for check in (["--check"], []):
-            subprocess.run(
-                ["git", "apply", *check, "--whitespace=nowarn", "--directory", "ryujinx", str(patch)],
-                cwd=build, check=True,
+            result = subprocess.run(
+                ["git", "apply", *check, "--verbose", "--whitespace=nowarn", "--directory", "ryujinx", str(patch.resolve())],
+                cwd=build, env=env, capture_output=True, text=True,
             )
+            if result.returncode != 0:
+                raise RuntimeError(f"translator patch failed: {patch.name}: {result.stderr}")
+            if "Skipped patch" in result.stderr:
+                raise RuntimeError(f"translator patch was not applied: {patch.name}: {result.stderr}")
     return source

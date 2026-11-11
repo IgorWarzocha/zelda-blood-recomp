@@ -11,6 +11,7 @@ const MAX_BUFFERS: usize = 4096;
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub(super) enum Kind {
     Device,
+    Snapshot,
     Transfer,
     Upload,
     Readback,
@@ -133,18 +134,30 @@ impl GameRenderer {
             let device = &self.logical.device;
             let props = &self.adapter.memory;
             match kind {
-                Kind::Device => Buffer::device_local(
-                    device,
-                    props,
-                    capacity,
-                    vk::BufferUsageFlags::UNIFORM_BUFFER
-                        | vk::BufferUsageFlags::STORAGE_BUFFER
-                        | vk::BufferUsageFlags::TRANSFER_SRC
-                        | vk::BufferUsageFlags::TRANSFER_DST
-                        | vk::BufferUsageFlags::INDIRECT_BUFFER
-                        | vk::BufferUsageFlags::VERTEX_BUFFER
-                        | vk::BufferUsageFlags::INDEX_BUFFER,
-                )?,
+                Kind::Device | Kind::Snapshot => {
+                    let create = if kind == Kind::Snapshot {
+                        Buffer::snapshot
+                    } else {
+                        Buffer::device_local
+                    };
+                    create(
+                        device,
+                        props,
+                        capacity,
+                        vk::BufferUsageFlags::UNIFORM_BUFFER
+                            | vk::BufferUsageFlags::STORAGE_BUFFER
+                            | vk::BufferUsageFlags::TRANSFER_SRC
+                            | vk::BufferUsageFlags::TRANSFER_DST
+                            | vk::BufferUsageFlags::INDIRECT_BUFFER
+                            | vk::BufferUsageFlags::VERTEX_BUFFER
+                            | vk::BufferUsageFlags::INDEX_BUFFER
+                            | if self.logical.buffer_device_address {
+                                vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
+                            } else {
+                                vk::BufferUsageFlags::empty()
+                            },
+                    )?
+                }
                 Kind::Transfer => Buffer::device_local(
                     device,
                     props,

@@ -89,8 +89,10 @@ impl Executor {
             out.written
                 .push(super::super::textures::attachment_write(attached));
         }
-        out.area.extent =
-            extent.ok_or_else(|| Error::Unsupported("NVN attachmentless render pass".into()))?;
+        out.area.extent = match extent {
+            Some(extent) => extent,
+            None => attachmentless_extent(state)?,
+        };
         Ok(out)
     }
 
@@ -169,4 +171,53 @@ fn common_extent(extent: &mut Option<v::Extent2D>, target: &Attachment) -> Resul
         },
     });
     Ok(())
+}
+
+// With no attachments there is no image extent to clip rasterization. Cover
+// the guest's actual viewport/scissor, including positive viewport offsets;
+// the ordinary device transform and dynamic scissor still determine coverage.
+// Storage and vertex side effects continue through the normal draw recorder.
+fn attachmentless_extent(state: &Snapshot) -> Result<v::Extent2D, Error> {
+    let mut end = [0.0f64; 2];
+    if let Some(viewport) = state.viewport {
+        if ![viewport.x, viewport.y, viewport.width, viewport.height]
+            .iter()
+            .all(|v| v.is_finite())
+            || viewport.width <= 0.0
+            || viewport.height == 0.0
+        {
+            return Err(Error::Argument);
+        }
+        end = [
+            f64::from(viewport.x)
+                .max(f64::from(viewport.x) + f64::from(viewport.width))
+                .ceil(),
+            f64::from(viewport.y)
+                .max(f64::from(viewport.y) + f64::from(viewport.height))
+                .ceil(),
+        ];
+    }
+    if let Some(scissor) = state.scissor {
+        if scissor.width < 0 || scissor.height < 0 {
+            return Err(Error::Argument);
+        }
+        end[0] = end[0].max(f64::from(scissor.x) + f64::from(scissor.width));
+        end[1] = end[1].max(f64::from(scissor.y) + f64::from(scissor.height));
+    }
+    if state.viewport.is_none() && state.scissor.is_none() {
+        return Err(Error::Unsupported(
+            "attachmentless draw requires viewport or scissor dimensions".into(),
+        ));
+    }
+    if end.iter().any(|&v| v > f64::from(i32::MAX)) {
+        return Err(Error::Unsupported(
+            "attachmentless render area exceeds signed Vulkan coordinate range".into(),
+        ));
+    }
+    // Vulkan requires a nonzero render area even for an empty/offscreen
+    // scissor. This minimum does not synthesize fragments or skip vertex work.
+    Ok(v::Extent2D {
+        width: end[0].max(1.0) as u32,
+        height: end[1].max(1.0) as u32,
+    })
 }

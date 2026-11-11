@@ -29,6 +29,7 @@ impl Executor {
         state: &Snapshot,
         targets: &[v::Format],
     ) -> Result<Shaders, Error> {
+        self.begin_bindless_command();
         let mut issues = super::super::preflight::Issues::default();
         if !(1..=2).contains(&state.geometry_mode) {
             issues.push("NVN mesh draw requires geometry mode 1 or 2");
@@ -95,6 +96,7 @@ impl Executor {
             }],
         };
         let mut offset = 0;
+        let mut pending = Vec::new();
         for (slot, kind, flags, source) in sources {
             let Some((control, code)) = source else {
                 continue;
@@ -110,20 +112,30 @@ impl Executor {
             for (answer, &format) in answers.frag_out_type.iter_mut().zip(targets) {
                 *answer = vertex::scalar(format);
             }
-            let Some(shader) = issues.check(
-                &context,
-                self.shaders
-                    .get(&shader::ShaderRequest {
-                        stage: kind,
-                        control: &control,
-                        code: &code,
-                        c1: &[],
-                        answers: &answers,
-                    })
-                    .map_err(Error::Shader),
-            ) else {
-                continue;
-            };
+            pending.push((kind, flags, control, code, answers, context));
+        }
+        // Pairing/control/answers above are the actual command's data. Queue
+        // task, mesh and fragment together; never speculate about future draws.
+        let requests = pending
+            .iter()
+            .map(
+                |(kind, _, control, code, answers, _)| shader::ShaderRequest {
+                    stage: *kind,
+                    control,
+                    code,
+                    c1: &[],
+                    answers,
+                },
+            )
+            .collect::<Vec<_>>();
+        let resolved = issues
+            .check(
+                "mesh shader batch",
+                self.shaders.get_many(&requests).map_err(Error::Shader),
+            )
+            .unwrap_or_default();
+        for ((kind, flags, control, code, _, context), shader) in pending.into_iter().zip(resolved)
+        {
             if kind == shader::Stage::Fragment {
                 issues.check(&context, self.device_fragment_origin(&shader.spirv));
             }
@@ -142,8 +154,14 @@ impl Executor {
                     }
                 }
             }
+            let native_counts = issues
+                .check(&context, self.bindless_counts(&shader))
+                .unwrap_or_default();
             let declared = issues
-                .check(&context, declarations(&shader, flags, offset))
+                .check(
+                    &context,
+                    declarations(&shader, flags, offset, &native_counts),
+                )
                 .unwrap_or_default();
             let next = declared.iter().map(|b| b.binding).max().unwrap_or(offset);
             out.declared[0].stages |= flags;
@@ -153,6 +171,7 @@ impl Executor {
                 control: control.into(),
                 code: code.into(),
                 binding_offset: offset,
+                native_counts,
             });
             offset = next;
         }

@@ -113,6 +113,7 @@ impl GameRenderer {
             self.lifetime.faulted.store(true, Ordering::Release);
             return Err(Error::Submit);
         }
+        self.begin_frame_timestamp(command);
         Ok(command)
     }
 

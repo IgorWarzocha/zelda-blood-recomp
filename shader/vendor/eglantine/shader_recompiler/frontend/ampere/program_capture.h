@@ -8,9 +8,12 @@ namespace Shader::Ampere {
 class ProgramCaptureState {
 public:
     enum class Result { Continue, Complete, InvalidTarget };
-    static constexpr u32 MaximumInstructions = 65536;
+    // The adapter already owns the declared instruction span. Branches must
+    // stay inside it; a historical 64K-instruction ceiling is not an ISA limit.
+    explicit ProgramCaptureState(u32 instruction_count) : instruction_count{instruction_count} {}
 
     Result Observe(const Instruction& instruction, u32 index) {
+        if (index >= instruction_count) return Result::InvalidTarget;
         const u32 opcode = instruction.Bits(0, 12);
         if (index < exit_setup.size()) {
             exit_setup[index] = instruction;
@@ -32,7 +35,7 @@ public:
                 instruction.words[2] == 0) {
                 const u32 target = exit_setup[1].words[1];
                 if (target < exit_setup.size() * 16 || target % 16 ||
-                    target >= MaximumInstructions * 16)
+                    u64{target} >= u64{instruction_count} * sizeof(Instruction))
                     return Result::InvalidTarget;
                 last_forward_target = std::max(last_forward_target, target / 16);
             }
@@ -44,7 +47,7 @@ public:
             const s64 relative = opcode == 0x945 ? static_cast<s32>(instruction.words[1])
                                                 : static_cast<s64>(raw << 14) >> 14;
             const s64 target = s64{index} * 16 + 16 + relative;
-            if (target < 0 || target % 16 || target >= MaximumInstructions * 16)
+            if (target < 0 || target % 16 || static_cast<u64>(target) >= u64{instruction_count} * sizeof(Instruction))
                 return Result::InvalidTarget;
             // CALL.REL.NOINC (bit 86) pushes no return address, but its callee still returns
             // with RET.REL.NODEC through the link register set ahead of the call.
@@ -75,6 +78,7 @@ public:
     }
 
 private:
+    const u32 instruction_count;
     std::array<Instruction, 5> exit_setup{};
     u32 last_call_target{};
     u32 last_forward_target{};

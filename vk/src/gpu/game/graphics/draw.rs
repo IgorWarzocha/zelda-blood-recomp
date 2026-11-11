@@ -1,3 +1,4 @@
+mod feedback;
 pub(super) mod preflight;
 mod record;
 mod target;
@@ -65,14 +66,39 @@ impl GameRenderer {
             self.validate_indirect_buffer(args, 20)?;
         }
         let preflight::ResolvedDraw {
-            colors,
-            depth,
-            stencil,
+            mut colors,
+            mut depth,
+            mut stencil,
             written,
-            descriptors,
+            mut descriptors,
             set_layout,
             mut validation,
         } = self.preflight_draw(packet, mesh)?;
+        let feedback = self.feedback_images(packet);
+        let feedback_views: Vec<_> = if feedback.is_empty() {
+            Vec::new()
+        } else {
+            packet
+                .images
+                .iter()
+                .filter_map(|b| b.view)
+                .chain(packet.colors.iter().filter_map(|c| c.view))
+                .chain(packet.depth.iter().map(|d| d.view))
+                .filter_map(|id| self.graphics.views.get(&id))
+                .filter(|v| feedback.contains(&v.image))
+                .map(|v| v.handle)
+                .collect()
+        };
+        descriptors.feedback_layout(&feedback_views);
+        for target in colors
+            .iter_mut()
+            .chain(depth.iter_mut())
+            .chain(stencil.iter_mut())
+        {
+            if feedback_views.contains(&target.image_view) {
+                target.image_layout = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
+            }
+        }
         let (pool, set) = self
             .allocate_descriptors(set_layout, descriptors)
             .map_err(|error| {
@@ -86,7 +112,28 @@ impl GameRenderer {
                 error
             })?;
         validation.descriptor_allocation = Some((pool, set));
-        let result = self.record_draw(packet, &colors, depth.as_ref(), stencil.as_ref(), set, mesh);
+        let shading_rate = match self.prepare_shading_rate(packet) {
+            Ok(rate) => rate,
+            Err(error) => {
+                self.defer_release(move |device| unsafe {
+                    device.destroy_descriptor_pool(pool, None)
+                });
+                return Err(error);
+            }
+        };
+        let result = self.record_draw(
+            packet,
+            &colors,
+            depth.as_ref(),
+            stencil.as_ref(),
+            set,
+            mesh,
+            shading_rate.as_ref(),
+            &feedback,
+        );
+        if let Some(rate) = shading_rate {
+            self.defer_release(move |device| rate.destroy(device));
+        }
         self.defer_release(move |device| unsafe { device.destroy_descriptor_pool(pool, None) });
         result.map_err(|error| {
             self.report_validated_draw_failure(

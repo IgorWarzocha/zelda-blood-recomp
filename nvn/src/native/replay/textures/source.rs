@@ -23,7 +23,7 @@ impl Executor {
         self.source_observation = Default::default();
         self.source_epoch = runtime.source_publication_epoch();
     }
-    pub(super) fn sync_source_observation(&mut self, runtime: &Runtime) {
+    pub(in crate::native::replay) fn sync_source_observation(&mut self, runtime: &Runtime) {
         if self.source_epoch != runtime.source_publication_epoch() {
             self.begin_source_observation(runtime);
         }

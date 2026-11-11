@@ -3,19 +3,23 @@ mod device;
 mod diagnostic;
 mod draw;
 mod enums;
+mod interface;
 mod mesh;
 mod mesh_shaders;
 mod pipeline;
+mod recipes;
 mod record;
 mod shaders;
+mod shading_rate;
 mod state;
 mod targets;
 mod vertex;
 
 use super::{Error, Executor, Runtime};
 use crate::record::Body;
-use std::collections::HashMap;
 use vk::graphics::api as v;
+
+pub(super) use recipes::Recipes;
 
 pub(super) struct Attachment {
     pub view: u64,
@@ -25,8 +29,8 @@ pub(super) struct Attachment {
 }
 pub(super) struct State {
     _texture_leases: crate::texture_lifetime::Leases,
+    _shading_rate_leases: crate::texture_lifetime::Leases,
     snapshot: state::Snapshot,
-    pipelines: HashMap<Vec<u8>, u64>,
     base_instance: u32,
     mesh_first: u32,
     mesh_index: u32,
@@ -40,8 +44,8 @@ impl Default for State {
     fn default() -> Self {
         Self {
             _texture_leases: Default::default(),
+            _shading_rate_leases: Default::default(),
             snapshot: state::Snapshot::default(),
-            pipelines: HashMap::new(),
             base_instance: 0,
             mesh_first: 0,
             mesh_index: 0,
@@ -131,11 +135,5 @@ impl Executor {
             0
         };
         bytes[0x8f0..0x8f4].copy_from_slice(&first.to_le_bytes());
-    }
-}
-
-impl State {
-    pub(super) fn pipeline_ids(&self) -> Vec<u64> {
-        self.pipelines.values().copied().collect()
     }
 }

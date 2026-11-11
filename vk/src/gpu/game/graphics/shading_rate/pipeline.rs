@@ -1,0 +1,82 @@
+use super::Converter;
+use crate::Error;
+use ash::vk;
+
+impl Converter {
+    pub(in crate::gpu::game::graphics) fn prepare(
+        &mut self,
+        device: &ash::Device,
+        cache: &crate::gpu::pipeline_cache::PipelineCache,
+    ) -> Result<(), Error> {
+        if self.pipeline != vk::Pipeline::null() {
+            return Ok(());
+        }
+        let result = (|| {
+            let bindings = [
+                vk::DescriptorType::SAMPLED_IMAGE,
+                vk::DescriptorType::STORAGE_IMAGE,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, kind)| {
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(i as u32)
+                    .descriptor_type(kind)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            })
+            .collect::<Vec<_>>();
+            self.descriptors = unsafe {
+                device.create_descriptor_set_layout(
+                    &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                    None,
+                )
+            }
+            .map_err(|_| Error::Pipeline)?;
+            self.layout = unsafe {
+                device.create_pipeline_layout(
+                    &vk::PipelineLayoutCreateInfo::default()
+                        .set_layouts(&[self.descriptors])
+                        .push_constant_ranges(&[vk::PushConstantRange::default()
+                            .stage_flags(vk::ShaderStageFlags::COMPUTE)
+                            .size(88)]),
+                    None,
+                )
+            }
+            .map_err(|_| Error::Pipeline)?;
+            let words: Vec<_> = include_bytes!("lookup.comp.spv")
+                .chunks_exact(4)
+                .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                .collect();
+            let module = unsafe {
+                device
+                    .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
+            }
+            .map_err(|_| Error::Shader)?;
+            let info = vk::ComputePipelineCreateInfo::default()
+                .layout(self.layout)
+                .stage(
+                    vk::PipelineShaderStageCreateInfo::default()
+                        .stage(vk::ShaderStageFlags::COMPUTE)
+                        .module(module)
+                        .name(c"main"),
+                );
+            let result = cache.create_compute(device, &[info]);
+            unsafe { device.destroy_shader_module(module, None) };
+            self.pipeline = match result {
+                Ok(pipelines) => pipelines[0],
+                Err((pipelines, _)) => {
+                    for pipeline in pipelines {
+                        unsafe { device.destroy_pipeline(pipeline, None) };
+                    }
+                    return Err(Error::Pipeline);
+                }
+            };
+            Ok(())
+        })();
+        if result.is_err() {
+            self.destroy(device);
+        }
+        result
+    }
+}

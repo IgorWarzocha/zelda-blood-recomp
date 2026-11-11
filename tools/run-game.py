@@ -43,6 +43,25 @@ def game_pid(parent):
     return next((int(p) for p in result.stdout.split() if descendant(int(p), parent)), None)
 
 
+def memory_snapshot(pid):
+    """Keep actual process/DRM allocations beside captures, not estimates from FPS."""
+    root = Path(f"/proc/{pid}")
+    try:
+        status = dict(line.split(":", 1) for line in (root / "status").read_text().splitlines() if ":" in line)
+        drm = {}
+        for fd in (root / "fdinfo").iterdir():
+            try:
+                fields = dict(line.split(":", 1) for line in fd.read_text().splitlines() if line.startswith("drm-"))
+            except FileNotFoundError:
+                continue
+            if "drm-client-id" in fields:
+                identity = fields.get("drm-pdev", "") + ":" + fields["drm-client-id"]
+                drm[identity] = {k: v.strip() for k, v in fields.items()}
+        return dict(process={k: status[k].strip() for k in ("VmRSS", "VmHWM", "VmSwap", "Threads") if k in status}, drm=drm)
+    except OSError as error:
+        return dict(unavailable=str(error))
+
+
 def key(w, down, log):
     command = ('hl.dsp.send_key_state({mods="",key="e",state="' +
                ("down" if down else "up") + '",window="address:' + w["address"] + '"})')
@@ -57,16 +76,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--memory-gib", type=int, help="optional scope RAM limit in GiB; default unrestricted")
     parser.add_argument("--watch-address", type=lambda value: int(value, 0),
                         help="load mode: log hardware write-watchpoint hits at this guest address")
     parser.add_argument("--seconds", type=int, help="default: performance 60, load 180")
+    parser.add_argument("--input-delay", type=float, default=30,
+                        help="load mode: seconds after pipeline readiness before pressing A (default 30)")
+    parser.add_argument("--interrupt-at", type=int,
+                        help="load mode: interrupt the real game at this second for all-thread GDB stacks")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
     args = parser.parse_args()
     seconds = args.seconds if args.seconds is not None else (60 if args.mode == "performance" else 180)
     if seconds < 1:
         parser.error("--seconds must be positive")
+    if args.input_delay < 0:
+        parser.error("--input-delay must be nonnegative")
+    if args.memory_gib is not None and args.memory_gib < 1:
+        parser.error("--memory-gib must be positive")
     if args.watch_address is not None and (args.mode != "load" or args.watch_address <= 0):
         parser.error("--watch-address requires load mode and a positive address")
+    if args.interrupt_at is not None and (args.mode != "load" or not 0 < args.interrupt_at <= seconds):
+        parser.error("--interrupt-at requires load mode and 0 < time <= --seconds")
     os.chdir(ROOT)
     os.umask(0o077)
     for tool in ("hyprctl", "grim", "pgrep", "systemd-run", *( ["gdb"] if args.mode == "load" else [])):
@@ -81,15 +111,16 @@ def main():
         build_env = env.copy()
         for name in ("C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"):
             build_env.pop(name, None)
-        build_env.update(CARGO_BUILD_JOBS="2", CARGO_PROFILE_RELEASE_DEBUG="2")
+        build_env.update(CARGO_PROFILE_RELEASE_DEBUG="2")
         with (out / "build.log").open("x") as log:
             subprocess.run(["cargo", "build", "--release", "--offline", "--locked", "-p", "host"],
                            env=build_env, stdout=log, stderr=subprocess.STDOUT, check=True)
     command = [str(ROOT / "target/release/host"), str(args.game_root / "oot-update/exefs"),
                str(args.game_root / "oot-update/romfs"), str(args.game_root / "fsr411"),
                "--translator", "build/xlate/totk_xlate", "--profile", "build/profile-rust"]
-    for name in ("RESIDENT_TEXTURE_TRANSFER", "UNGATED_CORES", "BATCH_CHECKPOINTS", "C_TEXTURE_FENCE_POLICY"):
+    for name in ("RESIDENT_TEXTURE_TRANSFER", "BATCH_CHECKPOINTS", "C_TEXTURE_FENCE_POLICY"):
         env["ZELDA_EXPERIMENT_" + name] = "1"
+    env.pop("ZELDA_EXPERIMENT_UNGATED_CORES", None)
     env["ZELDA_RUN_LIMIT_MS"] = str(seconds * 1000)
     if args.mode == "performance":
         env.update(ZELDA_GPU_OPERATION_PROFILE="1", ZELDA_GPU_MEMORY_AUDIT="1",
@@ -126,12 +157,16 @@ def main():
                     "dump binary memory " + str(out / "object8-candidate.bin") + " $object8 $object8+1024"]
         # Raw RBX/guest candidates are evidence only, not an assumption about a new fault's ABI.
         command = ["gdb", "-q", "-batch", *sum((["-ex", c] for c in commands), []), command[0]]
-    manifest = dict(mode=args.mode, seconds=seconds, command=command,
+    manifest = dict(mode=args.mode, seconds=seconds, interrupt_at=args.interrupt_at,
+                    input_delay=args.input_delay, memory_gib=args.memory_gib, command=command,
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
                     flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
-    scoped = ["systemd-run", "--user", "--scope", "-p", "MemoryMax=12G", "-p", "MemorySwapMax=0", *command]
+    scoped = ["systemd-run", "--user", "--scope"]
+    if args.memory_gib is not None:
+        scoped += ["-p", f"MemoryMax={args.memory_gib}G"]
+    scoped += command
     with (out / ("gdb.txt" if args.mode == "load" else "game.out")).open("x") as stdout, \
          (out / ("runner.err" if args.mode == "load" else "game.err")).open("x") as stderr, (out / "input.log").open("x") as inputs:
         proc = subprocess.Popen(scoped, env=env, stdout=stdout,
@@ -140,16 +175,48 @@ def main():
         start = time.monotonic()
         pid, held, last_window = None, False, None
         captures = set()
+        timed_out = False
+        interrupted = False
+        ready_at, log_offset, readiness_tail = None, 0, ""
         try:
             while proc.poll() is None:
                 elapsed = time.monotonic() - start
                 if elapsed > seconds + 30:
-                    raise TimeoutError("runner exceeded game limit plus 30s debugger allowance")
+                    timed_out = True
+                    break
                 pid = pid or game_pid(proc.pid)
+                if args.mode == "load" and ready_at is None:
+                    try:
+                        with (out / "game.err").open(errors="replace") as game_log:
+                            game_log.seek(log_offset)
+                            readiness_tail += game_log.read()
+                            log_offset = game_log.tell()
+                        if "pipeline preparation READY" in readiness_tail:
+                            ready_at = elapsed
+                            inputs.write(f"{elapsed:.3f}s: ready; input starts after {args.input_delay:g}s of video\n")
+                            inputs.flush()
+                        readiness_tail = readiness_tail[-256:]
+                    except FileNotFoundError:
+                        pass
+                input_active = ready_at is not None and elapsed >= ready_at + args.input_delay
+                # The host's runtime deadline can itself be stuck behind the
+                # replay lock. Stop the inferior, not the debugger/process group,
+                # so the existing GDB post-run commands capture the real stall.
+                interrupt_at = args.interrupt_at if args.interrupt_at is not None else seconds + 5
+                if args.mode == "load" and not interrupted and pid and elapsed >= interrupt_at:
+                    try:
+                        os.kill(pid, signal.SIGINT)
+                    except ProcessLookupError:
+                        pass
+                    else:
+                        interrupted = True
+                        (out / "interrupt.json").write_text(json.dumps(
+                            dict(elapsed=elapsed, pid=pid, reason="requested stack capture" if args.interrupt_at is not None else "host deadline did not terminate game"), indent=2))
+                        print(f"{elapsed:.0f}s: interrupted game for actual all-thread GDB stall capture", flush=True)
                 w = window(pid) if pid else None
                 if w:
                     last_window = w
-                    if args.mode == "load":
+                    if args.mode == "load" and input_active:
                         held = not held
                         key(w, held, inputs)
                     marks = (10, max(10, seconds - 20), seconds - 1) if args.mode == "performance" else range(10, seconds, 10)
@@ -159,9 +226,11 @@ def main():
                             subprocess.run(["grim", "-T", str(w["stableId"]), str(out / f"window-{mark}.png")],
                                            stdout=subprocess.DEVNULL, stderr=stderr, timeout=4)
                             (out / f"window-{mark}.json").write_text(json.dumps(
-                                dict(elapsed=elapsed, window=w, scope="exact game only"), indent=2))
+                                dict(elapsed=elapsed, window=w, memory=memory_snapshot(pid),
+                                     scope="exact game only"), indent=2))
                             print(f"{elapsed:.0f}s: captured game window; " +
-                                  ("spamming A" if args.mode == "load" else "measuring movie cadence"), flush=True)
+                                  (("spamming A" if input_active else "waiting before input")
+                                   if args.mode == "load" else "measuring movie cadence"), flush=True)
                 time.sleep(0.4)
         finally:
             if held and last_window and window(pid):
@@ -183,11 +252,16 @@ def main():
             print(f"Sustained movie cadence: {fps:.3f} frames/s (NOT gameplay FPS)")
     debugger = (out / "gdb.txt").read_text() if args.mode == "load" else ""
     fault = re.search(r'received signal (SIG\w+)', debugger)
-    outcome = "crash: " + fault[1] if fault else "run ended; gameplay acceptance not established"
+    incomplete = args.mode == "load" and not fault and not re.search(r"\[Inferior .* exited", debugger)
+    outcome = ("runner exceeded game limit plus 30s allowance" if timed_out else
+               "interrupted real-game stack capture; gameplay acceptance not established" if interrupted and fault and fault[1] == "SIGINT" else
+               "crash: " + fault[1] if fault else
+               "incomplete debugger capture; inspect scope journal for termination/OOM" if incomplete else
+               "run ended; gameplay acceptance not established")
     (out / "result.json").write_text(json.dumps(dict(
         runner_exit=proc.returncode, outcome=outcome, gameplay_verified=False), indent=2))
     print(f"{outcome}; runner exit {proc.returncode}; artifacts: {out}")
-    return 1 if fault else (0 if proc.returncode in (0, 124) else proc.returncode)
+    return 1 if timed_out or fault or incomplete else (0 if proc.returncode in (0, 124) else proc.returncode)
 
 
 if __name__ == "__main__":

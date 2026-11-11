@@ -174,6 +174,7 @@ impl GameRenderer {
             images,
             extent,
             requested,
+            memory_sample: None,
         };
         for _ in 0..PRESENT_SLOTS {
             match unsafe {

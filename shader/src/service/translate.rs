@@ -112,7 +112,7 @@ pub(crate) fn translate(
         c1,
         answers,
         prepared,
-    );
+    )?;
     state.translated += 1;
     eprintln!(
         "shader: SPIR-V validated key={hex} words={} elapsed_ms={}",
@@ -124,64 +124,215 @@ pub(crate) fn translate(
 }
 
 pub(crate) fn ensure_worker(shared: &Arc<Shared>, state: &mut State) -> bool {
-    if state.worker.is_some() {
-        return true;
-    }
     if state.shutdown {
         return false;
     }
-    let shared = Arc::clone(shared);
-    match std::thread::Builder::new()
-        .name("shader-xlate".into())
-        .spawn(move || worker(shared))
-    {
-        Ok(handle) => {
-            state.worker = Some(handle);
-            true
+    let limit = worker_limit(state.preparing);
+    let previous = state.workers.len();
+    while state.workers.len() < limit {
+        let compiler = state.compiler();
+        let cancel = compiler.lowerer.cancellation();
+        let shared = Arc::clone(shared);
+        let epoch = state.worker_epoch;
+        let index = state.workers.len();
+        match std::thread::Builder::new()
+            .name(format!("shader-xlate-{index}"))
+            .spawn(move || worker(shared, epoch, compiler))
+        {
+            Ok(handle) => {
+                state.workers.push(handle);
+                state.worker_cancels.push(cancel);
+            }
+            Err(err) => {
+                eprintln!(
+                    "shader: translator pool thread creation failed workers={} requested={limit}: {err}",
+                    state.workers.len()
+                );
+                break;
+            }
         }
-        Err(_) => false,
     }
+    if state.workers.len() != previous {
+        eprintln!(
+            "shader: translator pool workers={} phase={} distinct final keys parallel; unknown same-code identities learned serially",
+            state.workers.len(),
+            if state.preparing {
+                "preparing"
+            } else {
+                "runtime"
+            }
+        );
+    }
+    !state.workers.is_empty()
 }
 
-pub(crate) fn worker(shared: Arc<Shared>) {
+pub(crate) fn worker_limit(preparing: bool) -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(if preparing { 6 } else { 4 })
+}
+
+fn worker(shared: Arc<Shared>, epoch: u64, mut compiler: State) {
     loop {
         let job = {
             let mut state = lock(&shared);
-            while state.queue.is_empty() && !state.shutdown {
+            loop {
+                if state.shutdown || state.worker_epoch != epoch {
+                    return;
+                }
+                // Learn once, then expose independent specializations of the
+                // same code too. Original completion tickets stay immutable.
+                if state.queue.iter().any(|job| {
+                    !job.prepared.final_key && state.uses.contains_key(&job.prepared.code_hash)
+                }) {
+                    let masks = state.uses.clone();
+                    let identity = state.identity;
+                    for job in &mut state.queue {
+                        if !job.prepared.final_key {
+                            if let Some(mask) = masks.get(&job.prepared.code_hash) {
+                                job.prepared.input_id = identity::input_id(
+                                    &job.prepared.code_hash,
+                                    &identity::mask_answers(&job.answers, mask),
+                                );
+                                job.prepared.key =
+                                    identity::cache_key(&identity, &job.prepared.input_id);
+                                job.prepared.final_key = true;
+                            }
+                        }
+                    }
+                }
+                if let Some(index) = state.queue.iter().position(|job| {
+                    if job.prepared.final_key {
+                        !state.learning_codes.contains(&job.prepared.code_hash)
+                            && !state.active_jobs.contains(&job.prepared.key)
+                    } else {
+                        !state.busy_codes.contains_key(&job.prepared.code_hash)
+                    }
+                }) {
+                    let job = state.queue.remove(index).unwrap();
+                    *state.busy_codes.entry(job.prepared.code_hash).or_default() += 1;
+                    if !job.prepared.final_key {
+                        state.learning_codes.insert(job.prepared.code_hash);
+                    }
+                    state.active_jobs.insert(job.prepared.key);
+                    compiler.uses.clone_from(&state.uses);
+                    break job;
+                }
                 state = shared
                     .work
                     .wait(state)
                     .unwrap_or_else(|err| err.into_inner());
             }
-            if state.shutdown {
-                return;
-            }
-            state.queue.pop_front()
-        };
-        let Some(job) = job else {
-            continue;
         };
         let key = job.prepared.key;
+        let ticket = job.ticket;
+        let request = crate::types::ShaderRequest {
+            stage: job.prepared.stage,
+            control: &job.control,
+            code: &job.code,
+            c1: &job.c1,
+            answers: &job.answers,
+        };
+        // All compiler process I/O, optimization, reflection validation and
+        // request-local persistence happen WITHOUT the service's global mutex.
+        // Re-resolve after earlier same-code jobs may have learned a use mask.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::resolve::resolve(&mut compiler, &request)
+        }))
+        .unwrap_or_else(|_| {
+            Err(ServiceError::TranslationFailed(
+                "shader compiler worker panicked".into(),
+            ))
+        });
         let mut state = lock(&shared);
-        let outcome = translate(
-            &mut state,
-            &job.prepared,
-            &job.control,
-            &job.code,
-            &job.c1,
-            &job.answers,
-        );
-        match outcome {
-            Ok(_) => {
-                state.waits.remove(&key);
-                state.async_done += 1;
+        if let Some(count) = state.busy_codes.get_mut(&job.prepared.code_hash) {
+            *count -= 1;
+            if *count == 0 {
+                state.busy_codes.remove(&job.prepared.code_hash);
             }
-            Err(_) => {
-                if let Some(wait) = state.waits.get_mut(&key) {
-                    wait.failed = true;
+        }
+        if !job.prepared.final_key {
+            state.learning_codes.remove(&job.prepared.code_hash);
+        }
+        state.active_jobs.remove(&key);
+        if state.worker_epoch == epoch && !state.shutdown {
+            state.merge_compiler(&mut compiler);
+            match outcome {
+                Ok(_) => {
+                    state.waits.remove(&ticket);
+                    state.async_done += 1;
+                }
+                Err(err) => {
+                    eprintln!(
+                        "shader: worker failed key={} error={err:?}",
+                        identity::hex_encode(key.as_bytes())
+                    );
+                    state.failed.insert(key);
+                    if let Some(wait) = state.waits.get_mut(&ticket) {
+                        wait.failed = true;
+                    }
                 }
             }
         }
         shared.done.notify_all();
+        shared.work.notify_all();
+    }
+}
+
+pub(crate) fn stop_workers(shared: &Arc<Shared>, cancel: bool, shutdown: bool) {
+    let (workers, cancels, tickets) = {
+        let mut state = lock(shared);
+        if !cancel && !shutdown {
+            while !state.queue.is_empty() || !state.active_jobs.is_empty() {
+                state = shared.done.wait(state).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        state.shutdown |= shutdown;
+        state.worker_epoch += 1;
+        state.preparing = false;
+        let tickets = if cancel || shutdown {
+            state.queue.clear();
+            state
+                .waits
+                .iter_mut()
+                .filter_map(|(key, wait)| {
+                    if !wait.failed {
+                        wait.failed = true;
+                        Some(*key)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        shared.work.notify_all();
+        shared.done.notify_all();
+        (
+            std::mem::take(&mut state.workers),
+            std::mem::take(&mut state.worker_cancels),
+            tickets,
+        )
+    };
+    if cancel || shutdown {
+        for child in &cancels {
+            child.cancel();
+        }
+    }
+    let count = workers.len();
+    for worker in workers {
+        let _ = worker.join();
+    }
+    let mut state = lock(shared);
+    for key in tickets {
+        if !state.failed.contains(&key) {
+            state.waits.remove(&key);
+        }
+    }
+    if count != 0 {
+        eprintln!(
+            "shader: translator pool released workers={count} cancelled={cancel}; compiler heaps/processes reclaimed"
+        );
     }
 }

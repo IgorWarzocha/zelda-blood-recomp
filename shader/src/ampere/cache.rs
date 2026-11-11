@@ -1,11 +1,12 @@
 //! Native lowering precedes the SPIR-V service cache. Reused material programs
 //! must not repeat Eglantine's instruction analysis on every program creation.
 use super::{Error, Program, identity, native_kind};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const MAX_BYTES: usize = 64 * 1024 * 1024;
-const MAX_ENTRIES: usize = 256;
+const MAX_BYTES: usize = 512 * 1024 * 1024;
+const MAX_ENTRIES: usize = 16384;
 
 struct Entry {
     identity: u64,
@@ -22,9 +23,29 @@ pub struct Cache {
     bytes: usize,
     requests: u64,
     hits: u64,
+    directory: Option<PathBuf>,
+    source_root: Option<PathBuf>,
+    original_sources: HashSet<[u8; 32]>,
+    persistence_failed: bool,
 }
 
 impl Cache {
+    /// Static archive preparation and live program creation share this cache.
+    /// Its namespace fingerprints the actual native compiler sources.
+    pub fn set_directory(&mut self, root: &Path) {
+        if self.source_root.as_deref() != Some(root) {
+            self.original_sources.clear();
+            self.entries.clear();
+            self.bytes = 0;
+        }
+        self.directory = Some(super::disk::directory(root));
+        self.source_root = Some(root.to_owned());
+    }
+
+    pub fn persistence_failed(&self) -> bool {
+        self.persistence_failed
+    }
+
     pub fn lower(
         &mut self,
         control: &[u8],
@@ -34,10 +55,34 @@ impl Cache {
         if !super::is_native(control) {
             return Err(Error::Control);
         }
+        let control_len = match super::word(control, 0x30) {
+            0 => 0xd8,
+            n => n as usize,
+        };
+        let code_len =
+            (super::word(control, 0x38) as usize).max(super::word(control, 0x44) as usize);
+        if control_len > control.len() || code_len > code.len() {
+            return Err(Error::Code);
+        }
+        let control = &control[..control_len];
+        let code = &code[..code_len];
         self.requests = self.requests.saturating_add(1);
         let identity = identity(control, code)?;
         let kind = native_kind(control);
         let task = if kind.is_some() { task } else { None };
+        let source_key = super::disk::key(control, code, task);
+        if let Some(root) = &self.source_root {
+            if self.original_sources.insert(source_key) {
+                if let Err(err) =
+                    super::provenance::remember_original(root, &source_key, control, code, task)
+                {
+                    self.persistence_failed = true;
+                    self.original_sources.remove(&source_key);
+                    eprintln!("shader: original native source persistence failed: {err}");
+                    return Err(Error::Persistence(err));
+                }
+            }
+        }
         // The hash is an index hint only: compare all source bytes and paired
         // task metadata so a collision cannot select another shader's output.
         if let Some(index) = self.entries.iter().position(|entry| {
@@ -62,6 +107,16 @@ impl Cache {
             }
             return Ok(output);
         }
+        let disk_key = self
+            .directory
+            .as_ref()
+            .map(|_| super::disk::key(control, code, task));
+        let prepared = self
+            .directory
+            .as_ref()
+            .zip(disk_key.as_ref())
+            .and_then(|(dir, key)| super::disk::read(dir, key));
+        let was_prepared = prepared.is_some();
         let declared = super::word(control, 0x38) as usize;
         let header = if code.len() >= 4 {
             let word = super::word(code, 0);
@@ -73,16 +128,21 @@ impl Cache {
         } else {
             0
         };
-        eprintln!(
-            "shader: native lowering start id={identity:016x} kind={kind:?} control={:#x} code={:#x} instruction_bound={} requests={} hits={}",
-            control.len(),
-            declared,
-            declared.saturating_sub(header) / 16,
-            self.requests,
-            self.hits
-        );
+        if !was_prepared {
+            eprintln!(
+                "shader: native lowering start id={identity:016x} kind={kind:?} control={:#x} code={:#x} instruction_bound={} requests={} hits={}",
+                control.len(),
+                declared,
+                declared.saturating_sub(header) / 16,
+                self.requests,
+                self.hits
+            );
+        }
         let started = Instant::now();
-        let result = if kind.is_some() {
+        let result = if let Some(program) = prepared {
+            self.hits += 1;
+            Ok(program)
+        } else if kind.is_some() {
             super::lower_mesh(control, code, task)
         } else {
             super::lower(control, code)
@@ -97,11 +157,31 @@ impl Cache {
                 return Err(error);
             }
         };
-        eprintln!(
-            "shader: native lowering done id={identity:016x} elapsed_ms={} portable_bytes={:#x}",
-            started.elapsed().as_millis(),
-            program.code.len()
-        );
+        if let Some(root) = &self.source_root {
+            if let Err(err) = super::provenance::associate(root, &source_key, &program) {
+                self.persistence_failed = true;
+                eprintln!("shader: native output provenance persistence failed: {err}");
+                return Err(Error::Persistence(err));
+            }
+        }
+        if !was_prepared {
+            eprintln!(
+                "shader: native lowering done id={identity:016x} elapsed_ms={} portable_bytes={:#x}",
+                started.elapsed().as_millis(),
+                program.code.len()
+            );
+        }
+        if !was_prepared {
+            if let Some((dir, key)) = self.directory.as_ref().zip(disk_key.as_ref()) {
+                if !super::disk::write(dir, key, &program) {
+                    self.persistence_failed = true;
+                    eprintln!(
+                        "shader: native source preparation could not persist {}",
+                        dir.display()
+                    );
+                }
+            }
+        }
         let bytes = [
             control.len(),
             code.len(),

@@ -75,9 +75,10 @@ impl Executor {
             let mut buffers = Vec::new();
             let mut images = Vec::new();
             let mut written = Vec::new();
+            let mut storage_faults = Vec::new();
             let mut support = None;
             for stage in &shaders.stages {
-                let (stage_buffers, stage_written) = self.descriptors(
+                let (stage_buffers, stage_written, stage_fault) = self.descriptors(
                     runtime,
                     &stage.shader,
                     &stage.control,
@@ -98,6 +99,7 @@ impl Executor {
                 }
                 images.extend(stage_images);
                 written.extend(stage_written);
+                storage_faults.extend(stage_fault);
             }
             buffers.push(support.ok_or(Error::Argument)?);
             self.buffer_operation_aliases(
@@ -108,9 +110,15 @@ impl Executor {
             if !self.reported_draw {
                 eprintln!("nvn: first mesh draw submit pipeline={pipeline}, groups={groups}");
             }
+            let shading_rate = self.graphics_shading_rate(runtime, &state)?;
+            for &attached in &targets.written {
+                self.bindless_image_write(runtime, attached)?;
+            }
+            self.validate_bindless_writes(&written)?;
             self.gpu
                 .draw_mesh(&g::MeshPacket {
                     graphics: g::DrawPacket {
+                        shading_rate,
                         indirect: None,
                         pipeline,
                         buffers: &buffers,
@@ -131,7 +139,9 @@ impl Executor {
                     dispatch: g::MeshDispatch::Direct([groups, 1, 1]),
                 })
                 .map_err(Error::Renderer)?;
+            self.retain_bindless();
             self.record_buffer_writes(runtime, &written)?;
+            self.check_storage_faults(&storage_faults)?;
             for stage in &shaders.stages {
                 self.image_written(runtime, &stage.shader)?;
             }

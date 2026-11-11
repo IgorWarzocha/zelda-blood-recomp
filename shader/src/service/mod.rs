@@ -8,10 +8,16 @@ mod error;
 mod fail;
 mod input;
 mod lookup;
+mod manifest;
+mod migration;
 mod pair;
+mod preparation;
+mod prewarm;
+mod rebase;
 mod resolve;
 mod state;
 mod translate;
+mod variants;
 
 pub use api::ShaderService;
 pub use error::{AsyncLookup, ServiceCounts, ServiceError, ServicePaths};

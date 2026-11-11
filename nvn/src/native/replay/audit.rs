@@ -179,7 +179,7 @@ impl Audit {
                 break;
             }
             self.line(format!(
-                "image-binding pipeline={} binding={} element={} view={} sampler={:?}",
+                "image-binding pipeline={} binding={} element={} view={:?} sampler={:?}",
                 self.pipeline, image.binding, image.element, image.view, image.sampler
             ));
         }

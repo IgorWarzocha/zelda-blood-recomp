@@ -26,11 +26,17 @@ impl Executor {
         element: u16,
         binding: &ImageBinding,
     ) -> Result<Input, Error> {
-        let (attached, _) = self.resolved_image(runtime, shader, resource, element, false)?;
+        let super::super::images::ResolvedImage::Registered(attached, _) =
+            self.resolved_image(runtime, shader, resource, element, false)?
+        else {
+            return Err(Error::Unsupported(
+                "native null sampled image has no backing bytes to inspect".into(),
+            ));
+        };
         let serial = attached.serial.value();
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let gpu = self.textures.get(&serial).ok_or(Error::Object(serial))?;
-        if !gpu.views.values().any(|&view| view == binding.view) {
+        if !gpu.views.values().any(|&view| Some(view) == binding.view) {
             return Err(Error::Unsupported(
                 "GPU audit bound view does not belong to resolved texture".into(),
             ));
@@ -143,7 +149,11 @@ impl Executor {
                             Error::Unsupported("GPU audit sampled binding missing".into())
                         })?;
                     Ok((
-                        binding.view,
+                        binding.view.ok_or_else(|| {
+                            Error::Unsupported(
+                                "native null sampled image has no view to inspect".into(),
+                            )
+                        })?,
                         self.audit_input(runtime, shader, resource, element, binding)?,
                     ))
                 })();

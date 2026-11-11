@@ -9,6 +9,8 @@ impl GameRenderer {
         stencil: Option<&vk::RenderingAttachmentInfo<'_>>,
         set: vk::DescriptorSet,
         mesh: Option<MeshDispatch>,
+        shading_rate: Option<&super::super::shading_rate::Attachment>,
+        feedback: &[u64],
     ) -> Result<(), Error> {
         let command = self.begin_graphics()?;
         self.counter_prepare(command)?;
@@ -19,6 +21,9 @@ impl GameRenderer {
             .ok_or(Error::Missing)?;
         let (pipeline, layout) = (pipeline.handle, pipeline.layout);
         let device = self.logical.device.clone();
+        // Zero attachments is a native dynamic-rendering pass, not a reason
+        // to skip rasterization: shaders may write storage buffers/images.
+        // With no attachment samples, the pipeline's TYPE_1 controls coverage.
         let mut rendering = vk::RenderingInfo::default()
             .render_area(packet.area)
             .layer_count(1)
@@ -29,8 +34,17 @@ impl GameRenderer {
         if let Some(stencil) = stencil {
             rendering = rendering.stencil_attachment(stencil);
         }
+        let mut rate_attachment = vk::RenderingFragmentShadingRateAttachmentInfoKHR::default();
+        if let Some(rate) = shading_rate {
+            rate_attachment = rate_attachment
+                .image_view(rate.view)
+                .image_layout(vk::ImageLayout::FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR)
+                .shading_rate_attachment_texel_size(rate.texel);
+            rendering = rendering.push_next(&mut rate_attachment);
+        }
         super::super::command::memory_barrier(&device, command);
         let profile = self.profile_draw_prepare(command, packet, mesh, pipeline)?;
+        self.transition_feedback(command, feedback, true);
         unsafe {
             device.cmd_begin_rendering(command, &rendering);
             self.counter_begin(command, true, mesh.is_some())?;
@@ -95,6 +109,7 @@ impl GameRenderer {
             device.cmd_end_rendering(command);
         }
         super::super::command::memory_barrier(&device, command);
+        self.transition_feedback(command, feedback, false);
         self.finish_graphics()?;
         self.retain_counter_segment()
     }

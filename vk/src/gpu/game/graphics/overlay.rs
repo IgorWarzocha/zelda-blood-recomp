@@ -1,5 +1,5 @@
 //! The player UI is composited over an already-rendered guest image.
-//! Shader assets are built from the adjacent sources with glslc --target-env=vulkan1.3.
+//! Shader assets are built from the adjacent sources with glslc --target-env=vulkan1.4.
 mod create;
 use super::super::super::{buffer::Buffer, memory};
 use super::{super::GameRenderer, PresentOverlay, pipeline::Pipeline};

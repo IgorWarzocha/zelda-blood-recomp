@@ -174,11 +174,12 @@ impl Executor {
             let mut buffers = Vec::new();
             let mut images = Vec::new();
             let mut written = Vec::new();
+            let mut storage_faults = Vec::new();
             let mut support = None;
             for stage in &shaders.stages {
                 *stage_index = Some(super::super::descriptors::nvn_stage(stage.shader.stage));
                 *phase = "buffer-descriptors";
-                let (mut stage_buffers, stage_written) = self
+                let (mut stage_buffers, stage_written, stage_fault) = self
                     .descriptors(
                         runtime,
                         &stage.shader,
@@ -243,6 +244,7 @@ impl Executor {
                 }
                 images.extend(stage_images);
                 written.extend(stage_written);
+                storage_faults.extend(stage_fault);
             }
             *stage_index = None;
             *phase = "support-descriptor";
@@ -369,9 +371,15 @@ impl Executor {
             }
             let physical = self.audit.readback_start();
             *phase = "physical-draw";
+            let shading_rate = self.graphics_shading_rate(runtime, &state)?;
+            for &attached in &targets.written {
+                self.bindless_image_write(runtime, attached)?;
+            }
+            self.validate_bindless_writes(&written)?;
             let drawn = self
                 .gpu
                 .draw(&g::DrawPacket {
+                    shading_rate,
                     indirect,
                     pipeline,
                     buffers: &buffers,
@@ -395,7 +403,10 @@ impl Executor {
             drawn?;
             let readback = self.audit.readback_start();
             *phase = "buffer-writeback";
+            self.retain_bindless();
             self.record_buffer_writes(runtime, &written)?;
+            *phase = "storage-access-check";
+            self.check_storage_faults(&storage_faults)?;
             if self.audit.enabled() {
                 self.complete_gpu_prefix(runtime)?;
             }

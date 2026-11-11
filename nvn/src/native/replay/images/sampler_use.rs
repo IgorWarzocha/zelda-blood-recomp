@@ -6,7 +6,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct Usage {
     cache: RefCell<HashMap<(shader::CacheKey, u16, u16), bool>>,
-    sampler: Option<u64>,
+    sampler: [Option<u64>; 2],
 }
 
 impl Executor {
@@ -45,18 +45,26 @@ impl Executor {
         unused
     }
 
-    pub(super) fn unused_sampler(&mut self) -> Result<u64, Error> {
-        if let Some(id) = self.images.sampler_use.sampler {
+    pub(in crate::native::replay) fn unused_sampler(
+        &mut self,
+        comparison: bool,
+    ) -> Result<u64, Error> {
+        let index = usize::from(comparison);
+        if let Some(id) = self.images.sampler_use.sampler[index] {
             return Ok(id);
         }
         let id = self.id()?;
         // No guest parameter or pixel is substituted: the proved instruction
-        // paths never read this object. It merely makes the Vk descriptor valid.
-        let spec = v::SamplerCreateInfo::default().max_anisotropy(1.0);
+        // paths never read this object, or use a native null image whose result
+        // cannot depend on it. Keep comparison mode consistent with shader type.
+        let spec = v::SamplerCreateInfo::default()
+            .max_anisotropy(1.0)
+            .compare_enable(comparison)
+            .compare_op(v::CompareOp::ALWAYS);
         self.gpu
             .create_sampler(id, &spec)
             .map_err(Error::Renderer)?;
-        self.images.sampler_use.sampler = Some(id);
+        self.images.sampler_use.sampler[index] = Some(id);
         Ok(id)
     }
 }
