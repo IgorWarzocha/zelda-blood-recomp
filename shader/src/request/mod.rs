@@ -12,7 +12,7 @@ mod prepare;
 
 pub(crate) use bytes::u32_at;
 pub(crate) use geometry::{geometry_control_get, geometry_mask_ok};
-pub(crate) use line::{json_escape, translation_line};
+pub(crate) use line::translation_line;
 pub(crate) use names::{FMT_NAMES, GEOMETRY_NAMES, GEOMETRY_OUTPUTS, GEOMETRY_VERTICES};
 pub(crate) use prepare::prepare;
 

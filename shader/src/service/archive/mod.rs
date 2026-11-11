@@ -35,6 +35,16 @@ pub struct ArchivePreparationStats {
     pub unsupported: usize,
 }
 
+/// Exact source identity for joining admitted modules back to shipped groups.
+/// This small record retains no SPIR-V or fabricated full pipeline recipe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ArchiveSourceArtifact {
+    pub source: [u8; 32],
+    pub stage: Stage,
+    pub cache_key: CacheKey,
+    pub input_id: InputId,
+}
+
 pub struct ArchivePreparation {
     root: PathBuf,
     admissions: PathBuf,
@@ -46,12 +56,19 @@ pub struct ArchivePreparation {
     protected: HashSet<CacheKey>,
     release: Vec<CacheKey>,
     emitted: HashSet<CacheKey>,
+    artifacts: Vec<ArchiveSourceArtifact>,
     started: Instant,
 }
 
 impl ArchivePreparation {
     pub fn stats(&self) -> ArchivePreparationStats {
         self.stats
+    }
+
+    /// Join by native source digest and stage, never label guesses or masked IDs.
+    /// Records appear only after successful strict admission/reflection checks.
+    pub fn source_artifacts(&self) -> &[ArchiveSourceArtifact] {
+        &self.artifacts
     }
 
     fn ticket(&self, source: &SourceStage) -> CacheKey {
@@ -73,7 +90,15 @@ impl ArchivePreparation {
         }
         self.stats.completed += 1;
         match result {
-            ArchiveResult::Ready { .. } => self.stats.prepared += 1,
+            ArchiveResult::Ready { key, input } => {
+                self.stats.prepared += 1;
+                self.artifacts.push(ArchiveSourceArtifact {
+                    source: source.source,
+                    stage: source.stage,
+                    cache_key: *key,
+                    input_id: *input,
+                });
+            }
             ArchiveResult::Deferred(_) => self.stats.deferred += 1,
             ArchiveResult::Unsupported(reason) => {
                 self.stats.unsupported += 1;
@@ -169,6 +194,7 @@ impl ShaderService {
             protected,
             release: Vec::new(),
             emitted: HashSet::new(),
+            artifacts: Vec::new(),
             started: Instant::now(),
         })
     }

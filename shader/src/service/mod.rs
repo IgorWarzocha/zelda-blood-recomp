@@ -22,5 +22,5 @@ mod translate;
 mod variants;
 
 pub use api::ShaderService;
-pub use archive::{ArchivePreparation, ArchivePreparationStats};
+pub use archive::{ArchivePreparation, ArchivePreparationStats, ArchiveSourceArtifact};
 pub use error::{AsyncLookup, ServiceCounts, ServiceError, ServicePaths};
