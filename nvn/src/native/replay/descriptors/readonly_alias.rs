@@ -20,7 +20,7 @@ fn overlaps(a: &Span, b: &Span) -> bool {
 }
 
 impl Executor {
-    pub(super) fn writable_storage_alias(
+    pub(in crate::native::replay) fn writable_storage_alias(
         &self,
         runtime: &Runtime,
         shader: &shader::TranslatedShader,

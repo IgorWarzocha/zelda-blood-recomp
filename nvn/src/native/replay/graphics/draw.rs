@@ -163,12 +163,20 @@ impl Executor {
             self.point_size = state.point_size;
             timing.mark(phase, "shader-translation-preflight");
             let shaders = self.graphics_shaders(runtime, &state, &targets.color_formats)?;
+            let readonly_fetch = shaders.stages.iter().all(|stage| {
+                stage.shader.images.is_empty()
+                    && stage.shader.storage_buffers.iter().all(|resource| {
+                        resource.flags & shader::SSBO_WRITTEN == 0
+                            || super::super::storage_fault::is_buffer(resource)
+                    })
+            });
             timing.mark(phase, "vertex-resources");
             let vertices = self.graphics_vertices(
                 runtime,
                 &state,
                 &shaders.stages[0].shader,
                 &mut transients,
+                readonly_fetch,
             )?;
             timing.mark(phase, "graphics-pipeline");
             let pipeline =
@@ -302,7 +310,12 @@ impl Executor {
                     // Preserve GPU-produced indices and their dependencies through
                     // the same resident buffer path as uint16/uint32 indices.
                     // UINT8 uses 0xff restart directly; only widening remaps it.
-                    self.fixed_buffer_input(runtime, Range { address, size }, &mut transients)?
+                    self.fixed_buffer_input(
+                        runtime,
+                        Range { address, size },
+                        &mut transients,
+                        readonly_fetch.then_some(shaders.stages[0].shader.as_ref()),
+                    )?
                 };
                 Some(g::IndexBuffer {
                     buffer,
