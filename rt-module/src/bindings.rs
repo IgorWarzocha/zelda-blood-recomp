@@ -4,8 +4,8 @@ use crate::record::GuestAddr;
 
 /// One host stand-in for a dynamic symbol name.
 ///
-/// The address is the value relocation stores. Registering the host function
-/// stays with the host-callback crate.
+/// The address replaces the symbol; relocation then adds `r_addend`, including
+/// on jump slots. Registering the host function stays with the host-callback crate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HostSymbol<'a> {
     pub name: &'a str,

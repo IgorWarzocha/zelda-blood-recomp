@@ -1,4 +1,7 @@
 //! Data-segment writes for RELA and packed RELR relative relocations.
+//!
+//! Symbolic RELA relocations, including jump slots, store the resolved symbol
+//! plus its addend. Undefined weak symbols remain zero.
 
 use crate::bindings::RelocationBindings;
 use crate::bytes::write_u64;
@@ -109,7 +112,6 @@ fn reloc_value(
             symbol: rela.symbol,
         });
     }
-    let jump = rela.reloc_type == R_AARCH64_JUMP_SLOT;
     let target = resolve::bind(
         name,
         &dynamic.symbols,
@@ -117,11 +119,10 @@ fn reloc_value(
         base,
         defs,
         bindings,
-        jump,
+        rela.reloc_type == R_AARCH64_JUMP_SLOT,
     )?;
     Ok(match target {
         Target::Weak => 0,
-        Target::Address(address) if jump => address,
         Target::Address(address) => address.wrapping_add(rela.addend as u64),
     })
 }
