@@ -58,7 +58,8 @@ impl Runtime {
     }
 
     /// Reuse only proven unchanged native CPU bytes at the same live physical
-    /// backing and exact GPU mutation version. No proof means a fresh copy.
+    /// backing and exact canonical publication version. A pending GPU producer
+    /// changes GPU ownership, not these still-canonical CPU bytes.
     pub(in crate::native::asynchronous) fn capture_storage_source(
         &mut self,
         span: Span,
@@ -66,7 +67,7 @@ impl Runtime {
     ) -> Result<(Arc<Vec<u8>>, Vec<std::ops::Range<usize>>), Error> {
         let key = (span.serial, span.offset, span.size);
         let address = span.cpu_address.ok_or(Error::Argument)?;
-        let version = self.texture_source_version(span.serial, span.offset, span.size)?;
+        let version = self.canonical_source_version(span.serial, span.offset, span.size)?;
         let old = self
             .asynchronous
             .storage_sources
@@ -121,12 +122,13 @@ impl Runtime {
         } else {
             false
         };
-        if !stable || self.texture_source_version(span.serial, span.offset, span.size)? != version {
+        if !stable || self.canonical_source_version(span.serial, span.offset, span.size)? != version
+        {
             // No mixed-time comparison is permission to overwrite a real GPU
             // owner. The ordinary exact invalidation path remains in force.
             previous = None;
         }
-        // A changed native CPU source at the same exact GPU version is not
+        // A changed native CPU source at the same exact canonical version is not
         // stale canonical output. Keep only its changed byte runs eligible to
         // supersede an older job's broad declared GPU-write footprint.
         let mut changed = Vec::new();

@@ -130,6 +130,15 @@ impl Runtime {
         address: u64,
         size: u64,
     ) -> Result<Vec<CapturedInputPart>, Error> {
+        self.captured_input_parts_with_coverage(address, size)
+            .map(|v| v.0)
+    }
+
+    pub(in crate::native) fn captured_input_parts_with_coverage(
+        &self,
+        address: u64,
+        size: u64,
+    ) -> Result<(Vec<CapturedInputPart>, bool), Error> {
         let spans = self.gpu_spans(address, size)?;
         let visibility = self
             .asynchronous
@@ -137,8 +146,9 @@ impl Runtime {
             .lock()
             .map_err(|_| Error::Argument)?;
         let mut parts = Vec::new();
+        let mut covered = false;
         let Some(packet) = &visibility.active else {
-            return Ok(parts);
+            return Ok((parts, covered));
         };
         let mut base = 0u64;
         for span in spans {
@@ -150,6 +160,7 @@ impl Runtime {
                 let hi =
                     (span.offset + span.size).min(snapshot.offset + snapshot.bytes.len() as u64);
                 if lo < hi {
+                    covered = true;
                     let mut at =
                         usize::try_from(lo - snapshot.offset).map_err(|_| Error::Argument)?;
                     let end = usize::try_from(hi - snapshot.offset).map_err(|_| Error::Argument)?;
@@ -192,7 +203,7 @@ impl Runtime {
             base += span.size;
         }
         parts.sort_unstable_by_key(|p| p.output.start);
-        Ok(parts)
+        Ok((parts, covered))
     }
 
     pub(in crate::native) fn acquire_uniforms(&self, epoch: u64) -> Result<(), Error> {

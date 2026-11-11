@@ -21,10 +21,18 @@ impl Executor {
         if range.size == 0 {
             range.size = runtime.gpu_contiguous(range.address)?.size;
         }
-        let captured = runtime.captured_input_parts(range.address, range.size)?;
+        let (captured, covered) =
+            runtime.captured_input_parts_with_coverage(range.address, range.size)?;
         if captured.is_empty() {
             self.readonly_storage.gpu_only += 1;
-            return Ok((None, "pool-no-queued-cpu-bytes"));
+            return Ok((
+                None,
+                if covered {
+                    "pool-all-queued-cpu-bytes-invalidated"
+                } else {
+                    "pool-missing-queued-cpu-capture"
+                },
+            ));
         }
         let plan = self.queued_input_plan_parts(runtime, range, captured)?;
         if plan.cpu.is_empty() {

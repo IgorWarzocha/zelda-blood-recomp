@@ -11,6 +11,9 @@ pub(super) struct Visibility {
     // Current GPU mutation intervals per live physical backing. Disjoint
     // neighbours do not invalidate a source; this is not mutation history.
     texture_sources: HashMap<u64, super::source_versions::Versions>,
+    // Only physical canonical publication changes a CPU source baseline.
+    // Recording GPU ownership must not erase CPU delta comparison history.
+    canonical_sources: HashMap<u64, super::source_versions::Versions>,
     pub(super) active: Option<Packet>,
     cpu_epoch: u64,
     events: HashMap<u64, u64>,
@@ -38,8 +41,8 @@ pub(in crate::native) struct CapturedInputPart {
     pub output: std::ops::Range<u64>,
     pub bytes: std::sync::Arc<Vec<u8>>,
     pub offset: usize,
-    // Exact CPU value changes observed between captures with unchanged GPU
-    // mutation version, ordered after an older guest job's GPU producer.
+    // Exact CPU value changes observed between captures with unchanged
+    // canonical publication version, after an older guest job's GPU producer.
     pub cpu_changed: bool,
 }
 
@@ -128,7 +131,14 @@ impl Visibility {
         // supersede proven newer CPU deltas simply because publication is late.
         // Missing provenance retains ordinary invalidation, never an invented
         // "older producer" permission to keep CPU overwrite authority.
-        self.invalidated_by(aliases, source_ticket.unwrap_or(u64::MAX))
+        self.invalidated_by(aliases, source_ticket.unwrap_or(u64::MAX))?;
+        for alias in aliases {
+            self.canonical_sources
+                .entry(alias.serial)
+                .or_default()
+                .write(alias.offset, alias.size, self.epoch)?;
+        }
+        Ok(())
     }
 
     /// Ordered GPU content invalidates captured CPU inputs immediately, but
@@ -293,12 +303,32 @@ impl Runtime {
 
     pub(in crate::native) fn prune_texture_source_versions(&self) -> Result<(), Error> {
         let live = self.live_pool_serials()?;
+        let mut visibility = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?;
+        visibility
+            .texture_sources
+            .retain(|serial, _| live.contains(serial));
+        visibility
+            .canonical_sources
+            .retain(|serial, _| live.contains(serial));
+        Ok(())
+    }
+
+    pub(in crate::native) fn canonical_source_version(
+        &self,
+        serial: u64,
+        offset: u64,
+        size: u64,
+    ) -> Result<u64, Error> {
         self.asynchronous
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
-            .texture_sources
-            .retain(|serial, _| live.contains(serial));
-        Ok(())
+            .canonical_sources
+            .get(&serial)
+            .map_or(Ok(0), |v| v.version(offset, size))
     }
 }
