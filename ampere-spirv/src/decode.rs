@@ -64,11 +64,9 @@ pub(crate) enum Alu {
     I2F {
         signed: bool,
     },
-    IMin {
+    IMnmx {
         signed: bool,
-    },
-    IMax {
-        signed: bool,
+        select: Guard,
     },
     Mufu {
         op: u8,
@@ -1180,11 +1178,9 @@ fn reg_or_ur(word: Word, bit: u32, uniform: bool) -> Operand {
 
 fn imnmx(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
     let b = source(word, 1, false).map_err(|()| mode)?;
-    let signed = word.bits(87, 1) != 0;
-    let op = if word.bits(73, 1) == 0 {
-        Alu::IMin { signed }
-    } else {
-        Alu::IMax { signed }
+    let op = Alu::IMnmx {
+        signed: word.bits(73, 1) != 0,
+        select: guard_field(word, 87),
     };
     Ok(Inst::Alu {
         dest: Dest::Reg(word.bits(16, 8) as u8),

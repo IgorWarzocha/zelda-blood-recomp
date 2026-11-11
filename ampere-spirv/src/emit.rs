@@ -1270,7 +1270,7 @@ impl Gen {
                 let _ = ty;
                 self.bitcast(self.uint_ty, float)
             }
-            Alu::IMin { signed } | Alu::IMax { signed } => self.imin(op, a, b, signed)?,
+            Alu::IMnmx { signed, select } => self.imnmx(a, b, signed, select)?,
             Alu::Mufu { op } => self.mufu(op, a)?,
             Alu::HAdd2 => self.hadd(a, b)?,
             Alu::HMul2 => self.hmul(a, b)?,
@@ -1538,11 +1538,10 @@ impl Gen {
         self.module.with_id(199, self.uint_ty, &[term, value])
     }
 
-    fn imin(&mut self, op: Alu, a: Operand, b: Operand, signed: bool) -> Result<u32, Error> {
+    fn imnmx(&mut self, a: Operand, b: Operand, signed: bool, select: Guard) -> Result<u32, Error> {
         let left = self.operand(a, false)?;
         let right = self.operand(b, false)?;
         let cmp = if signed { 177 } else { 176 };
-        let lty = if signed { self.int_ty } else { self.uint_ty };
         let l = if signed {
             self.bitcast(self.int_ty, left)
         } else {
@@ -1554,14 +1553,11 @@ impl Gen {
             right
         };
         let less = self.module.with_id(cmp, self.bool_ty, &[l, r]);
-        let _ = lty;
-        let pick_left = matches!(op, Alu::IMin { .. });
-        let (lo, hi) = if pick_left {
-            (left, right)
-        } else {
-            (right, left)
-        };
-        Ok(self.module.with_id(169, self.uint_ty, &[less, lo, hi]))
+        let minimum = self.guard(select);
+        let take_left = self.module.with_id(164, self.bool_ty, &[less, minimum]);
+        Ok(self
+            .module
+            .with_id(169, self.uint_ty, &[take_left, left, right]))
     }
 
     fn mufu(&mut self, op: u8, a: Operand) -> Result<u32, Error> {
