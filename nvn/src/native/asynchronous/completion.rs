@@ -33,6 +33,10 @@ pub struct CompletionResult {
 impl CompletionWork {
     pub fn execute(mut self) -> CompletionResult {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut timing = crate::native::replay::phase_profile::Span::begin(
+                "completion-prefix",
+                "hardware-proof",
+            );
             let hardware_wait_started = std::time::Instant::now();
             let completed = if let Some(token) = self.submitted.token {
                 let completed = if self.wait {
@@ -58,6 +62,7 @@ impl CompletionWork {
                 0
             };
             self.runtime.ensure_replay_healthy()?;
+            timing.advance("canonical-validation");
             if !self.submitted.canonical
                 && (!self.submitted.writes.is_empty()
                     || !self.submitted.images.is_empty()
@@ -73,13 +78,16 @@ impl CompletionWork {
                 return Err(Error::Argument);
             }
             if let Some(completed) = completed {
+                timing.advance("buffer-canonical");
                 for buffer in &self.submitted.writes {
                     buffer.apply(&self.runtime, &completed)?;
                 }
+                timing.advance("image-canonical");
                 for image in &self.submitted.images {
                     image.apply(&self.runtime, &completed)?;
                 }
             }
+            timing.advance("counter-events");
             if let Some(counters) = self.submitted.counters.take() {
                 counters.apply(&self.runtime, &completed.ok_or(Error::Argument)?)?;
             }
@@ -88,6 +96,7 @@ impl CompletionWork {
             for signal in &self.submitted.events {
                 self.runtime.event_release(signal, self.submitted.epoch)?;
             }
+            timing.advance("presentation");
             if let Some(presentation) = self.submitted.presentation {
                 presentation
                     .with_completion_wait(hardware_wait_ns)

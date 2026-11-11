@@ -156,10 +156,19 @@ impl Executor {
         runtime: &Runtime,
         serial: u64,
     ) -> Result<(), Error> {
+        let mut timing =
+            crate::native::replay::phase_profile::Span::begin("image-materialize", "owner-state");
         if !self.healthy() {
             return Err(Error::Renderer(vk::Error::Device));
         }
         self.begin_source_observation(runtime);
+        timing.resource(
+            serial,
+            self.textures[&serial]
+                .resident
+                .as_ref()
+                .map_or(0, |r| r.backing.size),
+        );
         let writes = self.textures[&serial]
             .resident
             .as_ref()
@@ -188,15 +197,18 @@ impl Executor {
             }
             if resident.backing.cpu_address.is_some() && !resident.unsnapshotted {
                 if !runtime.canonical_completion {
+                    timing.advance("prior-writer-completion");
                     runtime.wait_previous_writers(&[resident.backing])?;
                 }
                 if self.textures[&serial].progress.pending() {
                     return Err(Error::Argument);
                 }
             } else {
+                timing.advance("record-wait-and-publish");
                 self.texture_writebacks(runtime, serial, &writes)?;
             }
         }
+        timing.advance("retire-ownership");
         if let Some(resident) = &mut self.textures.get_mut(&serial).unwrap().resident {
             resident.dirty.clear();
             resident.pending_writes.clear();

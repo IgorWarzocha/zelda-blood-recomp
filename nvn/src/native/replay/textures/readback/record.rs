@@ -79,18 +79,27 @@ impl Executor {
         serial: u64,
         writes: &[AttachedTexture],
     ) -> Result<(), Error> {
+        let mut timing = crate::native::replay::phase_profile::Span::begin(
+            "image-consumer",
+            "prior-writer-completion",
+        );
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let size = layout::layout(&texture.desc).map_err(texture_error)?.size;
+        timing.resource(serial, size);
         if !runtime.replay_recording && !runtime.canonical_completion {
             runtime.wait_previous_writers(&runtime.gpu_spans(texture.storage, size)?)?;
         }
+        timing.advance("record-snapshot");
         let task = self.queue_texture_writeback(runtime, serial, writes)?;
+        timing.advance("submit-snapshot");
         self.gpu.flush_recorded().map_err(Error::Renderer)?;
         let task = task.bind(self.gpu.submitted_batch().ok_or(Error::Argument)?)?;
+        timing.advance("physical-completion");
         let completed = self
             .gpu
             .wait_submitted(task.submitted())
             .map_err(Error::Renderer)?;
+        timing.advance("canonical-publication");
         task.apply_audited(runtime, &completed, Some(&mut self.audit))
     }
 
@@ -100,6 +109,8 @@ impl Executor {
         serial: u64,
         writes: &[AttachedTexture],
     ) -> Result<RecordedImageWriteback, Error> {
+        let mut timing =
+            crate::native::replay::phase_profile::Span::begin("image-snapshot", "layout");
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let info = layout::format_info(texture.desc.format).map_err(texture_error)?;
         let description = texture.desc;
@@ -113,9 +124,12 @@ impl Executor {
             info.format
         };
         let allocation = layout::layout(&description).map_err(texture_error)?;
+        timing.resource(serial, allocation.size);
+        timing.advance("write-coverage");
         let specs = write_specs(description, writes)?;
         let written_ranges = self.coverage_for_subresources(serial, description, &specs)?;
         let subresources: std::collections::BTreeSet<_> = specs.keys().copied().collect();
+        timing.advance("record-gpu-copy");
         let gpu = self.textures.get(&serial).ok_or(Error::Object(serial))?;
         let gpu_id = gpu.id;
         let shadow = gpu.shadow.clone();
@@ -162,6 +176,7 @@ impl Executor {
                     .map_err(Error::Renderer)?,
             )
         };
+        timing.advance("canonical-generation");
         let generation = progress.next(written_ranges.clone())?;
         Ok(Writeback {
             _texture_lease: runtime.texture_owners.lease([serial]),
@@ -204,19 +219,11 @@ impl Executor {
         let mut all = Vec::new();
         for (&(layer, level), slices) in subresources {
             for slice in slices {
-                let key = (layer, level, slice.start, slice.end);
-                if !self.textures[&serial].coverage.contains_key(&key) {
-                    let ranges: std::sync::Arc<[std::ops::Range<usize>]> =
-                        layout::retile_ranges(&description, level, layer, slice.clone())
-                            .map_err(texture_error)?
-                            .into();
-                    self.textures
-                        .get_mut(&serial)
-                        .unwrap()
-                        .coverage
-                        .insert(key, ranges);
-                }
-                all.extend(self.textures[&serial].coverage[&key].iter().cloned());
+                all.extend(
+                    self.texture_coverage(serial, description, layer, level, slice.clone())?
+                        .iter()
+                        .cloned(),
+                );
             }
         }
         all.sort_unstable_by_key(|r| r.start);

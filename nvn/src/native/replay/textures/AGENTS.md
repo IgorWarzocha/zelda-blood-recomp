@@ -1,0 +1,1 @@
+- Coverage plans describe immutable guest layout bytes, not a texture serial or GPU contents. `coverage.rs` keys every `TexDesc` address input and exact mip/layer/Z selection; extend that key when layout inputs change. Keep padding and unselected slices excluded when sharing plans across temporary wrappers or native-format aliases.

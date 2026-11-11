@@ -81,15 +81,9 @@ impl Executor {
                         // layer. Compare the exact tiled texel ranges so a
                         // changed neighbour (or padding) does not detile and
                         // upload every otherwise unchanged subresource.
-                        let key = (layer, level, 0, geometry.slices);
-                        let texture = self.textures.get_mut(&serial).unwrap();
-                        if !texture.coverage.contains_key(&key) {
-                            let ranges =
-                                layout::retile_ranges(&desc, level, layer, 0..geometry.slices)
-                                    .map_err(texture_error)?;
-                            texture.coverage.insert(key, ranges.into());
-                        }
-                        if texture.coverage[&key]
+                        let coverage =
+                            self.texture_coverage(serial, desc, layer, level, 0..geometry.slices)?;
+                        if coverage
                             .iter()
                             .all(|range| canonical.bytes[range.clone()] == bytes[range.clone()])
                         {

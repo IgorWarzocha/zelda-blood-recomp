@@ -171,7 +171,8 @@ pub fn retile(
 }
 
 /// Exact allocation byte ranges written by retile for selected mip/layer slices.
-/// Uses the same chunk walker; GOB, stride and allocation padding stay excluded.
+/// Full GOBs are contiguous; visit their boundaries rather than expanding and
+/// sorting every 16-byte copy operation. Padding and unselected slices stay out.
 pub fn retile_ranges(
     d: &TexDesc,
     level: u32,
@@ -183,22 +184,53 @@ pub fn retile_ranges(
         return Err(Error::Bounds);
     }
     let allocation = index(layout(d)?.size)?;
-    let slice_bytes = index(mul(g.row_bytes.into(), g.rows.into())?)?;
-    if slice_bytes == 0 {
+    if g.row_bytes == 0 || g.rows == 0 {
         return Err(Error::Invalid("empty slice"));
     }
     let mut ranges = Vec::new();
-    chunks(d, &g, g.row_bytes as usize, |start, linear, size| {
-        if !slices.contains(&u32::try_from(linear / slice_bytes).map_err(|_| Error::Overflow)?) {
-            return Ok(());
-        }
+    let mut append = |start: u64, size: u64| -> Result<(), Error> {
+        let start = index(start)?;
+        let size = index(size)?;
         let end = start.checked_add(size).ok_or(Error::Overflow)?;
         if end > allocation {
             return Err(Error::Bounds);
         }
         ranges.push(start..end);
         Ok(())
-    })?;
+    };
+    if d.is_linear() {
+        // Linear storage supports one slice and uses the explicit row stride.
+        // Keep the same checked walker as detile/retile for that layout.
+        chunks(d, &g, g.row_bytes as usize, |start, _, size| {
+            append(start as u64, size as u64)
+        })?;
+    } else {
+        for z in slices {
+            for y in (0..g.rows).step_by(8) {
+                for x in (0..g.row_bytes).step_by(64) {
+                    let width = (g.row_bytes - x).min(64);
+                    let height = (g.rows - y).min(8);
+                    let at = |x, y| {
+                        add(
+                            g.base,
+                            block_linear_offset(x, y, z, g.row_bytes, g.rows, g.tile_h, g.tile_d)?,
+                        )
+                    };
+                    if width == 64 && height == 8 {
+                        append(at(x, y)?, 512)?;
+                    } else {
+                        // Only edge GOBs need individual 16-byte runs. Use
+                        // the authoritative address transform for every edge.
+                        for dy in 0..height {
+                            for dx in (0..width).step_by(16) {
+                                append(at(x + dx, y + dy)?, u64::from((width - dx).min(16)))?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     ranges.sort_unstable_by_key(|r| r.start);
     let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
     for range in ranges {

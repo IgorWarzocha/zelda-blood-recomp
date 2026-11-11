@@ -17,7 +17,7 @@ mod graphics;
 mod graphics_source;
 mod images;
 mod indirect;
-mod phase_profile;
+pub(super) mod phase_profile;
 pub(in crate::native) mod pools;
 mod preflight;
 mod preparation;
@@ -66,6 +66,7 @@ pub(super) struct Executor {
     storage_alignment: u32,
     faulted: bool,
     textures: HashMap<u64, textures::Texture>,
+    texture_coverage: HashMap<[u32; 14], std::sync::Arc<[std::ops::Range<usize>]>>,
     // Only eligible physical image owners, so source binds need not scan the
     // entire sampled-texture catalog to resolve deferred aliases.
     texture_residents: HashSet<u64>,
@@ -302,6 +303,7 @@ impl Executor {
             storage_alignment: caps.storage_alignment,
             faulted: false,
             textures: HashMap::new(),
+            texture_coverage: HashMap::new(),
             texture_residents: HashSet::new(),
             graphics: graphics::State::default(),
             viewport_size: [0.; 2],

@@ -58,7 +58,7 @@ pub(super) fn initialize() {
     });
 }
 
-pub(super) struct Span {
+pub(in crate::native) struct Span {
     capture: Option<&'static Capture>,
     kind: &'static str,
     phase: &'static str,
@@ -69,7 +69,7 @@ pub(super) struct Span {
 }
 
 impl Span {
-    pub(super) fn begin(kind: &'static str, phase: &'static str) -> Self {
+    pub(in crate::native) fn begin(kind: &'static str, phase: &'static str) -> Self {
         let capture = CAPTURE
             .get()
             .filter(|c| c.enabled && c.started.elapsed() >= c.after);
@@ -85,11 +85,11 @@ impl Span {
         }
     }
 
-    pub(super) fn resource(&mut self, serial: u64, bytes: u64) {
+    pub(in crate::native) fn resource(&mut self, serial: u64, bytes: u64) {
         self.resource = Some((serial, bytes));
     }
 
-    pub(super) fn advance(&mut self, phase: &'static str) {
+    pub(in crate::native) fn advance(&mut self, phase: &'static str) {
         if let Some(last) = &mut self.last {
             let now = Instant::now();
             self.parts

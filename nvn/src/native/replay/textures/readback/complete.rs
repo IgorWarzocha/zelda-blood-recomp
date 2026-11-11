@@ -60,6 +60,11 @@ impl ImageWriteback {
         completed: &vk::Completed,
         mut audit: Option<&mut crate::native::replay::audit::Audit>,
     ) -> Result<(), Error> {
+        let mut timing = crate::native::replay::phase_profile::Span::begin(
+            "image-canonical",
+            "baseline-and-generation",
+        );
+        timing.resource(self.serial, self.retained_bytes / 2);
         let expected = {
             let state = self.shadow.lock().map_err(|_| Error::Argument)?;
             self.progress.validate(self.generation)?;
@@ -69,6 +74,7 @@ impl ImageWriteback {
         let ticket = match &self.ticket {
             Ticket::Linear(ticket) => ticket,
             Ticket::Tiled(ticket) => {
+                timing.advance("tiled-read-and-merge");
                 ticket
                     .with_ranges(completed, |ranges| -> Result<(), Error> {
                         let [bytes] = ranges else {
@@ -86,13 +92,16 @@ impl ImageWriteback {
                         Ok(())
                     })
                     .map_err(Error::Renderer)??;
+                timing.advance("canonical-publication");
                 return self.publish(runtime, &expected, storage);
             }
         };
+        timing.advance("linear-ticket-read");
         let mut downloaded = ticket.read(completed).map_err(Error::Renderer)?.into_iter();
         let description = self.description;
         let info = self.info;
         let started = audit.as_deref().and_then(|a| a.readback_start());
+        timing.advance("native-conversion-retile");
         for &(layer, level) in &self.subresources {
             let geometry =
                 layout::level_geometry(&description, level, layer).map_err(texture_error)?;
@@ -163,6 +172,7 @@ impl ImageWriteback {
         if downloaded.next().is_some() {
             return Err(Error::Argument);
         }
+        timing.advance("canonical-publication");
         self.publish(runtime, &expected, storage)
     }
 

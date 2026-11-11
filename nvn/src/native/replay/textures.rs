@@ -1,4 +1,5 @@
 mod attachment;
+mod coverage;
 pub(in crate::native) use attachment::attachment_write;
 mod description;
 use description::{components, shape, texture_error};
