@@ -1,0 +1,49 @@
+--- a/shader_recompiler/frontend/ampere/lower_to_maxwell.h
++++ b/shader_recompiler/frontend/ampere/lower_to_maxwell.h
+@@ -267,6 +267,10 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32
+         if (!entered)
+             for (u32 pc = index + 1; pc < target; ++pc) dead_instructions[pc] = true;
+     }
++    // A warp's shared store is visible to a later load on the Switch without BAR.
++    // Vulkan orders another lane's store with this lane's load only through a
++    // control barrier. Linear in the program, cleared by BAR.SYNC (Hookshot dd2369ee42).
++    bool shared_store_pending = false;
+     for (u32 index = 0; index < code.size(); ++index) {
+         auto insn = code[index];
+         result.source_instruction_offsets.push_back(static_cast<u32>(result.instructions.size()));
+@@ -1734,6 +1738,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32
+         case 0xb1d: // BAR.SYNC 0 (bit 80: .DEFER_BLOCKING), full workgroup.
+             if (insn.words[1] || (insn.words[2] & ~0x10000U) || native_predicate != 7)
+                 return fail(index, "native workgroup barrier mode");
++            shared_store_pending = false;
+             emit(0xf0a8000000000000ULL | predicate | (u64{1} << 43) |
+                 (u64{1} << 44) | (u64{1} << 39) | (u64{7} << 39));
+             break;
+@@ -1789,7 +1794,16 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32
+                 address = 250;
+             }
+             const bool store = opcode != 0x984;
++            // Bit 20 is the translator's subgroup execution barrier. Only an
++            // unpredicated load is reached by every lane of the warp; a
++            // workgroup barrier would wait for warps that may not reach it.
++            if (store) {
++                shared_store_pending = true;
++            } else if (shared_store_pending && native_predicate == 7) {
++                emit(0xef98000000000000ULL | predicate | (u64{1} << 20));
++                shared_store_pending = false;
++            }
+             const u32 data = store ? insn.Bits(32, 8) : static_cast<u32>(dest);
+             emit((store ? 0xef58000000000000ULL : 0xef48000000000000ULL) |
+                 predicate | data | (u64{address} << 8) | (u64{insn.Bits(40, 24)} << 20) |
+                 (u64{width} << 48));
+@@ -1909,6 +1923,10 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32
+                 emit(0x5c10000000000000ULL | predicate | 254 | (u64{address} << 8) | (u64{255} << 20));
+                 address = 254;
+             }
++            if (shared_store_pending) {
++                emit(0xef98000000000000ULL | predicate | (u64{1} << 20));
++                shared_store_pending = false;
++            }
+             if (transpose) {
+                 // .MT88: lane t receives stored rows 2(t%4) and 2(t%4)+1 at column t/4 (16 bits each).
+                 emit(0xf0c8000000000000ULL | predicate | 246);                                    // laneid
