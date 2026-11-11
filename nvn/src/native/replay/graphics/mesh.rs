@@ -186,7 +186,9 @@ impl Executor {
                 (0, count)
             }
         };
-        let words = if draw.is_3d { 3u64 } else { 2 };
+        // NVN task records are {count, 0, 0, first}; 3D records are {x,y,z}.
+        // The task shader already adds the private C0+0x8f0 workgroup base.
+        let words = if draw.is_3d { 3u64 } else { 4 };
         let stride = if draw.stride <= 0 {
             words * 4
         } else {
@@ -217,7 +219,7 @@ impl Executor {
                 }
             } else {
                 DrawMesh {
-                    first: word(4),
+                    first: word(12),
                     count: [word(0), 1, 1],
                     is_3d: false,
                 }
