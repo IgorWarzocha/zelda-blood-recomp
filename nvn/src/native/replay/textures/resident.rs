@@ -48,6 +48,7 @@ fn span_overlaps(a: &Span, b: &Span) -> bool {
             .is_some_and(|(x, y)| overlaps(x, a.size, y, b.size))
 }
 
+mod alias;
 mod materialize;
 mod ownership;
 mod pool;

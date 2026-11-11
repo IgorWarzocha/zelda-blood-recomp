@@ -9,8 +9,8 @@ impl Executor {
         size: u64,
     ) -> Result<(), Error> {
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        // Incompatible aliases observe actual canonical bytes, never an image
-        // copy guessed from matching dimensions or format names.
+        // Exact native aliases retain one image owner; incompatible layouts
+        // still consume canonical bytes, never a guessed image conversion.
         let spans = runtime.gpu_spans(texture.storage, size)?;
         runtime.counter_span_dependency(&spans)?;
         let owners: Vec<_> = self
@@ -22,6 +22,9 @@ impl Executor {
         for owner in owners {
             let r = self.textures[&owner].resident.as_ref().unwrap();
             if spans.iter().any(|s| span_overlaps(s, &r.backing)) {
+                if self.adopt_texture_alias(runtime, serial, owner, &spans)? {
+                    continue;
+                }
                 self.materialize_texture(runtime, owner)?;
                 self.textures.get_mut(&owner).unwrap().resident = None;
                 self.texture_residents.remove(&owner);
