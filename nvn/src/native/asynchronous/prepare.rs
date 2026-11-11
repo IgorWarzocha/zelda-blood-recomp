@@ -1,6 +1,7 @@
 //! Guest-thread preparation owns records and deferred bytes before enqueue.
 use super::*;
 use crate::record::Operand;
+mod storage;
 
 pub(super) struct Preparation {
     _texture_leases: crate::texture_lifetime::Leases,
@@ -145,8 +146,17 @@ impl Runtime {
             .get(&p.queue)
             .copied()
             .unwrap_or([[Default::default(); 16]; 8]);
-        let mut storage_ranges: Vec<_> = storage.iter().flatten().copied().collect();
+        let mut programs = self
+            .asynchronous
+            .program_bindings
+            .get(&p.queue)
+            .copied()
+            .unwrap_or([None; 8]);
+        let mut storage_ranges = Vec::new();
         for c in &p.commands {
+            if let Body::BindProgram(binding) = c {
+                self.capture_program_binding(&mut programs, binding)?;
+            }
             if let Body::BindUbo(b) | Body::BindSsbo(b) = c {
                 let stage = usize::try_from(b.stage)
                     .ok()
@@ -163,16 +173,19 @@ impl Runtime {
                 };
                 if is_storage {
                     storage[stage][slot] = range;
-                    storage_ranges.push(range);
                 } else {
                     bindings[stage][slot] = range;
                     ranges.push(range);
                 }
             }
+            self.capture_storage_consumers(c, &programs, &storage, &mut storage_ranges)?;
         }
+        storage_ranges.sort_unstable_by_key(|r| (r.address, r.size));
+        storage_ranges.dedup_by_key(|r| (r.address, r.size));
         let packet = self.capture_uniforms(ranges, storage_ranges)?;
         self.asynchronous.bindings.insert(p.queue, bindings);
         self.asynchronous.storage_bindings.insert(p.queue, storage);
+        self.asynchronous.program_bindings.insert(p.queue, programs);
         let sequence = self.recordings.issue_owned();
         self.issue(
             p.queue,

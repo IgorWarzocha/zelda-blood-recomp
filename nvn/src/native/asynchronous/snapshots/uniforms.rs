@@ -3,7 +3,7 @@ use super::*;
 
 impl Runtime {
     pub(in crate::native::asynchronous) fn capture_uniforms(
-        &self,
+        &mut self,
         ranges: Vec<crate::native::replay::Range>,
         storage: Vec<crate::native::replay::Range>,
     ) -> Result<Packet, Error> {
@@ -16,6 +16,7 @@ impl Runtime {
             epoch: visibility.epoch,
             cpu_epoch: visibility.cpu_epoch,
             ranges: Vec::new(),
+            missing_storage: Vec::new(),
         };
         drop(visibility);
         let mut intervals = Vec::new();
@@ -27,11 +28,27 @@ impl Runtime {
             if range.address == 0 || range.size == 0 {
                 continue;
             }
-            let pool = self.gpu_pool(range.address)?;
+            let pool = match self.gpu_pool(range.address) {
+                Ok(pool) => pool,
+                Err(error) if !uniform && storage::missing_memory(&error) => {
+                    packet.storage_unavailable(range, error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             // Physical, virtual, CPU_NO_ACCESS and GPU_NO_ACCESS are not an
             // imported CPU uniform arena. Their bytes follow GPU ordering.
             if pool.flags & 0x309 != 0 || pool.cpu_base.is_none() {
                 continue;
+            }
+            if !uniform {
+                if let Err(error) = self.gpu_spans(range.address, range.size) {
+                    if storage::missing_memory(&error) {
+                        packet.storage_unavailable(range, error);
+                        continue;
+                    }
+                    return Err(error);
+                }
             }
             // Storage input lifetime is identical to uniforms, but storage
             // descriptors are not limited to the uniform bank's 64 KiB.
@@ -49,31 +66,37 @@ impl Runtime {
                 & !255;
             let start = start.max(pool.base);
             let end = end.min(pool.base.checked_add(pool.size).ok_or(Error::Argument)?);
-            intervals.push((start, end));
+            intervals.push((start, end, !uniform));
         }
         intervals.sort_unstable();
-        let mut merged: Vec<(u64, u64)> = Vec::new();
-        for (start, end) in intervals {
+        let mut merged: Vec<(u64, u64, bool)> = Vec::new();
+        for (start, end, storage) in intervals {
             if let Some(last) = merged.last_mut() {
                 if start <= last.1 {
                     last.1 = last.1.max(end);
+                    last.2 |= storage;
                     continue;
                 }
             }
-            merged.push((start, end));
+            merged.push((start, end, storage));
         }
-        for (start, end) in merged {
+        let mut observation = ::memory::CpuWriteObservation::default();
+        for (start, end, storage) in merged {
             for span in self.gpu_spans(start, end - start)? {
                 span.cpu_address.ok_or(Error::Argument)?;
                 packet.ranges.push(Snapshot {
                     serial: span.serial,
                     offset: span.offset,
-                    bytes: std::sync::Arc::new(self.gpu_storage_read(
-                        span.serial,
-                        span.offset,
-                        span.size as usize,
-                    )?),
-                    valid: vec![true; span.size as usize],
+                    bytes: if storage {
+                        self.capture_storage_source(span, &mut observation)?
+                    } else {
+                        std::sync::Arc::new(self.gpu_storage_read(
+                            span.serial,
+                            span.offset,
+                            span.size as usize,
+                        )?)
+                    },
+                    valid: Vec::new(),
                     all_valid: true,
                 });
             }
@@ -107,7 +130,7 @@ impl Runtime {
                         let src = (lo - r.offset) as usize;
                         let n = (hi - lo) as usize;
                         for i in 0..n {
-                            if r.valid[src + i] {
+                            if r.all_valid || r.valid[src + i] {
                                 bytes[dst + i] = r.bytes[src + i];
                             }
                         }
@@ -151,7 +174,7 @@ impl Runtime {
                     let src = (lo - snapshot.offset) as usize;
                     let len = (hi - lo) as usize;
                     for i in 0..len {
-                        if snapshot.valid[src + i] {
+                        if snapshot.all_valid || snapshot.valid[src + i] {
                             bytes[dst + i] = snapshot.bytes[src + i];
                             covered[dst + i] = true;
                         }
@@ -222,7 +245,7 @@ impl Runtime {
                     r.offset,
                     r.bytes.len(),
                 )?);
-                r.valid.fill(true);
+                r.valid.clear();
                 r.all_valid = true;
             }
             Ok(())

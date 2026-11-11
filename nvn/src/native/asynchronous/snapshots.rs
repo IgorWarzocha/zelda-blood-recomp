@@ -1,5 +1,6 @@
 //! Shared visibility state and exact GPU mutation/source-version publication.
 mod events;
+pub(super) mod storage;
 mod uniforms;
 use super::*;
 #[derive(Default)]
@@ -20,6 +21,7 @@ pub(super) struct Packet {
     epoch: u64,
     cpu_epoch: u64,
     ranges: Vec<Snapshot>,
+    missing_storage: Vec<(crate::native::replay::Range, Error)>,
 }
 struct Snapshot {
     serial: u64,
@@ -33,12 +35,43 @@ impl Snapshot {
         let lo = self.offset.max(offset);
         let hi = (self.offset + self.bytes.len() as u64).min(offset.saturating_add(size));
         if lo < hi {
+            if self.all_valid {
+                self.valid = vec![true; self.bytes.len()];
+            }
             self.all_valid = false;
             self.valid[(lo - self.offset) as usize..(hi - self.offset) as usize].fill(false);
         }
     }
 }
 impl Packet {
+    fn storage_unavailable(&mut self, range: crate::native::replay::Range, error: Error) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static MISSING: AtomicU64 = AtomicU64::new(0);
+        let n = MISSING.fetch_add(1, Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            eprintln!(
+                "nvn: queued storage candidate absent count={n} address={:#x} size={:#x}; retained failure defers to actual resource selection, guarded alternatives still require an executed GPU fault: {error:?}",
+                range.address, range.size
+            );
+        }
+        self.missing_storage.push((range, error));
+    }
+
+    pub(super) fn retained_len(&self, sources: &mut std::collections::HashSet<usize>) -> usize {
+        self.ranges
+            .iter()
+            .map(|r| {
+                let source = std::sync::Arc::as_ptr(&r.bytes) as usize;
+                r.valid.len()
+                    + if sources.insert(source) {
+                        r.bytes.len()
+                    } else {
+                        0
+                    }
+            })
+            .sum()
+    }
+
     pub(super) fn epoch(&self) -> u64 {
         self.epoch
     }

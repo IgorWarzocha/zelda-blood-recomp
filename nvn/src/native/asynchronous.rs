@@ -49,6 +49,8 @@ pub(super) struct Scheduler {
     next_prepare: u64,
     bindings: HashMap<u64, [[super::replay::Range; 18]; 8]>,
     storage_bindings: HashMap<u64, [[super::replay::Range; 16]; 8]>,
+    program_bindings: HashMap<u64, [Option<u64>; 8]>,
+    storage_sources: snapshots::storage::Sources,
     visibility: std::sync::Arc<Mutex<snapshots::Visibility>>,
     queued_bytes: usize,
     next_replay_epoch: u64,
@@ -163,14 +165,29 @@ impl Runtime {
     pub(super) fn reset_async_queue(&mut self, queue: u64) {
         self.asynchronous.bindings.remove(&queue);
         self.asynchronous.storage_bindings.remove(&queue);
+        self.asynchronous.program_bindings.remove(&queue);
         self.asynchronous.last.remove(&queue);
         self.asynchronous.queues.remove(&queue);
     }
     /// A bounded queued-byte limit is backpressure only while some head can
     /// progress. Never deny the CPU that must publish an event release.
     pub fn replay_backpressure(&self) -> Result<bool, Error> {
-        Ok(self.asynchronous.queued_bytes > 64 * 1024 * 1024
-            && (self.completion_pending() || self.any_ready()?))
+        const LIMIT: usize = 64 * 1024 * 1024;
+        if self.asynchronous.queued_bytes <= LIMIT {
+            return Ok(false);
+        }
+        // Queued packets may share proven immutable storage sources. Charge
+        // retained allocation bytes once, not their repeated logical binding
+        // sizes; changed captures still consume the ordinary bounded budget.
+        let mut sources = std::collections::HashSet::new();
+        let mut retained = 0usize;
+        for job in self.asynchronous.queues.values().flatten() {
+            retained = retained.saturating_add(job.packet.retained_len(&mut sources));
+            if retained > LIMIT {
+                return Ok(self.completion_pending() || self.any_ready()?);
+            }
+        }
+        Ok(false)
     }
     pub fn present_backpressure(&self) -> Result<bool, Error> {
         let presents = self

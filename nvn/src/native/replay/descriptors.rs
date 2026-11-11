@@ -109,11 +109,29 @@ impl Executor {
                 return Err(Error::Unsupported("dynamic bindless storage table".into()));
             }
             let guarded = resource.flags & shader::SSBO_GUARDED != 0;
-            let candidate = if guarded {
+            let mut candidate = if guarded {
                 self.guarded_storage(runtime, resource, shader, control, code, stage)?
             } else {
                 Candidate::Available(self.storage(runtime, resource, stage)?)
             };
+            if let Candidate::Available(range) = candidate {
+                if let Some(error) = runtime.captured_storage_failure(range)? {
+                    if guarded {
+                        // An absent queued candidate stays unavailable even if
+                        // its address was mapped later. Only executed selection
+                        // of this alternative may trip the existing GPU guard.
+                        candidate = Candidate::Unavailable {
+                            address: range.address,
+                            size: range.size.max(1),
+                        };
+                    } else {
+                        return Err(error.context(format!(
+                            "queued storage provenance stage={stage}, slot={}, binding={}, address={:#x}, size={:#x}",
+                            resource.slot, resource.binding, range.address, range.size
+                        )));
+                    }
+                }
+            }
             if guarded {
                 fault_context.candidate(runtime, resource, candidate);
             }
