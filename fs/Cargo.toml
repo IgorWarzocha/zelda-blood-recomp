@@ -8,4 +8,3 @@ license = "GPL-3.0-or-later"
 description = "Host filesystem, read-only RomFS, and journaled save transactions."
 
 [dependencies]
-platform = { path = "../platform" }

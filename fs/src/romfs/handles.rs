@@ -28,9 +28,9 @@ impl std::fmt::Debug for OpenRom {
 }
 
 pub(crate) struct Located {
-    pub(super) size: u64,
-    pub(super) base: u64,
-    pub(super) overlay: Option<(String, super::overlay::FileIdentity, [u8; 32])>,
+    size: u64,
+    base: u64,
+    overlay: Option<(String, super::overlay::FileIdentity, [u8; 32])>,
 }
 
 impl RomFs {
@@ -48,7 +48,6 @@ impl RomFs {
             .ok_or(CallError::Guest(FsResult::PATH_NOT_FOUND))?;
         let overlay = open_overlay(located.overlay)?;
         let slot = alloc_file(&mut self.files, &mut self.free_files)?;
-        self.prefetch_scene(relative);
         self.files[slot] = Some(OpenRom {
             size: located.size,
             base: located.base,
@@ -74,7 +73,7 @@ impl RomFs {
         if want == 0 {
             return Ok(0);
         }
-        let started = self.prefetch.started();
+        let started = self.read_profile.started();
         let result = if overlay {
             let file = self
                 .files
@@ -96,7 +95,7 @@ impl RomFs {
                 .read_exact_at(&mut buffer[..want], at)
                 .map_err(|_| CallError::Host(HostFault::Romfs))
         };
-        self.prefetch.read_done(
+        self.read_profile.read_done(
             started,
             if result.is_ok() { want } else { 0 },
             result.is_err(),
@@ -162,7 +161,7 @@ impl RomFs {
     }
 }
 
-pub(super) fn open_overlay(
+fn open_overlay(
     overlay: Option<(String, super::overlay::FileIdentity, [u8; 32])>,
 ) -> Result<Option<File>, CallError> {
     let Some((path, expect, digest)) = overlay else {
