@@ -69,12 +69,14 @@ impl Shadow {
         }
         // Keep each old producer's submitted flag: freezing a copy must not
         // turn already GPU-owned bytes into CPU-upload inputs in its prologue.
+        let seeded_inputs = Self::take_seeded_inputs(&mut state, &range);
         state.publications.insert(
             id,
             Publication {
                 range,
                 recorded,
                 submitted: false,
+                seeded_inputs,
             },
         );
         Ok(id)

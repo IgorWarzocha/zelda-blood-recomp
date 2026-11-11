@@ -142,7 +142,7 @@ impl Executor {
         Ok((id, 0, range.size))
     }
 
-    fn queued_source_buffer(
+    pub(super) fn queued_source_buffer(
         &mut self,
         part: &CapturedInputPart,
         transients: &mut Vec<u64>,
@@ -171,5 +171,13 @@ impl Executor {
         self.readonly_storage
             .insert(key, id, source.size as u64, transients);
         Ok(id)
+    }
+
+    pub(super) fn queued_pool_cpu_inputs(
+        &self,
+        runtime: &Runtime,
+        range: Range,
+    ) -> Result<Vec<CapturedInputPart>, Error> {
+        Ok(self.queued_input_plan(runtime, range)?.cpu)
     }
 }

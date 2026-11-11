@@ -248,7 +248,13 @@ impl Executor {
             }
             let range = private
                 .map(Ok)
-                .unwrap_or_else(|| self.range(runtime, range))
+                .unwrap_or_else(|| {
+                    if resource.flags & shader::SSBO_WRITTEN != 0 {
+                        self.range_with_queued_inputs(runtime, range, transients)
+                    } else {
+                        self.range(runtime, range)
+                    }
+                })
                 .map_err(|error| {
                     error.context(format!(
                         "storage descriptor stage={stage}, slot={}, binding={}, flags={:#x}",

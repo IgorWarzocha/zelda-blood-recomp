@@ -1,0 +1,2 @@
+- Writable shader buffers consume queued CPU inputs too. Seed only proven CPU intervals into the same isolated native GPU owner before its operation; leave existing GPU-produced intervals resident and never split writable aliases into private readonly views.
+- Input copies are not guest GPU stores. Attach their GPU comparison baselines to the exact later canonical publication; changing a global baseline during recording corrupts older in-flight tickets. Canonical CPU bytes, conflict proofs and physical/fault gates remain unchanged.

@@ -1,6 +1,7 @@
 //! Private native GPU storage per physical backing; CPU arenas are not GPU lifetime.
 use super::{Error, Executor, Range, Runtime};
 use std::sync::Arc;
+mod inputs;
 mod shadow;
 mod writeback;
 use shadow::Shadow;

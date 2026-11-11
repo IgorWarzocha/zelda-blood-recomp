@@ -1,6 +1,7 @@
 //! Separate coherent GPU storage, canonical ownership, and CPU publication.
 //! Imported canonical host buffers bypass shadow byte storage only.
 mod completion;
+mod inputs;
 mod publication;
 mod writers;
 use super::{Error, Runtime};
@@ -25,11 +26,20 @@ struct Publication {
     range: Range<usize>,
     recorded: vk::Recorded,
     submitted: bool,
+    seeded_inputs: Vec<Seed>,
+}
+
+#[derive(Clone)]
+struct Seed {
+    range: Range<usize>,
+    bytes: Arc<Vec<u8>>,
+    offset: usize,
 }
 
 struct State {
     pages: BTreeMap<usize, Baseline>,
     touched: Vec<Range<usize>>,
+    seeded_inputs: Vec<Seed>,
     writers: Vec<Writer>,
     publications: BTreeMap<u64, Publication>,
     next_publication: u64,
@@ -89,6 +99,7 @@ impl Shadow {
             state: Mutex::new(State {
                 pages: BTreeMap::new(),
                 touched: Vec::new(),
+                seeded_inputs: Vec::new(),
                 writers: Vec::new(),
                 publications: BTreeMap::new(),
                 next_publication: 0,

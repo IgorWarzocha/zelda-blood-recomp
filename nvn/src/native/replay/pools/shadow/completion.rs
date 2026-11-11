@@ -69,9 +69,11 @@ impl Shadow {
                 .filter(|p| p.submitted)
                 .ok_or(Error::Argument)?;
             let range = publication.range.clone();
+            let seeded_inputs = publication.seeded_inputs.clone();
             if range.len() != bytes.len() {
                 return Err(Error::Argument);
             }
+            self.apply_seeded_inputs(&mut state, &seeded_inputs)?;
             // Completion order supplies the previous GPU baseline even when
             // several later writes were submitted before this callback ran.
             let mut published: Vec<(u64, u64)> = Vec::new();
