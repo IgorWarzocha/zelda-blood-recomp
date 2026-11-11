@@ -82,6 +82,19 @@ fn branch_reg(word: u32) -> Result<Insn, Unsupported> {
     }
 }
 
+/// CLREX clears the monitor. DMB *LD and DMB *ST call `rt_dmb_ldst`, which is a
+/// compiler barrier on x86-64 and a full fence elsewhere (`cpu.h`, Lichii
+/// 20621cda9508). Every other barrier stays sequentially consistent.
+fn barrier(op2: u32, crm: u32) -> String {
+    if op2 == 2 {
+        return "c->excl_addr = ~0ull;".to_string();
+    }
+    if op2 == 5 && matches!(crm & 3, 1 | 2) {
+        return "rt_dmb_ldst();".to_string();
+    }
+    "__atomic_thread_fence(__ATOMIC_SEQ_CST);".to_string()
+}
+
 fn system(word: u32, simd: SimdLowering) -> Result<Insn, Unsupported> {
     let l = bits(word, 21, 1);
     let op0 = bits(word, 19, 2);
@@ -95,11 +108,7 @@ fn system(word: u32, simd: SimdLowering) -> Result<Insn, Unsupported> {
             return Ok(Insn::op("/* hint */".to_string()));
         }
         if crn == 3 && op1 == 3 && rt == 31 {
-            return Ok(Insn::op(if op2 == 2 {
-                "c->excl_addr = ~0ull;".to_string()
-            } else {
-                "__atomic_thread_fence(__ATOMIC_SEQ_CST);".to_string()
-            }));
+            return Ok(Insn::op(barrier(op2, crm)));
         }
         return Err(Unsupported::new(format!("pstate/system {word:08x}")));
     }
