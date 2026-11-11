@@ -1,4 +1,5 @@
-- This crate reads a guest NVN2 Ampere program and writes SPIR-V for the Radeon. Nothing in nvn, vk, or the Eglantine/`totk_xlate` path calls it.
-- The vertex slice is straight-line: NOP, MOV immediate, FMUL by an immediate at scale 1, ALD and AST of the current vertex, then one unconditional EXIT. Any other opcode, predicate, or stage is an error.
-- Guest position is byte `0x70`. Thirty-two user vec4s start at byte `0x80`. `gl_Position` is `(0, 0, 0, 1)` before those stores.
-- `ampere-spirv <control> <code> <output.spv>` writes one module. Check it with `spirv-val --target-env vulkan1.4`. Keep captured programs out of the repository.
+- This crate reads a guest NVN2 Ampere program and writes SPIR-V for the Radeon. nvn, vk, and `totk_xlate` do not call it.
+- `translate` covers vertex, fragment, compute, task, and mesh programs. It decodes the common ALU, compares, branches, attributes, constant-buffer loads, global memory, and bound texture samples. Opcodes it does not decode are errors.
+- Constant words are a storage buffer at set 0, binding 0, indexed as `bank * 16384 + byte / 4`. Global memory is set 0, binding 1, addressed in bytes. Sampled images are fixed arrays of 4096 at set 0, bindings 2 (2D), 3 (3D) and 4 (cube).
+- `ampere-spirv <control> <code> <output.spv>` writes one module. `ampere-spirv scan <originals-dir>` counts captured `TKNOR001` programs. Check modules with `spirv-val --target-env vulkan1.4`. Keep captured programs out of the repository.
+- On the captured set, 47289 of 55671 programs translate. The largest remaining rejects are texture gather (`0xb63`), texture LOD (`0xb69`), register-to-predicate (`0x804`), votes, and local memory.
