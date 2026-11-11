@@ -40,6 +40,7 @@ impl Executor {
         storage: bool,
         attachment: bool,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
+        let mut timing = super::phase_profile::Span::begin("texture-view", "description");
         let serial = attached.serial.value();
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let desc = texture.desc;
@@ -58,20 +59,25 @@ impl Executor {
             info.format
         };
         let geometry = layout::layout(&desc).map_err(texture_error)?;
+        timing.advance("alias-residency");
         self.prepare_texture_residency(runtime, serial, geometry.size)?;
+        timing.advance("cpu-owner-refresh");
         self.refresh_mapped_owner(runtime, serial)?;
         let resident_dirty = self
             .textures
             .get(&serial)
             .is_some_and(|t| t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty()));
         if !resident_dirty {
+            timing.advance("buffer-materialization");
             self.materialize_buffer_address(runtime, texture.storage, geometry.size)?;
         }
+        timing.advance("source-proof");
         let source = if resident_dirty {
             source::Prepared::default()
         } else {
             self.prepare_texture_source(runtime, serial, geometry.size)?
         };
+        timing.advance("canonical-read");
         let bytes = if resident_dirty || source.reuse {
             None
         } else {
@@ -80,6 +86,7 @@ impl Executor {
                 usize::try_from(geometry.size).map_err(|_| Error::Argument)?,
             )?)
         };
+        timing.advance("image-allocation");
         let (kind, view_kind) = shape(desc.target)?;
         let extent = v::Extent3D {
             width: desc.width,
@@ -172,15 +179,18 @@ impl Executor {
             );
         }
         let id = self.textures[&serial].id;
+        timing.advance("source-upload");
         if let Some(bytes) = bytes {
             self.upload_texture_storage(serial, id, desc, geometry, extent, info, astc, bytes)?;
         }
         // Retain only the proof captured before a successful source upload (or
         // the unchanged proof that justified reusing that exact image).
         self.textures.get_mut(&serial).unwrap().source = source.proof;
+        timing.advance("stage-residency");
         if storage || attachment {
             self.stage_texture_residency(runtime, serial, geometry.size)?;
         }
+        timing.advance("view-resolution");
         let view = attached.view;
         let format = if view.is_some_and(|view| view.set_format) {
             let format = u32::from(view.unwrap().format);
