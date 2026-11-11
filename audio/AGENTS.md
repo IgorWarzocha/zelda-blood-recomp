@@ -1,4 +1,5 @@
 - Audren service calls can hold the guest kernel lock. Preserve `runtime.rs` client admission between mixer ticks; signal callbacks must not wait for that kernel lock.
+- REV15 parsing leaves reconstructed `VoiceIn.biquads` empty. Select voice-filter enables and coefficients from the same representation via `use_float_biquads`; Q14 enables cannot gate float filters.
 - ADPCM history belongs to the sequential decoder, not ring-slot identity. `voice.rs` must decode the current sample before cloning history for interpolation into the next buffer. Final DSP frames may be partial.
 - `src/adpcm/reads.rs` observes coefficient/context and compressed blocks per voice tick, never persistently across guest updates. Bulk-read failure retains exact scalar read/error ordering, not silence.
 - Real decoder benchmark: `audio/tools/benchmark-adpcm.sh PRIVATE_CAPTURE_DIRECTORY [REPEATS]`. Its `adpcm-perf` feature keeps the old tiny-read baseline out of normal builds; both paths use the same decoder and actual `GuestMemory`/`AddressSpace`/`process_vm_readv` boundary.

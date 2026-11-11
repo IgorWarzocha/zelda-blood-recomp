@@ -104,7 +104,14 @@ fn apply_biquads(
     scratch: &mut [[f32; MAX_FRAME]; VOICE_CHANNELS],
 ) {
     for filter in 0..2 {
-        if voice.input.biquads[filter].enable == 0 {
+        // REV15 reconstructs VoiceIn with empty Q14 slots; use the float
+        // record for both the enable flag and the coefficients.
+        let enabled = if voice.use_float_biquads {
+            voice.float_biquads[filter].enable != 0
+        } else {
+            voice.input.biquads[filter].enable != 0
+        };
+        if !enabled {
             continue;
         }
         let q14 = voice.input.biquads[filter];
