@@ -1,5 +1,6 @@
 //! Driver compilation data, not pipeline recipes: this speeds later creation,
 //! but cannot make unseen graphics state ready before its first use.
+mod progress;
 use std::{
     fs,
     io::{Read, Write},
@@ -22,6 +23,7 @@ struct State {
 
 pub(super) struct PipelineCache {
     state: Arc<Mutex<State>>,
+    progress: progress::Progress,
     worker: Mutex<Option<(mpsc::Sender<()>, JoinHandle<()>)>>,
 }
 
@@ -95,6 +97,7 @@ impl PipelineCache {
                     generation: 0,
                 })),
                 worker: Mutex::new(None),
+                progress: self.progress.clone(),
             },
             target: self,
             device,
@@ -172,43 +175,75 @@ impl PipelineCache {
             handle,
             generation: 0,
         }));
-        let worker = path.filter(|_| handle != vk::PipelineCache::null()).and_then(|path| {
+        let progress = progress::Progress::default();
+        let worker = {
+            let path = path.filter(|_| handle != vk::PipelineCache::null());
             let (tx, rx) = mpsc::channel();
             let state = state.clone();
+            let progress = progress.clone();
             let device = device.clone();
-            match std::thread::Builder::new().name("vk-pipeline-cache".into()).spawn(move || {
-                let mut saved = 0;
-                loop {
-                    let stopping = !matches!(rx.recv_timeout(Duration::from_secs(10)), Err(mpsc::RecvTimeoutError::Timeout));
-                    // Driver access shares the same host lock as both creation
-                    // paths. Disk I/O is deliberately outside that lock.
-                    let snapshot = {
-                        let state = state.lock().unwrap_or_else(|e| e.into_inner());
-                        if state.generation == saved { None } else {
-                            match unsafe { device.get_pipeline_cache_data(state.handle) } {
-                                Ok(bytes) => Some((state.generation, bytes)),
-                                Err(error) => { eprintln!("vk.pipeline_cache snapshot failed={error:?}"); None }
+            match std::thread::Builder::new()
+                .name("vk-pipeline-cache".into())
+                .spawn(move || {
+                    let mut saved = 0;
+                    loop {
+                        let stopping = !matches!(
+                            rx.recv_timeout(Duration::from_secs(10)),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                        );
+                        progress.report();
+                        // Driver access shares the same host lock as both creation
+                        // paths. Disk I/O is deliberately outside that lock.
+                        let snapshot = path.as_ref().and_then(|_| {
+                            // Long native calls own this lock. Skip this snapshot,
+                            // not the independent compile heartbeat, while busy.
+                            let state = match state.try_lock() {
+                                Ok(state) => state,
+                                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                                Err(std::sync::TryLockError::WouldBlock) => return None,
+                            };
+                            if state.generation == saved {
+                                None
+                            } else {
+                                match unsafe { device.get_pipeline_cache_data(state.handle) } {
+                                    Ok(bytes) => Some((state.generation, bytes)),
+                                    Err(error) => {
+                                        eprintln!("vk.pipeline_cache snapshot failed={error:?}");
+                                        None
+                                    }
+                                }
+                            }
+                        });
+                        if let (Some(path), Some((generation, bytes))) = (path.as_ref(), snapshot) {
+                            match persist(path, &bytes) {
+                                Ok(()) => {
+                                    saved = generation;
+                                    eprintln!(
+                                        "vk.pipeline_cache saved_bytes={} creations={generation}",
+                                        bytes.len()
+                                    );
+                                }
+                                Err(error) => eprintln!(
+                                    "vk.pipeline_cache save failed path={} error={error}",
+                                    path.display()
+                                ),
                             }
                         }
-                    };
-                    if let Some((generation, bytes)) = snapshot {
-                        match persist(&path, &bytes) {
-                            Ok(()) => {
-                                saved = generation;
-                                eprintln!("vk.pipeline_cache saved_bytes={} creations={generation}", bytes.len());
-                            }
-                            Err(error) => eprintln!("vk.pipeline_cache save failed path={} error={error}", path.display()),
+                        if stopping {
+                            break;
                         }
                     }
-                    if stopping { break; }
-                }
-            }) {
+                }) {
                 Ok(worker) => Some((tx, worker)),
-                Err(error) => { eprintln!("vk.pipeline_cache persistence worker unavailable={error}"); None }
+                Err(error) => {
+                    eprintln!("vk.pipeline_cache progress/persistence worker unavailable={error}");
+                    None
+                }
             }
-        });
+        };
         Self {
             state,
+            progress,
             worker: Mutex::new(worker),
         }
     }
@@ -218,9 +253,11 @@ impl PipelineCache {
         device: &ash::Device,
         infos: &[vk::GraphicsPipelineCreateInfo<'_>],
     ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
+        let call = self.progress.begin("graphics", infos.len());
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let result = unsafe { device.create_graphics_pipelines(state.handle, infos, None) };
         state.generation += infos.len() as u64;
+        call.finish(result.is_ok());
         result
     }
 
@@ -229,9 +266,11 @@ impl PipelineCache {
         device: &ash::Device,
         infos: &[vk::ComputePipelineCreateInfo<'_>],
     ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
+        let call = self.progress.begin("compute", infos.len());
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let result = unsafe { device.create_compute_pipelines(state.handle, infos, None) };
         state.generation += infos.len() as u64;
+        call.finish(result.is_ok());
         result
     }
 
