@@ -31,7 +31,7 @@ pub(super) fn dimension_matches(
 ) -> Result<bool, Error> {
     // TXQ has no TEX dimension operand. Query the registered TIC's real type;
     // interpreting its reserved bits as D1 removes valid 2D/3D/buffer entries.
-    if matches!(usage.opcode, 0xb6f | 0x370) {
+    if usage.dimension_hint().is_none() {
         return Ok(true);
     }
     if usage.kind == n::ImageKind::Storage {
