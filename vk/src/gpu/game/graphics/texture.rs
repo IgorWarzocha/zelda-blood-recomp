@@ -452,6 +452,8 @@ impl GameRenderer {
             return Err(Error::Phase);
         }
         let image = self.graphics.images.remove(&id).ok_or(Error::Missing)?;
+        self.dependencies
+            .forget(super::super::dependencies::Resource::Image(image.handle));
         self.defer_release(move |device| image.destroy(device));
         Ok(())
     }

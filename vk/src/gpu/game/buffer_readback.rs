@@ -188,7 +188,13 @@ impl GameRenderer {
         let staging = self.pooled_buffer(Kind::Readback, total)?;
         let result = (|| {
             let command = self.recording_command()?;
-            super::graphics::command::memory_barrier(&self.logical.device, command);
+            let accesses = requests
+                .iter()
+                .map(|request| {
+                    self.buffer_access(request.buffer, vk::PipelineStageFlags2::COPY, false)
+                })
+                .collect();
+            self.order_accesses(command, accesses);
             for (source, region) in &copies {
                 unsafe {
                     self.logical.device.cmd_copy_buffer(
@@ -199,7 +205,24 @@ impl GameRenderer {
                     );
                 }
             }
-            super::graphics::command::memory_barrier(&self.logical.device, command);
+            // Only the private copy must enter the host domain. Later shader
+            // writes wait on their source's COPY reader through the ledger.
+            let barrier = vk::BufferMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::COPY)
+                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+                .dst_access_mask(vk::AccessFlags2::HOST_READ)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .buffer(staging.buffer)
+                .offset(0)
+                .size(total);
+            unsafe {
+                self.logical.device.cmd_pipeline_barrier2(
+                    command,
+                    &vk::DependencyInfo::default().buffer_memory_barriers(&[barrier]),
+                );
+            }
             self.record_operation()?;
             self.note_buffer_ranges(requests.iter().map(|r| (r.buffer, r.offset, r.size)))?;
             self.recorded().ok_or(Error::Phase)

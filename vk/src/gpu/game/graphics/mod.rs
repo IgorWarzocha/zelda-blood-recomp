@@ -50,6 +50,10 @@ pub struct Graphics {
 }
 
 impl Graphics {
+    pub(super) fn dependency_image(&self, view: u64) -> vk::Image {
+        self.images[&self.views[&view].image].handle
+    }
+
     pub(super) fn destroy(&mut self, device: &ash::Device) {
         self.shading_rate.destroy(device);
         self.astc.destroy(device);

@@ -15,6 +15,72 @@ impl GameRenderer {
     ) -> Result<(), Error> {
         let command = self.begin_graphics()?;
         self.counter_prepare(command)?;
+        let mut accesses = self.descriptor_accesses(
+            &self.graphics.pipelines[&packet.pipeline].bindings,
+            packet.buffers,
+            packet.images,
+        );
+        for vertex in packet.vertices {
+            accesses.push(self.buffer_access(
+                vertex.buffer,
+                vk::PipelineStageFlags2::VERTEX_ATTRIBUTE_INPUT,
+                false,
+            ));
+        }
+        if let Some(index) = &packet.index {
+            accesses.push(self.buffer_access(
+                index.buffer,
+                vk::PipelineStageFlags2::INDEX_INPUT,
+                false,
+            ));
+        }
+        if let Some(args) = packet.indirect {
+            accesses.push(self.buffer_access(
+                args.buffer,
+                vk::PipelineStageFlags2::DRAW_INDIRECT,
+                false,
+            ));
+        }
+        match mesh {
+            Some(MeshDispatch::Indirect { buffer, .. }) => accesses.push(self.buffer_access(
+                buffer,
+                vk::PipelineStageFlags2::DRAW_INDIRECT,
+                false,
+            )),
+            Some(MeshDispatch::IndirectCount {
+                buffer,
+                count_buffer,
+                ..
+            }) => {
+                accesses.push(self.buffer_access(
+                    buffer,
+                    vk::PipelineStageFlags2::DRAW_INDIRECT,
+                    false,
+                ));
+                accesses.push(self.buffer_access(
+                    count_buffer,
+                    vk::PipelineStageFlags2::DRAW_INDIRECT,
+                    false,
+                ));
+            }
+            _ => {}
+        }
+        for target in packet.colors.iter().filter_map(|c| c.view) {
+            accesses.push(self.image_access(
+                target,
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                true,
+            ));
+        }
+        if let Some(target) = &packet.depth {
+            accesses.push(self.image_access(
+                target.view,
+                vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                    | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+                true,
+            ));
+        }
+        self.order_accesses(command, accesses);
         let pipeline = self
             .graphics
             .pipelines
@@ -71,7 +137,6 @@ impl GameRenderer {
                 .shading_rate_attachment_texel_size(rate.texel);
             rendering = rendering.push_next(&mut rate_attachment);
         }
-        super::super::command::memory_barrier(&device, command);
         if let Some(heap) = heap {
             let native = self.logical.native_graphics.as_ref().ok_or(Error::Phase)?;
             let barrier = vk::MemoryBarrier2::default()
@@ -172,7 +237,6 @@ impl GameRenderer {
             self.counter_end(command, true, mesh.is_some())?;
             device.cmd_end_rendering(command);
         }
-        super::super::command::memory_barrier(&device, command);
         self.transition_feedback(command, feedback, false);
         self.finish_graphics()?;
         self.retain_counter_segment()

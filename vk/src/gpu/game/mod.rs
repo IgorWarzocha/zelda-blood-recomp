@@ -15,6 +15,7 @@ mod counter;
 pub use counter::{
     CounterClock, CounterCommand, CounterResult, RecordedCounters, SubmittedCounters,
 };
+mod dependencies;
 mod dispatch;
 mod frame_timing;
 pub mod graphics;
@@ -106,6 +107,7 @@ pub struct GameRenderer {
     frame_timing: frame_timing::Timer,
     preparation_workers: usize,
     submissions: submission::Submissions,
+    dependencies: dependencies::Dependencies,
 }
 
 impl GameRenderer {
@@ -199,6 +201,7 @@ impl GameRenderer {
             frame_timing,
             preparation_workers: 8,
             submissions: Default::default(),
+            dependencies: Default::default(),
         })
     }
 
@@ -434,6 +437,8 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let buffer = self.buffers.remove(&id).ok_or(Error::Missing)?;
+        self.dependencies
+            .forget(dependencies::Resource::Buffer(buffer.buffer));
         let kind = if buffer.is_snapshot() {
             buffer_pool::Kind::Snapshot
         } else {

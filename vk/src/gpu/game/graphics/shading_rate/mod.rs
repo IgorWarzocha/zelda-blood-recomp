@@ -154,7 +154,9 @@ impl GameRenderer {
             .collect::<Vec<_>>();
             unsafe { device.update_descriptor_sets(&writes, &[]) };
             let command = self.begin_graphics()?;
-            super::command::memory_barrier(&device, command);
+            let access =
+                self.image_access(rate.view, vk::PipelineStageFlags2::COMPUTE_SHADER, false);
+            self.order_accesses(command, vec![access]);
             super::command::image_barrier(
                 &device,
                 command,

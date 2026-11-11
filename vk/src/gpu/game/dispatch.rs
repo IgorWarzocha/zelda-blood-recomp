@@ -80,7 +80,8 @@ impl GameRenderer {
         let declarations = program.bindings.clone();
         let (pool, set) =
             self.resource_descriptors(program.set_layout, &declarations, buffers, images)?;
-        let result = self.record_dispatch(program_id, groups, indirect, set);
+        let accesses = self.descriptor_accesses(&declarations, buffers, images);
+        let result = self.record_dispatch(program_id, groups, indirect, set, accesses);
         self.defer_release(move |device| unsafe { device.destroy_descriptor_pool(pool, None) });
         result?;
         self.note_buffer_ranges(
@@ -100,13 +101,21 @@ impl GameRenderer {
         groups: [u32; 3],
         indirect: Option<IndirectBuffer>,
         set: vk::DescriptorSet,
+        mut accesses: Vec<super::dependencies::Access>,
     ) -> Result<(), Error> {
         let program = self.programs.get(&id).ok_or(Error::Missing)?;
         let (pipeline, layout) = (program.pipeline, program.layout);
         let device = self.logical.device.clone();
         let command = self.begin_graphics()?;
         self.counter_prepare(command)?;
-        super::graphics::command::memory_barrier(&device, command);
+        if let Some(args) = indirect {
+            accesses.push(self.buffer_access(
+                args.buffer,
+                vk::PipelineStageFlags2::DRAW_INDIRECT,
+                false,
+            ));
+        }
+        self.order_accesses(command, accesses);
         self.counter_begin(command, false, false)?;
         let profile = self.profile_prepare(command, || {
             format!(
@@ -137,7 +146,6 @@ impl GameRenderer {
             self.profile_end(command, profile);
         }
         self.counter_end(command, false, false)?;
-        super::graphics::command::memory_barrier(&device, command);
         self.finish_graphics()?;
         self.retain_counter_segment()
     }
