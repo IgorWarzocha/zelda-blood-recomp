@@ -23,10 +23,14 @@ fn run() -> Result<(), String> {
         );
     };
     if first == "native" {
-        let (Some(control), Some(code), Some(output)) = (args.next(), args.next(), args.next())
-        else {
+        let first = args.next();
+        let cooperative = first
+            .as_ref()
+            .is_some_and(|flag| flag == "--cooperative-matrix");
+        let control = if cooperative { args.next() } else { first };
+        let (Some(control), Some(code), Some(output)) = (control, args.next(), args.next()) else {
             return Err(
-                "usage: ampere-spirv native <control> <code> <output.spv> [task-control task-code]"
+                "usage: ampere-spirv native [--cooperative-matrix] <control> <code> <output.spv> [task-control task-code]"
                     .into(),
             );
         };
@@ -48,12 +52,18 @@ fn run() -> Result<(), String> {
             &control,
             &code,
             task.as_ref().map(|(c, b)| (c.as_slice(), b.as_slice())),
-            &Default::default(),
+            &ampere_spirv::interface::Specialization {
+                cooperative_matrix: cooperative,
+                subgroup_size: if cooperative { 32 } else { 0 },
+                ..Default::default()
+            },
         )
         .map_err(|e| e.to_string())?;
         eprintln!(
-            "native stage={:?} ABI={} resource specialization absent: executed image handles fault",
-            artifact.stage, artifact.abi_version
+            "native stage={:?} ABI={} hardware_matrix={} resource specialization absent: executed image handles fault",
+            artifact.stage,
+            artifact.abi_version,
+            artifact.interface.required_features.cooperative_matrix
         );
         let bytes: Vec<_> = artifact
             .spirv

@@ -466,5 +466,7 @@ pub struct Specialization {
 }
 
 /// Physical fault words: enabled, misses, first guest address lo/hi, native
-/// instruction byte offset, access flags, requested bytes, reserved.
+/// instruction byte offset, access flags, requested bytes, runtime identity
+/// cookie. The compiler preserves word 7; completion validates its immutable
+/// per-allocation cookie without a second readback.
 pub const FAULT_WORDS: usize = 8;
