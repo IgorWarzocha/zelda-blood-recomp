@@ -21,7 +21,8 @@ pub struct TextureDetile {
     pub tile_d: u32,
     /// Zero selects GOB storage; otherwise the guest linear row pitch.
     pub stride: u32,
-    /// 0 raw, 1 RGB expansion, 2 D24-to-float, 3 D32S8 depth, 4 stencil.
+    /// 0 raw, 1 RGB expansion, 2 D24-to-float, 3 D32S8 depth, 4 stencil,
+    /// 5 reverse raw linear-to-tiled (target must initially be zero).
     pub mode: u32,
     pub component: u32,
     pub alpha: u32,
@@ -41,6 +42,21 @@ impl Detiler {
 }
 
 impl GameRenderer {
+    /// Reverse the raw GOB transform without CPU scatter. The caller owns the
+    /// zeroed tiled scratch, exact texel coverage and canonical publication.
+    pub fn retile_texture_buffer(
+        &mut self,
+        source: u64,
+        allocation: u64,
+        target: u64,
+        p: &TextureDetile,
+    ) -> Result<(), Error> {
+        if p.mode != 5 {
+            return Err(Error::Unsupported);
+        }
+        self.detile_texture_buffer(source, 0, allocation, target, p)
+    }
+
     /// Source publication and both buffers remain owned by the normal recorder.
     /// No submission/completion wait is introduced between detiling and upload.
     pub fn detile_texture_buffer(
@@ -54,6 +70,10 @@ impl GameRenderer {
         if self.is_faulted() {
             return Err(Error::Device);
         }
+        let reverse = p.mode == 5;
+        if reverse && offset != 0 {
+            return Err(Error::Unsupported);
+        }
         let properties = unsafe {
             self.loaded
                 .instance()
@@ -63,7 +83,6 @@ impl GameRenderer {
         let alignment = limits.min_storage_buffer_offset_alignment.max(4);
         let aligned = offset / alignment * alignment;
         let delta = offset - aligned;
-        let range = allocation.checked_add(delta).ok_or(Error::Memory)?;
         let base = p
             .base
             .checked_add(delta)
@@ -96,7 +115,7 @@ impl GameRenderer {
             return Err(Error::Unsupported);
         };
         let expected_row = match p.mode {
-            0 => Some(p.row_bytes),
+            0 | 5 => Some(p.row_bytes),
             1 if matches!(p.component, 1 | 2 | 4) && p.row_bytes % (3 * p.component) == 0 => {
                 (p.row_bytes / 3).checked_mul(4)
             }
@@ -112,17 +131,24 @@ impl GameRenderer {
         }
         let src = self.buffers.get(&source).ok_or(Error::Missing)?;
         let dst = self.buffers.get(&target).ok_or(Error::Missing)?;
+        let source_size = if reverse { padded } else { allocation };
+        let range = source_size.checked_add(delta).ok_or(Error::Memory)?;
+        let target_range = if reverse {
+            allocation.checked_add(3).ok_or(Error::Memory)? & !3
+        } else {
+            padded
+        };
         if source == target
-            || offset.checked_add(allocation).is_none_or(|v| v > src.size)
-            || padded > dst.size
+            || offset.checked_add(source_size).is_none_or(|v| v > src.size)
+            || target_range > dst.size
             || p.tile_h > 15
             || p.tile_d > 15
             || p.row_bytes == 0
             || p.rows == 0
             || p.slices == 0
-            || p.mode > 4
+            || p.mode > 5
             || range > u64::from(limits.max_storage_buffer_range)
-            || padded > u64::from(limits.max_storage_buffer_range)
+            || target_range > u64::from(limits.max_storage_buffer_range)
         {
             return Err(Error::Unsupported);
         }
@@ -166,7 +192,7 @@ impl GameRenderer {
                     .range(range),
                 vk::DescriptorBufferInfo::default()
                     .buffer(handles[1])
-                    .range(padded),
+                    .range(target_range),
             ];
             let writes: Vec<_> = infos
                 .iter()
@@ -183,7 +209,7 @@ impl GameRenderer {
                 device.update_descriptor_sets(&writes, &[]);
             }
             let command = self.begin_graphics()?;
-            self.note_buffer_ranges([(source, offset, allocation)])?;
+            self.note_buffer_ranges([(source, offset, source_size)])?;
             self.note_buffer_uses([target]);
             super::command::memory_barrier(&device, command);
             unsafe {

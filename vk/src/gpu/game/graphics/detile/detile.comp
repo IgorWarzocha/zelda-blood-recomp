@@ -2,7 +2,7 @@
 // Switch 2 native GOB ordering, matching nvn::texture_layout::block_linear_offset.
 layout(local_size_x=64) in;
 layout(set=0,binding=0,std430) readonly buffer Source { uint src[]; };
-layout(set=0,binding=1,std430) writeonly buffer Target { uint dst[]; };
+layout(set=0,binding=1,std430) buffer Target { uint dst[]; };
 layout(push_constant) uniform Params {
     uint base, row_bytes, rows, slices, tile_h, tile_d, stride;
     uint mode, component, alpha, pixel_bytes, output_row, output_size, first_word;
@@ -46,6 +46,25 @@ uint output_byte(uint i) {
 void main() {
     uint word=p.first_word+gl_GlobalInvocationID.x;
     if(word>=(p.output_size+3)/4) return;
+    if(p.mode==5) { // Raw linear -> guest tiled storage; padding is not a texel.
+        uint i=word*4;
+        if((p.row_bytes%4)==0 && (p.base%4)==0 && (p.stride%4)==0) {
+            uint row=i/p.row_bytes;
+            dst[address(i%p.row_bytes,row%p.rows,row/p.rows)/4]=src[word];
+        } else {
+            // The caller zeroes scratch. Atomic byte insertion preserves
+            // neighbouring texels when narrow rows share a destination word.
+            uint value=src[word];
+            for(uint b=0;b<4;b++) {
+                uint linear=i+b;
+                if(linear>=p.output_size) break;
+                uint row=linear/p.row_bytes;
+                uint at=address(linear%p.row_bytes,row%p.rows,row/p.rows);
+                atomicOr(dst[at/4],((value>>(8*b))&255)<<((at%4)*8));
+            }
+        }
+        return;
+    }
     // Ordinary colour and compressed-block rows are word aligned. Preserve
     // byte gathering only for narrow rows, unaligned pools and conversions.
     if(p.mode==0 && (p.row_bytes%4)==0 && (p.base%4)==0 && (p.stride%4)==0) {

@@ -1,0 +1,1 @@
+- Mode 5 reverses raw linear bytes into zeroed guest-tiled scratch. Narrow rows use atomic byte insertion; callers must zero the target and publish only exact texel coverage, never its padding. Forward modes address tiled source storage; reverse mode addresses tiled target storage. Regenerate the owned asset with `build.sh` and validate against Vulkan 1.4.
