@@ -6,10 +6,22 @@
 use crate::Error;
 use crate::audren::WaveBuffer;
 use crate::guest::GuestMemory;
+mod capture;
+#[cfg(feature = "adpcm-perf")]
+pub(crate) mod perf;
 mod reads;
 pub(crate) use reads::Reads;
 
-#[derive(Clone, Copy, Debug)]
+pub(crate) trait Memory {
+    fn read_into(&self, address: u64, out: &mut [u8]) -> Result<(), Error>;
+}
+impl Memory for GuestMemory {
+    fn read_into(&self, address: u64, out: &mut [u8]) -> Result<(), Error> {
+        GuestMemory::read_into(self, address, out)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cursor {
     pub h1: i16,
     pub h2: i16,
@@ -21,7 +33,24 @@ pub fn sample(
     cursor: &mut Cursor,
     buffer: &WaveBuffer,
     buffer_index: usize,
-    memory: &GuestMemory,
+    memory: &impl Memory,
+    index: u64,
+    extra: u64,
+    reads: &mut Reads,
+) -> Result<f32, Error> {
+    let before = *cursor;
+    let result = sample_inner(cursor, buffer, buffer_index, memory, index, extra, reads);
+    if let Some(trace) = reads.trace.as_mut() {
+        trace.record(before, *buffer, buffer_index, index, extra, *cursor, result);
+    }
+    result
+}
+
+fn sample_inner(
+    cursor: &mut Cursor,
+    buffer: &WaveBuffer,
+    buffer_index: usize,
+    memory: &impl Memory,
     index: u64,
     extra: u64,
     reads: &mut Reads,

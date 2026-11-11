@@ -45,7 +45,11 @@ pub fn render(
     let channels = voice.input.channel_count as usize;
     let mut fraction = voice.fraction;
     let reads = pcm_reads::Reads::capture(voice, memory, walk, frames, fraction, advance)?;
-    let mut adpcm_reads = adpcm::Reads::default();
+    let mut adpcm_reads = if voice.input.sample_format == SampleFormat::Adpcm as u8 {
+        adpcm::Reads::for_tick(voice.input.id, voice.input.sample_rate, output_rate, frames)
+    } else {
+        adpcm::Reads::default()
+    };
     for frame in 0..frames {
         for channel in 0..channels.min(VOICE_CHANNELS) {
             let first = sample_at(
@@ -80,6 +84,7 @@ pub fn render(
     voice.adpcm.history = [walk.cursor.h1, walk.cursor.h2];
     voice.adpcm.buffer = walk.cursor.buffer;
     voice.adpcm.at = walk.cursor.at;
+    adpcm_reads.finish_capture();
     Ok(())
 }
 
