@@ -1,0 +1,42 @@
+use std::fmt;
+
+/// Why a guest program was not emitted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    /// NVN2 control header is not a native Ampere program.
+    Control,
+    /// Code length, header, or EXIT does not describe a captured body.
+    Code,
+    /// The shader header is not a vertex stage.
+    NotVertex,
+    /// Opcode `opcode` at captured instruction `index` is outside this slice.
+    Opcode { index: usize, opcode: u32 },
+    /// A supported opcode uses a mode this slice does not emit.
+    Mode { index: usize },
+    /// A read of `register` at instruction `index` has no prior write.
+    Register { index: usize, register: u8 },
+    /// Attribute byte `address` is not a vertex input or output of this slice.
+    Attribute { index: usize, address: u16 },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Control => write!(f, "native Ampere control header"),
+            Self::Code => write!(f, "vertex code span or missing unconditional EXIT"),
+            Self::NotVertex => write!(f, "shader header is not a vertex stage"),
+            Self::Opcode { index, opcode } => {
+                write!(f, "unsupported opcode {opcode:#05x} at instruction {index}")
+            }
+            Self::Mode { index } => write!(f, "unsupported instruction mode at {index}"),
+            Self::Register { index, register } => {
+                write!(f, "unwritten R{register} at instruction {index}")
+            }
+            Self::Attribute { index, address } => {
+                write!(f, "attribute {address:#x} at instruction {index}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
