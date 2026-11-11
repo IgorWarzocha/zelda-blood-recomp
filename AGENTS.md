@@ -5,8 +5,10 @@ serves that goal; local correctness or benchmark wins are not game acceptance.
 
 - Do not add temporary convenience workarounds or comments excusing unfinished
   implementation. Weed them out during ordinary work, not a repository-wide sweep:
-  when you encounter one, fix the owning implementation and remove the workaround
-  and its rationale together. Do not merely delete the comment or bypass a guard.
+  encountering a workaround or a comment defending one is an immediate action,
+  not a TODO or report for later. Check its necessity briefly, then fix the owning
+  implementation and remove the unnecessary workaround and its rationale in the
+  same work session. Do not merely delete the comment or bypass a guard.
 - Retain a workaround only for a concrete recompilation/emulation requirement or
   hardware/API/driver limitation, such as a guest shading feature the host GPU
   cannot express directly. Name that constraint and preserve guest semantics.
