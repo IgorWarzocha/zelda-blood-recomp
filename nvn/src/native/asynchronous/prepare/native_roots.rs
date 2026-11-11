@@ -107,16 +107,37 @@ impl Runtime {
                         bank: indexed.bank,
                         byte: u32::try_from(byte).map_err(|_| Error::Argument)?,
                         access: indexed.access,
+                        path: indexed.path,
                     });
                     byte = byte
                         .checked_add(u64::from(indexed.stride))
                         .ok_or(Error::Argument)?;
                 }
             }
-            roots.sort_unstable_by_key(|root| (root.bank, root.byte, root.access));
-            roots.dedup_by_key(|root| (root.bank, root.byte, root.access));
+            roots.sort_unstable_by_key(|root| {
+                (
+                    root.bank,
+                    root.byte,
+                    root.access,
+                    root.path.depth,
+                    root.path.offsets,
+                )
+            });
+            roots.dedup_by_key(|root| {
+                (
+                    root.bank,
+                    root.byte,
+                    root.access,
+                    root.path.depth,
+                    root.path.offsets,
+                )
+            });
             for root in &roots {
-                let Some((pointer, declared)) = self.native_root_pointer(
+                let depth = usize::from(root.path.depth);
+                let Some(offsets) = root.path.offsets.get(..depth) else {
+                    return Err(Error::Argument.context("native pointer path depth"));
+                };
+                let Some((mut pointer, mut declared)) = self.native_root_pointer(
                     source,
                     analysis.program,
                     root,
@@ -127,58 +148,74 @@ impl Runtime {
                 else {
                     continue;
                 };
-                if pointer == 0 {
-                    continue;
-                }
-                let known = declared.or_else(|| {
-                    uniforms[stage]
-                        .iter()
-                        .chain(&storage[stage])
-                        .copied()
-                        .filter(|range| {
-                            pointer >= range.address
-                                && pointer
-                                    .checked_sub(range.address)
-                                    .is_some_and(|offset| offset < range.size)
-                        })
-                        .min_by_key(|range| range.size)
-                });
-                let (range, declared) = if let Some(range) = known {
-                    let offset = pointer - range.address;
-                    (
-                        Range {
-                            address: pointer,
-                            size: range.size - offset,
-                        },
-                        true,
-                    )
-                } else {
-                    let Ok(span) = self.gpu_contiguous(pointer) else {
-                        continue;
+                for hop in 0..=depth {
+                    if pointer == 0 {
+                        break;
+                    }
+                    let known = declared.take().or_else(|| {
+                        uniforms[stage]
+                            .iter()
+                            .chain(&storage[stage])
+                            .copied()
+                            .filter(|range| {
+                                pointer >= range.address
+                                    && pointer
+                                        .checked_sub(range.address)
+                                        .is_some_and(|offset| offset < range.size)
+                            })
+                            .min_by_key(|range| range.size)
+                    });
+                    let (range, declared) = if let Some(range) = known {
+                        let offset = pointer - range.address;
+                        (
+                            Range {
+                                address: pointer,
+                                size: range.size - offset,
+                            },
+                            true,
+                        )
+                    } else {
+                        let Ok(span) = self.gpu_contiguous(pointer) else {
+                            break;
+                        };
+                        (
+                            Range {
+                                address: pointer,
+                                size: span.size,
+                            },
+                            false,
+                        )
                     };
-                    (
-                        Range {
-                            address: pointer,
-                            size: span.size,
+                    let Ok(pool) = self.gpu_pool(range.address) else {
+                        break;
+                    };
+                    let cpu = pool.cpu_base.is_some() && pool.flags & 0x309 == 0;
+                    if cpu {
+                        ranges.push(range);
+                    }
+                    captured.push(NativeRoot {
+                        program: serial,
+                        stage,
+                        range,
+                        access: if hop == depth {
+                            root.access
+                        } else {
+                            n::ACCESS_READ
                         },
-                        false,
-                    )
-                };
-                let Ok(pool) = self.gpu_pool(range.address) else {
-                    continue;
-                };
-                let cpu = pool.cpu_base.is_some() && pool.flags & 0x309 == 0;
-                if cpu {
-                    ranges.push(range);
+                        captured_cpu: cpu,
+                        declared,
+                    });
+                    let Some(&offset) = offsets.get(hop) else {
+                        break;
+                    };
+                    let Some(address) = pointer.checked_add_signed(i64::from(offset)) else {
+                        break;
+                    };
+                    let Some(next) = self.native_pointer_word(range, address)? else {
+                        break;
+                    };
+                    pointer = next;
                 }
-                captured.push(NativeRoot {
-                    program: serial,
-                    stage,
-                    range,
-                    access: root.access,
-                    captured_cpu: cpu,
-                    declared,
-                });
             }
         }
         Ok(())
@@ -252,38 +289,54 @@ impl Runtime {
             17 if stage != 2 => Ok(pair(&inputs.roots[stage][0]).map(|pointer| (pointer, None))),
             3..=17 => {
                 let range = uniforms[usize::from(root.bank) - 3];
-                if range.address == 0 || u64::from(root.byte) + 8 > range.size {
-                    return Ok(None);
-                }
-                let Ok(pool) = self.gpu_pool(range.address) else {
-                    return Ok(None);
-                };
-                let Some(base) = pool.cpu_base.filter(|_| pool.flags & 0x309 == 0) else {
-                    return Ok(None);
-                };
                 let pointer_address = range
                     .address
                     .checked_add(u64::from(root.byte))
                     .ok_or(Error::Argument)?;
-                let Ok(spans) = self.gpu_spans(pointer_address, 8) else {
-                    return Ok(None);
-                };
-                if self.previous_span_epoch(&spans)?.is_some() {
-                    static REPORTED: std::sync::Once = std::sync::Once::new();
-                    REPORTED.call_once(|| eprintln!("nvn: native pointer-table candidate has unpublished GPU ownership; CPU bytes cannot identify its device pointer, unresolved executed accesses retain the native fault guard"));
-                    return Ok(None);
-                }
-                let address = base
-                    .checked_add(range.address - pool.base)
-                    .and_then(|address| address.checked_add(u64::from(root.byte)))
-                    .ok_or(Error::Argument)?;
-                let bytes = match self.read(address, 8) {
-                    Ok(bytes) => bytes,
-                    Err(_) => return Ok(None),
-                };
-                Ok(Some((u64::from_le_bytes(bytes.try_into().unwrap()), None)))
+                Ok(self
+                    .native_pointer_word(range, pointer_address)?
+                    .map(|pointer| (pointer, None)))
             }
             _ => Ok(None),
         }
+    }
+
+    fn native_pointer_word(&self, range: Range, address: u64) -> Result<Option<u64>, Error> {
+        if range.address == 0
+            || address < range.address
+            || address
+                .checked_sub(range.address)
+                .and_then(|offset| offset.checked_add(8))
+                .is_none_or(|end| end > range.size)
+        {
+            return Ok(None);
+        }
+        let Ok(pool) = self.gpu_pool(address) else {
+            return Ok(None);
+        };
+        let Some(base) = pool.cpu_base.filter(|_| pool.flags & 0x309 == 0) else {
+            return Ok(None);
+        };
+        let Ok(spans) = self.gpu_spans(address, 8) else {
+            return Ok(None);
+        };
+        if self.previous_span_epoch(&spans)?.is_some() {
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| eprintln!("nvn: native pointer-table candidate has unpublished GPU ownership; CPU bytes cannot identify its device pointer, unresolved executed accesses retain the native fault guard"));
+            return Ok(None);
+        }
+        let cpu_address = base
+            .checked_add(address - pool.base)
+            .ok_or(Error::Argument)?;
+        let bytes = match self.read(cpu_address, 8) {
+            Ok(bytes) => bytes,
+            Err(_) => return Ok(None),
+        };
+        if !self.gpu_pool(address).is_ok_and(|current| {
+            current.serial == pool.serial && current.generation == pool.generation
+        }) {
+            return Ok(None);
+        }
+        Ok(Some(u64::from_le_bytes(bytes.try_into().unwrap())))
     }
 }
