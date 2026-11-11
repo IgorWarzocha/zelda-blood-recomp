@@ -2,4 +2,5 @@
 - Admit original pointer roots when the queue packet captures their exact extent and CPU generation. Runtime analysis cannot justify reading later CPU arenas or mapping all guest RAM; unresolved executed addresses must retain the native fault path.
 - Root arenas contain real per-bank BDAs, sorted guest-span and typed-image maps, and a unique immutable fault ticket. Register every physical use with Vulkan ownership and retain captures through actual completion.
 - Native texture and sampler directories are independent. Deduplicate actual handles, preserve source-word lookup keys and keep missing entries faulting on executed access.
+- TXQ has no TEX dimension operand. Admit its actual registered TIC type rather than filtering reserved instruction bits as a D1 declaration; the compiler validates query modes against that type.
 - Archive preparation covers source-independent compute only. Typed live graphics and dynamic roots still require actual binding facts; preparation counts are not rendering acceptance.

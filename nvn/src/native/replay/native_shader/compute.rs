@@ -58,6 +58,7 @@ impl Executor {
                     )
                     .map_err(Error::Renderer)?;
                 self.native_pipelines.insert(key, id);
+                self.native_pipeline_counts[0] += 1;
                 eprintln!(
                     "nvn: direct Ampere compute pipeline ready id={id} source={:02x?} local={:?}; original instructions, resident resource roots",
                     shader.identity, shader.artifact.local_size

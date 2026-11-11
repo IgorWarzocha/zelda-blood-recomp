@@ -59,6 +59,7 @@ impl Executor {
                                 .install_native_compute(id, &artifact.spirv, &[], options)
                                 .map_err(Error::Renderer)?;
                             self.native_pipelines.insert(key, id);
+                            self.native_pipeline_counts[0] += 1;
                             compiled += 1;
                         }
                     }

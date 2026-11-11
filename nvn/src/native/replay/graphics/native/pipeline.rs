@@ -100,6 +100,7 @@ impl Executor {
         job.with_spec(|spec| self.gpu.install_native_graphics(id, spec, options))
             .map_err(Error::Renderer)?;
         self.native_pipelines.insert(key, id);
+        self.native_pipeline_counts[1] += 1;
         eprintln!(
             "nvn: original Ampere graphics pipeline ready id={id} stages={flags:?} mesh={mesh}; not gameplay acceptance"
         );
