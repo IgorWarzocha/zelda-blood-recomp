@@ -87,7 +87,35 @@ impl Runtime {
             let Ok(analysis) = source.analysis() else {
                 continue;
             };
-            for root in &analysis.global_roots {
+            let mut roots = analysis.global_roots.clone();
+            for indexed in &analysis.indexed_global_roots {
+                if indexed.stride == 0 || indexed.byte >= indexed.stride {
+                    return Err(Error::Argument.context("native indexed root congruence"));
+                }
+                let bytes = match indexed.bank {
+                    0 if analysis.program.stage == n::Stage::Compute => 0x800,
+                    0 => 0x1000,
+                    1 => u64::from(analysis.program.constants_bytes),
+                    17 if stage != 2 => 256,
+                    3..=17 => uniforms[stage][usize::from(indexed.bank) - 3].size,
+                    _ => 0,
+                };
+                let mut byte = u64::from(indexed.byte);
+                while byte.checked_add(8).is_some_and(|end| end <= bytes) {
+                    roots.push(n::GlobalRoot {
+                        instruction: indexed.instruction,
+                        bank: indexed.bank,
+                        byte: u32::try_from(byte).map_err(|_| Error::Argument)?,
+                        access: indexed.access,
+                    });
+                    byte = byte
+                        .checked_add(u64::from(indexed.stride))
+                        .ok_or(Error::Argument)?;
+                }
+            }
+            roots.sort_unstable_by_key(|root| (root.bank, root.byte, root.access));
+            roots.dedup_by_key(|root| (root.bank, root.byte, root.access));
+            for root in &roots {
                 let Some((pointer, declared)) = self.native_root_pointer(
                     source,
                     analysis.program,
@@ -233,6 +261,18 @@ impl Runtime {
                 let Some(base) = pool.cpu_base.filter(|_| pool.flags & 0x309 == 0) else {
                     return Ok(None);
                 };
+                let pointer_address = range
+                    .address
+                    .checked_add(u64::from(root.byte))
+                    .ok_or(Error::Argument)?;
+                let Ok(spans) = self.gpu_spans(pointer_address, 8) else {
+                    return Ok(None);
+                };
+                if self.previous_span_epoch(&spans)?.is_some() {
+                    static REPORTED: std::sync::Once = std::sync::Once::new();
+                    REPORTED.call_once(|| eprintln!("nvn: native pointer-table candidate has unpublished GPU ownership; CPU bytes cannot identify its device pointer, unresolved executed accesses retain the native fault guard"));
+                    return Ok(None);
+                }
                 let address = base
                     .checked_add(range.address - pool.base)
                     .and_then(|address| address.checked_add(u64::from(root.byte)))
