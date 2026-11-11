@@ -322,7 +322,7 @@ impl Executor {
             )?;
             let scissor = self.device_scissor(&state, targets.area)?;
             timing.mark(phase, "draw-input-audit");
-            let audit = self.audit.begin(pipeline, || format!("op=draw programs={:?} primitive={} count={} instances={} first={} base_vertex={} first_instance={} index={:?} indirect={indirect:?} area={:?} viewport={viewport:?} scissor={scissor:?} channel_mask={:#x} discard={}", state.programs, draw.primitive, draw.count, draw.instances, draw.first, draw.base_vertex, draw.first_instance, draw.index, targets.area, state.channel_mask, state.discard));
+            let audit = self.audit.begin(pipeline, || format!("op=draw programs={:?} primitive={} count={} instances={} first={} base_vertex={} first_instance={} index={:?} indirect={indirect:?} area={:?} viewport={viewport:?} scissor={scissor:?} channel_mask={:#x} discard={} color_formats={:?} depth_format={:?} stencil_format={:?} color_views={:?} sample_mask={:#x} alpha_to_coverage={} blend_words={:x?} depth_word={:#x} polygon_word={:#x}", state.programs, draw.primitive, draw.count, draw.instances, draw.first, draw.base_vertex, draw.first_instance, draw.index, targets.area, state.channel_mask, state.discard,targets.color_formats,targets.depth_format,targets.stencil_format,targets.colors.iter().map(|c|c.view).collect::<Vec<_>>(),state.sample_mask,state.alpha_to_coverage,state.blend,state.depth,state.polygon));
             self.audit.bindings(&buffers, &images);
             self.audit_images(runtime, &images);
             if self.audit.enabled() {

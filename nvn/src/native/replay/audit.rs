@@ -1,6 +1,7 @@
 //! Opt-in real replay observations. Extra GPU input reads require a separate
 //! explicit opt-in; raw byte nonzero is not proof of RGB scene content.
 mod executor;
+mod format;
 mod image_read;
 use super::Error;
 use std::collections::HashSet;
@@ -8,6 +9,10 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::Instant;
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 const LIMIT: usize = 512;
 const SAMPLE: usize = 256;
@@ -23,11 +28,30 @@ pub(super) struct Audit {
     selected: bool,
     operation: u64,
     paired_compute: Option<u64>,
+    limit: usize,
+    trigger: Option<PathBuf>,
+    triggered: AtomicBool,
 }
 
 impl Audit {
     pub(super) fn from_env() -> Result<Self, Error> {
         let after_ms = unsigned_env("ZELDA_GPU_AUDIT_AFTER_MS", 0)?;
+        let limit = unsigned_env("ZELDA_GPU_AUDIT_MAX_RECORDS", LIMIT as u64)?;
+        if !(1..=8192).contains(&limit) {
+            return Err(Error::Unsupported(
+                "GPU audit record limit must be 1..=8192".into(),
+            ));
+        }
+        let limit = limit as usize;
+        let trigger = std::env::var_os("ZELDA_GPU_AUDIT_TRIGGER").map(PathBuf::from);
+        if let Some(path) = &trigger {
+            if path
+                .try_exists()
+                .map_err(|e| Error::Unsupported(format!("GPU audit trigger: {e}")))?
+            {
+                return Err(Error::Unsupported("GPU audit trigger must not exist at startup; create it only at the actual desired scene".into()));
+            }
+        }
         let read_images = match unsigned_env("ZELDA_GPU_AUDIT_READ_IMAGES", 0)? {
             0 => false,
             1 => true,
@@ -37,9 +61,11 @@ impl Audit {
                 ));
             }
         };
-        if (read_images || after_ms != 0) && std::env::var_os("ZELDA_GPU_AUDIT_PATH").is_none() {
+        if (read_images || after_ms != 0 || trigger.is_some() || limit != LIMIT)
+            && std::env::var_os("ZELDA_GPU_AUDIT_PATH").is_none()
+        {
             return Err(Error::Unsupported(
-                "GPU audit delay/image reads require ZELDA_GPU_AUDIT_PATH".into(),
+                "GPU audit options require ZELDA_GPU_AUDIT_PATH".into(),
             ));
         }
         let file = std::env::var_os("ZELDA_GPU_AUDIT_PATH")
@@ -66,9 +92,12 @@ impl Audit {
             selected: false,
             operation: 0,
             paired_compute: None,
+            limit,
+            trigger,
+            triggered: AtomicBool::new(false),
         };
         if let Some(file) = &mut audit.file {
-            writeln!(file,"gpu-audit-v2 max_records={LIMIT} input_prefix_bytes={SAMPLE} after_ms={after_ms} read_images={read_images} timing=cpu_wall_not_gpu_timestamp output=existing_readback_only input=opt_in_bound_sampled_views_not_dynamic_access_proof paired_compute_op=attempted_dispatch_ordinal")
+            writeln!(file,"gpu-audit-v2 max_records={limit} input_prefix_bytes={SAMPLE} after_ms={after_ms} trigger={:?} read_images={read_images} timing=cpu_wall_not_gpu_timestamp output=existing_readback_only input=opt_in_bound_sampled_views_not_dynamic_access_proof paired_compute_op=attempted_dispatch_ordinal",audit.trigger)
                 .map_err(|error|Error::Unsupported(format!("GPU audit header write: {error}")))?;
         }
         Ok(audit)
@@ -79,6 +108,15 @@ impl Audit {
             && self
                 .started
                 .is_some_and(|start| start.elapsed().as_millis() >= u128::from(self.after_ms))
+            && self.trigger.as_ref().is_none_or(|path| {
+                self.triggered.load(Ordering::Relaxed)
+                    || if path.is_file() {
+                        self.triggered.store(true, Ordering::Relaxed);
+                        true
+                    } else {
+                        false
+                    }
+            })
     }
 
     fn line(&mut self, message: String) {
@@ -87,10 +125,11 @@ impl Audit {
         }
         let Some(file) = &mut self.file else { return };
         let elapsed = self.started.unwrap().elapsed().as_micros();
-        let result = if self.records == LIMIT {
+        let result = if self.records == self.limit {
             writeln!(
                 file,
-                "t_us={elapsed} TRUNCATED max_records={LIMIT}; further observations disabled"
+                "t_us={elapsed} TRUNCATED max_records={}; further observations disabled",
+                self.limit
             )
         } else {
             writeln!(
@@ -103,7 +142,7 @@ impl Audit {
         if let Err(error) = result {
             eprintln!("nvn: GPU audit write failed; trace incomplete: {error}");
             self.file = None;
-        } else if self.records > LIMIT {
+        } else if self.records > self.limit {
             self.file = None;
         }
     }
@@ -232,7 +271,8 @@ impl Audit {
         } else {
             String::new()
         };
-        self.line(format!("texture-output pipeline={} serial={serial} gpu={gpu} vk_format={format:?} extent={extent:?} level={level} layer={layer} aspect={aspect} bytes={} raw_nonzero={nonzero} raw_min={min:?} raw_max={max:?} readback_us={:?} stats_us={}{}", self.pipeline, bytes.len(), start.map(|s| stats_start.duration_since(s).as_micros()), stats_start.elapsed().as_micros(), rgb));
+        let float = format::sample_stats(format, bytes);
+        self.line(format!("texture-output pipeline={} serial={serial} gpu={gpu} vk_format={format:?} extent={extent:?} level={level} layer={layer} aspect={aspect} bytes={} raw_nonzero={nonzero} raw_min={min:?} raw_max={max:?} readback_us={:?} stats_us={}{}{}", self.pipeline, bytes.len(), start.map(|s| stats_start.duration_since(s).as_micros()), stats_start.elapsed().as_micros(), rgb,float));
     }
 }
 
