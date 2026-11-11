@@ -116,6 +116,13 @@ impl Executor {
                 .textures
                 .get(&serial)
                 .is_some_and(|t| t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty()));
+        // Exact PR77 experiment, independent of the existing Resident path.
+        let gpu_rendered = self.textures.get(&serial).is_some_and(|t| {
+            t.shadow
+                .lock()
+                .map(|canonical| canonical.gpu_rendered)
+                .unwrap_or(false)
+        });
         if baseline_needed && resident_dirty {
             return Err(Error::Unsupported(
                 "dirty native image has no canonical conflict baseline".into(),
@@ -126,13 +133,13 @@ impl Executor {
             self.materialize_buffer_address(runtime, texture.storage, geometry.size)?;
         }
         timing.advance("source-proof");
-        let source = if resident_dirty {
+        let source = if resident_dirty || gpu_rendered {
             source::Prepared::default()
         } else {
             self.prepare_texture_source(runtime, serial, geometry.size)?
         };
         timing.advance("canonical-read");
-        let bytes = if resident_dirty || source.reuse {
+        let bytes = if resident_dirty || gpu_rendered || source.reuse {
             None
         } else {
             Some(runtime.gpu_read(
@@ -246,7 +253,11 @@ impl Executor {
         if let Some(bytes) = bytes {
             self.upload_texture_storage(serial, id, desc, geometry, extent, info, astc, bytes)?;
         }
-        if !overwrite && (storage || attachment) && self.textures[&serial].canonical_bytes == 0 {
+        if !overwrite
+            && !gpu_rendered
+            && (storage || attachment)
+            && self.textures[&serial].canonical_bytes == 0
+        {
             let bytes = runtime.gpu_read(
                 texture.storage,
                 usize::try_from(geometry.size).map_err(|_| Error::Argument)?,

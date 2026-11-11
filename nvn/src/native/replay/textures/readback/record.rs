@@ -66,6 +66,12 @@ impl Executor {
         self.promote_volume_owner(runtime, serial)?;
         if let Some(texture) = self.textures.get_mut(&serial) {
             texture.source = None;
+            // PR77 trial: preserve the proposed write-to-publish flag behavior.
+            if let Ok(mut canonical) = texture.shadow.lock() {
+                canonical.gpu_rendered = true;
+            }
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| eprintln!("nvn: EXPERIMENT PR77 gpu_rendered upload suppression active; unversioned older-completion and CPU/alias risks retained for actual-game comparison"));
         }
         if let Some(resident) = self
             .textures
