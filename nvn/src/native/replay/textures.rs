@@ -132,7 +132,15 @@ impl Executor {
             self.prepare_texture_source(runtime, serial, geometry.size)?
         };
         timing.advance("canonical-read");
-        let bytes = if resident_dirty || source.reuse {
+        // A deferred or in-flight 3D write owns the GPU image. Re-reading the
+        // stale canonical bytes would upload over slices that are not CPU-visible yet.
+        let volume_gpu_owned = desc.target == 2
+            && (self.deferred_volume_writes.contains_key(&serial)
+                || self
+                    .textures
+                    .get(&serial)
+                    .is_some_and(|texture| texture.progress.pending()));
+        let bytes = if resident_dirty || source.reuse || volume_gpu_owned {
             None
         } else {
             Some(runtime.gpu_read(

@@ -87,7 +87,64 @@ impl Executor {
             // history advances only when that readback actually commits.
             return Ok(());
         }
+        // A non-resident 3D target (fog / volume) otherwise canonicalizes inside
+        // the draw: texture_writebacks host-waits, and the tiled copy reads the
+        // whole mip. Slice-by-slice setup then fences the device once per slice.
+        // Keep those writes on the GPU and copy the volume once at submission.
+        if runtime.replay_recording
+            && runtime
+                .textures
+                .get(&serial)
+                .is_some_and(|texture| texture.desc.target == 2)
+        {
+            self.note_deferred_volume_write(serial, writes);
+            return Ok(());
+        }
         self.texture_writebacks(runtime, serial, writes)
+    }
+
+    fn note_deferred_volume_write(&mut self, serial: u64, writes: &[AttachedTexture]) {
+        static REPORTED: std::sync::Once = std::sync::Once::new();
+        REPORTED.call_once(|| {
+            eprintln!(
+                "nvn: 3D image writes stay GPU-owned until prefix submission; one canonical volume copy, no per-slice host fence"
+            );
+        });
+        let pending = self.deferred_volume_writes.entry(serial).or_default();
+        for &attached in writes {
+            if !pending.contains(&attached) {
+                pending.push(attached);
+            }
+        }
+    }
+
+    pub(in crate::native) fn queue_deferred_volume_writes(
+        &mut self,
+        runtime: &Runtime,
+    ) -> Result<(), Error> {
+        if self.deferred_volume_writes.is_empty() {
+            return Ok(());
+        }
+        let pending = std::mem::take(&mut self.deferred_volume_writes);
+        let mut failed = Vec::new();
+        let mut rest = pending.into_iter();
+        let mut error = None;
+        while let Some((serial, writes)) = rest.next() {
+            match self.queue_texture_writeback(runtime, serial, &writes) {
+                Ok(task) => self.recorded_image_writebacks.push(task),
+                Err(found) => {
+                    failed.push((serial, writes));
+                    failed.extend(rest);
+                    error = Some(found);
+                    break;
+                }
+            }
+        }
+        if let Some(error) = error {
+            self.deferred_volume_writes.extend(failed);
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(in crate::native::replay::textures) fn texture_writebacks(
@@ -109,7 +166,7 @@ impl Executor {
         timing.advance("record-snapshot");
         let task = self.queue_texture_writeback(runtime, serial, writes)?;
         timing.advance("submit-snapshot");
-        self.finish_replay_recording()?;
+        self.finish_replay_recording(runtime)?;
         let task = task.bind(self.gpu.submitted_batch().ok_or(Error::Argument)?)?;
         timing.advance("physical-completion");
         let completed = self

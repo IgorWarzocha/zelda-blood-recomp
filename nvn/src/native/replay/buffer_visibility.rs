@@ -46,7 +46,11 @@ impl Executor {
     }
 
     /// All driver submission/binding happens in the owned loan, never State.
-    pub(in crate::native) fn finish_replay_recording(&mut self) -> Result<(), Error> {
+    pub(in crate::native) fn finish_replay_recording(
+        &mut self,
+        runtime: &Runtime,
+    ) -> Result<(), Error> {
+        self.queue_deferred_volume_writes(runtime)?;
         self.gpu.flush_recorded().map_err(Error::Renderer)?;
         if let Some(recorded) = self.gpu.take_recorded_counters() {
             let batch = self.gpu.submitted_batch().ok_or(Error::Argument)?;
@@ -125,7 +129,7 @@ impl Executor {
         include_device_only: bool,
     ) -> Result<(), Error> {
         self.record_canonical_release(runtime, include_device_only)?;
-        self.finish_replay_recording()?;
+        self.finish_replay_recording(runtime)?;
         if let Some(token) = self.gpu.submitted() {
             let completed = self.gpu.wait_submitted(token).map_err(Error::Renderer)?;
             self.validate_storage_faults(runtime, &completed)?;
