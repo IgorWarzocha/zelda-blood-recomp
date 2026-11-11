@@ -31,6 +31,7 @@ mod storage_fault;
 mod texels;
 pub(super) mod textures;
 mod transfer;
+mod world_preparation;
 pub use benchmark::{CapturedPreparation, prepare_captured_pipelines};
 pub use progress::ReplayProgress;
 
@@ -115,13 +116,14 @@ impl Runtime {
         extensions: &[&str],
         create_surface: impl FnOnce(u64) -> u64,
     ) -> Result<(), Error> {
-        self.open_renderer_preparing_on(
+        self.open_renderer_configured_on(
             translator,
             cache,
             extensions,
             create_surface,
             || Ok(None),
             |_| Ok(()),
+            false,
         )
     }
 
@@ -138,6 +140,30 @@ impl Runtime {
         prepare_sources: impl FnOnce(
             &mut dyn FnMut(usize, usize) -> Result<(), Error>,
         ) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.open_renderer_configured_on(
+            translator,
+            cache,
+            extensions,
+            create_surface,
+            window,
+            prepare_sources,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_renderer_configured_on(
+        &mut self,
+        translator: &Path,
+        cache: &Path,
+        extensions: &[&str],
+        create_surface: impl FnOnce(u64) -> u64,
+        window: impl FnMut() -> Result<Option<[u32; 2]>, Error> + Send + 'static,
+        prepare_sources: impl FnOnce(
+            &mut dyn FnMut(usize, usize) -> Result<(), Error>,
+        ) -> Result<(), Error>,
+        prepare_archives: bool,
     ) -> Result<(), Error> {
         if self.renderer.is_some() {
             return Err(Error::Argument);
@@ -165,6 +191,7 @@ impl Runtime {
             self.texture_owners.clone(),
             Box::new(window),
             prepare_sources,
+            prepare_archives,
         )?);
         Ok(())
     }
@@ -214,6 +241,7 @@ impl Executor {
         prepare_sources: impl FnOnce(
             &mut dyn FnMut(usize, usize) -> Result<(), Error>,
         ) -> Result<(), Error>,
+        prepare_archives: bool,
     ) -> Result<Self, Error> {
         let preparation_started = std::time::Instant::now();
         let capture_only = std::env::var("ZELDA_SHADER_CAPTURE_MIGRATION").as_deref() == Ok("1");
@@ -223,7 +251,7 @@ impl Executor {
             );
         } else {
             eprintln!(
-                "nvn: pipeline preparation PREPARING; discovering sources and validating all known dependencies and graphics recipes"
+                "nvn: pipeline preparation PREPARING; discovering archive programs and validating static eligibility, known dependencies and graphics recipes"
             );
         }
         let mut screen = preparation::Screen::new(window, capture_only);
@@ -344,6 +372,13 @@ impl Executor {
             .map_err(Error::Renderer)?;
         executor.preparation_progress("NATIVE HELPERS", 1, 1)?;
         executor.prepare_compute(prepared)?;
+        if prepare_archives {
+            executor.prepare_archive_native(&cache.join("native-source"))?;
+        } else {
+            eprintln!(
+                "nvn: archive native preparation not requested by captured-only renderer entry; whole-world coverage not claimed"
+            );
+        }
         executor.prepare_graphics_recipes()?;
         executor.shaders.finish_preparation();
         let count = executor.installed.len() + executor.graphics_pipelines.len();
@@ -357,7 +392,7 @@ impl Executor {
             executor.preparation_progress("CAPTURE ACTIVE", count, count)?;
         } else {
             eprintln!(
-                "nvn: pipeline preparation READY compute={} graphics={} elapsed_ms={}; all known recipes retained; first-ever uncaptured state is not covered",
+                "nvn: pipeline preparation READY compute={} graphics={} elapsed_ms={}; admitted static compute and known native recipes retained; unresolved binding/material/pass specializations remain live, not whole-world PSO completeness",
                 executor.installed.len(),
                 executor.graphics_pipelines.len(),
                 preparation_started.elapsed().as_millis()
