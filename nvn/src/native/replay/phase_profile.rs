@@ -51,6 +51,7 @@ pub(super) struct Span {
     started: Option<Instant>,
     last: Option<Instant>,
     parts: Vec<(&'static str, u128)>,
+    resource: Option<(u64, u64)>,
 }
 
 impl Span {
@@ -66,7 +67,12 @@ impl Span {
             started,
             last: started,
             parts: Vec::new(),
+            resource: None,
         }
+    }
+
+    pub(super) fn resource(&mut self, serial: u64, bytes: u64) {
+        self.resource = Some((serial, bytes));
     }
 
     pub(super) fn advance(&mut self, phase: &'static str) {
@@ -110,10 +116,11 @@ impl Drop for Span {
             .unwrap_or_default()
             .as_nanos();
         eprintln!(
-            "nvn.replay_cpu sample={} kind={} total_us={total_us} elapsed_ms={} wall_ns={wall_ns} phases_us={phases}",
+            "nvn.replay_cpu sample={} kind={} total_us={total_us} elapsed_ms={} wall_ns={wall_ns} resource={:?} phases_us={phases}",
             sample + 1,
             self.kind,
-            capture.started.elapsed().as_millis()
+            capture.started.elapsed().as_millis(),
+            self.resource
         );
     }
 }

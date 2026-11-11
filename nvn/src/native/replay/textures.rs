@@ -59,6 +59,7 @@ impl Executor {
             info.format
         };
         let geometry = layout::layout(&desc).map_err(texture_error)?;
+        timing.resource(serial, geometry.size);
         timing.advance("alias-residency");
         self.prepare_texture_residency(runtime, serial, geometry.size)?;
         timing.advance("cpu-owner-refresh");
