@@ -12,6 +12,21 @@ use super::{GameRenderer, graphics::ComputePipelinePreparation, pipeline::Progra
 use crate::Error;
 
 impl GameRenderer {
+    /// Reuse the existing workers' native caches across bounded source batches.
+    /// No source module or queued compilation survives a joined batch.
+    pub fn begin_pipeline_preparation(&mut self) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        self.logical.pipeline_cache.begin_preparation()
+    }
+
+    pub fn finish_pipeline_preparation(&mut self) {
+        self.logical
+            .pipeline_cache
+            .finish_preparation(&self.logical.device);
+    }
+
     /// Select a bounded compiler count for captured-workload comparisons. The
     /// normal game defaults to eight; this changes no recipes or shader facts.
     pub fn set_preparation_workers(&mut self, workers: usize) -> Result<(), Error> {
@@ -149,8 +164,9 @@ pub(super) fn run<T: Send>(
                         break;
                     }
                 }
-                // CompilerCache merges into the persistent cache and is
-                // destroyed here, after its last compilation actually ends.
+                // Return the exclusively used cache to the preparation session,
+                // or merge/destroy it immediately outside a session. A session
+                // retains native caches, never source modules or pending jobs.
             });
             match handle {
                 Ok(handle) => handles.push(handle),

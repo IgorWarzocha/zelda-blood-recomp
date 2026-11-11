@@ -371,16 +371,24 @@ impl Executor {
             .prepare_builtin_pipelines()
             .map_err(Error::Renderer)?;
         executor.preparation_progress("NATIVE HELPERS", 1, 1)?;
-        executor.prepare_compute(prepared)?;
-        if prepare_archives {
-            executor.prepare_archive_native(&cache.join("native-source"))?;
-        } else {
-            eprintln!(
-                "nvn: archive native preparation not requested by captured-only renderer entry; whole-world coverage not claimed"
-            );
-        }
-        executor.prepare_graphics_recipes()?;
+        executor
+            .gpu
+            .begin_pipeline_preparation()
+            .map_err(Error::Renderer)?;
+        let preparation = (|| {
+            executor.prepare_compute(prepared)?;
+            if prepare_archives {
+                executor.prepare_archive_native(&cache.join("native-source"))?;
+            } else {
+                eprintln!(
+                    "nvn: archive native preparation not requested by captured-only renderer entry; whole-world coverage not claimed"
+                );
+            }
+            executor.prepare_graphics_recipes()
+        })();
         executor.shaders.finish_preparation();
+        executor.gpu.finish_pipeline_preparation();
+        preparation?;
         let count = executor.installed.len() + executor.graphics_pipelines.len();
         if capture_only {
             eprintln!(

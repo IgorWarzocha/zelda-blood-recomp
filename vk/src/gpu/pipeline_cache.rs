@@ -21,16 +21,24 @@ struct State {
     generation: u64,
 }
 
+#[derive(Default)]
+struct Preparation {
+    seed: Option<Arc<Vec<u8>>>,
+    available: Vec<PipelineCache>,
+    created: usize,
+}
+
 pub(super) struct PipelineCache {
     state: Arc<Mutex<State>>,
     progress: progress::Progress,
     worker: Mutex<Option<(mpsc::Sender<()>, JoinHandle<()>)>>,
+    preparation: Mutex<Option<Preparation>>,
 }
 
 /// One compiler worker owns this cache exclusively. Its seed is a snapshot of
 /// the persistent cache; only the final merge takes the shared host lock.
 pub(super) struct CompilerCache<'a> {
-    cache: PipelineCache,
+    cache: Option<PipelineCache>,
     target: &'a PipelineCache,
     device: &'a ash::Device,
 }
@@ -38,19 +46,33 @@ pub(super) struct CompilerCache<'a> {
 impl std::ops::Deref for CompilerCache<'_> {
     type Target = PipelineCache;
     fn deref(&self) -> &PipelineCache {
-        &self.cache
+        self.cache.as_ref().expect("live compiler cache lease")
     }
 }
 
 impl Drop for CompilerCache<'_> {
     fn drop(&mut self) {
-        let source = self.cache.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut target = self.target.state.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = self.cache.take().expect("live compiler cache lease");
+        let mut preparation = self
+            .target
+            .preparation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(preparation) = preparation.as_mut() {
+            preparation.available.push(cache);
+            return;
+        }
+        drop(preparation);
+        self.target.merge_compiler(self.device, cache);
+    }
+}
+
+impl PipelineCache {
+    fn merge_compiler(&self, device: &ash::Device, cache: PipelineCache) {
+        let source = cache.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut target = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if source.generation != 0 && target.handle != vk::PipelineCache::null() {
-            match unsafe {
-                self.device
-                    .merge_pipeline_caches(target.handle, &[source.handle])
-            } {
+            match unsafe { device.merge_pipeline_caches(target.handle, &[source.handle]) } {
                 Ok(()) => target.generation += source.generation,
                 Err(error) => eprintln!(
                     "vk.pipeline_cache compiler merge failed={error:?}; compiled pipelines remain valid, driver data not persisted"
@@ -59,20 +81,58 @@ impl Drop for CompilerCache<'_> {
         }
         // No creation/snapshot can still access the worker's cache at this
         // point. Queue execution retains pipelines, not their compiler cache.
-        unsafe { self.device.destroy_pipeline_cache(source.handle, None) };
+        unsafe { device.destroy_pipeline_cache(source.handle, None) };
     }
-}
 
-impl PipelineCache {
-    pub(super) fn compiler_seed(&self, device: &ash::Device) -> Result<Vec<u8>, crate::Error> {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.handle == vk::PipelineCache::null() {
-            return Ok(Vec::new());
+    pub(super) fn begin_preparation(&self) -> Result<(), crate::Error> {
+        let mut preparation = self.preparation.lock().unwrap_or_else(|e| e.into_inner());
+        if preparation.is_some() {
+            return Err(crate::Error::Phase);
         }
-        unsafe { device.get_pipeline_cache_data(state.handle) }.map_err(|error| {
-            eprintln!("vk.pipeline_cache compiler seed failed={error:?}");
-            crate::Error::Pipeline
-        })
+        *preparation = Some(Preparation::default());
+        Ok(())
+    }
+
+    /// Call only after joined scheduling batches. Source modules can be dropped
+    /// between batches without repeatedly loading/merging the full driver seed.
+    pub(super) fn finish_preparation(&self, device: &ash::Device) {
+        let preparation = self
+            .preparation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(preparation) = preparation {
+            debug_assert_eq!(preparation.created, preparation.available.len());
+            eprintln!(
+                "vk.pipeline_cache preparation finish retained_worker_caches={} seed_bytes={}; merge and release before interactive replay",
+                preparation.available.len(),
+                preparation.seed.as_ref().map_or(0, |s| s.len())
+            );
+            for cache in preparation.available {
+                self.merge_compiler(device, cache);
+            }
+        }
+    }
+
+    pub(super) fn compiler_seed(&self, device: &ash::Device) -> Result<Arc<Vec<u8>>, crate::Error> {
+        let mut preparation = self.preparation.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(seed) = preparation.as_ref().and_then(|p| p.seed.as_ref()) {
+            return Ok(seed.clone());
+        }
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let bytes = if state.handle == vk::PipelineCache::null() {
+            Vec::new()
+        } else {
+            unsafe { device.get_pipeline_cache_data(state.handle) }.map_err(|error| {
+                eprintln!("vk.pipeline_cache compiler seed failed={error:?}");
+                crate::Error::Pipeline
+            })?
+        };
+        let seed = Arc::new(bytes);
+        if let Some(preparation) = preparation.as_mut() {
+            preparation.seed = Some(seed.clone());
+        }
+        Ok(seed)
     }
 
     pub(super) fn compiler<'a>(
@@ -80,6 +140,19 @@ impl PipelineCache {
         device: &'a ash::Device,
         seed: &[u8],
     ) -> Result<CompilerCache<'a>, crate::Error> {
+        if let Some(cache) = self
+            .preparation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .and_then(|p| p.available.pop())
+        {
+            return Ok(CompilerCache {
+                cache: Some(cache),
+                target: self,
+                device,
+            });
+        }
         let handle = unsafe {
             device.create_pipeline_cache(
                 &vk::PipelineCacheCreateInfo::default().initial_data(seed),
@@ -90,15 +163,24 @@ impl PipelineCache {
             eprintln!("vk.pipeline_cache compiler cache create failed={error:?}");
             crate::Error::Pipeline
         })?;
+        if let Some(preparation) = self
+            .preparation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            preparation.created += 1;
+        }
         Ok(CompilerCache {
-            cache: PipelineCache {
+            cache: Some(PipelineCache {
                 state: Arc::new(Mutex::new(State {
                     handle,
                     generation: 0,
                 })),
                 worker: Mutex::new(None),
                 progress: self.progress.clone(),
-            },
+                preparation: Mutex::new(None),
+            }),
             target: self,
             device,
         })
@@ -245,6 +327,7 @@ impl PipelineCache {
             state,
             progress,
             worker: Mutex::new(worker),
+            preparation: Mutex::new(None),
         }
     }
 
@@ -277,6 +360,9 @@ impl PipelineCache {
     // Logical owns the physical device; stop/join before destroying it. This
     // also covers initialization failure after Logical has been constructed.
     pub(super) fn destroy(&self, device: &ash::Device) {
+        // Also releases a cancelled/failed preparation session. Compiler workers
+        // borrow this owner and are joined before device teardown can run.
+        self.finish_preparation(device);
         if let Some((tx, worker)) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = tx.send(());
             if worker.join().is_err() {
