@@ -4,6 +4,8 @@ pub(super) struct Stage {
     pub(super) stage: shader::Stage,
     pub(super) control: Vec<u8>,
     pub(super) code: Vec<u8>,
+    /// Original NVN2 inputs, not a reverse reconstruction of portable bytes.
+    pub(super) native: Option<std::sync::Arc<shader::native::Source>>,
 }
 
 pub(super) struct Program {

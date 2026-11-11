@@ -29,6 +29,39 @@ pub(super) struct Packet {
     cpu_epoch: u64,
     ranges: Vec<Snapshot>,
     missing_storage: Vec<(crate::native::replay::Range, Error)>,
+    pub(super) native_roots: Vec<NativeRoot>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::native) struct NativeRoot {
+    pub program: u64,
+    pub stage: usize,
+    pub range: crate::native::replay::Range,
+    pub access: u32,
+    pub captured_cpu: bool,
+    pub declared: bool,
+}
+
+impl Runtime {
+    pub(in crate::native) fn queued_native_roots(
+        &self,
+        program: u64,
+        stage: usize,
+    ) -> Result<Vec<NativeRoot>, Error> {
+        let visibility = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?;
+        Ok(visibility.active.as_ref().map_or_else(Vec::new, |packet| {
+            packet
+                .native_roots
+                .iter()
+                .filter(|root| root.program == program && root.stage == stage)
+                .copied()
+                .collect()
+        }))
+    }
 }
 struct Snapshot {
     serial: u64,

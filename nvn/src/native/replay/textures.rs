@@ -4,6 +4,7 @@ mod coverage;
 pub(in crate::native) use attachment::attachment_write;
 pub(super) use cache::TextureCache;
 mod description;
+mod multisample;
 use description::{components, shape, texture_error};
 mod readback;
 pub(in crate::native) use readback::{ImageWriteback, RecordedImageWriteback};
@@ -75,8 +76,10 @@ impl Executor {
         let used_at = self.texture_cache.clock;
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let desc = texture.desc;
-        if desc.samples > 1 || desc.target == 10 {
-            return Err(Error::Unsupported("multisample/buffer texture".into()));
+        if desc.target == 10 {
+            return Err(Error::Unsupported(
+                "buffer texture requires native texel view".into(),
+            ));
         }
         let info = layout::format_info(desc.format).map_err(texture_error)?;
         let astc = (0x79..=0x94).contains(&desc.format);
@@ -205,7 +208,7 @@ impl Executor {
                 });
             }
             self.gpu
-                .create_texture(
+                .create_texture_samples(
                     id,
                     &g::TextureSpec {
                         format: backend_format,
@@ -217,6 +220,7 @@ impl Executor {
                         usage,
                         view_formats: &formats,
                     },
+                    desc.samples.max(1),
                 )
                 .map_err(Error::Renderer)?;
             let allocation_bytes = self

@@ -30,6 +30,9 @@ impl Executor {
         address: u64,
         size: u64,
     ) -> Result<Option<IndirectBuffer>, Error> {
+        if let Some(error) = runtime.captured_storage_failure(Range { address, size })? {
+            return Err(error.context("queued indirect parameter input"));
+        }
         let spans = runtime.gpu_spans(address, size)?;
         let [span] = spans.as_slice() else {
             return Ok(None);
@@ -37,7 +40,18 @@ impl Executor {
         if span.offset % 4 != 0 {
             return Ok(None);
         }
-        let (buffer, offset, _) = self.range(runtime, Range { address, size })?;
+        let mut transients = Vec::new();
+        let binding =
+            self.range_with_queued_inputs(runtime, Range { address, size }, &mut transients);
+        if !binding
+            .as_ref()
+            .is_err_and(|error| error.renderer_failure())
+        {
+            for id in transients {
+                self.gpu.destroy_buffer(id).map_err(Error::Renderer)?;
+            }
+        }
+        let (buffer, offset, _) = binding?;
         Ok(Some(IndirectBuffer { buffer, offset }))
     }
 }

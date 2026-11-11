@@ -17,11 +17,11 @@ mod memory;
 mod names;
 mod objects;
 mod present;
-mod provenance;
 mod program;
 mod program_builder;
 mod program_data;
 mod program_load;
+mod provenance;
 mod query;
 mod queue;
 mod record;
@@ -162,7 +162,6 @@ pub struct Runtime {
     texture_owners: crate::texture_lifetime::Owners,
     counter_clock: Option<(fn() -> u64, u64)>,
     virtual_pools: Arc<std::sync::RwLock<virtual_pool::Pools>>,
-    native_lowering: shader::ampere::Cache,
     asynchronous: asynchronous::Scheduler,
     frame_dump: Option<frame_dump::FrameDump>,
     canonical_completion: bool,
@@ -194,7 +193,6 @@ impl Runtime {
             live_textures: HashMap::new(),
             counter_clock: None,
             virtual_pools: Default::default(),
-            native_lowering: Default::default(),
             asynchronous: Default::default(),
             frame_dump: None,
             canonical_completion: false,

@@ -17,6 +17,11 @@ impl RecordedImageWriteback {
                     .bind_buffer_readback(ticket)
                     .map_err(Error::Renderer)?,
             ),
+            RecordedTicket::Samples(ticket) => Ticket::Samples(
+                batch
+                    .bind_buffer_readback(ticket)
+                    .map_err(Error::Renderer)?,
+            ),
         };
         Ok(Writeback {
             ticket,
@@ -29,6 +34,7 @@ impl RecordedImageWriteback {
             info: self.info,
             raw_format: self.raw_format,
             subresources: self.subresources,
+            sample_planes: self.sample_planes,
             storage: self.storage,
             serial: self.serial,
             gpu: self.gpu,
@@ -46,6 +52,7 @@ impl ImageWriteback {
         match &self.ticket {
             Ticket::Linear(ticket) => ticket.submitted(),
             Ticket::Tiled(ticket) => ticket.submitted(),
+            Ticket::Samples(ticket) => ticket.submitted(),
         }
     }
     pub(in crate::native) fn apply(
@@ -73,6 +80,64 @@ impl ImageWriteback {
         };
         let mut storage = expected.clone();
         let ticket = match &self.ticket {
+            Ticket::Samples(ticket) => {
+                ticket
+                    .with_ranges(completed, |ranges| -> Result<(), Error> {
+                        if ranges.len() != self.sample_planes.len() {
+                            return Err(Error::Argument);
+                        }
+                        let mut samples = std::collections::BTreeMap::new();
+                        for ((layer, aspect, spec), raw) in self.sample_planes.iter().zip(ranges) {
+                            samples.insert(
+                                (*layer, aspect.as_raw()),
+                                super::super::multisample::planes_to_grid(
+                                    self.description,
+                                    *spec,
+                                    raw,
+                                )?,
+                            );
+                        }
+                        for &(layer, level) in &self.subresources {
+                            if level != 0 {
+                                return Err(Error::Argument);
+                            }
+                            let bytes = if self.info.depth && self.info.stencil {
+                                let depth = samples
+                                    .remove(&(layer, v::ImageAspectFlags::DEPTH.as_raw()))
+                                    .ok_or(Error::Argument)?;
+                                let stencil = samples
+                                    .remove(&(layer, v::ImageAspectFlags::STENCIL.as_raw()))
+                                    .ok_or(Error::Argument)?;
+                                crate::native::replay::texels::join_depth_stencil(
+                                    self.info, &depth, &stencil,
+                                )?
+                            } else {
+                                let aspect = super::super::multisample::aspects(self.info)[0];
+                                let raw = samples
+                                    .remove(&(layer, aspect.as_raw()))
+                                    .ok_or(Error::Argument)?;
+                                crate::native::replay::texels::download(self.info, raw)?
+                            };
+                            let geometry = layout::level_geometry(&self.description, 0, layer)
+                                .map_err(texture_error)?;
+                            layout::retile(
+                                &self.description,
+                                0,
+                                layer,
+                                &bytes,
+                                geometry.row_bytes as usize,
+                                &mut storage,
+                            )
+                            .map_err(texture_error)?;
+                        }
+                        if !samples.is_empty() {
+                            return Err(Error::Argument);
+                        }
+                        Ok(())
+                    })
+                    .map_err(Error::Renderer)??;
+                return self.publish(runtime, &expected, storage);
+            }
             Ticket::Linear(ticket) => ticket,
             Ticket::Tiled(ticket) => {
                 timing.advance("tiled-read-and-merge");

@@ -1,0 +1,366 @@
+//! Direct original-Ampere graphics. Fixed-function state is shared with the
+//! portable path; compiler resources never pass through its reflection ABI.
+use super::super::native_shader::{self, Prepared};
+use super::{Error, Executor, Runtime, draw::Draw, shading_rate, state::Snapshot, vertex};
+use shader::native as n;
+use std::sync::Arc;
+use vk::graphics::{self as g, api as v};
+
+mod indirect;
+mod pipeline;
+mod sources;
+use pipeline::{final_selector, mesh_primitive};
+
+#[derive(Clone, Copy)]
+pub(super) struct MeshLaunch {
+    pub(super) dispatch: g::MeshDispatch,
+    /// GPU-converted {x,y,z,first}; never read back to patch stage parameters.
+    pub(super) parameters: Option<g::IndirectBuffer>,
+}
+
+struct BoundSource {
+    serial: u64,
+    source: Arc<n::Source>,
+}
+
+impl Executor {
+    pub(super) fn graphics_draw_native(
+        &mut self,
+        runtime: &Runtime,
+        state: &Snapshot,
+        draw: &Draw,
+        indirect: Option<g::IndirectBuffer>,
+        mesh: Option<MeshLaunch>,
+    ) -> Result<(), Error> {
+        let mut transients = Vec::new();
+        let result = (|| {
+            let sources = self.native_graphics_sources(runtime, state, mesh.is_some())?;
+            let targets = self.graphics_targets(runtime, state)?;
+            let mut samples = None;
+            for attached in &targets.written {
+                let texture = runtime
+                    .textures
+                    .get(&attached.serial.value())
+                    .ok_or(Error::Object(attached.serial.value()))?;
+                let count = texture.desc.samples.max(1);
+                if samples.is_some_and(|old| old != count) {
+                    return Err(Error::Unsupported(
+                        "native graphics attachments have different sample counts".into(),
+                    ));
+                }
+                samples = Some(count);
+            }
+            let samples = samples.unwrap_or(1);
+            let viewport = state.viewport.unwrap_or(crate::record::Viewport {
+                x: 0.,
+                y: 0.,
+                width: targets.area.extent.width as f32,
+                height: targets.area.extent.height as f32,
+                near: state.depth_range[0],
+                far: state.depth_range[1],
+            });
+            self.viewport_size = [viewport.width, viewport.height];
+            self.point_size = state.point_size;
+            self.graphics.mesh_initial_stage = if sources.iter().any(|bound| {
+                bound
+                    .source
+                    .info()
+                    .is_ok_and(|info| info.stage == n::Stage::Task)
+            }) {
+                6
+            } else {
+                7
+            };
+            let mut stages = Vec::new();
+            for bound in &sources {
+                let source = &bound.source;
+                let info = source.info().map_err(|error| {
+                    Error::Unsupported(format!("native graphics source: {error:?}"))
+                })?;
+                let mut spec = n::Specialization::default();
+                if info.stage == n::Stage::TessControl {
+                    spec.patch_vertices = state.patch_size;
+                }
+                if info.stage == n::Stage::TessEval {
+                    spec.patch_vertices = sources
+                        .iter()
+                        .filter_map(|bound| bound.source.info().ok())
+                        .find(|info| info.stage == n::Stage::TessControl)
+                        .map_or(state.patch_size, |info| info.max_output_vertices);
+                    return Err(Error::Unsupported(
+                        "native tessellation evaluation requires SDK domain/spacing/output state; no inferred defaults".into(),
+                    ));
+                }
+                if info.stage == n::Stage::Geometry {
+                    spec.geometry_input = Some(match draw.primitive {
+                        0 => n::GeometryInput::Points,
+                        1 | 3 => n::GeometryInput::Lines,
+                        4..=6 => n::GeometryInput::Triangles,
+                        10 | 11 => n::GeometryInput::LinesAdjacency,
+                        12 | 13 => n::GeometryInput::TrianglesAdjacency,
+                        primitive => {
+                            return Err(Error::Unsupported(format!(
+                                "native geometry input topology {primitive} requires actual preceding-stage output state"
+                            )));
+                        }
+                    });
+                }
+                if info.stage == n::Stage::Vertex {
+                    for (location, &attribute) in state.attributes.iter().enumerate() {
+                        let scalar = if attribute & 255 == 0 {
+                            n::Scalar::Float
+                        } else {
+                            native_scalar(vertex::format(attribute & 255)?.1)
+                        };
+                        for component in 0..4 {
+                            spec.inputs.push(n::Io {
+                                location: location as u32,
+                                component,
+                                scalar,
+                                flat: false,
+                                per_primitive: false,
+                            });
+                        }
+                    }
+                }
+                spec.fragment_outputs = targets
+                    .color_formats
+                    .iter()
+                    .map(|&format| native_scalar(vertex::scalar(format)))
+                    .collect();
+                stages.push(self.prepare_native_shader(
+                    runtime,
+                    bound.serial,
+                    source,
+                    spec,
+                    &mut transients,
+                )?);
+            }
+            let mut inputs = shader::Locations::default();
+            if let Some(stage) = stages
+                .iter()
+                .find(|stage| stage.artifact.stage == n::Stage::Vertex)
+            {
+                for input in &stage.artifact.interface.inputs {
+                    let slot = inputs
+                        .slots
+                        .get_mut(input.location as usize)
+                        .ok_or(Error::Argument)?;
+                    inputs.mask |= 1 << input.location;
+                    slot.scalar = portable_scalar(input.scalar);
+                    slot.comps = slot.comps.max(input.component + 1);
+                    slot.scalar_bits = 32;
+                }
+            }
+            let vertices =
+                self.graphics_vertices_inputs(runtime, state, &inputs, &mut transients, None)?;
+            let index = self.graphics_index(
+                runtime,
+                state,
+                draw.index,
+                draw.count,
+                indirect,
+                &mut transients,
+                None,
+            )?;
+            let selected = final_selector(&stages);
+            let shading = state.shading_rate.native(selected)?.0;
+            let declarations: Vec<_> = stages
+                .iter()
+                .flat_map(|stage| stage.declarations.iter().copied())
+                .collect();
+            let mut masks = [0u32; 8];
+            if let Some(fragment) = stages
+                .iter()
+                .find(|stage| stage.artifact.stage == n::Stage::Fragment)
+            {
+                for output in &fragment.artifact.interface.outputs {
+                    if let Some(mask) = masks.get_mut(output.location as usize) {
+                        *mask |= 1 << output.component;
+                    }
+                }
+                self.device_fragment_origin(&fragment.artifact.spirv)?;
+            } else if !state.discard
+                && targets
+                    .color_formats
+                    .iter()
+                    .any(|&format| format != v::Format::UNDEFINED)
+            {
+                return Err(Error::Unsupported(
+                    "native color draw without fragment program".into(),
+                ));
+            }
+            let primitive = if mesh.is_some() {
+                mesh_primitive(&stages)?
+            } else {
+                draw.primitive
+            };
+            let pipeline = self.native_graphics_pipeline(
+                state,
+                primitive,
+                &stages,
+                &declarations,
+                &targets.color_formats,
+                targets.depth_format,
+                targets.stencil_format,
+                &vertices.bindings,
+                &vertices.attributes,
+                &masks,
+                shading,
+                mesh.is_some(),
+                samples,
+            )?;
+            let mut roots = [0; n::STAGE_COUNT];
+            let mut uses = Vec::new();
+            let mut images = Vec::new();
+            let mut written = Vec::new();
+            for stage in &stages {
+                roots[stage.artifact.stage.native_index()] = stage.root;
+                uses.extend_from_slice(&stage.uses);
+                images.extend(stage.images.iter().map(|image| g::ImageBinding {
+                    binding: image.binding,
+                    element: image.element,
+                    view: image.view,
+                    sampler: image.sampler,
+                }));
+                written.extend_from_slice(&stage.written);
+                if let (Some(args), Some((buffer, offset, _))) = (indirect, stage.driver) {
+                    self.gpu
+                        .copy_buffer(args.buffer, args.offset + 16, buffer, offset + 0x644, 4)
+                        .map_err(Error::Renderer)?;
+                }
+                if let Some(parameters) = mesh.and_then(|launch| launch.parameters) {
+                    if matches!(stage.artifact.stage, n::Stage::Task | n::Stage::Mesh) {
+                        self.gpu
+                            .copy_buffer(
+                                parameters.buffer,
+                                parameters.offset + 12,
+                                stage.state,
+                                83 * 4,
+                                4,
+                            )
+                            .map_err(Error::Renderer)?;
+                    }
+                    if let Some((buffer, offset, _)) = stage.driver {
+                        self.gpu
+                            .copy_buffer(
+                                parameters.buffer,
+                                parameters.offset,
+                                buffer,
+                                offset + 0x8e0,
+                                12,
+                            )
+                            .map_err(Error::Renderer)?;
+                        if stage.artifact.stage.nvn_index() == self.graphics.mesh_initial_stage {
+                            self.gpu
+                                .copy_buffer(
+                                    parameters.buffer,
+                                    parameters.offset + 12,
+                                    buffer,
+                                    offset + 0x8f0,
+                                    4,
+                                )
+                                .map_err(Error::Renderer)?;
+                        }
+                    }
+                }
+            }
+            self.buffer_operation_aliases(
+                uses.iter()
+                    .map(|usage| (usage.buffer, usage.offset, usage.size))
+                    .chain(
+                        vertices
+                            .buffers
+                            .iter()
+                            .map(|buffer| (buffer.buffer, buffer.offset, buffer.size)),
+                    )
+                    .chain(
+                        index
+                            .iter()
+                            .map(|buffer| (buffer.buffer, buffer.offset, buffer.size)),
+                    )
+                    .chain(indirect.iter().map(|args| (args.buffer, args.offset, 20))),
+                &written,
+            )?;
+            let scissor = self.device_scissor(state, targets.area)?;
+            let shading_rate = self.graphics_shading_rate_selected(runtime, state, selected)?;
+            for &attached in &targets.written {
+                self.bindless_image_write(runtime, attached)?;
+            }
+            let packet = g::DrawPacket {
+                shading_rate,
+                pipeline,
+                buffers: &[],
+                images: &images,
+                vertices: &vertices.buffers,
+                index,
+                colors: &targets.colors,
+                depth: targets.depth,
+                area: targets.area,
+                viewport: self.device_viewport(viewport, targets.area),
+                scissor,
+                count: draw.count,
+                instances: draw.instances,
+                first: draw.first,
+                vertex_offset: draw.base_vertex,
+                first_instance: draw.first_instance,
+                indirect,
+            };
+            if let Some(launch) = mesh {
+                self.gpu
+                    .draw_mesh_native(
+                        &g::MeshPacket {
+                            graphics: packet,
+                            dispatch: launch.dispatch,
+                        },
+                        &roots,
+                        &uses,
+                    )
+                    .map_err(Error::Renderer)?;
+            } else {
+                self.gpu
+                    .draw_native(&packet, &roots, &uses)
+                    .map_err(Error::Renderer)?;
+            }
+            self.producer_native_sources = stages
+                .iter()
+                .map(|stage| (stage.artifact.stage, stage.identity))
+                .collect();
+            self.record_buffer_writes(runtime, &written)?;
+            let faults: Vec<_> = stages.iter().map(|stage| stage.fault.clone()).collect();
+            self.record_storage_fault_checks(runtime, &faults)?;
+            for stage in &stages {
+                for &attached in &stage.image_writes {
+                    self.texture_written(runtime, attached)?;
+                }
+            }
+            self.textures_written(runtime, &targets.written)?;
+            self.note_draw_recorded(mesh.is_some());
+            Ok(())
+        })();
+        if !result
+            .as_ref()
+            .is_err_and(|error: &Error| error.renderer_failure())
+        {
+            for id in transients {
+                self.gpu.destroy_buffer(id).map_err(Error::Renderer)?;
+            }
+        }
+        result
+    }
+}
+
+fn native_scalar(scalar: shader::ScalarType) -> n::Scalar {
+    match scalar {
+        shader::ScalarType::Float => n::Scalar::Float,
+        shader::ScalarType::Sint => n::Scalar::Sint,
+        shader::ScalarType::Uint => n::Scalar::Uint,
+    }
+}
+fn portable_scalar(scalar: n::Scalar) -> shader::ScalarType {
+    match scalar {
+        n::Scalar::Float => shader::ScalarType::Float,
+        n::Scalar::Sint => shader::ScalarType::Sint,
+        n::Scalar::Uint => shader::ScalarType::Uint,
+    }
+}

@@ -7,6 +7,7 @@ mod enums;
 mod interface;
 mod mesh;
 mod mesh_shaders;
+mod native;
 mod pipeline;
 mod recipes;
 mod record;
@@ -43,6 +44,16 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn native_mesh_first(&self) -> u32 {
+        self.mesh_first
+    }
+    pub(super) fn native_alpha_state(&self) -> (u32, u32) {
+        (
+            (self.snapshot.color >> 12) & 15,
+            self.snapshot.alpha_ref.to_bits(),
+        )
+    }
+
     pub(super) fn bound_programs(&self) -> [Option<u64>; 8] {
         self.snapshot.programs
     }

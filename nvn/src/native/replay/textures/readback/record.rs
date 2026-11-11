@@ -182,7 +182,18 @@ impl Executor {
             && !(0x79..=0x94).contains(&description.format)
             // Vulkan's guaranteed storage range, not a device-specific guess.
             && allocation.size <= 128 * 1024 * 1024;
-        let ticket = if native_tiled {
+        let mut sample_planes = Vec::new();
+        let ticket = if description.samples > 1 {
+            if world.is_some() {
+                return Err(Error::Unsupported(
+                    "world pixel audit requires explicit multisample plane selection".into(),
+                ));
+            }
+            let (ticket, planes) =
+                self.record_multisample_image(gpu_id, description, info, &subresources)?;
+            sample_planes = planes;
+            RecordedTicket::Samples(ticket)
+        } else if native_tiled {
             RecordedTicket::Tiled(self.record_tiled_image(
                 serial,
                 description,
@@ -211,10 +222,17 @@ impl Executor {
             info,
             raw_format,
             subresources,
+            retained_bytes: allocation.size.saturating_mul(2).max(
+                sample_planes
+                    .iter()
+                    .map(|(_, _, plane)| plane.total_bytes.saturating_mul(2))
+                    .sum::<u64>()
+                    .saturating_add(allocation.size),
+            ),
+            sample_planes,
             storage: texture.storage,
             serial,
             gpu: gpu_id,
-            retained_bytes: allocation.size.saturating_mul(2),
             world,
         })
     }

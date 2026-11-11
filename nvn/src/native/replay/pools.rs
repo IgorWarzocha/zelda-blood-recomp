@@ -370,7 +370,23 @@ impl Executor {
                     "shadow pool retired before canonical completion".into(),
                 ));
             }
-            self.gpu.destroy_buffer(pool.id).map_err(Error::Renderer)?;
+            let id = pool.id;
+            let views: Vec<_> = self
+                .native_texel_views
+                .keys()
+                .filter(|key| key.1 == id)
+                .copied()
+                .collect();
+            for key in views {
+                let view = self
+                    .native_texel_views
+                    .remove(&key)
+                    .ok_or(Error::Argument)?;
+                self.gpu
+                    .destroy_texel_buffer_view(view)
+                    .map_err(Error::Renderer)?;
+            }
+            self.gpu.destroy_buffer(id).map_err(Error::Renderer)?;
             self.pools.remove(&serial);
         }
         Ok(())

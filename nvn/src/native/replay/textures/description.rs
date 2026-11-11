@@ -6,10 +6,10 @@ pub(super) fn texture_error(error: layout::Error) -> Error {
 pub(super) fn shape(target: u32) -> Result<(v::ImageType, v::ImageViewType), Error> {
     Ok(match target {
         0 => (v::ImageType::TYPE_1D, v::ImageViewType::TYPE_1D),
-        1 | 7 => (v::ImageType::TYPE_2D, v::ImageViewType::TYPE_2D),
+        1 | 5 | 7 => (v::ImageType::TYPE_2D, v::ImageViewType::TYPE_2D),
         2 => (v::ImageType::TYPE_3D, v::ImageViewType::TYPE_3D),
         3 => (v::ImageType::TYPE_1D, v::ImageViewType::TYPE_1D_ARRAY),
-        4 => (v::ImageType::TYPE_2D, v::ImageViewType::TYPE_2D_ARRAY),
+        4 | 6 => (v::ImageType::TYPE_2D, v::ImageViewType::TYPE_2D_ARRAY),
         8 => (v::ImageType::TYPE_2D, v::ImageViewType::CUBE),
         9 => (v::ImageType::TYPE_2D, v::ImageViewType::CUBE_ARRAY),
         _ => return Err(Error::Unsupported("texture target".into())),

@@ -208,8 +208,8 @@ pub fn level_offset(d: &TexDesc, l: u32) -> Result<u64, Error> {
 }
 
 pub fn level_geometry(d: &TexDesc, l: u32, layer: u32) -> Result<LevelGeometry, Error> {
-    if d.target == 5 || d.target == 6 || d.target == 10 || d.samples > 1 {
-        return Err(Error::Unsupported("multisample or buffer detile"));
+    if d.target == 10 {
+        return Err(Error::Unsupported("buffer detile"));
     }
     let out = layout(d)?;
     if l >= d.level_count() || layer >= out.layers {

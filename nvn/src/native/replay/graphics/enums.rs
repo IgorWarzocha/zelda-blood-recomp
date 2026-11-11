@@ -13,6 +13,7 @@ pub(super) fn topology(primitive: i32) -> Result<v::PrimitiveTopology, Error> {
         11 => v::PrimitiveTopology::LINE_STRIP_WITH_ADJACENCY,
         12 => v::PrimitiveTopology::TRIANGLE_LIST_WITH_ADJACENCY,
         13 => v::PrimitiveTopology::TRIANGLE_STRIP_WITH_ADJACENCY,
+        14 => v::PrimitiveTopology::PATCH_LIST,
         _ => {
             return Err(Error::Unsupported(format!(
                 "NVN primitive {primitive} requires topology lowering"

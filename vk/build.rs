@@ -35,4 +35,20 @@ fn main() {
             );
         }
     }
+    let input = PathBuf::from("src/gpu/game/native/mesh_arguments.comp");
+    println!("cargo:rerun-if-changed={}", input.display());
+    let result = Command::new("glslangValidator")
+        .args(["-V", "--target-env", "vulkan1.3", "-Os"])
+        .arg(&input)
+        .arg("-o")
+        .arg(out.join("native-mesh-arguments.comp.spv"))
+        .output()
+        .expect("glslangValidator is required to build native mesh argument conversion");
+    assert!(
+        result.status.success(),
+        "{}: {}{}",
+        input.display(),
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
 }

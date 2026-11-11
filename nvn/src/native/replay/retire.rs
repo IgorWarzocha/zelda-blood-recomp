@@ -2,6 +2,21 @@
 use super::{Error, Executor};
 impl Executor {
     pub(in crate::native) fn retire_texture(&mut self, serial: u64) -> Result<(), Error> {
+        let texels: Vec<_> = self
+            .native_texel_views
+            .keys()
+            .filter(|key| key.0 == serial)
+            .copied()
+            .collect();
+        for key in texels {
+            let id = self
+                .native_texel_views
+                .remove(&key)
+                .ok_or(Error::Argument)?;
+            self.gpu
+                .destroy_texel_buffer_view(id)
+                .map_err(Error::Renderer)?;
+        }
         let Some(texture) = self.textures.get(&serial) else {
             return Ok(());
         };

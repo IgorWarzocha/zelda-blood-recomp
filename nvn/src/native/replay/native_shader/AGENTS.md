@@ -1,0 +1,5 @@
+- Consume immutable `shader::native::Source` and its native resource ABI. Root push order is V/TC/TE/G/F/C/T/M, not NVN binding order.
+- Admit original pointer roots when the queue packet captures their exact extent and CPU generation. Runtime analysis cannot justify reading later CPU arenas or mapping all guest RAM; unresolved executed addresses must retain the native fault path.
+- Root arenas contain real per-bank BDAs, sorted guest-span and typed-image maps, and a unique immutable fault ticket. Register every physical use with Vulkan ownership and retain captures through actual completion.
+- Native texture and sampler directories are independent. Deduplicate actual handles, preserve source-word lookup keys and keep missing entries faulting on executed access.
+- Archive preparation covers source-independent compute only. Typed live graphics and dynamic roots still require actual binding facts; preparation counts are not rendering acceptance.

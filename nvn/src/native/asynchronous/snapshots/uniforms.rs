@@ -19,6 +19,7 @@ impl Runtime {
             cpu_epoch: visibility.cpu_epoch,
             ranges: Vec::new(),
             missing_storage: Vec::new(),
+            native_roots: Vec::new(),
         };
         drop(visibility);
         let mut intervals = Vec::new();

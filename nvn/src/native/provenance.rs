@@ -20,6 +20,7 @@ pub(in crate::native) struct Command {
 pub(in crate::native) struct Producer {
     pub command: Option<Command>,
     pub compute_key: Option<shader::CacheKey>,
+    pub native_sources: Vec<(shader::native::Stage, [u8; 32])>,
     pub bound_programs: [Option<u64>; 8],
     pub epoch: Option<ReplayEpoch>,
     pub recorded: Option<vk::Recorded>,

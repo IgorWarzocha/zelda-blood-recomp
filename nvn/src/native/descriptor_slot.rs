@@ -48,6 +48,55 @@ impl Registration {
 }
 
 impl Runtime {
+    /// Registered slots in this actual pool mapping. Dynamic native handles
+    /// need a directory of real definitions, not a scan of every possible ID.
+    pub(super) fn descriptor_directory(
+        &self,
+        pool: DescriptorPoolRef,
+    ) -> Result<Vec<(u32, Value)>, Error> {
+        let size = u64::from(pool.count)
+            .checked_mul(32)
+            .ok_or(Error::Argument)?;
+        if size == 0 {
+            return Ok(Vec::new());
+        }
+        self.counter_address_dependency(pool.addr.value(), size)?;
+        let spans = self.gpu_spans(pool.addr.value(), size)?;
+        let mut out = Vec::new();
+        let mut logical = 0u64;
+        let registrations = self.descriptors.iter().collect::<Vec<_>>();
+        for span in spans {
+            let (storage, start) = span
+                .cpu_address
+                .map_or((span.serial, span.offset), |address| (0, address));
+            let end = start.checked_add(span.size).ok_or(Error::Argument)?;
+            for (key, registration) in &registrations {
+                if key.storage != storage || key.offset < start || key.offset >= end {
+                    continue;
+                }
+                if key.offset.checked_add(32).is_none_or(|limit| limit > end) {
+                    return Err(Error::Unsupported(
+                        "native descriptor slot crosses physical mappings".into(),
+                    ));
+                }
+                let byte = logical
+                    .checked_add(key.offset - start)
+                    .ok_or(Error::Argument)?;
+                if byte % 32 != 0 {
+                    return Err(Error::Argument);
+                }
+                out.push((
+                    u32::try_from(byte / 32).map_err(|_| Error::Argument)?,
+                    registration.value,
+                ));
+            }
+            logical = logical.checked_add(span.size).ok_or(Error::Argument)?;
+        }
+        out.sort_by_key(|entry| entry.0);
+        out.dedup_by_key(|entry| entry.0);
+        Ok(out)
+    }
+
     pub(super) fn descriptor_key(&self, pool: DescriptorPoolRef, index: u32) -> Result<Key, Error> {
         if pool.addr.value() % 32 != 0 || index >= pool.count {
             return Err(Error::Argument);

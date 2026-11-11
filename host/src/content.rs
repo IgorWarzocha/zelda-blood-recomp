@@ -90,7 +90,7 @@ pub fn prepare_shader_sources(
     progress(0, total)?;
     rom.mount("shader-preparation")
         .map_err(|err| failure(format!("mount: {err:?}")))?;
-    let mut discovery = shader::archive::Discovery::new(&cache.join("native-source"));
+    let mut discovery = shader::archive::Discovery::new_native(&cache.join("native-source"));
     let read = |rom: &mut fs::romfs::RomFs, path: &str, size: u64| -> Result<Vec<u8>, Error> {
         // Raw archives are streamed one at a time; this guard rejects corrupt
         // indexes, not legitimate preparation work after a time/count budget.

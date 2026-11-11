@@ -38,6 +38,12 @@ impl Executor {
                     BindStateKind::SampleMask => state.sample_mask = word as u32,
                     BindStateKind::LineWidth => state.line_width = f32::from_bits(word as u32),
                     BindStateKind::RecordingMode => return Err(Error::Argument),
+                    BindStateKind::PatchSize => {
+                        state.patch_size = u32::try_from(word).map_err(|_| Error::Argument)?;
+                        if !(1..=32).contains(&state.patch_size) {
+                            return Err(Error::Argument);
+                        }
+                    }
                     BindStateKind::Multisample => {
                         if bind.bytes[1] > 1
                             || bind.bytes[4] > 1

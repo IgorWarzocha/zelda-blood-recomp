@@ -1,7 +1,10 @@
 //! Guest-thread preparation owns records and deferred bytes before enqueue.
 use super::*;
 use crate::record::Operand;
+mod indirect;
+mod native_roots;
 mod storage;
+pub(super) use native_roots::NativeRootInputs;
 mod vertices;
 pub(super) use vertices::VertexInputs;
 
@@ -162,7 +165,16 @@ impl Runtime {
             .get(&p.queue)
             .cloned()
             .unwrap_or_default();
+        let mut native_inputs = self
+            .asynchronous
+            .native_roots
+            .get(&p.queue)
+            .cloned()
+            .unwrap_or_default();
+        let mut native_roots = Vec::new();
         for c in &p.commands {
+            indirect::capture(c, &mut fixed_ranges)?;
+            native_inputs.record(c)?;
             vertex_inputs.record(c, &mut fixed_ranges)?;
             if let Body::BindProgram(binding) = c {
                 self.capture_program_binding(&mut programs, binding)?;
@@ -189,12 +201,25 @@ impl Runtime {
                 }
             }
             self.capture_storage_consumers(c, &programs, &storage, &mut storage_ranges)?;
+            self.capture_native_roots(
+                c,
+                &programs,
+                &bindings,
+                &storage,
+                &native_inputs,
+                &mut native_roots,
+                &mut storage_ranges,
+            )?;
         }
         storage_ranges.sort_unstable_by_key(|r| (r.address, r.size));
         storage_ranges.dedup_by_key(|r| (r.address, r.size));
         fixed_ranges.sort_unstable_by_key(|r| (r.address, r.size));
         fixed_ranges.dedup_by_key(|r| (r.address, r.size));
-        let packet = self.capture_uniforms(ranges, storage_ranges, fixed_ranges)?;
+        let mut packet = self.capture_uniforms(ranges, storage_ranges, fixed_ranges)?;
+        packet.native_roots = native_roots;
+        self.asynchronous
+            .native_roots
+            .insert(p.queue, native_inputs);
         self.asynchronous.bindings.insert(p.queue, bindings);
         self.asynchronous.storage_bindings.insert(p.queue, storage);
         self.asynchronous.program_bindings.insert(p.queue, programs);

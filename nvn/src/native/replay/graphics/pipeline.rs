@@ -228,18 +228,105 @@ impl Executor {
         vertex_attributes: &[v::VertexInputAttributeDescription],
         negative_one_to_one: bool,
     ) -> Result<g::GraphicsPipelinePreparation, Error> {
-        let topology = enums::topology(primitive)?;
         let mesh = shaders
             .iter()
             .any(|s| s.shader.stage == shader::Stage::Mesh);
+        let output_masks: Vec<_> = (0..color_formats.len())
+            .map(|slot| {
+                shaders
+                    .iter()
+                    .find(|s| s.shader.stage == shader::Stage::Fragment)
+                    .filter(|s| s.shader.outputs.mask & (1 << slot) != 0)
+                    .map_or(0, |s| (s.shader.fragment_output_map >> (slot * 4)) & 15)
+            })
+            .collect();
+        let mut code: Vec<_> = shaders
+            .iter()
+            .map(|s| super::shaders::remap(&s.shader.spirv, s.binding_offset))
+            .collect::<Result<_, _>>()?;
+        if let (Some(vertex), Some(fragment)) = (
+            shaders
+                .iter()
+                .position(|s| s.shader.stage == shader::Stage::Vertex),
+            shaders
+                .iter()
+                .position(|s| s.shader.stage == shader::Stage::Fragment),
+        ) {
+            let missing =
+                super::interface::missing(shaders[vertex].shader, shaders[fragment].shader)?;
+            if missing != 0 {
+                code[vertex] = super::interface::lower(
+                    &code[vertex],
+                    missing,
+                    &shaders[fragment].shader.inputs,
+                )?;
+                eprintln!(
+                    "nvn: linked unwritten vertex attributes to native outputs: vertex={:?} fragment={:?} locations={missing:#010x}; NVN raw-word defaults (0,0,0,1.0f bits)",
+                    shaders[vertex].shader.cache_key, shaders[fragment].shader.cache_key
+                );
+            }
+        }
+        let stages: Vec<_> = shaders
+            .iter()
+            .zip(code)
+            .map(|(s, code)| g::PreparationShaderStage {
+                stage: match s.shader.stage {
+                    shader::Stage::Vertex => v::ShaderStageFlags::VERTEX,
+                    shader::Stage::Fragment => v::ShaderStageFlags::FRAGMENT,
+                    shader::Stage::Task => v::ShaderStageFlags::TASK_EXT,
+                    shader::Stage::Mesh => v::ShaderStageFlags::MESH_EXT,
+                    _ => v::ShaderStageFlags::empty(),
+                },
+                spirv: code,
+            })
+            .collect();
+        let shading_rate = state
+            .shading_rate
+            .native(super::shading_rate::shader_selected(
+                shaders.iter().map(|s| s.shader),
+            ))?
+            .0;
+        self.graphics_pipeline_state(
+            id,
+            state,
+            primitive,
+            stages,
+            declared,
+            color_formats,
+            depth_format,
+            stencil_format,
+            vertex_bindings,
+            vertex_attributes,
+            negative_one_to_one,
+            mesh,
+            &output_masks,
+            shading_rate,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn graphics_pipeline_state(
+        &self,
+        id: u64,
+        state: &Snapshot,
+        primitive: i32,
+        stages: Vec<g::PreparationShaderStage>,
+        declared: &[g::DescriptorBinding],
+        color_formats: &[v::Format],
+        depth_format: v::Format,
+        stencil_format: v::Format,
+        vertex_bindings: &[v::VertexInputBindingDescription],
+        vertex_attributes: &[v::VertexInputAttributeDescription],
+        negative_one_to_one: bool,
+        mesh: bool,
+        output_masks: &[u32],
+        shading_rate: g::ShadingRateState,
+    ) -> Result<g::GraphicsPipelinePreparation, Error> {
+        let topology = enums::topology(primitive)?;
         let mut colors = Vec::new();
         for (slot, &format) in color_formats.iter().enumerate() {
             let blend = state.blend[slot];
-            let written = shaders
-                .iter()
-                .find(|s| s.shader.stage == shader::Stage::Fragment)
-                .filter(|s| s.shader.outputs.mask & (1 << slot) != 0)
-                .map_or(0, |s| (s.shader.fragment_output_map >> (slot * 4)) & 15);
+            let written = output_masks.get(slot).copied().unwrap_or(0);
             let mask = if format == v::Format::UNDEFINED {
                 0
             } else {
@@ -304,55 +391,10 @@ impl Executor {
             line_width: state.line_width,
             provoking_vertex_last: !mesh && self.gpu.supports_provoking_last(),
         };
-        let mut code: Vec<_> = shaders
-            .iter()
-            .map(|s| super::shaders::remap(&s.shader.spirv, s.binding_offset))
-            .collect::<Result<_, _>>()?;
-        if let (Some(vertex), Some(fragment)) = (
-            shaders
-                .iter()
-                .position(|s| s.shader.stage == shader::Stage::Vertex),
-            shaders
-                .iter()
-                .position(|s| s.shader.stage == shader::Stage::Fragment),
-        ) {
-            let missing =
-                super::interface::missing(shaders[vertex].shader, shaders[fragment].shader)?;
-            if missing != 0 {
-                code[vertex] = super::interface::lower(
-                    &code[vertex],
-                    missing,
-                    &shaders[fragment].shader.inputs,
-                )?;
-                eprintln!(
-                    "nvn: linked unwritten vertex attributes to native outputs: vertex={:?} fragment={:?} locations={missing:#010x}; NVN raw-word defaults (0,0,0,1.0f bits)",
-                    shaders[vertex].shader.cache_key, shaders[fragment].shader.cache_key
-                );
-            }
-        }
-        let stages: Vec<_> = shaders
-            .iter()
-            .zip(code)
-            .map(|(s, code)| g::PreparationShaderStage {
-                stage: match s.shader.stage {
-                    shader::Stage::Vertex => v::ShaderStageFlags::VERTEX,
-                    shader::Stage::Fragment => v::ShaderStageFlags::FRAGMENT,
-                    shader::Stage::Task => v::ShaderStageFlags::TASK_EXT,
-                    shader::Stage::Mesh => v::ShaderStageFlags::MESH_EXT,
-                    _ => v::ShaderStageFlags::empty(),
-                },
-                spirv: code,
-            })
-            .collect();
         Ok(g::GraphicsPipelinePreparation {
             id,
             native_shader_parts: true,
-            shading_rate: state
-                .shading_rate
-                .native(super::shading_rate::shader_selected(
-                    shaders.iter().map(|s| s.shader),
-                ))?
-                .0,
+            shading_rate,
             sample_mask: state.sample_mask,
             alpha_to_coverage: state.alpha_to_coverage,
             negative_one_to_one,

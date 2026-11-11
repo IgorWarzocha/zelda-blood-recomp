@@ -1,0 +1,120 @@
+use super::*;
+use crate::native::replay::compute::ComputeStep;
+
+pub(in crate::native::replay) fn key(
+    artifact: &n::Artifact,
+    declarations: &[g::DescriptorBinding],
+) -> Vec<u8> {
+    let mut key = b"DIRECT-AMPERE-COMPUTE-1".to_vec();
+    key.extend_from_slice(&artifact.fingerprint);
+    key.extend_from_slice(format!("{declarations:?}").as_bytes());
+    key
+}
+
+impl Executor {
+    pub(in crate::native::replay) fn native_compute(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+        source: &n::Source,
+        groups: [u32; 3],
+        indirect: Option<g::IndirectBuffer>,
+    ) -> Result<ComputeStep, Error> {
+        let mut transients = Vec::new();
+        let result = (|| {
+            let shader = self.prepare_native_shader(
+                runtime,
+                serial,
+                source,
+                n::Specialization::default(),
+                &mut transients,
+            )?;
+            if shader.artifact.stage != n::Stage::Compute {
+                return Err(Error::Argument);
+            }
+            let key = key(&shader.artifact, &shader.declarations);
+            let id = if let Some(&id) = self.native_pipelines.get(&key) {
+                id
+            } else {
+                let id = self.id()?;
+                let caps = self.gpu.native_capabilities();
+                let options = vk::NativePipelineOptions {
+                    subgroup32: caps.subgroup32_stages & v::ShaderStageFlags::COMPUTE,
+                    patch_control_points: 0,
+                    ..Default::default()
+                };
+                eprintln!(
+                    "nvn: original Ampere compute pipeline create id={id} source={:02x?} words={} local={:?}",
+                    shader.identity,
+                    shader.artifact.spirv.len(),
+                    shader.artifact.local_size
+                );
+                self.gpu
+                    .install_native_compute(
+                        id,
+                        &shader.artifact.spirv,
+                        &shader.declarations,
+                        options,
+                    )
+                    .map_err(Error::Renderer)?;
+                self.native_pipelines.insert(key, id);
+                eprintln!(
+                    "nvn: direct Ampere compute pipeline ready id={id} source={:02x?} local={:?}; original instructions, resident resource roots",
+                    shader.identity, shader.artifact.local_size
+                );
+                id
+            };
+            if let Some((buffer, offset, _)) = shader.driver {
+                if let Some(args) = indirect {
+                    self.gpu
+                        .copy_buffer(args.buffer, args.offset, buffer, offset + 4, 12)
+                        .map_err(Error::Renderer)?;
+                } else {
+                    self.gpu
+                        .update_buffer(buffer, offset + 4, &bytes(groups))
+                        .map_err(Error::Renderer)?;
+                }
+            }
+            self.buffer_operation_aliases(
+                shader
+                    .uses
+                    .iter()
+                    .map(|u| (u.buffer, u.offset, u.size))
+                    .chain(indirect.iter().map(|a| (a.buffer, a.offset, 12))),
+                &shader.written,
+            )?;
+            let mut roots = [0; n::STAGE_COUNT];
+            roots[n::Stage::Compute.native_index()] = shader.root;
+            self.gpu
+                .dispatch_native_resources(
+                    id,
+                    groups,
+                    indirect,
+                    &roots,
+                    &shader.uses,
+                    &[],
+                    &shader.images,
+                )
+                .map_err(Error::Renderer)?;
+            self.producer_native_sources = vec![(n::Stage::Compute, shader.identity)];
+            self.record_buffer_writes(runtime, &shader.written)?;
+            self.record_storage_fault_checks(runtime, &[shader.fault])?;
+            for attached in shader.image_writes {
+                self.texture_written(runtime, attached)?;
+            }
+            if !self.reported_dispatch {
+                self.reported_dispatch = true;
+                eprintln!(
+                    "nvn: first original Ampere compute dispatch recorded; physical fault verdict gates canonical publication"
+                );
+            }
+            Ok(ComputeStep::Recorded)
+        })();
+        if !result.as_ref().is_err_and(|e: &Error| e.renderer_failure()) {
+            for id in transients {
+                self.gpu.destroy_buffer(id).map_err(Error::Renderer)?;
+            }
+        }
+        result
+    }
+}

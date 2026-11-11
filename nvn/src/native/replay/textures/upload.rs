@@ -41,6 +41,9 @@ impl Executor {
         if bytes.len() as u64 != geometry.size {
             return Err(Error::Argument);
         }
+        if desc.samples > 1 {
+            return self.upload_multisample_storage(serial, id, desc, geometry, info, bytes);
+        }
         // GPU detiling still stages the entire canonical allocation and an
         // additional scratch image. A proven all-zero whole source needs
         // neither transfer: issue an ordinary ordered native image clear.
@@ -233,7 +236,7 @@ impl Executor {
         result
     }
 
-    fn clear_zero_texture(
+    pub(in crate::native::replay::textures) fn clear_zero_texture(
         &mut self,
         serial: u64,
         image: u64,

@@ -15,11 +15,6 @@ impl Runtime {
             |"nvnCommandBufferSetTiledCacheAction"|"nvnCommandBufferSetTiledCacheTileSize"
             |"nvnCommandBufferOverrideSubtileSize"|"nvnCommandBufferSetZCullZF32CompressionEnable"
             |"nvnCommandBufferSaveZCullData"|"nvnCommandBufferRestoreZCullData"=>{},
-            "nvnCommandBufferSetPatchSize"=> {
-                if !(1..=32).contains(&(x[1] as u32)) {return Err(Error::Argument);}
-                // No patch workload can run: binding tessellation stages is
-                // rejected explicitly before pipeline construction.
-            }
             "nvnCommandBufferSetProvokingVertexMode"=> {
                 if x[1] as u32!=0 {return Err(Error::Unsupported("nondefault NVN provoking vertex mode".into()));}
                 // Mode zero is LAST, already the actual NVN raster contract.

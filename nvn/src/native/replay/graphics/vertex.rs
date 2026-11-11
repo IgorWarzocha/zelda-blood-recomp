@@ -140,6 +140,23 @@ impl Executor {
         transients: &mut Vec<u64>,
         readonly: bool,
     ) -> Result<Vertices, Error> {
+        self.graphics_vertices_inputs(
+            runtime,
+            state,
+            &shader.inputs,
+            transients,
+            readonly.then_some(shader),
+        )
+    }
+
+    pub(super) fn graphics_vertices_inputs(
+        &mut self,
+        runtime: &Runtime,
+        state: &Snapshot,
+        inputs: &shader::Locations,
+        transients: &mut Vec<u64>,
+        readonly: Option<&shader::TranslatedShader>,
+    ) -> Result<Vertices, Error> {
         let mut out = Vertices {
             bindings: Vec::new(),
             attributes: Vec::new(),
@@ -147,7 +164,7 @@ impl Executor {
         };
         let mut fixed = None;
         for location in 0..32 {
-            if shader.inputs.mask & (1 << location) == 0 {
+            if inputs.mask & (1 << location) == 0 {
                 continue;
             }
             let attribute = state.attributes.get(location).copied().unwrap_or_default();
@@ -160,7 +177,7 @@ impl Executor {
                     fixed = Some(range);
                     range
                 };
-                let format = match shader.inputs.slots[location].scalar {
+                let format = match inputs.slots[location].scalar {
                     ScalarType::Float => v::Format::R32_SFLOAT,
                     ScalarType::Uint => v::Format::R32_UINT,
                     ScalarType::Sint => v::Format::R32_SINT,
@@ -213,7 +230,7 @@ impl Executor {
                         size: range.size,
                     },
                     transients,
-                    readonly.then_some(shader),
+                    readonly,
                 )
                 .map_err(|error| {
                     error.context(format!(

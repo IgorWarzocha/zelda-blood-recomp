@@ -30,6 +30,7 @@ pub(super) struct Snapshot {
     pub line_width: f32,
     pub alpha_ref: f32,
     pub geometry_mode: i32,
+    pub patch_size: u32,
 }
 impl Default for Snapshot {
     fn default() -> Self {
@@ -80,6 +81,7 @@ impl Default for Snapshot {
             line_width: 1.,
             alpha_ref: 0.,
             geometry_mode: 0,
+            patch_size: 3,
         }
     }
 }

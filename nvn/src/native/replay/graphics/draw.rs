@@ -4,14 +4,14 @@ use crate::record::{Body, CounterCompare};
 use vk::graphics::{self as g, api as v};
 
 #[derive(Debug)]
-struct Draw {
-    primitive: i32,
-    count: u32,
-    instances: u32,
-    first: u32,
-    base_vertex: i32,
-    first_instance: u32,
-    index: Option<(u64, i32)>,
+pub(super) struct Draw {
+    pub(super) primitive: i32,
+    pub(super) count: u32,
+    pub(super) instances: u32,
+    pub(super) first: u32,
+    pub(super) base_vertex: i32,
+    pub(super) first_instance: u32,
+    pub(super) index: Option<(u64, i32)>,
 }
 fn nonnegative(value: i32) -> Result<u32, Error> {
     u32::try_from(value).map_err(|_| Error::Argument)
@@ -25,6 +25,76 @@ impl Executor {
             self.graphics_failure(runtime, body, phase, stage, error);
         }
         result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn graphics_index(
+        &mut self,
+        runtime: &Runtime,
+        state: &super::state::Snapshot,
+        index: Option<(u64, i32)>,
+        count: u32,
+        indirect: Option<g::IndirectBuffer>,
+        transients: &mut Vec<u64>,
+        readonly: Option<&shader::TranslatedShader>,
+    ) -> Result<Option<g::IndexBuffer>, Error> {
+        Ok(if let Some((address, kind)) = index {
+            let (mut ty, stride) = enums::index(kind)?;
+            if state.restart.is_some_and(|restart| {
+                restart
+                    != match stride {
+                        1 => 255,
+                        2 => 65535,
+                        _ => u32::MAX,
+                    }
+            }) {
+                return Err(Error::Unsupported(
+                    "NVN custom primitive restart index".into(),
+                ));
+            }
+            // Without a CPU argument decode, publish the contiguous mapped
+            // tail. firstIndex remains relative to this original binding.
+            let size = if indirect.is_some() {
+                0
+            } else {
+                u64::from(count)
+                    .checked_mul(stride)
+                    .ok_or(Error::Argument)?
+            };
+            let (buffer, offset, size) = if stride == 1 && !self.gpu.supports_uint8_indices() {
+                if let Some(error) = runtime.captured_storage_failure(Range { address, size })? {
+                    return Err(error.context("queued UINT8 index input before widening"));
+                }
+                ty = v::IndexType::UINT16;
+                self.materialize_texture_address(runtime, address, size)?;
+                let bytes = runtime
+                    .uniform_read(address, usize::try_from(size).map_err(|_| Error::Argument)?)?;
+                let expanded: Vec<_> = bytes
+                    .iter()
+                    .flat_map(|&b| {
+                        if b == 255 && state.restart.is_some() {
+                            u16::MAX.to_le_bytes()
+                        } else {
+                            u16::from(b).to_le_bytes()
+                        }
+                    })
+                    .collect();
+                self.transient(&expanded, transients)?
+            } else {
+                // Preserve GPU-produced indices and their dependencies through
+                // the same resident buffer path as uint16/uint32 indices.
+                // UINT8 uses 0xff restart directly; only widening remaps it.
+                self.fixed_buffer_input(runtime, Range { address, size }, transients, readonly)?
+            };
+            Some(g::IndexBuffer {
+                buffer,
+                offset,
+                size,
+                kind: ty,
+            })
+        } else {
+            None
+        })
     }
 
     fn draw_graphics_inner(
@@ -145,6 +215,9 @@ impl Executor {
                 "NVN nonindexed primitive restart".into(),
             ));
         }
+        if self.graphics_has_native(runtime, &state)? {
+            return self.graphics_draw_native(runtime, &state, &draw, indirect, None);
+        }
         let mut transients = Vec::new();
         let result = (|| {
             timing.mark(phase, "render-targets");
@@ -260,72 +333,15 @@ impl Executor {
             timing.mark(phase, "support-descriptor");
             buffers.push(support.ok_or(Error::Argument)?);
             timing.mark(phase, "index-resource");
-            let index = if let Some((address, kind)) = draw.index {
-                let (mut ty, stride) = enums::index(kind)?;
-                if state.restart.is_some_and(|restart| {
-                    restart
-                        != match stride {
-                            1 => 255,
-                            2 => 65535,
-                            _ => u32::MAX,
-                        }
-                }) {
-                    return Err(Error::Unsupported(
-                        "NVN custom primitive restart index".into(),
-                    ));
-                }
-                // Without a CPU argument decode, publish the contiguous mapped
-                // tail. firstIndex remains relative to this original binding.
-                let size = if indirect.is_some() {
-                    0
-                } else {
-                    u64::from(draw.count)
-                        .checked_mul(stride)
-                        .ok_or(Error::Argument)?
-                };
-                let (buffer, offset, size) = if stride == 1 && !self.gpu.supports_uint8_indices() {
-                    if let Some(error) =
-                        runtime.captured_storage_failure(Range { address, size })?
-                    {
-                        return Err(error.context("queued UINT8 index input before widening"));
-                    }
-                    ty = v::IndexType::UINT16;
-                    self.materialize_texture_address(runtime, address, size)?;
-                    let bytes = runtime.uniform_read(
-                        address,
-                        usize::try_from(size).map_err(|_| Error::Argument)?,
-                    )?;
-                    let expanded: Vec<_> = bytes
-                        .iter()
-                        .flat_map(|&b| {
-                            if b == 255 && state.restart.is_some() {
-                                u16::MAX.to_le_bytes()
-                            } else {
-                                u16::from(b).to_le_bytes()
-                            }
-                        })
-                        .collect();
-                    self.transient(&expanded, &mut transients)?
-                } else {
-                    // Preserve GPU-produced indices and their dependencies through
-                    // the same resident buffer path as uint16/uint32 indices.
-                    // UINT8 uses 0xff restart directly; only widening remaps it.
-                    self.fixed_buffer_input(
-                        runtime,
-                        Range { address, size },
-                        &mut transients,
-                        readonly_fetch.then_some(shaders.stages[0].shader.as_ref()),
-                    )?
-                };
-                Some(g::IndexBuffer {
-                    buffer,
-                    offset,
-                    size,
-                    kind: ty,
-                })
-            } else {
-                None
-            };
+            let index = self.graphics_index(
+                runtime,
+                &state,
+                draw.index,
+                draw.count,
+                indirect,
+                &mut transients,
+                readonly_fetch.then_some(shaders.stages[0].shader.as_ref()),
+            )?;
             timing.mark(phase, "device-scissor");
             self.buffer_operation_aliases(
                 buffers

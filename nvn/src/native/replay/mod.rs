@@ -17,6 +17,7 @@ mod graphics;
 mod graphics_source;
 mod images;
 mod indirect;
+pub(in crate::native) mod native_shader;
 pub(super) mod phase_profile;
 pub(in crate::native) mod pools;
 mod preflight;
@@ -53,6 +54,14 @@ pub(super) struct Executor {
     texture_owners: crate::texture_lifetime::Owners,
     gpu: vk::GameRenderer,
     shaders: shader::ShaderService,
+    native_compiler: shader::native::Compiler,
+    native_pipelines: HashMap<Vec<u8>, u64>,
+    native_directories: native_shader::images::Directories,
+    native_constants: native_shader::constants::Constants,
+    native_texel_views: HashMap<(u64, u64, u64, u64, i32), u64>,
+    native_mesh_pairs:
+        HashMap<([u8; 32], Option<[u8; 32]>), std::sync::Arc<shader::native::Source>>,
+    native_mesh_arguments: Option<u64>,
     compute_sources: compute_source::Sources,
     graphics_sources: graphics_source::Sources,
     installed: HashMap<shader::CacheKey, u64>,
@@ -66,6 +75,7 @@ pub(super) struct Executor {
     program: Option<u64>,
     producer_command: Option<crate::native::provenance::Command>,
     producer_compute_key: Option<shader::CacheKey>,
+    producer_native_sources: Vec<(shader::native::Stage, [u8; 32])>,
     ubos: [[Range; 18]; 8],
     ssbos: [[Range; 16]; 8],
     roots: [[[u32; 64]; 8]; 8],
@@ -176,14 +186,6 @@ impl Runtime {
             return Err(Error::Argument);
         }
         self.frame_dump = super::frame_dump::FrameDump::from_env()?;
-        if !shader::ampere::available() {
-            return Err(Error::Ampere(shader::ampere::Error::Unavailable));
-        }
-        if !translator.is_file() {
-            return Err(Error::Shader(shader::ServiceError::TranslatorUnavailable));
-        }
-        self.native_lowering
-            .set_directory(&cache.join("native-source"));
         phase_profile::initialize();
         let gpu = vk::GameRenderer::open_with_surface_cache(
             extensions,
@@ -304,25 +306,41 @@ impl Executor {
         // interactive replay. First-ever state combinations remain discoverable
         // only when the game actually supplies their render/texture answers.
         let pipeline_recipes = graphics::Recipes::open(cache)?;
-        shaders
-            .require_variants(&pipeline_recipes.required_variants())
-            .map_err(Error::Shader)?;
-        let prepared = shaders
-            .prepare_known_with_progress(|done, total| {
-                screen
-                    .show(&mut gpu, "SHADER SOURCES", done, total)
-                    .map_err(|error| {
-                        shader::ServiceError::PreparationFailed(format!(
-                            "preparation display: {error:?}"
-                        ))
-                    })
-            })
-            .map_err(Error::Shader)?;
+        let prepared = if !prepare_archives {
+            shaders
+                .require_variants(&pipeline_recipes.required_variants())
+                .map_err(Error::Shader)?;
+            shaders
+                .prepare_known_with_progress(|done, total| {
+                    screen
+                        .show(&mut gpu, "SHADER SOURCES", done, total)
+                        .map_err(|error| {
+                            shader::ServiceError::PreparationFailed(format!(
+                                "preparation display: {error:?}"
+                            ))
+                        })
+                })
+                .map_err(Error::Shader)?
+        } else {
+            // Original sources are discovered once by the host. Native game
+            // startup must not also lower/translate every source through the
+            // portable service before compiling the very same guest program.
+            Vec::new()
+        };
+        let mut native_compiler = shader::native::Compiler::default();
+        native_compiler.set_directory(&cache.join("native-source"));
         let mut executor = Self {
             texture_owners,
             audit: audit::Audit::from_env()?,
             gpu,
             shaders,
+            native_compiler,
+            native_pipelines: HashMap::new(),
+            native_directories: Default::default(),
+            native_constants: Default::default(),
+            native_texel_views: HashMap::new(),
+            native_mesh_pairs: HashMap::new(),
+            native_mesh_arguments: None,
             compute_sources: Default::default(),
             graphics_sources: Default::default(),
             installed: HashMap::new(),
@@ -336,6 +354,7 @@ impl Executor {
             program: None,
             producer_command: None,
             producer_compute_key: None,
+            producer_native_sources: Vec::new(),
             ubos: [[Range::default(); 18]; 8],
             ssbos: [[Range::default(); 16]; 8],
             roots: [[[0; 64]; 8]; 8],
@@ -396,12 +415,17 @@ impl Executor {
                     "nvn: archive native preparation not requested by captured-only renderer entry; whole-world coverage not claimed"
                 );
             }
-            executor.prepare_graphics_recipes()
+            if !prepare_archives {
+                executor.prepare_graphics_recipes()?;
+            }
+            Ok(())
         })();
         executor.shaders.finish_preparation();
         executor.gpu.finish_pipeline_preparation();
         preparation?;
-        let count = executor.installed.len() + executor.graphics_pipelines.len();
+        let count = executor.installed.len()
+            + executor.graphics_pipelines.len()
+            + executor.native_pipelines.len();
         if capture_only {
             eprintln!(
                 "nvn: CAPTURE-ONLY migration active compute={} graphics={} elapsed_ms={}; recording live current inputs/recipes; NOT READY and not performance acceptance; unresolved legacy dependencies remain preserved",
@@ -412,9 +436,10 @@ impl Executor {
             executor.preparation_progress("CAPTURE ACTIVE", count, count)?;
         } else {
             eprintln!(
-                "nvn: pipeline preparation READY compute={} graphics={} elapsed_ms={}; admitted static compute and known native recipes retained; unresolved binding/material/pass specializations remain live, not whole-world PSO completeness",
+                "nvn: pipeline preparation finished portable_compute={} portable_graphics={} original_ampere={} elapsed_ms={}; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness",
                 executor.installed.len(),
                 executor.graphics_pipelines.len(),
+                executor.native_pipelines.len(),
                 preparation_started.elapsed().as_millis()
             );
             executor.preparation_progress("READY", count, count)?;

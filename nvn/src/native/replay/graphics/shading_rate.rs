@@ -222,23 +222,30 @@ pub(super) fn shader_selected<'a>(
     else {
         return Selector::DefaultZero;
     };
+    selector_words(&shader.spirv)
+}
+
+pub(super) fn selector_words(words: &[u32]) -> Selector {
     let mut output = false;
     let mut selectors = 0u16;
     let mut at = 5;
-    while let Some(&word) = shader.spirv.get(at) {
+    while let Some(&word) = words.get(at) {
         let n = (word >> 16) as usize;
-        if n == 0 || at + n > shader.spirv.len() {
+        if n == 0 || at + n > words.len() {
             return Selector::Dynamic;
         }
         match word & 0xffff {
-            71 if n == 4 && shader.spirv[at + 2] == 11 && shader.spirv[at + 3] == 4432 => {
+            // SPIR-V annotations precede function bodies. Source functions can
+            // be large, but cannot introduce another BuiltIn or SpecId.
+            54 => break,
+            71 if n == 4 && words[at + 2] == 11 && words[at + 3] == 4432 => {
                 output = true;
             }
-            72 if n == 5 && shader.spirv[at + 3] == 11 && shader.spirv[at + 4] == 4432 => {
+            72 if n == 5 && words[at + 3] == 11 && words[at + 4] == 4432 => {
                 output = true;
             }
-            71 if n == 4 && shader.spirv[at + 2] == 1 => {
-                let id = shader.spirv[at + 3];
+            71 if n == 4 && words[at + 2] == 1 => {
+                let id = words[at + 3];
                 if (0x5652_0000..0x5652_0010).contains(&id) {
                     selectors |= 1 << (id - 0x5652_0000);
                 }
@@ -263,6 +270,16 @@ impl Executor {
         state: &Snapshot,
         shaders: &super::shaders::Shaders,
     ) -> Result<Option<g::ShadingRateImage>, Error> {
+        let selected = shader_selected(shaders.stages.iter().map(|s| &*s.shader));
+        self.graphics_shading_rate_selected(runtime, state, selected)
+    }
+
+    pub(super) fn graphics_shading_rate_selected(
+        &mut self,
+        runtime: &Runtime,
+        state: &Snapshot,
+        selected: Selector,
+    ) -> Result<Option<g::ShadingRateImage>, Error> {
         let Some(image) = state.shading_rate.image else {
             return Ok(None);
         };
@@ -272,7 +289,6 @@ impl Executor {
                 "nvn: native shading-rate conversion uses NVIDIA 16x16 source cells; NVN-specific geometry still requires real-game validation"
             );
         }
-        let selected = shader_selected(shaders.stages.iter().map(|s| &*s.shader));
         let (native, rates) = state.shading_rate.native(selected)?;
         static MODES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
         let mode = if state.shading_rate.viewport {

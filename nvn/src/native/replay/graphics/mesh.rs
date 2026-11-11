@@ -3,29 +3,11 @@ use crate::record::{CounterCompare, DrawMesh, DrawMeshIndirect};
 use vk::graphics::{self as g, api as v};
 
 impl Executor {
-    pub(super) fn graphics_mesh(
+    pub(super) fn graphics_mesh_condition(
         &mut self,
         runtime: &Runtime,
-        draw: &DrawMesh,
-    ) -> Result<(), Error> {
-        self.graphics.mesh_first = draw.first;
-        if draw.is_3d {
-            self.graphics.mesh_dim = draw.count;
-        }
-        let groups = if draw.is_3d && draw.count.contains(&0) {
-            0
-        } else if draw.is_3d {
-            draw.count
-                .into_iter()
-                .try_fold(1u32, |p, n| p.checked_mul(n))
-                .ok_or_else(|| Error::Unsupported("NVN mesh 3D workgroup count overflow".into()))?
-        } else {
-            draw.count[0]
-        };
-        let state = self.graphics.snapshot.clone();
-        if groups == 0 || !state.render {
-            return Ok(());
-        }
+        state: &super::state::Snapshot,
+    ) -> Result<bool, Error> {
         if let Some(condition) = state.condition {
             self.materialize_texture_address(runtime, condition.address.value(), 24)?;
             let a = runtime.gpu_read(condition.address.value(), 8)?;
@@ -42,9 +24,65 @@ impl Executor {
                 CounterCompare::NotEqual => a != b,
             };
             if !enabled {
-                return Ok(());
+                return Ok(false);
             }
         }
+        Ok(true)
+    }
+
+    pub(super) fn graphics_mesh(
+        &mut self,
+        runtime: &Runtime,
+        draw: &DrawMesh,
+    ) -> Result<(), Error> {
+        self.graphics.mesh_first = draw.first;
+        if draw.is_3d {
+            self.graphics.mesh_dim = draw.count;
+        }
+        let state = self.graphics.snapshot.clone();
+        if (draw.is_3d && draw.count.contains(&0))
+            || (!draw.is_3d && draw.count[0] == 0)
+            || !state.render
+        {
+            return Ok(());
+        }
+        if !self.graphics_mesh_condition(runtime, &state)? {
+            return Ok(());
+        }
+        if self.graphics_has_native(runtime, &state)? {
+            return self.graphics_draw_native(
+                runtime,
+                &state,
+                &super::draw::Draw {
+                    primitive: 4,
+                    count: 1,
+                    instances: 1,
+                    first: 0,
+                    base_vertex: 0,
+                    first_instance: self.graphics.base_instance,
+                    index: None,
+                },
+                None,
+                Some(super::native::MeshLaunch {
+                    dispatch: g::MeshDispatch::Direct(if draw.is_3d {
+                        draw.count
+                    } else {
+                        [draw.count[0], 1, 1]
+                    }),
+                    parameters: None,
+                }),
+            );
+        }
+        let groups = if draw.is_3d && draw.count.contains(&0) {
+            0
+        } else if draw.is_3d {
+            draw.count
+                .into_iter()
+                .try_fold(1u32, |p, n| p.checked_mul(n))
+                .ok_or_else(|| Error::Unsupported("NVN mesh 3D workgroup count overflow".into()))?
+        } else {
+            draw.count[0]
+        };
         let mut transients = Vec::new();
         let result = (|| {
             let targets = self.graphics_targets(runtime, &state)?;
@@ -216,6 +254,10 @@ impl Executor {
     ) -> Result<(), Error> {
         if draw.max_draws <= 0 {
             return Ok(());
+        }
+        let state = self.graphics.snapshot.clone();
+        if self.graphics_has_native(runtime, &state)? {
+            return self.graphics_mesh_native_indirect(runtime, draw, &state);
         }
         let (first, count) = match self.graphics.mesh_indirect {
             Some((saved, first, count)) if saved == *draw => (first, count),

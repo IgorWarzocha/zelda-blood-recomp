@@ -212,9 +212,11 @@ pub(super) fn is_buffer(resource: &Resource) -> bool {
 #[derive(Clone)]
 pub(super) struct Check {
     buffer: u64,
+    offset: u64,
     stage: Stage,
     key: CacheKey,
     native_table: bool,
+    direct_native: bool,
     context: Option<Arc<Context>>,
     capture: Option<Arc<capture::Inputs>>,
 }
@@ -308,10 +310,25 @@ pub(super) fn check(
     }
     Check {
         buffer,
+        offset: 0,
         stage: shader.stage,
         key: shader.cache_key,
         native_table: shader.textures.iter().any(|r| r.native_table == 1),
+        direct_native: false,
         context: (!context.candidates.is_empty()).then(|| Arc::new(context)),
+        capture: None,
+    }
+}
+
+pub(super) fn native_check(buffer: u64, offset: u64, stage: Stage, identity: [u8; 32]) -> Check {
+    Check {
+        buffer,
+        offset,
+        stage,
+        key: identity.into(),
+        native_table: false,
+        direct_native: true,
+        context: None,
         capture: None,
     }
 }
@@ -347,7 +364,7 @@ impl Executor {
                 .flat_map(|check| {
                     std::iter::once(vk::BufferReadback {
                         buffer: check.buffer,
-                        offset: 0,
+                        offset: check.offset,
                         size: FAULT_BYTES,
                     })
                     .chain(check.capture.iter().flat_map(|inputs| inputs.requests()))
@@ -368,7 +385,7 @@ impl Executor {
             for check in checks {
                 let bytes = self
                     .gpu
-                    .download_range(check.buffer, 0, FAULT_BYTES)
+                    .download_range(check.buffer, check.offset, FAULT_BYTES)
                     .map_err(Error::Renderer)?;
                 check.validate(&bytes)?;
             }
@@ -430,6 +447,19 @@ impl Check {
         let words: [u32; 8] = std::array::from_fn(|word| {
             u32::from_le_bytes(bytes[word * 4..word * 4 + 4].try_into().unwrap())
         });
+        if self.direct_native {
+            if words[0] != 1 {
+                return Err(Error::Unsupported("native Ampere fault verdict was not enabled; command outputs/completion not published".into()));
+            }
+            if words[1] != 0 {
+                let address = u64::from(words[2]) | (u64::from(words[3]) << 32);
+                return Err(Error::Unsupported(format!(
+                    "executed native Ampere access has no coherent resource: stage={:?} source={:?} misses={} first_address={address:#x} native_site=+{:#x} access={:#x} bytes={}; command outputs/completion not published",
+                    self.stage, self.key, words[1], words[4], words[5], words[6]
+                )));
+            }
+            return Ok(());
+        }
         if words[2] != 0 && words[6] == 0x10000 {
             return Err(Error::Unsupported(format!(
                 "executed native bindless lookup has no compatible registered descriptor: stage={:?} key={:?} misses={} handle={:#x} source_word={} guest_site=+{:#x} map_binding={}; command outputs/completion not published",

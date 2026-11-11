@@ -1,100 +1,88 @@
-//! Ahead-of-encounter native work from actual archive programs, not PSO guesses.
-use std::path::Path;
-
-use super::{Error, Executor};
+//! Prepare original archive sources without a mandatory Maxwell round trip.
+use super::{Error, Executor, native_shader};
+use shader::native as n;
+use std::{collections::HashSet, path::Path};
 
 impl Executor {
     pub(super) fn prepare_archive_native(&mut self, root: &Path) -> Result<(), Error> {
-        let mut plan = self
-            .shaders
-            .archive_preparation(root)
-            .map_err(Error::Shader)?;
-        let started = std::time::Instant::now();
-        let mut compute = 0;
-        let mut graphics = 0;
-        let mut native_created = 0;
-        let mut deferred_native_bindings = 0;
-        loop {
-            // Only this bounded source batch stays alive while the existing
-            // native scheduler compiles it. Native IDs survive the next batch.
-            let screen = &mut self.preparation;
-            let gpu = &mut self.gpu;
-            let batch = self
-                .shaders
-                .prepare_archive_batch(&mut plan, |done, total| {
-                    if let Some(screen) = screen.as_mut() {
-                        screen
-                            .show(gpu, "ARCHIVE SHADERS", done, total)
-                            .map_err(|error| {
-                                shader::ServiceError::PreparationFailed(format!(
-                                    "archive preparation display: {error:?}"
-                                ))
-                            })?;
+        let inventory = shader::archive::SourceInventory::load_native(root)
+            .map_err(|error| Error::Unsupported(format!("native source inventory: {error:?}")))?;
+        let unique: HashSet<_> = inventory
+            .programs
+            .iter()
+            .flat_map(|program| program.stages.iter().map(|stage| stage.source))
+            .collect();
+        let total = unique.len();
+        let caps = self.gpu.native_capabilities();
+        let mut compiled = 0usize;
+        let mut runtime_typed = 0usize;
+        let mut unavailable = 0usize;
+        for (index, digest) in unique.into_iter().enumerate() {
+            let source = n::Source::load_original(root, &digest)
+                .map_err(|error| Error::Unsupported(format!("native original source: {error}")))?;
+            let analysis = match source.analysis() {
+                Ok(analysis) => analysis,
+                Err(error) => {
+                    unavailable += 1;
+                    if unavailable <= 8 {
+                        eprintln!(
+                            "nvn: native archive source not yet executable digest={digest:02x?}: {error:?}; no legacy translation substituted"
+                        );
                     }
-                    Ok(())
-                })
-                .map_err(Error::Shader)?;
-            let Some(batch) = batch else {
-                break;
+                    continue;
+                }
             };
-            let mut native = Vec::new();
-            for shader in batch {
-                if shader.stage != shader::Stage::Compute {
-                    graphics += 1;
-                    continue;
+            if analysis.program.stage != n::Stage::Compute || !analysis.images.is_empty() {
+                runtime_typed += 1;
+            } else {
+                let options = vk::NativePipelineOptions {
+                    subgroup32: caps.subgroup32_stages
+                        & vk::graphics::api::ShaderStageFlags::COMPUTE,
+                    patch_control_points: 0,
+                    ..Default::default()
+                };
+                let spec = n::Specialization {
+                    cooperative_matrix: caps.cooperative_matrix,
+                    subgroup_size: if !options.subgroup32.is_empty() {
+                        32
+                    } else {
+                        caps.subgroup_size
+                    },
+                    ..Default::default()
+                };
+                match self.native_compiler.compile(&source, &spec) {
+                    Ok(artifact) => {
+                        let key = native_shader::compute::key(&artifact, &[]);
+                        if !self.native_pipelines.contains_key(&key) {
+                            let id = self.id()?;
+                            self.gpu
+                                .install_native_compute(id, &artifact.spirv, &[], options)
+                                .map_err(Error::Renderer)?;
+                            self.native_pipelines.insert(key, id);
+                            compiled += 1;
+                        }
+                    }
+                    Err(n::CompileFailure::SourcePersistence(error)) => {
+                        return Err(Error::Unsupported(format!(
+                            "native original source persistence: {error}"
+                        )));
+                    }
+                    Err(n::CompileFailure::Shader(error)) => {
+                        unavailable += 1;
+                        if unavailable <= 8 {
+                            eprintln!(
+                                "nvn: native archive compiler coverage missing digest={digest:02x?}: {error:?}; live use remains an explicit error"
+                            );
+                        }
+                    }
                 }
-                // Source independence does not prove a runtime descriptor-table
-                // cardinality or a backend feature that we do not implement.
-                if shader
-                    .uniform_buffers
-                    .iter()
-                    .chain(&shader.storage_buffers)
-                    .chain(&shader.textures)
-                    .chain(&shader.images)
-                    .any(|r| {
-                        r.native_table != 0
-                            || r.set != 0
-                            || r.binding == 0
-                            || r.sampler_type & 0xff == 2
-                    })
-                {
-                    deferred_native_bindings += 1;
-                    continue;
-                }
-                compute += 1;
-                native.push(shader);
             }
-            if !native.is_empty() {
-                // As in captured preparation, do not overlap six translator
-                // GC heaps with the native compiler fan-out. The next source
-                // batch restarts the same service workers when it needs them.
-                self.shaders.finish_preparation();
-                let before = self.installed.len();
-                self.prepare_compute(native)?;
-                native_created += self.installed.len() - before;
+            if index % 128 == 0 || index + 1 == total {
+                self.preparation_progress("ORIGINAL AMPERE", index + 1, total)?;
             }
-            let stats = plan.stats();
-            eprintln!(
-                "nvn: archive native preparation classified={}/{} source_prepared={} source_deferred={} source_unsupported={} compute_candidates={compute} native_created={native_created} graphics_shader_artifacts={graphics} native_binding_deferred={deferred_native_bindings} elapsed_ms={}",
-                stats.completed,
-                stats.total,
-                stats.prepared,
-                stats.deferred,
-                stats.unsupported,
-                started.elapsed().as_millis()
-            );
         }
-        let stats = plan.stats();
-        if stats.completed != stats.total {
-            return Err(Error::Unsupported(
-                "archive source inventory classification incomplete; not ready".into(),
-            ));
-        }
-        self.shaders.finish_preparation();
-        self.prepare_archive_graphics(root, plan.source_artifacts())?;
         eprintln!(
-            "nvn: archive source classification COMPLETE classified={}/{} native_compute_created={native_created} compute_candidates={compute} native_binding_deferred={deferred_native_bindings} graphics_shader_artifacts={graphics}; admitted native compute retained; graphics-library capability/correctness gate reported separately, source artifacts are NOT whole-world native graphics readiness; actual complete captured PSOs prepare next",
-            stats.completed, stats.total
+            "nvn: original Ampere archive preparation sources={total} native_compute_pipelines={compiled} live_typed_specializations={runtime_typed} compiler_coverage_missing={unavailable}; source inventory is not whole-game pipeline or gameplay acceptance; no mandatory Eglantine/Maxwell startup"
         );
         Ok(())
     }

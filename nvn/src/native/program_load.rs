@@ -55,47 +55,43 @@ impl Runtime {
         if tasks.len() > 1 {
             return Err(Error::Argument);
         }
-        let task = tasks
-            .first()
-            .map(|stage| {
-                Ok((
-                    stage.0.as_slice(),
-                    shader::ampere::identity(&stage.0, &stage.1).map_err(Error::Ampere)?,
-                ))
-            })
-            .transpose()?;
         let mut stages = Vec::with_capacity(count);
         for (index, (control, code)) in raw_stages.iter().enumerate() {
-            let (control, code) = if shader::ampere::is_native(control) {
-                let lowered = self
-                    .native_lowering
-                    .lower(control, code, task)
-                    .map_err(|error| {
-                        Error::Ampere(error)
-                            .context(format!("lowering native program stage {index}"))
-                    })?;
-                (lowered.control, lowered.code)
+            let native = shader::ampere::is_native(control).then(|| {
+                let task = tasks
+                    .first()
+                    .filter(|_| shader::ampere::native_kind(control) == Some(7))
+                    .map(|(control, code)| {
+                        std::sync::Arc::new(shader::native::Source::new(control, code, None))
+                    });
+                std::sync::Arc::new(shader::native::Source::new(control, code, task))
+            });
+            let stage = if let Some(source) = &native {
+                let info = source.info().map_err(|error| {
+                    Error::Unsupported(format!("native program stage {index}: {error:?}"))
+                })?;
+                super::replay::native_shader::portable_stage(info.stage)
             } else {
-                (control.clone(), code.clone())
-            };
-            let stage = match u32::from_le_bytes(control[0x714..0x718].try_into().unwrap()) {
-                0 => shader::Stage::Vertex,
-                1 => shader::Stage::Fragment,
-                2 => shader::Stage::Geometry,
-                3 => shader::Stage::TessControl,
-                4 => shader::Stage::TessEval,
-                5 => shader::Stage::Compute,
-                6 => shader::Stage::Task,
-                7 => shader::Stage::Mesh,
-                _ => return Err(Error::Argument),
+                match u32::from_le_bytes(control[0x714..0x718].try_into().unwrap()) {
+                    0 => shader::Stage::Vertex,
+                    1 => shader::Stage::Fragment,
+                    2 => shader::Stage::Geometry,
+                    3 => shader::Stage::TessControl,
+                    4 => shader::Stage::TessEval,
+                    5 => shader::Stage::Compute,
+                    6 => shader::Stage::Task,
+                    7 => shader::Stage::Mesh,
+                    _ => return Err(Error::Argument),
+                }
             };
             if stages.iter().any(|old: &Stage| old.stage == stage) {
                 return Err(Error::Argument);
             }
             stages.push(Stage {
                 stage,
-                control,
-                code,
+                control: control.clone(),
+                code: code.clone(),
+                native,
             });
         }
         self.next_program = self.next_program.checked_add(1).ok_or(Error::Argument)?;

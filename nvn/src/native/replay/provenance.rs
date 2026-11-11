@@ -10,6 +10,7 @@ impl Executor {
         Arc::new(crate::native::provenance::Producer {
             command: self.producer_command,
             compute_key: self.producer_compute_key,
+            native_sources: self.producer_native_sources.clone(),
             bound_programs: self.graphics.bound_programs(),
             epoch: runtime.active_replay_epoch().ok(),
             recorded: self.gpu.recorded(),

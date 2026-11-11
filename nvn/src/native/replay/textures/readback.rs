@@ -16,10 +16,12 @@ pub(super) struct Canonical {
 pub(in crate::native) enum RecordedTicket {
     Linear(g::RecordedTextureReadback),
     Tiled(vk::RecordedBufferReadback),
+    Samples(vk::RecordedBufferReadback),
 }
 pub(in crate::native) enum Ticket {
     Linear(g::TextureReadbackTicket),
     Tiled(vk::BufferReadbackTicket),
+    Samples(vk::BufferReadbackTicket),
 }
 pub(in crate::native) type ImageWriteback = Writeback<Ticket>;
 pub(in crate::native) type RecordedImageWriteback = Writeback<RecordedTicket>;
@@ -34,6 +36,7 @@ pub(in crate::native) struct Writeback<T> {
     info: layout::FormatInfo,
     raw_format: v::Format,
     subresources: std::collections::BTreeSet<(u32, u32)>,
+    sample_planes: Vec<(u32, v::ImageAspectFlags, g::SamplePlaneLayout)>,
     storage: u64,
     serial: u64,
     gpu: u64,

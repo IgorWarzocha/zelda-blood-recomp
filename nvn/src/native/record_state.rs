@@ -10,6 +10,17 @@ impl Runtime {
                 .ok_or(Error::Argument)
         };
         let body = match name {
+            "nvnCommandBufferSetPatchSize" => {
+                if !(1..=32).contains(&(x[1] as u32)) {
+                    return Err(Error::Argument);
+                }
+                let mut bytes = [0; 0x18];
+                bytes[..4].copy_from_slice(&(x[1] as u32).to_le_bytes());
+                Body::BindState(BindState {
+                    kind: BindStateKind::PatchSize,
+                    bytes,
+                })
+            }
             "nvnCommandBufferSetSampleMask" => {
                 let mut bytes = [0; 0x18];
                 bytes[..4].copy_from_slice(&(x[1] as u32).to_le_bytes());

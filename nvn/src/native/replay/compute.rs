@@ -50,6 +50,9 @@ impl Executor {
             .iter()
             .find(|stage| stage.stage == shader::Stage::Compute)
             .ok_or_else(|| Error::Unsupported("bound program has no compute stage".into()))?;
+        if let Some(source) = &stage.native {
+            return self.native_compute(runtime, serial, source, groups, indirect);
+        }
         let mut answers = shader::Answers::default();
         self.texture_answers(runtime, &mut answers, 5)?;
         for (index, value) in answers.local.iter_mut().enumerate() {
