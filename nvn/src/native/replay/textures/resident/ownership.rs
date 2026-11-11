@@ -149,6 +149,67 @@ impl Executor {
         Ok(())
     }
 
+    /// Completed canonical owners need not retain a duplicate CPU baseline.
+    /// Keep the native allocation, and preserve reuse only with a fresh source
+    /// proof. Dirty/unpublished owners must keep their conflict baseline.
+    pub(in crate::native::replay::textures) fn release_published_texture_owner(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+    ) -> Result<bool, Error> {
+        let texture = &self.textures[&serial];
+        if texture.progress.pending() || texture.resident.as_ref().is_some_and(|r| r.unsnapshotted)
+        {
+            return Ok(false);
+        }
+        self.begin_source_observation(runtime);
+        self.refresh_mapped_owner(runtime, serial)?;
+        if let Some(resident) = self.textures[&serial].resident.as_ref() {
+            let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+            let version = runtime.texture_source_version(
+                resident.backing.serial,
+                resident.backing.offset,
+                resident.backing.size,
+            )?;
+            // refresh_mapped_owner either validated the published baseline or
+            // invalidated residency/source after independent CPU changes. Only
+            // the former can promote this already-native image to source reuse.
+            let mut proof =
+                source::Proof::published(resident.backing, version, resident.cpu_stamp.clone());
+            let current = runtime.gpu_read(
+                texture.storage,
+                usize::try_from(resident.backing.size).map_err(|_| Error::Argument)?,
+            )?;
+            let unchanged = match proof.as_ref().and_then(|p| p.stamp.as_ref()) {
+                Some(stamp) => runtime
+                    .memory
+                    .lock()
+                    .map_err(|_| Error::Argument)?
+                    .cpu_write_unchanged(stamp)
+                    .map_err(|_| Error::Argument)?,
+                None => true,
+            };
+            if current
+                != self.textures[&serial]
+                    .shadow
+                    .lock()
+                    .map_err(|_| Error::Argument)?
+                    .bytes
+                || !unchanged
+            {
+                // No pending GPU write needs this baseline. Keep the image
+                // allocation but require a real source upload on its next use.
+                proof = None;
+            }
+            runtime.track_resident_texture(serial, None)?;
+            let texture = self.textures.get_mut(&serial).unwrap();
+            texture.resident = None;
+            texture.source = proof;
+            self.texture_residents.remove(&serial);
+        }
+        Ok(true)
+    }
+
     pub(in crate::native::replay::textures) fn stage_texture_residency(
         &mut self,
         runtime: &Runtime,

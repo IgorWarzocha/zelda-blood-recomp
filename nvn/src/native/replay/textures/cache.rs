@@ -4,6 +4,7 @@ use super::*;
 const CANONICAL_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 const PROCESS_HEADROOM: u64 = 3 * 1024 * 1024 * 1024;
 const MIN_CANONICAL_BUDGET: u64 = 64 * 1024 * 1024;
+const CANONICAL_HYSTERESIS: u64 = 128 * 1024 * 1024;
 
 #[derive(Default)]
 pub(in crate::native::replay) struct TextureCache {
@@ -14,8 +15,10 @@ pub(in crate::native::replay) struct TextureCache {
     canonical_budget: u64,
     last_pressure: Option<std::time::Instant>,
     last_heap_release: Option<std::time::Instant>,
+    heap_release_interval: std::time::Duration,
     pressure_low: bool,
     readonly_releases: u64,
+    protected_pressure: u64,
     evictions: u64,
 }
 
@@ -23,6 +26,18 @@ impl Executor {
     fn release_texture_heap(&mut self, phase: &str) {
         self.texture_cache.last_heap_release = Some(std::time::Instant::now());
         if let Some(release) = platform::memory::release_idle_heap() {
+            let reclaimed = release
+                .rss_before
+                .zip(release.rss_after)
+                .map_or(0, |(before, after)| before.saturating_sub(after));
+            // Fragmented free arenas may yield almost no physical pages.
+            // Do not repeatedly stall the replay worker trimming the same heap.
+            self.texture_cache.heap_release_interval =
+                std::time::Duration::from_secs(if reclaimed >= 128 * 1024 * 1024 {
+                    5
+                } else {
+                    30
+                });
             eprintln!(
                 "nvn: host idle-heap release phase={phase} live_before={} live_after={} free_arena_before={} free_arena_after={} rss_before={:?} rss_after={:?} released={}; native GPU work and live allocations retained",
                 release.before.live_bytes,
@@ -60,7 +75,7 @@ impl Executor {
             && self
                 .texture_cache
                 .last_heap_release
-                .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(2))
+                .is_none_or(|at| at.elapsed() >= self.texture_cache.heap_release_interval)
         {
             // Reclaim already-free native compiler/driver/Rust arena pages
             // before evicting useful texture data. This never frees live work.
@@ -108,49 +123,78 @@ impl Executor {
         }
         self.update_texture_memory_budget();
         let budget = self.texture_cache.gpu_budget;
-        let evictions_before = self.texture_cache.evictions;
-        while self.texture_cache.gpu_bytes > budget
-            || self.texture_cache.canonical_bytes > self.texture_cache.canonical_budget
+        let canonical_before = self.texture_cache.canonical_bytes;
+        // RAM and VRAM are independent ownership budgets. A CPU shadow deficit
+        // must never enter native-image retirement: doing so emptied VRAM while
+        // unrelated live host allocations kept RSS high, then reuploaded it all.
+        if self.texture_cache.canonical_bytes
+            > self
+                .texture_cache
+                .canonical_budget
+                .saturating_add(CANONICAL_HYSTERESIS)
         {
+            let target = self
+                .texture_cache
+                .canonical_budget
+                .saturating_sub(CANONICAL_HYSTERESIS)
+                .max(MIN_CANONICAL_BUDGET);
+            while self.texture_cache.canonical_bytes > target {
+                let candidate = self
+                    .textures
+                    .iter()
+                    .filter(|(serial, t)| {
+                        !self.operation_textures.contains(serial)
+                            && t.canonical_bytes != 0
+                            && !t.progress.pending()
+                            && t.resident.as_ref().is_none_or(|r| !r.unsnapshotted)
+                    })
+                    .min_by_key(|(_, t)| t.used_at)
+                    .map(|(&serial, _)| serial);
+                let Some(serial) = candidate else {
+                    // Dirty, pending and current-operation baselines are live
+                    // coherency state, not evictable copies. Report the actual
+                    // protected floor instead of destroying native GPU work.
+                    self.texture_cache.protected_pressure += 1;
+                    let n = self.texture_cache.protected_pressure;
+                    if n.is_power_of_two() {
+                        eprintln!(
+                            "nvn: canonical shadow pressure protected={n} retained_bytes={} target_bytes={target} native_gpu_bytes={}; dirty/pending/current baselines retained, RAM pressure cannot evict GPU images",
+                            self.texture_cache.canonical_bytes, self.texture_cache.gpu_bytes
+                        );
+                    }
+                    break;
+                };
+                if !self.release_published_texture_owner(runtime, serial)? {
+                    return Err(Error::Unsupported(
+                        "canonical shadow candidate became unpublished".into(),
+                    ));
+                }
+                let texture = self.textures.get_mut(&serial).unwrap();
+                let bytes =
+                    std::mem::take(&mut texture.shadow.lock().map_err(|_| Error::Argument)?.bytes);
+                self.texture_cache.canonical_bytes -= texture.canonical_bytes;
+                texture.canonical_bytes = 0;
+                drop(bytes);
+                self.texture_cache.readonly_releases += 1;
+                let n = self.texture_cache.readonly_releases;
+                if n.is_power_of_two() {
+                    eprintln!(
+                        "nvn: published canonical shadows released={n} canonical_bytes={} target_bytes={target} native_gpu_bytes={}; native images retained, later writers reacquire validated baselines",
+                        self.texture_cache.canonical_bytes, self.texture_cache.gpu_bytes
+                    );
+                }
+            }
+        }
+        // Enter the native LRU only for actual device-residency pressure, with
+        // a low-water mark to avoid reallocating around one allocation boundary.
+        let gpu_target = budget.saturating_sub((budget / 8).min(512 * 1024 * 1024));
+        let gpu_pressure = self.texture_cache.gpu_bytes > budget;
+        while gpu_pressure && self.texture_cache.gpu_bytes > gpu_target {
             let candidates = || {
                 self.textures
                     .iter()
                     .filter(|(serial, _)| !self.operation_textures.contains(serial))
             };
-            if self.texture_cache.canonical_bytes > self.texture_cache.canonical_budget {
-                let readonly = candidates()
-                    .filter(|(_, t)| {
-                        t.canonical_bytes != 0
-                            && t.resident.is_none()
-                            && t.source.is_some()
-                            && !t.progress.pending()
-                    })
-                    .min_by_key(|(_, t)| t.used_at)
-                    .map(|(&serial, _)| serial);
-                if let Some(serial) = readonly {
-                    // Source epochs/stamps prove this native image reusable
-                    // without keeping a duplicate CPU upload snapshot. A later
-                    // writer bind reacquires an observed canonical baseline.
-                    let texture = self.textures.get_mut(&serial).unwrap();
-                    let bytes = std::mem::take(
-                        &mut texture.shadow.lock().map_err(|_| Error::Argument)?.bytes,
-                    );
-                    self.texture_cache.canonical_bytes -= texture.canonical_bytes;
-                    texture.canonical_bytes = 0;
-                    drop(bytes);
-                    self.texture_cache.readonly_releases += 1;
-                    let n = self.texture_cache.readonly_releases;
-                    if n.is_power_of_two() {
-                        eprintln!(
-                            "nvn: read-only canonical snapshots released={n} canonical_bytes={} budget_bytes={} native_gpu_bytes={}; source proofs and native images retained",
-                            self.texture_cache.canonical_bytes,
-                            self.texture_cache.canonical_budget,
-                            self.texture_cache.gpu_bytes
-                        );
-                    }
-                    continue;
-                }
-            }
             let clean = candidates()
                 .filter(|(_, t)| {
                     !t.progress.pending()
@@ -209,16 +253,16 @@ impl Executor {
             OVERSIZE.call_once(|| eprintln!("nvn: one active draw/dispatch exceeds native texture cache budget; current resources remain owned, not dropped"));
             break;
         }
-        if self.texture_cache.evictions != evictions_before
+        if canonical_before.saturating_sub(self.texture_cache.canonical_bytes) >= 128 * 1024 * 1024
             && self.texture_cache.pressure_low
             && self
                 .texture_cache
                 .last_heap_release
-                .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(2))
+                .is_none_or(|at| at.elapsed() >= self.texture_cache.heap_release_interval)
             && platform::memory::heap_usage()
                 .is_some_and(|heap| heap.free_arena_bytes >= 128 * 1024 * 1024)
         {
-            self.release_texture_heap("canonical-cache-pressure-eviction");
+            self.release_texture_heap("canonical-shadow-release-native-images-retained");
         }
         // Include deferred destruction in pressure accounting. A short queue
         // overshoot is fine, unbounded replacement faster than GPU retirement
