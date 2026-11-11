@@ -35,6 +35,9 @@ pub(super) struct Resident {
     pub(super) unsnapshotted: bool,
     force_snapshot: bool,
     cpu_stamp: Option<::memory::CpuWriteStamp>,
+    // Exact canonical bytes superseded by a later clear on another native
+    // image. They must not be published from this historical image again.
+    pub(super) overwritten: Vec<std::ops::Range<usize>>,
 }
 
 fn overlaps(a: u64, n: u64, b: u64, m: u64) -> bool {
@@ -50,6 +53,8 @@ fn span_overlaps(a: &Span, b: &Span) -> bool {
 
 mod alias;
 mod materialize;
+mod overwrite;
 mod ownership;
+pub(in crate::native::replay) use overwrite::ClearOverwrite;
 mod pool;
 mod runtime;

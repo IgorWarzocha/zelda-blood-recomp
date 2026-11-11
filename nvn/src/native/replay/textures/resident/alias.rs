@@ -69,6 +69,9 @@ impl Executor {
             .resident
             .as_ref()
             .ok_or(Error::Argument)?;
+        if !resident.overwritten.is_empty() {
+            return Ok(false);
+        }
         if !same_storage(backing, &resident.backing) || !same_layout(&old.desc, &new.desc)? {
             static REPORTED: std::sync::Once = std::sync::Once::new();
             REPORTED.call_once(|| eprintln!(

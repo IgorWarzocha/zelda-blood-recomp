@@ -5,6 +5,33 @@ impl Executor {
         runtime: &Runtime,
         attached: &AttachedTexture,
     ) -> Result<super::super::graphics::Attachment, Error> {
+        self.attachment_with_access(runtime, attached, false)
+    }
+
+    pub(in crate::native::replay) fn clear_attachment(
+        &mut self,
+        runtime: &Runtime,
+        attached: &AttachedTexture,
+        aspects: v::ImageAspectFlags,
+    ) -> Result<
+        (
+            super::super::graphics::Attachment,
+            Option<resident::ClearOverwrite>,
+        ),
+        Error,
+    > {
+        let attached = attachment_write(*attached);
+        let clear = self.prepare_clear_overwrite(runtime, attached, aspects)?;
+        let view = self.attachment_with_access(runtime, &attached, clear.is_some())?;
+        Ok((view, clear))
+    }
+
+    fn attachment_with_access(
+        &mut self,
+        runtime: &Runtime,
+        attached: &AttachedTexture,
+        overwrite: bool,
+    ) -> Result<super::super::graphics::Attachment, Error> {
         let attached = attachment_write(*attached);
         let view = attached.view.ok_or(Error::Argument)?;
         let texture = runtime
@@ -29,7 +56,11 @@ impl Executor {
         } else {
             v::ImageAspectFlags::COLOR
         };
-        let (view, format, extent) = self.resolve_texture_view(runtime, attached, false, true)?;
+        let (view, format, extent) = if overwrite {
+            self.clear_texture_view(runtime, attached)?
+        } else {
+            self.resolve_texture_view(runtime, attached, false, true)?
+        };
         Ok(super::super::graphics::Attachment {
             view,
             format,

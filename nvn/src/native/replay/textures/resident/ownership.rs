@@ -32,6 +32,11 @@ impl Executor {
         for owner in owners {
             let r = self.textures[&owner].resident.as_ref().unwrap();
             if spans.iter().any(|s| span_overlaps(s, &r.backing)) {
+                if !r.overwritten.is_empty()
+                    && !self.cut_owner_needed(runtime, owner, serial, &spans)?
+                {
+                    continue;
+                }
                 if self.adopt_texture_alias(runtime, serial, owner, &spans)? {
                     continue;
                 }
@@ -39,6 +44,22 @@ impl Executor {
                 self.textures.get_mut(&owner).unwrap().resident = None;
                 self.texture_residents.remove(&owner);
             }
+        }
+        if self
+            .textures
+            .get(&serial)
+            .and_then(|t| t.resident.as_ref())
+            .is_some_and(|r| !r.overwritten.is_empty())
+        {
+            // This image still owns only its unoverwritten bytes. A real read
+            // must merge those with newer aliases, then reload canonical data;
+            // retaining the old native image is not proof its cut bytes match.
+            self.materialize_texture(runtime, serial)?;
+            let texture = self.textures.get_mut(&serial).unwrap();
+            texture.resident = None;
+            texture.source = None;
+            self.texture_residents.remove(&serial);
+            runtime.track_resident_texture(serial, None)?;
         }
         if let Some(r) = self.textures.get(&serial).and_then(|t| t.resident.as_ref()) {
             if spans.len() != 1
@@ -116,6 +137,21 @@ impl Executor {
             return Err(Error::Argument);
         }
         let changed = current != baseline.bytes;
+        if changed && self.same_texture_texels(serial, texture.desc, &baseline.bytes, &current)? {
+            // A later alias may have written bytes that are padding in this
+            // image. They are independent canonical bytes, not new image
+            // contents: retain the GPU owner and observe that CPU publication
+            // without downloading/uploading unchanged native texels.
+            drop(baseline);
+            self.textures
+                .get_mut(&serial)
+                .unwrap()
+                .resident
+                .as_mut()
+                .unwrap()
+                .cpu_stamp = Some(next_stamp);
+            return Ok(());
+        }
         let pending = progress.pending() || unsnapshotted;
         let conflict = changed
             && pending
@@ -316,6 +352,7 @@ impl Executor {
             unsnapshotted: false,
             force_snapshot: false,
             cpu_stamp,
+            overwritten: Vec::new(),
         });
         self.texture_residents.insert(serial);
         Ok(())

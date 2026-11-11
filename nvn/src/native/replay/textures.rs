@@ -46,6 +46,25 @@ impl Executor {
         storage: bool,
         attachment: bool,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
+        self.resolve_texture_view_inner(runtime, attached, storage, attachment, false)
+    }
+
+    pub(in crate::native::replay::textures) fn clear_texture_view(
+        &mut self,
+        runtime: &Runtime,
+        attached: AttachedTexture,
+    ) -> Result<(u64, v::Format, v::Extent3D), Error> {
+        self.resolve_texture_view_inner(runtime, attached, false, true, true)
+    }
+
+    fn resolve_texture_view_inner(
+        &mut self,
+        runtime: &Runtime,
+        attached: AttachedTexture,
+        storage: bool,
+        attachment: bool,
+        overwrite: bool,
+    ) -> Result<(u64, v::Format, v::Extent3D), Error> {
         let mut timing = super::phase_profile::Span::begin("texture-view", "description");
         let serial = attached.serial.value();
         self.texture_cache.clock = self
@@ -72,7 +91,8 @@ impl Executor {
         };
         let geometry = layout::layout(&desc).map_err(texture_error)?;
         timing.resource(serial, geometry.size);
-        let baseline_needed = (storage || attachment)
+        let baseline_needed = !overwrite
+            && (storage || attachment)
             && self
                 .textures
                 .get(&serial)
@@ -84,13 +104,18 @@ impl Executor {
             self.begin_source_observation(runtime);
         }
         timing.advance("alias-residency");
-        self.prepare_texture_residency(runtime, serial, geometry.size)?;
+        if !overwrite {
+            self.prepare_texture_residency(runtime, serial, geometry.size)?;
+        }
         timing.advance("cpu-owner-refresh");
-        self.refresh_mapped_owner(runtime, serial)?;
-        let resident_dirty = self
-            .textures
-            .get(&serial)
-            .is_some_and(|t| t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty()));
+        if !overwrite {
+            self.refresh_mapped_owner(runtime, serial)?;
+        }
+        let resident_dirty = overwrite
+            || self
+                .textures
+                .get(&serial)
+                .is_some_and(|t| t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty()));
         if baseline_needed && resident_dirty {
             return Err(Error::Unsupported(
                 "dirty native image has no canonical conflict baseline".into(),
@@ -221,7 +246,7 @@ impl Executor {
         if let Some(bytes) = bytes {
             self.upload_texture_storage(serial, id, desc, geometry, extent, info, astc, bytes)?;
         }
-        if (storage || attachment) && self.textures[&serial].canonical_bytes == 0 {
+        if !overwrite && (storage || attachment) && self.textures[&serial].canonical_bytes == 0 {
             let bytes = runtime.gpu_read(
                 texture.storage,
                 usize::try_from(geometry.size).map_err(|_| Error::Argument)?,
@@ -250,9 +275,11 @@ impl Executor {
         }
         // Retain only the proof captured before a successful source upload (or
         // the unchanged proof that justified reusing that exact image).
-        self.textures.get_mut(&serial).unwrap().source = source.proof;
+        if !overwrite {
+            self.textures.get_mut(&serial).unwrap().source = source.proof;
+        }
         timing.advance("stage-residency");
-        if storage || attachment {
+        if !overwrite && (storage || attachment) {
             self.stage_texture_residency(runtime, serial, geometry.size)?;
         }
         timing.advance("view-resolution");

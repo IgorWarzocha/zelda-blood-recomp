@@ -128,7 +128,8 @@ impl Executor {
         timing.resource(serial, allocation.size);
         timing.advance("write-coverage");
         let specs = write_specs(description, writes)?;
-        let written_ranges = self.coverage_for_subresources(serial, description, &specs)?;
+        let coverage = self.coverage_for_subresources(serial, description, &specs)?;
+        let written_ranges = self.owned_texture_coverage(serial, coverage);
         let subresources: std::collections::BTreeSet<_> = specs.keys().copied().collect();
         timing.advance("record-gpu-copy");
         let gpu = self.textures.get(&serial).ok_or(Error::Object(serial))?;
@@ -208,7 +209,8 @@ impl Executor {
             .ok_or(Error::Object(serial))?
             .desc;
         let specs = write_specs(description, writes)?;
-        self.coverage_for_subresources(serial, description, &specs)
+        let coverage = self.coverage_for_subresources(serial, description, &specs)?;
+        Ok(self.owned_texture_coverage(serial, coverage))
     }
 
     fn coverage_for_subresources(

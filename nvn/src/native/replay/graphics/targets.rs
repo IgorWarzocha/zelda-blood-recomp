@@ -120,10 +120,17 @@ impl Executor {
         let attached = targets.color[index]
             .ok_or_else(|| Error::Unsupported("NVN clear of missing color attachment".into()))?;
         runtime.pending_texture_write(attached.serial.value())?;
-        let resolved = self.attachment(runtime, &attached)?;
+        let (resolved, mut overwrite) =
+            self.clear_attachment(runtime, &attached, v::ImageAspectFlags::COLOR)?;
+        if let Some(overwrite) = &mut overwrite {
+            overwrite.validate(runtime)?;
+        }
         self.gpu
             .clear_color(resolved.view, clear.rgba)
             .map_err(Error::Renderer)?;
+        if let Some(overwrite) = overwrite {
+            self.commit_clear_overwrite(runtime, overwrite)?;
+        }
         self.texture_written(runtime, super::super::textures::attachment_write(attached))
     }
 
@@ -151,7 +158,19 @@ impl Executor {
                 Error::Unsupported("NVN depth/stencil clear without attachment".into())
             })?;
         runtime.pending_texture_write(attached.serial.value())?;
-        let resolved = self.attachment(runtime, &attached)?;
+        let aspects = (if clear.depth_mask != 0 {
+            v::ImageAspectFlags::DEPTH
+        } else {
+            v::ImageAspectFlags::empty()
+        }) | (if stencil_mask != 0 {
+            v::ImageAspectFlags::STENCIL
+        } else {
+            v::ImageAspectFlags::empty()
+        });
+        let (resolved, mut overwrite) = self.clear_attachment(runtime, &attached, aspects)?;
+        if let Some(overwrite) = &mut overwrite {
+            overwrite.validate(runtime)?;
+        }
         self.gpu
             .clear_depth_stencil(
                 resolved.view,
@@ -159,6 +178,9 @@ impl Executor {
                 (stencil_mask != 0).then_some(clear.stencil as u32),
             )
             .map_err(Error::Renderer)?;
+        if let Some(overwrite) = overwrite {
+            self.commit_clear_overwrite(runtime, overwrite)?;
+        }
         self.texture_written(runtime, super::super::textures::attachment_write(attached))
     }
 }
