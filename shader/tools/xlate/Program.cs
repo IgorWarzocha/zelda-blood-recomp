@@ -105,8 +105,8 @@ static class SwshXlate
                 throw new InvalidDataException("mesh metadata requires task/mesh stage");
             if (job.TryGetPropertyValue("storage_candidates_version", out JsonNode storageVersion))
             {
-                if (storageVersion is not JsonValue value || !value.TryGetValue<int>(out int parsed) || parsed is not (0 or 1 or 2 or 3 or 4 or 5))
-                    throw new InvalidDataException("unsupported storage_candidates_version; expected integer 0 through 5");
+                if (storageVersion is not JsonValue value || !value.TryGetValue<int>(out int parsed) || parsed is not (0 or 1 or 2 or 3 or 4))
+                    throw new InvalidDataException("unsupported storage_candidates_version; expected integer 0 through 4");
                 StorageCandidatesVersion = parsed;
             }
             if (StorageCandidatesVersion is 1 or 2 && ((string)job["stage"] != "cs" || job["c0"] is not JsonArray))

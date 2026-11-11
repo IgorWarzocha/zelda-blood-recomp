@@ -18,7 +18,7 @@
     "eglantine/shader_recompiler/frontend/ampere/geometry_exit.h": "920b1806f3e3cafbbcf182ddbe8428f2aa61dceba571318082d4feb6c39bdddb",
     "eglantine/shader_recompiler/frontend/ampere/global_memory.h": "4bb1f68bcf6759d0329b10a33663e90a6da5f34f0ce15bdfa9f1e9b313d14623",
     "eglantine/shader_recompiler/frontend/ampere/instruction.h": "083c635a34b730c171605071a2f831a16cb7a072c08a8646103e8a0bd8573363",
-    "eglantine/shader_recompiler/frontend/ampere/lower_to_maxwell.h": "251e2bfef5131160645ef6859d2d5018c49babc0f36d8c44bc407933c203840c",
+    "eglantine/shader_recompiler/frontend/ampere/lower_to_maxwell.h": "79d3f160d371dbee78e9868a30571507056b7d2c015ba0ff4c76b7ccc6502e44",
     "eglantine/shader_recompiler/frontend/ampere/program_capture.h": "8a131b06c0836426ff40400c9bf1721203bf373f44a5e24caa988e534ec1d6d3",
     "eglantine/shader_recompiler/frontend/ampere/register_operands.h": "0b86bc20f2af4ea92c2846d9c351c9a519df8379937ece17045eff40aefe9e5e",
     "eglantine/shader_recompiler/frontend/ampere/register_pressure.h": "36d102fc7b636ecf38a320483e9bc3342cd454892e977dd3b2bdf6f8b1e55505",

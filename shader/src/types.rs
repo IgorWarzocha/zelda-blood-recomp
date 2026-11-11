@@ -22,9 +22,7 @@ pub const TEX_SAMPLE_UINT: u8 = 32;
 pub const GEOMETRY_VERSION: u32 = 1;
 pub const GEOMETRY_PASSTHROUGH_VERSION: u32 = 2;
 
-// Version 5 retains v4's availability layout and requires scoped relaxed word
-// accesses. Older translators must reject the native cache-field markers.
-pub const STORAGE_CANDIDATES_VERSION: u32 = 5;
+pub const STORAGE_CANDIDATES_VERSION: u32 = 4;
 pub const SSBO_WRITTEN: u8 = 1;
 pub const SSBO_FAULT_BUFFER: u8 = 0x40;
 pub const SSBO_GUARDED: u8 = 0x80;

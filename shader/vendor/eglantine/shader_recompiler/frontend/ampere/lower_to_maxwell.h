@@ -2099,18 +2099,11 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 mov_imm(254, memory.offset < 0 ? ~0U : 0U);
                 add_address(246, 247, 252, 254);
             }
-            // STRONG is a scoped relaxed access, not an acquire/release fence
-            // (Mesa NAK set_mem_order; PTX memory model strong operations).
-            // Carry word-access scope in our native-only Maxwell cache field:
-            // 1 = CTA, 2 = GPU. The backend emits real scoped atomic loads/stores
-            // for single-copy atomicity instead of two synthetic MEMBARs.
-            // Explicit guest MEMBAR and atomics remain separate instructions.
+            // Cache eviction priority is a performance hint, not an address
+            // mode. Strong accesses retain their declared visibility scope.
             const bool strong = memory.order == 5 || memory.order == 7 || memory.order == 10;
             const u32 scope = memory.order == 5 ? 0U : memory.order == 7 ? 1U : 2U;
-            const bool relaxed_word = memory.type >= 4 && (memory.order == 5 || memory.order == 7);
-            // Subword and system-scope accesses retain the conservative path;
-            // neither silently becomes a relaxed device-scope word operation.
-            if (strong && !relaxed_word) emit(0xef98000000000000ULL | predicate | (u64{scope} << 8));
+            if (strong) emit(0xef98000000000000ULL | predicate | (u64{scope} << 8));
             for (u32 component = 0; component < memory.words; ++component) {
                 const u32 data = memory.data == 255 ? 255U : memory.data + component;
                 // Split non-atomic vector accesses so the address increment
@@ -2118,13 +2111,13 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 const u32 size = memory.words == 1 ? memory.type : 4U;
                 emit((memory.store ? 0xeed8000000000000ULL : 0xeed0000000000000ULL) |
                      predicate | data | (u64{246} << 8) | (u64{1} << 45) |
-                     (u64{size} << 48) | (relaxed_word ? u64{scope + 1} << 46 : 0));
+                     (u64{size} << 48));
                 if (component + 1 < memory.words) {
                     mov_imm(252, 4);
                     add_address(246, 247, 252, 255);
                 }
             }
-            if (strong && !relaxed_word) emit(0xef98000000000000ULL | predicate | (u64{scope} << 8));
+            if (strong) emit(0xef98000000000000ULL | predicate | (u64{scope} << 8));
             break;
         }
         case 0x95b: // Fragment discard; execution predicate is preserved.
