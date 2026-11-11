@@ -395,7 +395,11 @@ impl GraphicsCompiler {
                 // The output subset shares multisample state with the fragment
                 // subset; both declare the varying coverage controls dynamic.
                 if fragment.is_some() {
-                    states.extend(native.fragment_states());
+                    for state in native.fragment_states() {
+                        if !states.contains(&state) {
+                            states.push(state);
+                        }
+                    }
                 }
                 states
             } else {

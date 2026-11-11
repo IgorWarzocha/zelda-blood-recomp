@@ -133,7 +133,7 @@ impl Native {
     }
 
     pub(super) fn fragment_states(&self) -> Vec<vk::DynamicState> {
-        vec![
+        let mut states = vec![
             vk::DynamicState::DEPTH_TEST_ENABLE,
             vk::DynamicState::DEPTH_WRITE_ENABLE,
             vk::DynamicState::DEPTH_COMPARE_OP,
@@ -144,7 +144,11 @@ impl Native {
             vk::DynamicState::STENCIL_REFERENCE,
             vk::DynamicState::SAMPLE_MASK_EXT,
             vk::DynamicState::ALPHA_TO_COVERAGE_ENABLE_EXT,
-        ]
+        ];
+        if self.rates.is_some() {
+            states.push(vk::DynamicState::FRAGMENT_SHADING_RATE_KHR);
+        }
+        states
     }
 
     pub(super) unsafe fn fragment(

@@ -264,18 +264,23 @@ impl GraphicsCompiler {
                 .rasterization_samples(vk::SampleCountFlags::TYPE_1);
             let mut info = vk::GraphicsPipelineCreateInfo::default()
                 .stages(&stages)
+                // Even a pre-raster-only library must provide valid sample
+                // state unless every required multisample control is dynamic
+                // (VUID09039). This renderer's actual contract is single-sample.
+                .multisample_state(&multisample)
                 .dynamic_state(&dynamic)
                 .push_next(&mut rendering)
                 .push_next(&mut library)
                 .push_next(&mut flags2);
             if fragment {
-                info = info
-                    .depth_stencil_state(&depth)
-                    .multisample_state(&multisample);
+                info = info.depth_stencil_state(&depth);
             } else {
                 info = info.viewport_state(&viewport).rasterization_state(&raster);
             }
-            if !fragment && self.logical.shading_rate.is_some() {
+            // Shading-rate state is shared by both shader subsets (06639),
+            // including its dynamic declaration; never let FS silently use a
+            // static default while pre-raster and the executable use commands.
+            if self.logical.shading_rate.is_some() {
                 info = info.push_next(&mut rate);
             }
             let handle = match cache.create_graphics(device, &[info]) {

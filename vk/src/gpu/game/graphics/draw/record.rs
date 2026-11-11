@@ -71,7 +71,9 @@ impl GameRenderer {
                 .src_access_mask(vk::AccessFlags2::HOST_WRITE)
                 .dst_stage_mask(vk::PipelineStageFlags2::ALL_GRAPHICS)
                 .dst_access_mask(
-                    crate::gpu::descriptor_heap::HEAP_READ | vk::AccessFlags2::SHADER_READ,
+                    crate::gpu::descriptor_heap::HEAP_READ
+                        | vk::AccessFlags2::SHADER_READ
+                        | vk::AccessFlags2::UNIFORM_READ,
                 );
             unsafe {
                 device.cmd_pipeline_barrier2(
