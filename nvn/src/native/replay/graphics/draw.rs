@@ -278,8 +278,10 @@ impl Executor {
                 let (buffer, offset, size) = if stride == 1 && !self.gpu.supports_uint8_indices() {
                     ty = v::IndexType::UINT16;
                     self.materialize_texture_address(runtime, address, size)?;
-                    let bytes = runtime
-                        .gpu_read(address, usize::try_from(size).map_err(|_| Error::Argument)?)?;
+                    let bytes = runtime.uniform_read(
+                        address,
+                        usize::try_from(size).map_err(|_| Error::Argument)?,
+                    )?;
                     let expanded: Vec<_> = bytes
                         .iter()
                         .flat_map(|&b| {
@@ -295,7 +297,7 @@ impl Executor {
                     // Preserve GPU-produced indices and their dependencies through
                     // the same resident buffer path as uint16/uint32 indices.
                     // UINT8 uses 0xff restart directly; only widening remaps it.
-                    self.range(runtime, Range { address, size })?
+                    self.fixed_buffer_input(runtime, Range { address, size }, &mut transients)?
                 };
                 Some(g::IndexBuffer {
                     buffer,

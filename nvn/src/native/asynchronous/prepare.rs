@@ -2,6 +2,8 @@
 use super::*;
 use crate::record::Operand;
 mod storage;
+mod vertices;
+pub(super) use vertices::VertexInputs;
 
 pub(super) struct Preparation {
     _texture_leases: crate::texture_lifetime::Leases,
@@ -153,7 +155,14 @@ impl Runtime {
             .copied()
             .unwrap_or([None; 8]);
         let mut storage_ranges = Vec::new();
+        let mut vertex_inputs = self
+            .asynchronous
+            .vertex_inputs
+            .get(&p.queue)
+            .cloned()
+            .unwrap_or_default();
         for c in &p.commands {
+            vertex_inputs.record(self, c, &mut storage_ranges)?;
             if let Body::BindProgram(binding) = c {
                 self.capture_program_binding(&mut programs, binding)?;
             }
@@ -186,6 +195,9 @@ impl Runtime {
         self.asynchronous.bindings.insert(p.queue, bindings);
         self.asynchronous.storage_bindings.insert(p.queue, storage);
         self.asynchronous.program_bindings.insert(p.queue, programs);
+        self.asynchronous
+            .vertex_inputs
+            .insert(p.queue, vertex_inputs);
         let sequence = self.recordings.issue_owned();
         self.issue(
             p.queue,

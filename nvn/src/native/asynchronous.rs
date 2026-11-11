@@ -51,6 +51,7 @@ pub(super) struct Scheduler {
     bindings: HashMap<u64, [[super::replay::Range; 18]; 8]>,
     storage_bindings: HashMap<u64, [[super::replay::Range; 16]; 8]>,
     program_bindings: HashMap<u64, [Option<u64>; 8]>,
+    vertex_inputs: HashMap<u64, prepare::VertexInputs>,
     storage_sources: snapshots::storage::Sources,
     visibility: std::sync::Arc<Mutex<snapshots::Visibility>>,
     queued_bytes: usize,
@@ -173,6 +174,7 @@ impl Runtime {
         self.asynchronous.bindings.remove(&queue);
         self.asynchronous.storage_bindings.remove(&queue);
         self.asynchronous.program_bindings.remove(&queue);
+        self.asynchronous.vertex_inputs.remove(&queue);
         self.asynchronous.last.remove(&queue);
         self.asynchronous.queues.remove(&queue);
     }

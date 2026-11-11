@@ -97,6 +97,21 @@ pub(super) struct Vertices {
     pub buffers: Vec<g::VertexBuffer>,
 }
 impl Executor {
+    pub(super) fn fixed_buffer_input(
+        &mut self,
+        runtime: &Runtime,
+        range: Range,
+        transients: &mut Vec<u64>,
+    ) -> Result<(u64, u64, u64), Error> {
+        if let Some(error) = runtime.captured_storage_failure(range)? {
+            return Err(error.context("queued fixed-function buffer input"));
+        }
+        // Keep the real pool owner, including any same-command shader alias.
+        // Immutable queue-time CPU fragments are copied before this consumer;
+        // later live arena uploads cannot replace them after recording.
+        self.range_with_queued_inputs(runtime, range, transients)
+    }
+
     pub(super) fn graphics_vertices(
         &mut self,
         runtime: &Runtime,
@@ -170,12 +185,13 @@ impl Executor {
             }
             let range = state.vertices[stream];
             let (buffer, offset, size) = self
-                .range(
+                .fixed_buffer_input(
                     runtime,
                     Range {
                         address: range.address.value(),
                         size: range.size,
                     },
+                    transients,
                 )
                 .map_err(|error| {
                     error.context(format!(
