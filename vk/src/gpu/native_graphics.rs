@@ -7,6 +7,7 @@ use ash::vk;
 pub(super) struct Native {
     pub heap: descriptor_heap::Heap,
     pub diagnostic_gpl: bool,
+    pub diagnostic_sets: bool,
     dynamic: ash::ext::extended_dynamic_state3::Device,
     rates: Option<ash::khr::fragment_shading_rate::Device>,
 }
@@ -64,17 +65,23 @@ impl Native {
         device: &ash::Device,
         rates: bool,
     ) -> Result<Self, Error> {
-        let diagnostic_gpl = match std::env::var("ZELDA_NATIVE_GRAPHICS_DIAGNOSTIC") {
-            Err(std::env::VarError::NotPresent) => false,
-            Ok(value) if value == "gpl" => true,
-            _ => {
-                eprintln!("vk: ZELDA_NATIVE_GRAPHICS_DIAGNOSTIC must be absent or gpl");
-                return Err(Error::Unsupported);
-            }
-        };
+        let (diagnostic_gpl, diagnostic_sets) =
+            match std::env::var("ZELDA_NATIVE_GRAPHICS_DIAGNOSTIC") {
+                Err(std::env::VarError::NotPresent) => (false, false),
+                Ok(value) if value == "gpl" => (true, false),
+                Ok(value) if value == "sets" => (false, true),
+                _ => {
+                    eprintln!("vk: ZELDA_NATIVE_GRAPHICS_DIAGNOSTIC must be absent, gpl or sets");
+                    return Err(Error::Unsupported);
+                }
+            };
         if diagnostic_gpl {
             eprintln!(
                 "vk: DIAGNOSTIC GPL shader-library linking enabled: actual movie rendering is known broken on the current device/driver; not a playability or preparation acceptance mode"
+            );
+        } else if diagnostic_sets {
+            eprintln!(
+                "vk: DIAGNOSTIC descriptor-set monolithic graphics enabled: same guest shaders and resources, heap binding bypassed to isolate world rendering; not a performance acceptance mode"
             );
         } else {
             eprintln!(
@@ -84,6 +91,7 @@ impl Native {
         Ok(Self {
             heap: descriptor_heap::Heap::load(loaded.instance(), adapter.physical, device)?,
             diagnostic_gpl,
+            diagnostic_sets,
             dynamic: ash::ext::extended_dynamic_state3::Device::new(loaded.instance(), device),
             rates: rates
                 .then(|| ash::khr::fragment_shading_rate::Device::new(loaded.instance(), device)),

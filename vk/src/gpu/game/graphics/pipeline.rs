@@ -191,7 +191,13 @@ impl GraphicsCompiler {
                 *encoded = caps.refine(*encoded, writes_sample_mask && !caps.shader_sample_mask)?;
             }
         }
-        let heap_stages = if spec.native_shader_parts && self.logical.native_graphics.is_some() {
+        let heap_stages = if spec.native_shader_parts
+            && self
+                .logical
+                .native_graphics
+                .as_ref()
+                .is_some_and(|native| !native.diagnostic_sets)
+        {
             Some(super::heap::stages(spec)?)
         } else {
             None
@@ -203,8 +209,7 @@ impl GraphicsCompiler {
         let pre_raster = heap_stages
             .as_ref()
             .filter(|_| {
-                self
-                    .logical
+                self.logical
                     .native_graphics
                     .as_ref()
                     .is_some_and(|n| n.diagnostic_gpl)
@@ -221,8 +226,7 @@ impl GraphicsCompiler {
         let fragment = heap_stages
             .as_ref()
             .filter(|_| {
-                self
-                    .logical
+                self.logical
                     .native_graphics
                     .as_ref()
                     .is_some_and(|n| n.diagnostic_gpl)
