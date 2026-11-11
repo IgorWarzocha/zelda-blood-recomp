@@ -120,6 +120,31 @@ pub(super) fn transfer(
                 carries[usize::from(uniform)][target] = value;
             }
         }
+        0x624
+            if w.bits(74, 1) != 0
+                && w.bits(24, 8) == 255
+                && w.bits(64, 8) == 255
+                && w.bits(75, 1) == 0 =>
+        {
+            // IMAD.X RZ*RZ + CB64.high + the low LEA's carry.
+            let mut value = Origins::default();
+            let pred = w.bits(87, 3) as usize;
+            if pred < 7 && w.bits(90, 1) == 0 {
+                for low in &carries[0][pred].0 {
+                    if low.part == 0
+                        && low.bank == w.bits(54, 5) as u8
+                        && low.byte.checked_add(4) == Some(w.bits(38, 16))
+                    {
+                        value.insert(Origin { part: 1, ..*low });
+                    }
+                }
+            }
+            g[dst] = value;
+            let target = w.bits(81, 3) as usize;
+            if target < 7 {
+                carries[0][target].clear();
+            }
+        }
         0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 => {
             let uniform = matches!(op, 0x290 | 0x890);
             let uniform_b = u[w.bits(32, 6) as usize].clone();

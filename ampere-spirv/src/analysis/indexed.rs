@@ -250,6 +250,14 @@ fn step(
                 if kind < 4 { 1 } else { 1 << (kind - 4) },
             );
         }
+        Inst::Native { .. } if op == 0x83b => {
+            clear(
+                indices,
+                origins,
+                word.bits(16, 8) as usize,
+                1 << word.bits(72, 2),
+            );
+        }
         Inst::Native { .. } if matches!(op, 0x81c | 0x89c) => {
             for bit in [81, 84] {
                 let target = word.bits(bit, 3) as usize;
