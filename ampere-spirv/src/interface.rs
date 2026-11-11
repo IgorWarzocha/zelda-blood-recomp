@@ -396,9 +396,23 @@ pub struct Analysis {
     /// Proven constant-bank pointer origins. These do not assert execution or
     /// allocation extent: runtime admission requires actual coherent owners.
     pub global_roots: Vec<GlobalRoot>,
+    /// Source-proven indexed CB64 pointer-table candidates. Runtime expansion
+    /// is bounded by the actual queued bank's logical byte extent, not RAM.
+    pub indexed_global_roots: Vec<IndexedGlobalRoot>,
     /// At least one global address cannot yet be expressed as a static CB64
     /// origin. Bound resources remain valid; this is not permission to map RAM.
     pub unresolved_global: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IndexedGlobalRoot {
+    pub instruction: u32,
+    pub bank: u8,
+    /// First candidate byte (residue), strictly less than stride.
+    pub byte: u32,
+    /// Proven index congruence, not a guessed record layout.
+    pub stride: u32,
+    pub access: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

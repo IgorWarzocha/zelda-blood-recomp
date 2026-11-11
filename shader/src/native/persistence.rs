@@ -58,10 +58,7 @@ pub(super) fn remember(root: &Path, source: &Source) -> Result<(), String> {
             path.display()
         ));
     }
-    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-    fs::write(&temporary, bytes)
-        .and_then(|_| fs::rename(&temporary, &path))
-        .map_err(|error| format!("persist {}: {error}", path.display()))
+    crate::ampere::provenance::atomic(&path, &bytes)
 }
 
 impl Source {

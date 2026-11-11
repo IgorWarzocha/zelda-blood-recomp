@@ -129,6 +129,29 @@ pub struct Compiler {
 }
 
 impl Compiler {
+    /// Independent CPU compiler for a bounded preparation worker. Immutable
+    /// Sources/Artifacts may be shared, but compilation never holds an owner
+    /// mutex and does not clone another worker's growing artifact cache.
+    pub fn fork_worker(&self) -> Self {
+        Self {
+            directory: self.directory.clone(),
+            ..Default::default()
+        }
+    }
+
+    /// Join a completed preparation worker without repeating its first live
+    /// CPU compilation. Reject cross-root merges instead of mixing producers.
+    pub fn merge_prepared(&mut self, worker: Self) -> Result<(), CompileFailure> {
+        if self.directory != worker.directory {
+            return Err(CompileFailure::SourcePersistence(
+                "native preparation worker source directory mismatch".into(),
+            ));
+        }
+        self.artifacts.extend(worker.artifacts);
+        self.persisted.extend(worker.persisted);
+        Ok(())
+    }
+
     pub fn set_directory(&mut self, directory: &std::path::Path) {
         if self.directory.as_deref() != Some(directory) {
             self.directory = Some(directory.to_path_buf());

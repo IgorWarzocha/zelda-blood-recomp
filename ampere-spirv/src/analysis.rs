@@ -129,10 +129,12 @@ pub(crate) fn analyze_program(guest: &program::Guest, instructions: &[Inst]) -> 
         images,
         global_access,
         global_roots,
+        indexed_global_roots: indexed::roots(&guest.words, &instructions),
         unresolved_global,
     }
 }
 
+mod indexed;
 mod provenance;
 
 pub(crate) fn image_use(word: crate::instruction::Word, instruction: u32) -> Option<ImageUse> {

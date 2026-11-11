@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{Cache, Program, disk};
 use crate::sha256::sha256;
@@ -24,10 +25,15 @@ pub(crate) fn portable_key(control: &[u8], code: &[u8]) -> [u8; 32] {
     sha256(&bytes)
 }
 
-fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     fs::create_dir_all(path.parent().ok_or("native provenance parent")?)
         .map_err(|e| format!("create {}: {e}", path.display()))?;
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let tmp = path.with_extension(format!(
+        "tmp-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     fs::write(&tmp, bytes)
         .and_then(|_| fs::rename(&tmp, path))
         .map_err(|e| format!("persist {}: {e}", path.display()))
