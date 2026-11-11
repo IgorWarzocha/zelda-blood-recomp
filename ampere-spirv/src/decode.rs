@@ -2089,7 +2089,7 @@ fn iabs(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
     Ok(Inst::Alu {
         dest: Dest::Reg(word.bits(16, 8) as u8),
         op: Alu::IAbs,
-        a: source(word, 0, false).map_err(|()| mode)?,
+        a: source(word, 1, false).map_err(|()| mode)?,
         b: zero_op(),
         c: zero_op(),
         scale: 4,
