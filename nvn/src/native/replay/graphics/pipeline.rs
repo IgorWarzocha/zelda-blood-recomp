@@ -196,6 +196,12 @@ impl Executor {
             negative_one_to_one
         )
         .into_bytes();
+        let selected = super::shading_rate::shader_selected(shaders.iter().map(|s| s.shader));
+        let (rate, _) = state.shading_rate.native(selected)?;
+        key.extend_from_slice(&rate.combiner.as_raw().to_le_bytes());
+        for value in rate.primitive_rates {
+            key.extend_from_slice(&value.to_le_bytes());
+        }
         // Runtime arrays have ordinary fully-bound, count-specialized layouts.
         // The same shader with a new table cardinality is a different pipeline.
         for binding in declared {
@@ -340,6 +346,12 @@ impl Executor {
             .collect();
         Ok(g::GraphicsPipelinePreparation {
             id,
+            shading_rate: state
+                .shading_rate
+                .native(super::shading_rate::shader_selected(
+                    shaders.iter().map(|s| s.shader),
+                ))?
+                .0,
             sample_mask: state.sample_mask,
             alpha_to_coverage: state.alpha_to_coverage,
             negative_one_to_one,

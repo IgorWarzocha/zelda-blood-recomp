@@ -110,7 +110,7 @@ impl Executor {
             if !self.reported_draw {
                 eprintln!("nvn: first mesh draw submit pipeline={pipeline}, groups={groups}");
             }
-            let shading_rate = self.graphics_shading_rate(runtime, &state)?;
+            let shading_rate = self.graphics_shading_rate(runtime, &state, &shaders)?;
             for &attached in &targets.written {
                 self.bindless_image_write(runtime, attached)?;
             }

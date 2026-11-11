@@ -1,4 +1,4 @@
-//! Exact-variant V3 wire format includes actual typed native array counts.
+//! Exact-variant V4 adds address-free shading-rate palette pipeline state.
 //! V2 decoding is retained only for proven zero-bindless migration.
 use super::{Error, Recipe, Snapshot, v};
 
@@ -84,10 +84,15 @@ impl Recipe {
                 }
             }
         }
+        out.u32(s.shading_rate.bound as u32);
+        out.u32(s.shading_rate.viewport as u32);
+        for palette in s.shading_rate.palettes {
+            out.u64(palette);
+        }
         out.0
     }
 
-    pub(super) fn decode(bytes: &[u8], has_counts: bool) -> Result<Self, Error> {
+    pub(super) fn decode(bytes: &[u8], has_counts: bool, has_rates: bool) -> Result<Self, Error> {
         let mut input = Reader(bytes);
         let primitive = input.u32()? as i32;
         let negative_one_to_one = input.boolean()?;
@@ -183,6 +188,13 @@ impl Recipe {
         } else {
             None
         };
+        if has_rates {
+            state.shading_rate.bound = input.boolean()?;
+            state.shading_rate.viewport = input.boolean()?;
+            for palette in &mut state.shading_rate.palettes {
+                *palette = input.u64()?;
+            }
+        }
         if !input.0.is_empty() {
             return Err(bad_data());
         }

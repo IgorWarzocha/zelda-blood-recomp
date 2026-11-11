@@ -372,7 +372,7 @@ impl Executor {
             }
             let physical = self.audit.readback_start();
             timing.mark(phase, "physical-draw");
-            let shading_rate = self.graphics_shading_rate(runtime, &state)?;
+            let shading_rate = self.graphics_shading_rate(runtime, &state, &shaders)?;
             for &attached in &targets.written {
                 self.bindless_image_write(runtime, attached)?;
             }

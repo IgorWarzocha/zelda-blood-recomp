@@ -15,7 +15,8 @@ use vk::graphics::{self as g, api as v};
 
 const LEGACY_MAGIC: &[u8; 8] = b"NVNGFX01";
 const V2_MAGIC: &[u8; 8] = b"NVNGFX02";
-const MAGIC: &[u8; 8] = b"NVNGFX03";
+const V3_MAGIC: &[u8; 8] = b"NVNGFX03";
+const MAGIC: &[u8; 8] = b"NVNGFX04";
 const MAX_RECIPE_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone)]
@@ -84,7 +85,7 @@ impl Recipes {
             }
             if bytes.len() < 16
                 || bytes.len() as u64 > MAX_RECIPE_BYTES
-                || (&bytes[..8] != MAGIC && &bytes[..8] != V2_MAGIC)
+                || (&bytes[..8] != MAGIC && &bytes[..8] != V3_MAGIC && &bytes[..8] != V2_MAGIC)
             {
                 return Err(invalid(&path, "unsupported version or truncated recipe"));
             }
@@ -92,8 +93,9 @@ impl Recipes {
             if checksum != fingerprint(&bytes[16..], fingerprint(&bytes[..8], 0xcbf29ce484222325)) {
                 return Err(invalid(&path, "checksum mismatch"));
             }
-            let mut recipe = Recipe::decode(&bytes[16..], &bytes[..8] == MAGIC)
-                .map_err(|e| e.context(format!("graphics recipe {}", path.display())))?;
+            let mut recipe =
+                Recipe::decode(&bytes[16..], &bytes[..8] != V2_MAGIC, &bytes[..8] == MAGIC)
+                    .map_err(|e| e.context(format!("graphics recipe {}", path.display())))?;
             recipe.origin = Some(path);
             if known.insert(identity(&bytes[16..])) {
                 pending.push(recipe);

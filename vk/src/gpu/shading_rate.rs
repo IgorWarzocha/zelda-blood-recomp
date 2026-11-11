@@ -3,6 +3,8 @@ use super::{adapter::Adapter, instance::Loaded};
 use ash::vk;
 
 pub(super) struct Capabilities {
+    pub primitive: bool,
+    pub nontrivial_combiners: bool,
     pub texel: vk::Extent2D,
     pub rates: Vec<vk::Extent2D>,
     pub shader_sample_mask: bool,
@@ -19,6 +21,7 @@ pub(super) fn query(loaded: &Loaded, adapter: &Adapter) -> Option<Capabilities> 
     if rates.pipeline_fragment_shading_rate == 0 || rates.attachment_fragment_shading_rate == 0 {
         return None;
     }
+    let primitive = rates.primitive_fragment_shading_rate != 0;
     let mut rates = vk::PhysicalDeviceFragmentShadingRatePropertiesKHR::default();
     let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut rates);
     unsafe {
@@ -64,9 +67,12 @@ pub(super) fn query(loaded: &Loaded, adapter: &Adapter) -> Option<Capabilities> 
         return None;
     }
     eprintln!(
-        "vk: native KHR fragment shading rate attachment texel={texel:?} rates={supported:?}"
+        "vk: native KHR fragment shading rate primitive={primitive} nontrivial_combiners={} attachment texel={texel:?} rates={supported:?}",
+        rates.fragment_shading_rate_non_trivial_combiner_ops != 0
     );
     Some(Capabilities {
+        primitive,
+        nontrivial_combiners: rates.fragment_shading_rate_non_trivial_combiner_ops != 0,
         texel,
         rates: supported,
         shader_sample_mask: rates.fragment_shading_rate_with_shader_sample_mask != 0,

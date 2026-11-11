@@ -34,7 +34,29 @@ impl GameRenderer {
         let Some(caps) = self.logical.shading_rate.as_ref() else {
             return Err(Error::Unsupported);
         };
-        for encoded in rate.rates {
+        let pipeline = self
+            .graphics
+            .pipelines
+            .get(&packet.pipeline)
+            .ok_or(Error::Missing)?;
+        let mut coarse = false;
+        for encoded in rate.rates.into_iter().flat_map(|attachment| {
+            pipeline
+                .shading_rate
+                .primitive_rates
+                .into_iter()
+                .map(move |primitive| {
+                    let combine = |a: u32, b: u32| match pipeline.shading_rate.combiner {
+                        vk::FragmentShadingRateCombinerOpKHR::MIN => a.min(b),
+                        vk::FragmentShadingRateCombinerOpKHR::MAX => a.max(b),
+                        vk::FragmentShadingRateCombinerOpKHR::KEEP => a,
+                        _ => b,
+                    };
+                    (combine(primitive >> 2, attachment >> 2) << 2)
+                        | combine(primitive & 3, attachment & 3)
+                })
+        }) {
+            coarse |= encoded != 0;
             let extent = vk::Extent2D {
                 width: 1 << ((encoded >> 2) & 3),
                 height: 1 << (encoded & 3),
@@ -47,10 +69,7 @@ impl GameRenderer {
                 return Err(Error::Unsupported);
             }
         }
-        if !caps.shader_sample_mask
-            && rate.rates.iter().any(|&rate| rate != 0)
-            && self.graphics.pipelines[&packet.pipeline].writes_sample_mask
-        {
+        if !caps.shader_sample_mask && coarse && pipeline.writes_sample_mask {
             eprintln!("vk.shading_rate_failure: native rate with shader SampleMask unavailable");
             return Err(Error::Unsupported);
         }

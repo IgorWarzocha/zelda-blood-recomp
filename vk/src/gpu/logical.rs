@@ -16,6 +16,7 @@ pub(super) struct Logical {
     pub(super) provoking_last: bool,
     pub(super) mesh: Option<ash::ext::mesh_shader::Device>,
     pub(super) task: bool,
+    pub(super) primitive_rate_mesh: bool,
     pub(super) draw_indirect_count: bool,
     pub(super) draw_indirect_first_instance: bool,
     pub(super) index_type_uint8: bool,
@@ -153,6 +154,10 @@ impl Logical {
         let shading_rate = has(ash::khr::fragment_shading_rate::NAME)
             .then(|| super::shading_rate::query(loaded, adapter))
             .flatten();
+        let primitive_rate_mesh = mesh_enabled
+            && mesh.primitive_fragment_shading_rate_mesh_shader != 0
+            && shading_rate.as_ref().is_some_and(|c| c.primitive);
+        eprintln!("vk: native mesh primitive shading rate enabled={primitive_rate_mesh}");
         if shading_rate.is_some() {
             extensions.push(ash::khr::fragment_shading_rate::NAME.as_ptr());
         } else {
@@ -215,7 +220,8 @@ impl Logical {
             .provoking_vertex_last(provoking_last);
         let mut mesh_features = vk::PhysicalDeviceMeshShaderFeaturesEXT::default()
             .mesh_shader(mesh_enabled)
-            .task_shader(task);
+            .task_shader(task)
+            .primitive_fragment_shading_rate_mesh_shader(primitive_rate_mesh);
         let mut clip = vk::PhysicalDeviceDepthClipControlFeaturesEXT::default()
             .depth_clip_control(depth_clip_control);
         let mut index8 = vk::PhysicalDeviceIndexTypeUint8FeaturesEXT::default()
@@ -247,6 +253,7 @@ impl Logical {
             .cooperative_matrix(cooperative_matrix);
         let mut rate_features = vk::PhysicalDeviceFragmentShadingRateFeaturesKHR::default()
             .pipeline_fragment_shading_rate(shading_rate.is_some())
+            .primitive_fragment_shading_rate(shading_rate.as_ref().is_some_and(|c| c.primitive))
             .attachment_fragment_shading_rate(shading_rate.is_some());
         if shading_rate.is_some() {
             features = features.push_next(&mut rate_features);
@@ -302,6 +309,7 @@ impl Logical {
             provoking_last,
             mesh,
             task,
+            primitive_rate_mesh,
             draw_indirect_count: supported12.draw_indirect_count != 0,
             draw_indirect_first_instance: supported.draw_indirect_first_instance != 0,
             index_type_uint8,

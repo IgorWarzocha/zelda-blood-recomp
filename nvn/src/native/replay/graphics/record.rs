@@ -122,6 +122,7 @@ impl Executor {
                 self.graphics._shading_rate_leases =
                     self.texture_owners.records(std::slice::from_ref(body));
                 state.shading_rate.image = (bind.texture.value() != 0).then_some(*bind);
+                state.shading_rate.bound = state.shading_rate.image.is_some();
             }
             Body::VrsPalette(palette) => {
                 let index = usize::try_from(palette.index)

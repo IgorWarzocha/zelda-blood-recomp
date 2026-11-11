@@ -17,6 +17,7 @@ pub(super) struct Pipeline {
     pub mesh: bool,
     pub task: bool,
     pub writes_sample_mask: bool,
+    pub shading_rate: super::ShadingRateState,
 }
 impl Pipeline {
     pub(super) fn destroy(self, device: &ash::Device) {
@@ -98,6 +99,80 @@ impl GraphicsCompiler {
         cache: &crate::gpu::pipeline_cache::PipelineCache,
     ) -> Result<Pipeline, Error> {
         let (mesh, task, bindings) = self.validate_graphics(spec)?;
+        if !matches!(
+            spec.shading_rate.combiner,
+            vk::FragmentShadingRateCombinerOpKHR::KEEP
+                | vk::FragmentShadingRateCombinerOpKHR::REPLACE
+                | vk::FragmentShadingRateCombinerOpKHR::MIN
+                | vk::FragmentShadingRateCombinerOpKHR::MAX
+        ) {
+            eprintln!("vk.pipeline_failure: unsupported palette shading-rate combiner");
+            return Err(Error::Unsupported);
+        }
+        let native_rates = spec.stages.iter().any(|s| {
+            let mut offset = 5;
+            while let Some(&word) = s.spirv.get(offset) {
+                let count = (word >> 16) as usize;
+                if count == 0 || offset + count > s.spirv.len() {
+                    break;
+                }
+                // Only the primitive output requires the primitive feature;
+                // a fragment ShadingRateKHR input uses the same capability.
+                let primitive = match word & 0xffff {
+                    71 if count == 4 => s.spirv[offset + 2] == 11 && s.spirv[offset + 3] == 4432,
+                    72 if count == 5 => s.spirv[offset + 3] == 11 && s.spirv[offset + 4] == 4432,
+                    _ => false,
+                };
+                if primitive {
+                    return true;
+                }
+                offset += count;
+            }
+            false
+        });
+        if native_rates
+            && !self
+                .logical
+                .shading_rate
+                .as_ref()
+                .is_some_and(|c| c.primitive)
+        {
+            eprintln!("vk.pipeline_failure: shader requires native primitiveFragmentShadingRate");
+            return Err(Error::Unsupported);
+        }
+        if native_rates && mesh && !self.logical.primitive_rate_mesh {
+            eprintln!(
+                "vk.pipeline_failure: mesh shader requires native primitiveFragmentShadingRateMeshShader"
+            );
+            return Err(Error::Unsupported);
+        }
+        if !matches!(
+            spec.shading_rate.combiner,
+            vk::FragmentShadingRateCombinerOpKHR::KEEP
+                | vk::FragmentShadingRateCombinerOpKHR::REPLACE
+        ) && !self
+            .logical
+            .shading_rate
+            .as_ref()
+            .is_some_and(|c| c.nontrivial_combiners)
+        {
+            eprintln!(
+                "vk.pipeline_failure: palette factorization requires nontrivial shading-rate combiners"
+            );
+            return Err(Error::Unsupported);
+        }
+        if let Some(caps) = &self.logical.shading_rate {
+            for encoded in spec.shading_rate.primitive_rates {
+                let extent = vk::Extent2D {
+                    width: 1 << ((encoded >> 2) & 3),
+                    height: 1 << (encoded & 3),
+                };
+                if !caps.rates.contains(&extent) {
+                    eprintln!("vk.pipeline_failure: unsupported primitive shading rate {extent:?}");
+                    return Err(Error::Unsupported);
+                }
+            }
+        }
         let device = &self.logical.device;
         let vk_bindings: Vec<_> = bindings
             .iter()
@@ -153,6 +228,22 @@ impl GraphicsCompiler {
                 })?;
                 modules.push(module);
             }
+            let rate_entries: Vec<_> = (0..16)
+                .map(|i| vk::SpecializationMapEntry {
+                    constant_id: 0x5652_0000 + i,
+                    offset: i * 4,
+                    size: 4,
+                })
+                .collect();
+            let rate_data: Vec<_> = spec
+                .shading_rate
+                .primitive_rates
+                .iter()
+                .flat_map(|v| v.to_ne_bytes())
+                .collect();
+            let rate_specialization = vk::SpecializationInfo::default()
+                .map_entries(&rate_entries)
+                .data(&rate_data);
             let stages: Vec<_> = spec
                 .stages
                 .iter()
@@ -162,6 +253,7 @@ impl GraphicsCompiler {
                         .stage(s.stage)
                         .module(m)
                         .name(c"main")
+                        .specialization_info(&rate_specialization)
                 })
                 .collect();
             let vertex = vk::PipelineVertexInputStateCreateInfo::default()
@@ -239,8 +331,8 @@ impl GraphicsCompiler {
                     height: 1,
                 })
                 .combiner_ops([
-                    vk::FragmentShadingRateCombinerOpKHR::KEEP,
                     vk::FragmentShadingRateCombinerOpKHR::REPLACE,
+                    spec.shading_rate.combiner,
                 ]);
             if self.logical.shading_rate.is_some() {
                 info = info
@@ -296,6 +388,7 @@ impl GraphicsCompiler {
             restart: spec.primitive_restart,
             mesh,
             task,
+            shading_rate: spec.shading_rate,
             writes_sample_mask: spec
                 .stages
                 .iter()

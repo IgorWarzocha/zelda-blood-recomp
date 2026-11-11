@@ -74,6 +74,7 @@ pub struct ColorState {
     pub blend: vk::PipelineColorBlendAttachmentState,
 }
 pub struct GraphicsPipeline<'a> {
+    pub shading_rate: ShadingRateState,
     pub sample_mask: u32,
     pub alpha_to_coverage: bool,
     pub negative_one_to_one: bool,
@@ -101,6 +102,7 @@ pub struct PreparationShaderStage {
 /// and render state remain alive through the joined preparation batch.
 pub struct GraphicsPipelinePreparation {
     pub id: u64,
+    pub shading_rate: ShadingRateState,
     pub sample_mask: u32,
     pub alpha_to_coverage: bool,
     pub negative_one_to_one: bool,
@@ -130,6 +132,7 @@ impl GraphicsPipelinePreparation {
             })
             .collect();
         compile(&GraphicsPipeline {
+            shading_rate: self.shading_rate,
             sample_mask: self.sample_mask,
             alpha_to_coverage: self.alpha_to_coverage,
             negative_one_to_one: self.negative_one_to_one,
@@ -226,7 +229,23 @@ pub struct DrawPacket<'a> {
     pub indirect: Option<IndirectBuffer>,
 }
 
-/// R8_UINT NVN palette indices, not already encoded KHR fragment rates.
+/// Exact native factorization of shader-selected NVN shading-rate palettes.
+#[derive(Clone, Copy, Debug)]
+pub struct ShadingRateState {
+    /// Compiler specialization IDs 0x56520000 through 0x5652000f.
+    pub primitive_rates: [u32; 16],
+    pub combiner: vk::FragmentShadingRateCombinerOpKHR,
+}
+impl Default for ShadingRateState {
+    fn default() -> Self {
+        Self {
+            primitive_rates: [0; 16],
+            combiner: vk::FragmentShadingRateCombinerOpKHR::REPLACE,
+        }
+    }
+}
+
+/// R8_UINT NVN indices and converted palette entries for the GPU lookup.
 #[derive(Clone, Copy)]
 pub struct ShadingRateImage {
     pub view: u64,
