@@ -1,6 +1,7 @@
 //! Immutable CPU slices and ordered GPU intervals, never descriptor-sized masks.
 use super::{Error, Executor, Range, Runtime};
 use crate::native::asynchronous::CapturedInputPart;
+mod admission;
 mod cache;
 mod plan;
 pub(super) use cache::Cache;
@@ -34,7 +35,7 @@ impl Executor {
                 },
             ));
         }
-        let plan = self.queued_input_plan_parts(runtime, range, captured)?;
+        let plan = self.queued_input_plan(runtime, range)?;
         if plan.cpu.is_empty() {
             self.readonly_storage.gpu_only += 1;
             return Ok((None, "pool-queued-cpu-bytes-gpu-owned"));
@@ -59,7 +60,7 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         range: Range,
-        mut plan: Plan,
+        plan: Plan,
         transients: &mut Vec<u64>,
     ) -> Result<(u64, u64, u64), Error> {
         if let [part] = plan.cpu.as_slice() {
@@ -69,36 +70,7 @@ impl Executor {
             }
         }
 
-        let mut sources = Vec::new();
-        // Resolve genuine GPU consumers before admitting a mixed-cache hit.
-        // Resolution can publish earlier image aliases and invalidate captures;
-        // replan metadata if that happened, before recording any composition.
-        for attempt in 0..3 {
-            sources.clear();
-            for output in &plan.gpu {
-                let binding = self.range(
-                    runtime,
-                    Range {
-                        address: range
-                            .address
-                            .checked_add(output.start)
-                            .ok_or(Error::Argument)?,
-                        size: output.end - output.start,
-                    },
-                )?;
-                sources.push((output.clone(), binding));
-            }
-            let current = self.queued_input_plan(runtime, range)?;
-            if plan.same(&current) {
-                break;
-            }
-            if attempt == 2 {
-                return Err(Error::Unsupported(
-                    "queued input ownership changed repeatedly during resource admission".into(),
-                ));
-            }
-            plan = current;
-        }
+        let (plan, sources) = self.admit_queued_sources(runtime, range, plan)?;
 
         let key = if plan.gpu_fully_owned() {
             let spans = runtime.gpu_spans(range.address, range.size)?;

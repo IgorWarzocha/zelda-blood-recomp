@@ -1,6 +1,6 @@
 //! Coverage algebra depends on interval count, never guest descriptor length.
 use super::*;
-use std::{ops::Range as Interval, sync::Arc};
+use std::ops::Range as Interval;
 
 pub(super) struct Plan {
     pub cpu: Vec<CapturedInputPart>,
@@ -31,29 +31,10 @@ impl Plan {
                 .any(|o| o.start <= g.start && o.end >= g.end)
         })
     }
-
-    pub(super) fn same(&self, other: &Self) -> bool {
-        self.gpu == other.gpu
-            && self.owners == other.owners
-            && self.cpu.len() == other.cpu.len()
-            && self.cpu.iter().zip(&other.cpu).all(|(a, b)| {
-                a.output == b.output && a.offset == b.offset && Arc::ptr_eq(&a.bytes, &b.bytes)
-            })
-    }
 }
 
 impl Executor {
     pub(super) fn queued_input_plan(&self, runtime: &Runtime, range: Range) -> Result<Plan, Error> {
-        let captured = runtime.captured_input_parts(range.address, range.size)?;
-        self.queued_input_plan_parts(runtime, range, captured)
-    }
-
-    pub(super) fn queued_input_plan_parts(
-        &self,
-        runtime: &Runtime,
-        range: Range,
-        captured: Vec<CapturedInputPart>,
-    ) -> Result<Plan, Error> {
         let spans = runtime.gpu_spans(range.address, range.size)?;
         let mut owners = Vec::new();
         // Captures made after recording can still contain old canonical RAM.
@@ -62,6 +43,12 @@ impl Executor {
             owners.extend(pool.shadow.owned_capture_ranges(&spans)?);
         }
         union(&mut owners);
+        // Completion holds the shadow state while publishing invalidations,
+        // then retires its writer. Observe owners BEFORE packet validity, not
+        // vice versa: a completed owner may remain conservatively included,
+        // but a retired owner can never pair with its stale valid CPU capture.
+        // No other thread records new GPU writers during this renderer loan.
+        let captured = runtime.captured_input_parts(range.address, range.size)?;
         let mut cpu = Vec::new();
         for part in captured {
             if part.cpu_changed {
