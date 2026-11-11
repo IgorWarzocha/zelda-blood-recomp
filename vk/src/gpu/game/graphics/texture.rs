@@ -168,7 +168,12 @@ impl GameRenderer {
             .filter(|heap| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
             .map(|heap| heap.size)
             .sum();
-        (local / 2).clamp(512 * 1024 * 1024, 8 * 1024 * 1024 * 1024)
+        let ceiling = (local / 2).clamp(512 * 1024 * 1024, 8 * 1024 * 1024 * 1024);
+        self.device_memory_sample()
+            .map_or(ceiling, |[usage, budget, images]| {
+                let other_allocations = usage.saturating_sub(images);
+                ceiling.min(budget.saturating_sub(other_allocations))
+            })
     }
 
     pub fn create_texture(&mut self, id: u64, spec: &TextureSpec<'_>) -> Result<(), Error> {

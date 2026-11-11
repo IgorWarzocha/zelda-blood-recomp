@@ -1,0 +1,57 @@
+//! Driver heap pressure shared by residency and presentation, independent of WSI.
+use super::GameRenderer;
+use ash::vk;
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+pub(super) struct Samples(Mutex<Option<(Instant, [u64; 3])>>);
+
+impl GameRenderer {
+    /// Estimated device-local usage and process budget from the driver. This
+    /// includes buffers, idle pools and driver allocations, not just textures.
+    pub fn device_memory_budget(&self) -> Option<[u64; 2]> {
+        self.device_memory_sample()
+            .map(|[usage, budget, _]| [usage, budget])
+    }
+
+    /// Keep the image counter in the same sample as total driver usage; using
+    /// a later counter would misclassify newly allocated/freed images as buffers.
+    pub(super) fn device_memory_sample(&self) -> Option<[u64; 3]> {
+        if !self.logical.memory_budget {
+            return None;
+        }
+        let mut cached = self
+            .memory_budget
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some((at, sample)) = *cached {
+            if at.elapsed() < Duration::from_millis(500) {
+                return (sample[1] != 0).then_some(sample);
+            }
+        }
+        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        let mut memory = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
+        unsafe {
+            self.loaded
+                .instance()
+                .get_physical_device_memory_properties2(self.adapter.physical, &mut memory)
+        };
+        let mut sample = [0u64; 3];
+        for index in 0..self.adapter.memory.memory_heap_count as usize {
+            if self.adapter.memory.memory_heaps[index]
+                .flags
+                .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
+            {
+                sample[0] = sample[0].saturating_add(budget.heap_usage[index]);
+                sample[1] = sample[1].saturating_add(budget.heap_budget[index]);
+            }
+        }
+        sample[2] = self.allocated_texture_bytes();
+        *cached = Some((Instant::now(), sample));
+        (sample[1] != 0).then_some(sample)
+    }
+}

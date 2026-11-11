@@ -63,7 +63,6 @@ pub(super) struct Present {
     format: vk::Format,
     extent: vk::Extent2D,
     requested: vk::Extent2D,
-    memory_sample: Option<(Instant, [u64; 2])>,
 }
 impl Present {
     pub(super) fn destroy(self, device: &ash::Device) {
@@ -261,7 +260,7 @@ impl GameRenderer {
         }
         let present_ns = nanos(present_start);
         let vram_usage_budget = if overlay.is_some() {
-            self.present_memory_budget()
+            self.device_memory_budget()
         } else {
             None
         };
@@ -301,36 +300,6 @@ impl GameRenderer {
 
     // The driver query is sampled, never a GPU-completion boundary. Budget and
     // usage are estimates of process heap use, not physical residency counters.
-    fn present_memory_budget(&mut self) -> Option<[u64; 2]> {
-        if !self.logical.memory_budget {
-            return None;
-        }
-        if let Some((at, sample)) = self.graphics.present.as_ref()?.memory_sample {
-            if at.elapsed() < std::time::Duration::from_millis(500) {
-                return (sample[1] > 0).then_some(sample);
-            }
-        }
-        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
-        let mut memory = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
-        unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_memory_properties2(self.adapter.physical, &mut memory);
-        }
-        let mut sample = [0u64; 2];
-        for index in 0..self.adapter.memory.memory_heap_count as usize {
-            if self.adapter.memory.memory_heaps[index]
-                .flags
-                .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
-            {
-                sample[0] = sample[0].saturating_add(budget.heap_usage[index]);
-                sample[1] = sample[1].saturating_add(budget.heap_budget[index]);
-            }
-        }
-        self.graphics.present.as_mut()?.memory_sample = Some((Instant::now(), sample));
-        (sample[1] > 0).then_some(sample)
-    }
-
     fn retire_guest_swapchain(&mut self) -> Result<(), Error> {
         // The old swapchain's per-image semaphores can still belong to a
         // previous presentation even when the new acquisition did not succeed.

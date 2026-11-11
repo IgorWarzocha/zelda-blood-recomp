@@ -4,6 +4,7 @@ mod buffer_pool;
 mod buffer_publication;
 mod buffer_readback;
 mod buffer_transfer;
+mod memory_budget;
 mod recording;
 mod snapshot;
 mod submission;
@@ -102,6 +103,7 @@ pub struct GameRenderer {
     adapter: adapter::Adapter,
     logical: Arc<Logical>,
     timeline: Arc<Timeline>,
+    memory_budget: memory_budget::Samples,
     lifetime: Arc<submission::DeviceLifetime>,
     buffers: HashMap<u64, Buffer>,
     buffer_publications: HashMap<u64, Arc<dyn BufferPublication>>,
@@ -194,6 +196,7 @@ impl GameRenderer {
             adapter,
             logical,
             timeline,
+            memory_budget: Default::default(),
             lifetime,
             buffers: HashMap::new(),
             buffer_publications: HashMap::new(),
