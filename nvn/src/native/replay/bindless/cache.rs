@@ -45,7 +45,11 @@ impl Executor {
         while i < self.bindless.retired_tables.len() {
             if Arc::strong_count(&self.bindless.retired_tables[i]) == 1 {
                 let old = self.bindless.retired_tables.swap_remove(i);
-                self.gpu.destroy_buffer(old.map).map_err(Error::Renderer)?;
+                if Arc::strong_count(&old.map) == 1 {
+                    self.gpu
+                        .destroy_buffer(old.map.id)
+                        .map_err(Error::Renderer)?;
+                }
             } else {
                 i += 1;
             }

@@ -1,6 +1,7 @@
 //! Immutable native descriptor tables. Host reads only construct descriptors;
 //! guest address arithmetic, lane selection, lookup and sampling remain GPU work.
 mod cache;
+mod refresh;
 mod source;
 
 use super::{
@@ -52,6 +53,10 @@ struct Entry {
     attached: Option<AttachedTexture>,
     sampler: Option<u64>,
 }
+struct NativeMap {
+    id: u64,
+    bytes: u64,
+}
 struct Table {
     source: Arc<Source>,
     epoch: u64,
@@ -59,9 +64,10 @@ struct Table {
         Option<crate::record::DescriptorPoolRef>,
         Option<crate::record::DescriptorPoolRef>,
     ),
-    map: u64,
-    map_bytes: u64,
-    entries: Vec<Entry>,
+    map: Arc<NativeMap>,
+    entries: Arc<[Entry]>,
+    word_indices: Arc<[u32]>,
+    handles: Arc<HashMap<u32, Option<u32>>>,
     _leases: crate::texture_lifetime::Leases,
 }
 #[derive(Default)]
@@ -75,6 +81,8 @@ pub(super) struct Tables {
     reads: u64,
     builds: u64,
     hits: u64,
+    refreshes: u64,
+    map_reuses: u64,
     clock: u64,
     table_uses: HashMap<(shader::CacheKey, u16), u64>,
     source_uses: HashMap<(u64, u64), u64>,
@@ -113,12 +121,25 @@ impl Executor {
         }) {
             return Ok(());
         }
+        if let Some(old) = self.bindless.tables.get(&key).cloned() {
+            if old.epoch == epoch && old.pools == pools {
+                if let Some(table) =
+                    self.refresh_bindless_table(runtime, r, &old, source.clone())?
+                {
+                    self.bindless.retired_tables.push(old);
+                    self.bindless.tables.insert(key, table);
+                    self.collect_bindless()?;
+                    return Ok(());
+                }
+            }
+        }
         timing.advance("typed-handle-resolution");
         let mut entries = vec![Entry {
             attached: None,
             sampler: Some(self.unused_sampler(r.sampler_type & 0x400 != 0)?),
         }];
         let mut words = vec![0u32];
+        let mut word_indices = vec![u32::MAX; source.bytes.len() / 4];
         // Source addresses remain distinct lookup keys, but repeated handles
         // share one typed descriptor. Large guest buffers often contain the
         // same handle at thousands of addresses (including zero-filled data).
@@ -139,6 +160,7 @@ impl Executor {
             if let Some(index) = handles.get(&raw_handle) {
                 if let Some(index) = index {
                     words.extend([u32::try_from(word).map_err(|_| Error::Argument)?, *index]);
+                    word_indices[word] = *index;
                 }
                 continue;
             }
@@ -255,6 +277,7 @@ impl Executor {
             };
             let index = u32::try_from(entries.len()).map_err(|_| Error::Argument)?;
             words.extend([u32::try_from(word).map_err(|_| Error::Argument)?, index]);
+            word_indices[word] = index;
             entries.push(entry);
             handles.insert(raw_handle, Some(index));
         }
@@ -290,9 +313,13 @@ impl Executor {
             source,
             epoch,
             pools,
-            map,
-            map_bytes: bytes.len() as u64,
-            entries,
+            map: Arc::new(NativeMap {
+                id: map,
+                bytes: bytes.len() as u64,
+            }),
+            entries: entries.into(),
+            word_indices: word_indices.into(),
+            handles: Arc::new(handles),
             _leases: self.texture_owners.lease(serials),
         });
         if let Some(old) = self.bindless.tables.insert(key, table) {
@@ -338,7 +365,7 @@ impl Executor {
             .tables
             .get(&(shader.cache_key, r.native_view_binding))
             .ok_or(Error::Argument)?;
-        Ok((table.map, 0, table.map_bytes))
+        Ok((table.map.id, 0, table.map.bytes))
     }
 
     pub(super) fn bindless_source_binding(

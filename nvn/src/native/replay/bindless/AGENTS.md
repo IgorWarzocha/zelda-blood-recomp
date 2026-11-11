@@ -1,0 +1,2 @@
+- A refreshed table must reference the current immutable source even when it shares a native map. Reuse word classifications only with unchanged descriptor epoch/pools; unknown potentially valid handles require the full typed resolver. Keep live texture-content checks in `bindless_images`.
+- Native maps can outlive individual table versions. Retire their GPU buffer only after the last map-owning table and every physical user release it; source buffers and map buffers have separate ownership.
