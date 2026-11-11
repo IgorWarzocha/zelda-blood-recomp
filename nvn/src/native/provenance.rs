@@ -21,8 +21,63 @@ pub(in crate::native) struct Producer {
     pub command: Option<Command>,
     pub compute_key: Option<shader::CacheKey>,
     pub native_sources: Vec<(shader::native::Stage, [u8; 32])>,
+    pub native_draw: Option<Arc<NativeDraw>>,
     pub bound_programs: [Option<u64>; 8],
     pub epoch: Option<ReplayEpoch>,
+    pub recorded: Option<vk::Recorded>,
+}
+
+/// Present diagnostics retain shared compiler artifacts, not copied shaders or
+/// recursive ownership of prior frames' producer graphs.
+pub(in crate::native) struct NativeDraw {
+    pub pipeline: u64,
+    pub stages: Vec<([u8; 32], Arc<shader::native::Artifact>)>,
+    pub outputs: Vec<(u64, u64)>, // texture serial, actual GPU image
+    pub images: Vec<ImageInput>,
+    pub omitted_images: usize,
+}
+
+impl std::fmt::Debug for NativeDraw {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("NativeDraw")
+            .field("pipeline", &self.pipeline)
+            .field("outputs_serial_image", &self.outputs)
+            .field("images", &self.images)
+            .field("omitted_images", &self.omitted_images)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+pub(in crate::native) struct ImageInput {
+    pub binding: u32,
+    pub element: u32,
+    pub descriptor_kind: Option<i32>,
+    pub view: Option<u64>,
+    pub sampler: Option<u64>,
+    pub texture: Option<ImageIdentity>,
+    pub writers: Vec<ImageWriter>,
+    pub omitted_writers: u64,
+    pub omitted_spans: usize,
+    pub provenance_error: Option<String>,
+}
+
+#[derive(Debug)]
+pub(in crate::native) struct ImageIdentity {
+    pub serial: u64,
+    pub image: u64,
+    pub storage: u64,
+    pub description: super::texture_layout::TexDesc,
+    pub view_key: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub(in crate::native) struct ImageWriter {
+    pub span: Span,
+    pub kind: &'static str,
+    pub command: Option<Command>,
+    pub pipeline: Option<u64>,
+    pub native_sources: Vec<(shader::native::Stage, [u8; 32])>,
     pub recorded: Option<vk::Recorded>,
 }
 

@@ -1,4 +1,5 @@
 //! Opt-in capture of real GPU present sources, never UI or desktop pixels.
+mod producer;
 use super::Error;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -43,6 +44,10 @@ pub(super) struct Source {
 }
 
 impl FrameDump {
+    pub(in crate::native) fn pending(&self) -> bool {
+        self.written < self.count
+    }
+
     pub(super) fn from_env() -> Result<Option<Self>, Error> {
         let at = std::env::var_os("ZELDA_FRAME_DUMP_AT");
         let path = std::env::var_os("ZELDA_FRAME_DUMP_PATH");
@@ -171,6 +176,7 @@ impl FrameDump {
         window: u64,
         source: Source,
         image: &vk::graphics::RgbaImage,
+        producer: &producer::CaptureProducer,
     ) -> Result<(), Error> {
         if self.source_ordinal == 0 || (self.stage == Stage::Presented && !host_displayed) {
             return Err(Error::FrameDump(
@@ -248,6 +254,7 @@ impl FrameDump {
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent)?;
             }
+            producer.write(&path)?;
             // Reserve metadata first. A collision cannot pair a new raw image
             // with old valid metadata, and partial output is never a valid capture.
             let mut json = OpenOptions::new()
