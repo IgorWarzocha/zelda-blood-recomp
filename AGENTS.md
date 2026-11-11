@@ -51,6 +51,9 @@ compiling and occupying more cores or memory are not performance acceptance.
   establish playability.
 - Commit each coherent runnable change, including experiments, with validation
   status. Keep it reversible; do not accumulate changes waiting for acceptance.
+- Keep module benchmarks as runnable repo scripts. At handoff, update nested
+  AGENTS.md with local boundaries, pitfalls and benchmark entry points, not a
+  task diary. Keep captured game data private.
 - Own compiler sources and build recipes here. Do not use the C checkout as an
   include path or borrow its runtime tools. Keep private generated game inputs
   separate from compiler dependencies.
