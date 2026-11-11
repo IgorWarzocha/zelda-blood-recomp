@@ -62,6 +62,7 @@ pub(super) fn roots(words: &[Word], instructions: &[Inst]) -> (Vec<GlobalRoot>, 
                 bank,
                 byte,
                 access,
+                path: PointerPath::default(),
             }));
         }
         let mut unguarded = instruction;

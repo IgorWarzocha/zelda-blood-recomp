@@ -385,6 +385,26 @@ pub struct GlobalRoot {
     pub bank: u8,
     pub byte: u32,
     pub access: u32,
+    pub path: PointerPath,
+}
+
+pub const MAX_POINTER_DEPTH: usize = 4;
+
+/// Exact signed offsets of source-proven 64-bit guest pointer loads. Runtime
+/// follows only authoritative queued bytes/owners, never later CPU contents.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
+pub struct PointerPath {
+    pub offsets: [i32; MAX_POINTER_DEPTH],
+    pub depth: u8,
+}
+
+impl PointerPath {
+    pub fn pushed(mut self, offset: i32) -> Option<Self> {
+        let slot = self.offsets.get_mut(usize::from(self.depth))?;
+        *slot = offset;
+        self.depth += 1;
+        Some(self)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -413,6 +433,7 @@ pub struct IndexedGlobalRoot {
     /// Proven index congruence, not a guessed record layout.
     pub stride: u32,
     pub access: u32,
+    pub path: PointerPath,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
