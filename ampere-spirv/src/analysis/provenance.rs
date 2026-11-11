@@ -11,7 +11,8 @@ pub(super) fn roots(words: &[Word], instructions: &[Inst]) -> (Vec<GlobalRoot>, 
     let mut unresolved = false;
     let mut registers: [Origin; 256] = [None; 256];
     let mut uniforms: [Origin; 64] = [None; 64];
-    let leaders: std::collections::BTreeSet<_> = crate::blocks::steps(instructions)
+    let leaders: std::collections::BTreeSet<_> = crate::blocks::plan(words, instructions)
+        .steps
         .into_iter()
         .map(|step| step.index)
         .collect();

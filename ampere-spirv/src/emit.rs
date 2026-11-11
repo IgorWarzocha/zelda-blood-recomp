@@ -87,9 +87,10 @@ fn module_inner(
     let function = module.id();
     let mut code = Gen::prepare(&mut module, glsl, guest, insts, specialization)?;
     let forward = flow::plan(insts);
+    let dispatch = forward.is_none().then(|| blocks::plan(&guest.words, insts));
     let control_flow = if forward.is_some() {
         crate::interface::ControlFlow::Structured
-    } else if insts.iter().any(|i| matches!(i, Inst::Indirect { .. })) {
+    } else if dispatch.as_ref().unwrap().instruction_dispatch {
         crate::interface::ControlFlow::InstructionDispatch
     } else {
         crate::interface::ControlFlow::BlockDispatch
@@ -103,7 +104,7 @@ fn module_inner(
             code.module.ret();
         }
     } else {
-        let steps = blocks::steps(insts);
+        let steps = dispatch.unwrap().steps;
         let mut labels = Vec::with_capacity(steps.len());
         for _ in &steps {
             labels.push(code.module.id());

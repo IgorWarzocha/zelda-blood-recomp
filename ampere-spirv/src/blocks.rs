@@ -1,4 +1,5 @@
 use crate::decode::{Guard, Inst};
+mod returns;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Term {
@@ -29,11 +30,18 @@ pub(crate) struct Step {
     pub body_end: usize,
 }
 
-pub(crate) fn steps(insts: &[Inst]) -> Vec<Step> {
-    let indirect = insts
-        .iter()
-        .any(|inst| matches!(inst, Inst::Indirect { .. }));
+pub(crate) struct Plan {
+    pub steps: Vec<Step>,
+    pub instruction_dispatch: bool,
+}
+
+pub(crate) fn plan(words: &[crate::instruction::Word], insts: &[Inst]) -> Plan {
+    let targets = returns::targets(words, insts);
+    let indirect = targets.is_none();
     let mut leaders = std::collections::BTreeSet::from([0, insts.len()]);
+    if let Some(targets) = targets {
+        leaders.extend(targets);
+    }
     for (index, inst) in insts.iter().enumerate() {
         if indirect {
             leaders.insert(index);
@@ -50,7 +58,7 @@ pub(crate) fn steps(insts: &[Inst]) -> Vec<Step> {
         }
     }
     let leaders: Vec<_> = leaders.into_iter().filter(|&i| i <= insts.len()).collect();
-    leaders
+    let steps = leaders
         .windows(2)
         .filter(|range| range[0] < range[1])
         .map(|range| {
@@ -105,7 +113,11 @@ pub(crate) fn steps(insts: &[Inst]) -> Vec<Step> {
                 body_end,
             }
         })
-        .collect()
+        .collect();
+    Plan {
+        steps,
+        instruction_dispatch: indirect,
+    }
 }
 
 impl Step {
