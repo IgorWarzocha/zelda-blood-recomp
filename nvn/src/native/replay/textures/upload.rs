@@ -204,6 +204,10 @@ impl Executor {
                     );
                 }
             }
+            let native = self.textures.get_mut(&serial).unwrap();
+            self.texture_cache.canonical_bytes -= native.canonical_bytes;
+            native.canonical_bytes = bytes.len() as u64;
+            self.texture_cache.canonical_bytes += native.canonical_bytes;
             canonical.bytes = bytes;
             Ok(())
         })();

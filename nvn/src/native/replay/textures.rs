@@ -72,6 +72,17 @@ impl Executor {
         };
         let geometry = layout::layout(&desc).map_err(texture_error)?;
         timing.resource(serial, geometry.size);
+        let baseline_needed = (storage || attachment)
+            && self
+                .textures
+                .get(&serial)
+                .is_some_and(|t| t.canonical_bytes == 0);
+        if baseline_needed {
+            // A read-only upload snapshot may have been reclaimed under RAM
+            // pressure. Observe native CPU stores afresh before a writer can
+            // treat current canonical bytes as its conflict baseline.
+            self.begin_source_observation(runtime);
+        }
         timing.advance("alias-residency");
         self.prepare_texture_residency(runtime, serial, geometry.size)?;
         timing.advance("cpu-owner-refresh");
@@ -80,6 +91,11 @@ impl Executor {
             .textures
             .get(&serial)
             .is_some_and(|t| t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty()));
+        if baseline_needed && resident_dirty {
+            return Err(Error::Unsupported(
+                "dirty native image has no canonical conflict baseline".into(),
+            ));
+        }
         if !resident_dirty {
             timing.advance("buffer-materialization");
             self.materialize_buffer_address(runtime, texture.storage, geometry.size)?;
@@ -183,13 +199,12 @@ impl Executor {
                 .texture_allocation_bytes(id)
                 .map_err(Error::Renderer)?;
             self.texture_cache.gpu_bytes += allocation_bytes;
-            self.texture_cache.canonical_bytes += geometry.size;
             self.textures.insert(
                 serial,
                 Texture {
                     id,
                     allocation_bytes,
-                    canonical_bytes: geometry.size,
+                    canonical_bytes: 0,
                     used_at,
                     shadow: Default::default(),
                     progress: Default::default(),
@@ -205,6 +220,33 @@ impl Executor {
         timing.advance("source-upload");
         if let Some(bytes) = bytes {
             self.upload_texture_storage(serial, id, desc, geometry, extent, info, astc, bytes)?;
+        }
+        if (storage || attachment) && self.textures[&serial].canonical_bytes == 0 {
+            let bytes = runtime.gpu_read(
+                texture.storage,
+                usize::try_from(geometry.size).map_err(|_| Error::Argument)?,
+            )?;
+            if let Some(stamp) = source.proof.as_ref().and_then(|proof| proof.stamp.as_ref()) {
+                // Reusing a GPU image does not permit a fresh CPU baseline to
+                // acknowledge stores that raced the snapshot read. A new
+                // observation, not cached page coverage, validates the source.
+                if !runtime
+                    .memory
+                    .lock()
+                    .map_err(|_| Error::Argument)?
+                    .cpu_write_unchanged(stamp)
+                    .map_err(|_| Error::Argument)?
+                {
+                    return Err(Error::ConcurrentWrite {
+                        address: texture.storage,
+                        size: bytes.len(),
+                    });
+                }
+            }
+            let native = self.textures.get_mut(&serial).unwrap();
+            native.canonical_bytes = bytes.len() as u64;
+            self.texture_cache.canonical_bytes += native.canonical_bytes;
+            native.shadow.lock().map_err(|_| Error::Argument)?.bytes = bytes;
         }
         // Retain only the proof captured before a successful source upload (or
         // the unchanged proof that justified reusing that exact image).

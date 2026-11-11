@@ -201,6 +201,7 @@ dependencies = [
  "guest-fn",
  "host-cb",
  "memory",
+ "platform",
  "shader",
  "vk",
 ]
