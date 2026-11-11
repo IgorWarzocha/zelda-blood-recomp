@@ -79,6 +79,7 @@ impl Executor {
         let mut bindings = Vec::new();
         let mut written = Vec::new();
         let mut support = support(self.viewport_size, self.point_size);
+        let mut fault_context = storage_fault::Context::new(self.storage_alignment);
         self.storage_addresses[stage * 48 * 16..(stage + 1) * 48 * 16].fill(0);
         let validity = storage_fault::ADDRESS_BYTES + stage * 16;
         self.storage_addresses[validity..validity + 16].fill(0);
@@ -111,6 +112,9 @@ impl Executor {
             } else {
                 Candidate::Available(self.storage(runtime, resource, stage)?)
             };
+            if guarded {
+                fault_context.candidate(runtime, resource, candidate);
+            }
             if let (true, Candidate::Available(range)) = (guarded, candidate) {
                 let slot = usize::try_from(resource.slot)
                     .ok()
@@ -131,18 +135,22 @@ impl Executor {
                         } else {
                             self.driver_bank(stage)?
                         };
+                        fault_context.bank(0, &bytes);
                         self.transient(&bytes, transients)?
                     }
                     1 => {
                         let offset =
                             u32::from_le_bytes(control[0x700..0x704].try_into().unwrap()) as usize;
-                        self.transient(code.get(offset..).ok_or(Error::Argument)?, transients)?
+                        let bytes = code.get(offset..).ok_or(Error::Argument)?;
+                        fault_context.bank(1, bytes);
+                        self.transient(bytes, transients)?
                     }
                     17 if stage != 2 => {
                         let bytes: Vec<_> = self.roots[stage][0]
                             .iter()
                             .flat_map(|word| word.to_le_bytes())
                             .collect();
+                        fault_context.bank(17, &bytes);
                         self.transient(&bytes, transients)?
                     }
                     3..=20 => {
@@ -196,6 +204,7 @@ impl Executor {
                     // A Vulkan binding must exist, but its candidate-validity
                     // bit stays clear. Neither SSBO nor BDA can select it.
                     let placeholder = self.transient(&[0; 16], transients)?;
+                    fault_context.descriptor(resource.binding, placeholder);
                     for element in 0..resource.count.max(1) {
                         bindings.push(binding(resource.binding, element, placeholder));
                     }
@@ -204,6 +213,7 @@ impl Executor {
             };
             if range.address == 0 && resource.flags & shader::SSBO_GUARDED != 0 {
                 let range = self.transient(&[0; 16], transients)?;
+                fault_context.descriptor(resource.binding, range);
                 for element in 0..resource.count.max(1) {
                     bindings.push(binding(resource.binding, element, range));
                 }
@@ -245,6 +255,7 @@ impl Executor {
                 written.push(range);
             }
             self.storage_device_address(stage, resource, range)?;
+            fault_context.descriptor(resource.binding, range);
             if resource.flags & shader::SSBO_GUARDED != 0 {
                 let slot = usize::try_from(resource.slot).map_err(|_| Error::Argument)?;
                 let at = validity + slot / 32 * 4;
@@ -257,18 +268,27 @@ impl Executor {
                 bindings.push(binding(resource.binding, element, range));
             }
         }
-        let mut fault_check = None;
+        let mut fault_check_buffer = None;
         if let Some(resource) = fault_buffer {
             let bytes = storage_fault::buffer(fault_check_required);
             let range = self.transient(&bytes, transients)?;
             bindings.push(binding(resource.binding, 0, range));
             if fault_check_required {
-                fault_check = Some(storage_fault::check(range.0, shader));
+                fault_check_buffer = Some(range.0);
             }
         }
         support[1408..].copy_from_slice(&self.storage_addresses);
         let range = self.transient(&support, transients)?;
         bindings.push(binding(0, 0, range));
+        let fault_check = fault_check_buffer.map(|buffer| {
+            storage_fault::check(
+                buffer,
+                shader,
+                fault_context,
+                &self.storage_addresses,
+                range,
+            )
+        });
         Ok((bindings, written, fault_check))
     }
 

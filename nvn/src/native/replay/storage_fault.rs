@@ -3,10 +3,149 @@
 //! before any outputs or completion callbacks can be published.
 use super::{Error, Executor, Runtime};
 use shader::{CacheKey, Resource, Stage, TranslatedShader};
+use std::sync::Arc;
 
 pub(super) const ADDRESS_BYTES: usize = 8 * 48 * 16;
 pub(super) const SUPPORT_BYTES: usize = ADDRESS_BYTES + 8 * 16;
 const FAULT_BYTES: u64 = 32;
+
+/// Recording-time facts only: inspecting a later live binding could diagnose a
+/// different command. No extra GPU read, memory materialization or wait here.
+pub(super) struct Context {
+    alignment: u32,
+    support_binding: Option<(u64, u64, u64)>,
+    candidates: Vec<CandidateFacts>,
+    omitted_candidates: usize,
+}
+
+struct CandidateFacts {
+    binding: u16,
+    slot: i16,
+    cbuf_slot: i8,
+    root_byte_offset: usize,
+    pointer_path: Vec<u32>,
+    available: bool,
+    candidate_address: u64,
+    candidate_size: u64,
+    pool: Option<super::super::virtual_pool::PoolInfo>,
+    first_span: Option<super::super::virtual_pool::Span>,
+    root_words: Option<[u32; 4]>,
+    root_byte_count: u8,
+    descriptor: Option<(u64, u64, u64)>,
+    support_words: [u32; 4],
+    validity_word: u32,
+}
+
+impl std::fmt::Debug for Context {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageContext")
+            .field("alignment", &self.alignment)
+            .field("support_binding", &self.support_binding)
+            .field("candidates", &self.candidates)
+            .field("omitted_candidates", &self.omitted_candidates)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for CandidateFacts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Candidate")
+            .field("binding", &self.binding)
+            .field("slot", &self.slot)
+            .field("cbuf_slot", &self.cbuf_slot)
+            .field("root_byte_offset", &self.root_byte_offset)
+            .field("pointer_path", &self.pointer_path)
+            .field("available", &self.available)
+            .field("candidate_address", &self.candidate_address)
+            .field("candidate_size", &self.candidate_size)
+            .field("pool", &self.pool)
+            .field("first_span", &self.first_span)
+            .field("root_words", &self.root_words)
+            .field("root_byte_count", &self.root_byte_count)
+            .field("descriptor", &self.descriptor)
+            .field("support_words", &self.support_words)
+            .field("validity_word", &self.validity_word)
+            .finish()
+    }
+}
+
+impl Context {
+    pub(super) fn new(alignment: u32) -> Self {
+        Self {
+            alignment,
+            support_binding: None,
+            candidates: Vec::new(),
+            omitted_candidates: 0,
+        }
+    }
+
+    pub(super) fn candidate(
+        &mut self,
+        runtime: &Runtime,
+        resource: &Resource,
+        candidate: super::storage::Candidate,
+    ) {
+        // The shader support ABI has 48 slots. Keep any overflow visible rather
+        // than retaining unbounded diagnostics or changing command admission.
+        if self.candidates.len() == 48 {
+            self.omitted_candidates += 1;
+            return;
+        }
+        let (available, address, size) = match candidate {
+            super::storage::Candidate::Available(range) => (true, range.address, range.size),
+            super::storage::Candidate::Unavailable { address, size } => (false, address, size),
+        };
+        self.candidates.push(CandidateFacts {
+            binding: resource.binding,
+            slot: resource.slot,
+            cbuf_slot: resource.cbuf_slot,
+            root_byte_offset: usize::from(resource.handle) * 4,
+            pointer_path: resource.pointer_offsets.clone(),
+            available,
+            candidate_address: address,
+            candidate_size: size,
+            pool: (address != 0)
+                .then(|| runtime.gpu_pool(address).ok())
+                .flatten(),
+            first_span: (address != 0)
+                .then(|| runtime.gpu_contiguous(address).ok())
+                .flatten(),
+            root_words: None,
+            root_byte_count: 0,
+            descriptor: None,
+            support_words: [0; 4],
+            validity_word: 0,
+        });
+    }
+
+    /// Copy only pointer/typed-descriptor bytes from the exact bank being
+    /// uploaded. None means not captured, never an assumed zero GPU uniform.
+    pub(super) fn bank(&mut self, slot: i8, bytes: &[u8]) {
+        for candidate in &mut self.candidates {
+            if candidate.cbuf_slot != slot {
+                continue;
+            }
+            let Some(bytes) = bytes.get(candidate.root_byte_offset..) else {
+                continue;
+            };
+            let count = bytes.len().min(16) / 4;
+            let mut words = [0; 4];
+            for (word, bytes) in words.iter_mut().zip(bytes.chunks_exact(4).take(count)) {
+                *word = u32::from_le_bytes(bytes.try_into().unwrap());
+            }
+            candidate.root_words = Some(words);
+            candidate.root_byte_count = (count * 4) as u8;
+        }
+    }
+
+    pub(super) fn descriptor(&mut self, binding: u16, range: (u64, u64, u64)) {
+        for candidate in &mut self.candidates {
+            if candidate.binding == binding {
+                candidate.descriptor = Some(range);
+            }
+        }
+    }
+}
 
 pub(super) fn is_buffer(resource: &Resource) -> bool {
     resource.flags == (shader::SSBO_FAULT_BUFFER | shader::SSBO_WRITTEN)
@@ -23,6 +162,7 @@ pub(super) struct Check {
     stage: Stage,
     key: CacheKey,
     native_table: bool,
+    context: Option<Arc<Context>>,
 }
 
 pub(in crate::native) struct Readback<T> {
@@ -74,12 +214,32 @@ pub(super) fn buffer(required: bool) -> Vec<u8> {
     bytes
 }
 
-pub(super) fn check(buffer: u64, shader: &TranslatedShader) -> Check {
+pub(super) fn check(
+    buffer: u64,
+    shader: &TranslatedShader,
+    mut context: Context,
+    addresses: &[u8],
+    support_binding: (u64, u64, u64),
+) -> Check {
+    let stage = super::descriptors::nvn_stage(shader.stage);
+    context.support_binding = Some(support_binding);
+    for candidate in &mut context.candidates {
+        if let Ok(slot @ 0..48) = usize::try_from(candidate.slot) {
+            let at = (stage * 48 + slot) * 16;
+            for (i, word) in candidate.support_words.iter_mut().enumerate() {
+                *word =
+                    u32::from_le_bytes(addresses[at + i * 4..at + i * 4 + 4].try_into().unwrap());
+            }
+            let at = ADDRESS_BYTES + stage * 16 + slot / 32 * 4;
+            candidate.validity_word = u32::from_le_bytes(addresses[at..at + 4].try_into().unwrap());
+        }
+    }
     Check {
         buffer,
         stage: shader.stage,
         key: shader.cache_key,
         native_table: shader.textures.iter().any(|r| r.native_table == 1),
+        context: (!context.candidates.is_empty()).then(|| Arc::new(context)),
     }
 }
 
@@ -176,8 +336,8 @@ impl Check {
         if words[2] != 0 {
             let address = u64::from(words[3]) | u64::from(words[4]) << 32;
             return Err(Error::Unsupported(format!(
-                "executed guarded GPU storage access has no available candidate: stage={:?} key={:?} misses={} first_address={address:#x} guest_site=+{:#x} instruction={} storage_kind={}; command outputs/completion not published",
-                self.stage, self.key, words[1], words[5], words[6], words[7]
+                "executed guarded GPU storage access has no available candidate: stage={:?} key={:?} misses={} first_address={address:#x} guest_site=+{:#x} instruction={} storage_kind={}; immutable_recording_context={:#x?}; root_words=None means not captured, candidate_size=0 means unsized, descriptor=(gpu,offset,bytes), support_words=[guest_lo,guest_hi,physical_lo,physical_hi]; command outputs/completion not published",
+                self.stage, self.key, words[1], words[5], words[6], words[7], self.context
             )));
         }
         Ok(())
