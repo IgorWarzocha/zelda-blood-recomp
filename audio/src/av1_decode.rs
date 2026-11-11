@@ -74,13 +74,16 @@ struct Held {
     pts: i64,
 }
 
-/// One dav1d decoder. A picture stays here until the next one arrives, so the
-/// guest sees display order. Drop closes the context.
+/// One dav1d decoder. dav1d returns display order, so a picture is published in
+/// the drain that receives it. `held` is only a picture that did not fit in
+/// that drain's `waiting` limit. Drop closes the context.
 pub struct Engine {
     ctx: *mut c_void,
     input: Dav1dData,
     input_end: bool,
     av1_end: u8,
+    produced: bool,
+    trailing_eos: bool,
     held: Option<Held>,
 }
 
@@ -117,6 +120,8 @@ impl Engine {
             input: zero_data(),
             input_end: false,
             av1_end: 0,
+            produced: false,
+            trailing_eos: false,
             held: None,
         })
     }
@@ -126,10 +131,24 @@ impl Engine {
         unsafe { dav1d_flush(self.ctx) };
         self.input_end = false;
         self.av1_end = 0;
+        self.produced = false;
+        self.trailing_eos = false;
         self.held = None;
     }
 
+    /// The last picture was already returned before end-of-stream was known.
+    pub fn take_trailing_eos(&mut self) -> bool {
+        let trailing = self.trailing_eos;
+        self.trailing_eos = false;
+        trailing
+    }
+
     /// Publish at most `waiting` pictures, pulling packets from `queue`.
+    ///
+    /// A picture is returned from the call that pulls it out of dav1d. Holding
+    /// it until the next picture forced the guest to finish a 60 Hz display
+    /// period before the following submit could release it, so 60 fps film
+    /// advanced at 30 fps. End-of-stream still marks the last picture.
     pub fn drain(
         &mut self,
         waiting: usize,
@@ -137,18 +156,35 @@ impl Engine {
     ) -> Result<Vec<PictureOut>, Error> {
         let mut out = Vec::new();
         let mut blocked = false;
-        while out.len() < waiting && self.av1_end != 2 {
-            if let Some((image, pts)) = self.recv()? {
-                if let Some(held) = self.held.take() {
-                    out.push(PictureOut {
-                        image: held.image,
-                        pts: held.pts,
-                        end: false,
-                    });
-                }
-                self.held = Some(Held { image, pts });
-                blocked = false;
+        while self.av1_end != 2 {
+            if let Some(held) = self.held.take() {
                 if out.len() >= waiting {
+                    self.held = Some(held);
+                    break;
+                }
+                out.push(PictureOut {
+                    image: held.image,
+                    pts: held.pts,
+                    end: false,
+                });
+                if out.len() >= waiting && self.av1_end == 0 {
+                    break;
+                }
+                continue;
+            }
+            if let Some((image, pts)) = self.recv()? {
+                blocked = false;
+                self.produced = true;
+                if out.len() >= waiting {
+                    self.held = Some(Held { image, pts });
+                    break;
+                }
+                out.push(PictureOut {
+                    image,
+                    pts,
+                    end: false,
+                });
+                if out.len() >= waiting && self.av1_end == 0 {
                     break;
                 }
                 continue;
@@ -157,16 +193,15 @@ impl Engine {
                 return Err(Error::Rejected("codec: dav1d send/get made no progress"));
             }
             if self.av1_end == 1 {
-                let Some(held) = self.held.take() else {
+                if let Some(last) = out.last_mut() {
+                    last.end = true;
+                } else if !self.produced {
                     return Err(Error::Rejected(
                         "codec: AV1 end of movie without a decoded picture",
                     ));
-                };
-                out.push(PictureOut {
-                    image: held.image,
-                    pts: held.pts,
-                    end: true,
-                });
+                } else {
+                    self.trailing_eos = true;
+                }
                 self.av1_end = 2;
                 break;
             }

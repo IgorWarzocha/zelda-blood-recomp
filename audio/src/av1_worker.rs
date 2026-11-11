@@ -33,6 +33,7 @@ struct State {
     decode_us: u128,
     pack_us: u128,
     max_decode_us: u128,
+    late_eos: bool,
 }
 
 struct Shared {
@@ -45,6 +46,7 @@ pub(crate) struct Engine {
     thread: Option<JoinHandle<()>>,
     delivered: u64,
     waited_us: u128,
+    late_eos: bool,
 }
 
 impl Engine {
@@ -82,6 +84,7 @@ impl Engine {
             thread: Some(thread),
             delivered: 0,
             waited_us: 0,
+            late_eos: false,
         })
     }
 
@@ -97,6 +100,8 @@ impl Engine {
         let epoch = state.epoch;
         state.input.clear();
         state.output.clear();
+        state.late_eos = false;
+        self.late_eos = false;
         self.shared.wake.notify_all();
         // A lifecycle boundary, not a per-picture drain. An old decode may
         // finish, but its generation can never publish into the flushed movie.
@@ -135,6 +140,12 @@ impl Engine {
                 };
                 output.push(picture);
             }
+            if state.late_eos {
+                if let Some(last) = output.last_mut() {
+                    last.end = true;
+                    state.late_eos = false;
+                }
+            }
             self.shared.wake.notify_all();
             if output.len() == waiting
                 || (queue.is_empty() && state.input.is_empty() && !state.busy)
@@ -161,7 +172,20 @@ impl Engine {
                 );
             }
         }
+        let late = state.late_eos && output.is_empty() && state.output.is_empty();
+        if late {
+            state.late_eos = false;
+        }
+        drop(state);
+        self.late_eos = late;
         Ok(output)
+    }
+
+    /// End-of-stream arrived after the last picture was already returned.
+    pub(crate) fn take_late_eos(&mut self) -> bool {
+        let late = self.late_eos;
+        self.late_eos = false;
+        late
     }
 }
 
@@ -203,11 +227,17 @@ fn run(shared: &Shared, mut decoder: Decoder) -> Result<(), Error> {
         state.busy = true;
         drop(state);
         let started = Instant::now();
-        let decoded = decoder.drain(1, &mut packets)?;
+        let mut decoded = decoder.drain(1, &mut packets)?;
+        let trailing = decoder.take_trailing_eos();
         let decode_us = started.elapsed().as_micros();
         let count = decoded.len();
         if count == 0 && !packets.is_empty() {
             return Err(Error::Rejected("codec: packet submitted after AV1 end"));
+        }
+        if trailing {
+            if let Some(last) = decoded.last_mut() {
+                last.end = true;
+            }
         }
         runnable = count == 1 || !packets.is_empty();
         let started = Instant::now();
@@ -220,6 +250,13 @@ fn run(shared: &Shared, mut decoder: Decoder) -> Result<(), Error> {
             state.max_decode_us = state.max_decode_us.max(decode_us);
             state.decoded += count as u64;
             state.output.extend(pictures);
+            if trailing && count == 0 {
+                if let Some(last) = state.output.back_mut() {
+                    last.end = true;
+                } else {
+                    state.late_eos = true;
+                }
+            }
             state.busy = runnable;
         }
         // A flush invalidates only private pending outputs, never published
