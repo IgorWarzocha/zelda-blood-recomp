@@ -164,7 +164,9 @@ impl Executor {
                     }
                     break;
                 };
-                if !self.release_published_texture_owner(runtime, serial)? {
+                if !self.release_published_texture_owner(runtime, serial).map_err(|error| {
+                    error.context(format!("reclaim inactive published texture shadow serial={serial}; native GPU allocation retained"))
+                })? {
                     return Err(Error::Unsupported(
                         "canonical shadow candidate became unpublished".into(),
                     ));

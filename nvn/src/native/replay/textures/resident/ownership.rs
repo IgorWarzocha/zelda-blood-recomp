@@ -1,6 +1,16 @@
 //! Backing admission, alias transitions and native CPU source observation.
 use super::*;
 
+fn absent_mapping(error: &Error) -> bool {
+    match error {
+        Error::Context { source, .. } => absent_mapping(source),
+        // A cache entry can outlive a removed pool, an unmapped virtual page,
+        // or a replacement allocation shorter than the historical texture.
+        Error::Memory { .. } | Error::Argument => true,
+        _ => false,
+    }
+}
+
 impl Executor {
     pub(in crate::native::replay::textures) fn prepare_texture_residency(
         &mut self,
@@ -161,6 +171,42 @@ impl Executor {
         if texture.progress.pending() || texture.resident.as_ref().is_some_and(|r| r.unsnapshotted)
         {
             return Ok(false);
+        }
+        if let Some(resident) = texture.resident.as_ref() {
+            let storage = runtime
+                .textures
+                .get(&serial)
+                .ok_or(Error::Object(serial))?
+                .storage;
+            let expected = resident.backing;
+            // Guest semantic leases keep the texture definition, not its old
+            // GPU address mapping. Reclamation is NOT a new use of that address.
+            // In particular, never refresh/watch/read an inactive retired source
+            // merely to release an already-published CPU duplicate.
+            let same_backing = match runtime.pool_catalog()?.spans(storage, expected.size) {
+                Ok(spans) => matches!(spans.as_slice(), [span]
+                    if (span.serial, span.offset, span.size, span.storage_size, span.cpu_address)
+                        == (expected.serial, expected.offset, expected.size, expected.storage_size, expected.cpu_address)),
+                Err(error) if absent_mapping(&error) => false,
+                Err(error) => return Err(error),
+            };
+            if !same_backing {
+                runtime.track_resident_texture(serial, None)?;
+                let texture = self.textures.get_mut(&serial).unwrap();
+                texture.resident = None;
+                texture.source = None;
+                self.texture_residents.remove(&serial);
+                static DETACHED: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let n = DETACHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if n.is_power_of_two() {
+                    eprintln!(
+                        "nvn: published shadow detached stale mappings={n} texture_serial={serial} storage={storage:#x} prior_backing={}; native image retained, source reuse invalidated, active consumers still require live mappings",
+                        expected.serial
+                    );
+                }
+                return Ok(true);
+            }
         }
         self.begin_source_observation(runtime);
         self.refresh_mapped_owner(runtime, serial)?;

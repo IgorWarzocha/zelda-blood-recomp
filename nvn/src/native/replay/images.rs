@@ -212,7 +212,12 @@ impl Executor {
                         runtime.pending_texture_write(attached.serial.value())?;
                         self.bindless_image_write(runtime, attached)?;
                     }
-                    let (view, _, _) = self.texture_view(runtime, attached, image)?;
+                    let (view, _, _) = self.texture_view(runtime, attached, image).map_err(|error| {
+                        error.context(format!(
+                            "resolve bound texture: shader={:?} stage={:?} binding={} element={element} storage={image} attached={attached:?}",
+                            shader.cache_key, shader.stage, resource.binding
+                        ))
+                    })?;
                     let sampler = match sampler {
                         Some(ResolvedSampler::Registered(parameters)) => {
                             Some(self.sampler(parameters)?)
