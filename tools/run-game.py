@@ -13,6 +13,8 @@ import subprocess
 import sys
 import time
 
+from run_reports import destination, publish
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -83,6 +85,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--report-to", action="append", type=destination, default=[],
+                        metavar="SCOPE=TERMINAL", help="deliver area-specific hc reports at build, 60s and exit boundaries; repeat per owner")
     parser.add_argument("--memory-gib", type=int, help="optional scope RAM limit in GiB; default unrestricted")
     parser.add_argument("--watch-address", type=lambda value: int(value, 0),
                         help="load mode: log hardware write-watchpoint hits at this guest address")
@@ -110,6 +114,10 @@ def main():
         parser.error("--interrupt-at requires load mode and 0 < time <= --seconds")
     os.chdir(ROOT)
     os.umask(0o077)
+    if args.report_to and not shutil.which("hc"):
+        parser.error("--report-to requires hc")
+    if len({role for role, _ in args.report_to}) != len(args.report_to):
+        parser.error("--report-to accepts one destination per scope")
     for tool in ("hyprctl", "grim", "pgrep", "systemd-run", *( ["gdb"] if args.mode == "load" else [])):
         if not shutil.which(tool):
             parser.error(f"required tool unavailable: {tool}")
@@ -127,9 +135,16 @@ def main():
         for name in ("C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"):
             build_env.pop(name, None)
         build_env.update(CARGO_PROFILE_RELEASE_DEBUG="2")
+        build_start = time.monotonic()
         with (out / "build.log").open("x") as log:
-            subprocess.run(["cargo", "build", "--release", "--offline", "--locked", "-p", "host"],
-                           env=build_env, stdout=log, stderr=subprocess.STDOUT, check=True)
+            built = subprocess.run(["cargo", "build", "--release", "--offline", "--locked", "-p", "host"],
+                                   env=build_env, stdout=log, stderr=subprocess.STDOUT)
+        (out / "build-result.json").write_text(json.dumps(dict(
+            exit_code=built.returncode, elapsed_seconds=time.monotonic() - build_start)))
+        publish(out, args.report_to, "build")
+        if built.returncode:
+            print(f"Build failed; game not started; artifacts: {out}", flush=True)
+            return built.returncode
     command = [str(ROOT / "target/release/host"), str(args.game_root / "oot-update/exefs"),
                str(args.game_root / "oot-update/romfs"), str(args.game_root / "fsr411"),
                "--translator", "build/xlate/totk_xlate", "--profile", "build/profile-rust"]
@@ -198,6 +213,7 @@ def main():
         previous_memory = None
         timed_out = False
         interrupted = False
+        checkpoint_reported = False
         ready_at, log_offset, readiness_tail = None, 0, ""
         try:
             while proc.poll() is None:
@@ -271,6 +287,9 @@ def main():
                             print(f"{elapsed:.0f}s: captured game window; " +
                                   (("spamming A" if input_active else "waiting before input")
                                    if args.mode == "load" else "measuring movie cadence"), flush=True)
+                if elapsed >= 60 and not checkpoint_reported:
+                    checkpoint_reported = True
+                    publish(out, args.report_to, "checkpoint")
                 time.sleep(0.4)
         finally:
             if live_input is not None:
@@ -300,6 +319,7 @@ def main():
                "run ended; gameplay acceptance not established")
     (out / "result.json").write_text(json.dumps(dict(
         runner_exit=proc.returncode, outcome=outcome, gameplay_verified=False), indent=2))
+    publish(out, args.report_to, "exit")
     print(f"{outcome}; runner exit {proc.returncode}; artifacts: {out}")
     return 1 if timed_out or fault or incomplete else (0 if proc.returncode in (0, 124) else proc.returncode)
 

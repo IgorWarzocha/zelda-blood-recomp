@@ -89,6 +89,8 @@ serves that goal; local correctness or benchmark wins are not game acceptance.
 - Sub-agents must inherit the parent model with Fast off. Do not request
   grok-4.7-high-fast or another Fast variant.
 - Delegate distinct implementation scopes in parallel, then let the batch finish.
+- Use `tools/AGENTS.md` for background build/game execution and owner-specific
+  reporting. Deliver evidence to participating owners, not identical log broadcasts.
 - Keep area ownership split across CPU/recompiler, kernel/scheduling, shader
   compiler, NVN/resources and Vulkan/presentation. Activate owners for concrete
   work. Delegate audio to a dedicated sixth owner when needed; the integrating
