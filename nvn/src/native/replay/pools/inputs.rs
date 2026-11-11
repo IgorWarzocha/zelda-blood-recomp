@@ -21,12 +21,17 @@ impl Executor {
             .shadow
             .clone();
         for part in inputs {
-            let source = self.queued_source_buffer(&part, transients)?;
             let offset = binding
                 .1
                 .checked_add(part.output.start)
                 .ok_or(Error::Argument)?;
             let size = part.output.end - part.output.start;
+            // An earlier identical copy in this body survives its common CPU
+            // prologue. A new preparation or GPU writer invalidates that proof.
+            if shadow.input_seeded_in_body(offset, &part)? {
+                continue;
+            }
+            let source = self.queued_source_buffer(&part, transients)?;
             self.gpu
                 .copy_buffer(source, 0, binding.0, offset, size)
                 .map_err(Error::Renderer)?;

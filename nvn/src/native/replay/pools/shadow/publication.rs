@@ -12,6 +12,10 @@ impl Shadow {
             return Ok(Vec::new());
         }
         let mut touched = std::mem::take(&mut state.touched);
+        state.input_generation = state
+            .input_generation
+            .checked_add(1)
+            .ok_or(Error::Argument)?;
         union(&mut touched);
         let mut uploads = Vec::new();
         let page = ::memory::PAGE_SIZE as usize;
@@ -113,6 +117,7 @@ impl Shadow {
                 copy_changed(baseline, &current, range.start, lo..range.end, &mut uploads);
             }
         }
+        self.prepare_unclaimed_inputs(state)?;
         if matches!(self.backing, BackingLease::Guest { .. }) {
             for writer in state.writers.iter().filter(|writer| !writer.submitted) {
                 let mut lo = writer.range.start;

@@ -34,12 +34,14 @@ struct Seed {
     range: Range<usize>,
     bytes: Arc<Vec<u8>>,
     offset: usize,
+    input_generation: u64,
 }
 
 struct State {
     pages: BTreeMap<usize, Baseline>,
     touched: Vec<Range<usize>>,
     seeded_inputs: Vec<Seed>,
+    input_generation: u64,
     writers: Vec<Writer>,
     publications: BTreeMap<u64, Publication>,
     next_publication: u64,
@@ -100,6 +102,7 @@ impl Shadow {
                 pages: BTreeMap::new(),
                 touched: Vec::new(),
                 seeded_inputs: Vec::new(),
+                input_generation: 0,
                 writers: Vec::new(),
                 publications: BTreeMap::new(),
                 next_publication: 0,

@@ -8,11 +8,36 @@ impl Seed {
             range: lo..hi,
             bytes: self.bytes.clone(),
             offset: self.offset + lo - self.range.start,
+            input_generation: self.input_generation,
         }
     }
 }
 
 impl Shadow {
+    pub(in crate::native::replay) fn input_seeded_in_body(
+        &self,
+        offset: u64,
+        part: &CapturedInputPart,
+    ) -> Result<bool, Error> {
+        let range = self.range(offset, part.output.end - part.output.start)?;
+        let state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        let overlaps = |other: &Range<usize>| other.start < range.end && range.start < other.end;
+        if state.writers.iter().any(|w| overlaps(&w.range))
+            || state.publications.values().any(|p| overlaps(&p.range))
+        {
+            return Ok(false);
+        }
+        Ok(state.seeded_inputs.iter().any(|seed| {
+            seed.range == range
+                && seed.offset == part.offset
+                && Arc::ptr_eq(&seed.bytes, &part.bytes)
+                && seed.input_generation == state.input_generation
+        }))
+    }
+
     pub(in crate::native::replay) fn seed_input(
         &self,
         offset: u64,
@@ -30,12 +55,60 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        state.seeded_inputs.push(Seed {
+        if state.seeded_inputs.iter().any(|old| {
+            old.range == range
+                && old.offset == part.offset
+                && Arc::ptr_eq(&old.bytes, &part.bytes)
+                && old.input_generation == state.input_generation
+        }) {
+            return Ok(());
+        }
+        let mut retained = Vec::new();
+        for old in std::mem::take(&mut state.seeded_inputs) {
+            let lo = old.range.start.max(range.start);
+            let hi = old.range.end.min(range.end);
+            if lo >= hi {
+                retained.push(old);
+                continue;
+            }
+            if old.range.start < lo {
+                retained.push(old.slice(old.range.start, lo));
+            }
+            if hi < old.range.end {
+                retained.push(old.slice(hi, old.range.end));
+            }
+        }
+        let input_generation = state.input_generation;
+        retained.push(Seed {
             range,
             bytes: part.bytes,
             offset: part.offset,
+            input_generation,
         });
+        state.seeded_inputs = retained;
         Ok(())
+    }
+
+    pub(super) fn prepare_unclaimed_inputs(&self, state: &mut State) -> Result<(), Error> {
+        let mut ready = Vec::new();
+        let mut pending = Vec::new();
+        for seed in std::mem::take(&mut state.seeded_inputs) {
+            let overlaps =
+                |range: &Range<usize>| range.start < seed.range.end && seed.range.start < range.end;
+            if state.writers.iter().any(|w| overlaps(&w.range))
+                || state.publications.values().any(|p| overlaps(&p.range))
+            {
+                pending.push(seed);
+            } else {
+                ready.push(seed);
+            }
+        }
+        state.seeded_inputs = pending;
+        // Readonly users may never have a canonical publication. Once input
+        // pages exist, retain their GPU baseline, not whole historical capture
+        // Arcs pinned by tiny vertex slices. No older writer can observe this
+        // baseline: overlapping pending writers/publications stayed above.
+        self.apply_seeded_inputs(state, &ready)
     }
 
     pub(super) fn take_seeded_inputs(state: &mut State, range: &Range<usize>) -> Vec<Seed> {
