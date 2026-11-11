@@ -29,13 +29,20 @@ impl GameRenderer {
             .as_ref()
             .filter(|c| c.first(packet.pipeline, "draw"))
         {
-            capture.write(&format!("pipeline-{}-draw-state.txt",packet.pipeline),format!("viewport={:?}\nscissor={:?}\narea={:?}\nraster={:?}\nnegative_one_to_one={}\ndepth={:?}\nsample_mask={:#x} alpha_to_coverage={}\nshading_rate={:?}\nlinked_pre={} linked_fs=false fragment_output_compiled_together=true\n",packet.viewport,packet.scissor,packet.area,pipeline.raster,pipeline.negative_one_to_one,pipeline.depth_state,pipeline.sample_mask,pipeline.alpha_to_coverage,pipeline.shading_rate,pipeline.pre_raster.is_some()).as_bytes())?;
+            capture.write(&format!("pipeline-{}-draw-state.txt",packet.pipeline),format!("viewport={:?}\nscissor={:?}\narea={:?}\nraster={:?}\nnegative_one_to_one={}\ndepth={:?}\nsample_mask={:#x} alpha_to_coverage={}\nshading_rate={:?}\nlinked_pre={} linked_fs={}\n",packet.viewport,packet.scissor,packet.area,pipeline.raster,pipeline.negative_one_to_one,pipeline.depth_state,pipeline.sample_mask,pipeline.alpha_to_coverage,pipeline.shading_rate,pipeline.pre_raster.is_some(),pipeline.fragment.is_some()).as_bytes())?;
         }
         let raster = pipeline.pre_raster.as_ref().map(|_| {
             (
                 pipeline.raster,
                 pipeline.negative_one_to_one,
                 pipeline.shading_rate,
+            )
+        });
+        let fragment = pipeline.fragment.as_ref().map(|_| {
+            (
+                pipeline.depth_state,
+                pipeline.sample_mask,
+                pipeline.alpha_to_coverage,
             )
         });
         if raster.is_some() && self.logical.native_graphics.is_none() {
@@ -96,6 +103,13 @@ impl GameRenderer {
                     .as_ref()
                     .ok_or(Error::Phase)?
                     .raster(&device, command, raster, *negative_one, rate);
+            }
+            if let Some((depth, mask, coverage)) = &fragment {
+                self.logical
+                    .native_graphics
+                    .as_ref()
+                    .ok_or(Error::Phase)?
+                    .fragment(&device, command, depth, *mask, *coverage);
             }
             if heap.is_none() {
                 device.cmd_bind_descriptor_sets(

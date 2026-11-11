@@ -114,6 +114,7 @@ impl Executor {
         let mut jobs = Vec::new();
         let mut bytes = 0usize;
         let mut queued = 0;
+        let mut fragment_queued = 0;
         let mut source_deferred = 0;
         let mut mapping_deferred = 0;
         let mut interface_deferred = 0;
@@ -234,21 +235,54 @@ impl Executor {
             bytes = bytes.checked_add(size).ok_or(Error::Argument)?;
             queued += 1;
         }
-        // The current native path compiles FS and the actual output interface
-        // together. Keep source admission, but do not spend native time on an
-        // unused standalone FS binary or invent a pass/format to specialize it.
-        let fragment_output_deferred = artifacts
+        // Strictly admitted fragment sources already prove their typed shader
+        // interface. Attachment formats/blend belong to the output subset and
+        // are deliberately not invented merely to compile their native code.
+        let mut fragments = HashSet::new();
+        for artifact in artifacts
             .iter()
             .filter(|s| s.stage == shader::Stage::Fragment)
-            .map(|s| s.source)
-            .collect::<HashSet<_>>()
-            .len();
+        {
+            if !fragments.insert(artifact.source) {
+                continue;
+            }
+            let shader = self
+                .shaders
+                .cached_archive_shader(artifact)
+                .map_err(Error::Shader)?;
+            let bindings = match bindings(std::slice::from_ref(&shader)) {
+                Ok(bindings) => bindings,
+                Err(Error::Unsupported(_)) => {
+                    mapping_deferred += 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let size = shader.spirv.len().checked_mul(4).ok_or(Error::Argument)?;
+            if !jobs.is_empty()
+                && (jobs.len() >= 8 || bytes.saturating_add(size) > 64 * 1024 * 1024)
+            {
+                self.compile_archive_shader_parts(&jobs)?;
+                jobs.clear();
+                bytes = 0;
+            }
+            jobs.push(g::GraphicsShaderPreparation {
+                part: g::GraphicsShaderPart::Fragment,
+                bindings,
+                stages: vec![g::PreparationShaderStage {
+                    stage: v::ShaderStageFlags::FRAGMENT,
+                    spirv: shader.spirv,
+                }],
+            });
+            bytes = bytes.checked_add(size).ok_or(Error::Argument)?;
+            fragment_queued += 1;
+        }
         if !jobs.is_empty() {
             self.compile_archive_shader_parts(&jobs)?;
         }
         self.preparation_progress("ARCHIVE GRAPHICS GROUPS", total, total)?;
         eprintln!(
-            "nvn: archive graphics native parts COMPLETE shipped_programs={total} unique_pre_raster_jobs={queued} fragment_output_deferred={fragment_output_deferred} new_native_libraries={} source_deferred={source_deferred} mapping_deferred={mapping_deferred} interface_deferred={interface_deferred} interface_unsupported={interface_unsupported} stage_unsupported={stage_unsupported} palette_deferred={palette_deferred}; actual pre-raster native subsets retained, not complete PSOs; FS compiles with proven output state in captured preparation or real use, never a default pass",
+            "nvn: archive graphics native parts COMPLETE shipped_programs={total} unique_pre_raster_jobs={queued} unique_fragment_jobs={fragment_queued} new_native_libraries={} source_deferred={source_deferred} mapping_deferred={mapping_deferred} interface_deferred={interface_deferred} interface_unsupported={interface_unsupported} stage_unsupported={stage_unsupported} palette_deferred={palette_deferred}; actual native shader subsets retained, not complete PSOs; unknown fragment interfaces may require a later native variant, target/output state links at real use",
             self.gpu.graphics_shader_part_count() - before
         );
         Ok(())

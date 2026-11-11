@@ -159,7 +159,7 @@ impl Logical {
             && shader_int64
             && super::native_graphics::supported(loaded, adapter);
         eprintln!(
-            "vk: experimental layout-independent descriptor-heap/GPL native shader parts enabled={native_graphics}; link retained pre-raster parts, compile FS with actual output ABI and static real coverage (standalone FS epilog path failed movie); unsupported devices retain monolithic pipelines; real-game acceptance pending"
+            "vk: experimental layout-independent descriptor-heap/GPL native shader parts enabled={native_graphics}; unsupported devices retain monolithic pipelines; real-game acceptance pending"
         );
         let index_type_uint8 = has_index8 && index8.index_type_uint8 != 0;
         if index_type_uint8 {

@@ -1,5 +1,5 @@
 //! Layout-independent native graphics shader parts on current Vulkan hardware.
-use super::game::graphics::{RasterState, ShadingRateState};
+use super::game::graphics::{DepthState, RasterState, ShadingRateState};
 use super::{adapter::Adapter, descriptor_heap, instance::Loaded};
 use crate::Error;
 use ash::vk;
@@ -164,5 +164,41 @@ impl Native {
             states.push(vk::DynamicState::FRAGMENT_SHADING_RATE_KHR);
         }
         states
+    }
+
+    pub(super) unsafe fn fragment(
+        &self,
+        device: &ash::Device,
+        command: vk::CommandBuffer,
+        depth: &DepthState,
+        sample_mask: u32,
+        alpha_to_coverage: bool,
+    ) {
+        unsafe {
+            device.cmd_set_depth_test_enable(command, depth.test);
+            device.cmd_set_depth_write_enable(command, depth.write);
+            device.cmd_set_depth_compare_op(command, depth.compare);
+            device.cmd_set_stencil_test_enable(command, depth.stencil);
+            for (face, s) in [
+                (vk::StencilFaceFlags::FRONT, depth.front),
+                (vk::StencilFaceFlags::BACK, depth.back),
+            ] {
+                device.cmd_set_stencil_op(
+                    command,
+                    face,
+                    s.fail_op,
+                    s.pass_op,
+                    s.depth_fail_op,
+                    s.compare_op,
+                );
+                device.cmd_set_stencil_compare_mask(command, face, s.compare_mask);
+                device.cmd_set_stencil_write_mask(command, face, s.write_mask);
+                device.cmd_set_stencil_reference(command, face, s.reference);
+            }
+            self.dynamic
+                .cmd_set_sample_mask(command, vk::SampleCountFlags::TYPE_1, &[sample_mask]);
+            self.dynamic
+                .cmd_set_alpha_to_coverage_enable(command, alpha_to_coverage);
+        }
     }
 }
