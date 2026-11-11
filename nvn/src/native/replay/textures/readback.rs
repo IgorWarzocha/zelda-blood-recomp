@@ -11,9 +11,6 @@ pub(super) struct Canonical {
     // GPU-image baseline: independent CPU bytes are preserved in memory, not
     // absorbed here before a real source upload can refresh their GPU image.
     pub bytes: Vec<u8>,
-    /// PR77 experiment: keep the GPU image until a readback publishes.
-    /// Deliberately unversioned for this reversible real-game trial.
-    pub gpu_rendered: bool,
 }
 
 pub(in crate::native) enum RecordedTicket {

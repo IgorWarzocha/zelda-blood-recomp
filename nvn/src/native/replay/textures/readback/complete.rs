@@ -193,8 +193,6 @@ impl ImageWriteback {
             &self.written_ranges,
         )?;
         state.bytes = storage;
-        // Exact PR77 experiment: any successful publication clears the flag.
-        state.gpu_rendered = false;
         // Keep the GPU image baseline, not independent CPU bytes. Otherwise a
         // later pending GPU subresource write could absorb a genuine conflict.
         self.progress.finish(self.generation)
