@@ -149,6 +149,7 @@ impl Executor {
         let result = (|| {
             timing.mark(phase, "render-targets");
             let targets = self.graphics_targets(runtime, &state)?;
+            let audit_depth_view = targets.depth.as_ref().map(|d| d.view);
             let default = crate::record::Viewport {
                 x: 0.,
                 y: 0.,
@@ -374,7 +375,7 @@ impl Executor {
                         .first()
                         .and_then(|c| c.view)
                         .zip(targets.color_formats.first().copied()),
-                    targets.depth.map(|d| (d.view, targets.depth_format)),
+                    audit_depth_view.map(|view| (view, targets.depth_format)),
                 )?;
             }
             self.audit_world_consumer(
@@ -442,7 +443,7 @@ impl Executor {
             self.audit_world_drawn(
                 pipeline,
                 targets.colors.first().and_then(|c| c.view),
-                targets.depth.map(|d| d.view),
+                audit_depth_view,
             );
             let readback = self.audit.readback_start();
             timing.mark(phase, "buffer-writeback");

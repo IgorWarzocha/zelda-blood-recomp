@@ -48,6 +48,7 @@ impl Executor {
         let mut transients = Vec::new();
         let result = (|| {
             let targets = self.graphics_targets(runtime, &state)?;
+            let audit_depth_view = targets.depth.as_ref().map(|d| d.view);
             let viewport = state.viewport.unwrap_or(crate::record::Viewport {
                 x: 0.,
                 y: 0.,
@@ -119,7 +120,7 @@ impl Executor {
                         .first()
                         .and_then(|c| c.view)
                         .zip(targets.color_formats.first().copied()),
-                    targets.depth.map(|d| (d.view, targets.depth_format)),
+                    audit_depth_view.map(|view| (view, targets.depth_format)),
                 )?;
             }
             self.audit_world_consumer(
@@ -181,7 +182,7 @@ impl Executor {
             self.audit_world_drawn(
                 pipeline,
                 targets.colors.first().and_then(|c| c.view),
-                targets.depth.map(|d| d.view),
+                audit_depth_view,
             );
             self.retain_bindless();
             self.record_buffer_writes(runtime, &written)?;
