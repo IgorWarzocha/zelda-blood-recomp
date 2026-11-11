@@ -66,13 +66,14 @@ pub(super) fn transfer(
                 }
             }
         }
-        0x202 | 0xc02 | 0x3c2 => {
+        0x202 | 0xc02 | 0x3c2 | 0xc82 => {
             let value = match op {
                 0xc02 => u.get(w.word(1) as usize).cloned().unwrap_or_default(),
                 0x3c2 => g[w.bits(24, 8) as usize].clone(),
+                0xc82 => u[w.bits(32, 6) as usize].clone(),
                 _ => g[w.bits(32, 8) as usize].clone(),
             };
-            if op == 0x3c2 {
+            if matches!(op, 0x3c2 | 0xc82) {
                 u[dst] = value;
             } else {
                 g[dst] = value;
@@ -94,6 +95,29 @@ pub(super) fn transfer(
             let target = w.bits(81, 3) as usize;
             if target < 7 {
                 carries[0][target] = value;
+            }
+        }
+        0x211 | 0xc11 | 0x291 if w.bits(80, 1) == 0 && w.bits(63, 1) == 0 => {
+            let uniform = op == 0x291;
+            let mut value = if uniform || op == 0xc11 {
+                u[w.bits(32, 6) as usize].clone()
+            } else {
+                g[w.bits(32, 8) as usize].clone()
+            };
+            value.0.retain(|o| o.part == 0);
+            if w.bits(24, 8) != if uniform { 63 } else { 255 } {
+                for origin in &mut value.0 {
+                    origin.delta = None;
+                }
+            }
+            if uniform {
+                u[dst] = value.clone();
+            } else {
+                g[dst] = value.clone();
+            }
+            let target = w.bits(81, 3) as usize;
+            if target < 7 {
+                carries[usize::from(uniform)][target] = value;
             }
         }
         0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 => {
@@ -145,10 +169,10 @@ pub(super) fn transfer(
                     continue;
                 }
                 for &origin in &origins.0 {
-                    if !extended && origin.part == 0 {
+                    if !extended && origin.part <= 1 {
                         let exact = slot == 0 && c == zero && w.bits(75, 1) == 0 && immediate;
                         result.insert(Origin {
-                            delta: if exact {
+                            delta: if exact && origin.part == 0 {
                                 origin
                                     .delta
                                     .and_then(|v| v.checked_add(i64::from(w.word(1))))
@@ -185,11 +209,17 @@ pub(super) fn transfer(
             for bit in [81, 84] {
                 let pred = w.bits(bit, 3) as usize;
                 if pred < 7 {
-                    bank[pred] = if !extended && bit == 81 {
+                    let mut value = if !extended {
                         result.clone()
                     } else {
                         Origins::default()
                     };
+                    if bit == 84 {
+                        for origin in &mut value.0 {
+                            origin.part = 2;
+                        }
+                    }
+                    bank[pred] = value;
                 }
             }
         }
@@ -216,8 +246,36 @@ fn carry_inputs(w: Word, bank: &[Origins; 7]) -> Vec<Origin> {
     let mut result = Vec::new();
     for (bit, other) in [(87, 77), (77, 87)] {
         let pred = w.bits(bit, 3) as usize;
-        if pred < 7 && w.bits(bit + 3, 1) == 0 && w.bits(other, 4) == 15 {
-            result.extend(bank[pred].0.iter().copied());
+        if pred < 7 && w.bits(bit + 3, 1) == 0 {
+            for &first in bank[pred].0.iter().filter(|o| o.part == 0) {
+                if w.bits(other, 4) == 15 {
+                    result.push(first);
+                    continue;
+                }
+                let second = w.bits(other, 3) as usize;
+                if second < 7 && w.bits(other + 3, 1) == 0 {
+                    for &last in bank[second].0.iter().filter(|o| o.part == 2) {
+                        if (Origin {
+                            part: 0,
+                            delta: None,
+                            ..first
+                        }) == (Origin {
+                            part: 0,
+                            delta: None,
+                            ..last
+                        }) {
+                            result.push(Origin {
+                                delta: if first.delta == last.delta {
+                                    first.delta
+                                } else {
+                                    None
+                                },
+                                ..first
+                            });
+                        }
+                    }
+                }
+            }
         }
     }
     result

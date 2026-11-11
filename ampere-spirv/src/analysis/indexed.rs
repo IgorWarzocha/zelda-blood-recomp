@@ -77,7 +77,10 @@ fn step(
         }
     }
     if arithmetic::transfer(word, index, origins, uniform, carries) {
-        if !matches!(op, 0xab9 | 0xabb | 0x290 | 0x890 | 0x3c2 | 0x2a5 | 0x8a5) {
+        if !matches!(
+            op,
+            0xab9 | 0xabb | 0x290 | 0x890 | 0x3c2 | 0xc82 | 0x2a5 | 0x8a5
+        ) {
             indices[word.bits(16, 8) as usize] = Indices::default();
             if matches!(op, 0x225 | 0x825) {
                 indices[(word.bits(16, 8) as usize + 1).min(255)] = Indices::default();
@@ -238,6 +241,23 @@ fn step(
             );
         }
         Inst::Native { .. } if op == 0x98e => {}
+        Inst::Native { .. } if matches!(op, 0x983 | 0x984) => {
+            let kind = word.bits(73, 3);
+            clear(
+                indices,
+                origins,
+                word.bits(16, 8) as usize,
+                if kind < 4 { 1 } else { 1 << (kind - 4) },
+            );
+        }
+        Inst::Native { .. } if matches!(op, 0x81c | 0x89c) => {
+            for bit in [81, 84] {
+                let target = word.bits(bit, 3) as usize;
+                if target < 7 {
+                    carries[usize::from(op == 0x89c)][target].clear();
+                }
+            }
+        }
         Inst::Native { .. } if op == 0x3c4 => {
             uniform[word.bits(16, 6) as usize].clear();
         }
@@ -278,6 +298,30 @@ fn step(
                     carries[0][predicate].clear();
                 }
             }
+        }
+        Inst::P2r {
+            dest,
+            uniform: true,
+            ..
+        } => {
+            uniform[usize::from(*dest)].clear();
+        }
+        Inst::P2r { dest, .. }
+        | Inst::Prmt { dest, .. }
+        | Inst::Swz { dest, .. }
+        | Inst::Shuffle { dest, .. }
+        | Inst::Ipa { dest, .. }
+        | Inst::Transpose { dest, .. } => {
+            clear(indices, origins, usize::from(*dest), 1);
+        }
+        Inst::Local { store: true, .. }
+        | Inst::Mem { store: true, .. }
+        | Inst::AttrStore { .. } => {}
+        Inst::Local { data, words, .. } | Inst::Mem { data, words, .. } => {
+            clear(indices, origins, usize::from(*data), usize::from(*words));
+        }
+        Inst::AttrLoad { dest, count, .. } => {
+            clear(indices, origins, usize::from(*dest), usize::from(*count));
         }
         Inst::Plop { dest, .. } => {
             if *dest < 7 {
