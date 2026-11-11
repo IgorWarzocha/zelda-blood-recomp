@@ -16,6 +16,8 @@ compiling and occupying more cores or memory are not performance acceptance.
   use. Spend available memory and concurrency when they improve the game.
   State experimental coherency risks; do not require universal proof before
   trying an explicitly labelled, reversible experiment.
+- Finish performance work across the whole scope. Smaller gains add up; don't
+  dismiss them just because a larger bottleneck exists.
 - Default real-game checks to 60 seconds, sampling startup and the final 20 seconds.
   Do not repeat five-minute runs. A black screen after 60 seconds fails the playability
   benchmark; do not excuse it as inconclusive startup or claim it establishes FPS.
@@ -41,9 +43,12 @@ compiling and occupying more cores or memory are not performance acceptance.
   must be visible and bounded, not silently become the normal architecture.
   Never fake completion, discard guest operations or invent successful service
   replies and frames to conceal missing behaviour.
-- Do not add tests, synthetic probes or test scaffolding unless Igor explicitly
-  asks. Use real-game execution for acceptance. Builds and retained checks do not
-  establish that the game works.
+- No tests, synthetic inputs or test scaffolding unless Igor asks. Each agent owns
+  before/after benchmarks at its module boundary using captured real workloads
+  and scoped builds. Coordinate shared GPU use. Whole-game acceptance stays with
+  the integrating agent; local speedups do not establish playability.
+- Commit each coherent runnable change, including experiments, with validation
+  status. Keep it reversible; do not accumulate changes waiting for acceptance.
 - Own compiler sources and build recipes here. Do not use the C checkout as an
   include path or borrow its runtime tools. Keep private generated game inputs
   separate from compiler dependencies.
@@ -53,3 +58,10 @@ compiling and occupying more cores or memory are not performance acceptance.
   test removals land together. Do not push `main` yourself.
 - Sub-agents must inherit the parent model with Fast off. Do not request
   grok-4.7-high-fast or another Fast variant.
+- Delegate distinct implementation scopes in parallel, then let the batch finish.
+  Owners may build and benchmark their frozen modules. Do not overlap edits or
+  builds against moving dependencies. End the turn while agents work, then
+  integrate and validate the completed batch.
+- Keep implementation agents open through build and real-game acceptance. Return
+  failures and regressions to the same owning agent; do not close on code handoff
+  or spawn replacements to rediscover its work. Close only after verified acceptance.
