@@ -51,6 +51,7 @@ fn array_offset(
 impl GameRenderer {
     pub(in crate::gpu::game::graphics) fn heap_descriptors(
         &self,
+        pipeline_id: u64,
         plan: &Plan,
         resolved: ResolvedDescriptors,
     ) -> Result<Bound, Error> {
@@ -244,6 +245,15 @@ impl GameRenderer {
                 if let Some(offset) = offset {
                     *root = address.checked_add(offset as u64).ok_or(Error::Memory)?;
                 }
+            }
+            if let Some(capture) = self
+                .logical
+                .pipeline_capture
+                .as_ref()
+                .filter(|c| c.first(pipeline_id, "heap"))
+            {
+                capture.write(&format!("pipeline-{pipeline_id}-draw-heap.bin"), &data)?;
+                capture.write(&format!("pipeline-{pipeline_id}-draw-heap.txt"),format!("base_address={address:#x}\nroot_addresses={roots:x?}\nresource_base={resource_base}\nresource_size={}\nsampler_base={sampler_base}\nsampler_size={}\nbinding_byte_offsets={offsets:?}\n",resources.len(),samplers.len()).as_bytes())?;
             }
             Ok((
                 descriptor_heap::AddressRange {

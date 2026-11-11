@@ -101,13 +101,14 @@ impl GameRenderer {
         }
         let heap_plan = self.graphics.pipelines[&packet.pipeline].heap.clone();
         let descriptor_result = if let Some(plan) = heap_plan {
-            self.heap_descriptors(&plan, descriptors).map(|heap| {
-                (
-                    vk::DescriptorPool::null(),
-                    vk::DescriptorSet::null(),
-                    Some(heap),
-                )
-            })
+            self.heap_descriptors(packet.pipeline, &plan, descriptors)
+                .map(|heap| {
+                    (
+                        vk::DescriptorPool::null(),
+                        vk::DescriptorSet::null(),
+                        Some(heap),
+                    )
+                })
         } else {
             self.allocate_descriptors(set_layout, descriptors)
                 .map(|(pool, set)| (pool, set, None))

@@ -56,10 +56,13 @@ impl GameRenderer {
         if self.graphics.pipelines.contains_key(&id) {
             return Err(Error::Phase);
         }
-        let pipeline = self.build_graphics(spec).map_err(|error| {
-            eprintln!("vk.pipeline_failure install_id={id} error={error:?}");
-            error
-        })?;
+        let pipeline = self
+            .compiler()
+            .build_graphics(spec, &self.logical.pipeline_cache, Some(id))
+            .map_err(|error| {
+                eprintln!("vk.pipeline_failure install_id={id} error={error:?}");
+                error
+            })?;
         self.graphics.pipelines.insert(id, pipeline);
         Ok(())
     }
@@ -75,7 +78,7 @@ impl GameRenderer {
 
     pub(super) fn build_graphics(&self, spec: &GraphicsPipeline<'_>) -> Result<Pipeline, Error> {
         self.compiler()
-            .build_graphics(spec, &self.logical.pipeline_cache)
+            .build_graphics(spec, &self.logical.pipeline_cache, None)
     }
     pub fn destroy_graphics(&mut self, id: u64) -> Result<(), Error> {
         if self.is_faulted() {
@@ -106,7 +109,15 @@ impl GraphicsCompiler {
         &self,
         spec: &GraphicsPipeline<'_>,
         cache: &crate::gpu::pipeline_cache::PipelineCache,
+        id: Option<u64>,
     ) -> Result<Pipeline, Error> {
+        let capture = id.and_then(|id| {
+            self.logical
+                .pipeline_capture
+                .as_ref()
+                .filter(|c| c.selected(id))
+                .map(|c| (id, c))
+        });
         let (mesh, task, bindings) = self.validate_graphics(spec)?;
         if !matches!(
             spec.shading_rate.combiner,
@@ -198,7 +209,14 @@ impl GraphicsCompiler {
                     .as_ref()
                     .is_some_and(|n| n.diagnostic_monolithic)
             })
-            .map(|stages| self.pre_raster_library(stages, shading_rate.primitive_rates, cache))
+            .map(|stages| {
+                self.pre_raster_library(
+                    stages,
+                    shading_rate.primitive_rates,
+                    cache,
+                    capture.map(|(id, _)| id),
+                )
+            })
             .transpose()?;
         let fragment = heap_stages
             .as_ref()
@@ -215,7 +233,13 @@ impl GraphicsCompiler {
                     .any(|s| s.stage == vk::ShaderStageFlags::FRAGMENT)
             })
             .map(|stages| {
-                self.shader_library(super::GraphicsShaderPart::Fragment, stages, [0; 16], cache)
+                self.shader_library(
+                    super::GraphicsShaderPart::Fragment,
+                    stages,
+                    [0; 16],
+                    cache,
+                    capture.map(|(id, _)| id),
+                )
             })
             .transpose()?;
         let device = &self.logical.device;
@@ -436,18 +460,19 @@ impl GraphicsCompiler {
                 .dynamic_state(&dynamic)
                 .layout(layout)
                 .push_next(&mut rendering);
-            let mut shading_rate = vk::PipelineFragmentShadingRateStateCreateInfoKHR::default()
-                .fragment_size(vk::Extent2D {
-                    width: 1,
-                    height: 1,
-                })
-                .combiner_ops([
-                    vk::FragmentShadingRateCombinerOpKHR::REPLACE,
-                    spec.shading_rate.combiner,
-                ]);
+            let mut native_shading_rate =
+                vk::PipelineFragmentShadingRateStateCreateInfoKHR::default()
+                    .fragment_size(vk::Extent2D {
+                        width: 1,
+                        height: 1,
+                    })
+                    .combiner_ops([
+                        vk::FragmentShadingRateCombinerOpKHR::REPLACE,
+                        spec.shading_rate.combiner,
+                    ]);
             if self.logical.shading_rate.is_some() {
                 info = info
-                    .push_next(&mut shading_rate)
+                    .push_next(&mut native_shading_rate)
                     .flags(vk::PipelineCreateFlags::RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_KHR);
             }
             // Static feedback flags avoid requiring the independent EXT
@@ -460,6 +485,17 @@ impl GraphicsCompiler {
                 info = info
                     .vertex_input_state(&vertex)
                     .input_assembly_state(&assembly);
+            }
+            if let Some((id, capture)) = capture {
+                info.flags |= capture.flags(id);
+                let label = format!("pipeline-{id}");
+                capture.write(&format!("{label}-state.txt"), format!("linked_pre={} linked_fs={}\nvertex_bindings={:?}\nvertex_attributes={:?}\ntopology={:?} restart={}\nraster={:?}\nnegative_one_to_one={}\ndepth={:?}\nsample_mask={:#x} alpha_to_coverage={} samples=TYPE_1\ncolors={:?}\nblend={:?}\nblend_constants={:?} logic_op={:?}\nformats=({:?},{:?})\nshading_rate={:?}\ndynamic={:?}\ndescriptors={:?}\n", pre_raster.is_some(),fragment.is_some(),spec.vertex_bindings,spec.vertex_attributes,spec.topology,spec.primitive_restart,spec.raster,spec.negative_one_to_one,spec.depth,spec.sample_mask,spec.alpha_to_coverage,colors,attachments,spec.blend_constants,spec.logic_op,spec.depth_format,spec.stencil_format,shading_rate,dynamic_states,spec.bindings).as_bytes())?;
+                for (index, stage) in spec.stages.iter().enumerate() {
+                    let words = heap_stages
+                        .as_ref()
+                        .map_or(stage.spirv, |s| s[index].words.as_ref());
+                    capture.words(&label, stage.stage, words)?;
+                }
             }
             let mut flags2 = vk::PipelineCreateFlags2CreateInfoKHR::default().flags(
                 vk::PipelineCreateFlags2KHR::from_raw(
@@ -518,6 +554,16 @@ impl GraphicsCompiler {
                 return Err(error);
             }
         };
+        if let Some((id, capture)) = capture {
+            if let Err(error) = capture.native(device, &format!("pipeline-{id}"), handle) {
+                unsafe {
+                    device.destroy_pipeline(handle, None);
+                    device.destroy_pipeline_layout(layout, None);
+                    device.destroy_descriptor_set_layout(set_layout, None);
+                }
+                return Err(error);
+            }
+        }
         Ok(Pipeline {
             handle,
             layout,

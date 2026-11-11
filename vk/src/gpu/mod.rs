@@ -16,6 +16,7 @@ mod logical;
 mod memory;
 mod native_graphics;
 mod pipeline_cache;
+mod pipeline_capture;
 mod shading_rate;
 
 mod session;

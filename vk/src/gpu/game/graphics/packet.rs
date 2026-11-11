@@ -5,7 +5,7 @@ pub struct ShaderStage<'a> {
     pub stage: vk::ShaderStageFlags,
     pub spirv: &'a [u32],
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct DescriptorBinding {
     pub binding: u32,
     pub kind: vk::DescriptorType,
@@ -22,7 +22,7 @@ pub struct ComputePipelinePreparation<'a> {
     pub cooperative_matrix: bool,
     pub local_size: [u32; 3],
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct RasterState {
     pub polygon: vk::PolygonMode,
     pub cull: vk::CullModeFlags,
@@ -47,7 +47,7 @@ impl Default for RasterState {
         }
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct DepthState {
     pub test: bool,
     pub write: bool,

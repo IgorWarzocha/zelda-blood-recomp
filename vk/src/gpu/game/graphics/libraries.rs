@@ -19,6 +19,7 @@ struct StageKey {
 }
 #[derive(Clone, Eq, PartialEq, Hash)]
 struct Key {
+    capture_id: Option<u64>,
     part: GraphicsShaderPart,
     stages: Vec<StageKey>,
     rates: [u32; 16],
@@ -64,8 +65,15 @@ impl GraphicsCompiler {
         stages: &[heap::Stage],
         rates: [u32; 16],
         cache: &PipelineCache,
+        capture_id: Option<u64>,
     ) -> Result<Arc<Library>, Error> {
-        self.shader_library(GraphicsShaderPart::PreRaster, stages, rates, cache)
+        self.shader_library(
+            GraphicsShaderPart::PreRaster,
+            stages,
+            rates,
+            cache,
+            capture_id,
+        )
     }
 
     pub(super) fn shader_library(
@@ -74,6 +82,7 @@ impl GraphicsCompiler {
         stages: &[heap::Stage],
         rates: [u32; 16],
         cache: &PipelineCache,
+        capture_id: Option<u64>,
     ) -> Result<Arc<Library>, Error> {
         let mut stages: Vec<_> = stages
             .iter()
@@ -126,6 +135,7 @@ impl GraphicsCompiler {
             }
         }
         let key = Key {
+            capture_id,
             part,
             stages,
             rates: used_rates,
@@ -248,7 +258,21 @@ impl GraphicsCompiler {
                     vk::GraphicsPipelineLibraryFlagsEXT::PRE_RASTERIZATION_SHADERS
                 });
             let mut rendering = vk::PipelineRenderingCreateInfo::default();
+            let depth = vk::PipelineDepthStencilStateCreateInfo::default();
+            let multisample = vk::PipelineMultisampleStateCreateInfo::default()
+                .rasterization_samples(vk::SampleCountFlags::TYPE_1);
             let mut flags = vk::PipelineCreateFlags::LIBRARY_KHR;
+            if let Some((id, capture)) = key
+                .capture_id
+                .and_then(|id| self.logical.pipeline_capture.as_ref().map(|c| (id, c)))
+            {
+                flags |= capture.flags(id);
+                let label = format!("pipeline-{id}-{:?}", key.part);
+                for stage in &key.stages {
+                    capture.words(&label, stage.stage, &stage.words)?;
+                }
+                capture.write(&format!("{label}-state.txt"), format!("subset={:?}\nraster={raster:?}\nviewport={viewport:?}\ndepth={depth:?}\nmultisample={multisample:?}\ndynamic={dynamic_states:?}\nrates={:?}\nflags={flags:?}\n",key.part,key.rates).as_bytes())?;
+            }
             let mut rate = vk::PipelineFragmentShadingRateStateCreateInfoKHR::default()
                 .fragment_size(vk::Extent2D {
                     width: 1,
@@ -267,9 +291,6 @@ impl GraphicsCompiler {
                     u64::from(flags.as_raw()) | descriptor_heap::PIPELINE_FLAG,
                 ),
             );
-            let depth = vk::PipelineDepthStencilStateCreateInfo::default();
-            let multisample = vk::PipelineMultisampleStateCreateInfo::default()
-                .rasterization_samples(vk::SampleCountFlags::TYPE_1);
             let mut info = vk::GraphicsPipelineCreateInfo::default()
                 .stages(&stages)
                 // Even a pre-raster-only library must provide valid sample
@@ -306,6 +327,19 @@ impl GraphicsCompiler {
                     return Err(Error::Pipeline);
                 }
             };
+            if let Some((id, capture)) = key
+                .capture_id
+                .and_then(|id| self.logical.pipeline_capture.as_ref().map(|c| (id, c)))
+            {
+                if let Err(error) =
+                    capture.native(device, &format!("pipeline-{id}-{:?}", key.part), handle)
+                {
+                    unsafe {
+                        device.destroy_pipeline(handle, None);
+                    }
+                    return Err(error);
+                }
+            }
             Ok(Arc::new(Library { handle }))
         })();
         for module in modules {
@@ -368,7 +402,7 @@ impl super::super::GameRenderer {
                         )
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                compiler.shader_library(job.part, &stages, [0; 16], cache)
+                compiler.shader_library(job.part, &stages, [0; 16], cache, None)
             },
             |owner, _, _library, ready, total| progress(owner, ready, total),
             |library, _device| drop(library),

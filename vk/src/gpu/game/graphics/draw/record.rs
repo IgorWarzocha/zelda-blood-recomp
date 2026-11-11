@@ -23,6 +23,14 @@ impl GameRenderer {
         if pipeline.heap.is_some() != heap.is_some() {
             return Err(Error::Phase);
         }
+        if let Some(capture) = self
+            .logical
+            .pipeline_capture
+            .as_ref()
+            .filter(|c| c.first(packet.pipeline, "draw"))
+        {
+            capture.write(&format!("pipeline-{}-draw-state.txt",packet.pipeline),format!("viewport={:?}\nscissor={:?}\narea={:?}\nraster={:?}\nnegative_one_to_one={}\ndepth={:?}\nsample_mask={:#x} alpha_to_coverage={}\nshading_rate={:?}\nlinked_pre={} linked_fs={}\n",packet.viewport,packet.scissor,packet.area,pipeline.raster,pipeline.negative_one_to_one,pipeline.depth_state,pipeline.sample_mask,pipeline.alpha_to_coverage,pipeline.shading_rate,pipeline.pre_raster.is_some(),pipeline.fragment.is_some()).as_bytes())?;
+        }
         let raster = pipeline.pre_raster.as_ref().map(|_| {
             (
                 pipeline.raster,

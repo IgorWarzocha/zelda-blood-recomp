@@ -35,6 +35,7 @@ pub(super) struct Logical {
     pub(super) shading_rate: Option<super::shading_rate::Capabilities>,
     pub(super) attachment_feedback: bool,
     pub(super) pipeline_cache: super::pipeline_cache::PipelineCache,
+    pub(super) pipeline_capture: Option<super::pipeline_capture::Capture>,
 }
 
 impl Logical {
@@ -52,6 +53,23 @@ impl Logical {
         let has = |name: &std::ffi::CStr| {
             available.iter().any(|extension| unsafe { std::ffi::CStr::from_ptr(extension.extension_name.as_ptr()) } == name)
         };
+        let capture_request = super::pipeline_capture::Request::from_env()?;
+        let mut capture_features =
+            vk::PhysicalDevicePipelineExecutablePropertiesFeaturesKHR::default();
+        if capture_request.is_some() {
+            if !has(ash::khr::pipeline_executable_properties::NAME) {
+                return Err(Error::Unsupported);
+            }
+            unsafe {
+                loaded.instance().get_physical_device_features2(
+                    adapter.physical,
+                    &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut capture_features),
+                );
+            }
+            if capture_features.pipeline_executable_info == 0 {
+                return Err(Error::Unsupported);
+            }
+        }
         let mut provoking = vk::PhysicalDeviceProvokingVertexFeaturesEXT::default();
         let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
         let mut clip = vk::PhysicalDeviceDepthClipControlFeaturesEXT::default();
@@ -162,6 +180,9 @@ impl Logical {
             );
         }
         let mut extensions = vec![ash::khr::swapchain::NAME.as_ptr()];
+        if capture_request.is_some() {
+            extensions.push(ash::khr::pipeline_executable_properties::NAME.as_ptr());
+        }
         if native_graphics {
             extensions.extend([
                 super::descriptor_heap::NAME.as_ptr(),
@@ -274,6 +295,9 @@ impl Logical {
             .push_next(&mut draw_parameters)
             .push_next(&mut rendering)
             .push_next(&mut timeline);
+        if capture_request.is_some() {
+            features = features.push_next(&mut capture_features);
+        }
         let mut heap_features = super::descriptor_heap::Features::default();
         heap_features.descriptor_heap = native_graphics.into();
         let mut library_features = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default()
@@ -365,6 +389,8 @@ impl Logical {
         } else {
             None
         };
+        let pipeline_capture = capture_request
+            .map(|request| super::pipeline_capture::Capture::new(request, loaded, &device));
         Ok(Self {
             device,
             queue,
@@ -395,6 +421,7 @@ impl Logical {
             shading_rate,
             attachment_feedback,
             pipeline_cache,
+            pipeline_capture,
         })
     }
 

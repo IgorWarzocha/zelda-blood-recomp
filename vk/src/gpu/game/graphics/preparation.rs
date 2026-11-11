@@ -23,7 +23,10 @@ impl GameRenderer {
             self,
             "graphics",
             jobs.len(),
-            |index, cache| jobs[index].with_spec(|spec| compiler.build_graphics(spec, cache)),
+            |index, cache| {
+                jobs[index]
+                    .with_spec(|spec| compiler.build_graphics(spec, cache, Some(jobs[index].id)))
+            },
             |owner, index, pipeline, ready, total| {
                 let id = jobs[index].id;
                 owner.graphics.pipelines.insert(id, pipeline);
