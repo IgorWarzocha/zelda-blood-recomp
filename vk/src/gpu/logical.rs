@@ -30,6 +30,7 @@ pub(super) struct Logical {
     pub(super) null_descriptor: bool,
     pub(super) native_bindless: bool,
     pub(super) native_graphics: Option<super::native_graphics::Native>,
+    pub(super) shader_draw_parameters: bool,
     pub(super) shader_libraries: super::game::graphics::libraries::Cache,
     pub(super) shading_rate: Option<super::shading_rate::Capabilities>,
     pub(super) attachment_feedback: bool,
@@ -61,11 +62,13 @@ impl Logical {
         // The instance targets Vulkan 1.3; uint8 indices are not core until 1.4.
         let mut index8 = vk::PhysicalDeviceIndexTypeUint8FeaturesEXT::default();
         let has_index8 = has(ash::ext::index_type_uint8::NAME);
+        let mut supported11 = vk::PhysicalDeviceVulkan11Features::default();
         let mut supported12 = vk::PhysicalDeviceVulkan12Features::default();
         let mut supported13 = vk::PhysicalDeviceVulkan13Features::default();
         let mut matrix = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
         let has_matrix = has(ash::khr::cooperative_matrix::NAME);
         let mut query = vk::PhysicalDeviceFeatures2::default()
+            .push_next(&mut supported11)
             .push_next(&mut supported12)
             .push_next(&mut supported13);
         if has_matrix {
@@ -260,8 +263,15 @@ impl Logical {
                 .instance()
                 .get_physical_device_features(adapter.physical)
         };
+        let mut draw_parameters = vk::PhysicalDeviceVulkan11Features::default()
+            .shader_draw_parameters(supported11.shader_draw_parameters != 0);
+        eprintln!(
+            "vk: native shader draw parameters enabled={}",
+            supported11.shader_draw_parameters != 0
+        );
         let mut features = vk::PhysicalDeviceFeatures2::default()
             .features(supported)
+            .push_next(&mut draw_parameters)
             .push_next(&mut rendering)
             .push_next(&mut timeline);
         let mut heap_features = super::descriptor_heap::Features::default();
@@ -380,6 +390,7 @@ impl Logical {
             null_descriptor,
             native_bindless,
             native_graphics,
+            shader_draw_parameters: supported11.shader_draw_parameters != 0,
             shader_libraries: Default::default(),
             shading_rate,
             attachment_feedback,

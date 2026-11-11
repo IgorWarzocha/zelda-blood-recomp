@@ -159,6 +159,14 @@ impl GraphicsCompiler {
         let mut modules = Vec::new();
         let result = (|| {
             for stage in &key.stages {
+                if !self.logical.shader_draw_parameters
+                    && super::pipeline::uses_draw_parameters(&stage.words)
+                {
+                    eprintln!(
+                        "vk.shader_part_failure: DrawParameters requires enabled shaderDrawParameters"
+                    );
+                    return Err(Error::Unsupported);
+                }
                 modules.push(
                     unsafe {
                         device.create_shader_module(

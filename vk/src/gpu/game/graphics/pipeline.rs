@@ -191,10 +191,24 @@ impl GraphicsCompiler {
             .transpose()?;
         let pre_raster = heap_stages
             .as_ref()
+            .filter(|_| {
+                !self
+                    .logical
+                    .native_graphics
+                    .as_ref()
+                    .is_some_and(|n| n.diagnostic_monolithic)
+            })
             .map(|stages| self.pre_raster_library(stages, shading_rate.primitive_rates, cache))
             .transpose()?;
         let fragment = heap_stages
             .as_ref()
+            .filter(|_| {
+                !self
+                    .logical
+                    .native_graphics
+                    .as_ref()
+                    .is_some_and(|n| n.diagnostic_monolithic)
+            })
             .filter(|stages| {
                 stages
                     .iter()
@@ -530,6 +544,21 @@ impl GraphicsCompiler {
             writes_sample_mask,
         })
     }
+}
+
+pub(super) fn uses_draw_parameters(words: &[u32]) -> bool {
+    let mut at = 5;
+    while at < words.len() {
+        let count = (words[at] >> 16) as usize;
+        if count == 0 || at + count > words.len() {
+            return true;
+        }
+        if words[at] & 0xffff == 17 && count == 2 && words[at + 1] == 4427 {
+            return true;
+        }
+        at += count;
+    }
+    false
 }
 
 fn writes_sample_mask(words: &[u32]) -> bool {

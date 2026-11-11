@@ -6,6 +6,7 @@ use ash::vk;
 
 pub(super) struct Native {
     pub heap: descriptor_heap::Heap,
+    pub diagnostic_monolithic: bool,
     dynamic: ash::ext::extended_dynamic_state3::Device,
     rates: Option<ash::khr::fragment_shading_rate::Device>,
 }
@@ -63,8 +64,22 @@ impl Native {
         device: &ash::Device,
         rates: bool,
     ) -> Result<Self, Error> {
+        let diagnostic_monolithic = match std::env::var("ZELDA_NATIVE_GRAPHICS_DIAGNOSTIC") {
+            Err(std::env::VarError::NotPresent) => false,
+            Ok(value) if value == "heap-monolithic" => true,
+            _ => {
+                eprintln!("vk: ZELDA_NATIVE_GRAPHICS_DIAGNOSTIC must be absent or heap-monolithic");
+                return Err(Error::Unsupported);
+            }
+        };
+        if diagnostic_monolithic {
+            eprintln!(
+                "vk: DIAGNOSTIC heap-monolithic: actual guest shaders/resources/draw state use descriptor heaps but skip GPL links; source/native-library preparation remains enabled; not a performance acceptance mode"
+            );
+        }
         Ok(Self {
             heap: descriptor_heap::Heap::load(loaded.instance(), adapter.physical, device)?,
+            diagnostic_monolithic,
             dynamic: ash::ext::extended_dynamic_state3::Device::new(loaded.instance(), device),
             rates: rates
                 .then(|| ash::khr::fragment_shading_rate::Device::new(loaded.instance(), device)),

@@ -27,6 +27,15 @@ impl GraphicsCompiler {
             Error::Unsupported,
             "negative_one_to_one requires enabled depth-clip-control feature"
         );
+        reject!(
+            !self.logical.shader_draw_parameters
+                && spec
+                    .stages
+                    .iter()
+                    .any(|s| super::uses_draw_parameters(s.spirv)),
+            Error::Unsupported,
+            "SPIR-V DrawParameters requires enabled shaderDrawParameters"
+        );
         let limits = unsafe {
             self.loaded
                 .instance()
