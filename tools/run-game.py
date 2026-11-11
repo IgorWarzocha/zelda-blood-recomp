@@ -70,6 +70,15 @@ def button(path, down):
     pending.replace(path)
 
 
+def resident_vram_kib(snapshot):
+    clients = snapshot.get("drm", {})
+    values = [re.fullmatch(r"(\d+) KiB", fields.get("drm-resident-vram", ""))
+              for fields in clients.values()]
+    if not values or not all(values):
+        return None
+    return sum(int(value[1]) for value in values)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("performance", "load"))
@@ -186,6 +195,7 @@ def main():
         start = time.monotonic()
         pid, held = None, False
         captures = set()
+        previous_memory = None
         timed_out = False
         interrupted = False
         ready_at, log_offset, readiness_tail = None, 0, ""
@@ -238,9 +248,25 @@ def main():
                             captures.add(mark)
                             subprocess.run(["grim", "-T", str(w["stableId"]), str(out / f"window-{mark}.png")],
                                            stdout=subprocess.DEVNULL, stderr=stderr, timeout=4)
+                            memory = memory_snapshot(pid)
                             (out / f"window-{mark}.json").write_text(json.dumps(
-                                dict(elapsed=elapsed, window=w, memory=memory_snapshot(pid),
+                                dict(elapsed=elapsed, window=w, memory=memory,
                                      scope="exact game only"), indent=2))
+                            resident = resident_vram_kib(memory)
+                            if previous_memory is not None and resident is not None:
+                                before_at, before = previous_memory
+                                delta = resident - before
+                                if abs(delta) >= 512 * 1024 and abs(delta) >= before * 0.25:
+                                    event = dict(elapsed=elapsed, previous_elapsed=before_at,
+                                                 resident_vram_kib=resident, previous_vram_kib=before,
+                                                 delta_kib=delta, process=memory.get("process", {}))
+                                    with (out / "residency-events.jsonl").open("a") as events:
+                                        events.write(json.dumps(event) + "\n")
+                                    print(f"{elapsed:.0f}s: VRAM residency {before / 1048576:.2f} -> "
+                                          f"{resident / 1048576:.2f} GiB; RSS "
+                                          f"{memory.get('process', {}).get('VmRSS', 'unavailable')} "
+                                          "(allocation change, not GPU utilisation)", flush=True)
+                            previous_memory = (elapsed, resident) if resident is not None else None
                             print(f"{elapsed:.0f}s: captured game window; " +
                                   (("spamming A" if input_active else "waiting before input")
                                    if args.mode == "load" else "measuring movie cadence"), flush=True)
