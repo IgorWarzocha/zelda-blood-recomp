@@ -1,5 +1,6 @@
-//! Native coarse-fragment capability boundary. Never clamp guest rates.
+//! Native rate capability boundary with visible coverage-preserving refinement.
 use super::{adapter::Adapter, instance::Loaded};
+use crate::Error;
 use ash::vk;
 
 pub(super) struct Capabilities {
@@ -8,6 +9,75 @@ pub(super) struct Capabilities {
     pub texel: vk::Extent2D,
     pub rates: Vec<vk::Extent2D>,
     pub shader_sample_mask: bool,
+}
+
+pub(super) fn extent(encoded: u32) -> vk::Extent2D {
+    vk::Extent2D {
+        width: 1 << ((encoded >> 2) & 3),
+        height: 1 << (encoded & 3),
+    }
+}
+
+pub(super) fn combine(
+    primitive: u32,
+    attachment: u32,
+    op: vk::FragmentShadingRateCombinerOpKHR,
+) -> u32 {
+    let component = |a: u32, b: u32| match op {
+        vk::FragmentShadingRateCombinerOpKHR::MIN => a.min(b),
+        vk::FragmentShadingRateCombinerOpKHR::MAX => a.max(b),
+        vk::FragmentShadingRateCombinerOpKHR::KEEP => a,
+        _ => b, // Only KEEP/REPLACE/MIN/MAX pass pipeline validation.
+    };
+    (component(primitive >> 2, attachment >> 2) << 2) | component(primitive & 3, attachment & 3)
+}
+
+impl Capabilities {
+    /// Keep supported rates exact; otherwise choose the largest native fragment
+    /// that tiles the requested fragment. Never merge coverage or skip work.
+    /// This is a fidelity fallback, not exact invocation-frequency emulation.
+    pub(super) fn refine(&self, encoded: u32, sample_mask_full_rate: bool) -> Result<u32, Error> {
+        if encoded & !15 != 0 {
+            return Err(Error::Unsupported);
+        }
+        let requested = extent(encoded);
+        let native = self
+            .rates
+            .iter()
+            .copied()
+            .filter(|r| {
+                r.width.is_power_of_two()
+                    && r.height.is_power_of_two()
+                    && r.width <= requested.width
+                    && r.height <= requested.height
+                    && requested.width % r.width == 0
+                    && requested.height % r.height == 0
+                    && (!sample_mask_full_rate || (r.width == 1 && r.height == 1))
+            })
+            .max_by_key(|r| (r.width * r.height, r.width.min(r.height), r.width))
+            .ok_or(Error::Unsupported)?;
+        if native != requested {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static REPORTED: AtomicU64 = AtomicU64::new(0);
+            let bit = 1u64 << (encoded + if sample_mask_full_rate { 16 } else { 0 });
+            if REPORTED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+                eprintln!(
+                    "vk.shading_rate_fallback: requested={}x{} native={}x{} reason={} fragment_invocations_up_to={}x; all raster coverage and shader operations retained; finer interpolation/derivatives/implicit LOD and invocation-frequency side effects may differ (not exact guest VRS)",
+                    requested.width,
+                    requested.height,
+                    native.width,
+                    native.height,
+                    if sample_mask_full_rate {
+                        "coarse-shading-with-shader-SampleMask-unavailable"
+                    } else {
+                        "native-fragment-size-unavailable"
+                    },
+                    (requested.width * requested.height) / (native.width * native.height)
+                );
+            }
+        }
+        Ok((native.width.trailing_zeros() << 2) | native.height.trailing_zeros())
+    }
 }
 
 pub(super) fn query(loaded: &Loaded, adapter: &Adapter) -> Option<Capabilities> {

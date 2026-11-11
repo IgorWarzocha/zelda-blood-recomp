@@ -417,7 +417,7 @@ impl Executor {
             .or_default()
             .insert(capture);
         eprintln!(
-            "nvn: graphics exact recipe captured pipeline={pipeline} stages={} schema=3",
+            "nvn: graphics exact recipe captured pipeline={pipeline} stages={} schema=4",
             shaders.len()
         );
         Ok(())

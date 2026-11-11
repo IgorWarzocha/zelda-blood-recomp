@@ -18,6 +18,7 @@ pub(super) struct Pipeline {
     pub task: bool,
     pub writes_sample_mask: bool,
     pub shading_rate: super::ShadingRateState,
+    pub guest_primitive_rates: [u32; 16],
 }
 impl Pipeline {
     pub(super) fn destroy(self, device: &ash::Device) {
@@ -161,16 +162,14 @@ impl GraphicsCompiler {
             );
             return Err(Error::Unsupported);
         }
+        let writes_sample_mask = spec
+            .stages
+            .iter()
+            .any(|s| s.stage == vk::ShaderStageFlags::FRAGMENT && writes_sample_mask(s.spirv));
+        let mut shading_rate = spec.shading_rate;
         if let Some(caps) = &self.logical.shading_rate {
-            for encoded in spec.shading_rate.primitive_rates {
-                let extent = vk::Extent2D {
-                    width: 1 << ((encoded >> 2) & 3),
-                    height: 1 << (encoded & 3),
-                };
-                if !caps.rates.contains(&extent) {
-                    eprintln!("vk.pipeline_failure: unsupported primitive shading rate {extent:?}");
-                    return Err(Error::Unsupported);
-                }
+            for encoded in &mut shading_rate.primitive_rates {
+                *encoded = caps.refine(*encoded, writes_sample_mask && !caps.shader_sample_mask)?;
             }
         }
         let device = &self.logical.device;
@@ -235,8 +234,7 @@ impl GraphicsCompiler {
                     size: 4,
                 })
                 .collect();
-            let rate_data: Vec<_> = spec
-                .shading_rate
+            let rate_data: Vec<_> = shading_rate
                 .primitive_rates
                 .iter()
                 .flat_map(|v| v.to_ne_bytes())
@@ -388,11 +386,9 @@ impl GraphicsCompiler {
             restart: spec.primitive_restart,
             mesh,
             task,
-            shading_rate: spec.shading_rate,
-            writes_sample_mask: spec
-                .stages
-                .iter()
-                .any(|s| s.stage == vk::ShaderStageFlags::FRAGMENT && writes_sample_mask(s.spirv)),
+            shading_rate,
+            guest_primitive_rates: spec.shading_rate.primitive_rates,
+            writes_sample_mask,
         })
     }
 }

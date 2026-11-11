@@ -28,7 +28,7 @@ impl GameRenderer {
         &mut self,
         packet: &DrawPacket<'_>,
     ) -> Result<Option<Attachment>, Error> {
-        let Some(rate) = packet.shading_rate else {
+        let Some(mut rate) = packet.shading_rate else {
             return Ok(None);
         };
         let Some(caps) = self.logical.shading_rate.as_ref() else {
@@ -39,39 +39,44 @@ impl GameRenderer {
             .pipelines
             .get(&packet.pipeline)
             .ok_or(Error::Missing)?;
-        let mut coarse = false;
-        for encoded in rate.rates.into_iter().flat_map(|attachment| {
-            pipeline
+        use crate::gpu::shading_rate::{combine, extent};
+        let requested = rate.rates;
+        for encoded in &mut rate.rates {
+            *encoded = caps.refine(
+                *encoded,
+                pipeline.writes_sample_mask && !caps.shader_sample_mask,
+            )?;
+        }
+        // Refinement applies to both factors of the already-exact NVN table.
+        // MIN/MAX are monotone, but check native combinations explicitly: an
+        // irregular device rate set need not be closed under these operators.
+        for (attachment, guest_attachment) in rate.rates.into_iter().zip(requested) {
+            for (primitive, guest_primitive) in pipeline
                 .shading_rate
                 .primitive_rates
                 .into_iter()
-                .map(move |primitive| {
-                    let combine = |a: u32, b: u32| match pipeline.shading_rate.combiner {
-                        vk::FragmentShadingRateCombinerOpKHR::MIN => a.min(b),
-                        vk::FragmentShadingRateCombinerOpKHR::MAX => a.max(b),
-                        vk::FragmentShadingRateCombinerOpKHR::KEEP => a,
-                        _ => b,
-                    };
-                    (combine(primitive >> 2, attachment >> 2) << 2)
-                        | combine(primitive & 3, attachment & 3)
-                })
-        }) {
-            coarse |= encoded != 0;
-            let extent = vk::Extent2D {
-                width: 1 << ((encoded >> 2) & 3),
-                height: 1 << (encoded & 3),
-            };
-            if !caps.rates.contains(&extent) {
-                eprintln!(
-                    "vk.shading_rate_failure: requested fragment {extent:?} unsupported; available={:?}",
-                    caps.rates
-                );
-                return Err(Error::Unsupported);
+                .zip(pipeline.guest_primitive_rates)
+            {
+                let native = extent(combine(
+                    primitive,
+                    attachment,
+                    pipeline.shading_rate.combiner,
+                ));
+                let guest = extent(combine(
+                    guest_primitive,
+                    guest_attachment,
+                    pipeline.shading_rate.combiner,
+                ));
+                if !caps.rates.contains(&native)
+                    || native.width > guest.width
+                    || native.height > guest.height
+                {
+                    eprintln!(
+                        "vk.shading_rate_failure: native combination {native:?} is unsupported or not a refinement of {guest:?}"
+                    );
+                    return Err(Error::Unsupported);
+                }
             }
-        }
-        if !caps.shader_sample_mask && coarse && pipeline.writes_sample_mask {
-            eprintln!("vk.shading_rate_failure: native rate with shader SampleMask unavailable");
-            return Err(Error::Unsupported);
         }
         let texel = caps.texel;
         let source = self.graphics.views.get(&rate.view).ok_or(Error::Missing)?;
