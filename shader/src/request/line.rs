@@ -35,7 +35,7 @@ pub(crate) fn translation_line(
     out.push('"');
     if magic_at(control, 0x858, b"DKRBANK1") {
         out.push_str(&format!(
-            ",\"native_register_banks\":true,\"storage_candidates_version\":{STORAGE_CANDIDATES_VERSION},\"native_bindless_version\":9"
+            ",\"native_register_banks\":true,\"storage_candidates_version\":{STORAGE_CANDIDATES_VERSION},\"native_bindless_version\":10"
         ));
     }
     if magic_at(control, 0x858, b"DKRBANK1") && magic_at(control, 0x874, b"OOTVIS01") {

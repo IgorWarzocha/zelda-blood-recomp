@@ -341,7 +341,7 @@ static class SwshXlate
             return Enumerable.Range(0, count).Select(i => first + 4 * i).ToArray();
         }
         public bool QueryNativeRegisterBanks() => _job["native_register_banks"] is JsonValue value && value.TryGetValue<bool>(out bool enabled) && enabled;
-        public bool QueryNativeBindlessTables() => QueryNativeRegisterBanks() && _job["native_bindless_version"]?.GetValue<int>() == 9;
+        public bool QueryNativeBindlessTables() => QueryNativeRegisterBanks() && _job["native_bindless_version"]?.GetValue<int>() == 10;
         public bool QueryHostSupportsShaderNonUniformIndexing() => QueryNativeBindlessTables();
         public void RegisterNativeBindlessTable(int binding, int cbufSlot, int cbufOffset, uint[] wordCode, uint byteMask, uint byteResidue)
         {
@@ -477,7 +477,7 @@ static class SwshXlate
                     {
                         // BufferDescriptor stores Slot as a byte; this host-owned map has no guest slot.
                         buffer["slot"] = -1;
-                        buffer["native_map"] = new JsonObject { ["version"] = 9, ["cb_slot"] = map.Slot, ["cb_offset"] = map.Offset, ["view_binding"] = map.ViewBinding };
+                        buffer["native_map"] = new JsonObject { ["version"] = 10, ["cb_slot"] = map.Slot, ["cb_offset"] = map.Offset, ["view_binding"] = map.ViewBinding };
                     }
                     if (b.Binding == acc.StorageFaultBinding)
                     {
@@ -492,7 +492,7 @@ static class SwshXlate
                     {
                         var texture = new JsonObject { ["binding"] = t.Binding, ["type"] = (int)t.Type, ["format"] = t.Format.ToString(), ["cbuf_slot"] = t.CbufSlot, ["handle"] = t.HandleIndex, ["array"] = t.ArrayLength, ["separate"] = t.Separate, ["flags"] = (int)t.Flags };
                         if (acc.NativeBindlessTables.TryGetValue(t.Binding, out var table))
-                            texture["native_table"] = new JsonObject { ["version"] = 9, ["cb_slot"] = table.Slot, ["cb_offset"] = table.Offset,
+                            texture["native_table"] = new JsonObject { ["version"] = 10, ["cb_slot"] = table.Slot, ["cb_offset"] = table.Offset,
                                 ["byte_mask"] = acc.NativeBindlessResidues[t.Binding].Mask,
                                 ["byte_residue"] = acc.NativeBindlessResidues[t.Binding].Value,
                                 ["word_code"] = acc.NativeBindlessWords[t.Binding] is { } expressions ?
