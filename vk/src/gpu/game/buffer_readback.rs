@@ -85,6 +85,9 @@ impl SubmittedBatch {
     }
 }
 impl BufferReadbackTicket {
+    /// Bounds simultaneous locks and nested mapping guards, not payload bytes.
+    pub const MAX_BATCH_TICKETS: usize = 64;
+
     pub fn submitted(&self) -> Submitted {
         self.submitted
     }
@@ -102,35 +105,104 @@ impl BufferReadbackTicket {
         completed: &Completed,
         read: impl FnOnce(&[&[u8]]) -> R,
     ) -> Result<R, Error> {
-        if !completed.covers(self.submitted) {
+        Self::with_batch_ranges(&[self], completed, |groups| read(&groups[0]))
+    }
+
+    /// Borrow completed immutable tickets in supplied ticket and range order.
+    /// Duplicate storage is locked/mapped once. No payload is copied or waited
+    /// for; the callback cannot retain slices or re-enter ticket borrowing.
+    /// Partition larger batches at MAX_BATCH_TICKETS before calling this API.
+    pub fn with_batch_ranges<R>(
+        tickets: &[&Self],
+        completed: &Completed,
+        read: impl FnOnce(&[Vec<&[u8]>]) -> R,
+    ) -> Result<R, Error> {
+        if tickets.len() > Self::MAX_BATCH_TICKETS {
+            return Err(Error::Unsupported);
+        }
+        if tickets
+            .iter()
+            .any(|ticket| !completed.covers(ticket.submitted))
+        {
             return Err(Error::Phase);
         }
-        let owner = &self.storage.lifetime;
-        owner.check_device_faults()?;
+        let mut storages: Vec<_> = tickets.iter().map(|ticket| &*ticket.storage).collect();
+        // All concurrent batches acquire a shared set in the same order.
+        let identity = |storage: &Storage| storage as *const Storage as usize;
+        storages.sort_unstable_by_key(|storage| identity(storage));
+        storages.dedup_by(|a, b| std::ptr::eq(*a, *b));
+        for storage in &storages {
+            storage.lifetime.check_device_faults()?;
+        }
         let result: Result<R, Error> = (|| {
-            let guard = self.storage.buffer.lock().map_err(|_| Error::Device)?;
-            let buffer = guard.as_ref().ok_or(Error::Missing)?;
-            buffer.with_mapped_bytes_range(&owner.logical.device, 0, buffer.size, |bytes| {
-                let ranges: Result<Vec<&[u8]>, Error> = self
-                    .ranges
+            let guards: Result<Vec<_>, Error> = storages
+                .iter()
+                .map(|storage| storage.buffer.lock().map_err(|_| Error::Device))
+                .collect();
+            let guards = guards?;
+            let buffers: Result<Vec<_>, Error> = guards
+                .iter()
+                .zip(&storages)
+                .map(|(guard, storage)| {
+                    Ok((
+                        guard.as_ref().ok_or(Error::Missing)?,
+                        &storage.lifetime.logical.device,
+                    ))
+                })
+                .collect();
+            with_mapped_storages(&buffers?, &[], |mapped| {
+                let groups: Result<Vec<_>, Error> = tickets
                     .iter()
-                    .map(|&(offset, size)| {
-                        let start = usize::try_from(offset).map_err(|_| Error::Memory)?;
-                        let size = usize::try_from(size).map_err(|_| Error::Memory)?;
-                        let end = start.checked_add(size).ok_or(Error::Memory)?;
-                        bytes.get(start..end).ok_or(Error::Memory)
+                    .map(|ticket| {
+                        let index = storages
+                            .binary_search_by_key(&identity(&ticket.storage), |storage| {
+                                identity(storage)
+                            })
+                            .map_err(|_| Error::Phase)?;
+                        ticket.mapped_ranges(mapped[index])
                     })
                     .collect();
-                Ok(read(&ranges?))
-            })?
+                Ok(read(&groups?))
+            })
         })();
         if result.is_err() {
-            owner
-                .faulted
-                .store(true, std::sync::atomic::Ordering::Release);
+            for storage in &storages {
+                storage
+                    .lifetime
+                    .faulted
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
         }
         result
     }
+
+    fn mapped_ranges<'a>(&self, bytes: &'a [u8]) -> Result<Vec<&'a [u8]>, Error> {
+        self.ranges
+            .iter()
+            .map(|&(offset, size)| {
+                let start = usize::try_from(offset).map_err(|_| Error::Memory)?;
+                let size = usize::try_from(size).map_err(|_| Error::Memory)?;
+                let end = start.checked_add(size).ok_or(Error::Memory)?;
+                bytes.get(start..end).ok_or(Error::Memory)
+            })
+            .collect()
+    }
+}
+
+fn with_mapped_storages<R>(
+    buffers: &[(&Buffer, &ash::Device)],
+    mapped: &[&[u8]],
+    read: impl FnOnce(&[&[u8]]) -> Result<R, Error>,
+) -> Result<R, Error> {
+    let Some(((buffer, device), rest)) = buffers.split_first() else {
+        return read(mapped);
+    };
+    buffer.with_mapped_bytes_range(device, 0, buffer.size, |bytes| {
+        let mut next = Vec::with_capacity(mapped.len() + 1);
+        next.extend_from_slice(mapped);
+        next.push(bytes);
+        with_mapped_storages(rest, &next, read)
+    })?
 }
 
 impl GameRenderer {
