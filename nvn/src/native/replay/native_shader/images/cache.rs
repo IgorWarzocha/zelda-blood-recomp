@@ -44,6 +44,7 @@ impl Key {
 
 struct Entry {
     plan: Arc<Plan>,
+    admissions: Arc<[diagnostics::Admission]>,
     validated: Generation,
     used_at: u64,
 }
@@ -71,12 +72,22 @@ pub(in crate::native::replay) struct Plans {
 }
 
 impl Plans {
-    fn get(&mut self, key: &Key) -> Option<(Arc<Plan>, Generation)> {
+    fn get(&mut self, key: &Key) -> Option<(Arc<Plan>, Generation, Arc<[diagnostics::Admission]>)> {
         let entry = self.entries.get_mut(key)?;
         entry.used_at = self.uses;
-        Some((entry.plan.clone(), entry.validated))
+        Some((
+            entry.plan.clone(),
+            entry.validated,
+            entry.admissions.clone(),
+        ))
     }
-    fn insert(&mut self, key: Key, plan: Arc<Plan>, generation: Generation) {
+    fn insert(
+        &mut self,
+        key: Key,
+        plan: Arc<Plan>,
+        generation: Generation,
+        admissions: Arc<[diagnostics::Admission]>,
+    ) {
         // Only CPU binding metadata is discarded. Existing physical command
         // users and their fault/publication tickets are not owned here.
         if self.entries.len() >= 128 && !self.entries.contains_key(&key) {
@@ -94,6 +105,7 @@ impl Plans {
             key,
             Entry {
                 plan,
+                admissions,
                 validated: generation,
                 used_at: self.uses,
             },
@@ -146,7 +158,7 @@ impl Executor {
         let generation = Generation::read(runtime)?;
         let key = Key::new(self, source, words);
         let mut miss = Miss::Cold;
-        if let Some((plan, validated)) = self.native_image_plans.get(&key) {
+        if let Some((plan, validated, admissions)) = self.native_image_plans.get(&key) {
             let definitions = validated.definitions != generation.definitions;
             let mappings = validated.mappings != generation.mappings;
             self.native_image_plans.definition_checks += u64::from(definitions);
@@ -165,23 +177,31 @@ impl Executor {
                     self.native_image_plans.outside_changes_reused +=
                         u64::from(definitions || mappings);
                     self.native_image_plans.record(None, &plan);
+                    diagnostics::record(source.identity(), &admissions);
                     self.protect_image_plan(&plan);
                     return Ok(plan);
                 }
             };
         }
-        let mut plan = self.build_native_image_plan(runtime, analysis, key.words())?;
+        let (mut plan, admissions) =
+            self.build_native_image_plan(runtime, analysis, key.words())?;
+        let admissions: Arc<[diagnostics::Admission]> = admissions.into();
         plan.finish(runtime, analysis.program.stage)?;
         let plan = Arc::new(plan);
         // Frontend publications can proceed while the renderer is lent. Never
         // memoize a construction that straddled a definition or mapping change.
         if Generation::read(runtime)? == generation {
-            self.native_image_plans
-                .insert(key, Arc::clone(&plan), generation);
+            self.native_image_plans.insert(
+                key,
+                Arc::clone(&plan),
+                generation,
+                Arc::clone(&admissions),
+            );
         } else {
             self.native_image_plans.raced_builds += 1;
         }
         self.native_image_plans.record(Some(miss), &plan);
+        diagnostics::record(source.identity(), &admissions);
         self.protect_image_plan(&plan);
         Ok(plan)
     }

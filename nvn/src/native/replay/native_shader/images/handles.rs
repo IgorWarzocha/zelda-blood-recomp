@@ -30,8 +30,13 @@ impl Executor {
             {
                 *word
             } else {
-                let word =
-                    self.native_image_handle_word(runtime, source, analysis.program, usage.handle)?;
+                let word = self.native_image_handle_word(
+                    runtime,
+                    source,
+                    analysis.program,
+                    usage.handle,
+                    usage.instruction,
+                )?;
                 resolved.push((usage.handle, word));
                 word
             };
@@ -46,6 +51,7 @@ impl Executor {
         source: &n::Source,
         info: n::ProgramInfo,
         handle: n::ImageHandle,
+        instruction: u32,
     ) -> Result<Word, Error> {
         let n::ImageHandle::Constant { bank, byte } = handle else {
             return Ok(Word::Opaque);
@@ -75,7 +81,17 @@ impl Executor {
         };
         match self.queued_cpu_bytes::<4>(runtime, range) {
             Ok(Some(bytes)) => Ok(Word::Known(u32::from_le_bytes(bytes))),
-            Ok(None) => Ok(Word::Opaque),
+            Ok(None) => {
+                diagnostics::opaque_uniform(
+                    runtime,
+                    source.identity(),
+                    instruction,
+                    bank,
+                    byte,
+                    range,
+                );
+                Ok(Word::Opaque)
+            }
             Err(error) if unavailable_memory(&error) => Ok(Word::Unavailable),
             Err(error) => Err(error),
         }

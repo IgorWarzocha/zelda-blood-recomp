@@ -16,6 +16,7 @@ mod samplers;
 mod types;
 pub(in crate::native::replay) use cache::Plans;
 pub(super) use diagnostics::compile_failure_facts;
+pub(super) use diagnostics::record_buffer_admission;
 pub(in crate::native::replay) use directories::Directories;
 use plan::Plan;
 use types::{consumes_sampler, dimension};
@@ -26,13 +27,15 @@ impl Executor {
         runtime: &Runtime,
         analysis: &n::Analysis,
         words: &[handles::Word],
-    ) -> Result<Plan, Error> {
+    ) -> Result<(Plan, Vec<diagnostics::Admission>), Error> {
         let mut plan = Plan::default();
+        let mut admissions = Vec::new();
+        let profiling = diagnostics::enabled();
         if analysis.images.is_empty() {
-            return Ok(plan);
+            return Ok((plan, admissions));
         }
         let Some(pool) = self.images.texture_pool else {
-            return Ok(plan);
+            return Ok((plan, admissions));
         };
         let mut sampler_ids = std::collections::BTreeSet::new();
         let mut dynamic_sampler = false;
@@ -41,6 +44,10 @@ impl Executor {
         let mut mapped_textures = backing::Mapped::default();
         let mut null_sampler = false;
         for (usage, &word) in analysis.images.iter().zip(words) {
+            let mut admitted: std::collections::HashMap<
+                u64,
+                Vec<Option<crate::record::TextureView>>,
+            > = Default::default();
             let mut static_sampler = None;
             let mut dynamic = false;
             let handles: Vec<(u32, Option<AttachedTexture>)> = match word {
@@ -149,6 +156,12 @@ impl Executor {
                 {
                     continue;
                 }
+                if profiling {
+                    let views = admitted.entry(attached.serial.value()).or_default();
+                    if !views.contains(&attached.view) {
+                        views.push(attached.view);
+                    }
+                }
                 if usage.kind == n::ImageKind::Sampled
                     && candidate.shape != n::ImageShape::Buffer
                     && consumes_sampler(usage.opcode)
@@ -161,6 +174,18 @@ impl Executor {
                 candidate.instructions.push(usage.instruction);
                 plan.add(analysis.program.stage, candidate, handle, Some(attached))?;
             }
+            if profiling && admissions.len() < 256 {
+                admissions.push(diagnostics::Admission {
+                    instruction: usage.instruction,
+                    class: match word {
+                        handles::Word::Known(_) => "known",
+                        handles::Word::Opaque => "opaque",
+                        handles::Word::Unavailable => "unavailable",
+                    },
+                    views: admitted.values().map(Vec::len).sum(),
+                    serials: admitted.len(),
+                });
+            }
         }
         self.native_sampler_plan(
             runtime,
@@ -170,6 +195,6 @@ impl Executor {
             dynamic_sampler,
             null_sampler,
         )?;
-        Ok(plan)
+        Ok((plan, admissions))
     }
 }
