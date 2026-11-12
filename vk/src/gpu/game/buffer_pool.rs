@@ -20,6 +20,7 @@ pub(super) enum Kind {
 
 #[derive(Default)]
 pub(super) struct BufferPool {
+    snapshot_arena: super::super::buffer::snapshot_arena::Arena,
     bins: HashMap<(Kind, u64), VecDeque<(u64, Buffer)>>,
     idle_order: BTreeMap<u64, (Kind, u64)>,
     next_age: u64,
@@ -99,6 +100,7 @@ impl BufferPool {
         self.bytes = 0;
         self.count = 0;
         self.idle_order.clear();
+        self.snapshot_arena.clear();
     }
 }
 
@@ -162,14 +164,21 @@ impl GameRenderer {
             let device = &self.logical.device;
             let props = &self.adapter.memory;
             match kind {
-                Kind::Device | Kind::Snapshot => {
-                    let create = if kind == Kind::Snapshot {
-                        Buffer::snapshot
-                    } else {
-                        Buffer::device_local
-                    };
-                    create(device, props, capacity, self.native_buffer_usage())?
+                Kind::Device => {
+                    Buffer::device_local(device, props, capacity, self.native_buffer_usage())?
                 }
+                Kind::Snapshot => Buffer::snapshot_in(
+                    &mut self
+                        .lifetime
+                        .buffer_pool
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .snapshot_arena,
+                    device,
+                    props,
+                    capacity,
+                    self.native_buffer_usage(),
+                )?,
                 Kind::Transfer => Buffer::device_local(
                     device,
                     props,

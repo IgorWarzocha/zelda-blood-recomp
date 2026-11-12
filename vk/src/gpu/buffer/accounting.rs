@@ -34,6 +34,7 @@ pub(in crate::gpu) struct Allocation {
     role: Role,
     bytes: u64,
     blocks: u64,
+    buffer: bool,
 }
 impl Allocation {
     pub(in crate::gpu) fn new(role: Role, bytes: u64) -> Self {
@@ -42,8 +43,20 @@ impl Allocation {
             role,
             bytes: 0,
             blocks: 0,
+            buffer: true,
         };
         allocation.resize(bytes, u64::from(bytes != 0));
+        allocation
+    }
+
+    pub(in crate::gpu) fn snapshot_page(bytes: u64) -> Self {
+        let mut allocation = Self {
+            role: Role::Snapshot,
+            bytes: 0,
+            blocks: 0,
+            buffer: false,
+        };
+        allocation.resize(bytes, 1);
         allocation
     }
 
@@ -80,7 +93,9 @@ impl Allocation {
     // Drop: a failed-idle leak is still physically retained device ownership.
     pub(in crate::gpu) fn release(&mut self) {
         self.resize(0, 0);
-        BUFFERS[self.role as usize].fetch_sub(1, Ordering::Relaxed);
+        if self.buffer {
+            BUFFERS[self.role as usize].fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 

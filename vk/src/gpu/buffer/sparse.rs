@@ -55,6 +55,7 @@ impl Buffer {
             host_access: false,
             host_mapping: None,
             snapshot: false,
+            shared_snapshot: std::mem::ManuallyDrop::new(None),
             imported: None,
             sparse: Some(Pages {
                 requirements,

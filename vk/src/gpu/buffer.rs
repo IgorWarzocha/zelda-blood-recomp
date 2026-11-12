@@ -6,6 +6,8 @@ use super::memory;
 use crate::error::Error;
 pub(super) mod accounting;
 mod mapping;
+pub(super) mod snapshot_arena;
+mod snapshot_slice;
 pub(super) mod sparse;
 
 pub(super) struct Buffer {
@@ -19,6 +21,9 @@ pub(super) struct Buffer {
     // pool reuse. Imported guest pages keep PinnedHostRange's watched access.
     host_mapping: Option<usize>,
     snapshot: bool,
+    // Explicit destruction alone releases a slice. Failed-idle Buffer drops
+    // intentionally retain the page just as they retain dedicated allocations.
+    shared_snapshot: std::mem::ManuallyDrop<Option<snapshot_arena::Lease>>,
     // Released only after destroy has freed both Vulkan handles.
     imported: Option<::memory::PinnedHostRange>,
     pub(super) sparse: Option<sparse::Pages>,
@@ -175,6 +180,7 @@ impl Buffer {
             host_access: flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE),
             host_mapping: None,
             snapshot: false,
+            shared_snapshot: std::mem::ManuallyDrop::new(None),
             imported: None,
             sparse: None,
             accounting: accounting::Allocation::new(
@@ -289,6 +295,7 @@ impl Buffer {
             host_access: true,
             host_mapping: None,
             snapshot: false,
+            shared_snapshot: std::mem::ManuallyDrop::new(None),
             imported: Some(range),
             sparse: None,
             accounting: accounting::Allocation::new(accounting::Role::Imported, size),
@@ -308,6 +315,14 @@ impl Buffer {
     }
 
     pub(super) fn destroy(mut self, device: &ash::Device) {
+        if self.shared_snapshot.is_some() {
+            unsafe {
+                device.destroy_buffer(self.buffer, None);
+                std::mem::ManuallyDrop::drop(&mut self.shared_snapshot);
+            }
+            self.accounting.release();
+            return;
+        }
         unsafe {
             if self.host_mapping.is_some() {
                 device.unmap_memory(self.memory);

@@ -30,6 +30,29 @@ pub(super) fn allocate_preferred(
     resource: &str,
     device_address: bool,
 ) -> Result<vk::DeviceMemory, Error> {
+    allocate_bound(
+        device,
+        props,
+        requirements,
+        flags,
+        preferred,
+        resource,
+        device_address,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn allocate_bound(
+    device: &ash::Device,
+    props: &vk::PhysicalDeviceMemoryProperties,
+    requirements: vk::MemoryRequirements,
+    flags: vk::MemoryPropertyFlags,
+    preferred: vk::MemoryPropertyFlags,
+    resource: &str,
+    device_address: bool,
+    dedicated_buffer: Option<vk::Buffer>,
+) -> Result<vk::DeviceMemory, Error> {
     // Fall back only during compatible-type selection, never after allocation fails.
     let index = memory_type(props, requirements.memory_type_bits, flags | preferred)
         .or_else(|| memory_type(props, requirements.memory_type_bits, flags))
@@ -41,6 +64,11 @@ pub(super) fn allocate_preferred(
         .memory_type_index(index);
     if device_address {
         info = info.push_next(&mut address);
+    }
+    let mut dedicated = vk::MemoryDedicatedAllocateInfo::default()
+        .buffer(dedicated_buffer.unwrap_or(vk::Buffer::null()));
+    if dedicated_buffer.is_some() {
+        info = info.push_next(&mut dedicated);
     }
     let memory = unsafe { device.allocate_memory(&info, None) }.map_err(|result| {
         eprintln!("vk allocate: {result:?}");
