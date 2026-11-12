@@ -257,6 +257,28 @@ impl Executor {
         Ok(())
     }
 
+    pub(in crate::native::replay) fn native_sampler(
+        &mut self,
+        parameters: [u8; 44],
+    ) -> Result<u64, Error> {
+        let mut host = parameters;
+        for mode in &mut host[2..5] {
+            // Vulkan has no GL_CLAMP/MIRROR_CLAMP/MIRROR_CLAMP_TO_BORDER.
+            // Original raw modes remain in the native specialization; shader
+            // coordinate lowering supplies their clamp/reflection semantics.
+            if matches!(*mode, 0 | 2 | 4) {
+                *mode = 5;
+            }
+        }
+        self.sampler(host).map_err(|error| {
+            error.context(format!(
+                "native sampler raw_wrap={:?} host_wrap={:?} parameters={parameters:02x?}",
+                &parameters[2..5],
+                &host[2..5],
+            ))
+        })
+    }
+
     pub(super) fn sampler(&mut self, parameters: [u8; 44]) -> Result<u64, Error> {
         if let Some(&id) = self.images.sampler_ids.get(&parameters) {
             return Ok(id);
@@ -268,10 +290,15 @@ impl Executor {
         let wrap = |mode| {
             Ok(match mode {
                 1 => v::SamplerAddressMode::REPEAT,
+                3 => v::SamplerAddressMode::MIRROR_CLAMP_TO_EDGE,
                 6 => v::SamplerAddressMode::MIRRORED_REPEAT,
                 7 => v::SamplerAddressMode::CLAMP_TO_EDGE,
                 5 => v::SamplerAddressMode::CLAMP_TO_BORDER,
-                _ => return Err(Error::Unsupported("sampler wrap mode".into())),
+                _ => {
+                    return Err(Error::Unsupported(format!(
+                        "sampler wrap mode {mode}; requires native coordinate lowering or is invalid"
+                    )));
+                }
             })
         };
         let border = [f(24), f(28), f(32), f(36)];

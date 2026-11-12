@@ -33,12 +33,23 @@ pub(super) fn compile_failure_facts(spec: &n::Specialization) -> String {
             image.instructions.len() - kept
         );
     }
-    let samplers = &spec.samplers[..spec.samplers.len().min(8)];
+    for sampler in spec.samplers.iter().take(8) {
+        let kept = sampler.address_modes.len().min(16);
+        let _ = writeln!(
+            facts,
+            "sampler_binding={} count={} address_modes={:?} omitted_address_modes={}",
+            sampler.binding,
+            sampler.count,
+            &sampler.address_modes[..kept],
+            sampler.address_modes.len() - kept
+        );
+    }
     let _ = write!(
         facts,
-        "image_groups={} omitted_image_groups={} samplers={samplers:?} omitted_samplers={}; declared typed facts, not proof of an executed descriptor selection",
+        "image_groups={} omitted_image_groups={} sampler_groups={} omitted_samplers={}; declared typed facts, not proof of an executed descriptor selection",
         spec.images.len(),
         spec.images.len().saturating_sub(255),
+        spec.samplers.len(),
         spec.samplers.len().saturating_sub(8)
     );
     facts
@@ -336,6 +347,15 @@ impl Executor {
                         + 255,
                     count: u32::try_from(plan.sampler_entries.len())
                         .map_err(|_| Error::Argument)?,
+                    address_modes: plan
+                        .sampler_entries
+                        .iter()
+                        .map(|(_, parameters)| {
+                            parameters.as_ref().map_or([7; 3], |parameters| {
+                                [parameters[2], parameters[3], parameters[4]]
+                            })
+                        })
+                        .collect(),
                 });
             }
         }

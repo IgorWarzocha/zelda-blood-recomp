@@ -99,7 +99,9 @@ impl Executor {
             });
             for (element, &(id, parameters)) in plan.sampler_entries.iter().enumerate() {
                 let sampler = if let Some(parameters) = parameters {
-                    self.sampler(parameters)?
+                    self.native_sampler(parameters).map_err(|error| error.context(format!(
+                        "native sampler candidate stage={stage:?} binding={} element={element} handle={id:#x}", spec.binding,
+                    )))?
                 } else {
                     self.unused_sampler(false)?
                 };

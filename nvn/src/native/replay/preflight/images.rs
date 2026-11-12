@@ -188,7 +188,7 @@ fn sampler_parameters(parameters: [u8; 44], context: &impl Display, issues: &mut
         issues.push(format!("{context}: sampler min/max reduction"));
     }
     for (axis, mode) in parameters[2..5].iter().enumerate() {
-        if !matches!(mode, 1 | 5 | 6 | 7) {
+        if !matches!(mode, 1 | 3 | 5 | 6 | 7) {
             issues.push(format!("{context}: sampler wrap axis={axis} mode={mode}"));
         }
     }
