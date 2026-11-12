@@ -5,6 +5,7 @@ mod arithmetic;
 mod sampling;
 use crate::interface::*;
 mod atomic;
+mod constants;
 mod copy;
 mod faults;
 mod half;
@@ -13,9 +14,11 @@ mod images;
 mod matrix;
 mod memory;
 mod mesh;
+mod root_snapshot;
 mod span_cache;
 mod spans;
 mod stages;
+mod state_specialization;
 mod texture_sampling;
 mod vertex_stages;
 mod warp;
@@ -34,6 +37,7 @@ pub(super) struct State {
     pub ptr64: u32,
     pub push64: u32,
     pub root: u32,
+    root_snapshot: root_snapshot::Snapshot,
     pub lo: u32,
     pub hi: u32,
     pub resolved: u32,
@@ -164,6 +168,7 @@ impl State {
             ptr64,
             push64,
             root: 0,
+            root_snapshot: root_snapshot::Snapshot::default(),
             lo: 0,
             hi: 0,
             resolved: 0,
@@ -301,6 +306,7 @@ impl Gen {
             .access_chain(pointer, push, &[self.index0, stage]);
         let root = self.module.load(ty, pointer);
         self.native.as_mut().unwrap().root = root;
+        self.native_root_snapshot_open();
         self.native_span_cache_open();
     }
 
@@ -339,106 +345,5 @@ impl Gen {
         let n = self.native.as_ref().unwrap();
         let pointer = self.module.with_id(120, n.ptr64, &[address]);
         self.module.load_aligned(n.uint64, pointer, 8)
-    }
-
-    pub(super) fn native_root32(&mut self, word: u32) -> u32 {
-        let offset = self.native_u64(u64::from(word) * 4);
-        let address = self.native_add(self.native.as_ref().unwrap().root, offset);
-        self.native_read32(address)
-    }
-
-    pub(super) fn native_root64(&mut self, word: u32) -> u32 {
-        let offset = self.native_u64(u64::from(word) * 4);
-        let address = self.native_add(self.native.as_ref().unwrap().root, offset);
-        self.native_read64(address)
-    }
-
-    pub(super) fn native_cbuf(&mut self, bank: u32, byte: u32, site: u32) -> u32 {
-        self.native_cbuf_typed(bank, byte, site, 4)
-    }
-
-    pub(super) fn native_cbuf_typed(&mut self, bank: u32, byte: u32, site: u32, bytes: u32) -> u32 {
-        let result = self.native.as_ref().unwrap().cb_result;
-        self.store(result, self.zero);
-        let count = self.uconst(CBUF_COUNT as u32);
-        let valid_bank = self.module.with_id(176, self.bool_ty, &[bank, count]);
-        let valid_label = self.module.id();
-        let bad_label = self.module.id();
-        let done = self.module.id();
-        self.module.selection_merge(done);
-        self.module.branch_cond(valid_bank, valid_label, bad_label);
-        self.module.label_id(bad_label);
-        let unbound_bank = self.uconst(24);
-        let unbound = self
-            .module
-            .with_id(170, self.bool_ty, &[bank, unbound_bank]);
-        let failed = self.module.id();
-        let checked = self.module.id();
-        self.module.selection_merge(checked);
-        self.module.branch_cond(unbound, checked, failed);
-        self.module.label_id(failed);
-        let address = self.native_pair(byte, bank);
-        self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
-        self.module.branch(checked);
-        self.module.label_id(checked);
-        self.module.branch(done);
-        self.module.label_id(valid_label);
-        let stride = self.uconst(16);
-        let offset = self.module.with_id(132, self.uint_ty, &[bank, stride]);
-        let header = self.uconst(ROOT_CBUF_WORD * 4);
-        let offset = self.module.with_id(128, self.uint_ty, &[offset, header]);
-        let offset = self.native_widen(offset);
-        let entry = self.native_add(self.native.as_ref().unwrap().root, offset);
-        let physical = self.native_read64(entry);
-        let eight = self.native_u64(8);
-        let size_at = self.native_add(entry, eight);
-        let size = self.native_read32(size_at);
-        let width = self.uconst(bytes);
-        let size_ok = self.module.with_id(174, self.bool_ty, &[size, width]);
-        let limit = self.module.with_id(130, self.uint_ty, &[size, width]);
-        let offset_ok = self.module.with_id(178, self.bool_ty, &[byte, limit]);
-        let valid = self
-            .module
-            .with_id(167, self.bool_ty, &[size_ok, offset_ok]);
-        let zero64 = self.native_u64(0);
-        let address_ok = self.module.with_id(171, self.bool_ty, &[physical, zero64]);
-        let valid = self.module.with_id(167, self.bool_ty, &[valid, address_ok]);
-        let mask = self.uconst(bytes - 1);
-        let alignment = self.module.with_id(199, self.uint_ty, &[byte, mask]);
-        let aligned = self
-            .module
-            .with_id(170, self.bool_ty, &[alignment, self.zero]);
-        let valid = self.module.with_id(167, self.bool_ty, &[valid, aligned]);
-        let load = self.module.id();
-        let fault = self.module.id();
-        let merged = self.module.id();
-        self.module.selection_merge(merged);
-        self.module.branch_cond(valid, load, fault);
-        self.module.label_id(load);
-        let offset = self.native_widen(byte);
-        let at = self.native_add(physical, offset);
-        let n = self.native.as_ref().unwrap();
-        let (ty, pointer) = match bytes {
-            1 => (n.uint8, n.ptr8),
-            2 => (n.uint16, n.ptr16),
-            _ => (self.uint_ty, n.ptr32),
-        };
-        let pointer = self.module.with_id(120, pointer, &[at]);
-        let word = self.module.load_aligned(ty, pointer, bytes);
-        let word = if bytes < 4 {
-            self.module.with_id(113, self.uint_ty, &[word])
-        } else {
-            word
-        };
-        self.store(result, word);
-        self.module.branch(merged);
-        self.module.label_id(fault);
-        let address = self.native_pair(byte, bank);
-        self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
-        self.module.branch(merged);
-        self.module.label_id(merged);
-        self.module.branch(done);
-        self.module.label_id(done);
-        self.module.load(self.uint_ty, result)
     }
 }
