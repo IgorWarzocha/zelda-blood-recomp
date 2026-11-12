@@ -1,0 +1,92 @@
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Glsl/Instructions/InstGenHelper.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Glsl/Instructions/InstGenHelper.cs
+@@ -77,6 +77,7 @@
+             Add(Instruction.Floor,                    InstType.CallUnary,      "floor");
+             Add(Instruction.FusedMultiplyAdd,         InstType.CallTernary,    "fma");
+             Add(Instruction.GroupMemoryBarrier,       InstType.CallNullary,    "groupMemoryBarrier");
++            Add(Instruction.SubgroupBarrier,          InstType.CallNullary,    "subgroupBarrier");
+             Add(Instruction.ImageLoad,                InstType.Special);
+             Add(Instruction.ImageStore,               InstType.Special);
+             Add(Instruction.ImageAtomic,              InstType.Special);
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+@@ -93,6 +93,7 @@
+             Add(Instruction.Floor,                    GenerateFloor);
+             Add(Instruction.FusedMultiplyAdd,         GenerateFusedMultiplyAdd);
+             Add(Instruction.GroupMemoryBarrier,       GenerateGroupMemoryBarrier);
++            Add(Instruction.SubgroupBarrier,          GenerateSubgroupBarrier);
+             Add(Instruction.ImageAtomic,              GenerateImageAtomic);
+             Add(Instruction.ImageLoad,                GenerateImageLoad);
+             Add(Instruction.ImageStore,               GenerateImageStore);
+@@ -260,6 +261,21 @@
+                 context.Constant(context.TypeU32(), MemorySemanticsMask.WorkgroupMemory | MemorySemanticsMask.AcquireRelease));
+ 
+             return OperationResult.Invalid;
++        }
++
++
++        private static OperationResult GenerateSubgroupBarrier(CodeGenContext context, AstOperation operation)
++        {
++            // Ampere STS/LDS (Hookshot dd2369ee42). A memory fence does not
++            // publish one lane's shared store to the other lanes. Subgroup
++            // scope: only this warp reaches an unpredicated load.
++            context.AddCapability(Capability.GroupNonUniform);
++            context.ControlBarrier(
++                context.Constant(context.TypeU32(), Scope.Subgroup),
++                context.Constant(context.TypeU32(), Scope.Subgroup),
++                context.Constant(context.TypeU32(), MemorySemanticsMask.WorkgroupMemory | MemorySemanticsMask.AcquireRelease));
++
++            return OperationResult.Invalid;
+         }
+ 
+         private static OperationResult GenerateBitCount(CodeGenContext context, AstOperation operation)
+--- a/src/Ryujinx.Graphics.Shader/Decoders/InstDecoders.cs
++++ b/src/Ryujinx.Graphics.Shader/Decoders/InstDecoders.cs
+@@ -3803,6 +3803,8 @@
+         public int Pred => (int)((_opcode >> 16) & 0x7);
+         public bool PredInv => (_opcode & 0x80000) != 0;
+         public Membar Membar => (Membar)((_opcode >> 8) & 0x3);
++        // Set only by Ampere lowering. Guest MEMBAR leaves this bit clear.
++        public bool SubgroupBarrier => (_opcode & (1UL << 20)) != 0;
+         public Ivall Ivall => (Ivall)(_opcode & 0x3);
+     }
+ 
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitBarrier.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitBarrier.cs
+@@ -33,6 +33,12 @@
+         {
+             InstMembar op = context.GetOp<InstMembar>();
+ 
++            if (op.SubgroupBarrier)
++            {
++                context.SubgroupBarrier();
++                return;
++            }
++
+             if (op.Membar == Decoders.Membar.Cta)
+             {
+                 context.GroupMemoryBarrier();
+--- a/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs
++++ b/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs
+@@ -129,6 +129,7 @@
+ 
+         StorageBufferLength,
+         PhysicalStorageLoad,
++        SubgroupBarrier,
+ 
+         Count,
+ 
+--- a/src/Ryujinx.Graphics.Shader/Translation/EmitterContextInsts.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/EmitterContextInsts.cs
+@@ -126,6 +126,11 @@
+             return context.Add(Instruction.Barrier);
+         }
+ 
++        public static Operand SubgroupBarrier(this EmitterContext context)
++        {
++            return context.Add(Instruction.SubgroupBarrier);
++        }
++
+         public static Operand BitCount(this EmitterContext context, Operand a)
+         {
+             return context.Add(Instruction.BitCount, Local(), a);

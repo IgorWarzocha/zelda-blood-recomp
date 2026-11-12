@@ -1,5 +1,7 @@
 use crate::decode::{Guard, Inst};
 mod returns;
+mod shared;
+pub(crate) use shared::barriers;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Term {
