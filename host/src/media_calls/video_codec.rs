@@ -18,6 +18,7 @@ pub(super) extern "C" fn video_finalize(cpu: *mut cpu::Cpu) {
         blocking(cpu, || {
             state(|state| {
                 state.decoders = Registry::new();
+                state.pictures.clear();
                 state.waiters.clear();
                 state.initialized = false;
                 Ok(0)
@@ -43,6 +44,7 @@ pub(super) extern "C" fn initialize_av1(cpu: *mut cpu::Cpu) {
                     .decoders
                     .initialize(key, Kind::Av1, width, height)
                     .map_err(fault)?;
+                state.pictures.reset(key);
                 let token = state.decoders.get(key).map_err(fault)?.fence(0);
                 state
                     .waiters
@@ -68,6 +70,7 @@ pub(super) extern "C" fn finalize(cpu: *mut cpu::Cpu) {
                     .waiters
                     .retain(|token, _| ((token >> 8) & 0xff) as usize != index);
                 state.decoders.finalize(key).map_err(fault)?;
+                state.pictures.reset(key);
                 Ok(0)
             })
         })

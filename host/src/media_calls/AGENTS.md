@@ -1,0 +1,2 @@
+- `video_progress` reports decoder pictures only after real guest Y/UV copies. Truncated plane destinations can copy fewer rows/columns than requested; classify only their actual shared pixel rectangle. Delivery/PTS are not rendered-image acceptance.
+- The private `ZELDA_VIDEO_FRAME_DUMP_PATH` one-shot selects nonblank delivered content using the same predicate as the source-progress signal. Keep that selection independent of the audit's first-four-picture histogram cap; a legitimate fade must not consume it.

@@ -31,6 +31,7 @@ pub(super) struct State {
     pub pools: HashSet<u64>,
     pub initialized: bool,
     pub audit: Option<super::video_audit::Audit>,
+    pub pictures: super::video_progress::Pictures,
 }
 
 impl Default for State {
@@ -43,6 +44,7 @@ impl Default for State {
             pools: HashSet::new(),
             initialized: false,
             audit: None,
+            pictures: Default::default(),
         }
     }
 }

@@ -142,8 +142,10 @@ pub(super) extern "C" fn read_nv12(cpu: *mut cpu::Cpu) {
                 .audit
                 .as_mut()
                 .and_then(|audit| audit.begin(Phase::CopyNv12, decoder));
+            let mut luma = (0usize, 0usize);
+            let mut chroma = (0usize, 0usize);
             let copied = (|| {
-                copy_rows(
+                luma = copy_rows(
                     &slot.nv12,
                     y * width + x,
                     width,
@@ -154,7 +156,7 @@ pub(super) extern "C" fn read_nv12(cpu: *mut cpu::Cpu) {
                     a[8],
                 )?;
                 let chroma_stride = 2 * width.div_ceil(2);
-                copy_rows(
+                chroma = copy_rows(
                     &slot.nv12,
                     width * height + (y / 2) * chroma_stride + 2 * (x / 2),
                     chroma_stride,
@@ -163,7 +165,8 @@ pub(super) extern "C" fn read_nv12(cpu: *mut cpu::Cpu) {
                     a[9],
                     a[10],
                     a[11],
-                )
+                )?;
+                Ok(())
             })();
             // Stop before private-file formatting/IO and the full-frame histogram scan.
             let elapsed = timing.map(|started| started.elapsed());
@@ -171,11 +174,30 @@ pub(super) extern "C" fn read_nv12(cpu: *mut cpu::Cpu) {
                 audit.copied(elapsed, decoder, index, slot, &a, &copied)?;
             }
             copied?;
-            if cols > 0 && rows > 0 && a[6] != 0 && a[9] != 0 {
+            let delivered_cols = luma.0.min((chroma.0 / 2 * 2).saturating_sub(x % 2));
+            let delivered_rows = luma.1.min((chroma.1 * 2).saturating_sub(y % 2));
+            let mut nonblank = false;
+            if delivered_cols > 0 && delivered_rows > 0 {
                 player::movie_picture(decoder, u64::from(slot.sequence), slot.pts_ns);
+                let capture_pending = state
+                    .audit
+                    .as_ref()
+                    .is_some_and(|audit| audit.wants_frame());
+                nonblank = state.pictures.delivered(
+                    decoder,
+                    slot,
+                    super::video_progress::Region {
+                        x,
+                        y,
+                        cols: delivered_cols,
+                        rows: delivered_rows,
+                    },
+                    [a[6], a[9]],
+                    capture_pending,
+                )?;
             }
             if let Some(audit) = &mut state.audit {
-                audit.observe(decoder, slot, &a)?;
+                audit.observe(decoder, slot, &a, nonblank)?;
             }
             Ok(0)
         })
@@ -191,13 +213,13 @@ fn copy_rows(
     destination: u64,
     pitch: u64,
     size: u64,
-) -> Result<(), BootFault> {
+) -> Result<(usize, usize), BootFault> {
     if destination == 0 {
-        return Ok(());
+        return Ok((0, 0));
     }
     let count = (cols as u64).min(pitch) as usize;
     if rows == 0 || count == 0 {
-        return Ok(());
+        return Ok((0, 0));
     }
     if stride == count && pitch == count as u64 {
         // Whole packed rows are one actual guest write, not thousands of
@@ -205,7 +227,7 @@ fn copy_rows(
         // row beyond the supplied plane size; strided crops keep the row path.
         let complete_rows = (rows as u64).min(size / count as u64) as usize;
         if complete_rows == 0 {
-            return Ok(());
+            return Ok((0, 0));
         }
         let length = complete_rows
             .checked_mul(count)
@@ -216,8 +238,10 @@ fn copy_rows(
         let bytes = source
             .get(offset..end)
             .ok_or_else(|| fault("codec: decoded NV12 plane is truncated"))?;
-        return write(destination, bytes);
+        write(destination, bytes)?;
+        return Ok((count, complete_rows));
     }
+    let mut copied_rows = 0;
     for row in 0..rows {
         let at = (row as u64)
             .checked_mul(pitch)
@@ -233,8 +257,9 @@ fn copy_rows(
             .get(src..src + count)
             .ok_or_else(|| fault("codec: decoded NV12 plane is truncated"))?;
         write(address, bytes)?;
+        copied_rows += 1;
     }
-    Ok(())
+    Ok((count, copied_rows))
 }
 
 pub(super) extern "C" fn native_image(cpu: *mut cpu::Cpu) {

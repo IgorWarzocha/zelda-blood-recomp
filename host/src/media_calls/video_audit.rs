@@ -182,7 +182,15 @@ impl Audit {
         decoder: u64,
         slot: &audio::codec::Slot,
         args: &[u64],
+        nonblank: bool,
     ) -> Result<(), BootFault> {
+        // The first meaningful picture may follow many real black fade frames.
+        // Histogram sampling limits must not consume this separate one-shot.
+        if nonblank && self.started.elapsed().as_millis() >= u128::from(self.after_ms) {
+            if let Some(dump) = &mut self.frame_dump {
+                dump.capture(decoder, slot, args)?;
+            }
+        }
         if self.records >= MAX_RECORDS || self.image_records >= MAX_IMAGE_RECORDS {
             return Ok(());
         }
@@ -191,9 +199,6 @@ impl Audit {
         }
         if self.started.elapsed().as_millis() < u128::from(self.after_ms) {
             return Ok(());
-        }
-        if let Some(dump) = &mut self.frame_dump {
-            dump.capture(decoder, slot, args)?;
         }
         let reads = self.reads.entry(decoder).or_default();
         *reads += 1;
@@ -210,6 +215,10 @@ impl Audit {
             .ok_or_else(|| fault("video audit truncated UV plane"))?;
         writeln!(self.file, "t_us={} decoder={decoder:#x} read={} pool={:#x} sequence={} pts_ns={} size={}x{} args={args:x?} Y={} U={} V={}", self.started.elapsed().as_micros(), *reads, slot.pool, slot.sequence, slot.pts_ns, slot.width, slot.height, stats(y, 0, 1), stats(uv, 0, 2), stats(uv, 1, 2))
             .map_err(|error| fault(format!("video audit write: {error}")))
+    }
+
+    pub(super) fn wants_frame(&self) -> bool {
+        self.frame_dump.as_ref().is_some_and(|dump| dump.pending())
     }
 }
 

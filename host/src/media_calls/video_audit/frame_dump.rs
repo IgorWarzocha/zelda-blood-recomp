@@ -9,6 +9,10 @@ pub(super) struct FrameDump {
 }
 
 impl FrameDump {
+    pub(super) fn pending(&self) -> bool {
+        !self.captured
+    }
+
     pub(super) fn from_env() -> Result<Option<Self>, BootFault> {
         let Some(path) = std::env::var_os("ZELDA_VIDEO_FRAME_DUMP_PATH") else {
             return Ok(None);
@@ -59,7 +63,7 @@ impl FrameDump {
         raw.write_all(&slot.nv12)
             .map_err(|error| fault(format!("actual decoder NV12 frame write: {error}")))?;
         writeln!(metadata,
-            "{{\"schema_version\":1,\"format\":\"NV12\",\"source\":\"actual_decoder_owned_full_frame_before_crop\",\"decoder\":\"{decoder:#x}\",\"pool\":\"{:#x}\",\"sequence\":{},\"pts_ns\":{},\"width\":{width},\"height\":{height},\"luma_stride\":{width},\"chroma_stride\":{chroma_stride},\"chroma_rows\":{chroma_rows},\"byte_len\":{expected},\"destination_arguments\":{args:?},\"complete\":true}}",
+            "{{\"schema_version\":1,\"format\":\"NV12\",\"source\":\"actual_decoder_owned_full_frame_before_crop\",\"selection\":\"first_nonblank_guest_delivered_picture\",\"decoder\":\"{decoder:#x}\",\"pool\":\"{:#x}\",\"sequence\":{},\"pts_ns\":{},\"width\":{width},\"height\":{height},\"luma_stride\":{width},\"chroma_stride\":{chroma_stride},\"chroma_rows\":{chroma_rows},\"byte_len\":{expected},\"destination_arguments\":{args:?},\"complete\":true}}",
             slot.pool, slot.sequence, slot.pts_ns,
         ).map_err(|error| fault(format!("actual decoder frame metadata write: {error}")))?;
         self.captured = true;
