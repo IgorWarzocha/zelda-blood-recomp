@@ -185,6 +185,7 @@ impl Native {
         depth: &DepthState,
         sample_mask: u32,
         alpha_to_coverage: bool,
+        samples: vk::SampleCountFlags,
     ) {
         unsafe {
             device.cmd_set_depth_test_enable(command, depth.test);
@@ -207,8 +208,12 @@ impl Native {
                 device.cmd_set_stencil_write_mask(command, face, s.write_mask);
                 device.cmd_set_stencil_reference(command, face, s.reference);
             }
-            self.dynamic
-                .cmd_set_sample_mask(command, vk::SampleCountFlags::TYPE_1, &[sample_mask]);
+            let masks = [sample_mask; 2];
+            self.dynamic.cmd_set_sample_mask(
+                command,
+                samples,
+                &masks[..samples.as_raw().div_ceil(32) as usize],
+            );
             self.dynamic
                 .cmd_set_alpha_to_coverage_enable(command, alpha_to_coverage);
         }

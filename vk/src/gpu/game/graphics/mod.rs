@@ -1,11 +1,8 @@
 //! Guest-owned graphics resources. No shaders or geometry are supplied by the host.
 //!
-//! This slice accepts vertex/fragment and task/mesh pipelines with set-zero
-//! buffer/image descriptors and single-sample attachments. Geometry/tessellation
-//! stages, texel-buffer descriptors and multisampling need their own paths;
-//! callers must reject them rather than lower
-//! them to a different operation. Uploads/readbacks are tightly packed; the NVN
-//! layer owns detiling and retiling, and retains descriptor-backed resources.
+//! Native stages, texel buffers and multisample attachments preserve the same
+//! ownership and physical-completion boundaries. Uploads/readbacks are tightly
+//! packed; NVN owns guest tiling and descriptor-backed resource lifetimes.
 mod astc;
 mod blit;
 mod clear;
@@ -18,6 +15,7 @@ pub(super) mod heap;
 pub(in crate::gpu) mod libraries;
 pub use download::{RecordedTextureReadback, RgbaImage, TextureReadback, TextureReadbackTicket};
 mod draw;
+mod dynamic;
 mod mesh;
 mod multisample;
 pub use multisample::{SampleComponent, SamplePlaneLayout};

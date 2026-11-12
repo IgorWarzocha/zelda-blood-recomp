@@ -148,6 +148,15 @@ impl GameRenderer {
         if pipeline.heap.is_some() != heap.is_some() {
             return Err(Error::Phase);
         }
+        let current = native.and_then(|native| native.state);
+        let current_raster = current.map_or(pipeline.raster, |state| state.raster);
+        let current_depth = current.map_or(pipeline.depth_state, |state| state.depth);
+        let current_negative_one = current.map_or(pipeline.negative_one_to_one, |state| {
+            state.negative_one_to_one
+        });
+        let current_mask = current.map_or(pipeline.sample_mask, |state| state.sample_mask);
+        let current_coverage =
+            current.map_or(pipeline.alpha_to_coverage, |state| state.alpha_to_coverage);
         if let Some(capture) = self
             .logical
             .pipeline_capture
@@ -156,15 +165,15 @@ impl GameRenderer {
         {
             use std::fmt::Write as _;
             let mut state = format!(
-                "viewport={:?}\nscissor={:?}\narea={:?}\nraster={:?}\nnegative_one_to_one={}\ndepth={:?}\nsample_mask={:#x} alpha_to_coverage={}\nshading_rate={:?}\nlinked_pre={} linked_fs={}\n",
+                "current_native_fixed_state={current:?}\nviewport={:?}\nscissor={:?}\narea={:?}\nraster={:?}\nnegative_one_to_one={}\ndepth={:?}\nsample_mask={:#x} alpha_to_coverage={}\nshading_rate={:?}\nlinked_pre={} linked_fs={}\n",
                 packet.viewport,
                 packet.scissor,
                 packet.area,
-                pipeline.raster,
-                pipeline.negative_one_to_one,
-                pipeline.depth_state,
-                pipeline.sample_mask,
-                pipeline.alpha_to_coverage,
+                current_raster,
+                current_negative_one,
+                current_depth,
+                current_mask,
+                current_coverage,
                 pipeline.shading_rate,
                 pipeline.pre_raster.is_some(),
                 pipeline.fragment.is_some()
@@ -221,25 +230,16 @@ impl GameRenderer {
                 state.as_bytes(),
             )?;
         }
-        let raster = pipeline.pre_raster.as_ref().map(|_| {
-            (
-                pipeline.raster,
-                pipeline.negative_one_to_one,
-                pipeline.shading_rate,
-            )
-        });
-        let fragment = pipeline.fragment.as_ref().map(|_| {
-            (
-                pipeline.depth_state,
-                pipeline.sample_mask,
-                pipeline.alpha_to_coverage,
-            )
-        });
+        let raster = (pipeline.pre_raster.is_some() || pipeline.dynamic_native)
+            .then(|| (current_raster, current_negative_one, pipeline.shading_rate));
+        let fragment = (pipeline.fragment.is_some() || pipeline.dynamic_native)
+            .then(|| (current_depth, current_mask, current_coverage));
         if raster.is_some() && self.logical.native_graphics.is_none() {
             return Err(Error::Phase);
         }
         let (pipeline, layout) = (pipeline.handle, pipeline.layout);
         let stages = self.graphics.pipelines[&packet.pipeline].stages;
+        let samples = self.graphics.pipelines[&packet.pipeline].samples;
         let device = self.logical.device.clone();
         // Zero attachments is a native dynamic-rendering pass, not a reason
         // to skip rasterization: shaders may write storage buffers/images.
@@ -302,7 +302,10 @@ impl GameRenderer {
                     .native_graphics
                     .as_ref()
                     .ok_or(Error::Phase)?
-                    .fragment(&device, command, depth, *mask, *coverage);
+                    .fragment(&device, command, depth, *mask, *coverage, samples);
+            }
+            if let Some(state) = current {
+                device.cmd_set_blend_constants(command, &state.blend_constants);
             }
             if set != vk::DescriptorSet::null() {
                 device.cmd_bind_descriptor_sets(

@@ -195,7 +195,7 @@ impl Executor {
             } else {
                 draw.primitive
             };
-            let pipeline = self.native_graphics_pipeline(
+            let (pipeline, fixed_state) = self.native_graphics_pipeline(
                 state,
                 primitive,
                 &stages,
@@ -326,11 +326,12 @@ impl Executor {
                         },
                         &roots,
                         &uses,
+                        fixed_state.as_ref(),
                     )
                     .map_err(Error::Renderer)?;
             } else {
                 self.gpu
-                    .draw_native(&packet, &roots, &uses)
+                    .draw_native(&packet, &roots, &uses, fixed_state.as_ref())
                     .map_err(Error::Renderer)?;
             }
             self.complete_visual_capture_operation(pipeline, &targets.written)?;

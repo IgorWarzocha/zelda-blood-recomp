@@ -74,6 +74,7 @@ impl GameRenderer {
             }
             self.validate_indirect_buffer(args, 20)?;
         }
+        self.validate_native_dynamic_state(packet.pipeline, native.as_ref())?;
         let preflight::ResolvedDraw {
             mut colors,
             mut depth,

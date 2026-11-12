@@ -68,6 +68,18 @@ impl Default for DepthState {
         }
     }
 }
+
+/// Current guest state recorded explicitly for each native draw, including PSO hits.
+#[derive(Clone, Copy, Debug)]
+pub struct NativeGraphicsState {
+    pub raster: RasterState,
+    pub depth: DepthState,
+    pub sample_mask: u32,
+    pub alpha_to_coverage: bool,
+    pub negative_one_to_one: bool,
+    pub blend_constants: [f32; 4],
+}
+
 #[derive(Clone, Copy)]
 pub struct ColorState {
     pub format: vk::Format,

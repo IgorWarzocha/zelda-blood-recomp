@@ -4,6 +4,7 @@ mod device;
 mod diagnostic;
 mod draw;
 mod enums;
+mod fixed;
 mod interface;
 mod mesh;
 mod mesh_shaders;

@@ -18,7 +18,27 @@ impl Executor {
         shading: g::ShadingRateState,
         mesh: bool,
         samples: u32,
-    ) -> Result<u64, Error> {
+    ) -> Result<(u64, Option<g::NativeGraphicsState>), Error> {
+        let dynamic = self.gpu.native_dynamic_graphics_supported();
+        let draw_state = if dynamic {
+            let (raster, depth_state) = self.graphics_fixed_state(
+                state,
+                super::super::enums::topology(primitive)?,
+                depth,
+                stencil,
+                mesh,
+            )?;
+            Some(g::NativeGraphicsState {
+                raster,
+                depth: depth_state,
+                sample_mask: state.sample_mask,
+                alpha_to_coverage: state.alpha_to_coverage,
+                negative_one_to_one: self.depth_minus_w,
+                blend_constants: state.blend_color,
+            })
+        } else {
+            None
+        };
         let fixed = (
             (
                 &state.blend,
@@ -40,13 +60,33 @@ impl Executor {
                 state.patch_size,
             ),
         );
-        let mut key = format!("DIRECT-AMPERE-GRAPHICS-1/{fixed:?}/{primitive}/{formats:?}/{depth:?}/{stencil:?}/{bindings:?}/{attributes:?}/{masks:?}/{shading:?}/{samples}/{}", self.depth_minus_w).into_bytes();
+        let mut key = format!("DIRECT-AMPERE-GRAPHICS-2/{dynamic}/{primitive}/{formats:?}/{depth:?}/{stencil:?}/{bindings:?}/{attributes:?}/{masks:?}/{shading:?}/{samples}/{mesh}/").into_bytes();
+        if dynamic {
+            // Only these states remain baked. Every omitted field is supplied
+            // afresh in this draw's explicit NativeGraphicsState, including on
+            // a pipeline hit; shader/layout/attachment/sample facts stay keyed.
+            key.extend_from_slice(
+                format!(
+                    "{:?}",
+                    (
+                        &state.blend,
+                        state.color & 0xfff,
+                        state.channel_mask,
+                        state.restart.is_some(),
+                        state.patch_size,
+                    )
+                )
+                .as_bytes(),
+            );
+        } else {
+            key.extend_from_slice(format!("{fixed:?}/{}", self.depth_minus_w).as_bytes());
+        }
         for stage in stages {
             key.extend_from_slice(&stage.artifact.fingerprint);
         }
         key.extend_from_slice(format!("{declarations:?}").as_bytes());
         if let Some(&id) = self.native_pipelines.get(&key) {
-            return Ok(id);
+            return Ok((id, draw_state));
         }
         let id = self.id()?;
         let code = stages
@@ -91,7 +131,7 @@ impl Executor {
             ..Default::default()
         };
         eprintln!(
-            "nvn: original Ampere graphics pipeline create id={id} stages={flags:?} sources={:02x?} samples={samples}",
+            "nvn: original Ampere graphics pipeline create id={id} stages={flags:?} sources={:02x?} samples={samples} dynamic_fixed={dynamic}",
             stages
                 .iter()
                 .map(|stage| stage.identity)
@@ -104,7 +144,7 @@ impl Executor {
         eprintln!(
             "nvn: original Ampere graphics pipeline ready id={id} stages={flags:?} mesh={mesh}; not gameplay acceptance"
         );
-        Ok(id)
+        Ok((id, draw_state))
     }
 }
 

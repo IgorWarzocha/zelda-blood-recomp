@@ -81,6 +81,7 @@ pub struct NativeCapabilities {
 pub(super) struct Invocation<'a> {
     pub roots: &'a NativeRoots,
     pub buffers: &'a [NativeBufferUse],
+    pub state: Option<&'a graphics::NativeGraphicsState>,
 }
 
 pub(super) fn stage_index(stage: vk::ShaderStageFlags) -> Result<usize, Error> {
@@ -283,6 +284,7 @@ impl GameRenderer {
         packet: &graphics::DrawPacket<'_>,
         roots: &NativeRoots,
         uses: &[NativeBufferUse],
+        state: Option<&graphics::NativeGraphicsState>,
     ) -> Result<(), Error> {
         self.draw_packet(
             packet,
@@ -290,6 +292,7 @@ impl GameRenderer {
             Some(Invocation {
                 roots,
                 buffers: uses,
+                state,
             }),
         )
     }
@@ -299,6 +302,7 @@ impl GameRenderer {
         packet: &graphics::MeshPacket<'_>,
         roots: &NativeRoots,
         uses: &[NativeBufferUse],
+        state: Option<&graphics::NativeGraphicsState>,
     ) -> Result<(), Error> {
         let dispatch = self.validate_mesh(packet.graphics.pipeline, packet.dispatch)?;
         if matches!(dispatch, graphics::MeshDispatch::Direct(groups) if groups.contains(&0))
@@ -312,6 +316,7 @@ impl GameRenderer {
             Some(Invocation {
                 roots,
                 buffers: uses,
+                state,
             }),
         )
     }
