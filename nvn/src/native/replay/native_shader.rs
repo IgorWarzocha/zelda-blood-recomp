@@ -3,6 +3,8 @@ pub(super) mod compute;
 pub(super) mod constants;
 mod driver;
 pub(super) mod images;
+pub(super) mod metadata;
+pub(super) mod pipeline;
 pub(super) mod recipes;
 
 use super::{Error, Executor, Range, Runtime, storage_fault};
@@ -11,19 +13,23 @@ use std::sync::Arc;
 use vk::graphics::{self as g, api as v};
 
 pub(super) struct Prepared {
-    pub artifact: Arc<n::Artifact>,
-    pub identity: [u8; 32],
-    pub specialization: n::Specialization,
+    pub product: Arc<metadata::Product>,
     pub root: u64,
     pub state: u64,
     pub uses: Vec<vk::NativeBufferUse>,
     pub images: Vec<g::ImageBinding>,
-    pub declarations: Vec<g::DescriptorBinding>,
     pub written: Vec<(u64, u64, u64)>,
     pub image_writes: Vec<crate::record::AttachedTexture>,
     pub fault: storage_fault::Check,
     pub driver: Option<(u64, u64, u64)>,
     pub diagnostic_constants: crate::native::frame_dump::physical::Constants,
+}
+
+impl std::ops::Deref for Prepared {
+    type Target = metadata::Product;
+    fn deref(&self) -> &Self::Target {
+        &self.product
+    }
 }
 
 pub(super) fn flags(stage: n::Stage) -> v::ShaderStageFlags {
@@ -139,30 +145,13 @@ impl Executor {
                     .context(images::compile_failure_facts(&specialization))
                     .context(format!("original native source={identity:02x?}"))
             })?;
-        let required = artifact.interface.required_features;
-        if (required.storage8 && !(caps.storage_buffer8 && caps.shader_int8))
-            || (required.storage16 && !(caps.storage_buffer16 && caps.shader_int16))
-            || (required.buffer_int64_atomics && !caps.buffer_int64_atomics)
-            || (required.shared_int64_atomics && !caps.shared_int64_atomics)
-            || (required.cooperative_matrix && !caps.cooperative_matrix)
-            || (required.storage_image_read_without_format
-                && !caps.storage_image_read_without_format)
-            || (required.storage_image_write_without_format
-                && !caps.storage_image_write_without_format)
-        {
-            return Err(Error::Unsupported(format!(
-                "native Ampere artifact requires unavailable device features: {required:?}"
-            )));
-        }
-        if artifact
-            .interface
-            .images
-            .iter()
-            .any(|image| image.multisampled && image.kind == n::ImageKind::Storage)
-            && !caps.storage_image_multisample
-        {
-            return Err(Error::Unsupported("native Ampere requires storageImageMultisample for an actual multisampled storage binding".into()));
-        }
+        let product = self.native_products.get(
+            artifact.clone(),
+            identity,
+            specialization,
+            image_plan.declarations.clone(),
+            caps,
+        )?;
         timing.advance("constant-banks");
         let stage = info.stage.nvn_index();
         let mut uses = Vec::new();
@@ -310,7 +299,7 @@ impl Executor {
             }
         }
         timing.advance("image-resources");
-        let (images, declarations, image_writes, map) = self
+        let (images, image_writes, map) = self
             .native_image_resources(
                 runtime,
                 info.stage,
@@ -422,14 +411,11 @@ impl Executor {
         let root = address;
         let driver = driver.map(|(offset, size)| (state_id, offset, u64::from(size)));
         Ok(Prepared {
-            artifact,
-            specialization,
-            identity: source.identity(),
+            product,
             root,
             state: state_id,
             uses,
             images,
-            declarations,
             written,
             image_writes,
             fault: storage_fault::native_check(

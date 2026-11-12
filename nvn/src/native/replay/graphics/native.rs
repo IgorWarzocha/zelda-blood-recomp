@@ -7,9 +7,10 @@ use std::sync::Arc;
 use vk::graphics::{self as g, api as v};
 
 mod indirect;
+mod key;
 mod pipeline;
+pub(super) mod recipe;
 mod sources;
-use pipeline::{final_selector, mesh_primitive};
 
 #[derive(Clone, Copy)]
 pub(super) struct MeshLaunch {
@@ -139,22 +140,8 @@ impl Executor {
                 )?);
             }
             timing.advance("vertex-index");
-            let mut inputs = shader::Locations::default();
-            if let Some(stage) = stages
-                .iter()
-                .find(|stage| stage.artifact.stage == n::Stage::Vertex)
-            {
-                for input in &stage.artifact.interface.inputs {
-                    let slot = inputs
-                        .slots
-                        .get_mut(input.location as usize)
-                        .ok_or(Error::Argument)?;
-                    inputs.mask |= 1 << input.location;
-                    slot.scalar = portable_scalar(input.scalar);
-                    slot.comps = slot.comps.max(input.component + 1);
-                    slot.scalar_bits = 32;
-                }
-            }
+            let recipe = self.native_draw_recipes.get(&stages);
+            let inputs = recipe.inputs.clone()?;
             let vertices =
                 self.graphics_vertices_inputs(runtime, state, &inputs, &mut transients, None)?;
             let index = self.graphics_index(
@@ -166,23 +153,13 @@ impl Executor {
                 &mut transients,
                 None,
             )?;
-            let selected = final_selector(&stages);
+            let selected = recipe.selector;
             let shading = state.shading_rate.native(selected)?.0;
-            let declarations: Vec<_> = stages
-                .iter()
-                .flat_map(|stage| stage.declarations.iter().copied())
-                .collect();
-            let mut masks = [0u32; 8];
-            if let Some(fragment) = stages
-                .iter()
-                .find(|stage| stage.artifact.stage == n::Stage::Fragment)
-            {
-                for output in &fragment.artifact.interface.outputs {
-                    if let Some(mask) = masks.get_mut(output.location as usize) {
-                        *mask |= 1 << output.component;
-                    }
+            let masks = recipe.masks;
+            if recipe.has_fragment {
+                if !self.window_origin_upper {
+                    recipe.lower_fragment_origin.clone()?;
                 }
-                self.device_fragment_origin(&fragment.artifact.spirv)?;
             } else if !state.discard
                 && targets
                     .color_formats
@@ -195,7 +172,7 @@ impl Executor {
             }
             timing.advance("pipeline-key-create");
             let primitive = if mesh.is_some() {
-                mesh_primitive(&stages)?
+                recipe.mesh_primitive.clone()?
             } else {
                 draw.primitive
             };
@@ -203,7 +180,7 @@ impl Executor {
                 state,
                 primitive,
                 &stages,
-                &declarations,
+                &recipe,
                 &targets.color_formats,
                 targets.depth_format,
                 targets.stencil_format,

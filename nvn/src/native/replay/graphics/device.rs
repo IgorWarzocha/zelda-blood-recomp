@@ -44,20 +44,23 @@ impl Executor {
         if self.window_origin_upper {
             return Ok(());
         }
-        let mut at = 5;
-        while at < words.len() {
-            let count = (words[at] >> 16) as usize;
-            if count == 0 || at + count > words.len() {
-                return Err(Error::Argument);
-            }
-            if words[at] & 0xffff == 71 && count == 4 && words[at + 2] == 11 && words[at + 3] == 15
-            {
-                return Err(Error::Unsupported(
-                    "lower-left fragment coordinates require a matching translator contract".into(),
-                ));
-            }
-            at += count;
-        }
-        Ok(())
+        fragment_origin(words)
     }
+}
+
+pub(super) fn fragment_origin(words: &[u32]) -> Result<(), Error> {
+    let mut at = 5;
+    while at < words.len() {
+        let count = (words[at] >> 16) as usize;
+        if count == 0 || at + count > words.len() {
+            return Err(Error::Argument);
+        }
+        if words[at] & 0xffff == 71 && count == 4 && words[at + 2] == 11 && words[at + 3] == 15 {
+            return Err(Error::Unsupported(
+                "lower-left fragment coordinates require a matching translator contract".into(),
+            ));
+        }
+        at += count;
+    }
+    Ok(())
 }

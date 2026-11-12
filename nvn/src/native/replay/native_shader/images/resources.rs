@@ -45,7 +45,6 @@ impl Executor {
     ) -> Result<
         (
             Vec<g::ImageBinding>,
-            Vec<g::DescriptorBinding>,
             Vec<AttachedTexture>,
             Vec<n::ImageMapEntry>,
         ),
@@ -79,14 +78,12 @@ impl Executor {
     ) -> Result<
         (
             Vec<g::ImageBinding>,
-            Vec<g::DescriptorBinding>,
             Vec<AttachedTexture>,
             Vec<n::ImageMapEntry>,
         ),
         Error,
     > {
         let mut images = Vec::new();
-        let declarations = declarations(stage, &plan.specializations, &plan.samplers);
         let mut written = Vec::new();
         let mut map = Vec::new();
         self.materialize_texture_candidates(
@@ -175,7 +172,7 @@ impl Executor {
             }
         }
         map.sort_by_key(|entry| (entry.binding, entry.guest_handle));
-        Ok((images, declarations, written, map))
+        Ok((images, written, map))
     }
 
     #[allow(clippy::too_many_arguments)]

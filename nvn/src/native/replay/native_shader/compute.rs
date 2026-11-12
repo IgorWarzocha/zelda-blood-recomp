@@ -4,11 +4,9 @@ use crate::native::replay::compute::ComputeStep;
 pub(in crate::native::replay) fn key(
     artifact: &n::Artifact,
     declarations: &[g::DescriptorBinding],
-) -> Vec<u8> {
-    let mut key = b"DIRECT-AMPERE-COMPUTE-1".to_vec();
-    key.extend_from_slice(&artifact.fingerprint);
-    key.extend_from_slice(format!("{declarations:?}").as_bytes());
-    key
+    caps: vk::NativeCapabilities,
+) -> pipeline::Key {
+    pipeline::compute_key(artifact, Arc::from(declarations), caps)
 }
 
 impl Executor {
@@ -36,17 +34,13 @@ impl Executor {
             shader
                 .fault
                 .native_launch(self, runtime, groups, indirect, indirect_guest)?;
-            let key = key(&shader.artifact, &shader.declarations);
-            let id = if let Some(&id) = self.native_pipelines.get(&key) {
+            let key = shader.compute_key.as_ref().ok_or(Error::Argument)?;
+            let id = if let Some(&id) = self.native_pipelines.get(key) {
                 id
             } else {
                 let id = self.id()?;
                 let caps = self.gpu.native_capabilities();
-                let options = vk::NativePipelineOptions {
-                    subgroup32: caps.subgroup32_stages & v::ShaderStageFlags::COMPUTE,
-                    patch_control_points: 0,
-                    ..Default::default()
-                };
+                let options = pipeline::compute_options(caps);
                 eprintln!(
                     "nvn: original Ampere compute pipeline create id={id} source={:02x?} words={} local={:?}",
                     shader.identity,
@@ -63,7 +57,7 @@ impl Executor {
                     .map_err(Error::Renderer)?;
                 self.native_compute_recipes
                     .record(shader.identity, &shader.specialization)?;
-                self.native_pipelines.insert(key, id);
+                self.native_pipelines.insert(key.clone(), id);
                 self.native_pipeline_counts[0] += 1;
                 eprintln!(
                     "nvn: direct Ampere compute pipeline ready id={id} source={:02x?} local={:?}; original instructions, resident resource roots",

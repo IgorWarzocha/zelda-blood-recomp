@@ -5,6 +5,7 @@ use super::*;
 pub(in crate::native::replay::native_shader) struct Plan {
     pub(in crate::native::replay::native_shader) specializations: Vec<n::ImageBinding>,
     pub(in crate::native::replay::native_shader) samplers: Vec<n::SamplerBinding>,
+    pub(in crate::native::replay::native_shader) declarations: Arc<[g::DescriptorBinding]>,
     pub(super) entries: Vec<Vec<(u32, Option<AttachedTexture>)>>,
     handles: Vec<std::collections::HashSet<u32>>,
     pub(super) sampler_entries: Vec<(u32, Option<[u8; 44]>)>,
@@ -12,8 +13,10 @@ pub(in crate::native::replay::native_shader) struct Plan {
 }
 
 impl Plan {
-    pub(super) fn finish(&mut self, runtime: &Runtime) -> Result<(), Error> {
+    pub(super) fn finish(&mut self, runtime: &Runtime, stage: n::Stage) -> Result<(), Error> {
         self.dependencies.finish(runtime)?;
+        self.declarations =
+            resources::declarations(stage, &self.specializations, &self.samplers).into();
         // Membership is a construction concern. Immutable readers retain the
         // exact ordered entries and counts, not another copy of every handle.
         self.handles = Vec::new();

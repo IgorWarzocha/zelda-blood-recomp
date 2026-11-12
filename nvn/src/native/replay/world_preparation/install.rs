@@ -28,8 +28,8 @@ impl vk::NativeComputeJob for Job {
 
 #[derive(Default)]
 struct Receipts {
-    pending: HashMap<u64, Vec<u8>>,
-    keys: HashSet<Vec<u8>>,
+    pending: HashMap<u64, native_shader::pipeline::Key>,
+    keys: HashSet<native_shader::pipeline::Key>,
     compiled: usize,
     failure: Option<Error>,
 }
@@ -86,11 +86,7 @@ pub(super) struct Session {
 
 impl Session {
     pub(super) fn begin(executor: &mut Executor) -> Result<Self, Error> {
-        let options = vk::NativePipelineOptions {
-            subgroup32: executor.gpu.native_capabilities().subgroup32_stages
-                & vk::graphics::api::ShaderStageFlags::COMPUTE,
-            ..Default::default()
-        };
+        let options = native_shader::pipeline::compute_options(executor.gpu.native_capabilities());
         Ok(Self {
             driver: executor
                 .gpu
@@ -109,7 +105,11 @@ impl Session {
         executor: &mut Executor,
         variant: ComputeVariant,
     ) -> Result<(), Error> {
-        let key = native_shader::compute::key(&variant.artifact, &variant.declarations);
+        let key = native_shader::compute::key(
+            &variant.artifact,
+            &variant.declarations,
+            executor.gpu.native_capabilities(),
+        );
         if executor.native_pipelines.contains_key(&key) || !self.receipts.keys.insert(key.clone()) {
             return self.poll(executor);
         }

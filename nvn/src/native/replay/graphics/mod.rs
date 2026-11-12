@@ -22,6 +22,7 @@ use super::{Error, Executor, Runtime};
 use crate::record::Body;
 use vk::graphics::api as v;
 
+pub(super) use native::recipe::Recipes as NativeRecipes;
 pub(super) use recipes::Recipes;
 
 pub(super) struct Attachment {

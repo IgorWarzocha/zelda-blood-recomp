@@ -72,7 +72,7 @@ impl Executor {
                 element: binding.element,
                 descriptor_kind: stages
                     .iter()
-                    .flat_map(|stage| &stage.declarations)
+                    .flat_map(|stage| stage.declarations.iter())
                     .find(|declaration| declaration.binding == binding.binding)
                     .map(|declaration| declaration.kind.as_raw()),
                 view: binding.view,

@@ -171,7 +171,7 @@ impl Executor {
             };
         }
         let mut plan = self.build_native_image_plan(runtime, analysis, key.words())?;
-        plan.finish(runtime)?;
+        plan.finish(runtime, analysis.program.stage)?;
         let plan = Arc::new(plan);
         // Frontend publications can proceed while the renderer is lent. Never
         // memoize a construction that straddled a definition or mapping change.

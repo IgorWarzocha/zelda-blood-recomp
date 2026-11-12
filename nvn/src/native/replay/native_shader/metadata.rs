@@ -1,0 +1,117 @@
+//! Compiler products, not execution roots, descriptor resources or fault tickets.
+use super::*;
+use std::collections::{HashMap, VecDeque};
+
+const LIMIT: usize = 4096;
+
+#[derive(Clone, Eq, PartialEq, Hash)]
+pub(in crate::native::replay) struct Identity {
+    artifact: usize,
+    source: [u8; 32],
+    declarations: Arc<[g::DescriptorBinding]>,
+}
+
+pub(in crate::native::replay) struct Product {
+    key: Identity,
+    pub artifact: Arc<n::Artifact>,
+    pub identity: [u8; 32],
+    pub specialization: n::Specialization,
+    pub declarations: Arc<[g::DescriptorBinding]>,
+    pub compute_key: Option<pipeline::Key>,
+}
+
+impl Product {
+    pub fn identity(&self) -> Identity {
+        self.key.clone()
+    }
+}
+
+#[derive(Default)]
+pub(in crate::native::replay) struct Products {
+    entries: HashMap<Identity, Arc<Product>>,
+    order: VecDeque<Identity>,
+    requests: u64,
+    hits: u64,
+    evicted: u64,
+}
+
+impl Products {
+    pub fn get(
+        &mut self,
+        artifact: Arc<n::Artifact>,
+        identity: [u8; 32],
+        specialization: n::Specialization,
+        declarations: Arc<[g::DescriptorBinding]>,
+        caps: vk::NativeCapabilities,
+    ) -> Result<Arc<Product>, Error> {
+        // The retained Arc makes this compiler-product identity immune to ABA.
+        let key = Identity {
+            artifact: Arc::as_ptr(&artifact) as usize,
+            source: identity,
+            declarations: declarations.clone(),
+        };
+        self.requests += 1;
+        let product = if let Some(product) = self.entries.get(&key) {
+            self.hits += 1;
+            product.clone()
+        } else {
+            validate(&artifact, caps)?;
+            let compute_key = (artifact.stage == n::Stage::Compute)
+                .then(|| pipeline::compute_key(&artifact, declarations.clone(), caps));
+            let product = Arc::new(Product {
+                key: key.clone(),
+                artifact,
+                identity,
+                specialization,
+                declarations,
+                compute_key,
+            });
+            if self.entries.len() >= LIMIT {
+                if let Some(old) = self.order.pop_front() {
+                    self.entries.remove(&old);
+                    self.evicted += 1;
+                }
+            }
+            self.order.push_back(key.clone());
+            self.entries.insert(key, product.clone());
+            product
+        };
+        if self.requests.is_power_of_two() {
+            eprintln!(
+                "nvn: immutable native stage products requests={} reused={} built={} retained={} evicted={}; execution resources and fault tickets remain live",
+                self.requests,
+                self.hits,
+                self.requests - self.hits,
+                self.entries.len(),
+                self.evicted
+            );
+        }
+        Ok(product)
+    }
+}
+
+fn validate(artifact: &n::Artifact, caps: vk::NativeCapabilities) -> Result<(), Error> {
+    let required = artifact.interface.required_features;
+    if (required.storage8 && !(caps.storage_buffer8 && caps.shader_int8))
+        || (required.storage16 && !(caps.storage_buffer16 && caps.shader_int16))
+        || (required.buffer_int64_atomics && !caps.buffer_int64_atomics)
+        || (required.shared_int64_atomics && !caps.shared_int64_atomics)
+        || (required.cooperative_matrix && !caps.cooperative_matrix)
+        || (required.storage_image_read_without_format && !caps.storage_image_read_without_format)
+        || (required.storage_image_write_without_format && !caps.storage_image_write_without_format)
+    {
+        return Err(Error::Unsupported(format!(
+            "native Ampere artifact requires unavailable device features: {required:?}"
+        )));
+    }
+    if artifact
+        .interface
+        .images
+        .iter()
+        .any(|image| image.multisampled && image.kind == n::ImageKind::Storage)
+        && !caps.storage_image_multisample
+    {
+        return Err(Error::Unsupported("native Ampere requires storageImageMultisample for an actual multisampled storage binding".into()));
+    }
+    Ok(())
+}
