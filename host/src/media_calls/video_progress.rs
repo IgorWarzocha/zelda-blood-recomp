@@ -10,6 +10,7 @@ pub(super) struct Pictures(HashMap<u64, Progress>);
 struct Progress {
     first_pts: i64,
     last_report: Option<Instant>,
+    reported_media_ns: i64,
     reports: u8,
     nonblank: bool,
 }
@@ -41,19 +42,24 @@ impl Pictures {
         let progress = self.0.entry(source).or_insert(Progress {
             first_pts: slot.pts_ns,
             last_report: None,
+            reported_media_ns: 0,
             reports: 0,
             nonblank: false,
         });
         let elapsed = slot.pts_ns.saturating_sub(progress.first_pts).max(0);
         if progress.reports < 64
-            && progress
-                .last_report
-                .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
+            && progress.last_report.is_none_or(|last| {
+                last.elapsed() >= Duration::from_secs(1)
+                    && elapsed.saturating_sub(progress.reported_media_ns) >= 250_000_000
+            })
         {
             progress.reports += 1;
             progress.last_report = Some(Instant::now());
+            // Sixty-four reports cover at least 15.75 seconds of media even
+            // when delivery is slow. A wall-only cap truncated the fade clock.
+            progress.reported_media_ns = elapsed;
             eprintln!(
-                "video: picture progress source={source:#x} sequence={} pts_ns={} first_pts_ns={} elapsed_ns={elapsed} sample={} limit=64; actual guest NV12 copy, not rendered pixels",
+                "video: picture progress source={source:#x} sequence={} pts_ns={} first_pts_ns={} elapsed_ns={elapsed} sample={} limit=64 min_media_step_ns=250000000; actual guest NV12 copy, not rendered pixels",
                 slot.sequence, slot.pts_ns, progress.first_pts, progress.reports,
             );
         }
