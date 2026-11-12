@@ -1,0 +1,153 @@
+//! Packet ownership, mutation progress and CPU acquire reconciliation.
+use super::*;
+
+impl Packet {
+    pub(super) fn apply_mutation(&mut self, event: &crate::native::provenance::Mutation) {
+        for i in self
+            .index
+            .overlapping(event.serial, event.offset, event.size)
+        {
+            self.ranges[i].invalidate(
+                event.offset,
+                event.size,
+                event.ticket < self.ticket,
+                event.facts(),
+            );
+        }
+    }
+
+    fn reconcile(&mut self, visibility: &Visibility) {
+        let start = visibility
+            .writes
+            .partition_point(|event| event.epoch <= self.applied_epoch);
+        for event in &visibility.writes[start..] {
+            self.apply_mutation(event);
+        }
+        self.applied_epoch = visibility.epoch;
+    }
+
+    pub(super) fn storage_unavailable(
+        &mut self,
+        range: crate::native::replay::Range,
+        error: Error,
+    ) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static MISSING: AtomicU64 = AtomicU64::new(0);
+        let n = MISSING.fetch_add(1, Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            eprintln!(
+                "nvn: queued buffer candidate unavailable count={n} address={:#x} size={:#x}; retained failure defers to actual resource selection, guarded alternatives still require an executed GPU fault: {error:?}",
+                range.address, range.size
+            );
+        }
+        self.missing_storage.push((range, error));
+    }
+
+    pub(in crate::native::asynchronous) fn retained_len(
+        &self,
+        sources: &mut std::collections::HashSet<usize>,
+    ) -> usize {
+        self.index.retained_len()
+            + self
+                .ranges
+                .iter()
+                .map(|r| {
+                    let source = std::sync::Arc::as_ptr(&r.bytes.bytes) as usize;
+                    (r.invalid.len() + r.cpu_changed.len())
+                        * std::mem::size_of::<std::ops::Range<usize>>()
+                        + if sources.insert(source) {
+                            r.bytes.bytes.len()
+                        } else {
+                            0
+                        }
+                })
+                .sum::<usize>()
+    }
+
+    pub(in crate::native::asynchronous) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+    pub(in crate::native::asynchronous) fn len(&self) -> usize {
+        self.ranges.iter().map(|r| r.bytes.len()).sum()
+    }
+}
+impl Runtime {
+    pub(in crate::native) fn acquire_uniforms(&self, epoch: u64) -> Result<(), Error> {
+        let mut v = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?;
+        let read_epoch = v.epoch;
+        let Some(p) = &v.active else {
+            return Ok(());
+        };
+        if epoch <= p.cpu_epoch {
+            return Ok(());
+        }
+        let mut p = v.active.take().ok_or(Error::Argument)?;
+        drop(v);
+        // Never hold visibility across AddressSpace/backing reads. A GPU write
+        // during the copy remains in history and invalidates its exact aliases.
+        let refreshed = self.renew_cpu_sources(&mut p.ranges);
+        let mut v = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?;
+        if refreshed.is_ok() {
+            p.index = index::Index::build(&p.ranges);
+            p.cpu_epoch = epoch;
+            p.epoch = read_epoch;
+            // Renewal cleared old invalidations. Reconcile the entire copy
+            // window, not just events newer than the previous applied mark.
+            p.applied_epoch = read_epoch;
+        }
+        p.reconcile(&v);
+        v.active = Some(p);
+        refreshed
+    }
+
+    pub(in crate::native::asynchronous) fn adopt_packet(&self, mut p: Packet) -> Result<(), Error> {
+        let mut v = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?;
+        p.reconcile(&v);
+        v.active = Some(p);
+        Ok(())
+    }
+
+    pub(in crate::native::asynchronous) fn release_packet(&self) -> Result<Packet, Error> {
+        self.asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?
+            .active
+            .take()
+            .ok_or(Error::Argument)
+    }
+
+    pub(in crate::native::asynchronous) fn prune_writes(&self) -> Result<(), Error> {
+        let oldest = self
+            .asynchronous
+            .queues
+            .values()
+            .flat_map(|q| q.iter())
+            .map(|j| j.packet.epoch)
+            .chain(self.asynchronous.recording_packet_epoch)
+            .min();
+        let mut v = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?;
+        if let Some(epoch) = oldest {
+            v.writes.retain(|w| w.epoch > epoch);
+        } else {
+            v.writes.clear();
+        }
+        Ok(())
+    }
+}

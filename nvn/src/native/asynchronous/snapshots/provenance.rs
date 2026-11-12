@@ -18,10 +18,11 @@ impl Visibility {
             packet_ticket_epoch_cpu_epoch: Some((packet.ticket, packet.epoch, packet.cpu_epoch)),
             ..Default::default()
         };
-        for snapshot in &packet.ranges {
-            if snapshot.serial != span.serial {
-                continue;
-            }
+        for i in packet
+            .index
+            .overlapping(span.serial, span.offset, span.size)
+        {
+            let snapshot = &packet.ranges[i];
             let bytes = overlap(
                 snapshot.offset,
                 snapshot.bytes.len() as u64,
@@ -142,15 +143,13 @@ impl Runtime {
             }
         }
         if let Some(packet) = &visibility.active {
-            for snapshot in packet
-                .ranges
-                .iter()
-                .filter(|s| {
-                    s.serial == span.serial
-                        && overlap(s.offset, s.bytes.len() as u64, span.offset, span.size) != 0
-                })
+            for i in packet
+                .index
+                .overlapping(span.serial, span.offset, span.size)
+                .into_iter()
                 .take(4)
             {
+                let snapshot = &packet.ranges[i];
                 facts.invalidations.push((
                     snapshot.serial,
                     snapshot.offset,

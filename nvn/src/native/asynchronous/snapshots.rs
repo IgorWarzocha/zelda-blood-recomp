@@ -1,5 +1,7 @@
 //! Shared visibility state and exact GPU mutation/source-version publication.
 mod events;
+mod index;
+mod packet;
 mod pending;
 mod provenance;
 mod renewal;
@@ -32,8 +34,11 @@ pub(super) struct Visibility {
 pub(super) struct Packet {
     pub(super) ticket: u64,
     epoch: u64,
+    // Reconciliation progress is independent of capture provenance/history retention.
+    applied_epoch: u64,
     cpu_epoch: u64,
     ranges: Vec<Snapshot>,
+    index: index::Index,
     missing_storage: Vec<(crate::native::replay::Range, Error)>,
     pub(super) native_roots: Vec<NativeRoot>,
 }
@@ -143,46 +148,6 @@ impl Snapshot {
         }
     }
 }
-impl Packet {
-    fn storage_unavailable(&mut self, range: crate::native::replay::Range, error: Error) {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static MISSING: AtomicU64 = AtomicU64::new(0);
-        let n = MISSING.fetch_add(1, Ordering::Relaxed) + 1;
-        if n.is_power_of_two() {
-            eprintln!(
-                "nvn: queued buffer candidate unavailable count={n} address={:#x} size={:#x}; retained failure defers to actual resource selection, guarded alternatives still require an executed GPU fault: {error:?}",
-                range.address, range.size
-            );
-        }
-        self.missing_storage.push((range, error));
-    }
-
-    pub(super) fn retained_len(&self, sources: &mut std::collections::HashSet<usize>) -> usize {
-        self.ranges
-            .iter()
-            .map(|r| {
-                let source = std::sync::Arc::as_ptr(&r.bytes.bytes) as usize;
-                (r.invalid.len() + r.cpu_changed.len())
-                    * std::mem::size_of::<std::ops::Range<usize>>()
-                    + if sources.insert(source) {
-                        r.bytes.bytes.len()
-                    } else {
-                        0
-                    }
-            })
-            .sum()
-    }
-
-    pub(super) fn epoch(&self) -> u64 {
-        self.epoch
-    }
-    pub(super) fn len(&self) -> usize {
-        self.ranges.iter().map(|r| r.bytes.len()).sum()
-    }
-}
-fn overlaps(a: u64, n: u64, b: u64, m: u64) -> bool {
-    a < b.saturating_add(m) && b < a.saturating_add(n)
-}
 impl Visibility {
     fn written(
         &mut self,
@@ -241,25 +206,13 @@ impl Visibility {
                 producer: producer.as_ref().map(std::sync::Arc::downgrade),
             };
             if let Some(packet) = &mut self.active {
-                for range in &mut packet.ranges {
-                    if range.serial == alias.serial
-                        && overlaps(
-                            range.offset,
-                            range.bytes.len() as u64,
-                            alias.offset,
-                            alias.size,
-                        )
-                    {
-                        range.invalidate(
-                            alias.offset,
-                            alias.size,
-                            ticket < packet.ticket,
-                            event.facts(),
-                        );
-                    }
-                }
+                packet.apply_mutation(&event);
             }
             self.writes.push(event);
+        }
+        // All aliases of an epoch must be applied before recording progress.
+        if let Some(packet) = &mut self.active {
+            packet.applied_epoch = epoch;
         }
         Ok(())
     }

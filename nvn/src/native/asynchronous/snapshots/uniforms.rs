@@ -16,8 +16,10 @@ impl Runtime {
         let mut packet = Packet {
             ticket: 0,
             epoch: visibility.epoch,
+            applied_epoch: visibility.epoch,
             cpu_epoch: visibility.cpu_epoch,
             ranges: Vec::new(),
+            index: index::Index::default(),
             missing_storage: Vec::new(),
             native_roots: Vec::new(),
         };
@@ -126,6 +128,7 @@ impl Runtime {
                 packet.ranges.extend(captured);
             }
         }
+        packet.index = index::Index::build(&packet.ranges);
         Ok(packet)
     }
 
@@ -172,10 +175,11 @@ impl Runtime {
         };
         let mut base = 0u64;
         for span in spans {
-            for snapshot in &packet.ranges {
-                if snapshot.serial != span.serial {
-                    continue;
-                }
+            for i in packet
+                .index
+                .overlapping(span.serial, span.offset, span.size)
+            {
+                let snapshot = &packet.ranges[i];
                 let lo = span.offset.max(snapshot.offset);
                 let hi =
                     (span.offset + span.size).min(snapshot.offset + snapshot.bytes.len() as u64);
@@ -224,112 +228,5 @@ impl Runtime {
         }
         parts.sort_unstable_by_key(|p| p.output.start);
         Ok((parts, covered))
-    }
-
-    pub(in crate::native) fn acquire_uniforms(&self, epoch: u64) -> Result<(), Error> {
-        let mut v = self
-            .asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?;
-        let read_epoch = v.epoch;
-        let Some(p) = &v.active else {
-            return Ok(());
-        };
-        if epoch <= p.cpu_epoch {
-            return Ok(());
-        }
-        let mut p = v.active.take().ok_or(Error::Argument)?;
-        drop(v);
-        // Never hold visibility across AddressSpace/backing reads. A GPU write
-        // during the copy remains in history and invalidates its exact aliases.
-        let refreshed = self.renew_cpu_sources(&mut p.ranges);
-        let mut v = self
-            .asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?;
-        for event in &v.writes {
-            let (written, ticket, serial, offset, size) = (
-                event.epoch,
-                event.ticket,
-                event.serial,
-                event.offset,
-                event.size,
-            );
-            if written > read_epoch {
-                for r in &mut p.ranges {
-                    if r.serial == serial && overlaps(r.offset, r.bytes.len() as u64, offset, size)
-                    {
-                        r.invalidate(offset, size, ticket < p.ticket, event.facts());
-                    }
-                }
-            }
-        }
-        if refreshed.is_ok() {
-            p.cpu_epoch = epoch;
-            p.epoch = read_epoch;
-        }
-        v.active = Some(p);
-        refreshed
-    }
-
-    pub(in crate::native::asynchronous) fn adopt_packet(&self, mut p: Packet) -> Result<(), Error> {
-        let mut v = self
-            .asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?;
-        for event in &v.writes {
-            let (epoch, ticket, serial, offset, size) = (
-                event.epoch,
-                event.ticket,
-                event.serial,
-                event.offset,
-                event.size,
-            );
-            if epoch > p.epoch {
-                for r in &mut p.ranges {
-                    if r.serial == serial && overlaps(r.offset, r.bytes.len() as u64, offset, size)
-                    {
-                        r.invalidate(offset, size, ticket < p.ticket, event.facts());
-                    }
-                }
-            }
-        }
-        v.active = Some(p);
-        Ok(())
-    }
-
-    pub(in crate::native::asynchronous) fn release_packet(&self) -> Result<Packet, Error> {
-        self.asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?
-            .active
-            .take()
-            .ok_or(Error::Argument)
-    }
-
-    pub(in crate::native::asynchronous) fn prune_writes(&self) -> Result<(), Error> {
-        let oldest = self
-            .asynchronous
-            .queues
-            .values()
-            .flat_map(|q| q.iter())
-            .map(|j| j.packet.epoch)
-            .chain(self.asynchronous.recording_packet_epoch)
-            .min();
-        let mut v = self
-            .asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?;
-        if let Some(epoch) = oldest {
-            v.writes.retain(|w| w.epoch > epoch);
-        } else {
-            v.writes.clear();
-        }
-        Ok(())
     }
 }
