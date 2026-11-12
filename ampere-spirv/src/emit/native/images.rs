@@ -12,7 +12,7 @@ pub(in crate::emit::native) struct Declaration {
     pub scalar: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Sampler {
     pub binding: SamplerBinding,
     pub variable: u32,
@@ -101,7 +101,7 @@ pub(super) fn declare(
         });
     }
     let mut samplers = Vec::new();
-    for &binding in &spec.samplers {
+    for binding in &spec.samplers {
         module.capability_raw(5307);
         let ty = module.type_sampler();
         let count = module.constant(uint, binding.count);
@@ -112,7 +112,7 @@ pub(super) fn declare(
         module.decorate(variable, 33, &[binding.binding]);
         let pointer = module.type_pointer(0, ty);
         samplers.push(Sampler {
-            binding,
+            binding: binding.clone(),
             variable,
             ty,
             pointer,
@@ -710,10 +710,30 @@ impl Gen {
                     .with_id(86, sampled_type, &[image_id, sampler_id]);
                 self.module.decorate(sampled, 5300, &[]);
                 match word.opcode() {
-                    0xb63 | 0xf63 => self.native_gather(word, &image, sampled)?,
+                    0xb63 | 0xf63 => self.native_gather(
+                        word,
+                        &image,
+                        sampled,
+                        &sampler.binding,
+                        sampler_element,
+                    )?,
                     0xb69 | 0xf69 | 0x36a => self.native_query_lod(word, &image, sampled)?,
-                    0xb6c | 0xf6c => self.native_gradient(word, &image, sampled)?,
-                    _ => self.native_sample(word, &operands, &image, sampled, gradients)?,
+                    0xb6c | 0xf6c => self.native_gradient(
+                        word,
+                        &image,
+                        sampled,
+                        &sampler.binding,
+                        sampler_element,
+                    )?,
+                    _ => self.native_sample(
+                        word,
+                        &operands,
+                        &image,
+                        sampled,
+                        gradients,
+                        &sampler.binding,
+                        sampler_element,
+                    )?,
                 }
                 self.module.branch(merge);
                 self.module.label_id(merge);
@@ -754,6 +774,8 @@ impl Gen {
         image: &Declaration,
         sampled: u32,
         gradients: Option<(u32, u32)>,
+        sampler: &SamplerBinding,
+        sampler_element: u32,
     ) -> Result<(), Error> {
         let mut coordinates: Vec<_> = operands
             .coordinates
@@ -770,6 +792,7 @@ impl Gen {
             coordinates.remove(0);
             coordinates.push(layer);
         }
+        self.native_sampler_coordinates(&mut coordinates, image, sampler, sampler_element);
         let coordinate = if coordinates.len() == 1 {
             coordinates[0]
         } else {

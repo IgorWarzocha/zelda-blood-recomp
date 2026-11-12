@@ -4,6 +4,62 @@ use super::*;
 use crate::instruction::Word;
 
 impl Gen {
+    pub(super) fn native_sampler_coordinates(
+        &mut self,
+        coordinates: &mut [u32],
+        image: &Declaration,
+        sampler: &SamplerBinding,
+        element: u32,
+    ) {
+        // Cube addressing is face selection, not S/T/R sampler wrapping.
+        let dimensions = match image.binding.shape {
+            ImageShape::D1 => 1,
+            ImageShape::D2 => 2,
+            ImageShape::D3 => 3,
+            ImageShape::Cube | ImageShape::Buffer => return,
+        };
+        for (axis, coordinate) in coordinates[..dimensions].iter_mut().enumerate() {
+            let mut mirror = self.false_id;
+            let mut clamp = self.false_id;
+            let mut has_mirror = false;
+            let mut has_clamp = false;
+            for (index, modes) in sampler.address_modes.iter().enumerate() {
+                let mode = modes[axis];
+                if !matches!(mode, 0 | 2 | 4) {
+                    continue;
+                }
+                let index = self.uconst(index as u32);
+                let selected = self.module.with_id(170, self.bool_ty, &[element, index]);
+                if matches!(mode, 2 | 4) {
+                    mirror = self.module.with_id(166, self.bool_ty, &[mirror, selected]);
+                    has_mirror = true;
+                }
+                if matches!(mode, 0 | 2) {
+                    clamp = self.module.with_id(166, self.bool_ty, &[clamp, selected]);
+                    has_clamp = true;
+                }
+            }
+            // LOD derivatives must come from the original guest coordinates.
+            // Border filtering remains in the host sampler after this transform.
+            if has_mirror {
+                let absolute = self.module.ext(self.float_ty, self.glsl, 4, &[*coordinate]);
+                *coordinate =
+                    self.module
+                        .with_id(169, self.float_ty, &[mirror, absolute, *coordinate]);
+            }
+            if has_clamp {
+                let zero = self.fconst(0f32.to_bits());
+                let one = self.fconst(1f32.to_bits());
+                let bounded =
+                    self.module
+                        .ext(self.float_ty, self.glsl, 43, &[*coordinate, zero, one]);
+                *coordinate =
+                    self.module
+                        .with_id(169, self.float_ty, &[clamp, bounded, *coordinate]);
+            }
+        }
+    }
+
     fn native_float_register(&mut self, register: u32) -> u32 {
         let value = self.reg(register.min(255) as u8);
         self.bitcast(self.float_ty, value)
@@ -23,6 +79,8 @@ impl Gen {
         word: Word,
         image: &Declaration,
         sampled: u32,
+        sampler: &SamplerBinding,
+        sampler_element: u32,
     ) -> Result<(), Error> {
         let array = word.bits(61, 3) == 5;
         if !matches!(word.bits(61, 3), 1 | 5)
@@ -45,6 +103,7 @@ impl Gen {
             let layer = self.module.with_id(199, self.uint_ty, &[packed, mask]);
             values.push(self.module.with_id(112, self.float_ty, &[layer]));
         }
+        self.native_sampler_coordinates(&mut values, image, sampler, sampler_element);
         let coordinate = self.native_float_coordinate(&values);
         let x = [
             self.native_float_register(b),
@@ -115,6 +174,8 @@ impl Gen {
         word: Word,
         image: &Declaration,
         sampled: u32,
+        sampler: &SamplerBinding,
+        sampler_element: u32,
     ) -> Result<(), Error> {
         let array = word.bits(61, 3) == 5;
         let offset_mode = word.bits(76, 2);
@@ -146,6 +207,7 @@ impl Gen {
                 layer,
             ];
         }
+        self.native_sampler_coordinates(&mut coordinate, image, sampler, sampler_element);
         let coordinate = self.native_float_coordinate(&coordinate);
         let component = self.uconst(word.bits(87, 2));
         let reference = if depth {

@@ -35,6 +35,15 @@ pub fn compile(
     specialization: &interface::Specialization,
 ) -> Result<interface::Artifact, Error> {
     use interface::*;
+    for sampler in &specialization.samplers {
+        if sampler.address_modes.len() != sampler.count as usize
+            || sampler.address_modes.iter().flatten().any(|&mode| mode > 7)
+        {
+            return Err(Error::Sampler {
+                binding: sampler.binding,
+            });
+        }
+    }
     let mut guest = program::decode(control, code)?;
     if matches!(guest.stage, Stage::Task | Stage::Mesh) {
         guest.mesh = Some(mesh_info::Info::parse(control, code, task, guest.stage)?);

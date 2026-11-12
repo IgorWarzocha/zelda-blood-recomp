@@ -321,10 +321,13 @@ pub struct ImageBinding {
 /// Sampled images and samplers are separate descriptors. A dynamic native
 /// handle selects texture20 and sampler12 independently, never a Cartesian
 /// product of combined descriptors. Binding stage*256+255 is reserved here.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SamplerBinding {
     pub binding: u32,
     pub count: u32,
+    /// Raw NVN S/T/R wrap modes in descriptor-element order. Modes 0/2/4
+    /// require coordinate lowering alongside the host border sampler.
+    pub address_modes: Vec<[u8; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

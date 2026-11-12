@@ -9,6 +9,8 @@ pub enum Error {
     Code,
     /// The shader header is not a vertex stage.
     NotVertex,
+    /// Sampler wrap metadata must describe every descriptor element.
+    Sampler { binding: u32 },
     /// Opcode `opcode` at captured instruction `index` is outside this slice.
     Opcode { index: usize, opcode: u32 },
     /// A supported opcode uses a mode this translator does not emit.
@@ -25,6 +27,9 @@ impl fmt::Display for Error {
             Self::Control => write!(f, "native Ampere control header"),
             Self::Code => write!(f, "vertex code span or missing unconditional EXIT"),
             Self::NotVertex => write!(f, "shader header is not a vertex stage"),
+            Self::Sampler { binding } => {
+                write!(f, "invalid sampler wrap metadata for binding {binding}")
+            }
             Self::Opcode { index, opcode } => {
                 write!(f, "unsupported opcode {opcode:#05x} at instruction {index}")
             }
