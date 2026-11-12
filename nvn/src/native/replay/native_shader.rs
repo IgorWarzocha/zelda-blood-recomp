@@ -321,6 +321,7 @@ impl Executor {
         normalize_spans(&mut spans)?;
         if info.stage == n::Stage::Compute {
             diagnostic_constants.memory_prefixes(
+                runtime,
                 &spans,
                 &[1u8, 2, 3].map(|slot| {
                     let range = self.ssbos[stage][usize::from(slot)];

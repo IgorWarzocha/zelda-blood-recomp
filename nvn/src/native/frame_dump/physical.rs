@@ -33,11 +33,12 @@ impl Constants {
 
     pub(in crate::native) fn memory_prefixes(
         &mut self,
+        runtime: &Runtime,
         spans: &[shader::native::MemorySpan],
         targets: &[(u8, u64, u64)],
     ) -> Result<(), Error> {
         if self.memory_enabled {
-            self.memory.resolve(spans, targets)?;
+            self.memory.resolve(runtime, spans, targets)?;
         }
         Ok(())
     }

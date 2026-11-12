@@ -1,5 +1,5 @@
 //! Prefixes resolved only through the operation's final native BDA map.
-use crate::native::Error;
+use crate::native::{Error, Runtime};
 use std::fmt::Write as _;
 
 #[derive(Default)]
@@ -24,6 +24,7 @@ impl Memory {
 
     pub(super) fn resolve(
         &mut self,
+        runtime: &Runtime,
         spans: &[shader::native::MemorySpan],
         targets: &[(u8, u64, u64)],
     ) -> Result<(), Error> {
@@ -92,6 +93,7 @@ impl Memory {
                     self.metadata,
                     "physical_ssbo_part label={label} logical_offset={copied} copied_bytes={size} native_span={span:#x?} physical_address={physical:#x} prepared_source={request:?}"
                 );
+                self.provenance(runtime, &label, at, size);
                 self.requests.push((label, request));
                 copied += size;
                 part += 1;
@@ -115,5 +117,46 @@ impl Memory {
             }
         }
         Ok(())
+    }
+
+    fn provenance(&mut self, runtime: &Runtime, label: &str, guest: u64, size: u64) {
+        // Observe only retained metadata at this exact prepared operation.
+        // A missing writer is unknown provenance, not evidence of CPU origin.
+        match runtime.gpu_spans(guest, size) {
+            Ok(spans) => {
+                for span in spans.iter().take(4) {
+                    match runtime.resource_provenance(*span) {
+                        Ok(facts) => {
+                            let _ = writeln!(
+                                self.metadata,
+                                "physical_ssbo_provenance label={label} guest_prefix={guest:#x}+{size:#x} backing={span:#x?} writer_identity={} facts={facts:#x?}",
+                                if facts.writers.is_empty() {
+                                    "UNKNOWN_NO_RETAINED_OVERLAPPING_WRITER"
+                                } else {
+                                    "RETAINED_OVERLAPPING_CANDIDATES_NOT_FINAL_STORE_PROOF"
+                                }
+                            );
+                        }
+                        Err(error) => {
+                            let _ = writeln!(
+                                self.metadata,
+                                "physical_ssbo_provenance label={label} backing={span:#x?} UNKNOWN error={error:?}"
+                            );
+                        }
+                    }
+                }
+                let _ = writeln!(
+                    self.metadata,
+                    "physical_ssbo_provenance label={label} omitted_backings={} history=existing_bounded_metadata no_payload_reads=true",
+                    spans.len().saturating_sub(4)
+                );
+            }
+            Err(error) => {
+                let _ = writeln!(
+                    self.metadata,
+                    "physical_ssbo_provenance label={label} guest_prefix={guest:#x}+{size:#x} UNKNOWN backing_error={error:?}"
+                );
+            }
+        }
     }
 }
