@@ -1,7 +1,7 @@
 use cpu::Cpu;
 use std::ffi::{c_char, c_void};
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 #[repr(C)]
 pub struct Reply {
@@ -34,6 +34,9 @@ pub struct Call {
     pub context: *mut c_void,
     pub callback: Callback,
     pub reply: Reply,
+    pub ticks: Option<extern "C" fn() -> u64>,
+    pub tick_hz: Option<extern "C" fn() -> u32>,
+    pub pacga: Option<extern "C" fn(u64, u64) -> u64>,
 }
 
 #[repr(C)]
@@ -81,7 +84,8 @@ const _: () = {
     assert!(size_of::<Reply>() == 272);
     assert!(offset_of!(Call, stop) == 32);
     assert!(offset_of!(Call, reply) == 56);
-    assert!(size_of::<Call>() == 328);
+    assert!(offset_of!(Call, ticks) == 328);
+    assert!(size_of::<Call>() == 352);
     assert!(offset_of!(Descriptor, patches) == 48);
     assert!(size_of::<Descriptor>() == 64);
     assert!(size_of::<ImagePatch>() == 16);

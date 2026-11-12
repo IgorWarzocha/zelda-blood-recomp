@@ -64,14 +64,17 @@ impl NativeGuest {
             return Err(RunError::Load("missing ABI descriptor".into()));
         }
         // Read only the common prefix before borrowing the versioned record.
-        if unsafe { std::ptr::addr_of!((*pointer).version).read() } != abi::VERSION {
+        if !matches!(
+            unsafe { std::ptr::addr_of!((*pointer).version).read() },
+            3 | abi::VERSION
+        ) {
             return Err(RunError::Load(
                 "incompatible compiled guest ABI version".into(),
             ));
         }
         let descriptor = unsafe { pointer.as_ref() }
             .ok_or_else(|| RunError::Load("missing ABI descriptor".into()))?;
-        if descriptor.version != abi::VERSION
+        if !matches!(descriptor.version, 3 | abi::VERSION)
             || descriptor.cpu_size as usize != size_of::<Cpu>()
             || descriptor.cpu_align as usize != align_of::<Cpu>()
             || !(1..=16).contains(&descriptor.module_count)
@@ -205,6 +208,7 @@ impl NativeGuest {
         if overrides.windows(2).any(|pair| pair[0] >= pair[1]) {
             return Err(RunError::Load("overrides must be strictly sorted".into()));
         }
+        let services = host.integer_services();
         let mut call = abi::Call {
             cpu,
             entry,
@@ -214,6 +218,9 @@ impl NativeGuest {
             context: std::ptr::from_mut(host).cast(),
             callback: callback::invoke::<H>,
             reply: abi::Reply::default(),
+            ticks: services.map(|s| s.ticks),
+            tick_hz: services.map(|s| s.tick_hz),
+            pacga: services.map(|s| s.pacga),
         };
         unsafe { (self.enter)(&mut call) };
         match call.reply.kind {

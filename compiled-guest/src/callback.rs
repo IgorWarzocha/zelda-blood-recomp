@@ -23,7 +23,9 @@ pub enum Event {
         data: u64,
         modifier: u64,
     },
-    /// Scheduler rendezvous before every indirect guest dispatch.
+    /// Scheduler rendezvous. Return zero to require every boundary, or at most
+    /// 250_000 remaining nanoseconds of the host's cooperative batching budget.
+    /// The island anchors the grant before this callback, never after parking.
     Checkpoint,
     /// A completed fiber's guest return value names the next fiber, or zero
     /// for this native worker's base context. The host must return Switch.
@@ -45,6 +47,52 @@ pub enum CallbackError {
 /// Blocking here parks the native guest stack, including its continuations.
 pub trait Host {
     fn callback(&mut self, event: Event, cpu: &mut Cpu) -> Result<u64, CallbackError>;
+    fn integer_services(&self) -> Option<IntegerServices> {
+        None
+    }
+    fn cpu_statistics(&mut self, _counters: CpuCounters) {}
+}
+
+/// Delta since the previous negotiated checkpoint on this C execution frame.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CpuCounters {
+    pub requested: u64,
+    pub actual: u64,
+    pub lookup_hits: u64,
+    pub lookup_misses: u64,
+    pub ticks: u64,
+    pub tick_hz: u64,
+    pub pacga: u64,
+    pub host_calls: u64,
+    pub svc: u64,
+    pub spin: u64,
+}
+
+/// Integer-only services callable with the guest FP environment installed.
+#[derive(Clone, Copy)]
+pub struct IntegerServices {
+    pub(crate) ticks: extern "C" fn() -> u64,
+    pub(crate) tick_hz: extern "C" fn() -> u32,
+    pub(crate) pacga: extern "C" fn(u64, u64) -> u64,
+}
+
+impl IntegerServices {
+    /// # Safety
+    /// Functions must not unwind, change FP controls, access guest state, enter
+    /// the scheduler or re-enter guest execution. They must use integer-only
+    /// operations; initialization may not acquire guest/GPU-owned locks.
+    pub unsafe fn new(
+        ticks: extern "C" fn() -> u64,
+        tick_hz: extern "C" fn() -> u32,
+        pacga: extern "C" fn(u64, u64) -> u64,
+    ) -> Self {
+        Self {
+            ticks,
+            tick_hz,
+            pacga,
+        }
+    }
 }
 
 pub(crate) unsafe extern "C" fn invoke<H: Host>(
@@ -56,6 +104,13 @@ pub(crate) unsafe extern "C" fn invoke<H: Host>(
     out: *mut abi::Reply,
 ) {
     let result = catch_unwind(AssertUnwindSafe(|| {
+        if tag == 7 && a != 0 {
+            if b != size_of::<CpuCounters>() as u64 || a % align_of::<CpuCounters>() as u64 != 0 {
+                return Err(CallbackError::Fault("invalid CPU statistics ABI".into()));
+            }
+            // The trusted native library retains this stack snapshot until we return.
+            unsafe { (&mut *context.cast::<H>()).cpu_statistics((a as *const CpuCounters).read()) };
+        }
         let event = match tag {
             1 => Event::HostCall { address: a },
             2 => Event::Svc {

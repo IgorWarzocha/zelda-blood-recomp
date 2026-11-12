@@ -13,15 +13,28 @@ void fnprof_hit(uint64_t address, uint64_t lr, uint64_t x0) {
 
 void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) { cg_callback(c, 2, imm, pc); }
 void rt_spin_gate(Cpu *c, uint64_t head) { cg_callback(c, 3, head, 0); }
-uint64_t rt_ticks(void) { return cg_callback(cg_frame->call->cpu, 4, 0, 0); }
+uint64_t rt_ticks(void) {
+    CgCall *call = cg_frame->call;
+    ++cg_frame->counters.ticks;
+    if (!call->ticks) return cg_callback(call->cpu, 4, 0, 0);
+    cg_checkpoint(call->cpu);
+    return call->ticks();
+}
 uint32_t rt_tick_hz(void) {
     Cpu *c = cg_frame->call->cpu;
-    uint64_t hz = cg_callback(c, 5, 0, 0);
+    CgCall *call = cg_frame->call;
+    ++cg_frame->counters.tick_hz;
+    if (call->tick_hz) cg_checkpoint(c);
+    uint64_t hz = call->tick_hz ? call->tick_hz() : cg_callback(c, 5, 0, 0);
     if (!hz || hz > UINT32_MAX) cg_fault(c, "invalid guest counter frequency");
     return (uint32_t)hz;
 }
 uint64_t rt_pacga(uint64_t data, uint64_t modifier) {
-    return cg_callback(cg_frame->call->cpu, 6, data, modifier);
+    CgCall *call = cg_frame->call;
+    ++cg_frame->counters.pacga;
+    if (!call->pacga) return cg_callback(call->cpu, 6, data, modifier);
+    cg_checkpoint(call->cpu);
+    return call->pacga(data, modifier);
 }
 uint64_t rt_ticks_to_ns(uint64_t ticks) {
     return (__uint128_t)ticks * UINT64_C(1000000000) / rt_tick_hz();

@@ -79,6 +79,10 @@ static void rebind(CgFiber *fiber) {
     fiber->call.stop = base->stop;
     fiber->call.context = base->context;
     fiber->call.callback = base->callback;
+    fiber->call.ticks = base->ticks;
+    fiber->call.tick_hz = base->tick_hz;
+    fiber->call.pacga = base->pacga;
+    if (fiber->root) fiber->root->checkpoint_after_ns = 0;
 }
 
 static void switch_context(Cpu *from_cpu, CgFiber *to) {

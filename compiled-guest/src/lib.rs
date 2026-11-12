@@ -10,7 +10,7 @@ mod library;
 mod pauth;
 
 pub use abi::ImagePatch;
-pub use callback::{CallbackError, Event, Host};
+pub use callback::{CallbackError, CpuCounters, Event, Host, IntegerServices};
 pub use fiber::{FiberTarget, NativeFiber, Reservation};
 pub use library::{FileHash, Module, NativeGuest};
 pub use pauth::pacga;

@@ -9,7 +9,7 @@
 
 _Thread_local CgFrame *cg_frame;
 
-static __attribute__((noinline)) void checkpoint(Cpu *c) {
+__attribute__((noinline)) void cg_stop_check(Cpu *c) {
     uint32_t stop = atomic_load_explicit(cg_frame->call->stop, memory_order_relaxed);
     if (stop) {
         cg_frame->call->reply.kind = 1;
@@ -20,7 +20,10 @@ static __attribute__((noinline)) void checkpoint(Cpu *c) {
 }
 
 uint64_t cg_callback(Cpu *c, uint32_t tag, uint64_t a, uint64_t b) {
-    checkpoint(c);
+    cg_stop_check(c);
+    if (tag == 1) ++cg_frame->counters.host_calls;
+    if (tag == 2) ++cg_frame->counters.svc;
+    if (tag == 3) ++cg_frame->counters.spin;
     CgCall *call = cg_frame->call;
     CgReply reply = {0};
     fenv_t guest_fp;
@@ -67,8 +70,7 @@ static int overridden(const CgCall *call, uint64_t pc) {
 }
 
 void rt_dispatch(Cpu *c) {
-    checkpoint(c);
-    cg_callback(c, 7, 0, 0);
+    cg_checkpoint(c);
     uint64_t pc = c->pc;
     if (pc == CG_RET_HOST)
         cg_fault(c, "guest jumped to return-to-host sentinel");
@@ -77,7 +79,7 @@ void rt_dispatch(Cpu *c) {
         cg_callback(c, 1, pc, 0);
         return;
     }
-    GuestFn fn = cg_lookup(pc);
+    GuestFn fn = cg_cached_lookup(pc);
     if (!fn) cg_fault(c, "no compiled function at %#llx (lr %#llx)",
                      (unsigned long long)pc, (unsigned long long)c->x[30]);
     // Clang keeps indirect guest tail dispatch from accumulating native frames.

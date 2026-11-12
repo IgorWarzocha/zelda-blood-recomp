@@ -25,6 +25,9 @@ typedef struct {
     void *context;
     CgCallback callback;
     CgReply reply;
+    uint64_t (*ticks)(void);
+    uint32_t (*tick_hz)(void);
+    uint64_t (*pacga)(uint64_t, uint64_t);
 } CgCall;
 
 typedef struct {
@@ -43,24 +46,35 @@ typedef struct {
     uint64_t tick_hz;
 } CgDescriptor;
 
+typedef struct {
+    uint64_t requested, actual, lookup_hits, lookup_misses;
+    uint64_t ticks, tick_hz, pacga, host_calls, svc, spin;
+} CgCounters;
+
 typedef struct CgFrame {
     CgCall *call;
     jmp_buf stop;
     struct CgFrame *previous;
     fenv_t caller_fp;
+    uint64_t checkpoint_after_ns;
+    CgCounters counters;
 } CgFrame;
 
 extern _Thread_local CgFrame *cg_frame;
 uint64_t cg_callback(Cpu *, uint32_t, uint64_t, uint64_t);
 _Noreturn void cg_fault(Cpu *, const char *, ...);
 GuestFn cg_lookup(uint64_t);
+GuestFn cg_cached_lookup(uint64_t);
+void cg_checkpoint(Cpu *);
+void cg_stop_check(Cpu *);
 CG_EXPORT const CgDescriptor *cg_describe(void);
 CG_EXPORT void cg_enter(CgCall *);
 
 _Static_assert(sizeof(CgReply) == 272, "reply ABI");
 _Static_assert(offsetof(CgCall, stop) == 32, "stop ABI");
 _Static_assert(offsetof(CgCall, reply) == 56, "call ABI");
-_Static_assert(sizeof(CgCall) == 328, "call size ABI");
+_Static_assert(offsetof(CgCall, ticks) == 328, "integer services ABI");
+_Static_assert(sizeof(CgCall) == 352, "call size ABI");
 _Static_assert(offsetof(CgDescriptor, patches) == 48, "patches ABI");
 _Static_assert(sizeof(CgDescriptor) == 64, "descriptor ABI");
 _Static_assert(sizeof(CgImagePatch) == 16, "patch word ABI");

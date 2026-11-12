@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 from native_regions import build_native
+from execution_objects import reuse
 
 GENERATED_MARKER = 'TOTK_RECOMP_' + 'GENERATED_FROM_GAME_CODE'
 
@@ -38,7 +39,7 @@ def glue(layout, manifests, hashes, tick_hz):
     for name, sha in sorted(hashes.items()):
         lines.append('{%s, %s},' % (json.dumps(name), json.dumps(sha)))
     lines += ['};', 'static const CgDescriptor descriptor = {',
-              '3, sizeof(Cpu), _Alignof(Cpu), sizeof(modules)/sizeof(*modules),',
+              '4, sizeof(Cpu), _Alignof(Cpu), sizeof(modules)/sizeof(*modules),',
               'modules, sizeof(hashes)/sizeof(*hashes), hashes,',
               f'RT_IMAGE_PATCH_COUNT, image_patches, {tick_hz}ull}};',
               'const CgDescriptor *cg_describe(void) {']
@@ -72,6 +73,10 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--objects', type=Path,
                         help='trusted matching generated-only object tree (module/*.o)')
+    parser.add_argument('--reuse-execution-objects', type=Path,
+                        help='trusted matching prior mixed-library object directory; rebuild bridge only')
+    parser.add_argument('--execution-revision',
+                        help='source commit that produced the trusted execution objects')
     parser.add_argument('--clang', default='clang')
     parser.add_argument('--native-compiler', type=Path,
                         help='experimental Rust native-object compiler; no C intermediate for selected entries')
@@ -82,6 +87,8 @@ def main():
     parser.add_argument('--tick-hz', type=int, required=True,
                         help='guest counter frequency, pinned into the library metadata')
     args = parser.parse_args()
+    if args.reuse_execution_objects and (args.native_compiler or args.objects):
+        parser.error('execution reuse cannot be combined with --objects or --native-compiler')
     if args.jobs < 1:
         parser.error('--jobs must be positive')
     if args.native_functions < 1:
@@ -115,9 +122,13 @@ def main():
         if int(manifest['base'], 0) != int(module['base'], 0):
             raise ValueError(f'layout/manifest base mismatch: {name}')
         manifests.append(manifest)
+    table_source = '// ' + GENERATED_MARKER + '\n' + glue(layout, manifests, hashes, args.tick_hz)
     native = build_native(args.native_compiler.resolve(), generated, args.exefs.resolve(),
                           layout, work, args.native_functions) if args.native_compiler else None
-    for module, manifest in zip(layout, manifests):
+    if args.reuse_execution_objects:
+        objects = reuse(args.reuse_execution_objects.resolve(), args.execution_revision,
+                        root, table_source, work)
+    for module, manifest in ([] if args.reuse_execution_objects else zip(layout, manifests)):
         name = module['name']
         for source in [*manifest['chunks'], name + '_table.c']:
             if Path(source).name != source or not source.endswith('.c'):
@@ -136,9 +147,8 @@ def main():
             if index % 50 == 0 or index == len(compilations):
                 print(f'compiled {index}/{len(compilations)} generated sources', flush=True)
     generated_glue = work / 'tables.c'
-    generated_glue.write_text('// ' + GENERATED_MARKER + '\n' +
-                              glue(layout, manifests, hashes, args.tick_hz))
-    for source in [root / 'native/island.c', root / 'native/services.c',
+    generated_glue.write_text(table_source)
+    for source in [root / 'native/island.c', root / 'native/execution.c', root / 'native/services.c',
                    root / 'native/fiber.c', root / 'native/fiber.S',
                    root / 'native/jump.S', root / 'native/native_entry.S', generated_glue]:
         obj = work / (source.name.replace('.', '_') + '.o')
@@ -154,7 +164,7 @@ def main():
     response.write_text('\n'.join(json.dumps(str(obj)) for obj in objects) + '\n')
     if native:
         print('backend=mixed native-cranelift strong entries + baseline-c unsupported/unselected entries; no selected same-object baseline escape', flush=True)
-    else:
+    elif not args.reuse_execution_objects:
         print('backend=baseline-c', flush=True)
     # Reject unresolved helper symbols. No C runtime/host objects are inputs.
     temporary = out.with_suffix(out.suffix + '.tmp')

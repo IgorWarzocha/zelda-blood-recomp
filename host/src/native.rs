@@ -3,6 +3,7 @@
 use compiled_guest::{CallbackError, Event, Host, RunError};
 
 use crate::{active, fault::BootFault};
+mod statistics;
 
 pub(crate) fn call(cpu: &mut cpu::Cpu, entry: u64, args: &[u64]) -> Result<u64, BootFault> {
     if args.len() > 8 {
@@ -60,13 +61,36 @@ impl Callbacks {
 }
 
 impl Host for Callbacks {
+    fn cpu_statistics(&mut self, counters: compiled_guest::CpuCounters) {
+        statistics::record(counters);
+    }
+
+    fn integer_services(&self) -> Option<compiled_guest::IntegerServices> {
+        extern "C" fn ticks() -> u64 {
+            crate::ticks::now()
+        }
+        extern "C" fn hz() -> u32 {
+            crate::ticks::HZ as u32
+        }
+        extern "C" fn pacga(data: u64, modifier: u64) -> u64 {
+            compiled_guest::pacga(data, modifier)
+        }
+        // SAFETY: these exact providers use only integer arithmetic and the
+        // host monotonic clock; none can enter guest code or the scheduler.
+        Some(unsafe { compiled_guest::IntegerServices::new(ticks, hz, pacga) })
+    }
+
     fn callback(&mut self, event: Event, cpu: &mut cpu::Cpu) -> Result<u64, CallbackError> {
         // These callbacks neither release a virtual core nor mutate scheduler
         // state. Bound cooperative handoff latency instead of taking the global
         // kernel/event locks and scanning threads on every indirect dispatch.
         if self.checkpoint_batch && self.last_checkpoint.elapsed().as_micros() < 250 {
             match event {
-                Event::Checkpoint => return Ok(0),
+                Event::Checkpoint => {
+                    return Ok(
+                        250_000u64.saturating_sub(self.last_checkpoint.elapsed().as_nanos() as u64)
+                    );
+                }
                 Event::Ticks => return Ok(crate::ticks::now()),
                 Event::TickHz => return Ok(crate::ticks::HZ),
                 Event::Pacga { data, modifier } => {
@@ -162,7 +186,11 @@ impl Host for Callbacks {
                 Event::Ticks => Ok(crate::ticks::now()),
                 Event::TickHz => Ok(crate::ticks::HZ),
                 Event::Pacga { data, modifier } => Ok(compiled_guest::pacga(data, modifier)),
-                Event::Checkpoint => Ok(0),
+                Event::Checkpoint => Ok(if self.checkpoint_batch {
+                    250_000u64.saturating_sub(self.last_checkpoint.elapsed().as_nanos() as u64)
+                } else {
+                    0
+                }),
                 Event::FiberReturned { address, next } => {
                     crate::native_fibers::returned(address, next)?;
                     Ok(0)
