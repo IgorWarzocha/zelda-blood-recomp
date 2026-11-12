@@ -179,7 +179,7 @@ impl Runtime {
             // actual use, before recording/submitting, not whole pool bounds.
             match &job.kind {
                 Kind::Commands { commands, .. } => {
-                    for command in commands {
+                    for command in commands.cpu_writes() {
                         match command {
                             Body::SignalEvent(signal) => {
                                 let address = signal.storage.value();

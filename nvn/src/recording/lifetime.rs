@@ -80,10 +80,14 @@ impl Inner {
         used_at: u64,
     ) -> u64 {
         let id = self.alloc_id();
+        let records: std::sync::Arc<[Body]> = records.into();
+        let leases = self.texture_owners.records(&records);
+        let block = std::sync::Arc::new(super::blocks::Block::new(records.clone(), leases.clone()));
         self.slots.insert(
             id,
             Slot {
-                _texture_leases: self.texture_owners.records(&records),
+                _texture_leases: leases,
+                block,
                 records,
                 bytes,
                 used_at,
@@ -114,7 +118,7 @@ impl Inner {
                 .filter(|slot| slot.live)
                 .ok_or(Error::NotLive)?;
             if slot.used_at > replayed && slot.used_at != now && slot.deferred != 1 {
-                Some((slot.records.clone(), slot.bytes, slot.deferred))
+                Some((slot.records.to_vec(), slot.bytes, slot.deferred))
             } else {
                 None
             }

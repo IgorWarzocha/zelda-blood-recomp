@@ -86,7 +86,7 @@ struct Job {
 enum Kind {
     Commands {
         sequence: u64,
-        commands: Vec<Body>,
+        commands: crate::recording::Commands,
         waits: Vec<u64>,
     },
     Present(super::present::Presentation),
@@ -126,6 +126,12 @@ impl Runtime {
             .ok_or(Error::Argument)?;
         packet.ticket = ticket;
         if ticket <= 8 || ticket % 128 == 0 {
+            if let Kind::Commands { commands, .. } = &kind {
+                let (blocks, bodies, capture, patched) = commands.stats();
+                eprintln!(
+                    "nvn: shared command recipes ticket={ticket} blocks={blocks} commands={bodies} capture_steps={capture} deferred_patches={patched}"
+                );
+            }
             let kind_name = match &kind {
                 Kind::Commands { .. } => "commands",
                 Kind::Present(_) => "present",
@@ -148,7 +154,7 @@ impl Runtime {
             .or_default()
             .push_back(Job {
                 _texture_leases: match &kind {
-                    Kind::Commands { commands, .. } => self.texture_owners.records(commands),
+                    Kind::Commands { commands, .. } => commands.leases(&self.texture_owners),
                     Kind::Present(p) => self.texture_owners.lease([p.texture.serial.value()]),
                 },
                 ticket,

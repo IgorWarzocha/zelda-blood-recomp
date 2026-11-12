@@ -13,7 +13,7 @@ pub(super) use vertices::VertexInputs;
 pub(super) struct Preparation {
     _texture_leases: crate::texture_lifetime::Leases,
     pub(super) queue: u64,
-    pub(super) commands: Vec<Body>,
+    pub(super) commands: crate::recording::Commands,
     waits: Vec<u64>,
     pub(super) cpu_waits: Vec<u64>,
     pub(super) cpu_ranges: Vec<(u64, u64)>,
@@ -23,14 +23,17 @@ impl Runtime {
     pub(in crate::native) fn prepare_submission(
         &mut self,
         queue: u64,
-        mut commands: Vec<Body>,
+        commands: crate::recording::Commands,
     ) -> Result<super::super::Outcome, Error> {
         self.publish_cpu_sources();
         self.device_modes(queue)?;
         let mut waits = Vec::new();
         let mut pool_deferred = false;
         let mut cpu_ranges = Vec::new();
-        for command in &commands {
+        for command in commands
+            .waits()
+            .chain(commands.deferred().filter_map(|i| commands.get(i)))
+        {
             match command {
                 Body::WaitSync(wait) => {
                     let bytes = self.read(wait.sync.value(), 16)?;
@@ -67,7 +70,6 @@ impl Runtime {
                 _ => {}
             }
         }
-        commands.retain(|c| !matches!(c, Body::WaitSync(_)));
         self.asynchronous.next_prepare = self
             .asynchronous
             .next_prepare
@@ -86,7 +88,7 @@ impl Runtime {
         self.asynchronous.preparing.insert(
             id,
             Preparation {
-                _texture_leases: self.texture_owners.records(&commands),
+                _texture_leases: commands.leases(&self.texture_owners),
                 queue,
                 commands,
                 waits,
@@ -180,7 +182,7 @@ impl Runtime {
             .cloned()
             .unwrap_or_default();
         let mut native_roots = Vec::new();
-        for c in &p.commands {
+        for c in p.commands.capture() {
             indirect::capture(c, &mut fixed_ranges)?;
             transfer_inputs.record(self, c, &mut fixed_ranges)?;
             native_inputs.record(c)?;
@@ -251,9 +253,14 @@ impl Runtime {
         Ok(())
     }
 
-    fn read_prepared_operands(&self, commands: &mut [Body]) -> Result<(), Error> {
-        for c in commands {
-            match c {
+    fn read_prepared_operands(
+        &self,
+        commands: &mut crate::recording::Commands,
+    ) -> Result<(), Error> {
+        let deferred: Vec<_> = commands.deferred().collect();
+        for index in deferred {
+            let mut command = commands.get(index).ok_or(Error::Argument)?.clone();
+            match &mut command {
                 Body::PushConst(push) => {
                     if let Operand::Deferred { source, .. } = &push.words {
                         let count = usize::try_from(push.bytes).map_err(|_| Error::Argument)?;
@@ -284,6 +291,7 @@ impl Runtime {
                 }
                 _ => {}
             }
+            commands.patch(index, command);
         }
         Ok(())
     }

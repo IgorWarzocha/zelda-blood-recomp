@@ -15,7 +15,7 @@ pub enum ReplayProgress {
 
 pub(super) struct Pending {
     sequence: u64,
-    commands: Vec<Body>,
+    commands: crate::recording::Commands,
     cursor: usize,
     reported_wait: bool,
     blocked: Option<crate::native::ReplayEpoch>,
@@ -26,7 +26,7 @@ impl Runtime {
         &mut self,
         queue: u64,
         sequence: u64,
-        commands: &[Body],
+        commands: &crate::recording::Commands,
         modes: (bool, bool),
     ) -> Result<ReplayProgress, Error> {
         let (origin, depth) = modes;
@@ -97,7 +97,7 @@ impl Executor {
         runtime: &Runtime,
         queue: u64,
         sequence: u64,
-        commands: &[Body],
+        commands: &crate::recording::Commands,
     ) -> Result<ReplayProgress, Error> {
         if self.faulted {
             return Err(Error::Renderer(vk::Error::Device));
@@ -112,7 +112,7 @@ impl Executor {
             }
             None => Pending {
                 sequence,
-                commands: commands.to_vec(),
+                commands: commands.clone(),
                 cursor: 0,
                 reported_wait: false,
                 blocked: None,

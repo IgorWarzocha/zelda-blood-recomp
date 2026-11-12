@@ -156,7 +156,7 @@ impl Inner {
         let Some(slot) = self.slots.get(&id) else {
             return Err(Error::NotLive);
         };
-        let records = slot.records.clone();
+        let records = slot.records.to_vec();
         out.insert(
             id,
             Snap {

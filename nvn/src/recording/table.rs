@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::record::{Body, CommandHandle, Error};
 
@@ -26,7 +26,8 @@ pub(super) struct Inner {
 }
 
 pub(super) struct Slot {
-    pub(super) records: Vec<Body>,
+    pub(super) records: Arc<[Body]>,
+    pub(super) block: Arc<super::blocks::Block>,
     /// Exact references in records, refreshed together by write_records.
     pub(super) _texture_leases: crate::texture_lifetime::Leases,
     pub(super) bytes: u64,
@@ -99,7 +100,7 @@ impl Recordings {
         self.lock()
             .slots
             .get(&handle.value())
-            .map(|slot| slot.records.clone())
+            .map(|slot| slot.records.to_vec())
             .ok_or(Error::NotLive)
     }
 
@@ -111,6 +112,9 @@ impl Recordings {
         bytes: u64,
     ) -> Result<CommandHandle, Error> {
         validate(&records)?;
+        let records: Arc<[Body]> = records.into();
+        let leases = self.texture_owners.records(&records);
+        let block = Arc::new(super::blocks::Block::new(records.clone(), leases.clone()));
         let mut inner = self.lock();
         let id = inner.alloc_id();
         let page = lo >> COPY_PAGE_SHIFT;
@@ -118,7 +122,8 @@ impl Recordings {
         inner.slots.insert(
             id,
             Slot {
-                _texture_leases: self.texture_owners.records(&records),
+                _texture_leases: leases,
+                block,
                 records,
                 bytes,
                 used_at: 0,
@@ -151,7 +156,7 @@ impl Recordings {
         self.lock()
             .slots
             .get(&handle.value())
-            .map(|slot| slot.records.clone())
+            .map(|slot| slot.records.to_vec())
             .ok_or(Error::NotLive)
     }
 
@@ -160,10 +165,15 @@ impl Recordings {
         handle: CommandHandle,
         records: Vec<Body>,
     ) -> Result<(), Error> {
+        validate(&records)?;
         let mut inner = self.lock();
         let slot = inner.slots.get_mut(&handle.value()).ok_or(Error::NotLive)?;
         slot._texture_leases = self.texture_owners.records(&records);
-        slot.records = records;
+        slot.records = records.into();
+        slot.block = Arc::new(super::blocks::Block::new(
+            slot.records.clone(),
+            slot._texture_leases.clone(),
+        ));
         Ok(())
     }
 
