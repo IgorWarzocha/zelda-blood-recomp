@@ -88,7 +88,6 @@ pub(crate) enum Alu {
     BitRev,
     PackF16,
     HMul2,
-    HFma,
     F2ip,
     Redux,
 }

@@ -227,19 +227,6 @@ pub(super) fn frnd(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error>
     })
 }
 
-pub(super) fn hfma(word: Word, guard: Guard) -> Result<Inst, Error> {
-    Ok(Inst::Alu {
-        dest: Dest::Reg(word.bits(16, 8) as u8),
-        op: Alu::HFma,
-        a: reg_or_ur(word, 24, false),
-        b: reg_or_ur(word, 32, false),
-        c: reg_or_ur(word, 64, false),
-        scale: 4,
-        sat: false,
-        guard,
-    })
-}
-
 pub(super) fn pack_f16(word: Word, guard: Guard, _mode: Error) -> Result<Inst, Error> {
     let merge = word.bits(78, 1) != 0;
     Ok(Inst::Alu {

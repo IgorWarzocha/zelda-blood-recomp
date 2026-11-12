@@ -13,23 +13,6 @@ impl Gen {
         Ok(self.module.ext(self.uint_ty, self.glsl, 58, &[pair]))
     }
 
-    pub(super) fn hfma(&mut self, a: Operand, b: Operand, c: Operand) -> Result<u32, Error> {
-        let a = self.operand(a, false)?;
-        let b = self.operand(b, false)?;
-        let c = self.operand(c, false)?;
-        let left = self.unpack(a);
-        let right = self.unpack(b);
-        let add = self.unpack(c);
-        let x = self
-            .module
-            .ext(self.float_ty, self.glsl, 50, &[left.0, right.0, add.0]);
-        let y = self
-            .module
-            .ext(self.float_ty, self.glsl, 50, &[left.1, right.1, add.1]);
-        let pair = self.module.with_id(80, self.vec2, &[x, y]);
-        Ok(self.module.ext(self.uint_ty, self.glsl, 58, &[pair]))
-    }
-
     pub(super) fn pack_f16(&mut self, a: Operand, b: Operand) -> Result<u32, Error> {
         let a = self.operand(a, false)?;
         let b = self.operand(b, false)?;

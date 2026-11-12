@@ -103,6 +103,11 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
             | 0x230
             | 0x430
             | 0x630
+            | 0x231
+            | 0x431
+            | 0x631
+            | 0x831
+            | 0xa31
             | 0x23c
             | 0x240
             | 0x840
@@ -284,7 +289,6 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
         0x309 | 0xd09 | 0x2bf => unary(word, Alu::Popc, guard),
         0x2be | 0x301 => unary(word, Alu::BitRev, guard),
         0x287 | 0x887 => usel(word, opcode, guard),
-        0x231 | 0x431 | 0x631 | 0x831 | 0xa31 => hfma(word, guard),
         0x83b => Ok(Inst::Local {
             store: false,
             data: word.bits(16, 8) as u8,
@@ -320,7 +324,6 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
             src: word.bits(24, 8) as u8,
             guard,
         }),
-        0x23c | 0x240 => hfma(word, guard),
         0xb97 => surface(word, false, guard),
         0xb9b => surface(word, true, guard),
         0x3c4 => redux(word, guard),
