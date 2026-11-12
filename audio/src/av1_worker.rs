@@ -1,9 +1,9 @@
 //! Bounded movie decode-ahead. The worker owns compressed bytes and decoder;
 //! guest slots/fences are still published by the caller after real completion.
 use crate::Error;
-use crate::av1_decode::{Engine as Decoder, PictureOut};
+use crate::av1_backend::Engine as Decoder;
+use crate::av1_decode::PictureOut;
 use crate::codec::Packet;
-use crate::picture::i420_to_nv12;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -31,7 +31,6 @@ struct State {
     error: Option<Error>,
     decoded: u64,
     decode_us: u128,
-    pack_us: u128,
     max_decode_us: u128,
     late_eos: bool,
 }
@@ -160,14 +159,13 @@ impl Engine {
             self.delivered += output.len() as u64;
             if self.delivered.is_power_of_two() {
                 eprintln!(
-                    "codec.av1 delivered={} decoded={} ready={} queued_packets={} consumer_wait_us={} decode_us={} pack_us={} max_decode_us={}",
+                    "codec.av1 delivered={} decoded={} ready={} queued_packets={} consumer_wait_us={} decode_surface_us={} max_decode_surface_us={} surface=completed-NV12",
                     self.delivered,
                     state.decoded,
                     state.output.len(),
                     state.input.len(),
                     self.waited_us,
                     state.decode_us,
-                    state.pack_us,
                     state.max_decode_us
                 );
             }
@@ -240,13 +238,10 @@ fn run(shared: &Shared, mut decoder: Decoder) -> Result<(), Error> {
             }
         }
         runnable = count == 1 || !packets.is_empty();
-        let started = Instant::now();
-        let pictures: Vec<_> = decoded.into_iter().map(pack).collect();
-        let pack_us = started.elapsed().as_micros();
+        let pictures: Vec<_> = decoded.into_iter().map(publish).collect();
         let mut state = shared.state.lock().map_err(poisoned)?;
         if state.epoch == epoch {
             state.decode_us += decode_us;
-            state.pack_us += pack_us;
             state.max_decode_us = state.max_decode_us.max(decode_us);
             state.decoded += count as u64;
             state.output.extend(pictures);
@@ -265,11 +260,11 @@ fn run(shared: &Shared, mut decoder: Decoder) -> Result<(), Error> {
     }
 }
 
-fn pack(frame: PictureOut) -> Picture {
+fn publish(frame: PictureOut) -> Picture {
     Picture {
         width: frame.image.width,
         height: frame.image.height,
-        nv12: i420_to_nv12(&frame.image),
+        nv12: frame.image.nv12,
         pts: frame.pts,
         end: frame.end,
     }

@@ -1,0 +1,4 @@
+- Device/session/parser machinery derives from Echora; preserve `audio/vendor/echora/NOTICE` and `LICENSE` on redistribution. References remain read-only; our imported code is owned here.
+- Decode and transfer use different queue families. The binary semaphore chains device-memory visibility across both directions; fence waits only protect host mappings and command/bitstream reuse. Keep DPB images concurrently shared when the families differ.
+- Read each shown DPB surface before feeding another temporal unit that can reuse it. Only owned, completed NV12 bytes cross to guest slots; never substitute a native image handle for CPU-visible guest planes.
+- Validate this path in the parent's real movie/menu/forest run with `ZELDA_AV1_DECODER=vulkan`; a scoped audio build checks compilation, not native decode, PTS/audio pacing or rendered pixels.

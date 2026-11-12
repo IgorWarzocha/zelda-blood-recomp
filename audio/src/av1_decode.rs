@@ -1,4 +1,4 @@
-//! AV1 packets to I420 through dav1d. Pictures are published by the existing
+//! AV1 packets directly to guest-layout NV12 through dav1d. Published by the existing
 //! codec slot path. dav1d selects SIMD for the host CPU; this file sets only
 //! bounded frame concurrency. Guest fences are published only after the real
 //! display-order picture completes, not after accepting its compressed input.
@@ -10,7 +10,6 @@ use std::ffi::{c_int, c_void};
 
 use crate::Error;
 use crate::codec::Packet;
-use crate::picture::I420;
 
 const EAGAIN: c_int = -11;
 const I420_LAYOUT: c_int = 1;
@@ -64,13 +63,19 @@ unsafe extern "C" {
 }
 
 pub struct PictureOut {
-    pub image: I420,
+    pub image: Surface,
     pub pts: i64,
     pub end: bool,
 }
 
+pub(crate) struct Surface {
+    pub width: u16,
+    pub height: u16,
+    pub nv12: Vec<u8>,
+}
+
 struct Held {
-    image: I420,
+    image: Surface,
     pts: i64,
 }
 
@@ -250,7 +255,7 @@ impl Engine {
         Ok(false)
     }
 
-    fn recv(&mut self) -> Result<Option<(I420, i64)>, Error> {
+    fn recv(&mut self) -> Result<Option<(Surface, i64)>, Error> {
         let mut picture = zero_picture();
         let err = unsafe { dav1d_get_picture(self.ctx, &mut picture) };
         if err == EAGAIN {
@@ -287,7 +292,7 @@ impl std::fmt::Debug for Engine {
     }
 }
 
-fn copy_picture(picture: &Dav1dPicture) -> Result<(I420, i64), Error> {
+fn copy_picture(picture: &Dav1dPicture) -> Result<(Surface, i64), Error> {
     if picture.layout != I420_LAYOUT
         || picture.depth != 8
         || picture.width <= 0
@@ -301,28 +306,42 @@ fn copy_picture(picture: &Dav1dPicture) -> Result<(I420, i64), Error> {
     let height = picture.height as usize;
     let cw = (width + 1) / 2;
     let ch = (height + 1) / 2;
-    let image = I420 {
+    for (index, columns) in [(0, width), (1, cw), (2, cw)] {
+        let stride = picture.stride[usize::from(index != 0)];
+        if picture.data[index].is_null() || stride == 0 || stride.unsigned_abs() < columns {
+            return Err(Error::Rejected("codec: unsupported AV1 picture"));
+        }
+    }
+    let mut nv12 = vec![0u8; width * height + 2 * cw * ch];
+    // dav1d retains its native reference surfaces. Materialize only the guest
+    // layout, while the returned picture reference still owns all three planes.
+    for row in 0..height {
+        let source = unsafe {
+            std::slice::from_raw_parts(
+                picture.data[0].offset(picture.stride[0] * row as isize),
+                width,
+            )
+        };
+        nv12[row * width..(row + 1) * width].copy_from_slice(source);
+    }
+    for row in 0..ch {
+        let u = unsafe {
+            std::slice::from_raw_parts(picture.data[1].offset(picture.stride[1] * row as isize), cw)
+        };
+        let v = unsafe {
+            std::slice::from_raw_parts(picture.data[2].offset(picture.stride[1] * row as isize), cw)
+        };
+        let output = &mut nv12[width * height + row * 2 * cw..][..2 * cw];
+        for (pair, (&u, &v)) in output.chunks_exact_mut(2).zip(u.iter().zip(v)) {
+            pair.copy_from_slice(&[u, v]);
+        }
+    }
+    let image = Surface {
         width: picture.width as u16,
         height: picture.height as u16,
-        y: plane(picture.data[0], picture.stride[0], width, height)?,
-        u: plane(picture.data[1], picture.stride[1], cw, ch)?,
-        v: plane(picture.data[2], picture.stride[1], cw, ch)?,
-        y_stride: width,
-        c_stride: cw,
+        nv12,
     };
     Ok((image, picture.timestamp))
-}
-
-fn plane(data: *const u8, stride: isize, width: usize, height: usize) -> Result<Vec<u8>, Error> {
-    if data.is_null() || stride == 0 || stride.unsigned_abs() < width {
-        return Err(Error::Rejected("codec: unsupported AV1 picture"));
-    }
-    let mut out = vec![0u8; width * height];
-    for row in 0..height {
-        let src = unsafe { std::slice::from_raw_parts(data.offset(stride * row as isize), width) };
-        out[row * width..row * width + width].copy_from_slice(src);
-    }
-    Ok(out)
 }
 
 fn zero_data() -> Dav1dData {
