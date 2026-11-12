@@ -46,7 +46,7 @@ impl VisibilityWork {
             }
             Scope::CpuRanges(ranges) => self
                 .runtime
-                .materialize_native_buffer_visibility()
+                .materialize_native_buffer_visibility(ranges)
                 .and_then(|_| {
                     ranges.iter().try_for_each(|&(address, size)| {
                         self.runtime.materialize_cpu_textures(address, size)

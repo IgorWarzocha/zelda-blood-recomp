@@ -38,6 +38,8 @@ struct Summary {
 
 struct Capture {
     started: Instant,
+    first_present: OnceLock<Instant>,
+    after_present: bool,
     after: Duration,
     duration: Duration,
     enabled: bool,
@@ -50,11 +52,21 @@ struct Capture {
 static CAPTURE: OnceLock<Capture> = OnceLock::new();
 
 impl Capture {
+    fn elapsed(&self) -> Option<Duration> {
+        Some(if self.after_present {
+            self.first_present.get()?.elapsed()
+        } else {
+            self.started.elapsed()
+        })
+    }
+
     fn active(&self) -> bool {
         if !self.enabled || self.closed.load(Ordering::Relaxed) {
             return false;
         }
-        let elapsed = self.started.elapsed();
+        let Some(elapsed) = self.elapsed() else {
+            return false;
+        };
         if elapsed.saturating_sub(self.after) >= self.duration {
             self.closed.store(true, Ordering::Relaxed);
             return false;
@@ -66,6 +78,8 @@ impl Capture {
 pub(super) fn initialize() {
     CAPTURE.get_or_init(|| {
         let mut enabled = std::env::var("ZELDA_REPLAY_PHASE_PROFILE").as_deref() == Ok("1");
+        let after_present =
+            std::env::var("ZELDA_REPLAY_PHASE_AFTER_PRESENT").as_deref() == Ok("1");
         let after_ms = match std::env::var_os("ZELDA_REPLAY_PHASE_AFTER_MS") {
             None => 0,
             Some(value) => match value.to_str().and_then(|v| v.parse::<u64>().ok()) {
@@ -89,10 +103,13 @@ pub(super) fn initialize() {
             },
         };
         if enabled {
-            eprintln!("nvn.replay_cpu armed after_ms={after_ms} duration_ms={duration_ms} epoch=native-renderer-open windows_per_kind={LIMIT} window_ms={WINDOW_MS} min_us={MIN_US} selection=peak_per_kind_window native_and_image_consumer_summary=all_calls emit=next_window host_wall_includes_waits=true nested_not_additive=true");
+            let epoch = if after_present { "first-displayed-present" } else { "native-renderer-open" };
+            eprintln!("nvn.replay_cpu armed after_ms={after_ms} duration_ms={duration_ms} epoch={epoch} windows_per_kind={LIMIT} window_ms={WINDOW_MS} min_us={MIN_US} selection=peak_per_kind_window native_and_image_consumer_summary=all_calls emit=next_window host_wall_includes_waits=true nested_not_additive=true");
         }
         Capture {
             started: Instant::now(),
+            first_present: OnceLock::new(),
+            after_present,
             after: Duration::from_millis(after_ms),
             duration: Duration::from_millis(duration_ms),
             enabled,
@@ -177,12 +194,16 @@ impl Drop for Span {
                 | "cpu-input-capture"
                 | "cpu-input-renewal-source"
                 | "buffer-publication"
+                | "buffer-prologue"
         );
         if total_us < MIN_US && !aggregate {
             return;
         }
         self.advance("end");
-        let elapsed_ms = capture.started.elapsed().as_millis();
+        let Some(elapsed) = capture.elapsed() else {
+            return;
+        };
+        let elapsed_ms = elapsed.as_millis();
         let window = (elapsed_ms - capture.after.as_millis()) / WINDOW_MS;
         let wall_ns = SystemTime::now()
             .duration_since(UNIX_EPOCH)

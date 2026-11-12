@@ -6,6 +6,7 @@ mod registry;
 pub(super) use registry::Registry;
 mod shadow;
 mod storage;
+mod visibility;
 mod writeback;
 use shadow::Shadow;
 pub(in crate::native) use writeback::{BufferWriteback, RecordedBufferWriteback};
@@ -76,7 +77,6 @@ impl Executor {
         include_device_only: bool,
     ) -> Result<(), Error> {
         let mut pending = Vec::new();
-        let mut canonical = Vec::new();
         for pool in self.pools.values() {
             let dirty = pool.shadow.dirty_ranges()?;
             let ranges = if !include_device_only
@@ -106,38 +106,10 @@ impl Executor {
                 dirty
             };
             for range in ranges {
-                if pool.shadow.canonical {
-                    canonical.push((pool.id, pool.shadow.clone(), range));
-                    continue;
-                }
-                // Each immutable allocation is bounded; large releases use
-                // several copies before any later writing body can be admitted.
-                let mut lo = range.start;
-                while lo < range.end {
-                    let hi = range.end.min(lo.saturating_add(32 * 1024 * 1024));
-                    pending.push((pool.id, pool.shadow.clone(), lo..hi));
-                    lo = hi;
-                }
+                pending.push((pool.id, pool.shadow.clone(), range));
             }
         }
-        if !canonical.is_empty() {
-            self.record_canonical_buffer_release(canonical)?;
-        }
-        let mut batch = Vec::new();
-        let mut bytes = 0u64;
-        for item in pending {
-            let size = item.2.len() as u64;
-            if bytes + size > 32 * 1024 * 1024 && !batch.is_empty() {
-                self.record_buffer_snapshot(std::mem::take(&mut batch), bytes)?;
-                bytes = 0;
-            }
-            bytes += size;
-            batch.push(item);
-        }
-        if !batch.is_empty() {
-            self.record_buffer_snapshot(batch, bytes)?;
-        }
-        Ok(())
+        self.record_buffer_publications(pending)
     }
 
     fn record_buffer_snapshot(

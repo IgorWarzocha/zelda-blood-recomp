@@ -49,14 +49,6 @@ impl RecordedBufferWriteback {
     }
 }
 impl BufferWriteback {
-    /// Synchronous canonical consumers use the same bounded publication path.
-    pub(in crate::native) fn apply(
-        &self,
-        runtime: &Runtime,
-        completed: &vk::Completed,
-    ) -> Result<(), Error> {
-        Self::apply_completed_prefix(std::slice::from_ref(self), runtime, completed)
-    }
     pub(in crate::native) fn retained_bytes(&self) -> u64 {
         self.bytes
     }

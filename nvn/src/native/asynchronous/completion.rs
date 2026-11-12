@@ -227,6 +227,7 @@ impl Runtime {
             .submitted_bytes
             .saturating_sub(submitted.retained_bytes);
         if let Some(job) = submitted.job {
+            self.asynchronous.native_submitted.remove(&job.ticket);
             if let Kind::Commands { sequence, .. } = job.kind {
                 self.commit_recording_progress(sequence);
             }

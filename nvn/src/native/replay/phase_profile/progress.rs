@@ -43,7 +43,9 @@ fn observe(update: impl FnOnce(&mut Chronology, u128)) {
     if let Some(capture) = CAPTURE.get().filter(|c| c.active())
         && let Ok(mut chronology) = capture.chronology.try_lock()
     {
-        update(&mut chronology, capture.started.elapsed().as_millis());
+        if let Some(elapsed) = capture.elapsed() {
+            update(&mut chronology, elapsed.as_millis());
+        }
     }
 }
 
@@ -71,6 +73,12 @@ pub(in crate::native) fn observe_signal(
     observe(|state, ms| state.signal = Some((signal, epoch, ticket, ms)));
 }
 pub(in crate::native) fn observe_present(window: u64, frame: u64, serial: u64, displayed: bool) {
+    if displayed
+        && let Some(capture) = CAPTURE.get()
+        && capture.after_present
+    {
+        capture.first_present.get_or_init(Instant::now);
+    }
     observe(|state, ms| {
         state.present = Some((window, frame, serial, displayed, ms));
         let count = &mut state.present_outcomes[usize::from(displayed)];
@@ -84,7 +92,7 @@ pub(in crate::native) fn snapshot_due() -> Option<Probe> {
     if state.emitted >= LIMIT {
         return None;
     }
-    let elapsed_ms = capture.started.elapsed().as_millis();
+    let elapsed_ms = capture.elapsed()?.as_millis();
     let window = (elapsed_ms - capture.after.as_millis()) / WINDOW_MS;
     if state.window == Some(window) {
         return None;

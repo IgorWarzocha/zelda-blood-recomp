@@ -138,10 +138,25 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
     ) -> Result<(), Error> {
-        // Visibility loans advance a global canonical epoch frontier. Retain
-        // the buffer-prefix contract until interval completion owns it; only
-        // image materialization is narrowed to the named range here.
+        // Unguarded CPU access and lifecycle releases cannot leave mutable
+        // native guest backing behind a deferred buffer owner.
         self.snapshot_buffer_writes(true)?;
+        if self.recorded_buffer_writebacks.is_empty() && self.buffer_writebacks.is_empty() {
+            return Ok(());
+        }
+        self.complete_recorded_prefix(runtime)
+    }
+
+    pub(in crate::native) fn publish_cpu_buffer_ranges(
+        &mut self,
+        runtime: &Runtime,
+        ranges: &[(u64, u64)],
+    ) -> Result<(), Error> {
+        if !runtime.native_gpu_guard_active() {
+            return self.publish_buffer_prefix(runtime);
+        }
+        self.pools.ensure_healthy(runtime)?;
+        self.snapshot_buffer_cpu_ranges(ranges)?;
         if self.recorded_buffer_writebacks.is_empty() && self.buffer_writebacks.is_empty() {
             return Ok(());
         }
@@ -153,9 +168,11 @@ impl Executor {
         if let Some(token) = self.gpu.submitted() {
             let completed = self.gpu.wait_submitted(token).map_err(Error::Renderer)?;
             self.validate_storage_faults(runtime, &completed)?;
-            for write in &self.buffer_writebacks {
-                write.apply(runtime, &completed)?;
-            }
+            super::pools::BufferWriteback::apply_completed_prefix(
+                &self.buffer_writebacks,
+                runtime,
+                &completed,
+            )?;
             for image in &self.image_writebacks {
                 image.apply(runtime, &completed)?;
             }
@@ -173,9 +190,12 @@ impl Executor {
 }
 
 impl Runtime {
-    pub(in crate::native) fn materialize_native_buffer_visibility(&mut self) -> Result<(), Error> {
+    pub(in crate::native) fn materialize_native_buffer_visibility(
+        &mut self,
+        ranges: &[(u64, u64)],
+    ) -> Result<(), Error> {
         let mut renderer = self.renderer.take().ok_or(Error::Argument)?;
-        let result = renderer.publish_buffer_prefix(self);
+        let result = renderer.publish_cpu_buffer_ranges(self, ranges);
         self.renderer = Some(renderer);
         result
     }

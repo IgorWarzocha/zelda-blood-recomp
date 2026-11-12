@@ -196,8 +196,9 @@ impl Runtime {
         Ok(true)
     }
 
-    /// A sealed canonical prefix publishes every preceding CPU-visible owner,
-    /// including resident dirtiness retained across internal hardware receipts.
+    /// Retire checked epoch operations, not native CPU page guards. Guarded
+    /// resident bytes can outlive this frontier; their actual CPU consumer
+    /// must still publish every overlapping owner before releasing its PTE.
     pub(super) fn complete_pending_writes_through(&self, epoch: ReplayEpoch) -> Result<(), Error> {
         let mut writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;

@@ -4,6 +4,11 @@ use std::ops::Range;
 
 impl Shadow {
     fn prepare_inner(&self, state: &mut State) -> Result<Vec<vk::BufferUpload>, Error> {
+        let mut timing = crate::native::replay::phase_profile::Span::begin(
+            "buffer-prologue",
+            "owned-page-selection",
+        );
+        timing.resource(self.span.serial, self.span.size);
         if self.canonical {
             // Queue submission publishes host writes to these coherent imported
             // pages. No snapshots, watch harvesting or RAM-to-itself uploads.
@@ -31,14 +36,38 @@ impl Shadow {
         }
         pages.sort_unstable_by_key(|p| p.start);
         pages.dedup_by_key(|p| p.start);
-        let mut blocked: Vec<_> = state
+        let mut owned: Vec<_> = state
             .writers
             .iter()
             .filter(|w| w.submitted)
             .map(|w| w.range.clone())
             .collect();
+        union(&mut owned);
+        let mut owned_at = 0;
+        let mut skipped = 0;
+        pages.retain(|range| {
+            while owned_at < owned.len() && owned[owned_at].end <= range.start {
+                owned_at += 1;
+            }
+            let fully_owned = owned
+                .get(owned_at)
+                .is_some_and(|owner| owner.start <= range.start && range.end <= owner.end)
+                && state.pages.get(&range.start).is_some_and(|baseline| {
+                    baseline.ownership_proof.is_some() && baseline.canonical.len() == range.len()
+                });
+            if fully_owned {
+                skipped += range.len();
+            }
+            !fully_owned
+        });
+        report_owned_pages(skipped);
+        // Fully owned pages consume no CPU bytes in this prologue. Keep their
+        // ORIGINAL ownership proof: publication still detects illegal native
+        // stores, including ABA. Queued CPU copies retain their own seeds.
+        let mut blocked = owned;
         blocked.extend(std::mem::take(&mut state.gpu_inputs));
         union(&mut blocked);
+        timing.advance("CPU-page-observation");
         let mut observation = ::memory::CpuWriteObservation::default();
         if let BackingLease::Guest { memory, base, .. } = &self.backing {
             let mut coverage = pages.clone();
@@ -56,6 +85,7 @@ impl Shadow {
                     .map_err(|_| Error::Argument)?;
             }
         }
+        timing.advance("CPU-page-read-and-upload-diff");
         for range in pages {
             let mut next_proof = None;
             if let BackingLease::Guest { memory, base, .. } = &self.backing {
@@ -113,6 +143,7 @@ impl Shadow {
                 copy_changed(baseline, &current, range.start, part, &mut uploads);
             }
         }
+        timing.advance("input-baselines-and-ownership");
         self.prepare_unclaimed_inputs(state)?;
         if matches!(self.backing, BackingLease::Guest { .. }) {
             for writer in state.writers.iter().filter(|writer| !writer.submitted) {
@@ -179,6 +210,23 @@ fn append_upload(uploads: &mut Vec<vk::BufferUpload>, offset: u64, bytes: &[u8])
             offset,
             bytes: bytes.to_vec(),
         });
+    }
+}
+
+fn report_owned_pages(bytes: usize) {
+    if bytes == 0 {
+        return;
+    }
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    static BYTES: AtomicU64 = AtomicU64::new(0);
+    BYTES.fetch_add(bytes as u64, Relaxed);
+    let calls = CALLS.fetch_add(1, Relaxed) + 1;
+    if calls.is_power_of_two() {
+        eprintln!(
+            "nvn: GPU-owned buffer prologues={calls} cpu_observation_bytes_avoided={}; fully covered submitted pages keep original CPU conflict proofs, no CPU input consumed",
+            BYTES.load(Relaxed),
+        );
     }
 }
 

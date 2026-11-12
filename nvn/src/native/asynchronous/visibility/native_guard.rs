@@ -61,13 +61,15 @@ impl Runtime {
                 guards.push((guard.clone(), page, generation));
             }
         }
-        Ok((
-            pages
-                .into_iter()
-                .map(|p| (p, ::memory::PAGE_SIZE))
-                .collect(),
-            guards,
-        ))
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
+        for page in pages {
+            if let Some(last) = ranges.last_mut().filter(|last| last.0 + last.1 == page) {
+                last.1 += ::memory::PAGE_SIZE;
+            } else {
+                ranges.push((page, ::memory::PAGE_SIZE));
+            }
+        }
+        Ok((ranges, guards))
     }
 
     pub fn take_native_gpu_visibility_work(

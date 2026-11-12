@@ -106,14 +106,13 @@ impl Runtime {
                 let done = fenced != 0 && self.ticket_done(ticket);
                 if name == "nvnQueueWaitSync" {
                     self.device_modes(x[0])?;
-                    if fenced != 0 && !done {
-                        return Ok(Outcome::Wait {
-                            ticket,
-                            timeout_ns: u64::MAX,
-                            success: 1,
-                        });
+                    if fenced != 0 {
+                        // A GPU queue wait must not park its submitting CPU.
+                        // The real barrier owns a new tail ticket, so a later
+                        // fence still waits for this producer and queue order.
+                        self.enqueue_queue_wait(x[0], ticket)?;
                     }
-                    cpu.x[0] = u64::from(done);
+                    cpu.x[0] = u64::from(fenced != 0);
                     return Ok(Outcome::Done);
                 }
                 if !done && fenced != 0 && x[1] != 0 {

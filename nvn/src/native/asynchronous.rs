@@ -43,6 +43,7 @@ pub(super) struct Scheduler {
     issued: u64,
     frontier: u64,
     done: BTreeSet<u64>,
+    native_submitted: BTreeSet<u64>,
     queues: HashMap<u64, VecDeque<Job>>,
     last: HashMap<u64, u64>,
     preparing: HashMap<u64, prepare::Preparation>,
@@ -95,6 +96,22 @@ enum Kind {
 impl Runtime {
     pub fn ticket_done(&self, ticket: u64) -> bool {
         ticket <= self.asynchronous.frontier || self.asynchronous.done.contains(&ticket)
+    }
+    fn gpu_dependency_submitted(&self, ticket: u64) -> bool {
+        self.ticket_done(ticket) || self.asynchronous.native_submitted.contains(&ticket)
+    }
+    pub(super) fn enqueue_queue_wait(&mut self, queue: u64, ticket: u64) -> Result<(), Error> {
+        let sequence = self.recordings.issue_owned();
+        self.issue(
+            queue,
+            Kind::Commands {
+                sequence,
+                commands: Default::default(),
+                waits: vec![ticket],
+            },
+            Default::default(),
+        )?;
+        Ok(())
     }
     pub fn last_ticket(&self, queue: u64) -> u64 {
         self.asynchronous.last.get(&queue).copied().unwrap_or(0)
@@ -223,7 +240,8 @@ impl Runtime {
                 .iter()
                 .filter(|s| s.present)
                 .count();
-        Ok(presents > 1 && (self.completion_pending() || self.any_ready()?))
+        Ok(presents >= vk::MAX_PRESENTS_IN_FLIGHT
+            && (self.completion_pending() || self.any_ready()?))
     }
     pub fn cancel_replay(&mut self) {
         assert!(

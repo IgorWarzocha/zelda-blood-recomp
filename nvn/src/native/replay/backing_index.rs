@@ -103,6 +103,13 @@ impl BackingIndex {
     pub(super) fn iter(&self) -> impl Iterator<Item = &u64> {
         self.owners.keys()
     }
+    pub(super) fn overlapping_cpu(&self, ranges: &[(u64, u64)]) -> Vec<u64> {
+        let mut owners = HashSet::new();
+        for &(address, size) in ranges {
+            self.cpu.query(address, size, &mut owners);
+        }
+        owners.into_iter().collect()
+    }
     pub(super) fn overlapping(&self, spans: &[Span]) -> Vec<u64> {
         let mut owners = HashSet::new();
         for span in spans {

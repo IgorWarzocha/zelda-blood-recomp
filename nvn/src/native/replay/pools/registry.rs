@@ -61,6 +61,12 @@ impl Registry {
             .into_iter()
             .map(|serial| &self.pools[&serial])
     }
+    pub(super) fn overlapping_cpu(&self, ranges: &[(u64, u64)]) -> impl Iterator<Item = &Pool> {
+        self.backings
+            .overlapping_cpu(ranges)
+            .into_iter()
+            .map(|serial| &self.pools[&serial])
+    }
     pub(in crate::native::replay) fn pending_epoch(
         &self,
         spans: &[Span],

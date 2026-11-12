@@ -228,6 +228,7 @@ impl Runtime {
                 .unwrap()
                 .pop_front()
                 .unwrap();
+            self.observe_gpu_wait_admission(&job);
             self.asynchronous.next_replay_epoch = epoch.0;
             self.asynchronous.in_flight = Some(epoch);
             self.asynchronous.in_flight_present = matches!(job.kind, Kind::Present(_));
@@ -304,6 +305,11 @@ impl Runtime {
             .submitted_bytes
             .saturating_add(retained_bytes);
         let complete = matches!(progress, ReplayProgress::Complete);
+        if complete {
+            // execute() has already flushed the ENTIRE job successfully.
+            // This fact permits native queue ordering, not a ready guest fence.
+            self.asynchronous.native_submitted.insert(job.ticket);
+        }
         let present = complete && matches!(job.kind, Kind::Present(_));
         let yielded = matches!(progress, ReplayProgress::Yielded);
         let source_ticket = job.ticket;
