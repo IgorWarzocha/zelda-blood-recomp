@@ -1,0 +1,67 @@
+//! Exact pending canonical ownership, indexed without discarding epoch history.
+mod tree;
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(super) struct Intervals {
+    epochs: BTreeMap<u64, Vec<(u64, u64)>>,
+    tree: tree::Tree,
+}
+
+impl Intervals {
+    pub(super) fn begin(&mut self, epoch: u64) {
+        self.epochs.entry(epoch).or_default();
+    }
+
+    pub(super) fn insert(&mut self, epoch: u64, start: u64, end: u64) {
+        if start == end {
+            return;
+        }
+        let ranges = self.epochs.entry(epoch).or_default();
+        let first = ranges.partition_point(|&(_, hi)| hi < start);
+        let mut last = first;
+        let mut lo = start;
+        let mut hi = end;
+        while let Some(&(a, b)) = ranges.get(last) {
+            if a > hi {
+                break;
+            }
+            lo = lo.min(a);
+            hi = hi.max(b);
+            last += 1;
+        }
+        for &(old, _) in &ranges[first..last] {
+            self.tree.remove(old, epoch);
+        }
+        ranges.splice(first..last, [(lo, hi)]);
+        self.tree.insert(lo, hi, epoch);
+    }
+
+    pub(super) fn latest(
+        &self,
+        ranges: impl IntoIterator<Item = (u64, u64)>,
+        excluded: Option<u64>,
+    ) -> Option<u64> {
+        self.tree.latest(ranges, excluded)
+    }
+
+    pub(super) fn has_other_epoch(&self, excluded: Option<u64>) -> bool {
+        self.epochs.len()
+            > usize::from(excluded.is_some_and(|epoch| self.epochs.contains_key(&epoch)))
+    }
+
+    pub(super) fn release_through(&mut self, completed: u64) {
+        // Only the canonical completion owner removes epochs, including empty
+        // reservations. Recording/submission alone never retires ownership.
+        while self
+            .epochs
+            .first_key_value()
+            .is_some_and(|(&epoch, _)| epoch <= completed)
+        {
+            let (epoch, ranges) = self.epochs.pop_first().unwrap();
+            for (start, _) in ranges {
+                self.tree.remove(start, epoch);
+            }
+        }
+    }
+}

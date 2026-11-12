@@ -2,6 +2,7 @@
 //! recording loan publishes destinations before GPU use; independent physical
 //! and canonical completion releases only that epoch's ownership.
 mod cpu;
+mod intervals;
 mod publication;
 
 use super::*;
@@ -44,7 +45,7 @@ pub(super) struct Writers {
     // Internal yielded prefixes can validate these before a later CPU release.
     fault_checks: std::collections::BTreeMap<u64, u64>,
     failure: Option<Error>,
-    intervals: std::collections::BTreeMap<u64, Vec<(u64, u64)>>,
+    intervals: intervals::Intervals,
     accesses: HashMap<u64, Access>,
     // Survives renderer loans and released epochs in the texture experiment.
     resident_textures: HashMap<u64, (u64, u64)>,
@@ -73,23 +74,7 @@ impl Writers {
     }
 
     fn insert(&mut self, epoch: ReplayEpoch, start: u64, end: u64) {
-        if start == end {
-            return;
-        }
-        let intervals = self.intervals.entry(epoch.0).or_default();
-        let first = intervals.partition_point(|&(_, hi)| hi < start);
-        let mut last = first;
-        let mut lo = start;
-        let mut hi = end;
-        while let Some(&(a, b)) = intervals.get(last) {
-            if a > hi {
-                break;
-            }
-            lo = lo.min(a);
-            hi = hi.max(b);
-            last += 1;
-        }
-        intervals.splice(first..last, [(lo, hi)]);
+        self.intervals.insert(epoch.0, start, end);
     }
 }
 
@@ -192,7 +177,7 @@ impl Runtime {
             return Ok(false);
         }
         writers.active = Some(epoch);
-        writers.intervals.entry(epoch.0).or_default();
+        writers.intervals.begin(epoch.0);
         for &(start, end) in intervals {
             writers.insert(epoch, start, end);
         }
@@ -212,7 +197,7 @@ impl Runtime {
                 "canonical release precedes GPU fault validation".into(),
             ));
         }
-        writers.intervals.retain(|&producer, _| producer > epoch.0);
+        writers.intervals.release_through(epoch.0);
         writers
             .counter_producers
             .retain(|(producer, _)| producer.0 > epoch.0);

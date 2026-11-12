@@ -183,14 +183,8 @@ impl CpuAccessReservations {
         state.healthy()?;
         let epoch = state
             .intervals
-            .iter()
-            .rev()
-            .find_map(|(&epoch, intervals)| {
-                ranges
-                    .iter()
-                    .any(|&cpu| intervals.iter().any(|&gpu| overlaps(cpu, gpu)))
-                    .then_some(ReplayEpoch(epoch))
-            });
+            .latest(ranges.iter().copied(), None)
+            .map(ReplayEpoch);
         let id = state.next_access.checked_add(1).ok_or(Error::Argument)?;
         state.next_access = id;
         state.accesses.insert(

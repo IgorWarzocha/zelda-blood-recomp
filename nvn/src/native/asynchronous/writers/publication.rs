@@ -68,19 +68,14 @@ impl Runtime {
         writers.healthy()?;
         Ok(writers
             .intervals
-            .iter()
-            .rev()
-            .find_map(|(&epoch, intervals)| {
-                (Some(ReplayEpoch(epoch)) != writers.active
-                    && spans.iter().any(|span| {
-                        span.cpu_address.is_some_and(|base| {
-                            intervals.iter().any(|&other| {
-                                overlaps((base, base.saturating_add(span.size)), other)
-                            })
-                        })
-                    }))
-                .then_some(ReplayEpoch(epoch))
-            }))
+            .latest(
+                spans.iter().filter_map(|span| {
+                    span.cpu_address
+                        .map(|base| (base, base.saturating_add(span.size)))
+                }),
+                writers.active.map(|epoch| epoch.0),
+            )
+            .map(ReplayEpoch))
     }
 
     pub(in crate::native) fn wait_previous_writers(&self, spans: &[Span]) -> Result<(), Error> {
@@ -100,14 +95,16 @@ impl Runtime {
         let mut writers = coordinator.lock()?;
         loop {
             writers.healthy()?;
-            let blocked = writers.intervals.iter().any(|(&epoch, intervals)| {
-                Some(ReplayEpoch(epoch)) != writers.active
-                    && ranges.is_none_or(|ranges| {
-                        ranges
-                            .iter()
-                            .any(|&cpu| intervals.iter().any(|&gpu| overlaps(cpu, gpu)))
-                    })
-            });
+            let excluded = writers.active.map(|epoch| epoch.0);
+            let blocked = ranges.map_or_else(
+                || writers.intervals.has_other_epoch(excluded),
+                |ranges| {
+                    writers
+                        .intervals
+                        .latest(ranges.iter().copied(), excluded)
+                        .is_some()
+                },
+            );
             if !blocked {
                 return Ok(());
             }
