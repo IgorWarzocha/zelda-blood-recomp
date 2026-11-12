@@ -298,6 +298,8 @@ pub enum ControlFlow {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RequiredFeatures {
     pub cooperative_matrix: bool,
+    /// Binary16 arithmetic with denorm preservation and round-to-nearest-even.
+    pub preserved_float16: bool,
     pub storage8: bool,
     pub storage16: bool,
     pub buffer_int64_atomics: bool,
@@ -426,6 +428,7 @@ pub struct Specialization {
     /// allocation. This never changes execution guards or resource admission.
     pub fault_capture: bool,
     /// Host-qualified F16 16x16x16 cooperative matrix, complete compute wave32.
+    /// Also qualifies denorm-preserving, nearest-even packed F16 arithmetic.
     pub cooperative_matrix: bool,
     pub images: Vec<ImageBinding>,
     pub samplers: Vec<SamplerBinding>,

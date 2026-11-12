@@ -22,7 +22,9 @@ impl Gen {
         site: u32,
         fault: bool,
     ) -> u32 {
-        let physical = if self.native.as_ref().unwrap().span_cache.is_some() {
+        let physical = if self.native.as_ref().unwrap().outlined_spans.is_some() {
+            self.native_outlined_span(guest, bytes, access)
+        } else if self.native.as_ref().unwrap().span_cache.is_some() {
             self.native_cached_span(guest, bytes, access)
         } else {
             self.native_search_span(guest, bytes, access)

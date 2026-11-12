@@ -22,7 +22,7 @@ mod images;
 use images::*;
 mod collectives;
 use collectives::*;
-pub(crate) use operands::{half_source, source};
+pub(crate) use operands::{HalfSource, half_source, source};
 
 pub(crate) fn decode(words: &[Word]) -> Result<Vec<Inst>, Error> {
     let mut insts = Vec::with_capacity(words.len());

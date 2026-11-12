@@ -35,6 +35,12 @@ impl Gen {
         }
         let left = self.operand(a.value, false)?;
         let right = self.operand(b.value, false)?;
+        if let Some(value) =
+            self.native_packed_half(&[(a, left), (b, right)], word.bits(77, 1) != 0)
+        {
+            self.write(destination, value, guard);
+            return Ok(());
+        }
         let mut values = Vec::new();
         for lane in 0..2 {
             let left = self.native_half_lane(left, a.swizzle, lane, a.absolute, a.negate);
@@ -80,19 +86,26 @@ impl Gen {
             let sign = self.uconst(0x8000);
             b_bits = self.module.with_id(198, self.uint_ty, &[swapped, sign]);
         }
-        let mut values = Vec::new();
-        for lane in 0..2 {
-            let a = self.native_half_lane(a_bits, a.swizzle, lane, a.absolute, a.negate);
-            let b = self.native_half_lane(b_bits, b.swizzle, lane, b.absolute, b.negate);
-            let c = self.native_half_lane(c_bits, c.swizzle, lane, c.absolute, c.negate);
-            let mut value = self.module.ext(self.float_ty, self.glsl, 50, &[a, b, c]);
-            if word.bits(77, 1) != 0 {
-                value = self.native_half_saturate(value);
+        let packed = if let Some(value) = self.native_packed_half(
+            &[(a, a_bits), (b, b_bits), (c, c_bits)],
+            word.bits(77, 1) != 0,
+        ) {
+            value
+        } else {
+            let mut values = Vec::new();
+            for lane in 0..2 {
+                let a = self.native_half_lane(a_bits, a.swizzle, lane, a.absolute, a.negate);
+                let b = self.native_half_lane(b_bits, b.swizzle, lane, b.absolute, b.negate);
+                let c = self.native_half_lane(c_bits, c.swizzle, lane, c.absolute, c.negate);
+                let mut value = self.module.ext(self.float_ty, self.glsl, 50, &[a, b, c]);
+                if word.bits(77, 1) != 0 {
+                    value = self.native_half_saturate(value);
+                }
+                values.push(value);
             }
-            values.push(value);
-        }
-        let pair = self.module.with_id(80, self.vec2, &values);
-        let packed = self.module.ext(self.uint_ty, self.glsl, 58, &[pair]);
+            let pair = self.module.with_id(80, self.vec2, &values);
+            self.module.ext(self.uint_ty, self.glsl, 58, &[pair])
+        };
         let value = if relu {
             // The trailing predicate enables ReLU; it is not a predicate output.
             // ReLU acts on rounded binary16 lanes, preserving NaNs as canonical NaNs.

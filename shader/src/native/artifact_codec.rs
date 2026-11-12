@@ -208,6 +208,7 @@ record!(ImageUse {
 });
 record!(RequiredFeatures {
     cooperative_matrix,
+    preserved_float16,
     storage8,
     storage16,
     buffer_int64_atomics,

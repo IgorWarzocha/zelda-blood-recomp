@@ -193,6 +193,7 @@ fn module_inner(
         code.native_return();
     }
     code.module.function_end();
+    code.native_outlined_spans_emit();
     let mut interface = Vec::new();
     interface.extend(code.inputs.values().copied());
     interface.extend(code.builtins.values().copied());
@@ -239,6 +240,7 @@ fn module_inner(
         code.module.execution_mode(function, 17, &guest.local_size);
     }
     code.native_mesh_modes(function);
+    code.native_packed_half_modes(function);
     code.native_vertex_modes(function);
     Ok((code.module.finish(), control_flow))
 }

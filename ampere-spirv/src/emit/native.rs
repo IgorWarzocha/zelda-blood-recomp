@@ -14,6 +14,8 @@ mod images;
 mod matrix;
 mod memory;
 mod mesh;
+mod outlined_spans;
+mod packed_half;
 mod root_snapshot;
 mod span_cache;
 mod spans;
@@ -38,11 +40,14 @@ pub(super) struct State {
     pub push64: u32,
     pub root: u32,
     root_snapshot: root_snapshot::Snapshot,
+    packed_half: bool,
+    packed_half_used: bool,
     pub lo: u32,
     pub hi: u32,
     pub resolved: u32,
     pub cb_result: u32,
     span_cache: Option<span_cache::Cache>,
+    outlined_spans: Option<outlined_spans::Lookup>,
     pub stage: usize,
     pub site: u32,
     pub instruction: Option<crate::instruction::Word>,
@@ -169,11 +174,14 @@ impl State {
             push64,
             root: 0,
             root_snapshot: root_snapshot::Snapshot::default(),
+            packed_half: spec.cooperative_matrix && guest.stage == Stage::Compute,
+            packed_half_used: false,
             lo: 0,
             hi: 0,
             resolved: 0,
             cb_result: 0,
             span_cache: span_cache::eligible(guest).then(span_cache::Cache::default),
+            outlined_spans: outlined_spans::declare(module, guest, uint, uint64),
             stage: guest.stage.native_index(),
             site: 0,
             instruction: None,

@@ -137,7 +137,13 @@ impl Module {
     }
 
     pub(crate) fn type_function(&mut self, result: u32) -> u32 {
-        self.ty(33, &[result])
+        self.type_function_params(result, &[])
+    }
+
+    pub(crate) fn type_function_params(&mut self, result: u32, parameters: &[u32]) -> u32 {
+        let mut fields = vec![result];
+        fields.extend_from_slice(parameters);
+        self.ty(33, &fields)
     }
 
     pub(crate) fn constant(&mut self, ty: u32, bits: u32) -> u32 {
@@ -175,7 +181,11 @@ impl Module {
     }
 
     pub(crate) fn function(&mut self, id: u32, result: u32, ty: u32) {
-        put(&mut self.code, 54, &[result, id, 0, ty]);
+        self.function_control(id, result, ty, 0);
+    }
+
+    pub(crate) fn function_control(&mut self, id: u32, result: u32, ty: u32, control: u32) {
+        put(&mut self.code, 54, &[result, id, control, ty]);
     }
 
     pub(crate) fn label(&mut self) -> u32 {
