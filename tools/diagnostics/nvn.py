@@ -68,7 +68,7 @@ def _evidence(out):
                     minimum_budget = latest_budget if minimum_budget is None else min(minimum_budget, latest_budget)
                     budget_changes += 1
                     budget_line = number
-            for counter in ("immutable texture captures", "texture source upload_checks"):
+            for counter in ("immutable texture captures", "texture source upload_checks", "dependency-keyed image/sampler plans"):
                 if counter in prefix:
                     source_counters[counter] = (number, prefix.strip()[:1024])
     result = []

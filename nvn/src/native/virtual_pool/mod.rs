@@ -80,6 +80,7 @@ pub(in crate::native) struct Pools {
     serial_objects: BTreeMap<u64, u64>,
     serial: u64,
     generation: u64,
+    mapping_changes: super::range_versions::Versions,
 }
 
 impl Pools {
@@ -87,6 +88,13 @@ impl Pools {
     /// the catalog write lock. Byte writes do not change mapping identity.
     pub(in crate::native) fn mapping_generation(&self) -> u64 {
         self.generation
+    }
+    pub(in crate::native) fn mapping_version(&self, ranges: &[(u64, u64)]) -> Result<u64, Error> {
+        ranges.iter().try_fold(0, |version, &(address, size)| {
+            self.mapping_changes
+                .version(address, size)
+                .map(|current| version.max(current))
+        })
     }
 }
 

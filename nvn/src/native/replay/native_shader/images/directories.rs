@@ -17,11 +17,11 @@ struct Key {
     count: u32,
     generation: u64,
     mapping: Vec<Mapping>,
+    definitions: u64,
 }
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Directories {
-    epoch: u64,
     entries: std::collections::HashMap<Key, Arc<Vec<(u32, Value)>>>,
 }
 
@@ -44,16 +44,13 @@ impl Directories {
         let spans = runtime.gpu_spans(pool.addr.value(), size)?;
         runtime.counter_span_dependency(&spans)?;
         dependencies.spans.extend_from_slice(&spans);
-        let epoch = runtime.descriptors.generation();
-        if self.epoch != epoch {
-            self.entries.clear();
-            self.epoch = epoch;
-        }
+        dependencies.mapping(pool.addr.value(), size);
         let generation = runtime.gpu_pool(pool.addr.value())?.generation;
         let key = Key {
             address: pool.addr.value(),
             count: pool.count,
             generation,
+            definitions: runtime.descriptor_ranges_version(&spans)?,
             mapping: spans
                 .iter()
                 .map(|span| Mapping {

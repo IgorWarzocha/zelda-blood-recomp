@@ -12,11 +12,12 @@ pub(in crate::native::replay::native_shader) struct Plan {
 }
 
 impl Plan {
-    pub(super) fn finish(&mut self) {
-        self.dependencies.normalize();
+    pub(super) fn finish(&mut self, runtime: &Runtime) -> Result<(), Error> {
+        self.dependencies.finish(runtime)?;
         // Membership is a construction concern. Immutable readers retain the
         // exact ordered entries and counts, not another copy of every handle.
         self.handles = Vec::new();
+        Ok(())
     }
 
     pub(super) fn add(

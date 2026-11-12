@@ -48,6 +48,28 @@ impl Registration {
 }
 
 impl Runtime {
+    /// Canonical slot coordinates match descriptor_key, including CPU aliases.
+    /// Deleted slots retain a mutation stamp in the owning definition catalog.
+    pub(super) fn descriptor_ranges_version(
+        &self,
+        spans: &[super::virtual_pool::Span],
+    ) -> Result<u64, Error> {
+        let ranges = spans
+            .iter()
+            .map(|span| {
+                let (domain, start) = span
+                    .cpu_address
+                    .map_or((span.serial, span.offset), |address| (0, address));
+                let end = start.checked_add(span.size).ok_or(Error::Argument)?;
+                if start % 32 != 0 || end % 32 != 0 {
+                    return Err(Error::Argument);
+                }
+                Ok((domain, start / 32, end / 32))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok(self.descriptors.range_version(&ranges))
+    }
+
     /// Build registered definitions from the caller's validated live mapping.
     /// Its canonical counter dependency must already cover these exact spans.
     pub(super) fn descriptor_directory_spans(

@@ -11,6 +11,7 @@ impl Mapped {
         runtime: &Runtime,
         serial: u64,
         texture: &crate::native::texture::Texture,
+        dependencies: &mut dependencies::Dependencies,
     ) -> Result<bool, Error> {
         if let Some(&mapped) = self.0.get(&serial) {
             return Ok(mapped);
@@ -18,6 +19,7 @@ impl Mapped {
         let size = crate::native::texture_layout::layout(&texture.desc)
             .map_err(|error| Error::Unsupported(format!("native image layout: {error:?}")))?
             .size;
+        dependencies.mapping(texture.storage, size);
         let mapped = match runtime.gpu_spans(texture.storage, size) {
             Ok(_) => true,
             Err(error) if unavailable_memory(&error) => false,

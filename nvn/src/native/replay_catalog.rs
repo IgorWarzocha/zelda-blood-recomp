@@ -3,10 +3,13 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::{Arc, RwLock};
+mod epochs;
+use epochs::TrackedKey;
 
 struct Definitions<K, V> {
     entries: HashMap<K, Arc<V>>,
     generation: u64,
+    mutations: epochs::Epochs,
 }
 
 impl<K, V> Definitions<K, V> {
@@ -29,10 +32,18 @@ impl<K, V> Default for Catalog<K, V> {
         Self(Arc::new(RwLock::new(Definitions {
             entries: HashMap::new(),
             generation: 0,
+            mutations: Default::default(),
         })))
     }
 }
-impl<K: Eq + Hash + Clone, V> Catalog<K, V> {
+impl<K: Eq + Hash + Clone + TrackedKey, V> Catalog<K, V> {
+    pub(super) fn range_version(&self, ranges: &[(u64, u64, u64)]) -> u64 {
+        self.0
+            .read()
+            .expect("NVN definition catalog poisoned")
+            .mutations
+            .version(ranges)
+    }
     /// Mutation and generation publication share the same lock, including
     /// removal. An external counter advanced before insertion cannot prove
     /// that a reader has seen the definition it announces.
@@ -60,20 +71,37 @@ impl<K: Eq + Hash + Clone, V> Catalog<K, V> {
     pub(super) fn insert(&mut self, key: K, value: V) {
         let mut definitions = self.0.write().expect("NVN definition catalog poisoned");
         definitions.changed();
+        let (domain, point) = key.location();
+        let generation = definitions.generation;
+        definitions.mutations.write(domain, point, generation);
         definitions.entries.insert(key, Arc::new(value));
     }
     pub(super) fn remove(&mut self, key: &K) {
         let mut definitions = self.0.write().expect("NVN definition catalog poisoned");
         if definitions.entries.remove(key).is_some() {
             definitions.changed();
+            let (domain, point) = key.location();
+            let generation = definitions.generation;
+            definitions.mutations.write(domain, point, generation);
         }
     }
     pub(super) fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
         let mut definitions = self.0.write().expect("NVN definition catalog poisoned");
         let before = definitions.entries.len();
-        definitions.entries.retain(|key, value| keep(key, value));
+        let mut removed = Vec::new();
+        definitions.entries.retain(|key, value| {
+            let retain = keep(key, value);
+            if !retain {
+                removed.push(key.location());
+            }
+            retain
+        });
         if definitions.entries.len() != before {
             definitions.changed();
+            let generation = definitions.generation;
+            for (domain, point) in removed {
+                definitions.mutations.write(domain, point, generation);
+            }
         }
     }
     pub(super) fn keys(&self) -> std::vec::IntoIter<K> {

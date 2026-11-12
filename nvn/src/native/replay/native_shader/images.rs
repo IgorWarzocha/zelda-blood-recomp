@@ -139,7 +139,12 @@ impl Executor {
                     continue;
                 };
                 if !usage.accepts_binding(&candidate)
-                    || !mapped_textures.available(runtime, attached.serial.value(), &texture)?
+                    || !mapped_textures.available(
+                        runtime,
+                        attached.serial.value(),
+                        &texture,
+                        &mut plan.dependencies,
+                    )?
                 {
                     continue;
                 }

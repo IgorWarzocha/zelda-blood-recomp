@@ -14,10 +14,10 @@ pub(super) struct Visibility {
     producers: HashMap<u64, crate::native::provenance::Writers>,
     // Current GPU mutation intervals per live physical backing. Disjoint
     // neighbours do not invalidate a source; this is not mutation history.
-    texture_sources: HashMap<u64, super::source_versions::Versions>,
+    texture_sources: HashMap<u64, crate::native::range_versions::Versions>,
     // Only physical canonical publication changes a CPU source baseline.
     // Recording GPU ownership must not erase CPU delta comparison history.
-    canonical_sources: HashMap<u64, super::source_versions::Versions>,
+    canonical_sources: HashMap<u64, crate::native::range_versions::Versions>,
     pub(super) active: Option<Packet>,
     cpu_epoch: u64,
     events: HashMap<u64, u64>,

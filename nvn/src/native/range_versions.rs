@@ -1,11 +1,16 @@
-//! Current GPU mutation versions for actual byte intervals, not whole pools or
-//! an ever-growing history. Unrelated pool neighbours do not invalidate sources.
+//! Current monotonic mutation versions for exact intervals, not global epochs
+//! or an ever-growing event history. Unrelated neighbours retain their proof.
 use super::Error;
 use std::collections::BTreeMap;
 #[derive(Default)]
-pub(super) struct Versions(BTreeMap<u64, (u64, u64)>);
+pub(in crate::native) struct Versions(BTreeMap<u64, (u64, u64)>);
 impl Versions {
-    pub(super) fn write(&mut self, start: u64, size: u64, version: u64) -> Result<(), Error> {
+    pub(in crate::native) fn write(
+        &mut self,
+        start: u64,
+        size: u64,
+        version: u64,
+    ) -> Result<(), Error> {
         let end = start.checked_add(size).ok_or(Error::Argument)?;
         if start == end {
             return Ok(());
@@ -31,7 +36,7 @@ impl Versions {
         self.0.insert(start, (end, version));
         Ok(())
     }
-    pub(super) fn version(&self, start: u64, size: u64) -> Result<u64, Error> {
+    pub(in crate::native) fn version(&self, start: u64, size: u64) -> Result<u64, Error> {
         let end = start.checked_add(size).ok_or(Error::Argument)?;
         if start == end {
             return Ok(0);

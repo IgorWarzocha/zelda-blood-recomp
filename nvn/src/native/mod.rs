@@ -24,6 +24,7 @@ mod program_load;
 mod provenance;
 mod query;
 mod queue;
+mod range_versions;
 mod record;
 mod record_arrays;
 mod record_counter;

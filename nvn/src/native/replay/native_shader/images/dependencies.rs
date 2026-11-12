@@ -6,9 +6,42 @@ use crate::native::virtual_pool::Span;
 pub(super) struct Dependencies {
     pub(super) spans: Vec<Span>,
     null_slot: Option<(u64, bool)>,
+    mappings: Vec<(u64, u64)>,
+    definition_version: u64,
+    mapping_version: u64,
+}
+
+pub(super) enum Changed {
+    Definitions,
+    Mappings,
 }
 
 impl Dependencies {
+    pub(super) fn mapping(&mut self, address: u64, size: u64) {
+        // Overflowing immutable texture geometry can never become mapped.
+        // Preserve its ordinary unavailable-candidate result without inventing
+        // a wrapping dependency interval.
+        if address.checked_add(size).is_some() {
+            self.mappings.push((address, size));
+        }
+    }
+    pub(super) fn changed(
+        &self,
+        runtime: &Runtime,
+        definitions: bool,
+        mappings: bool,
+    ) -> Result<Option<Changed>, Error> {
+        if definitions && runtime.descriptor_ranges_version(&self.spans)? != self.definition_version
+        {
+            return Ok(Some(Changed::Definitions));
+        }
+        if mappings
+            && runtime.pool_catalog()?.mapping_version(&self.mappings)? != self.mapping_version
+        {
+            return Ok(Some(Changed::Mappings));
+        }
+        Ok(None)
+    }
     pub(super) fn descriptor(
         &mut self,
         runtime: &Runtime,
@@ -16,6 +49,13 @@ impl Dependencies {
         id: u32,
     ) -> Result<Option<Value>, Error> {
         let (key, span) = runtime.descriptor_slot(pool, id)?;
+        self.mapping(
+            pool.addr
+                .value()
+                .checked_add(u64::from(id) * 32)
+                .ok_or(Error::Argument)?,
+            32,
+        );
         self.spans.push(span);
         Ok(runtime
             .descriptors
@@ -42,7 +82,7 @@ impl Dependencies {
         Ok(true)
     }
 
-    pub(super) fn normalize(&mut self) {
+    pub(super) fn finish(&mut self, runtime: &Runtime) -> Result<(), Error> {
         let cpu_base = |s: &Span| s.cpu_address.map(|a| i128::from(a) - i128::from(s.offset));
         self.spans
             .sort_unstable_by_key(|s| (s.serial, s.pool, s.storage_size, cpu_base(s), s.offset));
@@ -61,5 +101,20 @@ impl Dependencies {
             merged.push(span);
         }
         self.spans = merged;
+        self.mappings.sort_unstable();
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
+        for (address, size) in self.mappings.drain(..) {
+            if let Some((start, count)) = ranges.last_mut()
+                && address <= *start + *count
+            {
+                *count = (*count).max(address + size - *start);
+                continue;
+            }
+            ranges.push((address, size));
+        }
+        self.mappings = ranges;
+        self.definition_version = runtime.descriptor_ranges_version(&self.spans)?;
+        self.mapping_version = runtime.pool_catalog()?.mapping_version(&self.mappings)?;
+        Ok(())
     }
 }

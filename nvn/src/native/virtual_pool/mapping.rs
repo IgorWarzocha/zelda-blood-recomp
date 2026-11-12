@@ -98,6 +98,17 @@ impl Pools {
         let target = self.entries.get_mut(&object).unwrap();
         target.storage = Storage::Virtual(pages);
         target.info.generation = generation;
+        for request in requests {
+            self.mapping_changes.write(
+                target
+                    .info
+                    .base
+                    .checked_add(request.virtual_offset)
+                    .ok_or(Error::Argument)?,
+                request.size,
+                generation,
+            )?;
+        }
         self.generation = generation;
         Ok(())
     }

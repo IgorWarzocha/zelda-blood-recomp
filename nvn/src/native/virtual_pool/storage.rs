@@ -84,18 +84,23 @@ impl Pools {
         })
     }
 
-    pub(super) fn install(&mut self, object: u64, pool: Pool) {
-        self.remove_at(object, pool.info.generation);
+    pub(super) fn install(&mut self, object: u64, pool: Pool) -> Result<(), Error> {
+        self.remove_at(object, pool.info.generation)?;
+        self.mapping_changes
+            .write(pool.info.base, pool.info.size, pool.info.generation)?;
         self.serial = pool.info.serial;
         self.generation = pool.info.generation;
         self.entries.insert(object, pool);
         self.rebuild_indexes();
+        Ok(())
     }
 
-    pub(super) fn remove_at(&mut self, object: u64, generation: u64) {
+    pub(super) fn remove_at(&mut self, object: u64, generation: u64) -> Result<(), Error> {
         let Some(old) = self.entries.remove(&object) else {
-            return;
+            return Ok(());
         };
+        self.mapping_changes
+            .write(old.info.base, old.info.size, generation)?;
         // Retirement cannot leave a page attached to a new allocation at the
         // same object address. C vk_pool_fini likewise unmaps these aliases.
         for pool in self.entries.values_mut() {
@@ -104,11 +109,14 @@ impl Pools {
                 pages.retain(|_, page| page.serial != old.info.serial);
                 if before != pages.len() {
                     pool.info.generation = generation;
+                    self.mapping_changes
+                        .write(pool.info.base, pool.info.size, generation)?;
                 }
             }
         }
         self.generation = generation;
         self.rebuild_indexes();
+        Ok(())
     }
 
     fn rebuild_indexes(&mut self) {

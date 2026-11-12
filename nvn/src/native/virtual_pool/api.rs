@@ -67,7 +67,7 @@ impl Runtime {
                     bytes[40..48].copy_from_slice(&size.to_le_bytes());
                 }
                 self.write(object, &bytes)?;
-                self.pool_catalog_mut()?.install(object, pool);
+                self.pool_catalog_mut()?.install(object, pool)?;
                 self.objects
                     .insert(object, super::super::objects::Object::Pool);
                 result = Some(1);
@@ -90,7 +90,7 @@ impl Runtime {
                 bytes[8..16].copy_from_slice(&game_mem.to_le_bytes());
                 bytes[40..48].fill(0);
                 self.write(object, &bytes)?;
-                self.pool_catalog_mut()?.remove_at(object, generation);
+                self.pool_catalog_mut()?.remove_at(object, generation)?;
                 self.objects.remove(&object);
             }
             "nvnMemoryPoolMapVirtual" => {
