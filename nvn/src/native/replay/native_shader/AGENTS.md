@@ -3,6 +3,7 @@
 - Root arenas contain real per-bank BDAs, sorted guest-span and typed-image maps, and a unique immutable fault ticket. Register every physical use with Vulkan ownership and retain captures through actual completion.
 - Native texture and sampler directories are independent. Resolve constant-bank handles only from complete CPU-authoritative queued values; GPU-opaque words keep the real directory. Preserve source-word keys and executed miss faults.
 - Apply the compiler-owned `ImageUse::accepts_binding` before grouping or residency. Ineligible comparison/color alternatives must not allocate images; selecting one still faults through the same compiler rule.
+- Protect all eligible attachments of a prepared typed stage plan before resolving its first view. Incremental residency protection can evict later candidates of the same operation and thrash the entire directory; this does not authorize narrowing GPU-opaque executed handle alternatives.
 - Descriptor registrations retain definitions, not retired pool mappings. Validate exact backing before admitting typed alternatives; omit unavailable map entries without dummy images, resource destruction or bypassing executed miss faults.
 - TXQ has no TEX dimension operand. Admit its actual registered TIC type rather than filtering reserved instruction bits as a D1 declaration; the compiler validates query modes against that type.
 - Archive preparation covers source-independent compute only. Typed live graphics and dynamic roots still require actual binding facts; preparation counts are not rendering acceptance.

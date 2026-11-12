@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
+pub(super) mod workspace;
 
 fn observed(astc: bool, linear: bool, converted: bool, size: u64) {
     static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
@@ -44,9 +45,8 @@ impl Executor {
         if desc.samples > 1 {
             return self.upload_multisample_storage(serial, id, desc, geometry, info, bytes);
         }
-        // GPU detiling still stages the entire canonical allocation and an
-        // additional scratch image. A proven all-zero whole source needs
-        // neither transfer: issue an ordinary ordered native image clear.
+        // A proven all-zero whole source needs neither staging nor detiling:
+        // issue an ordinary ordered native image clear.
         if self.clear_zero_texture(serial, id, desc, geometry, info, astc, &bytes)? {
             let native = self.textures.get_mut(&serial).unwrap();
             self.texture_cache.canonical_bytes -= native.canonical_bytes;
@@ -55,7 +55,6 @@ impl Executor {
             shadow.lock().map_err(|_| Error::Argument)?.bytes = bytes;
             return Ok(());
         }
-        let mut transients = Vec::new();
         let result = (|| {
             // Decode the exact canonical snapshot used by the comparisons and
             // source proof below. Reading a live pool instead would defer its
@@ -65,26 +64,18 @@ impl Executor {
             // canonical consumer already materialized any earlier GPU writer;
             // stage those raw tiled bytes, not a second read of live backing.
             // Detiling, format conversion and ASTC decoding stay on the GPU.
-            let source = self.id()?;
-            self.gpu
-                .create_buffer(source, (geometry.size + 3) & !3)
-                .map_err(Error::Renderer)?;
-            transients.push(source);
-            self.gpu
-                .upload(source, 0, &bytes)
-                .map_err(Error::Renderer)?;
-            // One scratch allocation is reused across every mip, layer and
-            // aspect. Queue barriers protect it from earlier transfer reads.
+            // Queue barriers preserve every earlier detile and image-copy
+            // consumer while the shared buffers serve the next exact snapshot.
             let first = layout::level_geometry(&desc, 0, 0).map_err(texture_error)?;
             let capacity = u64::from(first.row_bytes)
                 * u64::from(first.rows)
                 * u64::from(first.slices)
                 * if info.expand_rgb { 2 } else { 1 };
-            let scratch = self.id()?;
+            let (source, scratch) =
+                self.texture_upload_workspace((geometry.size + 3) & !3, (capacity + 3) & !3)?;
             self.gpu
-                .create_buffer(scratch, (capacity + 3) & !3)
+                .upload(source, 0, &bytes)
                 .map_err(Error::Renderer)?;
-            transients.push(scratch);
             let mut canonical = shadow.lock().map_err(|_| Error::Argument)?;
             for layer in 0..geometry.layers {
                 for level in 0..desc.level_count() {
@@ -225,14 +216,6 @@ impl Executor {
             canonical.bytes = bytes;
             Ok(())
         })();
-        for buffer in transients {
-            // destroy_buffer defers recycling through physical completion,
-            // including an error after commands have already been recorded.
-            let retired = self.gpu.destroy_buffer(buffer).map_err(Error::Renderer);
-            if result.is_ok() {
-                retired?;
-            }
-        }
         result
     }
 
