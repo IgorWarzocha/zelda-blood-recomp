@@ -25,16 +25,24 @@ impl Executor {
                 .1
                 .checked_add(part.output.start)
                 .ok_or(Error::Argument)?;
-            let size = part.output.end - part.output.start;
             // An earlier identical copy in this body survives its common CPU
             // prologue. A new preparation or GPU writer invalidates that proof.
             if shadow.input_seeded_in_body(offset, &part)? {
                 continue;
             }
-            let source = self.queued_source_buffer(&part, transients)?;
-            self.gpu
-                .copy_buffer(source, 0, binding.0, offset, size)
-                .map_err(Error::Renderer)?;
+            for (relative, source, source_offset, bytes) in
+                self.queued_source_chunks(&part, transients)?
+            {
+                self.gpu
+                    .copy_buffer(
+                        source,
+                        source_offset,
+                        binding.0,
+                        offset.checked_add(relative).ok_or(Error::Argument)?,
+                        bytes,
+                    )
+                    .map_err(Error::Renderer)?;
+            }
             // Attach the baseline only AFTER the real copy records: source
             // preparation may submit an older prefix before this copy exists.
             // Vulkan's CPU publication prologue precedes these body copies,

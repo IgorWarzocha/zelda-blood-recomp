@@ -3,6 +3,7 @@ use super::{Error, Executor, Range, Runtime};
 use crate::native::asynchronous::CapturedInputPart;
 mod admission;
 mod cache;
+mod chunks;
 mod plan;
 mod values;
 pub(super) use cache::Cache;

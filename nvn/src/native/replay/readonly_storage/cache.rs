@@ -91,6 +91,7 @@ struct Entry {
 }
 #[derive(Default)]
 pub(in crate::native::replay) struct Cache {
+    pub(super) chunks: super::chunks::Chunks,
     entries: VecDeque<Entry>,
     oversized: Option<Entry>,
     transient_sources: VecDeque<(Source, u64)>,
