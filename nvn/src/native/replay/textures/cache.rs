@@ -259,10 +259,10 @@ impl Executor {
                 }
                 continue;
             }
-            if let Some(serial) = candidates()
+            let dirty = candidates()
                 .find(|(_, t)| !t.progress.pending())
-                .map(|(serial, _)| serial)
-            {
+                .map(|(serial, _)| serial);
+            if let Some(serial) = dirty {
                 // Dirty bytes cannot be discarded to make a budget look met.
                 // This real retirement consumer uses the ordinary canonical
                 // dependency/CPU conflict path, including prefix suspension.
