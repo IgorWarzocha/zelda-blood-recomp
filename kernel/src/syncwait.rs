@@ -3,7 +3,7 @@
 //! Cancel is observed before the handle scan. A wake result other than timeout
 //! scans again. Timeout zero does not release the core.
 
-use crate::handle::Handle;
+use crate::handle::{Handle, HandleObject};
 use crate::id::WaitKind;
 use crate::id::{KernelError, KernelResult, ThreadId};
 use crate::phase::SyncWait;
@@ -19,6 +19,30 @@ enum Signal {
 }
 
 impl crate::Kernel {
+    /// Handles may be duplicated: compare the retained readable object, not
+    /// the producer's handle. Unrelated events must not compete for cores.
+    pub(crate) fn wake_sync_object(&mut self, object: HandleObject) -> Result<(), KernelError> {
+        let ids: Vec<_> = self
+            .threads
+            .threads
+            .iter()
+            .filter(|thread| {
+                thread.phase == crate::Phase::Blocked
+                    && thread.wait.kind == WaitKind::Sync
+                    && thread.sync.as_ref().is_some_and(|sync| {
+                        sync.handles
+                            .iter()
+                            .any(|&raw| self.handles.find(Handle::from_raw(raw)) == Some(&object))
+                    })
+            })
+            .map(|thread| thread.id)
+            .collect();
+        for id in ids {
+            self.wake(id, u32::MAX)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn svc_wait(
         &mut self,
         id: ThreadId,

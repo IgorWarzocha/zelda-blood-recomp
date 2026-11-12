@@ -5,8 +5,8 @@
 //! SVC 0x36 performs the switch. Interrupt mode can also yield an owner in guest code
 //! after it has been waited on for [`crate::core::PREEMPT_FIRST_WAIT_NS`].
 
-use crate::core::{PreemptMode, PREEMPT_FIRST_WAIT_NS, PREEMPT_RETRY_GAP_NS};
-use crate::id::{CoreId, KernelError, ThreadId, CORE_COUNT};
+use crate::core::{PREEMPT_FIRST_WAIT_NS, PREEMPT_RETRY_GAP_NS, PreemptMode};
+use crate::id::{CORE_COUNT, CoreId, KernelError, ThreadId};
 use crate::thread::{TLR_DISABLE_COUNT, TLR_INTERRUPT_FLAG};
 
 impl crate::Kernel {
@@ -68,9 +68,6 @@ impl crate::Kernel {
         }
         let mut waiters = Vec::new();
         for &id in &self.cores.wait {
-            if waiters.len() == 64 {
-                break;
-            }
             waiters.push((
                 id,
                 self.effective_priority(id)?,

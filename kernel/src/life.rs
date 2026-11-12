@@ -180,7 +180,7 @@ impl crate::Kernel {
                 thread.in_svc = false;
             }
         }
-        self.wake_sync_waiters()?;
+        self.wake_sync_object(crate::HandleObject::Thread(id))?;
         self.reap(id);
         Ok(())
     }

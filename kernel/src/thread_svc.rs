@@ -47,6 +47,7 @@ impl crate::Kernel {
         };
         if let Some(priority) = Priority::new(priority as u8) {
             self.thread_mut(id)?.priority = priority;
+            self.core_kick()?;
         }
         regs.x[0] = 0;
         Ok(Exec::Done(SvcHandled::Kernel))
@@ -95,6 +96,7 @@ impl crate::Kernel {
                 return Ok(Exec::Parked);
             }
         }
+        self.core_kick()?;
         regs.x[0] = 0;
         Ok(Exec::Done(SvcHandled::Kernel))
     }

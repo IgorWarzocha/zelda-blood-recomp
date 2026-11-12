@@ -100,6 +100,12 @@ impl crate::Kernel {
             thread.deadline = deadline;
             thread.after = After::None;
         }
+        if kind == WaitKind::Lock {
+            // The blocked lock waiter now donates priority. Core release ran
+            // before publication, so refresh requests against the new owner
+            // priorities rather than waiting for another core enqueue.
+            self.core_kick()?;
+        }
         Ok(WaitStart::Parked)
     }
 

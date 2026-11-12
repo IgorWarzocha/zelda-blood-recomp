@@ -142,7 +142,7 @@ impl crate::Kernel {
         thread.wait.tag = tag;
         thread.wait.seq = seq;
         thread.wait.object = u64::from(owner);
-        Ok(())
+        self.core_kick()
     }
 
     fn finish_wait(

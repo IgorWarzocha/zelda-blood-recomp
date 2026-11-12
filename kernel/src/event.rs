@@ -1,4 +1,4 @@
-//! Events. Signalling wakes every synchronization waiter; each waiter rechecks.
+//! Events. Signalling wakes only waiters referencing that readable object.
 
 use crate::handle::{EventEnd, Handle, HandleObject};
 use crate::id::{EventId, KernelError, KernelResult};
@@ -39,7 +39,12 @@ impl crate::Kernel {
                     if let Some(event) = self.event_mut(id) {
                         event.signaled = true;
                     }
-                    self.wake_sync_waiters()?;
+                    if !signaled {
+                        self.wake_sync_object(HandleObject::Event {
+                            id,
+                            end: EventEnd::Readable,
+                        })?;
+                    }
                 } else if imm == 0x17 && !signaled {
                     result = KernelResult::BadState.code();
                 } else if let Some(event) = self.event_mut(id) {
@@ -110,10 +115,17 @@ impl crate::Kernel {
 
     /// Wake guest waiters when a real host producer completes work.
     pub fn signal_event(&mut self, id: EventId) -> Result<(), KernelError> {
-        self.event_mut(id)
-            .ok_or(KernelError::Guest(KernelResult::BadHandle))?
-            .signaled = true;
-        self.wake_sync_waiters()
+        let event = self
+            .event_mut(id)
+            .ok_or(KernelError::Guest(KernelResult::BadHandle))?;
+        if event.signaled {
+            return Ok(());
+        }
+        event.signaled = true;
+        self.wake_sync_object(HandleObject::Event {
+            id,
+            end: EventEnd::Readable,
+        })
     }
 
     pub(crate) fn alloc_event(&mut self, refs: u32) -> Result<EventId, KernelError> {
@@ -167,22 +179,5 @@ impl crate::Kernel {
         if event.refs == 0 {
             self.events.retain(|event| event.id != id);
         }
-    }
-
-    pub(crate) fn wake_sync_waiters(&mut self) -> Result<(), KernelError> {
-        let ids: Vec<_> = self
-            .threads
-            .threads
-            .iter()
-            .filter(|thread| {
-                thread.phase == crate::phase::Phase::Blocked
-                    && thread.wait.kind == crate::id::WaitKind::Sync
-            })
-            .map(|thread| thread.id)
-            .collect();
-        for id in ids {
-            self.wake(id, u32::MAX)?;
-        }
-        Ok(())
     }
 }
