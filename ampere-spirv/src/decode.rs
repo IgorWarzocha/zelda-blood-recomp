@@ -22,7 +22,7 @@ mod images;
 use images::*;
 mod collectives;
 use collectives::*;
-pub(crate) use operands::{HalfSource, half_source, source};
+pub(crate) use operands::{HalfSource, cbuf, half_source, source};
 
 pub(crate) fn decode(words: &[Word]) -> Result<Vec<Inst>, Error> {
     let mut insts = Vec::with_capacity(words.len());
@@ -105,6 +105,9 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
             | 0x230
             | 0x430
             | 0x630
+            | 0x234
+            | 0x434
+            | 0x634
             | 0x231
             | 0x431
             | 0x631
@@ -305,7 +308,6 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
         0x28c | 0x88c => ucmp(word, opcode, guard),
         0xabb => uldc_indexed(word, guard, mode),
         0x98e | 0x9a8 | 0x3a8 | 0x3a9 | 0xf8c | 0x38c => atom(word, guard),
-        0x234 | 0x434 => setp(word, true, guard, mode),
         0x593 | 0x59f => surface(word, true, guard),
         0x3a1 => Ok(Inst::Match {
             src: word.bits(24, 8) as u8,

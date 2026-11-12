@@ -293,6 +293,7 @@ impl Gen {
             0x387 | 0x983 | 0x987 | 0x388 | 0x984 | 0x988 => self.native_local(word),
             0x992 | 0x9ab | 0xb1d | 0x91a | 0x9af => self.native_barrier(word),
             0x230 | 0x430 | 0x630 => self.native_half_add(word, guard),
+            0x234 | 0x434 | 0x634 => self.native_half_setp(word),
             0x231 | 0x431 | 0x631 | 0x831 | 0xa31 => self.native_half_fma(word, guard),
             0x23c => self.native_hmma(word, guard),
             0x240 | 0x840 => self.native_half_minmax(word, guard),
