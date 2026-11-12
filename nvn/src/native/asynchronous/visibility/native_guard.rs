@@ -80,15 +80,12 @@ impl Runtime {
         }
         let page = address & !(::memory::PAGE_SIZE - 1);
         let access = self.reserve_cpu_access(&[(page, ::memory::PAGE_SIZE)])?;
-        if !self.cpu_access_ready(&access)? {
-            return Ok(CpuVisibilityAdmission::Busy);
-        }
         let dirty = self
             .renderer
             .as_ref()
             .ok_or(Error::Argument)?
             .native_page_dirty(page, ::memory::PAGE_SIZE)?;
-        if !dirty {
+        if !dirty && self.cpu_access_ready(&access)? {
             return Ok(CpuVisibilityAdmission::Ready);
         }
         let mut work =

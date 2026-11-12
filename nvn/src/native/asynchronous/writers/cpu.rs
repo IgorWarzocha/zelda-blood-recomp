@@ -176,12 +176,33 @@ impl CpuAccessReservations {
     /// Reserve all source/destination ranges together; never hold one CPU
     /// reservation while waiting to acquire another overlapping GPU epoch.
     pub fn reserve_cpu_access(&self, ranges: &[(u64, u64)]) -> Result<CpuAccess, Error> {
-        let ranges: Vec<_> = ranges
+        let guarded = self.guard.as_ref().is_some_and(|guard| guard.is_active());
+        let mut ranges: Vec<_> = ranges
             .iter()
+            .filter(|(_, size)| *size != 0)
             .map(|&(address, size)| {
-                Ok((address, address.checked_add(size).ok_or(Error::Argument)?))
+                let end = address.checked_add(size).ok_or(Error::Argument)?;
+                if guarded {
+                    let mask = ::memory::PAGE_SIZE - 1;
+                    Ok((
+                        address & !mask,
+                        end.checked_add(mask).ok_or(Error::Argument)? & !mask,
+                    ))
+                } else {
+                    Ok((address, end))
+                }
             })
             .collect::<Result<_, Error>>()?;
+        ranges.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            if let Some(last) = merged.last_mut().filter(|last| start <= last.1) {
+                last.1 = last.1.max(end);
+            } else {
+                merged.push((start, end));
+            }
+        }
+        let ranges = merged;
         let mut state = self.coordinator.lock()?;
         state.healthy()?;
         let epoch = state

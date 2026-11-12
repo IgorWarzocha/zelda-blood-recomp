@@ -93,13 +93,11 @@ impl Runtime {
         }
         let ranges = self.cpu_access_ranges(access)?;
         let (pages, guards) = self.native_visibility_pages(&ranges)?;
-        let page_access = self.reserve_cpu_access(&pages)?;
-        if !self.cpu_access_ready(&page_access)? {
-            return Ok(CpuVisibilityAdmission::Busy);
-        }
+        // The caller's original reservation covers these pages through the
+        // actual access. Its captured canonical dependency is precisely what
+        // this loan publishes; a fresh reservation would wait on this loan.
         let mut work = self.loan_visibility_work(Scope::CpuRanges(pages))?;
         work.guards = guards;
-        work.access = Some(page_access);
         Ok(CpuVisibilityAdmission::Work(work))
     }
 
