@@ -66,7 +66,7 @@ impl Captures {
         self.equal_refreshes += u64::from(equal);
         if self.uses.is_power_of_two() {
             eprintln!(
-                "nvn: EXPERIMENT immutable texture captures uses={} reused={} reads={} read_bytes={} equal_refreshes={} entries={} local_proof_misses=[missing:{},mapping:{},gpu:{},cpu:{}]; physical/CPU/GPU proofs retained, weak payload ownership, changed sources still uploaded",
+                "nvn: immutable texture captures uses={} reused={} reads={} read_bytes={} equal_refreshes={} entries={} local_proof_misses=[missing:{},mapping:{},gpu:{},cpu:{}]; physical/CPU/GPU proofs retained, weak payload ownership, changed sources still uploaded",
                 self.uses,
                 self.reused,
                 self.reads,
