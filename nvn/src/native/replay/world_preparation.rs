@@ -45,13 +45,9 @@ impl Executor {
             compiler,
             |event| match event {
                 sources::Event::Variant(variant) => driver.submit(self, variant),
-                sources::Event::Progress(label, done, total) => {
+                sources::Event::Progress(snapshot) => {
                     driver.poll(self)?;
-                    self.preparation_progress(label, done, total)
-                }
-                sources::Event::Tick(done, total) => {
-                    driver.poll(self)?;
-                    self.preparation_progress("AMPERE COMPILATION", done, total)
+                    self.source_preparation_progress(snapshot)
                 }
             },
         )?;

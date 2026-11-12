@@ -14,8 +14,7 @@ pub(super) struct Sources {
 
 pub(super) enum Event {
     Variant(ComputeVariant),
-    Progress(&'static str, usize, usize),
-    Tick(usize, usize),
+    Progress(super::super::preparation::SourceProgress),
 }
 
 enum Outcome {
@@ -47,6 +46,7 @@ pub(super) fn compile(
         return Ok(sources);
     }
     let next = AtomicUsize::new(0);
+    let active = AtomicUsize::new(0);
     let cancel = AtomicBool::new(false);
     let (tx, rx) = mpsc::sync_channel(workers * 2);
     let started = Instant::now();
@@ -55,12 +55,20 @@ pub(super) fn compile(
         digests.len(),
         recipes.len()
     );
+    consume(Event::Progress(super::super::preparation::SourceProgress {
+        examined: 0,
+        total: digests.len(),
+        typed_done: 0,
+        typed_total: recipes.len(),
+        active: 0,
+    }))?;
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
         for worker in 0..workers {
             let tx = tx.clone();
             let next = &next;
             let cancel = &cancel;
+            let active = &active;
             let mut compiler = template.fork_worker();
             handles.push(scope.spawn(move || {
                 let mut jobs = 0;
@@ -68,6 +76,7 @@ pub(super) fn compile(
                 while !cancel.load(Ordering::Acquire) {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     if index >= total { break; }
+                    active.fetch_add(1, Ordering::AcqRel);
                     // Actual typed requests enter first, not after every archive source joins.
                     let (digest, result) = if let Some(recipe) = recipes.get(index) {
                         let begin = Instant::now();
@@ -79,6 +88,7 @@ pub(super) fn compile(
                         let digest = digests[index - recipes.len()];
                         (digest, compile_one(root, &digest, caps, &mut compiler))
                     };
+                    active.fetch_sub(1, Ordering::AcqRel);
                     jobs += 1;
                     emitted += usize::from(matches!(&result, Ok(Outcome::Compute(_))));
                     if tx.send((index, digest, result)).is_err() { break; }
@@ -122,15 +132,22 @@ pub(super) fn compile(
                         }
                         Err(error) => Err(Error::Unsupported(error)),
                     }.and_then(|()| {
-                        if known {
-                            consume(Event::Progress("KNOWN AMPERE VARIANTS", known_ready, recipes.len()))
-                        } else if ready % 128 == 0 || ready == digests.len() {
-                            consume(Event::Progress("AMPERE SOURCES", ready, digests.len()))
+                        if known || ready % 128 == 0 || ready == digests.len() {
+                            consume(Event::Progress(super::super::preparation::SourceProgress {
+                                examined: ready, total: digests.len(), typed_done: known_ready,
+                                typed_total: recipes.len(), active: active.load(Ordering::Acquire),
+                            }))
                         } else { Ok(()) }
                     })
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) if failure.is_none() => {
-                    consume(Event::Tick(ready + known_ready, total))
+                    consume(Event::Progress(super::super::preparation::SourceProgress {
+                        examined: ready,
+                        total: digests.len(),
+                        typed_done: known_ready,
+                        typed_total: recipes.len(),
+                        active: active.load(Ordering::Acquire),
+                    }))
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
