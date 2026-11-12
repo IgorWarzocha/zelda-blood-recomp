@@ -191,31 +191,12 @@ impl Gen {
                 };
                 input_types.insert(slot, ty);
             }
-            for inst in insts {
-                if let Inst::Ipa {
-                    address,
-                    flat,
-                    centroid,
-                    ..
-                } = *inst
-                {
-                    if let Some(slot) = attribute::slot(address)
-                        && let Some(&variable) = inputs.get(&slot)
-                    {
-                        if flat {
-                            module.decorate(variable, 14, &[]);
-                        } else if centroid {
-                            module.decorate(variable, 16, &[]);
-                        }
-                    }
-                }
-            }
         }
         let _ = (vec2, vec3f, int_ty);
         if guest.stage == Stage::Vertex && position.is_none() {
             position = Some(position_var(module, float_ty, vec4));
         }
-        Ok(Self {
+        let mut generator = Self {
             module: take_module(module),
             glsl,
             uint_ty,
@@ -257,8 +238,11 @@ impl Gen {
             one,
             index0,
             stage: guest.stage,
+            fragment_interpolation: guest.fragment_interpolation,
             native,
-        })
+        };
+        generator.configure_interpolation(insts);
+        Ok(generator)
     }
 
     pub(super) fn open_function(&mut self, function: u32, guest: &Guest) {

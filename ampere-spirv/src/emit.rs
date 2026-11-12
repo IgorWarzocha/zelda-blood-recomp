@@ -16,6 +16,7 @@ mod declarations;
 mod flow;
 mod half;
 mod instructions;
+mod interpolation;
 mod memory;
 mod native;
 mod registers;
@@ -60,6 +61,7 @@ struct Gen {
     builtins: BTreeMap<u32, u32>,
     position: Option<u32>,
     stage: Stage,
+    fragment_interpolation: [u8; 32],
     out_float: u32,
     in_float: u32,
     zero: u32,

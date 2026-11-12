@@ -20,6 +20,7 @@ pub(crate) struct Guest {
     pub local_size: [u32; 3],
     pub info: ProgramInfo,
     pub mesh: Option<crate::mesh_info::Info>,
+    pub fragment_interpolation: [u8; 32],
 }
 
 fn word_at(bytes: &[u8], offset: usize) -> Option<u32> {
@@ -177,6 +178,12 @@ pub(crate) fn decode(control: &[u8], code: &[u8]) -> Result<Guest, Error> {
         local_size: info.local_size,
         info,
         mesh: None,
+        fragment_interpolation: std::array::from_fn(|location| {
+            if info.stage != Stage::Fragment {
+                return 0;
+            }
+            code[24 + location]
+        }),
     })
 }
 

@@ -125,16 +125,11 @@ impl Gen {
             Inst::Ipa {
                 dest,
                 address,
+                flat,
                 guard,
                 ..
-            }
-            | Inst::AttrLoad {
-                dest,
-                address,
-                count: 1,
-                guard,
             } => {
-                let value = self.read_attr(stage, address, true)?;
+                let value = self.read_interpolated_attr(stage, address, flat)?;
                 self.write(Dest::Reg(dest), value, guard);
             }
             Inst::AttrLoad {
