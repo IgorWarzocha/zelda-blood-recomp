@@ -11,6 +11,7 @@ mod snapshot_slice;
 pub(super) mod sparse;
 
 pub(super) struct Buffer {
+    pub(super) identity: super::resource_identity::Identity,
     pub(super) buffer: vk::Buffer,
     pub(super) memory: vk::DeviceMemory,
     pub(super) size: vk::DeviceSize,
@@ -172,6 +173,7 @@ impl Buffer {
             return Err(Error::Memory);
         }
         Ok(Self {
+            identity: super::resource_identity::Identity::new(),
             buffer,
             memory,
             size,
@@ -287,6 +289,7 @@ impl Buffer {
             props.memory_types[index as usize].property_flags
         ));
         Ok(Self {
+            identity: super::resource_identity::Identity::new(),
             buffer,
             memory,
             size,

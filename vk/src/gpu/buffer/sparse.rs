@@ -47,6 +47,7 @@ impl Buffer {
         statistics.logical.fetch_add(size, Ordering::Relaxed);
         statistics.buffers.fetch_add(1, Ordering::Relaxed);
         Ok(Self {
+            identity: crate::gpu::resource_identity::Identity::new(),
             buffer,
             memory: vk::DeviceMemory::null(),
             size,

@@ -146,10 +146,7 @@ impl GameRenderer {
             Ok(rate) => rate,
             Err(error) => {
                 if let Some(heap) = heap {
-                    self.defer_buffer_recycle(
-                        super::super::buffer_pool::Kind::DescriptorHeap,
-                        heap.buffer,
-                    );
+                    self.defer_release(move |_| drop(heap));
                 }
                 if pool != vk::DescriptorPool::null() {
                     self.defer_release(move |device| unsafe {
@@ -172,7 +169,7 @@ impl GameRenderer {
             native.as_ref(),
         );
         if let Some(heap) = heap {
-            self.defer_buffer_recycle(super::super::buffer_pool::Kind::DescriptorHeap, heap.buffer);
+            self.defer_release(move |_| drop(heap));
         }
         if pool != vk::DescriptorPool::null() {
             self.defer_release(move |device| unsafe { device.destroy_descriptor_pool(pool, None) });

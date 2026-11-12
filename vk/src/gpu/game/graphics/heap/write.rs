@@ -1,4 +1,4 @@
-//! Immutable per-draw heap snapshots use the existing physically-retired pool.
+//! Immutable exact-binding heap snapshots use completion-retained shared owners.
 use super::{Bound, Plan, descriptor_heap};
 use crate::gpu::game::graphics::descriptors::ResolvedDescriptors;
 use crate::{
@@ -82,11 +82,16 @@ impl GameRenderer {
             .ok_or(Error::Unsupported)?;
         let heap = &native.heap;
         let props = &heap.properties;
-        if resolved.buffers.len() != resolved.buffer_keys.len()
-            || resolved.images.len() != resolved.image_keys.len()
-            || resolved.images.len() != resolved.image_sources.len()
+        let key = self.heap_snapshot_key(plan, &resolved)?;
+        if let Some(bound) = self
+            .graphics
+            .heap_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&key)
         {
-            return Err(Error::Phase);
+            bound.capture(pipeline_id, self.logical.pipeline_capture.as_ref())?;
+            return Ok(bound);
         }
         let mut resources = vec![
             0;
@@ -103,18 +108,14 @@ impl GameRenderer {
                 .map_err(|_| Error::Memory)?
         ];
         let mut offsets = HashMap::new();
-        for (info, &(binding, element, kind)) in resolved.buffers.iter().zip(&resolved.buffer_keys)
+        for ((info, &(binding, element, kind)), identity) in resolved
+            .buffers
+            .iter()
+            .zip(&resolved.buffer_keys)
+            .zip(&key.buffers)
         {
-            let address = unsafe {
-                self.logical.device.get_buffer_device_address(
-                    &vk::BufferDeviceAddressInfo::default().buffer(info.buffer),
-                )
-            };
-            if address == 0 || info.range == 0 {
-                return Err(Error::Memory);
-            }
             let range = descriptor_heap::AddressRange {
-                address: address.checked_add(info.offset).ok_or(Error::Memory)?,
+                address: identity.address,
                 size: info.range,
             };
             let mut bytes = descriptor_heap::Bytes::new(props.buffer_size)?;
@@ -298,15 +299,7 @@ impl GameRenderer {
                     *root = address.checked_add(offset as u64).ok_or(Error::Memory)?;
                 }
             }
-            if let Some(capture) = self
-                .logical
-                .pipeline_capture
-                .as_ref()
-                .filter(|c| c.first(pipeline_id, "heap"))
-            {
-                capture.write(&format!("pipeline-{pipeline_id}-draw-heap.bin"), &data)?;
-                capture.write(&format!("pipeline-{pipeline_id}-draw-heap.txt"),format!("base_address={address:#x}\nroot_addresses={roots:x?}\nresource_base={resource_base}\nresource_size={}\nsampler_base={sampler_base}\nsampler_size={}\nbinding_byte_offsets={offsets:?}\n",resources.len(),samplers.len()).as_bytes())?;
-            }
+            let details = self.logical.pipeline_capture.as_ref().map(|_| format!("base_address={address:#x}\nroot_addresses={roots:x?}\nresource_base={resource_base}\nresource_size={}\nsampler_base={sampler_base}\nsampler_size={}\nbinding_byte_offsets={offsets:?}\n",resources.len(),samplers.len()));
             Ok((
                 descriptor_heap::AddressRange {
                     address: address.checked_add(resource_base).ok_or(Error::Memory)?,
@@ -317,22 +310,38 @@ impl GameRenderer {
                     size: samplers.len() as u64,
                 },
                 roots,
+                details,
             ))
         })();
         match result {
-            Ok((resource, sampler, roots)) => Ok(Bound {
-                buffer,
-                resource,
-                sampler,
-                roots,
-                push_base: plan.push_base,
-                root_count: plan
-                    .stages
-                    .iter()
-                    .map(|s| ((s.push_offset - plan.push_base) / 8) as usize + 1)
-                    .max()
-                    .unwrap_or(0),
-            }),
+            Ok((resource, sampler, roots, details)) => {
+                let captured = self.logical.pipeline_capture.as_ref().map(|_| data);
+                let bound = Bound {
+                    storage: super::snapshot::Storage::new(
+                        buffer,
+                        self.lifetime.clone(),
+                        captured,
+                        details,
+                    ),
+                    resource,
+                    sampler,
+                    roots,
+                    push_base: plan.push_base,
+                    root_count: plan
+                        .stages
+                        .iter()
+                        .map(|s| ((s.push_offset - plan.push_base) / 8) as usize + 1)
+                        .max()
+                        .unwrap_or(0),
+                };
+                bound.capture(pipeline_id, self.logical.pipeline_capture.as_ref())?;
+                self.graphics
+                    .heap_cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(key, bound.clone());
+                Ok(bound)
+            }
             Err(error) => {
                 self.lifetime.recycle_buffer(Kind::DescriptorHeap, buffer);
                 Err(error)

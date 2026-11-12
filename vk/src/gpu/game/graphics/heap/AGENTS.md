@@ -1,0 +1,3 @@
+- Reuse only exact resolved descriptor layouts, ordered ranges, resource incarnations and feedback layouts. Resource identities belong to actual Vulkan object creation, survive completed pool reuse and never survive handle destruction/recreation.
+- Validate current bindings and declare current GPU accesses on every hit. The cache owns immutable descriptor allocations, not referenced target resources, command roots or fault tickets; retired-resource keys become unreachable through incarnation matching.
+- Retain each bound snapshot in its real recording's deferred releases. Cache eviction alone cannot recycle a heap allocation still referenced by GPU work.

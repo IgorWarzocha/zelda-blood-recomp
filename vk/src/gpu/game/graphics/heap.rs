@@ -1,16 +1,16 @@
 //! Canonical per-stage mappings: descriptor cardinalities live in draw data,
 //! not a cross-stage VkPipelineLayout baked into native shader compilation.
+pub(super) mod cache;
+mod key;
+mod snapshot;
 pub(super) mod view;
 mod write;
 use super::GraphicsPipeline;
-use crate::{
-    Error,
-    gpu::{buffer::Buffer, descriptor_heap},
-};
+use crate::{Error, gpu::descriptor_heap};
 use ash::vk;
 use std::{collections::BTreeMap, sync::Arc};
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(super) struct Binding {
     pub global: u32,
     pub local: u32,
@@ -23,19 +23,20 @@ pub(in crate::gpu::game) struct Stage {
     pub bindings: Vec<Binding>,
     pub push_offset: u32,
 }
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(super) struct StagePlan {
     pub push_offset: u32,
     pub bindings: Vec<Binding>,
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
 pub(in crate::gpu::game) struct Plan {
     pub stages: Vec<StagePlan>,
     pub push_base: u32,
 }
 
+#[derive(Clone)]
 pub(in crate::gpu::game) struct Bound {
-    pub(in crate::gpu::game) buffer: Buffer,
+    storage: Arc<snapshot::Storage>,
     resource: descriptor_heap::AddressRange,
     sampler: descriptor_heap::AddressRange,
     roots: [u64; 8],

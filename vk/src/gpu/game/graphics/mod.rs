@@ -38,6 +38,7 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct Graphics {
+    heap_cache: std::sync::Mutex<heap::cache::Cache>,
     texture_generation: u64,
     texture_allocated: std::sync::Arc<std::sync::atomic::AtomicU64>,
     shading_rate: shading_rate::Converter,
@@ -59,6 +60,10 @@ impl Graphics {
     }
 
     pub(super) fn destroy(&mut self, device: &ash::Device) {
+        self.heap_cache
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         self.shading_rate.destroy(device);
         self.multisample.destroy(device);
         self.astc.destroy(device);

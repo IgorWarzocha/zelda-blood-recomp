@@ -4,6 +4,7 @@ use crate::{Error, gpu::descriptor_heap};
 use ash::vk;
 
 pub(super) struct View {
+    pub identity: crate::gpu::resource_identity::Identity,
     pub handle: vk::BufferView,
     pub buffer: u64,
     pub offset: u64,
@@ -136,6 +137,7 @@ impl GameRenderer {
         self.graphics.texels.insert(
             id,
             View {
+                identity: crate::gpu::resource_identity::Identity::new(),
                 handle,
                 buffer,
                 offset,

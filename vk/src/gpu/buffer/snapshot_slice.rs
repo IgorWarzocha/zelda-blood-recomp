@@ -51,6 +51,7 @@ impl Buffer {
             return Err(Error::Memory);
         }
         Ok(Self {
+            identity: crate::gpu::resource_identity::Identity::new(),
             buffer,
             memory: lease.memory(),
             size,

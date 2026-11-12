@@ -66,6 +66,11 @@ pub(super) struct RecordingBatch {
 }
 
 impl GameRenderer {
+    /// Cached diagnostic value only: not a Completed proof or a fresh poll.
+    pub fn observed_completion_value(&self) -> u64 {
+        self.submissions.progress_values().1
+    }
+
     pub(super) fn acquire_command_buffer(&mut self) -> Result<vk::CommandBuffer, Error> {
         let command = if let Some(command) = self.submissions.free_commands.pop() {
             command

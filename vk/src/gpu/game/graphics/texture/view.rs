@@ -1,5 +1,21 @@
 use super::*;
 
+pub(in crate::gpu::game::graphics) struct View {
+    pub identity: crate::gpu::resource_identity::Identity,
+    pub handle: vk::ImageView,
+    pub image: u64,
+    pub format: vk::Format,
+    pub aspect: vk::ImageAspectFlags,
+    pub base_level: u32,
+    pub levels: u32,
+    pub base_layer: u32,
+    pub layers: u32,
+    pub usage: vk::ImageUsageFlags,
+    /// base_layer addresses a Z slice, not a Vulkan array layer.
+    pub depth_slice: bool,
+    pub heap: [Option<crate::gpu::descriptor_heap::Bytes>; 4],
+}
+
 impl GameRenderer {
     pub fn create_texture_view(
         &mut self,
@@ -181,6 +197,7 @@ impl GameRenderer {
         self.graphics.views.insert(
             id,
             View {
+                identity: crate::gpu::resource_identity::Identity::new(),
                 handle,
                 image: image_id,
                 format: spec.format,

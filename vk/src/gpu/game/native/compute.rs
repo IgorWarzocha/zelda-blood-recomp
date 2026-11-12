@@ -1,6 +1,6 @@
 //! Direct compute uses the same queue, resource ledger and physical retirement.
 use super::*;
-use crate::gpu::game::{buffer_pool::Kind, pipeline::Program};
+use crate::gpu::game::pipeline::Program;
 
 pub(super) fn create_program(
     logical: &crate::gpu::logical::Logical,
@@ -244,7 +244,7 @@ impl GameRenderer {
             self.retain_counter_segment()
         })();
         if let Some(heap) = heap {
-            self.defer_buffer_recycle(Kind::DescriptorHeap, heap.buffer);
+            self.defer_release(move |_| drop(heap));
         }
         if pool != vk::DescriptorPool::null() {
             self.defer_release(move |device| unsafe { device.destroy_descriptor_pool(pool, None) });

@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Debug)]
 pub(in crate::gpu::game::graphics) struct Sampler {
+    pub identity: crate::gpu::resource_identity::Identity,
     pub handle: vk::Sampler,
     pub heap: Option<crate::gpu::descriptor_heap::Bytes>,
 }
@@ -110,6 +111,7 @@ impl GameRenderer {
         self.graphics.samplers.insert(
             id,
             Sampler {
+                identity: crate::gpu::resource_identity::Identity::new(),
                 handle: sampler,
                 heap,
             },

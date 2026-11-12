@@ -17,6 +17,7 @@ pub(super) struct ResolvedDescriptors {
     pub(super) images: Vec<vk::DescriptorImageInfo>,
     pub(super) texels: Vec<vk::BufferView>,
     pub(super) buffer_keys: Vec<(u32, u32, vk::DescriptorType)>,
+    pub(super) buffer_sources: Vec<u64>,
     pub(super) image_keys: Vec<(u32, u32, vk::DescriptorType)>,
     pub(super) image_sources: Vec<(Option<u64>, Option<u64>)>,
     sizes: Vec<vk::DescriptorPoolSize>,

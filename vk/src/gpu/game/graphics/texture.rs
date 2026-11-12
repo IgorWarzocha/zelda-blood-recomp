@@ -1,4 +1,5 @@
 mod copy;
+mod lifetime;
 pub(super) mod sampler;
 mod transfer;
 mod view;
@@ -6,6 +7,7 @@ use super::super::GameRenderer;
 use super::{TextureSpec, TextureView};
 use crate::Error;
 use ash::vk;
+pub(super) use view::View;
 
 pub(in super::super) struct Texture {
     pub handle: vk::Image,
@@ -25,20 +27,6 @@ pub(in super::super) struct Texture {
     pub kind: vk::ImageType,
     pub cube: bool,
     pub attachment_slices: bool,
-}
-pub(super) struct View {
-    pub handle: vk::ImageView,
-    pub image: u64,
-    pub format: vk::Format,
-    pub aspect: vk::ImageAspectFlags,
-    pub base_level: u32,
-    pub levels: u32,
-    pub base_layer: u32,
-    pub layers: u32,
-    pub usage: vk::ImageUsageFlags,
-    /// base_layer addresses a Z slice, not a Vulkan array layer.
-    pub depth_slice: bool,
-    pub heap: [Option<crate::gpu::descriptor_heap::Bytes>; 4],
 }
 impl Texture {
     pub(super) fn view_extent(&self, view: &View) -> vk::Extent3D {
@@ -486,36 +474,6 @@ impl GameRenderer {
             eprintln!("vk.texture_failure error={error:?}");
             error
         })
-    }
-
-    pub fn destroy_sampler(&mut self, id: u64) -> Result<(), Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
-        let sampler = self.graphics.samplers.remove(&id).ok_or(Error::Missing)?;
-        self.defer_release(move |device| unsafe { device.destroy_sampler(sampler.handle, None) });
-        Ok(())
-    }
-    pub fn destroy_texture_view(&mut self, id: u64) -> Result<(), Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
-        let view = self.graphics.views.remove(&id).ok_or(Error::Missing)?;
-        self.defer_release(move |device| unsafe { device.destroy_image_view(view.handle, None) });
-        Ok(())
-    }
-    pub fn destroy_texture(&mut self, id: u64) -> Result<(), Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
-        if self.graphics.views.values().any(|view| view.image == id) {
-            return Err(Error::Phase);
-        }
-        let image = self.graphics.images.remove(&id).ok_or(Error::Missing)?;
-        self.dependencies
-            .forget(super::super::dependencies::Resource::Image(image.handle));
-        self.defer_release(move |device| image.destroy(device));
-        Ok(())
     }
 }
 

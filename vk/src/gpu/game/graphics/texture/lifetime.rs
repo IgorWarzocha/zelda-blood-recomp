@@ -1,0 +1,38 @@
+//! Logical removal stays distinct from physically retiring native resources.
+use super::*;
+
+impl GameRenderer {
+    pub fn destroy_sampler(&mut self, id: u64) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        let sampler = self.graphics.samplers.remove(&id).ok_or(Error::Missing)?;
+        self.defer_release(move |device| unsafe { device.destroy_sampler(sampler.handle, None) });
+        Ok(())
+    }
+
+    pub fn destroy_texture_view(&mut self, id: u64) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        let view = self.graphics.views.remove(&id).ok_or(Error::Missing)?;
+        self.defer_release(move |device| unsafe { device.destroy_image_view(view.handle, None) });
+        Ok(())
+    }
+
+    pub fn destroy_texture(&mut self, id: u64) -> Result<(), Error> {
+        if self.is_faulted() {
+            return Err(Error::Device);
+        }
+        if self.graphics.views.values().any(|view| view.image == id) {
+            return Err(Error::Phase);
+        }
+        let image = self.graphics.images.remove(&id).ok_or(Error::Missing)?;
+        self.dependencies
+            .forget(super::super::super::dependencies::Resource::Image(
+                image.handle,
+            ));
+        self.defer_release(move |device| image.destroy(device));
+        Ok(())
+    }
+}

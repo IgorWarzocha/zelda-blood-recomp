@@ -18,6 +18,7 @@ mod memory;
 mod native_graphics;
 mod pipeline_cache;
 mod pipeline_capture;
+mod resource_identity;
 mod shading_rate;
 
 mod session;
