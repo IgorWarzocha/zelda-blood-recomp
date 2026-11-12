@@ -35,6 +35,7 @@ pub(in crate::native) mod storage_fault;
 mod texels;
 pub(super) mod textures;
 mod transfer;
+mod workload;
 mod world_preparation;
 pub use benchmark::{CapturedPreparation, prepare_captured_pipelines};
 pub use progress::ReplayProgress;
@@ -122,6 +123,7 @@ pub(super) struct Executor {
     cpu_buffer_reads: Vec<crate::native::virtual_pool::Span>,
     canonical_release_pending: bool,
     recording_budget_yield: bool,
+    workload: workload::Workload,
 }
 
 impl Runtime {

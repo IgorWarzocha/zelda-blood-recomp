@@ -22,6 +22,11 @@ impl Recorded {
     pub fn command_buffer(self) -> u64 {
         self.command_buffer
     }
+
+    /// Actual recorded GPU operations in this body, not guest command count.
+    pub fn operations(self) -> u64 {
+        self.ordinal
+    }
 }
 
 /// A successfully accepted hardware prefix covers its recording and all older

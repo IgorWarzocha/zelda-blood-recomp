@@ -225,6 +225,7 @@ impl Executor {
                 if release
                     || pending.cursor % 256 == 0
                     || self.pending_readback_bytes() >= 32 * 1024 * 1024
+                    || self.workload.reached(self.gpu.recorded())
                 {
                     return Ok(ReplayProgress::Yielded);
                 }

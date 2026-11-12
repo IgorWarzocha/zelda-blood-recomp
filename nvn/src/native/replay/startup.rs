@@ -247,6 +247,7 @@ impl Executor {
             cpu_buffer_reads: Vec::new(),
             canonical_release_pending: false,
             recording_budget_yield: false,
+            workload: workload::Workload::from_env()?,
         };
         executor.preparation_progress("NATIVE HELPERS", 0, 1)?;
         executor
