@@ -9,7 +9,9 @@ const VARIANTS: usize = 1024;
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Pipelines {
-    entries: HashMap<Key, u64>,
+    pub(super) compiler: Option<vk::NativeComputePreparationSession<super::variants::Job>>,
+    pub(super) pending: HashMap<u64, Key>,
+    pub(super) entries: HashMap<Key, u64>,
     variants: HashMap<Key, Vec<Arc<[vk::NativeStageSpecialization]>>>,
     retained: usize,
     requests: u64,

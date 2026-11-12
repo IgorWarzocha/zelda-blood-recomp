@@ -2,7 +2,9 @@
 use super::{g, n, v};
 use std::sync::Arc;
 mod cache;
+mod variants;
 pub(in crate::native::replay) use cache::Pipelines;
+pub(in crate::native::replay) use variants::Job as VariantJob;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(in crate::native::replay) struct Stage {

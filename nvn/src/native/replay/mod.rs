@@ -56,12 +56,13 @@ pub(super) struct Range {
 pub(super) struct Executor {
     audit: audit::Audit,
     texture_owners: crate::texture_lifetime::Owners,
+    // Join driver creation before renderer-owned objects are torn down.
+    native_pipelines: native_shader::pipeline::Pipelines,
     gpu: vk::GameRenderer,
     shaders: shader::ShaderService,
     native_compiler: shader::native::Compiler,
     native_compute_recipes: native_shader::recipes::Recipes,
     native_fault_source: Option<[u8; 32]>,
-    native_pipelines: native_shader::pipeline::Pipelines,
     native_products: native_shader::metadata::Products,
     native_draw_recipes: graphics::NativeRecipes,
     native_pipeline_counts: [u64; 2],

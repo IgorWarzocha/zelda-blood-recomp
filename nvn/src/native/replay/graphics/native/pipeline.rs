@@ -111,13 +111,26 @@ impl Executor {
         options.specialization = self
             .native_pipelines
             .specialize(&base, state_specialization)?;
-        let key = base.with_specialization(options.specialization.clone());
+        let key = base
+            .clone()
+            .with_specialization(options.specialization.clone());
+        let mut generic = None;
         if capture_address.is_none() {
+            self.native_pipelines.poll_variants(&mut self.gpu)?;
             if let Some(&id) = self.native_pipelines.get(&key) {
                 return Ok((id, draw_state, None));
             }
+            generic = self.native_pipelines.get(&base).copied();
+            if let Some(id) = generic {
+                if !self.native_pipelines.wants_variant(&key) {
+                    return Ok((id, draw_state, None));
+                }
+            }
         }
-        let id = self.id()?;
+        let id = match generic {
+            Some(id) => id,
+            None => self.id()?,
+        };
         let mut captured_vertex = None;
         let mut captured_fragment = None;
         let code = stages
@@ -145,7 +158,7 @@ impl Executor {
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
-        let job = self.graphics_pipeline_state(
+        let mut job = self.graphics_pipeline_state(
             id,
             state,
             primitive,
@@ -161,28 +174,45 @@ impl Executor {
             masks,
             shading,
         )?;
-        eprintln!(
-            "nvn: original Ampere graphics pipeline create id={id} stages={flags:?} sources={:02x?} samples={samples} dynamic_fixed={dynamic}",
-            stages
-                .iter()
-                .map(|stage| stage.identity)
-                .collect::<Vec<_>>()
-        );
-        job.with_spec(|spec| self.gpu.install_native_graphics(id, spec, options))
-            .map_err(Error::Renderer)?;
-        // A capture embeds one leased BDA. It must never enter the reusable
-        // recipe cache or survive as an executable choice for another draw.
-        if capture_address.is_none() {
-            self.native_pipelines.insert(key, id);
-        } else {
+        if generic.is_none() {
             eprintln!(
-                "nvn: private glyph shader-output pipeline id={id} address={capture_address:?}; no normal artifact/cache identity changed"
+                "nvn: original Ampere graphics pipeline create id={id} stages={flags:?} sources={:02x?} samples={samples} dynamic_fixed={dynamic}",
+                stages
+                    .iter()
+                    .map(|stage| stage.identity)
+                    .collect::<Vec<_>>()
+            );
+            let mut install_options = options.clone();
+            if capture_address.is_none() {
+                install_options.specialization = Arc::from([]);
+            }
+            job.with_spec(|spec| self.gpu.install_native_graphics(id, spec, install_options))
+                .map_err(Error::Renderer)?;
+            // A capture embeds one leased BDA. It must never enter the reusable
+            // recipe cache or survive as an executable choice for another draw.
+            if capture_address.is_none() {
+                self.native_pipelines.insert(base, id);
+            } else {
+                eprintln!(
+                    "nvn: private glyph shader-output pipeline id={id} address={capture_address:?}; no normal artifact/cache identity changed"
+                );
+            }
+            self.native_pipeline_counts[1] += 1;
+            eprintln!(
+                "nvn: original Ampere graphics pipeline ready id={id} stages={flags:?} mesh={mesh}; not gameplay acceptance"
             );
         }
-        self.native_pipeline_counts[1] += 1;
-        eprintln!(
-            "nvn: original Ampere graphics pipeline ready id={id} stages={flags:?} mesh={mesh}; not gameplay acceptance"
-        );
+        if capture_address.is_none() && self.native_pipelines.wants_variant(&key) {
+            job.id = self.id()?;
+            self.native_pipelines.queue_variant(
+                &mut self.gpu,
+                key,
+                native_shader::pipeline::VariantJob::Graphics {
+                    recipe: job,
+                    options,
+                },
+            )?;
+        }
         let captured = if capture_address.is_some() {
             Some((
                 captured_vertex.ok_or(Error::Argument)?,
