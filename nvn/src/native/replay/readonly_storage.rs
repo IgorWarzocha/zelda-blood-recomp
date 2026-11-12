@@ -161,10 +161,7 @@ impl Executor {
         self.gpu
             .create_snapshot_buffer(
                 id,
-                source
-                    .bytes
-                    .get(source.offset..end)
-                    .ok_or(Error::Argument)?,
+                part.bytes.get(source.offset..end).ok_or(Error::Argument)?,
             )
             .map_err(Error::Renderer)?;
         self.readonly_storage.uploads += 1;
