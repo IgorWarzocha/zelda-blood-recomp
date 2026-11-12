@@ -256,7 +256,9 @@ impl Gen {
             }
             0xfae => self.native_global_to_shared(word),
             0x209 | 0x809 | 0xa09 | 0xc09 => self.native_float_minmax(word),
-            0x219 | 0x819 | 0xa19 | 0xc19 | 0x899 | 0x299 | 0x499 => self.native_funnel_shift(word),
+            0x219 | 0x419 | 0x819 | 0xa19 | 0xc19 | 0x899 | 0x299 | 0x499 => {
+                self.native_funnel_shift(word)
+            }
             0xb82 | 0xab9 | 0xabb => self.native_constant_load(word),
             0x324 | 0x924 => self.native_geometry_out(word),
             0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 => self.native_iadd3(word),

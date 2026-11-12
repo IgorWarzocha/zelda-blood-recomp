@@ -320,18 +320,11 @@ pub(super) fn shift_any(
     guard: Guard,
     _mode: Error,
 ) -> Result<Inst, Error> {
-    let right = word.bits(76, 1) != 0 || opcode == 0x419;
-    let (dest, a, b) = if opcode == 0x419 {
-        (
-            Dest::Reg(word.bits(16, 8) as u8),
-            reg_or_ur(word, 64, false),
-            Operand {
-                val: Val::Imm(32u32.saturating_sub(word.word(1) & 31).min(31)),
-                abs: false,
-                neg: false,
-            },
-        )
-    } else if opcode == 0x299 || opcode == 0x499 || opcode == 0xc19 {
+    if opcode == 0x419 {
+        return Ok(Inst::Native { word, guard });
+    }
+    let right = word.bits(76, 1) != 0;
+    let (dest, a, b) = if opcode == 0x299 || opcode == 0x499 || opcode == 0xc19 {
         (
             Dest::Ur(word.bits(16, 8) as u8),
             reg_or_ur(word, 24, true),

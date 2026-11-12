@@ -54,7 +54,9 @@ impl Gen {
         } else if uniform {
             self.native_uniform(word.bits(64, 6))
         } else {
-            self.reg(word.bits(64, 8) as u8)
+            let source =
+                crate::decode::source(word, 2, false).map_err(|_| self.native_mode(word))?;
+            self.operand(source, false)?
         };
         let mut amount = if word.opcode() == 0x899 {
             self.uconst(word.word(1))
