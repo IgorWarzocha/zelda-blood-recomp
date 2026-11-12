@@ -89,10 +89,17 @@ serves that goal; local correctness or benchmark wins are not game acceptance.
   extract the relevant coherent responsibilities and consolidate duplicated
   logic in the same work. Fix nearby structural debt you encounter, not merely
   report it or defer it until after the next bug.
+- Keep touched handwritten source files below 500 physical lines. Before a
+  functional change to a file at or above that limit, or one that would cross
+  it, extract coherent responsibilities and bring the affected modules below
+  the limit. Edits needed for that extraction and its wiring are allowed; do
+  not append the fix first and promise a later split. Generated code is exempt,
+  not an excuse to relabel handwritten logic. Check touched file sizes before
+  handing off a change.
 - Keep modules focused with narrow interfaces. Separate translation, resource
   ownership, scheduling and diagnostics where they are distinct concerns; do
   not disguise a monolith with arbitrary file chunks, include fragments or
-  giant shared context objects. Split by responsibility, not a line-count quota.
+  giant shared context objects. The size limit does not excuse bad boundaries.
   Keep restructuring local to the work and preserve behaviour; no unrelated
   repository-wide cleanup detours.
 - Keep crate-local pull requests to one crate. Workspace-wide migrations and
