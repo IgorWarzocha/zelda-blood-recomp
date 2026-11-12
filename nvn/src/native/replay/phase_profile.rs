@@ -1,6 +1,7 @@
 //! Opt-in CPU replay phase capture; wall durations include real waits and nest.
 //! No GPU queries, forced completion, resource reads or guest-state changes.
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod progress;
@@ -38,12 +39,29 @@ struct Summary {
 struct Capture {
     started: Instant,
     after: Duration,
+    duration: Duration,
     enabled: bool,
+    closed: AtomicBool,
+    contended: AtomicU64,
     buckets: Mutex<HashMap<&'static str, Bucket>>,
     chronology: Mutex<progress::Chronology>,
 }
 
 static CAPTURE: OnceLock<Capture> = OnceLock::new();
+
+impl Capture {
+    fn active(&self) -> bool {
+        if !self.enabled || self.closed.load(Ordering::Relaxed) {
+            return false;
+        }
+        let elapsed = self.started.elapsed();
+        if elapsed.saturating_sub(self.after) >= self.duration {
+            self.closed.store(true, Ordering::Relaxed);
+            return false;
+        }
+        elapsed >= self.after
+    }
+}
 
 pub(super) fn initialize() {
     CAPTURE.get_or_init(|| {
@@ -59,13 +77,27 @@ pub(super) fn initialize() {
                 }
             },
         };
+        let duration_ms = match std::env::var_os("ZELDA_REPLAY_PHASE_DURATION_MS") {
+            None => u64::from(LIMIT) * WINDOW_MS as u64,
+            Some(value) => match value.to_str().and_then(|v| v.parse::<u64>().ok()) {
+                Some(ms) if ms > 0 && ms <= u64::from(LIMIT) * WINDOW_MS as u64 => ms,
+                _ => {
+                    eprintln!("nvn.replay_cpu disabled: DURATION_MS must be 1..=320000");
+                    enabled = false;
+                    0
+                }
+            },
+        };
         if enabled {
-            eprintln!("nvn.replay_cpu armed after_ms={after_ms} epoch=native-renderer-open windows_per_kind={LIMIT} window_ms={WINDOW_MS} min_us={MIN_US} selection=peak_per_kind_window native_and_image_consumer_summary=all_calls emit=next_window host_wall_includes_waits=true nested_not_additive=true");
+            eprintln!("nvn.replay_cpu armed after_ms={after_ms} duration_ms={duration_ms} epoch=native-renderer-open windows_per_kind={LIMIT} window_ms={WINDOW_MS} min_us={MIN_US} selection=peak_per_kind_window native_and_image_consumer_summary=all_calls emit=next_window host_wall_includes_waits=true nested_not_additive=true");
         }
         Capture {
             started: Instant::now(),
             after: Duration::from_millis(after_ms),
+            duration: Duration::from_millis(duration_ms),
             enabled,
+            closed: AtomicBool::new(false),
+            contended: AtomicU64::new(0),
             buckets: Mutex::new(HashMap::new()),
             chronology: Default::default(),
         }
@@ -84,9 +116,7 @@ pub(in crate::native) struct Span {
 
 impl Span {
     pub(in crate::native) fn begin(kind: &'static str, phase: &'static str) -> Self {
-        let capture = CAPTURE
-            .get()
-            .filter(|c| c.enabled && c.started.elapsed() >= c.after);
+        let capture = CAPTURE.get().filter(|c| c.active());
         let started = capture.map(|_| Instant::now());
         Self {
             capture,
@@ -104,6 +134,9 @@ impl Span {
     }
 
     pub(in crate::native) fn advance(&mut self, phase: &'static str) {
+        if !self.capture.is_some_and(Capture::active) {
+            return;
+        }
         if let Some(last) = &mut self.last {
             let now = Instant::now();
             self.parts
@@ -124,6 +157,9 @@ impl Drop for Span {
         let (Some(capture), Some(started)) = (self.capture, self.started) else {
             return;
         };
+        if !capture.active() {
+            return;
+        }
         let total_us = started.elapsed().as_micros();
         let aggregate = matches!(
             self.kind,
@@ -152,7 +188,8 @@ impl Drop for Span {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let Ok(mut buckets) = capture.buckets.lock() else {
+        let Ok(mut buckets) = capture.buckets.try_lock() else {
+            capture.contended.fetch_add(1, Ordering::Relaxed);
             return;
         };
         let bucket = buckets.entry(self.kind).or_default();
@@ -200,13 +237,14 @@ impl Drop for Span {
                 .collect::<Vec<_>>()
                 .join(",");
             eprintln!(
-                "nvn.replay_cpu summary={sample} kind={} calls={} total_wall_us={} first_elapsed_ms={} last_elapsed_ms={} emit_wall_ns={} phases_wall_us={phases} nested_not_additive=true",
+                "nvn.replay_cpu summary={sample} kind={} calls={} total_wall_us={} first_elapsed_ms={} last_elapsed_ms={} emit_wall_ns={} phases_wall_us={phases} contended_samples={} nested_not_additive=true",
                 self.kind,
                 summary.calls,
                 summary.total_us,
                 summary.first_ms,
                 summary.last_ms,
-                wall_ns
+                wall_ns,
+                capture.contended.load(Ordering::Relaxed)
             );
         }
         if let Some(record) = completed {

@@ -13,6 +13,7 @@ pub(super) struct Chronology {
     wait: Option<(Option<(u64, u64, usize)>, WaitEvent, u32, bool, u128)>,
     signal: Option<(SignalEvent, ReplayEpoch, Option<u64>, u128)>,
     present: Option<(u64, u64, u64, bool, u128)>,
+    present_outcomes: [u64; 2],
 }
 
 #[derive(Debug)]
@@ -23,19 +24,23 @@ pub(in crate::native) struct Probe {
     last_observed_wait: Option<(Option<(u64, u64, usize)>, WaitEvent, u32, bool, u128)>,
     last_released_signal: Option<(SignalEvent, ReplayEpoch, Option<u64>, u128)>,
     last_present_outcome: Option<(u64, u64, u64, bool, u128)>,
+    present_outcomes: [u64; 2],
 }
 
 impl Probe {
     pub(in crate::native) fn observations(&self) -> String {
         format!(
-            "last_wait=[(queue,submit,cursor),wait,current,ready,elapsed_ms]:{:?} last_released_signal=[signal,canonical_epoch,source_ticket,elapsed_ms]:{:?} last_present=[window,guest_frame,texture,displayed,elapsed_ms]:{:?}",
-            self.last_observed_wait, self.last_released_signal, self.last_present_outcome
+            "last_wait=[(queue,submit,cursor),wait,current,ready,elapsed_ms]:{:?} last_released_signal=[signal,canonical_epoch,source_ticket,elapsed_ms]:{:?} last_present=[window,guest_frame,texture,displayed,elapsed_ms]:{:?} present_outcomes=[not_displayed,displayed]:{:?}",
+            self.last_observed_wait,
+            self.last_released_signal,
+            self.last_present_outcome,
+            self.present_outcomes
         )
     }
 }
 
 fn observe(update: impl FnOnce(&mut Chronology, u128)) {
-    if let Some(capture) = CAPTURE.get().filter(|c| c.enabled)
+    if let Some(capture) = CAPTURE.get().filter(|c| c.active())
         && let Ok(mut chronology) = capture.chronology.try_lock()
     {
         update(&mut chronology, capture.started.elapsed().as_millis());
@@ -66,13 +71,15 @@ pub(in crate::native) fn observe_signal(
     observe(|state, ms| state.signal = Some((signal, epoch, ticket, ms)));
 }
 pub(in crate::native) fn observe_present(window: u64, frame: u64, serial: u64, displayed: bool) {
-    observe(|state, ms| state.present = Some((window, frame, serial, displayed, ms)));
+    observe(|state, ms| {
+        state.present = Some((window, frame, serial, displayed, ms));
+        let count = &mut state.present_outcomes[usize::from(displayed)];
+        *count = count.saturating_add(1);
+    });
 }
 
 pub(in crate::native) fn snapshot_due() -> Option<Probe> {
-    let capture = CAPTURE
-        .get()
-        .filter(|c| c.enabled && c.started.elapsed() >= c.after)?;
+    let capture = CAPTURE.get().filter(|c| c.active())?;
     let mut state = capture.chronology.try_lock().ok()?;
     if state.emitted >= LIMIT {
         return None;
@@ -94,5 +101,6 @@ pub(in crate::native) fn snapshot_due() -> Option<Probe> {
         last_observed_wait: state.wait,
         last_released_signal: state.signal,
         last_present_outcome: state.present,
+        present_outcomes: state.present_outcomes,
     })
 }
