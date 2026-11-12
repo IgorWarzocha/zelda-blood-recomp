@@ -58,22 +58,13 @@ impl Proof {
         }
     }
 
-    fn observe(
-        runtime: &Runtime,
-        backing: Span,
-        gpu_version: u64,
-        observation: &mut ::memory::CpuWriteObservation,
-    ) -> Result<Option<Self>, Error> {
+    fn acquire(runtime: &Runtime, backing: Span, gpu_version: u64) -> Result<Option<Self>, Error> {
         let stamp = if let Some(address) = backing.cpu_address {
             let stamp = runtime
                 .memory
                 .lock()
                 .map_err(|_| Error::Argument)?
-                .cpu_write_stamp_observed(
-                    ::memory::GuestAddr::new(address),
-                    backing.size,
-                    observation,
-                )
+                .cpu_write_stamp(::memory::GuestAddr::new(address), backing.size)
                 .map_err(|error| {
                     Error::Memory {
                         address,

@@ -162,7 +162,10 @@ impl Executor {
             return Err(Error::ConcurrentWrite {
                 address,
                 size: size as usize,
-            });
+            }
+            .context(format!(
+                "texture CPU source conflicts with pending image writes serial={serial} unsnapshotted={unsnapshotted}"
+            )));
         }
         if changed {
             if pending {

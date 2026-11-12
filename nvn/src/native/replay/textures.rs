@@ -288,7 +288,10 @@ impl Executor {
                         return Err(Error::ConcurrentWrite {
                             address: texture.storage,
                             size: bytes.len(),
-                        });
+                        }
+                        .context(format!(
+                            "texture writer baseline recapture changed serial={serial}"
+                        )));
                     }
                 }
                 let native = self.textures.get_mut(&serial).unwrap();

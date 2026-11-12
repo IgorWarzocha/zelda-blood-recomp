@@ -116,7 +116,10 @@ impl Executor {
                 bytes,
             });
         }
-        let proof = Proof::observe(runtime, *backing, version, &mut self.source_observation)?;
+        // Reuse may consult the period's first-touch observation. A NEW read
+        // needs a fresh acquisition stamp: earlier CPU stores are input, not
+        // a race with this read. Close the interval with a second fresh scan.
+        let proof = Proof::acquire(runtime, *backing, version)?;
         let bytes = runtime.gpu_read(address, length)?;
         // The shared identity may justify other views, not just this upload.
         // Validate a fresh observation after the actual read before publishing
@@ -131,14 +134,17 @@ impl Executor {
                     .map_err(|_| Error::Argument)?,
                 None => true,
             };
-            if !stable
-                || runtime.texture_source_version(backing.serial, backing.offset, backing.size)?
-                    != version
-            {
+            let current_version =
+                runtime.texture_source_version(backing.serial, backing.offset, backing.size)?;
+            if !stable || current_version != version {
                 return Err(Error::ConcurrentWrite {
                     address,
                     size: length,
-                });
+                }
+                .context(format!(
+                    "texture source capture interval changed cpu_stable={stable} gpu_version={version}->{current_version} backing={}",
+                    backing.serial,
+                )));
             }
         }
         // Equal-value/ABA writes are not CPU ownership proofs. A fresh exact
