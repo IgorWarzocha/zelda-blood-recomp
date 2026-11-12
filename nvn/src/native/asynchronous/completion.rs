@@ -150,6 +150,7 @@ impl Runtime {
         runtime.descriptor_epoch = self.descriptor_epoch.clone();
         runtime.virtual_pools = self.virtual_pools.clone();
         runtime.asynchronous.visibility = self.asynchronous.visibility.clone();
+        runtime.asynchronous.storage_sources = self.asynchronous.storage_sources.clone();
         runtime.asynchronous.writers = self.asynchronous.writers.clone();
         runtime.asynchronous.counters = self.asynchronous.counters.clone();
         runtime
