@@ -92,6 +92,7 @@ struct Entry {
 #[derive(Default)]
 pub(in crate::native::replay) struct Cache {
     entries: VecDeque<Entry>,
+    oversized: Option<Entry>,
     transient_sources: VecDeque<(Source, u64)>,
     bytes: u64,
     pub(super) hits: u64,
@@ -113,6 +114,8 @@ impl Cache {
             let id = entry.buffer;
             self.entries.push_back(entry);
             id
+        } else if let Some(entry) = self.oversized.as_ref().filter(|e| e.key.same(key)) {
+            entry.buffer
         } else if let Key::Source(source) = key {
             self.transient_sources
                 .iter()
@@ -138,15 +141,21 @@ impl Cache {
 
     pub(super) fn insert(&mut self, key: Key, buffer: u64, bytes: u64, transients: &mut Vec<u64>) {
         if bytes > BYTES {
-            transients.push(buffer);
-            // Oversized immutable slices can appear in several root/CB views
-            // of one command. Reuse their actual snapshot without retaining it
-            // across commands or suppressing any destination seed copy.
-            if let Key::Source(source) = key {
-                if self.transient_sources.len() >= ENTRIES {
-                    self.transient_sources.pop_front();
+            if matches!(key, Key::Source(_)) {
+                // Keep one working oversized immutable input, rather than
+                // allocating it on every command solely because it cannot fit
+                // the small-slice cache. Replaced owners retire normally.
+                if let Some(old) = self.oversized.replace(Entry { key, buffer, bytes }) {
+                    transients.push(old.buffer);
+                    if let Key::Source(source) = old.key {
+                        if self.transient_sources.len() >= ENTRIES {
+                            self.transient_sources.pop_front();
+                        }
+                        self.transient_sources.push_back((source, old.buffer));
+                    }
                 }
-                self.transient_sources.push_back((source, buffer));
+            } else {
+                transients.push(buffer);
             }
             return;
         }

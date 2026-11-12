@@ -1,14 +1,17 @@
 //! Optional candidate capture is distinct from executed descriptor admission.
 use super::*;
 use crate::native::{replay::Range, virtual_pool::Span};
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Weak},
+};
 
 const SOURCE_BYTES: usize = 128 * 1024 * 1024;
 const SOURCE_ENTRIES: usize = 2048;
 
 struct Source {
     key: (u64, u64, u64),
-    bytes: Arc<Vec<u8>>,
+    bytes: SourceBytes,
     stamp: ::memory::CpuWriteStamp,
     version: u64,
     cpu_changed: Vec<std::ops::Range<usize>>,
@@ -16,7 +19,29 @@ struct Source {
 
 impl Source {
     fn retained_len(&self) -> usize {
-        self.bytes.len() + self.cpu_changed.len() * std::mem::size_of::<std::ops::Range<usize>>()
+        self.bytes.retained_len()
+            + self.cpu_changed.len() * std::mem::size_of::<std::ops::Range<usize>>()
+    }
+}
+
+enum SourceBytes {
+    Retained(Arc<Vec<u8>>),
+    Queued(Weak<Vec<u8>>),
+}
+
+impl SourceBytes {
+    fn get(&self) -> Option<Arc<Vec<u8>>> {
+        match self {
+            Self::Retained(bytes) => Some(bytes.clone()),
+            Self::Queued(bytes) => bytes.upgrade(),
+        }
+    }
+
+    fn retained_len(&self) -> usize {
+        match self {
+            Self::Retained(bytes) => bytes.len(),
+            Self::Queued(_) => 0,
+        }
     }
 }
 
@@ -88,14 +113,16 @@ impl Runtime {
         let mut previous = None;
         if let Some(old) = old {
             self.asynchronous.storage_sources.bytes -= old.retained_len();
-            if old.version == version
+            let previous_bytes = old.bytes.get();
+            if previous_bytes.is_some()
+                && old.version == version
                 && memory
                     .cpu_write_unchanged_observed(&old.stamp, observation)
                     .map_err(|e| {
                         Error::Unsupported(format!("queued storage source observation: {e:?}"))
                     })?
             {
-                let bytes = old.bytes.clone();
+                let bytes = previous_bytes.ok_or(Error::Argument)?;
                 let changed = old.cpu_changed.clone();
                 let sources = &mut self.asynchronous.storage_sources;
                 sources.bytes += old.retained_len();
@@ -110,7 +137,7 @@ impl Runtime {
                 return Ok((bytes, changed, version));
             }
             if old.version == version {
-                previous = Some((old.bytes, old.cpu_changed));
+                previous = previous_bytes.map(|bytes| (bytes, old.cpu_changed));
             }
         }
         let stamp = memory
@@ -172,8 +199,16 @@ impl Runtime {
         }
         let sources = &mut self.asynchronous.storage_sources;
         sources.reads += 1;
-        let retained = bytes.len() + changed.len() * std::mem::size_of::<std::ops::Range<usize>>();
-        if let Some(stamp) = stamp.filter(|_| retained <= SOURCE_BYTES) {
+        let metadata = changed.len() * std::mem::size_of::<std::ops::Range<usize>>();
+        let source_bytes = if bytes.len() + metadata <= SOURCE_BYTES {
+            SourceBytes::Retained(bytes.clone())
+        } else {
+            // Queued packets already own oversized captures. Preserve their
+            // exact write proof and identity without pinning another payload.
+            SourceBytes::Queued(Arc::downgrade(&bytes))
+        };
+        let retained = source_bytes.retained_len() + metadata;
+        if let Some(stamp) = stamp {
             while sources.bytes + retained > SOURCE_BYTES || sources.entries.len() >= SOURCE_ENTRIES
             {
                 let old = sources.entries.pop_front().ok_or(Error::Argument)?;
@@ -182,14 +217,14 @@ impl Runtime {
             sources.bytes += retained;
             sources.entries.push_back(Source {
                 key,
-                bytes: bytes.clone(),
+                bytes: source_bytes,
                 stamp,
                 version,
                 cpu_changed: changed.clone(),
             });
         } else {
             static REPORT: std::sync::Once = std::sync::Once::new();
-            REPORT.call_once(|| eprintln!("nvn: queued storage source has no reusable CPU-write proof or exceeds 128 MiB; fresh immutable capture retained"));
+            REPORT.call_once(|| eprintln!("nvn: queued storage source has no reusable CPU-write proof; fresh immutable capture retained"));
         }
         Ok((bytes, changed, version))
     }
