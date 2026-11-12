@@ -4,6 +4,39 @@ use super::*;
 use crate::instruction::Word;
 
 impl Gen {
+    pub(super) fn native_sampler_supported(
+        &mut self,
+        word: Word,
+        image: &Declaration,
+        sampler: &SamplerBinding,
+        element: u32,
+        offset: bool,
+    ) -> u32 {
+        if image.binding.shape == ImageShape::Cube || matches!(word.opcode(), 0xb69 | 0xf69 | 0x36a)
+        {
+            return self.true_id;
+        }
+        let dimensions = match image.binding.shape {
+            ImageShape::D1 => 1,
+            ImageShape::D2 => 2,
+            _ => 3,
+        };
+        let mut supported = self.true_id;
+        for (index, modes) in sampler.address_modes.iter().enumerate() {
+            if modes[..dimensions]
+                .iter()
+                .any(|&mode| matches!(mode, 0 | 2) || (mode == 4 && offset))
+            {
+                // Legacy clamp needs filter-aware edge selection, and mirror
+                // offsets precede wrapping. Neither has a Vulkan sampler mode.
+                let index = self.uconst(index as u32);
+                let other = self.module.with_id(171, self.bool_ty, &[element, index]);
+                supported = self.module.with_id(167, self.bool_ty, &[supported, other]);
+            }
+        }
+        supported
+    }
+
     pub(super) fn native_sampler_coordinates(
         &mut self,
         coordinates: &mut [u32],
@@ -21,24 +54,16 @@ impl Gen {
         };
         for (axis, coordinate) in coordinates[..dimensions].iter_mut().enumerate() {
             let mut mirror = self.false_id;
-            let mut clamp = self.false_id;
             let mut has_mirror = false;
-            let mut has_clamp = false;
             for (index, modes) in sampler.address_modes.iter().enumerate() {
                 let mode = modes[axis];
-                if !matches!(mode, 0 | 2 | 4) {
+                if mode != 4 {
                     continue;
                 }
                 let index = self.uconst(index as u32);
                 let selected = self.module.with_id(170, self.bool_ty, &[element, index]);
-                if matches!(mode, 2 | 4) {
-                    mirror = self.module.with_id(166, self.bool_ty, &[mirror, selected]);
-                    has_mirror = true;
-                }
-                if matches!(mode, 0 | 2) {
-                    clamp = self.module.with_id(166, self.bool_ty, &[clamp, selected]);
-                    has_clamp = true;
-                }
+                mirror = self.module.with_id(166, self.bool_ty, &[mirror, selected]);
+                has_mirror = true;
             }
             // LOD derivatives must come from the original guest coordinates.
             // Border filtering remains in the host sampler after this transform.
@@ -54,16 +79,6 @@ impl Gen {
                 *coordinate =
                     self.module
                         .with_id(169, self.float_ty, &[mirror, absolute, *coordinate]);
-            }
-            if has_clamp {
-                let zero = self.fconst(0f32.to_bits());
-                let one = self.fconst(1f32.to_bits());
-                let bounded =
-                    self.module
-                        .ext(self.float_ty, self.glsl, 43, &[*coordinate, zero, one]);
-                *coordinate =
-                    self.module
-                        .with_id(169, self.float_ty, &[clamp, bounded, *coordinate]);
             }
         }
     }

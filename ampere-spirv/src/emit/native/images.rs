@@ -687,6 +687,21 @@ impl Gen {
                 let sampler_valid =
                     self.module
                         .with_id(176, self.bool_ty, &[sampler_element, count]);
+                let offset = if matches!(word.opcode(), 0xb63 | 0xf63) {
+                    word.bits(76, 2) != 0
+                } else {
+                    operands.offset.is_some()
+                };
+                let supported = self.native_sampler_supported(
+                    word,
+                    &image,
+                    &sampler.binding,
+                    sampler_element,
+                    offset,
+                );
+                let sampler_valid =
+                    self.module
+                        .with_id(167, self.bool_ty, &[sampler_valid, supported]);
                 let valid = self
                     .module
                     .with_id(167, self.bool_ty, &[image_valid, sampler_valid]);
