@@ -33,6 +33,7 @@ pub(in crate::native) struct NativeDraw {
     pub pipeline: u64,
     pub stages: Vec<([u8; 32], Arc<shader::native::Artifact>)>,
     pub outputs: Vec<(u64, u64)>, // texture serial, actual GPU image
+    pub output_generations: Vec<(u64, u64)>, // image, write generation after this draw
     pub images: Vec<ImageInput>,
     pub omitted_images: usize,
 }
@@ -42,6 +43,7 @@ impl std::fmt::Debug for NativeDraw {
         out.debug_struct("NativeDraw")
             .field("pipeline", &self.pipeline)
             .field("outputs_serial_image", &self.outputs)
+            .field("output_generations", &self.output_generations)
             .field("images", &self.images)
             .field("omitted_images", &self.omitted_images)
             .finish_non_exhaustive()

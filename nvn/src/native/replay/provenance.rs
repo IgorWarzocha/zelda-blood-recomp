@@ -3,6 +3,33 @@ use super::*;
 use std::sync::Arc;
 
 impl Executor {
+    pub(in crate::native) fn capture_input_size(
+        texture: &crate::native::provenance::ImageIdentity,
+    ) -> Result<u64, Error> {
+        let desc = texture.description;
+        let info = crate::native::texture_layout::format_info(desc.format)
+            .map_err(|e| Error::FrameDump(format!("selected input format: {e:?}")))?;
+        let bytes = u64::from(desc.width) * u64::from(desc.height) * u64::from(info.block.bytes);
+        if desc.target != 1
+            || desc.depth != 1
+            || desc.levels != 1
+            || desc.samples > 1
+            || info.block.width != 1
+            || info.block.height != 1
+            || info.expand_rgb
+            || info.depth
+            || info.stencil
+            || info.conversion != crate::native::texture_layout::Conversion::None
+            || bytes > 8 * 1024 * 1024
+        {
+            return Err(Error::FrameDump(
+                "selected input is outside bounded unconverted single-sample 2D mip-zero boundary"
+                    .into(),
+            ));
+        }
+        Ok(bytes)
+    }
+
     pub(in crate::native) fn capture_producer_input(
         &mut self,
         texture: &crate::native::provenance::ImageIdentity,
@@ -20,19 +47,7 @@ impl Executor {
                 texture.image
             )));
         }
-        let desc = texture.description;
-        let bytes = u64::from(desc.width) * u64::from(desc.height) * 4;
-        if desc.target != 1
-            || desc.format != 0x3f
-            || desc.depth != 1
-            || desc.levels != 1
-            || desc.samples > 1
-            || bytes > 8 * 1024 * 1024
-        {
-            return Err(Error::FrameDump(
-                "selected input is outside the bounded single-sample B10 mip-zero boundary".into(),
-            ));
-        }
+        let bytes = Self::capture_input_size(texture)?;
         let data = self
             .gpu
             .download_texture(texture.image, 0, 0)
@@ -153,6 +168,13 @@ impl Executor {
                     self.textures
                         .get(&serial)
                         .map(|texture| (serial, texture.id))
+                })
+                .collect(),
+            output_generations: outputs
+                .iter()
+                .filter_map(|output| {
+                    let image = self.textures.get(&output.serial.value())?.id;
+                    Some((image, self.gpu.texture_write_generation(image).ok()?))
                 })
                 .collect(),
             images: captured,

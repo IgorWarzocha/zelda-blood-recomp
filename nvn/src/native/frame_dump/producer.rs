@@ -1,4 +1,5 @@
 //! Selected-source producer evidence; optional exact-input readback is explicit.
+mod chain;
 use super::*;
 use crate::native::{Runtime, replay::Executor};
 use std::{collections::HashSet, fmt::Write as _, path::Path, sync::Arc};
@@ -6,7 +7,7 @@ use std::{collections::HashSet, fmt::Write as _, path::Path, sync::Arc};
 pub(in crate::native) struct CaptureProducer {
     text: String,
     stages: Vec<(String, Arc<shader::native::Artifact>)>,
-    input: Option<CaptureInput>,
+    inputs: Vec<CaptureInput>,
 }
 
 struct CaptureInput {
@@ -33,7 +34,7 @@ impl Executor {
         let spans = runtime.gpu_spans(texture.storage, size)?;
         let mut result = CaptureProducer {
             text: format!(
-                "schema=1 observation=selected_present_source_not_scanout\nsource_gpu_image={} texture_serial={} guest_storage={:#x} description={:?}\nhistory=latest_overlapping_backing_writers_not_per_texel_final_store_proof\ninput_identities_and_writer_facts=immutable_at_actual_native_draw\ninput_contents=optional_selected_B10_consumer enabled={inputs} max_inputs=1\nomitted_source_spans={}\n",
+                "schema=1 observation=selected_present_source_not_scanout\nsource_gpu_image={} texture_serial={} guest_storage={:#x} description={:?}\nhistory=latest_overlapping_backing_writers_not_per_texel_final_store_proof\ninput_identities_and_writer_facts=immutable_at_actual_native_draw\ninput_contents=optional_selected_producer_chain enabled={inputs} max_inputs=8 max_total_raw_bytes=67108864\nomitted_source_spans={}\n",
                 source.image,
                 source.serial,
                 texture.storage,
@@ -41,7 +42,7 @@ impl Executor {
                 spans.len().saturating_sub(16)
             ),
             stages: Vec::new(),
-            input: None,
+            inputs: Vec::new(),
         };
         result.text.push_str(
             "image_bindings=bound_alternatives_not_proof_of_executed_descriptor_selection\n",
@@ -103,7 +104,7 @@ impl Executor {
                         {
                             continue;
                         }
-                        result.input = Some(CaptureInput {
+                        result.inputs.push(CaptureInput {
                             identity: texture.clone(),
                             pipeline: draw.pipeline,
                             binding: binding.binding,
@@ -111,7 +112,7 @@ impl Executor {
                         });
                         break;
                     }
-                    if result.input.is_none() {
+                    if result.inputs.is_empty() {
                         result.text.push_str("input_readback=NOT_CAPTURED latest_matching_writer_has_no_eligible_nonalias_B10_input\n");
                     }
                 }
@@ -143,6 +144,9 @@ impl Executor {
                 }
             }
         }
+        if inputs {
+            result.trace_input_chain(self, runtime)?;
+        }
         let _ = writeln!(
             result.text,
             "captured_shader_artifacts={} metadata_complete_within_reported_history_limits=true",
@@ -154,34 +158,35 @@ impl Executor {
 
 impl CaptureProducer {
     pub(in crate::native) fn capture_inputs(&mut self, renderer: &mut Executor) {
-        let Some(input) = &mut self.input else { return };
-        let started = Instant::now();
-        let _ = writeln!(
-            self.text,
-            "input_readback_begin pipeline={} binding={} identity={:#x?} max_inputs=1 max_raw_bytes=8388608 extra_consumer_waits_at_most=1",
-            input.pipeline, input.binding, input.identity
-        );
-        match renderer.capture_producer_input(&input.identity) {
-            Ok(bytes) => {
-                let _ = writeln!(
-                    self.text,
-                    "input_readback=CAPTURED gpu_image={} generation={} format=B10G11R11_UFLOAT_PACK32 layout=tightly_packed_rows width={} height={} row_bytes={} byte_len={} elapsed_us={}",
-                    input.identity.image,
-                    input.identity.write_generation.unwrap(),
-                    input.identity.description.width,
-                    input.identity.description.height,
-                    u64::from(input.identity.description.width) * 4,
-                    bytes.len(),
-                    started.elapsed().as_micros()
-                );
-                input.bytes = Some(bytes);
-            }
-            Err(error) => {
-                let _ = writeln!(
-                    self.text,
-                    "input_readback=INCOMPLETE error={error:?} elapsed_us={}",
-                    started.elapsed().as_micros()
-                );
+        for input in &mut self.inputs {
+            let started = Instant::now();
+            let _ = writeln!(
+                self.text,
+                "input_readback_begin pipeline={} binding={} identity={:#x?} max_inputs=8 max_raw_bytes=8388608 extra_consumer_waits_at_most=8",
+                input.pipeline, input.binding, input.identity
+            );
+            match renderer.capture_producer_input(&input.identity) {
+                Ok(bytes) => {
+                    let _ = writeln!(
+                        self.text,
+                        "input_readback=CAPTURED gpu_image={} generation={} guest_format={:#x} layout=tightly_packed_rows width={} height={} byte_len={} elapsed_us={}",
+                        input.identity.image,
+                        input.identity.write_generation.unwrap(),
+                        input.identity.description.format,
+                        input.identity.description.width,
+                        input.identity.description.height,
+                        bytes.len(),
+                        started.elapsed().as_micros()
+                    );
+                    input.bytes = Some(bytes);
+                }
+                Err(error) => {
+                    let _ = writeln!(
+                        self.text,
+                        "input_readback=INCOMPLETE error={error:?} elapsed_us={}",
+                        started.elapsed().as_micros()
+                    );
+                }
             }
         }
     }
@@ -198,14 +203,23 @@ impl CaptureProducer {
             std::io::Write::write_all(&mut file, bytes)
         };
         write(".producer.txt", self.text.as_bytes())?;
-        if let Some(input) = &self.input {
+        for input in &self.inputs {
             if let Some(bytes) = &input.bytes {
                 write(
-                    &format!(
-                        ".input-image-{}-generation-{}.b10g11r11.raw",
-                        input.identity.image,
-                        input.identity.write_generation.unwrap()
-                    ),
+                    &if input.identity.description.format == 0x3f {
+                        format!(
+                            ".input-image-{}-generation-{}.b10g11r11.raw",
+                            input.identity.image,
+                            input.identity.write_generation.unwrap()
+                        )
+                    } else {
+                        format!(
+                            ".input-image-{}-generation-{}.format-{:x}.raw",
+                            input.identity.image,
+                            input.identity.write_generation.unwrap(),
+                            input.identity.description.format
+                        )
+                    },
                     bytes,
                 )?;
             }
