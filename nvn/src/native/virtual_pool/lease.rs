@@ -3,7 +3,7 @@ use super::super::Runtime;
 use super::*;
 use std::sync::Arc;
 mod publication;
-pub(in crate::native) use publication::PublishPage;
+pub(in crate::native) use publication::{PublishPage, merge_gpu_bytes};
 
 pub(in crate::native) enum BackingLease {
     Guest {

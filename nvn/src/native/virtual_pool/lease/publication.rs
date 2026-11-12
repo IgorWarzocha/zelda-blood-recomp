@@ -14,7 +14,6 @@ pub(in crate::native) struct PublishPage<'a> {
 
 pub(in crate::native) struct PublishedPage {
     pub index: usize,
-    pub changed: Vec<Range<usize>>,
     pub proof: Option<::memory::CpuWriteStamp>,
 }
 
@@ -40,11 +39,7 @@ impl BackingLease {
                 .checked_add(page.gpu.len() as u64)
                 .ok_or(Error::Argument)?;
             if page.gpu != page.previous_gpu {
-                plans.push(PublishedPage {
-                    index,
-                    changed: changed(page.previous_gpu, page.gpu),
-                    proof: None,
-                });
+                plans.push(PublishedPage { index, proof: None });
             }
         }
         if plans.is_empty() {
@@ -91,8 +86,9 @@ impl BackingLease {
                 }
                 // One exact read per contiguous changed-page envelope, not one
                 // process_vm_readv and allocation per 4 KiB baseline page.
-                timing.advance("canonical-read-verify");
+                timing.advance("canonical-read-verify-merge");
                 let mut at = 0;
+                let mut merged = Vec::with_capacity(coverage.len());
                 for region in &coverage {
                     let address = base.checked_add(region.start).ok_or(Error::Argument)?;
                     let mut current = vec![
@@ -108,22 +104,21 @@ impl BackingLease {
                         let page = &pages[plan.index];
                         let lo = usize::try_from(page.offset - region.start)
                             .map_err(|_| Error::Argument)?;
-                        verify(
-                            page,
-                            &plan.changed,
-                            &current[lo..lo + page.gpu.len()],
-                            *base,
-                        )?;
+                        let current = &mut current[lo..lo + page.gpu.len()];
+                        verify(page, current, *base)?;
+                        merge_gpu_bytes(current, page.previous_gpu, page.gpu)?;
                         at += 1;
                     }
+                    merged.push((address, current));
                 }
-                timing.advance("masked-canonical-stores");
-                for plan in &plans {
-                    let page = &pages[plan.index];
-                    let address = base.checked_add(page.offset).ok_or(Error::Argument)?;
+                timing.advance("merged-canonical-stores");
+                // These images retain CURRENT canonical bytes in every hole;
+                // never bulk-copy the GPU envelope or its previous baseline.
+                // All original page ownership proofs still precede all stores.
+                for (address, current) in merged {
                     memory
-                        .write_ranges(::memory::GuestAddr::new(address), page.gpu, &plan.changed)
-                        .map_err(|_| missing(address, page.gpu.len() as u64))?;
+                        .write(::memory::GuestAddr::new(address), &current)
+                        .map_err(|_| missing(address, current.len() as u64))?;
                 }
                 // A separate fresh observation acknowledges only our completed,
                 // validated stores. Never reuse the pre-store harvest here.
@@ -157,20 +152,16 @@ impl BackingLease {
                     let page = &pages[plan.index];
                     let lo = usize::try_from(page.offset).map_err(|_| Error::Argument)?;
                     let hi = lo.checked_add(page.gpu.len()).ok_or(Error::Argument)?;
-                    verify(
-                        page,
-                        &plan.changed,
-                        storage.get(lo..hi).ok_or(Error::Argument)?,
-                        0,
-                    )?;
+                    verify(page, storage.get(lo..hi).ok_or(Error::Argument)?, 0)?;
                 }
                 for plan in &plans {
                     let page = &pages[plan.index];
                     let lo = usize::try_from(page.offset).map_err(|_| Error::Argument)?;
-                    for range in &plan.changed {
-                        storage[lo + range.start..lo + range.end]
-                            .copy_from_slice(&page.gpu[range.clone()]);
-                    }
+                    merge_gpu_bytes(
+                        &mut storage[lo..lo + page.gpu.len()],
+                        page.previous_gpu,
+                        page.gpu,
+                    )?;
                 }
             }
         }
@@ -213,41 +204,46 @@ fn observe(
     Ok(())
 }
 
-fn changed(previous: &[u8], gpu: &[u8]) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut start = None;
-    for i in 0..gpu.len() {
-        if gpu[i] != previous[i] {
-            start.get_or_insert(i);
-        } else if let Some(lo) = start.take() {
-            ranges.push(lo..i);
-        }
+pub(in crate::native) fn merge_gpu_bytes(
+    current: &mut [u8],
+    previous: &[u8],
+    gpu: &[u8],
+) -> Result<(), Error> {
+    if current.len() != gpu.len() || previous.len() != gpu.len() {
+        return Err(Error::Argument.context("canonical GPU merge extent"));
     }
-    if let Some(lo) = start {
-        ranges.push(lo..gpu.len());
+    // Straight-line byte selection permits vectorisation without constructing
+    // millions of tiny run descriptors for densely changed float buffers.
+    for ((current, previous), gpu) in current.iter_mut().zip(previous).zip(gpu) {
+        *current = if previous != gpu { *gpu } else { *current };
     }
-    ranges
+    Ok(())
 }
 
-fn verify(
-    page: &PublishPage<'_>,
-    ranges: &[Range<usize>],
-    current: &[u8],
-    base: u64,
-) -> Result<(), Error> {
+fn verify(page: &PublishPage<'_>, current: &[u8], base: u64) -> Result<(), Error> {
     if current == page.expected {
         return Ok(());
     }
-    for range in ranges {
-        if current[range.clone()] != page.expected[range.clone()] {
+    let mut lo = 0;
+    while lo < page.gpu.len() {
+        if page.gpu[lo] == page.previous_gpu[lo] {
+            lo += 1;
+            continue;
+        }
+        let mut hi = lo + 1;
+        while hi < page.gpu.len() && page.gpu[hi] != page.previous_gpu[hi] {
+            hi += 1;
+        }
+        if current[lo..hi] != page.expected[lo..hi] {
             return Err(Error::ConcurrentWrite {
                 address: base
                     .checked_add(page.offset)
-                    .and_then(|a| a.checked_add(range.start as u64))
+                    .and_then(|a| a.checked_add(lo as u64))
                     .ok_or(Error::Argument)?,
-                size: range.len(),
+                size: hi - lo,
             });
         }
+        lo = hi;
     }
     Ok(())
 }

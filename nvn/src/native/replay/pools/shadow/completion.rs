@@ -108,10 +108,11 @@ impl Shadow {
                 let &(page, lo, hi) = fragments.get(applied.index).ok_or(Error::Argument)?;
                 let baseline = state.pages.get_mut(&page).ok_or(Error::Argument)?;
                 let gpu = &bytes[lo - range.start..hi - range.start];
-                for changed in applied.changed {
-                    baseline.canonical[lo - page + changed.start..lo - page + changed.end]
-                        .copy_from_slice(&gpu[changed]);
-                }
+                crate::native::virtual_pool::merge_gpu_bytes(
+                    &mut baseline.canonical[lo - page..hi - page],
+                    &baseline.gpu[lo - page..hi - page],
+                    gpu,
+                )?;
                 baseline.gpu[lo - page..hi - page].copy_from_slice(gpu);
                 if let Some(proof) = applied.proof {
                     baseline.ownership_proof = Some(proof);
