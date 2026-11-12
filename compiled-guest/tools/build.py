@@ -7,6 +7,9 @@ import json
 from pathlib import Path
 import re
 import subprocess
+from native_regions import build_native
+
+GENERATED_MARKER = 'TOTK_RECOMP_' + 'GENERATED_FROM_GAME_CODE'
 
 
 def run(args):
@@ -70,6 +73,10 @@ def main():
     parser.add_argument('--objects', type=Path,
                         help='trusted matching generated-only object tree (module/*.o)')
     parser.add_argument('--clang', default='clang')
+    parser.add_argument('--native-compiler', type=Path,
+                        help='experimental Rust native-object compiler; no C intermediate for selected entries')
+    parser.add_argument('--native-functions', type=int, default=4096,
+                        help='native compilation budget per module (default: 4096)')
     parser.add_argument('--jobs', type=int, default=1,
                         help='maximum concurrent generated C compilations (default: 1)')
     parser.add_argument('--tick-hz', type=int, required=True,
@@ -77,6 +84,8 @@ def main():
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error('--jobs must be positive')
+    if args.native_functions < 1:
+        parser.error('--native-functions must be positive')
     if not 1 <= args.tick_hz <= 0xffffffff:
         raise ValueError('guest counter frequency must fit a nonzero uint32')
     root = Path(__file__).resolve().parents[1]
@@ -122,7 +131,7 @@ def main():
             if index % 50 == 0 or index == len(compilations):
                 print(f'compiled {index}/{len(compilations)} generated sources', flush=True)
     generated_glue = work / 'tables.c'
-    generated_glue.write_text('// TOTK_RECOMP_GENERATED_FROM_GAME_CODE\n' +
+    generated_glue.write_text('// ' + GENERATED_MARKER + '\n' +
                               glue(layout, manifests, hashes, args.tick_hz))
     for source in [root / 'native/island.c', root / 'native/services.c',
                    root / 'native/fiber.c', root / 'native/fiber.S',
@@ -136,12 +145,22 @@ def main():
                        'cg_fiber_status; cg_fiber_current; local: *; };\n')
     response = work / 'link.rsp'
     response.write_text('\n'.join(json.dumps(str(obj)) for obj in objects) + '\n')
+    native_flags = []
+    if args.native_compiler:
+        native, wraps = build_native(args.native_compiler.resolve(), generated,
+                                     args.exefs.resolve(), layout, work,
+                                     args.native_functions)
+        native_flags = [str(obj) for obj in native]
+        native_flags += ['-Wl,@' + str(rsp) for rsp in wraps]
+        print('backend=mixed native-cranelift + baseline-c (unsupported/unselected entries)', flush=True)
+    else:
+        print('backend=baseline-c', flush=True)
     # Reject unresolved helper symbols. No C runtime/host objects are inputs.
     temporary = out.with_suffix(out.suffix + '.tmp')
     run([args.clang, '-fuse-ld=lld', '-shared', '-Wl,-Bsymbolic', '-Wl,-z,defs',
          '-Wl,--wrap=_setjmp', '-Wl,--wrap=longjmp',
          '-Wl,-z,noexecstack', '-Wl,--version-script=' + str(exports),
-         '@' + str(response), '-lm', '-o', temporary])
+         '@' + str(response), *native_flags, '-lm', '-o', temporary])
     temporary.replace(out)
     print(out)
 

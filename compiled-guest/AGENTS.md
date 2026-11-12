@@ -1,0 +1,4 @@
+- C owns live guest continuation and fiber frames. Rust callbacks must return before any guest longjmp or stack switch.
+- Callback FP environments belong to the receiving native worker's base entry. A migrated fiber's saved caller environment is not that worker's host environment. Preserve complete fenv at callback and entry boundaries.
+- `tools/build.py --native-compiler PATH` links an experimental mixed backend. Native objects replace external entry references with linker wrapping, including dispatch tables. Direct baseline calls bound inside one C object can still execute that object's baseline definition. Do not report this as complete replacement.
+- `tools/native_regions.py` reads baseline C only for entry metadata and continuation, patch and spin exclusions. New guest instruction lowering must emit Rust or native objects, never another generated C path.
