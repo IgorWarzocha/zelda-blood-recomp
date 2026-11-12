@@ -21,7 +21,7 @@ pub(in crate::native) struct Producer {
     pub command: Option<Command>,
     pub compute_key: Option<shader::CacheKey>,
     pub native_sources: Vec<(shader::native::Stage, [u8; 32])>,
-    pub native_draw: Option<Arc<NativeDraw>>,
+    pub native_pipeline: Option<Arc<NativePipeline>>,
     pub bound_programs: [Option<u64>; 8],
     pub epoch: Option<ReplayEpoch>,
     pub recorded: Option<vk::Recorded>,
@@ -29,18 +29,18 @@ pub(in crate::native) struct Producer {
 
 /// Present diagnostics retain shared compiler artifacts, not copied shaders or
 /// recursive ownership of prior frames' producer graphs.
-pub(in crate::native) struct NativeDraw {
+pub(in crate::native) struct NativePipeline {
     pub pipeline: u64,
     pub stages: Vec<([u8; 32], Arc<shader::native::Artifact>)>,
     pub outputs: Vec<(u64, u64)>, // texture serial, actual GPU image
-    pub output_generations: Vec<(u64, u64)>, // image, write generation after this draw
+    pub output_generations: Vec<(u64, u64)>, // image, write generation after this operation
     pub images: Vec<ImageInput>,
     pub omitted_images: usize,
 }
 
-impl std::fmt::Debug for NativeDraw {
+impl std::fmt::Debug for NativePipeline {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.debug_struct("NativeDraw")
+        out.debug_struct("NativePipeline")
             .field("pipeline", &self.pipeline)
             .field("outputs_serial_image", &self.outputs)
             .field("output_generations", &self.output_generations)

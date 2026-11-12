@@ -22,7 +22,7 @@ impl Executor {
         self.producer_command = None;
         self.producer_compute_key = None;
         self.producer_native_sources.clear();
-        self.producer_native_draw = None;
+        self.producer_native_pipeline = None;
         self.begin_source_observation(runtime);
         self.operation_textures.clear();
         match self.texture_view(runtime, texture, false) {

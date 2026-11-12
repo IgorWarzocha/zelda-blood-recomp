@@ -20,8 +20,8 @@ impl Executor {
     }
 
     /// Armed present capture only. Snapshot input identities at this actual
-    /// draw, not from whatever happens to be bound when it later presents.
-    pub(super) fn capture_native_draw(
+    /// operation, not from whatever happens to be bound when it later presents.
+    pub(super) fn capture_native_pipeline(
         &mut self,
         runtime: &Runtime,
         pipeline: u64,
@@ -30,7 +30,7 @@ impl Executor {
         outputs: &[crate::record::AttachedTexture],
     ) {
         use crate::native::provenance as p;
-        self.producer_native_draw = None;
+        self.producer_native_pipeline = None;
         if !runtime
             .frame_dump
             .as_ref()
@@ -92,7 +92,7 @@ impl Executor {
                                 command: writer.producer.command,
                                 pipeline: writer
                                     .producer
-                                    .native_draw
+                                    .native_pipeline
                                     .as_ref()
                                     .map(|draw| draw.pipeline),
                                 native_sources: writer.producer.native_sources.clone(),
@@ -108,7 +108,7 @@ impl Executor {
             }
             captured.push(input);
         }
-        self.producer_native_draw = Some(Arc::new(p::NativeDraw {
+        self.producer_native_pipeline = Some(Arc::new(p::NativePipeline {
             pipeline,
             stages: stages
                 .iter()
@@ -143,7 +143,7 @@ impl Executor {
             command: self.producer_command,
             compute_key: self.producer_compute_key,
             native_sources: self.producer_native_sources.clone(),
-            native_draw: self.producer_native_draw.clone(),
+            native_pipeline: self.producer_native_pipeline.clone(),
             bound_programs: self.graphics.bound_programs(),
             epoch: runtime.active_replay_epoch().ok(),
             recorded: self.gpu.recorded(),

@@ -59,7 +59,7 @@ impl CaptureProducer {
                     }
                 };
                 for writer in facts.writers {
-                    let Some(draw) = &writer.producer.native_draw else {
+                    let Some(draw) = &writer.producer.native_pipeline else {
                         continue;
                     };
                     if draw.output_generations.iter().any(|&(image, generation)| {
@@ -76,12 +76,12 @@ impl CaptureProducer {
             let Some(producer) = selected else {
                 let _ = writeln!(
                     self.text,
-                    "chain_input image={} generation={:?} STATUS=NO_RETAINED_EXACT_IMAGE_DRAW_PRODUCER",
+                    "chain_input image={} generation={:?} STATUS=NO_RETAINED_EXACT_IMAGE_PIPELINE_PRODUCER",
                     identity.image, identity.write_generation
                 );
                 continue;
             };
-            let draw = producer.native_draw.as_ref().unwrap();
+            let draw = producer.native_pipeline.as_ref().unwrap();
             let block = format!(
                 "chain_input image={} generation={:?} selected_producer={producer:#x?}\n",
                 identity.image, identity.write_generation

@@ -35,7 +35,7 @@ impl Executor {
         let spans = runtime.gpu_spans(texture.storage, size)?;
         let mut result = CaptureProducer {
             text: format!(
-                "schema=1 observation=selected_present_source_not_scanout\nsource_gpu_image={} texture_serial={} guest_storage={:#x} description={:?}\nhistory=latest_overlapping_backing_writers_not_per_texel_final_store_proof\ninput_identities_and_writer_facts=immutable_at_actual_native_draw\ninput_contents=optional_selected_producer_chain enabled={inputs} max_inputs=8 max_total_raw_bytes=67108864\nomitted_source_spans={}\n",
+                "schema=1 observation=selected_present_source_not_scanout\nsource_gpu_image={} texture_serial={} guest_storage={:#x} description={:?}\nhistory=latest_overlapping_backing_writers_not_per_texel_final_store_proof\ninput_identities_and_writer_facts=immutable_at_actual_native_pipeline\ninput_contents=optional_selected_producer_chain enabled={inputs} max_inputs=8 max_total_raw_bytes=67108864\nomitted_source_spans={}\n",
                 source.image,
                 source.serial,
                 texture.storage,
@@ -72,7 +72,7 @@ impl Executor {
                     return Ok(result);
                 }
                 result.text.push_str(&block);
-                let Some(draw) = &writer.producer.native_draw else {
+                let Some(draw) = &writer.producer.native_pipeline else {
                     continue;
                 };
                 let matches_image = draw.outputs.iter().any(|&(_, image)| image == source.image);

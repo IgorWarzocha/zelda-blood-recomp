@@ -102,6 +102,13 @@ impl Executor {
                 )
                 .map_err(Error::Renderer)?;
             self.producer_native_sources = vec![(n::Stage::Compute, shader.identity)];
+            self.capture_native_pipeline(
+                runtime,
+                id,
+                std::slice::from_ref(&shader),
+                &shader.images,
+                &shader.image_writes,
+            );
             self.record_buffer_writes(runtime, &shader.written)?;
             self.record_storage_fault_checks(runtime, &[shader.fault])?;
             for attached in shader.image_writes {

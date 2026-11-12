@@ -338,7 +338,7 @@ impl Executor {
                 .iter()
                 .map(|stage| (stage.artifact.stage, stage.identity))
                 .collect();
-            self.capture_native_draw(runtime, pipeline, &stages, &images, &targets.written);
+            self.capture_native_pipeline(runtime, pipeline, &stages, &images, &targets.written);
             self.record_buffer_writes(runtime, &written)?;
             let faults: Vec<_> = stages
                 .iter()

@@ -183,7 +183,7 @@ impl Executor {
                 });
                 self.producer_compute_key = None;
                 self.producer_native_sources.clear();
-                self.producer_native_draw = None;
+                self.producer_native_pipeline = None;
                 let release = matches!(command, Body::SignalEvent(_));
                 if matches!(command, Body::WaitEvent(_)) {
                     if let Some(epoch) = self.release_epoch {
