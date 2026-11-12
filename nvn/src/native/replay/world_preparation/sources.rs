@@ -34,7 +34,7 @@ pub(super) fn compile(
     };
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
-        .min(8)
+        .min(12)
         .min(digests.len());
     if workers == 0 {
         return Ok(sources);
