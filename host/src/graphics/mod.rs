@@ -2,6 +2,7 @@
 //! before executing guest memory callbacks, which may reenter NVN.
 mod access;
 mod invoke;
+pub(crate) mod native_guard;
 mod visibility;
 use access::{state, try_state, wait_until};
 mod procs;

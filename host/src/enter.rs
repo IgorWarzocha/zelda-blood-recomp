@@ -69,6 +69,12 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     let failure = Arc::new(Mutex::new(None));
     let replay =
         crate::graphics::ReplayWorker::start(graphics.clone(), failure.clone(), workers.wake())?;
+    let native_guard = crate::graphics::native_guard::start(
+        &space,
+        graphics.clone(),
+        workers.wake(),
+        failure.clone(),
+    )?;
     let mut boot = Boot {
         registry: Arc::new(registry),
         rest: Rest {
@@ -103,6 +109,9 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         &[u64::from(handle), 0, rtld.ready, rtld.inits, rtld.finis],
     );
     let joined = workers.join();
+    // No native instruction can fault after the main call and workers return.
+    // Keep the replay/completion owners alive through the broker's final join.
+    drop(native_guard);
     // Guest continuations cannot outlive their renderer. Join it before any
     // graphics/window/mapping owner is released, without holding its mutex.
     drop(replay);
