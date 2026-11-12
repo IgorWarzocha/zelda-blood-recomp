@@ -7,6 +7,15 @@ pub(super) struct Progress {
 }
 
 impl FrameDump {
+    pub(in crate::native) fn operation_accepts_launch(
+        &self,
+        instances: u32,
+        indirect: bool,
+    ) -> bool {
+        self.min_instances
+            .is_none_or(|min| !indirect && instances >= min)
+    }
+
     pub(in crate::native) fn operation_target_matches(
         &self,
         area: vk::graphics::api::Rect2D,
@@ -65,7 +74,9 @@ impl FrameDump {
                 .open(PathBuf::from(manifest))?;
             writeln!(
                 file,
-                "{{\"schema_version\":1,\"selection_basis\":\"actual_operation\",\"capture_index\":{},\"capture_elapsed_ms\":{},\"physical_and_fault_validation\":true,\"present_observation\":false,\"pixel_contribution_proven\":false}}",
+                "{{\"schema_version\":1,\"selection_basis\":\"actual_operation\",\"min_direct_instances\":{},\"capture_index\":{},\"capture_elapsed_ms\":{},\"physical_and_fault_validation\":true,\"present_observation\":false,\"pixel_contribution_proven\":false}}",
+                self.min_instances
+                    .map_or_else(|| "null".to_owned(), |n| n.to_string()),
                 written + 1,
                 self.started.elapsed().as_millis()
             )?;

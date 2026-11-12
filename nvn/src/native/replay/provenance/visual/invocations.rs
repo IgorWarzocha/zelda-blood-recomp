@@ -1,7 +1,8 @@
 //! Private selected-draw shader output storage, never a guest buffer or root.
 use super::*;
 
-pub(in crate::native::replay) const BYTES: u64 = 16 + 24 * 64;
+const SLOTS: usize = 12 * 64;
+pub(in crate::native::replay) const BYTES: u64 = 16 + SLOTS as u64 * 64;
 const COOKIE: u32 = 0x56534331;
 
 pub(in crate::native::replay) struct Invocations {
@@ -37,7 +38,7 @@ impl Invocations {
         })?;
         let _ = writeln!(
             metadata,
-            "glyph_vs_output_v1 buffer={} address={:#x} bytes={BYTES} actual_spirv_words={} binary_sidecar=glyph-vs-output-v1.spv header_words=4 slots=24 stride_words=16 slot=InstanceIndex*12+VertexIndex bound_vertex=12 bound_instance=2 cookie={COOKIE:#x} header0=out_of_range_invocations slot_words=invocation_count,completion_cookie,VertexIndex,InstanceIndex,clip_x,clip_y,clip_z,clip_w,loc0_w,loc1_w,loc8_x,loc8_y,flat14_x_raw,loc13_x,reserved,reserved; first invocation writes payload, normal shader outputs retained",
+            "glyph_vs_output_v1 buffer={} address={:#x} bytes={BYTES} actual_spirv_words={} binary_sidecar=glyph-vs-output-v1.spv header_words=4 slots={SLOTS} stride_words=16 slot=InstanceIndex*12+VertexIndex bound_vertex=12 bound_instance=64 cookie={COOKIE:#x} header0=out_of_range_invocations slot_words=invocation_count,completion_cookie,VertexIndex,InstanceIndex,clip_x,clip_y,clip_z,clip_w,loc0_w,loc1_w,loc8_x,loc8_y,flat14_x_raw,loc13_x,reserved,reserved; first invocation writes payload, normal shader outputs retained",
             self.buffer,
             self.address,
             spirv.len()
@@ -61,16 +62,16 @@ impl Invocations {
             .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
             .collect();
         let (mut observed, mut completed) = (0, 0);
-        for slot in 0..24 {
+        for slot in 0..SLOTS {
             let r = &words[4 + slot * 16..4 + (slot + 1) * 16];
-            let status = if r[0] == 0 {
-                "UNOBSERVED"
-            } else if r[1] == COOKIE {
-                observed += 1;
+            if r[0] == 0 {
+                continue;
+            }
+            observed += 1;
+            let status = if r[1] == COOKIE {
                 completed += 1;
                 "COMPLETE"
             } else {
-                observed += 1;
                 "INCOMPLETE"
             };
             let floats: Vec<_> = r[4..12].iter().copied().map(f32::from_bits).collect();
@@ -87,7 +88,8 @@ impl Invocations {
         }
         let _ = writeln!(
             metadata,
-            "glyph_vs_output_summary observed_slots={observed} completed_slots={completed} out_of_range_invocations={} expected_slot_coverage=UNKNOWN_ACTUAL_INVOCATIONS_ONLY physically_completed=true older_shader_faults_validated=true; missing slots do not prove no rasterization or successful execution",
+            "glyph_vs_output_summary capacity_slots={SLOTS} observed_slots={observed} completed_slots={completed} unobserved_slots={} out_of_range_invocations={} expected_slot_coverage=UNKNOWN_ACTUAL_INVOCATIONS_ONLY physically_completed=true older_shader_faults_validated=true; missing slots do not prove no rasterization or successful execution; raw sidecar retains every slot",
+            SLOTS - observed,
             words[0]
         );
         physical.push(("glyph-vs-output-v1".into(), bytes));
@@ -107,6 +109,8 @@ impl Executor {
         stages: &[super::super::super::native_shader::Prepared],
         area: vk::graphics::api::Rect2D,
         formats: &[vk::graphics::api::Format],
+        instances: u32,
+        indirect: bool,
         transients: &mut Vec<u64>,
     ) -> Result<Option<Invocations>, Error> {
         let Some(dump) = runtime
@@ -117,6 +121,7 @@ impl Executor {
             return Ok(None);
         };
         if self.visual_capture.is_some()
+            || !dump.operation_accepts_launch(instances, indirect)
             || !dump.operation_target_matches(area, formats)
             || !stages
                 .iter()

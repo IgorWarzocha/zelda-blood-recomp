@@ -182,6 +182,8 @@ impl Executor {
                     &stages,
                     targets.area,
                     &targets.color_formats,
+                    draw.instances,
+                    indirect.is_some(),
                     &mut transients,
                 )?
             } else {

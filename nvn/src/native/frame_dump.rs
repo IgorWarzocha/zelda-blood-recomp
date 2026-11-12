@@ -19,6 +19,7 @@ pub(super) struct FrameDump {
     written: u64,
     operation_progress: std::sync::Mutex<operation::Progress>,
     count: u64,
+    min_instances: Option<u32>,
     trigger: Option<PathBuf>,
     stage: Stage,
     pub(super) source_ordinal: u64,
@@ -106,6 +107,7 @@ impl FrameDump {
         let producer = std::env::var_os("ZELDA_FRAME_DUMP_PRODUCER");
         let matching = std::env::var_os("ZELDA_FRAME_DUMP_MATCH");
         let target = std::env::var_os("ZELDA_FRAME_DUMP_TARGET");
+        let min_instances = std::env::var_os("ZELDA_FRAME_DUMP_MIN_INSTANCES");
         let Some(at) = at else {
             if path.is_some()
                 || stage.is_some()
@@ -116,6 +118,7 @@ impl FrameDump {
                 || producer.is_some()
                 || matching.is_some()
                 || target.is_some()
+                || min_instances.is_some()
             {
                 return Err(Error::FrameDump(
                     "ZELDA_FRAME_DUMP options require ZELDA_FRAME_DUMP_AT".into(),
@@ -192,6 +195,14 @@ impl FrameDump {
             }
             Ok(identity)
         }).transpose()?;
+        let min_instances = min_instances.map(|value| {
+            if stage != Stage::Operation {
+                return Err(Error::FrameDump("ZELDA_FRAME_DUMP_MIN_INSTANCES requires STAGE=operation".into()));
+            }
+            value.to_str().and_then(|v| v.parse::<u32>().ok())
+                .filter(|n| (1..=64).contains(n))
+                .ok_or_else(|| Error::FrameDump("ZELDA_FRAME_DUMP_MIN_INSTANCES must be 1..=64; GPU-indirect launch counts are not selected".into()))
+        }).transpose()?;
         let target = target::Target::from_env(producer.is_some())?;
         if stage == Stage::Operation && (producer.is_none() || target.is_none() || at != 1) {
             return Err(Error::FrameDump(
@@ -222,7 +233,7 @@ impl FrameDump {
             )),
         };
         eprintln!(
-            "nvn: actual GPU frame dump enabled at {} ordinal {at}, after {after_ms} ms, count={count}, trigger={trigger:?}, physical_producer={producer:?}, target={target:?}, output {}",
+            "nvn: actual GPU frame dump enabled at {} ordinal {at}, after {after_ms} ms, count={count}, min_instances={min_instances:?}, trigger={trigger:?}, physical_producer={producer:?}, target={target:?}, output {}",
             stage.name(),
             path.display()
         );
@@ -232,6 +243,7 @@ impl FrameDump {
             written: 0,
             operation_progress: std::sync::Mutex::new(operation::Progress::default()),
             count,
+            min_instances,
             trigger,
             stage,
             source_ordinal: 0,

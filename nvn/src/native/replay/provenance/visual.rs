@@ -80,7 +80,9 @@ impl Executor {
             .filter(|dump| dump.operation_pending())
         {
             let sources: Vec<_> = stages.iter().map(|stage| stage.identity).collect();
-            if !dump.operation_accepts_sources(&sources)? {
+            if !dump.operation_accepts_launch(packet.instances, packet.indirect.is_some())
+                || !dump.operation_accepts_sources(&sources)?
+            {
                 return Ok(());
             }
         }
