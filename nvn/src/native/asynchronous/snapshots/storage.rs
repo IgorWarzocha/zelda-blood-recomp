@@ -98,7 +98,18 @@ impl Runtime {
         &mut self,
         span: Span,
         observation: &mut ::memory::CpuWriteObservation,
-    ) -> Result<(Arc<Vec<u8>>, Vec<std::ops::Range<usize>>, u64), Error> {
+    ) -> Result<
+        (
+            Arc<Vec<u8>>,
+            Vec<std::ops::Range<usize>>,
+            u64,
+            Option<CpuProof>,
+        ),
+        Error,
+    > {
+        let mut timing =
+            crate::native::replay::phase_profile::Span::begin("cpu-input-capture", "source-proof");
+        timing.resource(span.serial, span.size);
         let key = (span.serial, span.offset, span.size);
         let address = span.cpu_address.ok_or(Error::Argument)?;
         let version = self.canonical_source_version(span.serial, span.offset, span.size)?;
@@ -124,6 +135,10 @@ impl Runtime {
             {
                 let bytes = previous_bytes.ok_or(Error::Argument)?;
                 let changed = old.cpu_changed.clone();
+                let proof = CpuProof {
+                    address,
+                    stamp: old.stamp.clone(),
+                };
                 let sources = &mut self.asynchronous.storage_sources;
                 sources.bytes += old.retained_len();
                 sources.entries.push_back(old);
@@ -134,7 +149,7 @@ impl Runtime {
                         sources.hits, sources.reads, span.size
                     );
                 }
-                return Ok((bytes, changed, version));
+                return Ok((bytes, changed, version, Some(proof)));
             }
             if old.version == version {
                 previous = previous_bytes.map(|bytes| (bytes, old.cpu_changed));
@@ -144,11 +159,13 @@ impl Runtime {
             .cpu_write_stamp_observed(::memory::GuestAddr::new(address), span.size, observation)
             .map_err(|e| Error::Unsupported(format!("queued storage source stamp: {e:?}")))?;
         drop(memory);
+        timing.advance("fresh-canonical-source");
         let bytes = Arc::new(self.gpu_storage_read(
             span.serial,
             span.offset,
             usize::try_from(span.size).map_err(|_| Error::Argument)?,
         )?);
+        timing.advance("source-validation-and-delta");
         let stable = if let Some(stamp) = stamp.as_ref() {
             self.memory
                 .lock()
@@ -158,8 +175,9 @@ impl Runtime {
         } else {
             false
         };
-        if !stable || self.canonical_source_version(span.serial, span.offset, span.size)? != version
-        {
+        let stable = stable
+            && self.canonical_source_version(span.serial, span.offset, span.size)? == version;
+        if !stable {
             // No mixed-time comparison is permission to overwrite a real GPU
             // owner. The ordinary exact invalidation path remains in force.
             previous = None;
@@ -208,6 +226,10 @@ impl Runtime {
             SourceBytes::Queued(Arc::downgrade(&bytes))
         };
         let retained = source_bytes.retained_len() + metadata;
+        let proof = stamp.as_ref().filter(|_| stable).map(|stamp| CpuProof {
+            address,
+            stamp: stamp.clone(),
+        });
         if let Some(stamp) = stamp {
             while sources.bytes + retained > SOURCE_BYTES || sources.entries.len() >= SOURCE_ENTRIES
             {
@@ -226,6 +248,6 @@ impl Runtime {
             static REPORT: std::sync::Once = std::sync::Once::new();
             REPORT.call_once(|| eprintln!("nvn: queued storage source has no reusable CPU-write proof; fresh immutable capture retained"));
         }
-        Ok((bytes, changed, version))
+        Ok((bytes, changed, version, proof))
     }
 }

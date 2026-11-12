@@ -2,9 +2,11 @@
 mod events;
 mod pending;
 mod provenance;
+mod renewal;
 pub(super) mod storage;
 mod uniforms;
 use super::*;
+use renewal::CpuProof;
 #[derive(Default)]
 pub(super) struct Visibility {
     pending_sources: crate::native::replay::storage_fault::PendingSources,
@@ -72,6 +74,7 @@ struct Snapshot {
     invalid: Vec<std::ops::Range<usize>>,
     cpu_changed: Vec<std::ops::Range<usize>>,
     canonical_version: u64,
+    cpu_proof: Option<CpuProof>,
     last_invalidation: Option<crate::native::provenance::Invalidation>,
     first_full_invalidation: Option<crate::native::provenance::Invalidation>,
 }

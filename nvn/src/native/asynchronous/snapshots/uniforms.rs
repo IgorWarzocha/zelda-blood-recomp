@@ -116,18 +116,12 @@ impl Runtime {
             )))?;
             for span in spans {
                 span.cpu_address.ok_or(Error::Argument)?;
-                let (bytes, cpu_changed, canonical_version) = if storage {
+                let (bytes, cpu_changed, canonical_version, cpu_proof) = if storage {
                     self.capture_storage_source(span, &mut observation)?
                 } else {
-                    (
-                        std::sync::Arc::new(self.gpu_storage_read(
-                            span.serial,
-                            span.offset,
-                            span.size as usize,
-                        )?),
-                        Vec::new(),
-                        self.canonical_source_version(span.serial, span.offset, span.size)?,
-                    )
+                    let (bytes, version, proof) =
+                        self.capture_cpu_source(span, &mut observation)?;
+                    (bytes, Vec::new(), version, proof)
                 };
                 packet.ranges.push(Snapshot {
                     serial: span.serial,
@@ -136,6 +130,7 @@ impl Runtime {
                     invalid: Vec::new(),
                     cpu_changed,
                     canonical_version,
+                    cpu_proof,
                     last_invalidation: None,
                     first_full_invalidation: None,
                 });
@@ -258,22 +253,7 @@ impl Runtime {
         drop(v);
         // Never hold visibility across AddressSpace/backing reads. A GPU write
         // during the copy remains in history and invalidates its exact aliases.
-        let refreshed = (|| {
-            for r in &mut p.ranges {
-                r.bytes = std::sync::Arc::new(self.gpu_storage_read(
-                    r.serial,
-                    r.offset,
-                    r.bytes.len(),
-                )?);
-                r.invalid.clear();
-                r.cpu_changed.clear();
-                r.canonical_version =
-                    self.canonical_source_version(r.serial, r.offset, r.bytes.len() as u64)?;
-                r.last_invalidation = None;
-                r.first_full_invalidation = None;
-            }
-            Ok(())
-        })();
+        let refreshed = self.renew_cpu_sources(&mut p.ranges);
         let mut v = self
             .asynchronous
             .visibility

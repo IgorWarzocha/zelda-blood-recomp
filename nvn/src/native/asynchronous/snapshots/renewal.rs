@@ -1,0 +1,120 @@
+//! Event acquire renews CPU generations, not necessarily their immutable payloads.
+use super::*;
+use crate::native::virtual_pool::Span;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
+pub(in crate::native::asynchronous) struct CpuProof {
+    pub(super) address: u64,
+    pub(super) stamp: ::memory::CpuWriteStamp,
+}
+
+impl Runtime {
+    pub(in crate::native::asynchronous) fn capture_cpu_source(
+        &self,
+        span: Span,
+        observation: &mut ::memory::CpuWriteObservation,
+    ) -> Result<(Arc<Vec<u8>>, u64, Option<CpuProof>), Error> {
+        let address = span.cpu_address.ok_or(Error::Argument)?;
+        let version = self.canonical_source_version(span.serial, span.offset, span.size)?;
+        let stamp = self
+            .memory
+            .lock()
+            .map_err(|_| Error::Argument)?
+            .cpu_write_stamp_observed(::memory::GuestAddr::new(address), span.size, observation)
+            .map_err(|e| Error::Unsupported(format!("queued CPU source stamp: {e:?}")))?;
+        let bytes = Arc::new(self.gpu_storage_read(
+            span.serial,
+            span.offset,
+            usize::try_from(span.size).map_err(|_| Error::Argument)?,
+        )?);
+        // Close with a fresh observation. A first-touch observation from before
+        // the copy cannot establish that these bytes were read coherently.
+        let stable = if let Some(stamp) = &stamp {
+            self.memory
+                .lock()
+                .map_err(|_| Error::Argument)?
+                .cpu_write_unchanged(stamp)
+                .map_err(|e| Error::Unsupported(format!("queued CPU source validation: {e:?}")))?
+        } else {
+            false
+        };
+        let proof = if stable
+            && self.canonical_source_version(span.serial, span.offset, span.size)? == version
+        {
+            stamp.map(|stamp| CpuProof { address, stamp })
+        } else {
+            None
+        };
+        Ok((bytes, version, proof))
+    }
+
+    pub(super) fn renew_cpu_sources(&self, ranges: &mut [Snapshot]) -> Result<(), Error> {
+        let mut timing =
+            crate::native::replay::phase_profile::Span::begin("cpu-input-acquire", "source-proof");
+        timing.resource(0, ranges.iter().map(|r| r.bytes.len() as u64).sum());
+        // Every acquire starts a new period: a previous command's harvest must
+        // never acknowledge native stores made before this release/acquire.
+        let mut observation = ::memory::CpuWriteObservation::default();
+        let (mut reused, mut copied) = (0u64, 0u64);
+        for r in ranges {
+            timing.advance("source-proof");
+            let size = r.bytes.len() as u64;
+            let span = self
+                .pool_catalog()?
+                .storage_span(r.serial, r.offset, size)?;
+            // A reusable payload is not permission to skip a real counter wait.
+            self.counter_span_dependency(&[span])?;
+            let version = self.canonical_source_version(r.serial, r.offset, size)?;
+            let unchanged = if let Some(proof) = &r.cpu_proof {
+                let observed = if span.cpu_address == Some(proof.address)
+                    && version == r.canonical_version
+                {
+                    self.memory
+                        .lock()
+                        .map_err(|_| Error::Argument)?
+                        .cpu_write_unchanged_observed(&proof.stamp, &mut observation)
+                        .map_err(|e| {
+                            Error::Unsupported(format!("acquired CPU source observation: {e:?}"))
+                        })?
+                } else {
+                    false
+                };
+                // Drop AddressSpace before taking the visibility/version lock.
+                observed && self.canonical_source_version(r.serial, r.offset, size)? == version
+            } else {
+                false
+            };
+            if unchanged {
+                reused += size;
+            } else {
+                timing.advance("fresh-canonical-source");
+                let (bytes, version, proof) = self.capture_cpu_source(span, &mut observation)?;
+                r.bytes = bytes;
+                r.canonical_version = version;
+                r.cpu_proof = proof;
+                copied += size;
+            }
+            // Acquired canonical bytes have no old CPU-delta overwrite claim.
+            // The caller still replays every invalidation after read_epoch.
+            r.invalid.clear();
+            r.cpu_changed.clear();
+            r.last_invalidation = None;
+            r.first_full_invalidation = None;
+        }
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        static REUSED: AtomicU64 = AtomicU64::new(0);
+        static COPIED: AtomicU64 = AtomicU64::new(0);
+        let reused = REUSED.fetch_add(reused, Ordering::Relaxed) + reused;
+        let copied = COPIED.fetch_add(copied, Ordering::Relaxed) + copied;
+        let calls = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+        if calls.is_power_of_two() {
+            eprintln!(
+                "nvn: EXPERIMENT acquired CPU source renewal calls={calls} reused_bytes={reused} copied_bytes={copied}; fresh native observations, canonical versions and exact later invalidations retained"
+            );
+        }
+        Ok(())
+    }
+}

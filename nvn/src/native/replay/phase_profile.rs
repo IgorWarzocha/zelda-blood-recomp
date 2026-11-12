@@ -137,6 +137,8 @@ impl Drop for Span {
                 | "replay-job"
                 | "compute"
                 | "canonical-access"
+                | "cpu-input-acquire"
+                | "cpu-input-capture"
                 | "buffer-publication"
         );
         if total_us < MIN_US && !aggregate {
