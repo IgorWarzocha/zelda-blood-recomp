@@ -50,6 +50,24 @@ impl Executor {
                 .gpu
                 .texture_allocation_bytes(id)
                 .map_err(Error::Renderer)?;
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static IMAGES: AtomicU64 = AtomicU64::new(0);
+            static BYTES: AtomicU64 = AtomicU64::new(0);
+            static ASTC_IMAGES: AtomicU64 = AtomicU64::new(0);
+            static ASTC_BYTES: AtomicU64 = AtomicU64::new(0);
+            let count = IMAGES.fetch_add(1, Ordering::Relaxed) + 1;
+            let bytes = BYTES.fetch_add(allocation_bytes, Ordering::Relaxed) + allocation_bytes;
+            if astc {
+                ASTC_IMAGES.fetch_add(1, Ordering::Relaxed);
+                ASTC_BYTES.fetch_add(allocation_bytes, Ordering::Relaxed);
+            }
+            if count.is_power_of_two() {
+                eprintln!(
+                    "nvn: image allocations count={count} bytes={bytes} astc_count={} astc_decoded_bytes={} latest_serial={serial} latest_bytes={allocation_bytes}; cumulative physical allocation sizes, not live residency",
+                    ASTC_IMAGES.load(Ordering::Relaxed),
+                    ASTC_BYTES.load(Ordering::Relaxed)
+                );
+            }
             self.texture_cache.gpu_bytes += allocation_bytes;
             self.textures.insert(
                 serial,

@@ -5,14 +5,17 @@ mod buffer_bridge;
 mod buffer_import;
 mod consumer_owner;
 mod scratch;
-pub(in crate::native::replay) use scratch::Scratch;
 use crate::native::virtual_pool::Span;
-use std::sync::atomic::{AtomicU32, Ordering};
+pub(in crate::native::replay) use scratch::Scratch;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn eager(reason: u32, explanation: &str) {
-    static REPORTED: AtomicU32 = AtomicU32::new(0);
-    if REPORTED.fetch_or(reason, Ordering::Relaxed) & reason == 0 {
-        eprintln!("nvn: texture residency eager fallback: {explanation}");
+    static COUNTS: [AtomicU64; 32] = [const { AtomicU64::new(0) }; 32];
+    let count = COUNTS[reason.trailing_zeros() as usize].fetch_add(1, Ordering::Relaxed) + 1;
+    if count.is_power_of_two() {
+        eprintln!(
+            "nvn: texture residency eager fallback reason={reason:#x} count={count}: {explanation}"
+        );
     }
 }
 

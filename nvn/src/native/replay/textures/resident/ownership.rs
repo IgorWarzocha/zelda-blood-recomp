@@ -332,7 +332,7 @@ impl Executor {
         // A previously prepared overlapping texture makes ownership ambiguous
         // within a single draw/dispatch (before either writer is reported).
         for other in self.operation_textures.snapshot() {
-            if other == serial {
+            if other == serial || !self.operation_textures.view_prepared(other) {
                 continue;
             }
             let Some(other_texture) = runtime.textures.get(&other) else {

@@ -1,12 +1,13 @@
 //! Insertion-ordered alias ownership with indexed residency protection.
 use super::Executor;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct OperationTextures {
     order: Vec<u64>,
     members: HashSet<u64>,
     prepared_views: HashSet<u64>,
+    aliases: HashMap<u64, u64>,
 }
 
 impl OperationTextures {
@@ -20,6 +21,22 @@ impl OperationTextures {
 
     pub(super) fn view_prepared(&self, serial: u64) -> bool {
         self.prepared_views.contains(&serial)
+    }
+
+    pub(super) fn owner(&self, serial: u64) -> u64 {
+        self.aliases.get(&serial).copied().unwrap_or(serial)
+    }
+
+    pub(super) fn share(&mut self, serial: u64, owner: u64) {
+        if self.aliases.insert(serial, owner).is_none() {
+            static SHARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let count = SHARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if count.is_power_of_two() {
+                eprintln!(
+                    "nvn: exact same-command image aliases shared={count}; one resident owner retains physical and canonical generations"
+                );
+            }
+        }
     }
 }
 
@@ -47,6 +64,7 @@ impl Executor {
     pub(super) fn clear_operation_textures(&mut self) {
         self.operation_textures.members.clear();
         self.operation_textures.prepared_views.clear();
+        self.operation_textures.aliases.clear();
         for serial in self.operation_textures.order.drain(..) {
             if let Some(texture) = self.textures.get(&serial) {
                 self.texture_cache.inactive.touch(serial, texture.used_at);

@@ -45,6 +45,57 @@ fn same_layout(a: &layout::TexDesc, b: &layout::TexDesc) -> Result<bool, Error> 
 }
 
 impl Executor {
+    /// Share only within the current command; the established resident remains
+    /// the sole native/canonical owner and retains all of its physical users.
+    pub(in crate::native::replay::textures) fn shared_texture_owner(
+        &self,
+        runtime: &Runtime,
+        serial: u64,
+    ) -> Result<Option<u64>, Error> {
+        let existing = self.operation_textures.owner(serial);
+        if existing != serial {
+            return Ok(Some(existing));
+        }
+        if self.audit.enabled()
+            || runtime.frame_dump.is_some()
+            || self.textures.contains_key(&serial)
+        {
+            return Ok(None);
+        }
+        let target = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let size = layout::layout(&target.desc).map_err(texture_error)?.size;
+        let spans = runtime.gpu_spans(target.storage, size)?;
+        runtime.counter_span_dependency(&spans)?;
+        let [backing] = spans.as_slice() else {
+            return Ok(None);
+        };
+        for owner in self.texture_residents.overlapping(&spans) {
+            if owner == serial
+                || !self.operation_textures.view_prepared(owner)
+                || self.image_consumers.pinned(owner)
+            {
+                continue;
+            }
+            let texture = &self.textures[&owner];
+            let Some(resident) = &texture.resident else {
+                continue;
+            };
+            let source = runtime.textures.get(&owner).ok_or(Error::Object(owner))?;
+            if !texture.progress.pending()
+                && resident.overwritten.is_empty()
+                && backing.serial == resident.backing.serial
+                && backing.offset == resident.backing.offset
+                && backing.size == resident.backing.size
+                && target.desc.format == source.desc.format
+                && target.swizzle == source.swizzle
+                && same_layout(&target.desc, &source.desc)?
+            {
+                return Ok(Some(owner));
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn adopt_texture_alias(
         &mut self,
         runtime: &Runtime,

@@ -48,8 +48,9 @@ impl Executor {
             let size = layout::layout(&texture.desc).map_err(texture_error)?.size;
             let spans = runtime.gpu_spans(texture.storage, size)?;
             runtime.counter_span_dependency(&spans)?;
+            let shared = self.shared_texture_owner(runtime, serial)?;
             for owner in self.texture_residents.overlapping(&spans) {
-                if owner == serial || seen_owners.contains(&owner) {
+                if owner == serial || shared == Some(owner) || seen_owners.contains(&owner) {
                     continue;
                 }
                 let native = &self.textures[&owner];

@@ -45,7 +45,7 @@ impl Executor {
         // without publication; native accesses must fault into real admission.
         if resident.backing.cpu_address.is_some() && !runtime.native_gpu_guard_active() {
             eager(
-                2048,
+                65536,
                 "GPU image-to-buffer path retains canonical release for native-mapped CPU backing",
             );
             return Ok(Bridge::Unsupported);
@@ -58,7 +58,7 @@ impl Executor {
             || self.operation_textures.view_prepared(serial)
         {
             eager(
-                4096,
+                131072,
                 "GPU image-to-buffer path retains pending, audited, synchronous or same-operation prepared image consumers",
             );
             return Ok(Bridge::Unsupported);
@@ -78,7 +78,7 @@ impl Executor {
             || (0x79..=0x94).contains(&description.format)
         {
             eager(
-                8192,
+                262144,
                 "GPU image-to-buffer path retains multisample, converted/depth/ASTC or oversized canonical consumers",
             );
             return Ok(Bridge::Unsupported);

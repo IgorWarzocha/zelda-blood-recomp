@@ -63,6 +63,21 @@ impl Executor {
             )?
         };
         runtime.record_image_producer(&spans, self.producer_fact(runtime), writes)?;
+        let owner = self.operation_textures.owner(serial);
+        let owned_writes;
+        let (serial, writes) = if owner != serial {
+            owned_writes = writes
+                .iter()
+                .map(|write| {
+                    let mut write = *write;
+                    write.serial = crate::record::TextureSerial::new(owner);
+                    write
+                })
+                .collect::<Vec<_>>();
+            (owner, owned_writes.as_slice())
+        } else {
+            (serial, writes)
+        };
         self.promote_volume_owner(runtime, serial)?;
         if let Some(texture) = self.textures.get_mut(&serial) {
             texture.next_image_generation()?;

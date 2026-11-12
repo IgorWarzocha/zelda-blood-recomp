@@ -75,11 +75,21 @@ impl Executor {
     fn resolve_texture_view_inner(
         &mut self,
         runtime: &Runtime,
-        attached: AttachedTexture,
+        mut attached: AttachedTexture,
         storage: bool,
         attachment: bool,
         overwrite: bool,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
+        let guest_serial = attached.serial.value();
+        if !overwrite
+            && (!attachment || self.operation_textures.owner(guest_serial) != guest_serial)
+        {
+            if let Some(owner) = self.shared_texture_owner(runtime, guest_serial)? {
+                self.operation_textures.share(guest_serial, owner);
+                self.protect_texture_view(guest_serial);
+                attached.serial = crate::record::TextureSerial::new(owner);
+            }
+        }
         // View resolution is a pre-operation boundary for attachments, typed
         // resources and native image transfers. Never extend this scope over
         // the draw/copy/clear itself or its post-operation writeback hooks.
