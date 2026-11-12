@@ -148,18 +148,12 @@ impl GraphicsCompiler {
                 raster = raster.push_next(&mut provoking);
             }
             let sample_mask = [spec.sample_mask; 2];
-            let mut multisample = vk::PipelineMultisampleStateCreateInfo::default()
+            let multisample = vk::PipelineMultisampleStateCreateInfo::default()
                 .rasterization_samples(samples)
                 .sample_shading_enable(sample_shading)
                 .min_sample_shading(if sample_shading { 1.0 } else { 0.0 })
                 .sample_mask(&sample_mask[..samples.as_raw().div_ceil(32) as usize])
                 .alpha_to_coverage_enable(spec.alpha_to_coverage);
-            if fragment.is_some() {
-                // GPL common state must match the FS library exactly. These
-                // two varying values are supplied by dynamic commands instead.
-                multisample = vk::PipelineMultisampleStateCreateInfo::default()
-                    .rasterization_samples(vk::SampleCountFlags::TYPE_1);
-            }
             let d = &spec.depth;
             let depth = vk::PipelineDepthStencilStateCreateInfo::default()
                 .depth_test_enable(d.test)

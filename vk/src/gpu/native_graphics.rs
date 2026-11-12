@@ -7,6 +7,7 @@ use ash::vk;
 pub(super) struct Native {
     pub heap: descriptor_heap::Heap,
     pub diagnostic_gpl: bool,
+    pub diagnostic_native_gpl: bool,
     pub diagnostic_sets: bool,
     dynamic: ash::ext::extended_dynamic_state3::Device,
     rates: Option<ash::khr::fragment_shading_rate::Device>,
@@ -65,17 +66,25 @@ impl Native {
         device: &ash::Device,
         rates: bool,
     ) -> Result<Self, Error> {
-        let (diagnostic_gpl, diagnostic_sets) =
-            match std::env::var("ZELDA_NATIVE_GRAPHICS_DIAGNOSTIC") {
-                Err(std::env::VarError::NotPresent) => (false, false),
-                Ok(value) if value == "gpl" => (true, false),
-                Ok(value) if value == "sets" => (false, true),
-                _ => {
-                    eprintln!("vk: ZELDA_NATIVE_GRAPHICS_DIAGNOSTIC must be absent, gpl or sets");
-                    return Err(Error::Unsupported);
-                }
-            };
-        if diagnostic_gpl {
+        let (diagnostic_gpl, diagnostic_sets, diagnostic_native_gpl) = match std::env::var(
+            "ZELDA_NATIVE_GRAPHICS_DIAGNOSTIC",
+        ) {
+            Err(std::env::VarError::NotPresent) => (false, false, false),
+            Ok(value) if value == "gpl" => (true, false, false),
+            Ok(value) if value == "sets" => (false, true, false),
+            Ok(value) if value == "native-gpl" => (false, false, true),
+            _ => {
+                eprintln!(
+                    "vk: ZELDA_NATIVE_GRAPHICS_DIAGNOSTIC must be absent, gpl, sets or native-gpl"
+                );
+                return Err(Error::Unsupported);
+            }
+        };
+        if diagnostic_native_gpl {
+            eprintln!(
+                "vk: EXPERIMENTAL original Ampere graphics shader-library linking enabled: exact native heap roots, wave32 and multisample state; real movie/scene correctness and frame cost require acceptance"
+            );
+        } else if diagnostic_gpl {
             eprintln!(
                 "vk: DIAGNOSTIC GPL shader-library linking enabled: actual movie rendering is known broken on the current device/driver; not a playability or preparation acceptance mode"
             );
@@ -91,6 +100,7 @@ impl Native {
         Ok(Self {
             heap: descriptor_heap::Heap::load(loaded.instance(), adapter.physical, device)?,
             diagnostic_gpl,
+            diagnostic_native_gpl,
             diagnostic_sets,
             dynamic: ash::ext::extended_dynamic_state3::Device::new(loaded.instance(), device),
             rates: rates

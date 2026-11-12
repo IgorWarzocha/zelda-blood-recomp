@@ -1,5 +1,6 @@
 //! Retained native pre-raster shader parts. Same driver caches and compiler
 //! scheduler as complete pipelines; target/vertex/output state is linked later.
+mod create;
 use super::{GraphicsShaderPart, heap, pipeline::GraphicsCompiler};
 use crate::{
     Error,
@@ -14,6 +15,7 @@ use std::{
 #[derive(Clone, Eq, PartialEq, Hash)]
 struct StageKey {
     stage: vk::ShaderStageFlags,
+    push_offset: u32,
     words: Arc<[u32]>,
     bindings: Vec<(u32, vk::DescriptorType)>,
 }
@@ -23,6 +25,32 @@ struct Key {
     part: GraphicsShaderPart,
     stages: Vec<StageKey>,
     rates: [u32; 16],
+    state: State,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+pub(super) struct State {
+    pub native_abi: bool,
+    pub subgroup32: vk::ShaderStageFlags,
+    pub samples: vk::SampleCountFlags,
+    pub sample_shading: bool,
+    pub patch_points: u32,
+    pub depth: vk::Format,
+    pub stencil: vk::Format,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            native_abi: false,
+            subgroup32: vk::ShaderStageFlags::empty(),
+            samples: vk::SampleCountFlags::TYPE_1,
+            sample_shading: false,
+            patch_points: 0,
+            depth: vk::Format::UNDEFINED,
+            stencil: vk::Format::UNDEFINED,
+        }
+    }
 }
 type Entry = Arc<OnceLock<Result<Arc<Library>, Error>>>;
 
@@ -60,22 +88,6 @@ impl Cache {
     }
 }
 impl GraphicsCompiler {
-    pub(super) fn pre_raster_library(
-        &self,
-        stages: &[heap::Stage],
-        rates: [u32; 16],
-        cache: &PipelineCache,
-        capture_id: Option<u64>,
-    ) -> Result<Arc<Library>, Error> {
-        self.shader_library(
-            GraphicsShaderPart::PreRaster,
-            stages,
-            rates,
-            cache,
-            capture_id,
-        )
-    }
-
     pub(super) fn shader_library(
         &self,
         part: GraphicsShaderPart,
@@ -83,6 +95,19 @@ impl GraphicsCompiler {
         rates: [u32; 16],
         cache: &PipelineCache,
         capture_id: Option<u64>,
+    ) -> Result<Arc<Library>, Error> {
+        self.shader_library_configured(part, stages, rates, cache, capture_id, State::default())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn shader_library_configured(
+        &self,
+        part: GraphicsShaderPart,
+        stages: &[heap::Stage],
+        rates: [u32; 16],
+        cache: &PipelineCache,
+        capture_id: Option<u64>,
+        mut state: State,
     ) -> Result<Arc<Library>, Error> {
         let mut stages: Vec<_> = stages
             .iter()
@@ -92,6 +117,7 @@ impl GraphicsCompiler {
             })
             .map(|s| StageKey {
                 stage: s.stage,
+                push_offset: s.push_offset,
                 words: s.words.clone(),
                 bindings: s.bindings.iter().map(|b| (b.local, b.kind)).collect(),
             })
@@ -103,13 +129,28 @@ impl GraphicsCompiler {
         let valid = match part {
             GraphicsShaderPart::Fragment => mask == vk::ShaderStageFlags::FRAGMENT,
             GraphicsShaderPart::PreRaster => {
-                mask == vk::ShaderStageFlags::VERTEX
+                let traditional = vk::ShaderStageFlags::VERTEX
+                    | vk::ShaderStageFlags::GEOMETRY
+                    | vk::ShaderStageFlags::TESSELLATION_CONTROL
+                    | vk::ShaderStageFlags::TESSELLATION_EVALUATION;
+                let tess = vk::ShaderStageFlags::TESSELLATION_CONTROL
+                    | vk::ShaderStageFlags::TESSELLATION_EVALUATION;
+                (traditional.contains(mask)
+                    && mask.contains(vk::ShaderStageFlags::VERTEX)
+                    && (!mask.intersects(tess) || mask.contains(tess)))
                     || mask == vk::ShaderStageFlags::MESH_EXT
                     || mask == (vk::ShaderStageFlags::TASK_EXT | vk::ShaderStageFlags::MESH_EXT)
             }
         };
         if !valid || stages.len() != mask.as_raw().count_ones() as usize {
             return Err(Error::Unsupported);
+        }
+        state.subgroup32 &= mask;
+        if part == GraphicsShaderPart::Fragment {
+            state.patch_points = 0;
+        } else {
+            state.depth = vk::Format::UNDEFINED;
+            state.stencil = vk::Format::UNDEFINED;
         }
         // An unrelated palette must not miss a native part whose SPIR-V has
         // no corresponding specialization constant. Keep only actual SpecIds.
@@ -139,6 +180,7 @@ impl GraphicsCompiler {
             part,
             stages,
             rates: used_rates,
+            state,
         };
         let entry = self
             .logical
@@ -156,206 +198,6 @@ impl GraphicsCompiler {
             .as_ref()
             .map(Arc::clone)
             .map_err(|e| *e)
-    }
-
-    fn compile_shader_part(&self, key: &Key, cache: &PipelineCache) -> Result<Arc<Library>, Error> {
-        let native = self
-            .logical
-            .native_graphics
-            .as_ref()
-            .ok_or(Error::Unsupported)?;
-        let device = &self.logical.device;
-        let started = std::time::Instant::now();
-        let mut modules = Vec::new();
-        let result = (|| {
-            for stage in &key.stages {
-                if !self.logical.shader_draw_parameters
-                    && super::pipeline::uses_draw_parameters(&stage.words)
-                {
-                    eprintln!(
-                        "vk.shader_part_failure: DrawParameters requires enabled shaderDrawParameters"
-                    );
-                    return Err(Error::Unsupported);
-                }
-                modules.push(
-                    unsafe {
-                        device.create_shader_module(
-                            &vk::ShaderModuleCreateInfo::default().code(&stage.words),
-                            None,
-                        )
-                    }
-                    .map_err(|_| Error::Shader)?,
-                );
-            }
-            let mappings: Vec<Vec<_>> = key
-                .stages
-                .iter()
-                .map(|s| {
-                    s.bindings
-                        .iter()
-                        .map(|&(binding, kind)| {
-                            descriptor_heap::Mapping::indirect(
-                                binding,
-                                kind,
-                                heap::push_offset(s.stage)?,
-                                &native.heap.properties,
-                            )
-                        })
-                        .collect()
-                })
-                .collect::<Result<_, _>>()?;
-            let mut mapping_infos: Vec<_> = mappings
-                .iter()
-                .map(|m| descriptor_heap::MappingInfo::new(m))
-                .collect();
-            let entries: Vec<_> = (0..16)
-                .map(|i| vk::SpecializationMapEntry {
-                    constant_id: 0x5652_0000 + i,
-                    offset: i * 4,
-                    size: 4,
-                })
-                .collect();
-            let data: Vec<_> = key.rates.iter().flat_map(|v| v.to_ne_bytes()).collect();
-            let specialization = vk::SpecializationInfo::default()
-                .map_entries(&entries)
-                .data(&data);
-            let stages: Vec<_> = key
-                .stages
-                .iter()
-                .zip(&modules)
-                .zip(mapping_infos.iter_mut())
-                .map(|((s, &module), mapping)| {
-                    vk::PipelineShaderStageCreateInfo::default()
-                        .stage(s.stage)
-                        .module(module)
-                        .name(c"main")
-                        .specialization_info(&specialization)
-                        .push_next(mapping)
-                })
-                .collect();
-            let fragment = key.part == GraphicsShaderPart::Fragment;
-            let dynamic_states = if fragment {
-                native.fragment_states()
-            } else {
-                native.raster_states()
-            };
-            let dynamic =
-                vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-            let mut clip = vk::PipelineViewportDepthClipControlCreateInfoEXT::default();
-            let viewport = vk::PipelineViewportStateCreateInfo::default()
-                .viewport_count(1)
-                .scissor_count(1)
-                .push_next(&mut clip);
-            let mut provoking =
-                vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT::default();
-            let raster = vk::PipelineRasterizationStateCreateInfo::default()
-                .line_width(1.0)
-                .push_next(&mut provoking);
-            let mut library =
-                vk::GraphicsPipelineLibraryCreateInfoEXT::default().flags(if fragment {
-                    vk::GraphicsPipelineLibraryFlagsEXT::FRAGMENT_SHADER
-                } else {
-                    vk::GraphicsPipelineLibraryFlagsEXT::PRE_RASTERIZATION_SHADERS
-                });
-            let mut rendering = vk::PipelineRenderingCreateInfo::default();
-            let depth = vk::PipelineDepthStencilStateCreateInfo::default();
-            let multisample = vk::PipelineMultisampleStateCreateInfo::default()
-                .rasterization_samples(vk::SampleCountFlags::TYPE_1);
-            let mut flags = vk::PipelineCreateFlags::LIBRARY_KHR;
-            if let Some((id, capture)) = key
-                .capture_id
-                .and_then(|id| self.logical.pipeline_capture.as_ref().map(|c| (id, c)))
-            {
-                flags |= capture.flags(id);
-                let label = format!("pipeline-{id}-{:?}", key.part);
-                for stage in &key.stages {
-                    capture.words(&label, stage.stage, &stage.words)?;
-                }
-                capture.write(&format!("{label}-state.txt"), format!("subset={:?}\nraster={raster:?}\nviewport={viewport:?}\ndepth={depth:?}\nmultisample={multisample:?}\ndynamic={dynamic_states:?}\nrates={:?}\nflags={flags:?}\n",key.part,key.rates).as_bytes())?;
-            }
-            let mut rate = vk::PipelineFragmentShadingRateStateCreateInfoKHR::default()
-                .fragment_size(vk::Extent2D {
-                    width: 1,
-                    height: 1,
-                })
-                .combiner_ops([vk::FragmentShadingRateCombinerOpKHR::REPLACE; 2]);
-            if self.logical.shading_rate.is_some() {
-                flags |= vk::PipelineCreateFlags::RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_KHR;
-            }
-            if fragment && self.logical.attachment_feedback {
-                flags |= vk::PipelineCreateFlags::COLOR_ATTACHMENT_FEEDBACK_LOOP_EXT
-                    | vk::PipelineCreateFlags::DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_EXT;
-            }
-            let mut flags2 = vk::PipelineCreateFlags2CreateInfoKHR::default().flags(
-                vk::PipelineCreateFlags2KHR::from_raw(
-                    u64::from(flags.as_raw()) | descriptor_heap::PIPELINE_FLAG,
-                ),
-            );
-            let mut info = vk::GraphicsPipelineCreateInfo::default()
-                .stages(&stages)
-                // Even a pre-raster-only library must provide valid sample
-                // state unless every required multisample control is dynamic
-                // (VUID09039). This renderer's actual contract is single-sample.
-                .multisample_state(&multisample)
-                .dynamic_state(&dynamic)
-                .push_next(&mut rendering)
-                .push_next(&mut library)
-                .push_next(&mut flags2);
-            if fragment {
-                info = info.depth_stencil_state(&depth);
-            } else {
-                info = info.viewport_state(&viewport).rasterization_state(&raster);
-            }
-            // Shading-rate state is shared by both shader subsets (06639),
-            // including its dynamic declaration; never let FS silently use a
-            // static default while pre-raster and the executable use commands.
-            if self.logical.shading_rate.is_some() {
-                info = info.push_next(&mut rate);
-            }
-            let handle = match cache.create_graphics(device, &[info]) {
-                Ok(pipelines) => pipelines[0],
-                Err((pipelines, result)) => {
-                    for pipeline in pipelines {
-                        unsafe {
-                            device.destroy_pipeline(pipeline, None);
-                        }
-                    }
-                    eprintln!(
-                        "vk.shader_part_failure: {:?} native creation result={result:?}",
-                        key.part
-                    );
-                    return Err(Error::Pipeline);
-                }
-            };
-            if let Some((id, capture)) = key
-                .capture_id
-                .and_then(|id| self.logical.pipeline_capture.as_ref().map(|c| (id, c)))
-            {
-                if let Err(error) =
-                    capture.native(device, &format!("pipeline-{id}-{:?}", key.part), handle)
-                {
-                    unsafe {
-                        device.destroy_pipeline(handle, None);
-                    }
-                    return Err(error);
-                }
-            }
-            Ok(Arc::new(Library { handle }))
-        })();
-        for module in modules {
-            unsafe {
-                device.destroy_shader_module(module, None);
-            }
-        }
-        eprintln!(
-            "vk.shader_part native-{:?} stages={} words={} elapsed_ms={} success={}; native shader subset only, not an executable PSO or frame",
-            key.part,
-            key.stages.len(),
-            key.stages.iter().map(|s| s.words.len()).sum::<usize>(),
-            started.elapsed().as_millis(),
-            result.is_ok()
-        );
-        result
     }
 }
 

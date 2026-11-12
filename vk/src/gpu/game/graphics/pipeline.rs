@@ -1,5 +1,6 @@
 mod create;
 mod features;
+mod libraries;
 mod validate;
 use super::{super::GameRenderer, DescriptorBinding, GraphicsPipeline};
 use crate::Error;
@@ -289,7 +290,13 @@ impl GraphicsCompiler {
             }
         }
         let heap_stages = if (spec.native_shader_parts || native.is_some())
-            && (native.is_none() || !bindings.is_empty())
+            && (native.is_none()
+                || !bindings.is_empty()
+                || self
+                    .logical
+                    .native_graphics
+                    .as_ref()
+                    .is_some_and(|n| n.diagnostic_native_gpl))
             && self.logical.native_graphics.as_ref().is_some_and(|device| {
                 !device.diagnostic_sets
                     && (native.is_none()
@@ -320,50 +327,16 @@ impl GraphicsCompiler {
             .as_ref()
             .map(|stages| super::heap::Plan::new(stages))
             .transpose()?;
-        let pre_raster = heap_stages
-            .as_ref()
-            .filter(|_| {
-                native.is_none() && {
-                    self.logical
-                        .native_graphics
-                        .as_ref()
-                        .is_some_and(|n| n.diagnostic_gpl)
-                }
-            })
-            .map(|stages| {
-                self.pre_raster_library(
-                    stages,
-                    shading_rate.primitive_rates,
-                    cache,
-                    capture.map(|(id, _)| id),
-                )
-            })
-            .transpose()?;
-        let fragment = heap_stages
-            .as_ref()
-            .filter(|_| {
-                native.is_none() && {
-                    self.logical
-                        .native_graphics
-                        .as_ref()
-                        .is_some_and(|n| n.diagnostic_gpl)
-                }
-            })
-            .filter(|stages| {
-                stages
-                    .iter()
-                    .any(|s| s.stage == vk::ShaderStageFlags::FRAGMENT)
-            })
-            .map(|stages| {
-                self.shader_library(
-                    super::GraphicsShaderPart::Fragment,
-                    stages,
-                    [0; 16],
-                    cache,
-                    capture.map(|(id, _)| id),
-                )
-            })
-            .transpose()?;
+        let (pre_raster, fragment) = self.linked_shader_libraries(
+            spec,
+            heap_stages.as_deref(),
+            native,
+            samples,
+            sample_shading,
+            shading_rate.primitive_rates,
+            cache,
+            capture.map(|(id, _)| id),
+        )?;
         let device = &self.logical.device;
         let vk_bindings: Vec<_> = bindings
             .iter()
