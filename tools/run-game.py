@@ -14,6 +14,7 @@ import sys
 import time
 
 from run_reports import destination, publish
+from run_visual import VisualGate
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -88,7 +89,7 @@ def main():
     parser.add_argument("--report-to", action="append", type=destination, default=[],
                         metavar="SCOPE=TERMINAL", help="deliver one area-specific hc report after run exit (or build failure); repeat per owner")
     parser.add_argument("--checkpoint-to", type=destination, metavar="SCOPE=TERMINAL",
-                        help="optional 60-second report to the integrating agent, not the workers")
+                        help="stage and 60-second reports to the integrating agent, not the workers")
     parser.add_argument("--memory-gib", type=int, help="optional scope RAM limit in GiB; default unrestricted")
     parser.add_argument("--watch-address", type=lambda value: int(value, 0),
                         help="load mode: log hardware write-watchpoint hits at this guest address")
@@ -127,6 +128,8 @@ def main():
     out = ROOT / "build/diagnostics" / (stamp + "-" + args.mode)
     out.mkdir(parents=True)
     print(f"Run artifacts: {out}", flush=True)
+    gate = VisualGate(out)
+    gate.checkpoint("runner-started", 0)
     env = os.environ.copy()
     live_input = out / "live-input.txt" if args.mode == "load" else None
     if live_input is not None:
@@ -138,15 +141,18 @@ def main():
             build_env.pop(name, None)
         build_env.update(CARGO_PROFILE_RELEASE_DEBUG="2")
         build_start = time.monotonic()
+        gate.checkpoint("build-started", 0)
         with (out / "build.log").open("x") as log:
             built = subprocess.run(["cargo", "build", "--release", "--offline", "--locked", "-p", "host"],
                                    env=build_env, stdout=log, stderr=subprocess.STDOUT)
         (out / "build-result.json").write_text(json.dumps(dict(
             exit_code=built.returncode, elapsed_seconds=time.monotonic() - build_start)))
         if built.returncode:
+            gate.checkpoint("build-failed", 0, exit_code=built.returncode)
             publish(out, args.report_to, "build")
             print(f"Build failed; game not started; artifacts: {out}", flush=True)
             return built.returncode
+        gate.checkpoint("build-complete", 0, duration=time.monotonic() - build_start)
     command = [str(ROOT / "target/release/host"), str(args.game_root / "oot-update/exefs"),
                str(args.game_root / "oot-update/romfs"), str(args.game_root / "fsr411"),
                "--translator", "build/xlate/totk_xlate", "--profile", "build/profile-rust"]
@@ -193,6 +199,7 @@ def main():
         # Raw RBX/guest candidates are evidence only, not an assumption about a new fault's ABI.
         command = ["gdb", "-q", "-batch", *sum((["-ex", c] for c in commands), []), command[0]]
     manifest = dict(mode=args.mode, seconds=seconds, preparation_seconds=args.preparation_seconds,
+                    visual_gate=dict(grace_seconds=gate.grace, blank_seconds=gate.blank_seconds),
                     interrupt_at=args.interrupt_at,
                     input_delay=args.input_delay, memory_gib=args.memory_gib, command=command,
                     live_input=str(live_input) if live_input is not None else None,
@@ -216,36 +223,31 @@ def main():
         timed_out = False
         interrupted = False
         checkpoint_reported = False
-        ready_at, log_offset, readiness_tail = None, 0, ""
+        ready_at = None
+        reported_events = len(gate.events)
         try:
             while proc.poll() is None:
                 elapsed = time.monotonic() - start
                 pid = pid or game_pid(proc.pid)
-                if args.mode == "load" and ready_at is None:
-                    try:
-                        with (out / "game.err").open(errors="replace") as game_log:
-                            game_log.seek(log_offset)
-                            readiness_tail += game_log.read()
-                            log_offset = game_log.tell()
-                        if ("pipeline preparation READY" in readiness_tail
-                                or "pipeline preparation finished" in readiness_tail):
-                            ready_at = elapsed
-                            inputs.write(f"{elapsed:.3f}s: ready; input starts after {args.input_delay:g}s of video\n")
-                            inputs.flush()
-                        readiness_tail = readiness_tail[-256:]
-                    except FileNotFoundError:
-                        pass
+                previous_ready = ready_at
+                gate.observe_log(elapsed)
+                ready_at = gate.ready_at
+                if previous_ready is None and ready_at is not None:
+                    inputs.write(f"{elapsed:.3f}s: ready; input starts after {args.input_delay:g}s of video\n")
+                    inputs.flush()
                 deadline = (seconds if args.mode == "performance" else
                             args.preparation_seconds if ready_at is None else ready_at + seconds)
+                if gate.failure:
+                    deadline = min(deadline, gate.failure["elapsed"])
                 if elapsed > deadline + 30:
                     timed_out = True
                     break
-                input_active = ready_at is not None and elapsed >= ready_at + args.input_delay
+                input_active = not gate.failure and ready_at is not None and elapsed >= ready_at + args.input_delay
                 # The host's runtime deadline can itself be stuck behind the
                 # replay lock. Stop the inferior, not the debugger/process group,
                 # so the existing GDB post-run commands capture the real stall.
                 interrupt_at = args.interrupt_at if args.interrupt_at is not None else deadline + 5
-                if args.mode == "load" and not interrupted and pid and elapsed >= interrupt_at:
+                if not interrupted and pid and (gate.failure or (args.mode == "load" and elapsed >= interrupt_at)):
                     try:
                         os.kill(pid, signal.SIGINT)
                     except ProcessLookupError:
@@ -253,20 +255,32 @@ def main():
                     else:
                         interrupted = True
                         (out / "interrupt.json").write_text(json.dumps(
-                            dict(elapsed=elapsed, pid=pid, reason="requested stack capture" if args.interrupt_at is not None else
+                            dict(elapsed=elapsed, pid=pid, reason=gate.failure["reason"] if gate.failure else "requested stack capture" if args.interrupt_at is not None else
                                  "preparation ceiling reached" if ready_at is None else "gameplay runtime budget reached"), indent=2))
                         print(f"{elapsed:.0f}s: interrupted game for actual all-thread GDB stall capture", flush=True)
                 if live_input is not None and input_active:
+                    gate.checkpoint("menu-gameplay-input-started", elapsed,
+                                    meaning="A input only; menu and gameplay not verified")
                     held = not held
                     button(live_input, held)
+                elif live_input is not None and held:
+                    held = False
+                    button(live_input, False)
                 w = window(pid) if pid else None
                 if w:
-                    marks = (10, max(10, seconds - 20), seconds - 1) if args.mode == "performance" else (int(elapsed // 10) * 10,)
+                    interval = 2 if gate.present_at is not None else 10
+                    marks = (int(elapsed // interval) * interval,)
                     for mark in marks:
                         if mark > 0 and elapsed >= mark and mark not in captures:
                             captures.add(mark)
-                            subprocess.run(["grim", "-T", str(w["stableId"]), str(out / f"window-{mark}.png")],
-                                           stdout=subprocess.DEVNULL, stderr=stderr, timeout=4)
+                            path = out / f"window-{mark}.png"
+                            try:
+                                captured = subprocess.run(["grim", "-T", str(w["stableId"]), str(path)],
+                                                          stdout=subprocess.DEVNULL, stderr=stderr, timeout=4)
+                                if captured.returncode == 0:
+                                    gate.inspect(path, elapsed)
+                            except subprocess.TimeoutExpired:
+                                gate.fail(elapsed, "game-window capture timed out")
                             memory = memory_snapshot(pid)
                             (out / f"window-{mark}.json").write_text(json.dumps(
                                 dict(elapsed=elapsed, window=w, memory=memory,
@@ -289,6 +303,11 @@ def main():
                             print(f"{elapsed:.0f}s: captured game window; " +
                                   (("spamming A" if input_active else "waiting before input")
                                    if args.mode == "load" else "measuring movie cadence"), flush=True)
+                gate.deadline(elapsed)
+                if len(gate.events) > reported_events:
+                    reported_events = len(gate.events)
+                    if args.checkpoint_to:
+                        publish(out, [args.checkpoint_to], "checkpoint")
                 if elapsed >= 60 and not checkpoint_reported:
                     checkpoint_reported = True
                     if args.checkpoint_to:
@@ -315,7 +334,8 @@ def main():
     debugger = (out / "gdb.txt").read_text() if args.mode == "load" else ""
     fault = re.search(r'received signal (SIG\w+)', debugger)
     incomplete = args.mode == "load" and not fault and not re.search(r"\[Inferior .* exited", debugger)
-    outcome = ("runner exceeded game limit plus 30s allowance" if timed_out else
+    outcome = ("visual gate failed: " + gate.failure["reason"] if gate.failure else
+               "runner exceeded game limit plus 30s allowance" if timed_out else
                "interrupted real-game stack capture; gameplay acceptance not established" if interrupted and fault and fault[1] == "SIGINT" else
                "crash: " + fault[1] if fault else
                "incomplete debugger capture; inspect scope journal for termination/OOM" if incomplete else
@@ -324,7 +344,7 @@ def main():
         runner_exit=proc.returncode, outcome=outcome, gameplay_verified=False), indent=2))
     publish(out, args.report_to, "exit")
     print(f"{outcome}; runner exit {proc.returncode}; artifacts: {out}")
-    return 1 if timed_out or fault or incomplete else (0 if proc.returncode in (0, 124) else proc.returncode)
+    return 1 if gate.failure or timed_out or fault or incomplete else (0 if proc.returncode in (0, 124) else proc.returncode)
 
 
 if __name__ == "__main__":

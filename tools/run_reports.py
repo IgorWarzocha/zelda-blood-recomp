@@ -1,5 +1,6 @@
 """Owner-specific reports delivered by short-lived hc program terminals."""
 import argparse
+import datetime
 import json
 from pathlib import Path
 import re
@@ -30,6 +31,13 @@ def report(out, role, phase):
     result = read_json(out / "result.json")
     if result:
         lines.append("Run: " + result.get("outcome", "unknown"))
+    checkpoints = out / "checkpoints.jsonl"
+    if checkpoints.exists():
+        for event in checkpoints.read_text().splitlines()[-6:]:
+            lines.append("Stage: " + event)
+    failure = read_json(out / "visual-failure.json")
+    if failure:
+        lines.append("VISUAL FAILURE: " + json.dumps(failure))
     if phase != "build":
         images = captures(out)
         if images:
@@ -55,9 +63,11 @@ def report(out, role, phase):
 def publish(out, destinations, phase):
     """Called at real runner boundaries, never a polling worker or another build."""
     for role, terminal in destinations:
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%H%M%S.%f")
+        path = out / f"report-{phase}-{stamp}-{role}.txt"
+        path.write_text(report(out, role, phase))
         command = ["hc", "run", "--bg", "--parent", terminal,
-                   "--cwd", str(out), sys.executable, str(Path(__file__).resolve()),
-                   "--out", str(out), "--scope", role, "--phase", phase]
+                   "--cwd", str(out), "cat", str(path)]
         delivery = subprocess.run(command, capture_output=True, text=True)
         with (out / "report-delivery.jsonl").open("a") as log:
             log.write(json.dumps(dict(scope=role, parent=terminal, phase=phase,

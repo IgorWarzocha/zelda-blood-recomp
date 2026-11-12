@@ -1,0 +1,134 @@
+"""Fail-fast visual evidence from the actual game window, excluding its HUD."""
+import json
+import os
+from pathlib import Path
+
+from PIL import Image, ImageChops
+
+
+def pixels(path):
+    with Image.open(path) as source:
+        width, height = source.size
+        # Exclude window edges, letterboxing and the top-right diagnostic HUD.
+        image = source.convert("RGB").crop((width // 10, height // 4,
+                                            width * 9 // 10, height * 9 // 10))
+        channels = image.split()
+        maximum = ImageChops.lighter(ImageChops.lighter(*channels[:2]), channels[2])
+        minimum = ImageChops.darker(ImageChops.darker(*channels[:2]), channels[2])
+        high, low = maximum.histogram(), minimum.histogram()
+        count = image.width * image.height
+        black = sum(high[:4]) / count
+        white = sum(low[240:]) / count
+        return dict(classification="black" if black >= 0.9995 else
+                    "white" if white >= 0.995 else "nonblank",
+                    black_fraction=black, white_fraction=white,
+                    maximum_rgb=maximum.getextrema()[1], pixels=count)
+
+
+class VisualGate:
+    def __init__(self, out, grace=15.0, blank_seconds=5.0):
+        self.out = out
+        self.grace = grace
+        self.blank_seconds = blank_seconds
+        self.ready_at = None
+        self.present_at = None
+        self.movie_at = None
+        self.blank_since = None
+        self.blank_kind = None
+        self.last_sample = None
+        self.failure = None
+        self.events = []
+        self.seen = set()
+        self.offset = 0
+        self.tail = ""
+
+    def checkpoint(self, stage, elapsed, **evidence):
+        if stage in self.seen:
+            return
+        self.seen.add(stage)
+        event = dict(stage=stage, elapsed=elapsed, **evidence)
+        self.events.append(event)
+        with (self.out / "checkpoints.jsonl").open("a") as stream:
+            stream.write(json.dumps(event) + "\n")
+        print(f"{elapsed:.1f}s: CHECKPOINT {stage}: {evidence}", flush=True)
+
+    def observe_log(self, elapsed):
+        path = self.out / "game.err"
+        if not path.exists():
+            return
+        with path.open(errors="replace") as stream:
+            stream.seek(self.offset)
+            text = self.tail + stream.read(1024 * 1024)
+            self.offset = stream.tell()
+        markers = (
+            ("pipeline preparation PREPARING", "shader-preparation-started"),
+            ("pipeline preparation finished", "shader-preparation-complete"),
+            ("pipeline preparation READY", "shader-preparation-complete"),
+            ("first guest image successfully presented", "first-guest-present"),
+            ("guest-delivered movie progress", "video-delivery-started"),
+        )
+        for marker, stage in markers:
+            if marker in text and stage not in self.seen:
+                self.checkpoint(stage, elapsed, source="game.err", marker=marker)
+                if stage == "shader-preparation-complete":
+                    self.ready_at = elapsed
+                elif stage == "first-guest-present":
+                    self.present_at = elapsed
+                elif stage == "video-delivery-started":
+                    self.movie_at = elapsed
+        self.tail = text[-256:]
+
+    def fail(self, elapsed, reason, **evidence):
+        if self.failure is None:
+            self.failure = dict(reason=reason, elapsed=elapsed, **evidence)
+            capture = os.environ.get("ZELDA_FRAME_DUMP_PATH")
+            if capture:
+                path = Path(capture)
+                files = sorted(path.parent.glob(path.name + "*"))
+                self.failure["physical_capture"] = dict(
+                    requested=capture, status="artifacts-present" if files else "not-reached",
+                    files=[str(file) for file in files if file.is_file()])
+            (self.out / "visual-failure.json").write_text(json.dumps(self.failure, indent=2))
+            self.checkpoint("visual-failure", elapsed, **self.failure_details())
+        return self.failure
+
+    def failure_details(self):
+        return {k: v for k, v in self.failure.items() if k != "elapsed"}
+
+    def inspect(self, path, elapsed):
+        if self.present_at is None:
+            return
+        try:
+            evidence = pixels(path)
+        except (OSError, ValueError) as error:
+            return self.fail(elapsed, "game image capture unreadable", error=str(error))
+        self.last_sample = elapsed
+        evidence.update(elapsed=elapsed, image=path.name)
+        with (self.out / "visual-samples.jsonl").open("a") as stream:
+            stream.write(json.dumps(evidence) + "\n")
+        kind = evidence["classification"]
+        if kind == "nonblank":
+            self.blank_since = None
+            self.blank_kind = None
+            if self.movie_at is not None:
+                self.checkpoint("video-nonblank-observed", elapsed, image=path.name,
+                                meaning="pixel content only; scene correctness unverified")
+            return
+        if self.blank_kind != kind:
+            self.blank_since, self.blank_kind = elapsed, kind
+        if (elapsed >= self.present_at + self.grace and
+                elapsed - self.blank_since >= self.blank_seconds):
+            return self.fail(elapsed, f"sustained {kind} game output",
+                             image=path.name, blank_seconds=elapsed - self.blank_since,
+                             statistics={k: v for k, v in evidence.items() if k != "elapsed"})
+
+    def deadline(self, elapsed):
+        if self.failure:
+            return self.failure
+        if self.ready_at is not None and self.present_at is None and elapsed - self.ready_at >= 30:
+            return self.fail(elapsed, "no guest presentation within 30s of shader readiness")
+        if self.present_at is not None:
+            last = self.last_sample if self.last_sample is not None else self.present_at
+            if elapsed - last >= 10:
+                return self.fail(elapsed, "no readable game-window evidence for 10s")
+        return None
