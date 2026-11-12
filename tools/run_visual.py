@@ -1,6 +1,7 @@
 """Fail-fast visual evidence from the actual game window, excluding its HUD."""
 import json
 import os
+import re
 from pathlib import Path
 
 from PIL import Image, ImageChops
@@ -26,7 +27,7 @@ def pixels(path):
 
 
 class VisualGate:
-    def __init__(self, out, grace=15.0, blank_seconds=5.0):
+    def __init__(self, out, grace=10.0, blank_seconds=5.0):
         self.out = out
         self.grace = grace
         self.blank_seconds = blank_seconds
@@ -34,6 +35,8 @@ class VisualGate:
         self.present_at = None
         self.movie_at = None
         self.visible_source_at = None
+        self.media_seconds = 0.0
+        self.startup_seconds = 60.0
         self.blank_since = None
         self.blank_kind = None
         self.last_sample = None
@@ -80,6 +83,8 @@ class VisualGate:
                     self.movie_at = elapsed
                 elif stage == "nonblank-video-source-delivered":
                     self.visible_source_at = elapsed
+        for match in re.finditer(r"video: picture progress [^\n]*elapsed_ns=(\d+)", text):
+            self.media_seconds = int(match[1]) / 1e9
         self.tail = text[-256:]
 
     def fail(self, elapsed, reason, **evidence):
@@ -120,18 +125,24 @@ class VisualGate:
             return
         if self.blank_kind != kind:
             self.blank_since, self.blank_kind = elapsed, kind
-        if (elapsed >= self.present_at + self.grace and
+        source_expected = (self.visible_source_at is not None and
+                           elapsed - self.visible_source_at >= self.blank_seconds)
+        prior_content = "video-nonblank-observed" in self.seen
+        fade_elapsed = self.media_seconds >= self.grace
+        startup_expired = elapsed - self.present_at >= self.startup_seconds
+        if ((source_expected or prior_content or fade_elapsed or startup_expired) and
                 elapsed - self.blank_since >= self.blank_seconds):
-            source_expected = (self.visible_source_at is not None and
-                               elapsed - self.visible_source_at >= self.blank_seconds)
-            prior_content = "video-nonblank-observed" in self.seen
             reason = (f"sustained {kind} output after nonblank video source delivery"
                       if source_expected else f"sustained {kind} output after visible content"
                       if prior_content else
-                      f"no usable image within startup budget ({kind}); source visibility unverified")
+                      f"sustained {kind} output after {self.grace:g}s of delivered movie"
+                      if fade_elapsed else
+                      f"no usable image within {self.startup_seconds:g}s startup budget; "
+                      "movie delivery too slow or unverified, not proven rendering failure")
             return self.fail(elapsed, reason,
                              image=path.name, blank_seconds=elapsed - self.blank_since,
                              nonblank_source_observed=self.visible_source_at is not None,
+                             delivered_movie_seconds=self.media_seconds,
                              statistics={k: v for k, v in evidence.items() if k != "elapsed"})
 
     def deadline(self, elapsed):

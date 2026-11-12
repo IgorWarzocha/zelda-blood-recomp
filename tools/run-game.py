@@ -199,7 +199,8 @@ def main():
         # Raw RBX/guest candidates are evidence only, not an assumption about a new fault's ABI.
         command = ["gdb", "-q", "-batch", *sum((["-ex", c] for c in commands), []), command[0]]
     manifest = dict(mode=args.mode, seconds=seconds, preparation_seconds=args.preparation_seconds,
-                    visual_gate=dict(grace_seconds=gate.grace, blank_seconds=gate.blank_seconds),
+                    visual_gate=dict(movie_fade_seconds=gate.grace, blank_seconds=gate.blank_seconds,
+                                     startup_wall_seconds=gate.startup_seconds),
                     interrupt_at=args.interrupt_at,
                     input_delay=args.input_delay, memory_gib=args.memory_gib, command=command,
                     live_input=str(live_input) if live_input is not None else None,
