@@ -125,6 +125,11 @@ fn module_inner(
         for _ in &steps {
             labels.push(code.module.id());
         }
+        let case_labels: BTreeMap<_, _> = steps
+            .iter()
+            .zip(&labels)
+            .map(|(step, &label)| (step.index, label))
+            .collect();
         let head = code.module.id();
         let dispatch = code.module.id();
         let after = code.module.id();
@@ -161,7 +166,15 @@ fn module_inner(
                 }
                 code.inst(guest.stage, &insts[index])?;
             }
-            code.term(&step.term, exit, after)?;
+            // Switch cases may fall through to subsequent case heads. Keep
+            // every indirect entry, but redispatch only guest control changes.
+            if let Term::Fall(next) = step.term
+                && let Some(&label) = case_labels.get(&next)
+            {
+                code.module.branch(label);
+            } else {
+                code.term(&step.term, exit, after)?;
+            }
         }
         code.module.label_id(after);
         code.module.branch(cont);
