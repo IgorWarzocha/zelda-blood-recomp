@@ -5,6 +5,8 @@ use crate::Error;
 use ash::vk;
 
 impl GameRenderer {
+    /// Bit-preserving copies, not format conversion or guest layout changes.
+    /// A full destination subresource needs no prior canonical initialization.
     /// Both owners remain in the ordinary recorder/resource-retirement domain.
     /// Unsupported returns before recording, allowing a canonical CPU fallback.
     pub fn copy_texture_image(
@@ -24,7 +26,6 @@ impl GameRenderer {
             .ok_or(Error::Missing)?;
         if source == destination
             || src.samples != dst.samples
-            || src.format != dst.format
             || src.kind != dst.kind
             || region.src_subresource.aspect_mask != src.aspect
             || region.dst_subresource.aspect_mask != dst.aspect
@@ -35,7 +36,17 @@ impl GameRenderer {
         {
             return Err(Error::Unsupported);
         }
+        // Copy compatibility is broader than image-view compatibility. Keep
+        // identical block extents so region coordinates need no size adjustment.
+        if src.format != dst.format
+            && (src.aspect != vk::ImageAspectFlags::COLOR
+                || src.samples != vk::SampleCountFlags::TYPE_1
+                || aspect_block(src.format, src.aspect)? != aspect_block(dst.format, dst.aspect)?)
+        {
+            return Err(Error::Unsupported);
+        }
         let mut copies = Vec::new();
+        let mut full_destination = false;
         // Vulkan requires separate regions for combined depth/stencil storage.
         for aspect in [
             vk::ImageAspectFlags::COLOR,
@@ -53,8 +64,8 @@ impl GameRenderer {
                 aspect_mask: aspect,
                 ..region.dst_subresource
             };
-            validate(src, src_sub, region.src_offset, region.extent)?;
-            validate(dst, dst_sub, region.dst_offset, region.extent)?;
+            validate(src, src_sub, region.src_offset, region.extent, true)?;
+            full_destination = validate(dst, dst_sub, region.dst_offset, region.extent, false)?;
             copies.push(vk::ImageCopy {
                 src_subresource: src_sub,
                 dst_subresource: dst_sub,
@@ -77,7 +88,19 @@ impl GameRenderer {
         }
         memory_barrier(&self.logical.device, command);
         self.finish_graphics()?;
-        self.note_texture_write(destination_id)
+        self.note_texture_write(destination_id)?;
+        if full_destination {
+            let dst = self
+                .graphics
+                .images
+                .get_mut(&destination_id)
+                .ok_or(Error::Missing)?;
+            let sub = region.dst_subresource;
+            for layer in sub.base_array_layer..sub.base_array_layer + sub.layer_count {
+                dst.initialized[(layer * dst.levels + sub.mip_level) as usize] |= sub.aspect_mask;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -86,7 +109,8 @@ fn validate(
     sub: vk::ImageSubresourceLayers,
     offset: vk::Offset3D,
     extent: vk::Extent3D,
-) -> Result<(), Error> {
+    source: bool,
+) -> Result<bool, Error> {
     if sub.mip_level >= image.levels
         || sub.layer_count == 0
         || sub
@@ -127,13 +151,16 @@ fn validate(
     {
         return Err(Error::Memory);
     }
-    // Residency prepares the complete touched subresources, preserving texels
-    // outside a partial destination rectangle. Never invent initialized bytes.
-    if (sub.base_array_layer..sub.base_array_layer + sub.layer_count).any(|layer| {
-        !image.initialized[(layer * image.levels + sub.mip_level) as usize]
-            .contains(sub.aspect_mask)
-    }) {
+    let full = offset == vk::Offset3D::default() && extent == mip;
+    // Source bytes must exist. Only full writes establish new destination
+    // contents; partial writes must preserve every untouched texel.
+    if (source || !full)
+        && (sub.base_array_layer..sub.base_array_layer + sub.layer_count).any(|layer| {
+            !image.initialized[(layer * image.levels + sub.mip_level) as usize]
+                .contains(sub.aspect_mask)
+        })
+    {
         return Err(Error::Phase);
     }
-    Ok(())
+    Ok(full)
 }
