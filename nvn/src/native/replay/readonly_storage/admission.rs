@@ -47,7 +47,11 @@ impl Executor {
 
         let mut sources = Vec::new();
         for output in &plan.gpu {
-            for (coverage, binding) in &prepared {
+            let first = prepared.partition_point(|(coverage, _)| coverage.end <= output.start);
+            for (coverage, binding) in prepared[first..]
+                .iter()
+                .take_while(|(coverage, _)| coverage.start < output.end)
+            {
                 let lo = output.start.max(coverage.start);
                 let hi = output.end.min(coverage.end);
                 if lo < hi {
@@ -75,7 +79,8 @@ fn uncovered(wanted: &[Interval<u64>], prepared: &[Prepared]) -> Vec<Interval<u6
     let mut missing = Vec::new();
     for output in wanted {
         let mut at = output.start;
-        for (coverage, _) in prepared {
+        let first = prepared.partition_point(|(coverage, _)| coverage.end <= output.start);
+        for (coverage, _) in &prepared[first..] {
             if coverage.end <= at {
                 continue;
             }

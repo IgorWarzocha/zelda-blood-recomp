@@ -3,6 +3,7 @@ use super::*;
 use std::{
     collections::{VecDeque, hash_map::DefaultHasher},
     hash::Hasher,
+    sync::{Arc, Weak},
 };
 
 const CHUNK: usize = 1024 * 1024;
@@ -13,6 +14,7 @@ struct Entry {
     hash: u64,
     bytes: Vec<u8>,
     buffer: u64,
+    sources: VecDeque<(Weak<Vec<u8>>, usize)>,
 }
 
 pub(super) struct Chunks {
@@ -36,6 +38,34 @@ impl Default for Chunks {
 }
 
 impl Chunks {
+    fn source(&mut self, bytes: &Arc<Vec<u8>>, offset: usize) -> Option<u64> {
+        let index = self.entries.iter().rposition(|entry| {
+            entry
+                .sources
+                .iter()
+                .rev()
+                .any(|(source, at)| *at == offset && source.as_ptr() == Arc::as_ptr(bytes))
+        })?;
+        let entry = self.entries.remove(index)?;
+        let id = entry.buffer;
+        self.entries.push_back(entry);
+        self.hits += 1;
+        Some(id)
+    }
+
+    fn remember(&mut self, buffer: u64, bytes: &Arc<Vec<u8>>, offset: usize) {
+        let entry = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.buffer == buffer)
+            .expect("immutable chunk owner retained");
+        if entry.sources.len() == 64 {
+            entry.sources.pop_front();
+        }
+        entry.sources.push_back((Arc::downgrade(bytes), offset));
+    }
+
     fn get(&mut self, hash: u64, bytes: &[u8]) -> Option<u64> {
         // The hash only narrows comparison. Equality of every byte, not a
         // digest or CPU mutation claim, proves this immutable source reusable.
@@ -64,6 +94,7 @@ impl Chunks {
             hash,
             bytes: bytes.to_vec(),
             buffer,
+            sources: VecDeque::new(),
         });
     }
 }
@@ -77,14 +108,6 @@ impl Executor {
     ) -> Result<Vec<(u64, u64, u64, u64)>, Error> {
         let size =
             usize::try_from(part.output.end - part.output.start).map_err(|_| Error::Argument)?;
-        if size <= CHUNK {
-            return Ok(vec![(
-                0,
-                self.queued_source_buffer(part, transients)?,
-                0,
-                size as u64,
-            )]);
-        }
         let end = part
             .offset
             .checked_add(size)
@@ -102,19 +125,29 @@ impl Executor {
         for start in (part.offset / CHUNK * CHUNK..end).step_by(CHUNK) {
             let limit = (start + CHUNK).min(part.bytes.len());
             let bytes = &part.bytes[start..limit];
-            let mut hash = DefaultHasher::new();
-            hash.write(bytes);
-            let hash = hash.finish();
-            let buffer = if let Some(buffer) = self.readonly_storage.chunks.get(hash, bytes) {
+            let buffer = if let Some(buffer) =
+                self.readonly_storage.chunks.source(&part.bytes, start)
+            {
                 buffer
             } else {
-                let buffer = self.id()?;
-                self.gpu
-                    .create_snapshot_buffer(buffer, bytes)
-                    .map_err(Error::Renderer)?;
+                let mut hash = DefaultHasher::new();
+                hash.write(bytes);
+                let hash = hash.finish();
+                let buffer = if let Some(buffer) = self.readonly_storage.chunks.get(hash, bytes) {
+                    buffer
+                } else {
+                    let buffer = self.id()?;
+                    self.gpu
+                        .create_snapshot_buffer(buffer, bytes)
+                        .map_err(Error::Renderer)?;
+                    self.readonly_storage
+                        .chunks
+                        .insert(hash, bytes, buffer, transients);
+                    buffer
+                };
                 self.readonly_storage
                     .chunks
-                    .insert(hash, bytes, buffer, transients);
+                    .remember(buffer, &part.bytes, start);
                 buffer
             };
             let lo = start.max(part.offset);

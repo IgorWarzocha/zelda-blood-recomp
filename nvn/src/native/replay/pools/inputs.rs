@@ -19,34 +19,33 @@ impl Executor {
             .ok_or(Error::Object(binding.0))?
             .shadow
             .clone();
+        let inputs = shadow.unseeded_inputs(binding.1, inputs)?;
+        let mut pieces = Vec::new();
+        let mut seeds = Vec::with_capacity(inputs.len());
         for part in inputs {
             let offset = binding
                 .1
                 .checked_add(part.output.start)
                 .ok_or(Error::Argument)?;
-            // An earlier identical copy in this body survives its common CPU
-            // prologue. A new preparation or GPU writer invalidates that proof.
-            if shadow.input_seeded_in_body(offset, &part)? {
-                continue;
-            }
             for (relative, source, source_offset, bytes) in
                 self.queued_source_chunks(&part, transients)?
             {
-                self.gpu
-                    .copy_buffer(
-                        source,
-                        source_offset,
-                        binding.0,
-                        offset.checked_add(relative).ok_or(Error::Argument)?,
-                        bytes,
-                    )
-                    .map_err(Error::Renderer)?;
+                pieces.push((
+                    source,
+                    source_offset,
+                    offset.checked_add(relative).ok_or(Error::Argument)?,
+                    bytes,
+                ));
             }
-            // Attach the baseline only AFTER the real copy records: source
-            // preparation may submit an older prefix before this copy exists.
-            // Vulkan's CPU publication prologue precedes these body copies,
-            // so later live arena bytes cannot overwrite this queued input.
-            shadow.seed_input(offset, part)?;
+            seeds.push((offset, part));
+        }
+        if !pieces.is_empty() {
+            self.gpu
+                .copy_buffer_pack(binding.0, &pieces, true)
+                .map_err(Error::Renderer)?;
+            // Attach baselines only after the complete real body copy records.
+            // No widened source chunk may overwrite an authoritative GPU hole.
+            shadow.seed_inputs(seeds)?;
         }
         Ok(binding)
     }

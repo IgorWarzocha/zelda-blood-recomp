@@ -3,6 +3,7 @@
 mod completion;
 mod inputs;
 mod publication;
+mod seed_batch;
 mod transfer;
 mod writers;
 use super::{Error, Runtime};

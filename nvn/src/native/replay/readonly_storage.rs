@@ -114,23 +114,27 @@ impl Executor {
             .map_err(Error::Renderer)?;
         // Every destination byte comes from an exact immutable CPU slice or a
         // real ordered GPU source. No zero-filled holes or canonical recapture.
+        let mut pieces = Vec::new();
         for part in &plan.cpu {
-            let source = self.queued_source_buffer(part, transients)?;
-            self.gpu
-                .copy_buffer(
+            for (relative, source, offset, size) in self.queued_source_chunks(part, transients)? {
+                pieces.push((
                     source,
-                    0,
-                    id,
-                    part.output.start,
-                    part.output.end - part.output.start,
-                )
-                .map_err(Error::Renderer)?;
+                    offset,
+                    part.output
+                        .start
+                        .checked_add(relative)
+                        .ok_or(Error::Argument)?,
+                    size,
+                ));
+            }
         }
         for (output, (source, offset, size)) in sources {
-            self.gpu
-                .copy_buffer(source, offset, id, output.start, size)
-                .map_err(Error::Renderer)?;
+            pieces.push((source, offset, output.start, size));
         }
+        pieces.sort_unstable_by_key(|piece| piece.2);
+        self.gpu
+            .copy_buffer_pack(id, &pieces, true)
+            .map_err(Error::Renderer)?;
         self.readonly_storage.compositions += 1;
         if let Some(key) = key {
             self.readonly_storage

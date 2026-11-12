@@ -1,9 +1,8 @@
 //! Input-copy baselines belong to their publication, never an older ticket.
 use super::*;
-use crate::native::asynchronous::CapturedInputPart;
 
 impl Seed {
-    fn slice(&self, lo: usize, hi: usize) -> Self {
+    pub(super) fn slice(&self, lo: usize, hi: usize) -> Self {
         Self {
             range: lo..hi,
             bytes: self.bytes.clone(),
@@ -28,95 +27,6 @@ impl Shadow {
             return Err(Error::Renderer(vk::Error::Device));
         }
         state.gpu_inputs.push(range);
-        Ok(())
-    }
-
-    pub(in crate::native::replay) fn input_seeded_in_body(
-        &self,
-        offset: u64,
-        part: &CapturedInputPart,
-    ) -> Result<bool, Error> {
-        let range = self.range(offset, part.output.end - part.output.start)?;
-        let state = self.state.lock().map_err(|_| Error::Argument)?;
-        if state.faulted {
-            return Err(Error::Renderer(vk::Error::Device));
-        }
-        // An earlier pending writer does not invalidate a copy recorded after
-        // it. A new actual writer or CPU publication prologue does. Track this
-        // independently of writer coalescing and completion retirement.
-        let mut at = range.start;
-        while at < range.end {
-            let next = state
-                .seeded_inputs
-                .iter()
-                .filter(|seed| {
-                    seed.range.start <= at
-                        && at < seed.range.end
-                        && Arc::ptr_eq(&seed.bytes, &part.bytes)
-                        && seed.input_generation == state.input_generation
-                        && seed.write_generation == state.write_generation
-                        && seed.offset.checked_add(at - seed.range.start)
-                            == part.offset.checked_add(at - range.start)
-                })
-                .map(|seed| seed.range.end)
-                .max();
-            let Some(next) = next else { return Ok(false) };
-            at = next.min(range.end);
-        }
-        Ok(true)
-    }
-
-    pub(in crate::native::replay) fn seed_input(
-        &self,
-        offset: u64,
-        part: CapturedInputPart,
-    ) -> Result<(), Error> {
-        let range = self.range(offset, part.output.end - part.output.start)?;
-        if part
-            .offset
-            .checked_add(range.len())
-            .is_none_or(|end| end > part.bytes.len())
-        {
-            return Err(Error::Argument);
-        }
-        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
-        if state.faulted {
-            return Err(Error::Renderer(vk::Error::Device));
-        }
-        if state.seeded_inputs.iter().any(|old| {
-            old.range == range
-                && old.offset == part.offset
-                && Arc::ptr_eq(&old.bytes, &part.bytes)
-                && old.input_generation == state.input_generation
-                && old.write_generation == state.write_generation
-        }) {
-            return Ok(());
-        }
-        let mut retained = Vec::new();
-        for old in std::mem::take(&mut state.seeded_inputs) {
-            let lo = old.range.start.max(range.start);
-            let hi = old.range.end.min(range.end);
-            if lo >= hi {
-                retained.push(old);
-                continue;
-            }
-            if old.range.start < lo {
-                retained.push(old.slice(old.range.start, lo));
-            }
-            if hi < old.range.end {
-                retained.push(old.slice(hi, old.range.end));
-            }
-        }
-        let input_generation = state.input_generation;
-        let write_generation = state.write_generation;
-        retained.push(Seed {
-            range,
-            bytes: part.bytes,
-            offset: part.offset,
-            input_generation,
-            write_generation,
-        });
-        state.seeded_inputs = retained;
         Ok(())
     }
 
