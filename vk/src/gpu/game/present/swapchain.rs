@@ -1,8 +1,96 @@
 use super::*;
+use ash::vk::Handle;
 
 impl GameRenderer {
+    /// A lost `VkSurfaceKHR` cannot be reused. Retire its swapchain, destroy
+    /// it, and let the next attempt call the startup factory.
+    pub(super) fn invalidate_lost_surface(&mut self) -> Result<(), Error> {
+        self.retire_guest_swapchain()?;
+        let previous = self.lifetime.exchange_surface(vk::SurfaceKHR::null());
+        self.surface = vk::SurfaceKHR::null();
+        if previous != vk::SurfaceKHR::null() {
+            self.loaded.destroy_surface(previous);
+        }
+        self.surface_lost = true;
+        if self.surface_loss_logs < 8 {
+            self.surface_loss_logs += 1;
+            eprintln!("vk: presentation surface lost; will retry with a replacement");
+        }
+        Ok(())
+    }
+
+    /// Ask the startup factory for a surface the graphics queue can present to.
+    /// Attempts are 250 ms apart. `false` leaves presentation unavailable.
+    pub(super) fn try_replacement_surface(&mut self) -> Result<bool, Error> {
+        if self.surface != vk::SurfaceKHR::null() {
+            return Ok(true);
+        }
+        let now = std::time::Instant::now();
+        if self.next_surface_attempt.is_some_and(|at| now < at) {
+            return Ok(false);
+        }
+        self.next_surface_attempt = Some(now + std::time::Duration::from_millis(250));
+        let raw = (self.surface_factory)(self.loaded.instance().handle().as_raw());
+        let surface = vk::SurfaceKHR::from_raw(raw);
+        if surface == vk::SurfaceKHR::null() {
+            return Ok(false);
+        }
+        match unsafe {
+            self.loaded.surface.get_physical_device_surface_support(
+                self.adapter.physical,
+                self.adapter.family,
+                surface,
+            )
+        } {
+            Ok(true) => {
+                let previous = self.lifetime.exchange_surface(surface);
+                self.surface = surface;
+                if previous != vk::SurfaceKHR::null() {
+                    self.loaded.destroy_surface(previous);
+                }
+                Ok(true)
+            }
+            Ok(false) => {
+                self.loaded.destroy_surface(surface);
+                if self.surface_loss_logs < 8 {
+                    self.surface_loss_logs += 1;
+                    eprintln!(
+                        "vk: replacement surface cannot be presented by queue family {}",
+                        self.adapter.family
+                    );
+                }
+                Ok(false)
+            }
+            // The replacement itself is already lost. Keep retrying; do not
+            // install it. Any other result is a real failure.
+            Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
+                self.loaded.destroy_surface(surface);
+                if self.surface_loss_logs < 8 {
+                    self.surface_loss_logs += 1;
+                    eprintln!("vk: replacement presentation surface was lost");
+                }
+                Ok(false)
+            }
+            Err(result) => {
+                self.loaded.destroy_surface(surface);
+                Err(Error::Present {
+                    stage: "replacement_surface_support",
+                    result: result.as_raw(),
+                })
+            }
+        }
+    }
+
+    fn reject_lost_surface(&mut self, result: vk::Result) -> Result<bool, Error> {
+        if result != vk::Result::ERROR_SURFACE_LOST_KHR {
+            return Ok(false);
+        }
+        self.invalidate_lost_surface()?;
+        Ok(true)
+    }
+
     pub(super) fn create_guest_swapchain(
-        &self,
+        &mut self,
         requested: vk::Extent2D,
         source_srgb: bool,
     ) -> Result<Option<Present>, Error> {
@@ -12,14 +100,25 @@ impl GameRenderer {
         if requested.width == 0 || requested.height == 0 {
             return Ok(None);
         }
-        let surface = &self.loaded.surface;
+        let physical = self.adapter.physical;
+        let window_surface = self.surface;
         let capabilities = unsafe {
-            surface.get_physical_device_surface_capabilities(self.adapter.physical, self.surface)
-        }
-        .map_err(|result| Error::Present {
-            stage: "surface_capabilities",
-            result: result.as_raw(),
-        })?;
+            self.loaded
+                .surface
+                .get_physical_device_surface_capabilities(physical, window_surface)
+        };
+        let capabilities = match capabilities {
+            Ok(capabilities) => capabilities,
+            Err(result) => {
+                if self.reject_lost_surface(result)? {
+                    return Ok(None);
+                }
+                return Err(Error::Present {
+                    stage: "surface_capabilities",
+                    result: result.as_raw(),
+                });
+            }
+        };
         // A minimized/unmapped surface may report no drawable extent. Do not
         // clamp a requested extent into an empty capability range.
         if capabilities.current_extent.width == 0
@@ -36,12 +135,22 @@ impl GameRenderer {
             return Err(Error::Unsupported);
         }
         let formats = unsafe {
-            surface.get_physical_device_surface_formats(self.adapter.physical, self.surface)
-        }
-        .map_err(|result| Error::Present {
-            stage: "surface_formats",
-            result: result.as_raw(),
-        })?;
+            self.loaded
+                .surface
+                .get_physical_device_surface_formats(physical, window_surface)
+        };
+        let formats = match formats {
+            Ok(formats) => formats,
+            Err(result) => {
+                if self.reject_lost_surface(result)? {
+                    return Ok(None);
+                }
+                return Err(Error::Present {
+                    stage: "surface_formats",
+                    result: result.as_raw(),
+                });
+            }
+        };
         // The guest's final display image already contains encoded RGB. An
         // UNORM -> sRGB blit would apply another encoding curve and wash it out.
         // Match storage transfers: UNORM copies its values, sRGB decodes and
@@ -126,6 +235,9 @@ impl GameRenderer {
             Ok(handle) => handle,
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => return Ok(None),
             Err(result) => {
+                if self.reject_lost_surface(result)? {
+                    return Ok(None);
+                }
                 return Err(Error::Present {
                     stage: "create_swapchain",
                     result: result.as_raw(),
@@ -136,6 +248,9 @@ impl GameRenderer {
             Ok(images) => images,
             Err(result) => {
                 unsafe { self.logical.swapchain.destroy_swapchain(handle, None) };
+                if self.reject_lost_surface(result)? {
+                    return Ok(None);
+                }
                 return Err(Error::Present {
                     stage: "get_swapchain_images",
                     result: result.as_raw(),

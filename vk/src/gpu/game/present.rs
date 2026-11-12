@@ -150,7 +150,7 @@ impl GameRenderer {
         let mut rebuilt = false;
         let (index, suboptimal, slot, acquire) = loop {
             if self.graphics.present.is_none() {
-                self.graphics.present = self.create_guest_swapchain(window_extent, source_srgb)?;
+                self.recover_guest_swapchain(window_extent, source_srgb)?;
                 if self.graphics.present.is_none() {
                     return Ok(PresentOutcome::NotDisplayed(
                         PresentUnavailable::SurfaceUnavailable,
@@ -186,11 +186,20 @@ impl GameRenderer {
             } {
                 Ok((index, suboptimal)) => break (index, suboptimal, slot, acquire),
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
-                    // No image/semaphore was acquired. Rebuild once, as in the
-                    // reference host path; never retry arbitrary Vulkan errors.
+                    // No image was acquired. Rebuild this swapchain once.
                     self.retire_guest_swapchain()?;
                     if rebuilt {
                         return Ok(PresentOutcome::NotDisplayed(PresentUnavailable::OutOfDate));
+                    }
+                    rebuilt = true;
+                }
+                Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
+                    // No image was acquired. The lost surface cannot be reused.
+                    self.invalidate_lost_surface()?;
+                    if rebuilt {
+                        return Ok(PresentOutcome::NotDisplayed(
+                            PresentUnavailable::SurfaceUnavailable,
+                        ));
                     }
                     rebuilt = true;
                 }
@@ -253,6 +262,12 @@ impl GameRenderer {
             .image_indices(&indices)
             .wait_semaphores(&waits);
         let result = unsafe { present.loader.queue_present(self.logical.queue, &info) };
+        if let Err(vk::Result::ERROR_SURFACE_LOST_KHR) = result {
+            self.invalidate_lost_surface()?;
+            return Ok(PresentOutcome::NotDisplayed(
+                PresentUnavailable::SurfaceUnavailable,
+            ));
+        }
         let stale =
             suboptimal || matches!(result, Ok(true) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR));
         if stale {
@@ -298,8 +313,32 @@ impl GameRenderer {
         }
     }
 
-    // The driver query is sampled, never a GPU-completion boundary. Budget and
-    // usage are estimates of process heap use, not physical residency counters.
+    fn recover_guest_swapchain(
+        &mut self,
+        window_extent: vk::Extent2D,
+        source_srgb: bool,
+    ) -> Result<(), Error> {
+        for _ in 0..2 {
+            if self.surface == vk::SurfaceKHR::null() {
+                if !self.surface_lost {
+                    return Err(Error::Surface);
+                }
+                if !self.try_replacement_surface()? {
+                    return Ok(());
+                }
+            }
+            match self.create_guest_swapchain(window_extent, source_srgb)? {
+                Some(present) => {
+                    self.graphics.present = Some(present);
+                    return Ok(());
+                }
+                None if self.surface == vk::SurfaceKHR::null() && self.surface_lost => continue,
+                None => return Ok(()),
+            }
+        }
+        Ok(())
+    }
+
     fn retire_guest_swapchain(&mut self) -> Result<(), Error> {
         // The old swapchain's per-image semaphores can still belong to a
         // previous presentation even when the new acquisition did not succeed.
