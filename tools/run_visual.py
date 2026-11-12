@@ -33,6 +33,7 @@ class VisualGate:
         self.ready_at = None
         self.present_at = None
         self.movie_at = None
+        self.visible_source_at = None
         self.blank_since = None
         self.blank_kind = None
         self.last_sample = None
@@ -66,6 +67,7 @@ class VisualGate:
             ("pipeline preparation READY", "shader-preparation-complete"),
             ("first guest image successfully presented", "first-guest-present"),
             ("guest-delivered movie progress", "video-delivery-started"),
+            ("video: nonblank picture delivered", "nonblank-video-source-delivered"),
         )
         for marker, stage in markers:
             if marker in text and stage not in self.seen:
@@ -76,6 +78,8 @@ class VisualGate:
                     self.present_at = elapsed
                 elif stage == "video-delivery-started":
                     self.movie_at = elapsed
+                elif stage == "nonblank-video-source-delivered":
+                    self.visible_source_at = elapsed
         self.tail = text[-256:]
 
     def fail(self, elapsed, reason, **evidence):
@@ -118,8 +122,16 @@ class VisualGate:
             self.blank_since, self.blank_kind = elapsed, kind
         if (elapsed >= self.present_at + self.grace and
                 elapsed - self.blank_since >= self.blank_seconds):
-            return self.fail(elapsed, f"sustained {kind} game output",
+            source_expected = (self.visible_source_at is not None and
+                               elapsed - self.visible_source_at >= self.blank_seconds)
+            prior_content = "video-nonblank-observed" in self.seen
+            reason = (f"sustained {kind} output after nonblank video source delivery"
+                      if source_expected else f"sustained {kind} output after visible content"
+                      if prior_content else
+                      f"no usable image within startup budget ({kind}); source visibility unverified")
+            return self.fail(elapsed, reason,
                              image=path.name, blank_seconds=elapsed - self.blank_since,
+                             nonblank_source_observed=self.visible_source_at is not None,
                              statistics={k: v for k, v in evidence.items() if k != "elapsed"})
 
     def deadline(self, elapsed):
