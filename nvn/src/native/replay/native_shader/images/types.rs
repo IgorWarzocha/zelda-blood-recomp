@@ -1,13 +1,68 @@
 //! NVIDIA instruction dimensions and actual Vulkan view classes stay distinct.
 use super::*;
 
-pub(super) fn immediate_bank(info: n::ProgramInfo, bank: u8, byte: u32) -> bool {
-    // Launch dimensions, baseInstance and mesh parameters can be patched from
-    // GPU-owned indirect arguments. They are not host-known texture handles.
-    bank == 1
-        || (bank == 0 && info.stage == n::Stage::Compute && byte >= 16)
-        || (bank == 2 && info.stage != n::Stage::Compute)
-        || (bank == 17 && info.stage != n::Stage::Geometry)
+pub(super) fn candidate(
+    usage: &n::ImageUse,
+    texture: &crate::native::texture::Texture,
+    attached: AttachedTexture,
+) -> Result<Option<n::ImageBinding>, Error> {
+    let target = attached
+        .view
+        .filter(|view| view.set_target)
+        .map_or(texture.desc.target, |view| u32::from(view.target));
+    let (shape, arrayed, multisampled) = match target {
+        0 => (n::ImageShape::D1, false, false),
+        3 => (n::ImageShape::D1, true, false),
+        10 => (n::ImageShape::Buffer, false, false),
+        1 | 7 => (n::ImageShape::D2, false, false),
+        4 => (n::ImageShape::D2, true, false),
+        5 => (n::ImageShape::D2, false, true),
+        6 => (n::ImageShape::D2, true, true),
+        2 => (n::ImageShape::D3, false, false),
+        8 => (n::ImageShape::Cube, false, false),
+        9 => (n::ImageShape::Cube, true, false),
+        _ => return Err(Error::Unsupported(format!("native image target {target}"))),
+    };
+    if !dimension_matches(usage, shape, arrayed)? {
+        return Ok(None);
+    }
+    let format = attached
+        .view
+        .filter(|view| view.set_format)
+        .map_or(texture.desc.format, |view| u32::from(view.format));
+    let info = crate::native::texture_layout::format_info(format)
+        .map_err(|error| Error::Unsupported(format!("native image format {error:?}")))?;
+    let stencil = attached
+        .view
+        .is_some_and(|view| view.set_depth_stencil_mode && view.depth_stencil_mode == 1);
+    let format = if stencil {
+        v::Format::S8_UINT
+    } else {
+        info.format
+    };
+    let component = match crate::native::replay::answers::sampled_class(format) {
+        shader::TEX_SAMPLE_UINT => n::Scalar::Uint,
+        shader::TEX_SAMPLE_SINT => n::Scalar::Sint,
+        _ => n::Scalar::Float,
+    };
+    Ok(Some(n::ImageBinding {
+        binding: 0,
+        count: 0,
+        kind: usage.kind,
+        shape,
+        component,
+        arrayed,
+        multisampled,
+        depth: info.depth && !stencil,
+        format: format.as_raw() as u32,
+        access: usage.access,
+        instructions: Vec::new(),
+        texel_swizzle: if shape == n::ImageShape::Buffer {
+            texel_swizzle(info, texture.swizzle, attached.view)?
+        } else {
+            [2, 3, 4, 5]
+        },
+    }))
 }
 
 pub(super) fn dimension(dim: u8) -> Result<(n::ImageShape, bool), Error> {
@@ -93,50 +148,4 @@ pub(super) fn texel_swizzle(
         };
     }
     Ok(out)
-}
-
-pub(super) fn add(
-    plan: &mut Plan,
-    stage: n::Stage,
-    mut spec: n::ImageBinding,
-    handle: u32,
-    attached: Option<AttachedTexture>,
-) -> Result<(), Error> {
-    let compatible = |other: &n::ImageBinding| {
-        other.kind == spec.kind
-            && other.shape == spec.shape
-            && other.component == spec.component
-            && other.arrayed == spec.arrayed
-            && other.multisampled == spec.multisampled
-            && other.depth == spec.depth
-            && (!(spec.kind == n::ImageKind::Storage || spec.shape == n::ImageShape::Buffer)
-                || other.format == spec.format)
-            && other.texel_swizzle == spec.texel_swizzle
-    };
-    let index = if let Some(index) = plan.specializations.iter().position(compatible) {
-        index
-    } else {
-        if plan.specializations.len() >= 255 {
-            return Err(Error::Unsupported(
-                "native typed image bindings exceed per-stage binding namespace".into(),
-            ));
-        }
-        spec.binding = stage.native_index() as u32 * n::IMAGE_BINDING_STRIDE
-            + plan.specializations.len() as u32;
-        plan.specializations.push(spec.clone());
-        plan.entries.push(Vec::new());
-        plan.specializations.len() - 1
-    };
-    let group = &mut plan.specializations[index];
-    group.access |= spec.access;
-    for instruction in spec.instructions {
-        if !group.instructions.contains(&instruction) {
-            group.instructions.push(instruction);
-        }
-    }
-    if !plan.entries[index].iter().any(|entry| entry.0 == handle) {
-        plan.entries[index].push((handle, attached));
-        group.count = u32::try_from(plan.entries[index].len()).map_err(|_| Error::Argument)?;
-    }
-    Ok(())
 }

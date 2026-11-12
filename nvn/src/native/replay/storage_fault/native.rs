@@ -105,36 +105,16 @@ impl Check {
                 Err(error) => launch.unavailable_facts.push(format!("spans: {error:?}")),
             }
             match executor
-                .queued_pool_cpu_inputs(runtime, super::super::Range { address, size: 12 })
+                .queued_cpu_bytes::<12>(runtime, super::super::Range { address, size: 12 })
             {
-                Ok(parts) => {
-                    let mut bytes = [0; 12];
-                    let mut covered = [false; 12];
-                    for part in parts {
-                        let start = part.output.start.min(12) as usize;
-                        let end = part.output.end.min(12) as usize;
-                        if start >= end {
-                            continue;
-                        }
-                        if let Some(input) = part
-                            .bytes
-                            .get(part.offset..part.offset.saturating_add(end - start))
-                        {
-                            bytes[start..end].copy_from_slice(input);
-                            covered[start..end].fill(true);
-                        }
-                    }
-                    if covered.iter().all(|covered| *covered) {
-                        launch.queued_authoritative_cpu_words = Some(std::array::from_fn(|i| {
-                            u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
-                        }));
-                    } else {
-                        launch.unavailable_facts.push(
-                            "GPU-owned or uncaptured argument bytes: actual GPU groups unknown"
-                                .into(),
-                        );
-                    }
+                Ok(Some(bytes)) => {
+                    launch.queued_authoritative_cpu_words = Some(std::array::from_fn(|i| {
+                        u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+                    }));
                 }
+                Ok(None) => launch.unavailable_facts.push(
+                    "GPU-owned or uncaptured argument bytes: actual GPU groups unknown".into(),
+                ),
                 Err(error) => launch.unavailable_facts.push(format!(
                     "queued CPU arguments unavailable (no wait): {error:?}"
                 )),
