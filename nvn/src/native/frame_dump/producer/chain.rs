@@ -16,7 +16,7 @@ impl CaptureProducer {
         while cursor < self.inputs.len() && cursor < 8 {
             let identity = self.inputs[cursor].identity.clone();
             cursor += 1;
-            let current = renderer.gpu.texture_write_generation(identity.image);
+            let current = renderer.capture_image_generation(identity.image);
             if identity.write_generation.is_none()
                 || current.as_ref().ok().copied() != identity.write_generation
             {

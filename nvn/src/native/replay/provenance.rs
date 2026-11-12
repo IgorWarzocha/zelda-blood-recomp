@@ -3,6 +3,12 @@ use super::*;
 use std::sync::Arc;
 
 impl Executor {
+    pub(in crate::native) fn capture_image_generation(&self, image: u64) -> Result<u64, Error> {
+        self.gpu
+            .texture_write_generation(image)
+            .map_err(Error::Renderer)
+    }
+
     pub(in crate::native) fn capture_input_size(
         texture: &crate::native::provenance::ImageIdentity,
     ) -> Result<u64, Error> {
