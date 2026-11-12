@@ -7,11 +7,12 @@ mod bind;
 mod bridge;
 mod dispatch;
 mod report;
+mod sealed;
 mod tables;
 
 use std::fmt;
-use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::addr::GuestAddr;
 use crate::error::Error;
@@ -23,8 +24,8 @@ use cpu::GuestFn;
 pub enum RegistryPhase {
     /// `hostfn_register` and `hostfn_add_override` are still allowed.
     Open,
-    /// `hostfn_seal` has run. Registration is closed. Lookups take no lock
-    /// beyond the registry mutex that keeps the slot list stable.
+    /// `hostfn_seal` published immutable dispatch and policy. Registration is
+    /// closed; execution readers never acquire the registration mutex.
     Sealed,
 }
 
@@ -32,7 +33,7 @@ struct Slot {
     name: &'static str,
     function: GuestFn,
     original: u64,
-    calls: AtomicU64,
+    calls: Arc<AtomicU64>,
     blocking: bool,
 }
 
@@ -54,6 +55,7 @@ struct Inner {
 /// across the host or guest function.
 pub struct HostRegistry {
     inner: Mutex<Inner>,
+    sealed: OnceLock<sealed::Sealed>,
 }
 
 impl fmt::Debug for HostRegistry {
@@ -70,6 +72,7 @@ impl fmt::Debug for HostRegistry {
 impl HostRegistry {
     pub fn new() -> Self {
         Self {
+            sealed: OnceLock::new(),
             inner: Mutex::new(Inner {
                 phase: RegistryPhase::Open,
                 slots: Vec::new(),
@@ -83,7 +86,11 @@ impl HostRegistry {
     }
 
     pub fn phase(&self) -> RegistryPhase {
-        self.lock().phase
+        if self.sealed.get().is_some() {
+            RegistryPhase::Sealed
+        } else {
+            self.lock().phase
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -98,6 +105,9 @@ impl HostRegistry {
     ///
     /// Does not build the flat module table.
     pub fn seal(&self) -> Result<(), Error> {
+        if self.sealed.get().is_some() {
+            return Ok(());
+        }
         let mut inner = self.lock();
         if inner.phase == RegistryPhase::Sealed {
             return Ok(());
@@ -107,6 +117,12 @@ impl HostRegistry {
             HostCallTarget::ReturnSentinel,
         )?;
         inner.table.mark_ready();
+        // Publish while holding the mutation lock. Later bind/install attempts
+        // observe Sealed; readers see only the complete table and slot policy.
+        assert!(
+            self.sealed.set(sealed::Sealed::new(&inner)).is_ok(),
+            "registry published twice"
+        );
         inner.phase = RegistryPhase::Sealed;
         Ok(())
     }

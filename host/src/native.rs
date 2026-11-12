@@ -39,6 +39,8 @@ pub(crate) fn call(cpu: &mut cpu::Cpu, entry: u64, args: &[u64]) -> Result<u64, 
 }
 
 struct Callbacks {
+    workers: std::sync::Arc<crate::native_threads::Workers>,
+    registry: std::sync::Arc<host_cb::HostRegistry>,
     checkpoint_batch: bool,
     last_checkpoint: std::time::Instant,
 }
@@ -54,7 +56,11 @@ impl Callbacks {
             }
             enabled
         });
+        let (workers, registry) =
+            active::with_boot(|boot| (boot.rest.workers.clone(), boot.registry.clone()));
         Self {
+            workers,
+            registry,
             checkpoint_batch,
             last_checkpoint: std::time::Instant::now(),
         }
@@ -101,7 +107,7 @@ impl Host for Callbacks {
                 _ => {}
             }
         }
-        let workers = active::with_rest(|rest| rest.workers.clone());
+        let workers = &self.workers;
         let result = (|| {
             if input::GameWindow::attached().close_requested() {
                 return Err(BootFault::Stopped {
@@ -127,10 +133,10 @@ impl Host for Callbacks {
             match event {
                 Event::HostCall { address } => {
                     cpu.pc = address;
-                    let registry = active::with_boot(|boot| boot.registry.clone());
+                    let registry = &self.registry;
                     let blocking = registry
-                        .name_at(host_cb::GuestAddr::new(address))
-                        .is_some_and(host_cb::blocks_virtual_core);
+                        .blocking_at(host_cb::GuestAddr::new(address))
+                        .unwrap_or(false);
                     let thread = active::with_rest(|rest| rest.thread);
                     let away = if blocking {
                         active::with_kernel(|kernel| {

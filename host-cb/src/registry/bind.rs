@@ -1,6 +1,6 @@
 //! `hostfn_register`, `hostfn_register_observer`, and `rt_register_host`.
 
-use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, atomic::AtomicU64};
 
 use super::{HostRegistry, RegistryPhase, Slot};
 use crate::addr::{GuestAddr, HostFnAddr, MAX_HOST_FNS};
@@ -51,7 +51,7 @@ impl HostRegistry {
             name,
             function,
             original: original.map(GuestAddr::get).unwrap_or(0),
-            calls: AtomicU64::new(0),
+            calls: Arc::new(AtomicU64::new(0)),
             blocking: blocks_virtual_core(name),
         };
         inner.slots.push(slot);

@@ -9,6 +9,9 @@ use crate::entry::{CallCount, HostSlot};
 impl HostRegistry {
     /// Immutable dispatch addresses passed to the compiled guest boundary.
     pub fn addresses(&self) -> Vec<u64> {
+        if let Some(sealed) = self.sealed.get() {
+            return sealed.addresses();
+        }
         self.lock().table.addresses()
     }
 
@@ -18,8 +21,21 @@ impl HostRegistry {
         if addr.is_return_sentinel() {
             return Some(RETURN_TO_HOST_NAME);
         }
+        if let Some(sealed) = self.sealed.get() {
+            return sealed.name_at(addr.get());
+        }
         let index = slot_index(addr.get())?;
         self.lock().slots.get(index).map(|slot| slot.name)
+    }
+
+    /// Registered slot's fixed virtual-core policy; direct host targets and
+    /// unknown addresses have no slot policy. Lock-free after seal.
+    pub fn blocking_at(&self, addr: GuestAddr) -> Option<bool> {
+        if let Some(sealed) = self.sealed.get() {
+            return sealed.blocking_at(addr.get());
+        }
+        let index = slot_index(addr.get())?;
+        self.lock().slots.get(index).map(|slot| slot.blocking)
     }
 
     /// Snapshot of one registered slot, including its call count.

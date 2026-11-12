@@ -35,7 +35,9 @@ impl HostRegistry {
     /// with the current `x0`..`x7` and returns `x0`. Uses `cpu.pc`. The
     /// definition must itself be in the host-call table; module code is not.
     pub fn call_original(&self, cpu: &mut Cpu) -> Result<u64, Error> {
-        let original = {
+        let original = if let Some(sealed) = self.sealed.get() {
+            sealed.original(cpu.pc)?
+        } else {
             let inner = self.lock();
             let pc = cpu.pc;
             let index = slot_index(pc).ok_or(Error::NotAnObserver { pc })?;

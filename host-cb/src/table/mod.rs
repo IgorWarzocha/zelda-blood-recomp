@@ -36,6 +36,7 @@ impl Occupant {
 }
 
 /// Open-addressed map of guest address to [`HostCallTarget`].
+#[derive(Clone)]
 pub(crate) struct HostCallTable {
     slots: Box<[Occupant]>,
     len: u32,
