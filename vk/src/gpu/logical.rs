@@ -50,6 +50,7 @@ pub(super) struct Logical {
     pub(super) native_graphics: Option<super::native_graphics::Native>,
     pub(super) shader_draw_parameters: bool,
     pub(super) sampler_anisotropy: bool,
+    pub(super) sampler_mirror_clamp_to_edge: bool,
     pub(super) sampler_anisotropy_floor: f32,
     pub(super) shader_libraries: super::game::graphics::libraries::Cache,
     pub(super) shading_rate: Option<super::shading_rate::Capabilities>,
@@ -345,6 +346,7 @@ impl Logical {
             && supported12.shader_sampled_image_array_non_uniform_indexing != 0;
         eprintln!("vk: native sampled-image descriptor arrays enabled={native_bindless}");
         let mut timeline = vk::PhysicalDeviceVulkan12Features::default()
+            .sampler_mirror_clamp_to_edge(supported12.sampler_mirror_clamp_to_edge != 0)
             .runtime_descriptor_array(native_bindless)
             .shader_sampled_image_array_non_uniform_indexing(native_bindless)
             .shader_storage_image_array_non_uniform_indexing(
@@ -601,6 +603,7 @@ impl Logical {
             native_graphics,
             shader_draw_parameters: supported11.shader_draw_parameters != 0,
             sampler_anisotropy,
+            sampler_mirror_clamp_to_edge: supported12.sampler_mirror_clamp_to_edge != 0,
             sampler_anisotropy_floor,
             shader_libraries: Default::default(),
             shading_rate,

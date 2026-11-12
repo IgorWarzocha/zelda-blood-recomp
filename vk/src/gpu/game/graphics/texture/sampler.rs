@@ -21,6 +21,16 @@ impl GameRenderer {
         if !spec.p_next.is_null() || !spec.flags.is_empty() {
             return Err(Error::Unsupported);
         }
+        if !self.logical.sampler_mirror_clamp_to_edge
+            && [
+                spec.address_mode_u,
+                spec.address_mode_v,
+                spec.address_mode_w,
+            ]
+            .contains(&vk::SamplerAddressMode::MIRROR_CLAMP_TO_EDGE)
+        {
+            return Err(Error::Unsupported);
+        }
         let limits = &self.adapter.limits;
         if ![
             spec.mip_lod_bias,
