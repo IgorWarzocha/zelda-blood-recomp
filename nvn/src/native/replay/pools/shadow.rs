@@ -64,6 +64,7 @@ pub(in crate::native::replay) struct Shadow {
     pub(super) canonical: bool,
     backing: BackingLease,
     state: Mutex<State>,
+    faulted: Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub(super) fn overlaps(a: &Span, b: &Span) -> bool {
@@ -90,7 +91,12 @@ pub(super) fn union(ranges: &mut Vec<Range<usize>>) {
 }
 
 impl Shadow {
-    pub(super) fn new(runtime: &Runtime, span: Span, canonical: bool) -> Result<Arc<Self>, Error> {
+    pub(super) fn new(
+        runtime: &Runtime,
+        span: Span,
+        canonical: bool,
+        faulted: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Arc<Self>, Error> {
         let span = runtime
             .pool_catalog()?
             .storage_span(span.serial, 0, span.storage_size)?;
@@ -100,6 +106,7 @@ impl Shadow {
             span,
             canonical,
             backing,
+            faulted,
             state: Mutex::new(State {
                 pages: BTreeMap::new(),
                 touched: Vec::new(),

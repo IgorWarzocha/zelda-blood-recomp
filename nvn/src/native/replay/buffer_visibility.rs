@@ -92,7 +92,8 @@ impl Executor {
         spans: &[crate::native::virtual_pool::Span],
     ) -> Result<(), Error> {
         if runtime.replay_recording {
-            for pool in self.pools.values() {
+            self.pools.ensure_healthy(runtime)?;
+            for pool in self.pools.overlapping(spans) {
                 if pool.shadow.pending_epoch(spans)?.is_some() {
                     self.cpu_materialization_required = true;
                     self.cpu_buffer_reads.extend_from_slice(spans);

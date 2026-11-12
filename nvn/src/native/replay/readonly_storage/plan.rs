@@ -39,7 +39,8 @@ impl Executor {
         let mut owners = Vec::new();
         // Captures made after recording can still contain old canonical RAM.
         // Exact actual GPU-owned bytes override them, not an entire pool bit.
-        for pool in self.pools.values() {
+        self.pools.ensure_healthy(runtime)?;
+        for pool in self.pools.overlapping(&spans) {
             owners.extend(pool.shadow.owned_capture_ranges(&spans)?);
         }
         union(&mut owners);

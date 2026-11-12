@@ -2,6 +2,7 @@
 //! canonical completion is owned independently; ordinary operations do not wait.
 mod answers;
 mod audit;
+mod backing_index;
 mod benchmark;
 mod bindings;
 mod bindless;
@@ -43,7 +44,7 @@ pub use progress::ReplayProgress;
 
 use super::{Error, Runtime};
 use crate::record::Body;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Range {
@@ -73,7 +74,7 @@ pub(super) struct Executor {
     preparation_capture_only: bool,
     pipeline_recipes: graphics::Recipes,
     preparation: Option<preparation::Screen>,
-    pools: HashMap<u64, pools::Pool>,
+    pools: pools::Registry,
     readonly_storage: readonly_storage::Cache,
     next_id: u64,
     program: Option<u64>,
@@ -92,7 +93,7 @@ pub(super) struct Executor {
     texture_coverage: HashMap<[u32; 14], std::sync::Arc<[std::ops::Range<usize>]>>,
     // Only eligible physical image owners, so source binds need not scan the
     // entire sampled-texture catalog to resolve deferred aliases.
-    texture_residents: HashSet<u64>,
+    texture_residents: backing_index::BackingIndex,
     graphics: graphics::State,
     viewport_size: [f32; 2],
     point_size: f32,

@@ -335,7 +335,7 @@ impl Executor {
             cpu_stamp: clear.stamp,
             overwritten: Vec::new(),
         });
-        self.texture_residents.insert(clear.serial);
+        self.texture_residents.insert(clear.serial, clear.backing);
         static CLEARS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = CLEARS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if n.is_power_of_two() {

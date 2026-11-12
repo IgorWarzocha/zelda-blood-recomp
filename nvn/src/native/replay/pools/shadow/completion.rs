@@ -48,6 +48,8 @@ impl Shadow {
         })();
         if result.is_err() {
             state.faulted = true;
+            self.faulted
+                .store(true, std::sync::atomic::Ordering::Release);
         }
         result
     }
@@ -145,6 +147,8 @@ impl Shadow {
         })();
         if result.is_err() {
             state.faulted = true;
+            self.faulted
+                .store(true, std::sync::atomic::Ordering::Release);
         }
         result
     }

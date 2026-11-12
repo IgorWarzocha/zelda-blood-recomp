@@ -37,6 +37,75 @@ pub(super) struct Prepared {
 }
 
 impl Executor {
+    /// A native sampled image with no image-owner transition can reuse its
+    /// source before canonical preparation, but only after every live writer
+    /// domain and the original physical/CPU proof have been checked.
+    pub(super) fn reuse_sampled_source(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+        size: u64,
+    ) -> Result<bool, Error> {
+        let Some(native) = self.textures.get(&serial) else {
+            return Ok(false);
+        };
+        if native.source.is_none() || native.resident.is_some() || native.progress.pending() {
+            return Ok(false);
+        }
+        self.pools.ensure_healthy(runtime)?;
+        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let spans = runtime.gpu_spans(texture.storage, size)?;
+        runtime.counter_span_dependency(&spans)?;
+        let [backing] = spans.as_slice() else {
+            return Ok(false);
+        };
+        // Canonical versions alone cannot describe recorded, unpublished image
+        // writes. Consult the real reservation, buffer and resident registries.
+        if runtime.previous_span_epoch(&spans)?.is_some()
+            || self.pools.pending_epoch(&spans, None)?.is_some()
+            || !self.texture_residents.overlapping(&spans).is_empty()
+        {
+            return Ok(false);
+        }
+        self.sync_source_observation(runtime);
+        let proof = self.textures[&serial].source.as_ref().unwrap();
+        let old = proof.backing;
+        if (
+            old.serial,
+            old.offset,
+            old.size,
+            old.storage_size,
+            old.cpu_address,
+        ) != (
+            backing.serial,
+            backing.offset,
+            backing.size,
+            backing.storage_size,
+            backing.cpu_address,
+        ) || proof.gpu_version
+            != runtime.texture_source_version(backing.serial, backing.offset, backing.size)?
+        {
+            return Ok(false);
+        }
+        let length = usize::try_from(size).map_err(|_| Error::Argument)?;
+        match (backing.cpu_address, &proof.stamp) {
+            (None, None) => Ok(true),
+            (Some(address), Some(stamp)) => runtime
+                .memory
+                .lock()
+                .map_err(|_| Error::Argument)?
+                .cpu_write_unchanged_observed(stamp, &mut self.source_observation)
+                .map_err(|error| {
+                    Error::Memory {
+                        address,
+                        size: length,
+                    }
+                    .context(format!("texture CPU source watch: {error:?}"))
+                }),
+            _ => Ok(false),
+        }
+    }
+
     pub(in crate::native) fn begin_source_observation(&mut self, runtime: &Runtime) {
         self.source_observation = Default::default();
         self.source_epoch = runtime.source_publication_epoch();

@@ -94,56 +94,6 @@ impl Executor {
         };
         let geometry = layout::layout(&desc).map_err(texture_error)?;
         timing.resource(serial, geometry.size);
-        let baseline_needed = !overwrite
-            && (storage || attachment)
-            && self
-                .textures
-                .get(&serial)
-                .is_some_and(|t| t.canonical_bytes == 0);
-        if baseline_needed {
-            // A read-only upload snapshot may have been reclaimed under RAM
-            // pressure. Observe native CPU stores afresh before a writer can
-            // treat current canonical bytes as its conflict baseline.
-            self.begin_source_observation(runtime);
-        }
-        timing.advance("alias-residency");
-        if !overwrite {
-            self.prepare_texture_residency(runtime, serial, geometry.size)?;
-        }
-        timing.advance("cpu-owner-refresh");
-        if !overwrite {
-            self.refresh_mapped_owner(runtime, serial)?;
-        }
-        let resident_dirty = overwrite
-            || self
-                .textures
-                .get(&serial)
-                .is_some_and(|t| t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty()));
-        if baseline_needed && resident_dirty {
-            return Err(Error::Unsupported(
-                "dirty native image has no canonical conflict baseline".into(),
-            ));
-        }
-        if !resident_dirty {
-            timing.advance("buffer-materialization");
-            self.materialize_buffer_address(runtime, texture.storage, geometry.size)?;
-        }
-        timing.advance("source-proof");
-        let source = if resident_dirty {
-            source::Prepared::default()
-        } else {
-            self.prepare_texture_source(runtime, serial, geometry.size)?
-        };
-        timing.advance("canonical-read");
-        let bytes = if resident_dirty || source.reuse {
-            None
-        } else {
-            Some(runtime.gpu_read(
-                texture.storage,
-                usize::try_from(geometry.size).map_err(|_| Error::Argument)?,
-            )?)
-        };
-        timing.advance("image-allocation");
         let (kind, view_kind) = shape(desc.target)?;
         let extent = v::Extent3D {
             width: desc.width,
@@ -193,99 +143,158 @@ impl Executor {
             // block bits, not decoded pixels. Keep one canonical native image.
             usage |= v::ImageUsageFlags::COLOR_ATTACHMENT;
         }
-        if !self.textures.contains_key(&serial) {
-            let id = self.id()?;
-            // Registered NVN views can reinterpret the same texel bits (e.g.
-            // RGBA8 attachment storage later used as an R32_UINT compute image).
-            // The immutable Vulkan list must permit the entire native class,
-            // not only the formats encountered when the allocation first appears.
-            let mut formats = g::compatible_texture_view_formats(backend_format);
-            if compressed && !astc && info.block.width == 4 && info.block.height == 4 {
-                formats.push(match info.block.bytes {
-                    8 => v::Format::R16G16B16A16_UINT,
-                    16 => v::Format::R32G32B32A32_UINT,
-                    _ => return Err(Error::Unsupported("compressed block byte size".into())),
-                });
+        timing.advance("source-reuse-validation");
+        let reuse = !storage
+            && !attachment
+            && !overwrite
+            && self.reuse_sampled_source(runtime, serial, geometry.size)?;
+        if !reuse {
+            let baseline_needed = !overwrite
+                && (storage || attachment)
+                && self
+                    .textures
+                    .get(&serial)
+                    .is_some_and(|t| t.canonical_bytes == 0);
+            if baseline_needed {
+                // A read-only upload snapshot may have been reclaimed under RAM
+                // pressure. Observe native CPU stores afresh before a writer can
+                // treat current canonical bytes as its conflict baseline.
+                self.begin_source_observation(runtime);
             }
-            self.gpu
-                .create_texture_samples(
-                    id,
-                    &g::TextureSpec {
-                        format: backend_format,
-                        extent,
-                        levels: desc.level_count(),
-                        layers: geometry.layers,
-                        kind,
-                        view_kind,
-                        usage,
-                        view_formats: &formats,
+            timing.advance("alias-residency");
+            if !overwrite {
+                self.prepare_texture_residency(runtime, serial, geometry.size)?;
+            }
+            timing.advance("cpu-owner-refresh");
+            if !overwrite {
+                self.refresh_mapped_owner(runtime, serial)?;
+            }
+            let resident_dirty = overwrite
+                || self
+                    .textures
+                    .get(&serial)
+                    .is_some_and(|t| t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty()));
+            if baseline_needed && resident_dirty {
+                return Err(Error::Unsupported(
+                    "dirty native image has no canonical conflict baseline".into(),
+                ));
+            }
+            if !resident_dirty {
+                timing.advance("buffer-materialization");
+                self.materialize_buffer_address(runtime, texture.storage, geometry.size)?;
+            }
+            timing.advance("source-proof");
+            let source = if resident_dirty {
+                source::Prepared::default()
+            } else {
+                self.prepare_texture_source(runtime, serial, geometry.size)?
+            };
+            timing.advance("canonical-read");
+            let bytes = if resident_dirty || source.reuse {
+                None
+            } else {
+                Some(runtime.gpu_read(
+                    texture.storage,
+                    usize::try_from(geometry.size).map_err(|_| Error::Argument)?,
+                )?)
+            };
+            timing.advance("image-allocation");
+            if !self.textures.contains_key(&serial) {
+                let id = self.id()?;
+                // Registered NVN views can reinterpret the same texel bits (e.g.
+                // RGBA8 attachment storage later used as an R32_UINT compute image).
+                // The immutable Vulkan list must permit the entire native class,
+                // not only the formats encountered when the allocation first appears.
+                let mut formats = g::compatible_texture_view_formats(backend_format);
+                if compressed && !astc && info.block.width == 4 && info.block.height == 4 {
+                    formats.push(match info.block.bytes {
+                        8 => v::Format::R16G16B16A16_UINT,
+                        16 => v::Format::R32G32B32A32_UINT,
+                        _ => return Err(Error::Unsupported("compressed block byte size".into())),
+                    });
+                }
+                self.gpu
+                    .create_texture_samples(
+                        id,
+                        &g::TextureSpec {
+                            format: backend_format,
+                            extent,
+                            levels: desc.level_count(),
+                            layers: geometry.layers,
+                            kind,
+                            view_kind,
+                            usage,
+                            view_formats: &formats,
+                        },
+                        desc.samples.max(1),
+                    )
+                    .map_err(Error::Renderer)?;
+                let allocation_bytes = self
+                    .gpu
+                    .texture_allocation_bytes(id)
+                    .map_err(Error::Renderer)?;
+                self.texture_cache.gpu_bytes += allocation_bytes;
+                self.textures.insert(
+                    serial,
+                    Texture {
+                        id,
+                        allocation_bytes,
+                        canonical_bytes: 0,
+                        used_at,
+                        shadow: Default::default(),
+                        progress: Default::default(),
+                        coverage: Default::default(),
+                        views: HashMap::new(),
+                        resident: None,
+                        source: None,
                     },
-                    desc.samples.max(1),
-                )
-                .map_err(Error::Renderer)?;
-            let allocation_bytes = self
-                .gpu
-                .texture_allocation_bytes(id)
-                .map_err(Error::Renderer)?;
-            self.texture_cache.gpu_bytes += allocation_bytes;
-            self.textures.insert(
-                serial,
-                Texture {
-                    id,
-                    allocation_bytes,
-                    canonical_bytes: 0,
-                    used_at,
-                    shadow: Default::default(),
-                    progress: Default::default(),
-                    coverage: Default::default(),
-                    views: HashMap::new(),
-                    resident: None,
-                    source: None,
-                },
-            );
+                );
+            }
+            let id = self.textures[&serial].id;
+            timing.advance("source-upload");
+            if let Some(bytes) = bytes {
+                self.upload_texture_storage(serial, id, desc, geometry, extent, info, astc, bytes)?;
+            }
+            if !overwrite && (storage || attachment) && self.textures[&serial].canonical_bytes == 0
+            {
+                let bytes = runtime.gpu_read(
+                    texture.storage,
+                    usize::try_from(geometry.size).map_err(|_| Error::Argument)?,
+                )?;
+                if let Some(stamp) = source.proof.as_ref().and_then(|proof| proof.stamp.as_ref()) {
+                    // Reusing a GPU image does not permit a fresh CPU baseline to
+                    // acknowledge stores that raced the snapshot read. A new
+                    // observation, not cached page coverage, validates the source.
+                    if !runtime
+                        .memory
+                        .lock()
+                        .map_err(|_| Error::Argument)?
+                        .cpu_write_unchanged(stamp)
+                        .map_err(|_| Error::Argument)?
+                    {
+                        return Err(Error::ConcurrentWrite {
+                            address: texture.storage,
+                            size: bytes.len(),
+                        });
+                    }
+                }
+                let native = self.textures.get_mut(&serial).unwrap();
+                native.canonical_bytes = bytes.len() as u64;
+                self.texture_cache.canonical_bytes += native.canonical_bytes;
+                native.shadow.lock().map_err(|_| Error::Argument)?.bytes = bytes;
+            }
+            // Retain only the proof captured before a successful source upload (or
+            // the unchanged proof that justified reusing that exact image).
+            if !overwrite {
+                self.textures.get_mut(&serial).unwrap().source = source.proof;
+            }
+            timing.advance("stage-residency");
+            if !overwrite && (storage || attachment) {
+                self.stage_texture_residency(runtime, serial, geometry.size)?;
+            }
         }
         let id = self.textures[&serial].id;
         self.touch_texture(serial, used_at);
-        timing.advance("source-upload");
-        if let Some(bytes) = bytes {
-            self.upload_texture_storage(serial, id, desc, geometry, extent, info, astc, bytes)?;
-        }
-        if !overwrite && (storage || attachment) && self.textures[&serial].canonical_bytes == 0 {
-            let bytes = runtime.gpu_read(
-                texture.storage,
-                usize::try_from(geometry.size).map_err(|_| Error::Argument)?,
-            )?;
-            if let Some(stamp) = source.proof.as_ref().and_then(|proof| proof.stamp.as_ref()) {
-                // Reusing a GPU image does not permit a fresh CPU baseline to
-                // acknowledge stores that raced the snapshot read. A new
-                // observation, not cached page coverage, validates the source.
-                if !runtime
-                    .memory
-                    .lock()
-                    .map_err(|_| Error::Argument)?
-                    .cpu_write_unchanged(stamp)
-                    .map_err(|_| Error::Argument)?
-                {
-                    return Err(Error::ConcurrentWrite {
-                        address: texture.storage,
-                        size: bytes.len(),
-                    });
-                }
-            }
-            let native = self.textures.get_mut(&serial).unwrap();
-            native.canonical_bytes = bytes.len() as u64;
-            self.texture_cache.canonical_bytes += native.canonical_bytes;
-            native.shadow.lock().map_err(|_| Error::Argument)?.bytes = bytes;
-        }
-        // Retain only the proof captured before a successful source upload (or
-        // the unchanged proof that justified reusing that exact image).
-        if !overwrite {
-            self.textures.get_mut(&serial).unwrap().source = source.proof;
-        }
-        timing.advance("stage-residency");
-        if !overwrite && (storage || attachment) {
-            self.stage_texture_residency(runtime, serial, geometry.size)?;
-        }
         timing.advance("view-resolution");
         let view = attached.view;
         let format = if view.is_some_and(|view| view.set_format) {

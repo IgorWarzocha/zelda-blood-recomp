@@ -409,7 +409,7 @@ impl Executor {
                 }
             }
             for &(id, offset, size) in written {
-                let Some(pool) = self.pools.values().find(|p| p.id == id) else {
+                let Some(pool) = self.pools.by_id(id) else {
                     continue;
                 };
                 let written = pool.shadow.span;

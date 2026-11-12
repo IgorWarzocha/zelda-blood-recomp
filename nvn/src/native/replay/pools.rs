@@ -2,6 +2,8 @@
 use super::{Error, Executor, Range, Runtime};
 use std::sync::Arc;
 mod inputs;
+mod registry;
+pub(super) use registry::Registry;
 mod shadow;
 mod storage;
 mod writeback;
@@ -18,10 +20,21 @@ impl Executor {
         runtime: &Runtime,
         ranges: &[(u64, u64, u64)],
     ) -> Result<(), Error> {
-        for &(id, _, size) in ranges {
-            if size != 0 && !self.pools.values().any(|pool| pool.id == id) {
-                return Err(Error::Object(id));
+        self.pools.ensure_healthy(runtime)?;
+        let mut owners = std::collections::HashMap::<u64, Vec<std::ops::Range<usize>>>::new();
+        for &(id, offset, size) in ranges {
+            if size == 0 {
+                continue;
             }
+            let pool = self.pools.by_id(id).ok_or(Error::Object(id))?;
+            let end = offset
+                .checked_add(size)
+                .filter(|end| *end <= pool.shadow.span.size)
+                .ok_or(Error::Argument)?;
+            owners.entry(id).or_default().push(
+                usize::try_from(offset).map_err(|_| Error::Argument)?
+                    ..usize::try_from(end).map_err(|_| Error::Argument)?,
+            );
         }
         if ranges.is_empty() {
             return Ok(());
@@ -29,19 +42,8 @@ impl Executor {
         let recorded = self.gpu.recorded().ok_or(Error::Argument)?;
         let epoch = runtime.active_replay_epoch()?;
         let producer = self.producer_fact(runtime);
-        for pool in self.pools.values() {
-            let mut spans: Vec<_> = ranges
-                .iter()
-                .filter(|r| r.0 == pool.id && r.2 != 0)
-                .map(|r| {
-                    let end =
-                        r.1.checked_add(r.2)
-                            .filter(|end| *end <= pool.shadow.span.size)
-                            .ok_or(Error::Argument)?;
-                    Ok(usize::try_from(r.1).map_err(|_| Error::Argument)?
-                        ..usize::try_from(end).map_err(|_| Error::Argument)?)
-                })
-                .collect::<Result<_, Error>>()?;
+        for (id, mut spans) in owners {
+            let pool = self.pools.by_id(id).ok_or(Error::Object(id))?;
             shadow::union(&mut spans);
             let invalidated: Vec<_> = spans
                 .iter()
@@ -214,11 +216,7 @@ impl Executor {
         }
         let inputs: Vec<_> = inputs.into_iter().collect();
         for &(id, offset, size) in written {
-            let owner = self
-                .pools
-                .values()
-                .find(|pool| pool.id == id)
-                .ok_or(Error::Object(id))?;
+            let owner = self.pools.by_id(id).ok_or(Error::Object(id))?;
             let mut writer = owner.shadow.span;
             writer.offset = offset;
             writer.size = size;
@@ -227,7 +225,7 @@ impl Executor {
                 if other == id {
                     continue;
                 }
-                let Some(other) = self.pools.values().find(|pool| pool.id == other) else {
+                let Some(other) = self.pools.by_id(other) else {
                     continue;
                 };
                 let mut reader = other.shadow.span;
@@ -248,17 +246,8 @@ impl Executor {
         spans: &[crate::native::virtual_pool::Span],
         same: Option<u64>,
     ) -> Result<(), Error> {
-        let mut dependency = None;
-        for (&serial, pool) in &self.pools {
-            if same == Some(serial) {
-                continue;
-            }
-            if let Some(epoch) = pool.shadow.pending_epoch(spans)? {
-                if dependency.is_none_or(|old: crate::native::ReplayEpoch| old.0 < epoch.0) {
-                    dependency = Some(epoch);
-                }
-            }
-        }
+        self.pools.ensure_healthy(runtime)?;
+        let dependency = self.pools.pending_epoch(spans, same)?;
         if let Some(epoch) = dependency {
             if runtime.replay_recording {
                 static REPORT: std::sync::Once = std::sync::Once::new();
@@ -269,7 +258,7 @@ impl Executor {
                 runtime.wait_previous_writers(spans)?;
             }
             // Lifecycle/host consumers run only after all canonical epochs.
-            for pool in self.pools.values() {
+            for pool in self.pools.overlapping(spans) {
                 if pool.shadow.pending_epoch(spans)?.is_some() {
                     return Err(Error::Unsupported(
                         "unpublished shadow buffer at CPU boundary".into(),
@@ -291,7 +280,8 @@ impl Executor {
     ) -> Result<(), Error> {
         let spans = runtime.gpu_spans(address, size)?;
         if runtime.replay_recording {
-            for pool in self.pools.values() {
+            self.pools.ensure_healthy(runtime)?;
+            for pool in self.pools.overlapping(&spans) {
                 if self.gpu.recording_uses_buffer(pool.id) && pool.shadow.input_overlaps(&spans)? {
                     return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
                 }

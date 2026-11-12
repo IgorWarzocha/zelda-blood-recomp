@@ -15,8 +15,7 @@ impl Executor {
         // split a readonly alias from this operation's actual shader stores.
         let shadow = self
             .pools
-            .values()
-            .find(|p| p.id == binding.0)
+            .by_id(binding.0)
             .ok_or(Error::Object(binding.0))?
             .shadow
             .clone();

@@ -112,7 +112,7 @@ impl Executor {
         self.textures.insert(serial, texture);
         self.touch_texture(serial, used_at);
         self.texture_residents.remove(&owner);
-        self.texture_residents.insert(serial);
+        self.texture_residents.insert(serial, *backing);
         static ADOPTIONS: AtomicU64 = AtomicU64::new(0);
         let count = ADOPTIONS.fetch_add(1, Ordering::Relaxed) + 1;
         if count.is_power_of_two() && count <= 65536 {

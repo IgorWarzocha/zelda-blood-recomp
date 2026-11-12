@@ -25,8 +25,8 @@ impl Executor {
         runtime.counter_span_dependency(&spans)?;
         let owners: Vec<_> = self
             .texture_residents
-            .iter()
-            .copied()
+            .overlapping(&spans)
+            .into_iter()
             .filter(|&owner| owner != serial)
             .collect();
         for owner in owners {
@@ -359,7 +359,7 @@ impl Executor {
             cpu_stamp,
             overwritten: Vec::new(),
         });
-        self.texture_residents.insert(serial);
+        self.texture_residents.insert(serial, *span);
         Ok(())
     }
 }

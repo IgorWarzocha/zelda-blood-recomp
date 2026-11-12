@@ -31,8 +31,8 @@ impl Executor {
         let spans = runtime.gpu_spans(address, 16)?;
         let aliases: Vec<_> = self
             .texture_residents
-            .iter()
-            .copied()
+            .overlapping(&spans)
+            .into_iter()
             .filter(|serial| {
                 self.textures[serial].resident.as_ref().is_some_and(|r| {
                     !r.dirty.is_empty() && spans.iter().any(|span| span_overlaps(&r.backing, span))
@@ -128,8 +128,9 @@ impl Executor {
         let requested = runtime.pool_catalog()?.storage_span(serial, offset, size)?;
         let owners: Vec<_> = self
             .texture_residents
-            .iter()
-            .filter_map(|&id| {
+            .overlapping(&[requested])
+            .into_iter()
+            .filter_map(|id| {
                 self.textures[&id]
                     .resident
                     .as_ref()

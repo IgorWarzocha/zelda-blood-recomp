@@ -180,6 +180,8 @@ impl vk::BufferPublication for Shadow {
         }
         self.prepare_inner(&mut state).map_err(|error| {
             state.faulted = true;
+            self.faulted
+                .store(true, std::sync::atomic::Ordering::Release);
             eprintln!(
                 "nvn: shadow preparation failed for pool {}: {error:?}",
                 self.span.serial

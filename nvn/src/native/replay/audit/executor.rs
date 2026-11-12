@@ -214,9 +214,10 @@ impl Executor {
             {
                 continue;
             }
-            let Some((&serial, pool)) = self.pools.iter().find(|(_, pool)| pool.id == gpu) else {
+            let Some(pool) = self.pools.by_id(gpu) else {
                 continue;
             };
+            let serial = pool.shadow.span.serial;
             let storage_offset = pool.storage_offset(offset);
             match storage_offset.and_then(|offset| runtime.gpu_storage_read(serial, offset, size.min(SAMPLE as u64) as usize)) {
                 Ok(bytes) => self.audit.line(format!("buffer-writeback pipeline={} pool={serial} gpu={gpu} offset={offset:#x} size={size:#x} sampled_bytes={} prefix_raw_nonzero={} prefix_raw_min={:?} prefix_raw_max={:?} prefix_hex={}", self.audit.pipeline, bytes.len(), bytes.iter().filter(|&&b| b != 0).count(), bytes.iter().min(), bytes.iter().max(), hex(&bytes))),
