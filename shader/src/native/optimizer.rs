@@ -1,5 +1,6 @@
 //! Reversible real-game trial of the maintained SPIRV-Tools performance pipeline.
 use super::{Artifact, CompileFailure};
+mod slots;
 use std::{
     io::Write,
     process::{Command, Stdio},
@@ -48,7 +49,7 @@ pub(super) fn enabled() -> Result<bool, CompileFailure> {
                     return Err(format!("SPIRV-Tools input changed since build: {path}; rebuild shader"));
                 }
             }
-            eprintln!("native compiler: EXPERIMENT maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; expensive cold compilation, typed artifact cache enabled");
+            eprintln!("native compiler: EXPERIMENT maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps={} independent source workers, expensive cold compilation, typed artifact cache enabled", slots::ACTIVE);
         }
         Ok(enabled)
     }).clone().map_err(CompileFailure::Optimizer)
@@ -96,6 +97,7 @@ fn run(path: &str, options: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 pub(super) fn optimize(artifact: &mut Artifact) -> Result<(), CompileFailure> {
+    let _slot = slots::Slot::acquire()?;
     let started = Instant::now();
     let input: Vec<_> = artifact
         .spirv
