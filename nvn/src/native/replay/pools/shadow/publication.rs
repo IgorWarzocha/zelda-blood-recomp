@@ -37,6 +37,7 @@ impl Shadow {
             .filter(|w| w.submitted)
             .map(|w| w.range.clone())
             .collect();
+        blocked.extend(std::mem::take(&mut state.gpu_inputs));
         union(&mut blocked);
         let mut observation = ::memory::CpuWriteObservation::default();
         if let BackingLease::Guest { memory, base, .. } = &self.backing {
@@ -98,23 +99,18 @@ impl Shadow {
                         ownership_proof: None,
                     },
                 );
-                append_upload(&mut uploads, range.start as u64, &current);
+                for part in uncovered(range.clone(), &blocked) {
+                    append_upload(
+                        &mut uploads,
+                        part.start as u64,
+                        &current[part.start - range.start..part.end - range.start],
+                    );
+                }
                 continue;
             };
             baseline.proof = next_proof;
-            let mut lo = range.start;
-            for owner in blocked
-                .iter()
-                .filter(|owner| owner.start < range.end && range.start < owner.end)
-            {
-                let hi = owner.start.min(range.end);
-                if lo < hi {
-                    copy_changed(baseline, &current, range.start, lo..hi, &mut uploads);
-                }
-                lo = lo.max(owner.end).min(range.end);
-            }
-            if lo < range.end {
-                copy_changed(baseline, &current, range.start, lo..range.end, &mut uploads);
+            for part in uncovered(range.clone(), &blocked) {
+                copy_changed(baseline, &current, range.start, part, &mut uploads);
             }
         }
         self.prepare_unclaimed_inputs(state)?;
@@ -135,6 +131,23 @@ impl Shadow {
         }
         Ok(uploads)
     }
+}
+
+fn uncovered(range: Range<usize>, blocked: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut parts = Vec::new();
+    let mut lo = range.start;
+    let begin = blocked.partition_point(|r| r.end <= lo);
+    for owner in blocked[begin..].iter().take_while(|r| r.start < range.end) {
+        let hi = owner.start.min(range.end);
+        if lo < hi {
+            parts.push(lo..hi);
+        }
+        lo = lo.max(owner.end).min(range.end);
+    }
+    if lo < range.end {
+        parts.push(lo..range.end);
+    }
+    parts
 }
 
 fn copy_changed(
@@ -173,12 +186,12 @@ impl vk::BufferPublication for Shadow {
     fn touch(&self, offset: u64, size: u64) -> Result<(), vk::Error> {
         Shadow::touch(self, offset, size).map_err(|_| vk::Error::Memory)
     }
-    fn prepare(&self, _last: vk::Recorded) -> Result<Vec<vk::BufferUpload>, vk::Error> {
+    fn prepare(&self, last: vk::Recorded) -> Result<Vec<vk::BufferUpload>, vk::Error> {
         let mut state = self.state.lock().map_err(|_| vk::Error::Device)?;
         if state.faulted {
             return Err(vk::Error::Device);
         }
-        self.prepare_inner(&mut state).map_err(|error| {
+        let uploads = self.prepare_inner(&mut state).map_err(|error| {
             state.faulted = true;
             self.faulted
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -187,7 +200,15 @@ impl vk::BufferPublication for Shadow {
                 self.span.serial
             );
             vk::Error::Memory
-        })
+        })?;
+        if !uploads.is_empty() {
+            state.prepared_uploads.push((
+                last,
+                uploads.len() as u64,
+                uploads.iter().map(|u| u.bytes.len() as u64).sum(),
+            ));
+        }
+        Ok(uploads)
     }
     fn submitted(&self, batch: vk::SubmittedBatch) -> Result<(), vk::Error> {
         let mut state = self.state.lock().map_err(|_| vk::Error::Device)?;
@@ -205,6 +226,17 @@ impl vk::BufferPublication for Shadow {
             }
         }
         super::writers::coalesce_submitted(&mut state);
+        for (recorded, copies, bytes) in std::mem::take(&mut state.prepared_uploads) {
+            if batch.covers(recorded) {
+                crate::native::replay::textures::traffic::shadow_uploads(
+                    batch.submitted(),
+                    copies,
+                    bytes,
+                );
+            } else {
+                state.prepared_uploads.push((recorded, copies, bytes));
+            }
+        }
         Ok(())
     }
 }

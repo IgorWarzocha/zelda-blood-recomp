@@ -82,6 +82,8 @@ impl BufferWriteback {
                 }
                 Ok(())
             })
-            .map_err(Error::Renderer)?
+            .map_err(Error::Renderer)??;
+        crate::native::replay::textures::traffic::readback(self.bytes);
+        Ok(())
     }
 }

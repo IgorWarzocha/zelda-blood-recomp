@@ -15,6 +15,22 @@ impl Seed {
 }
 
 impl Shadow {
+    /// An already-recorded native reconstruction supplies these bytes after
+    /// this submission's CPU prologue. It is not a CPU comparison baseline.
+    pub(in crate::native::replay) fn seed_gpu_input(
+        &self,
+        offset: u64,
+        size: u64,
+    ) -> Result<(), Error> {
+        let range = self.range(offset, size)?;
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        state.gpu_inputs.push(range);
+        Ok(())
+    }
+
     pub(in crate::native::replay) fn input_seeded_in_body(
         &self,
         offset: u64,

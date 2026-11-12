@@ -37,10 +37,25 @@ impl Executor {
             *span
         };
         runtime.counter_span_dependency(&[span])?;
-        self.materialize_texture_span(runtime, span.serial, span.offset, span.size)?;
+        self.ensure_pool_storage(runtime, span)?;
+        self.admit_texture_buffer_consumer(runtime, span)?;
         // The same shadow consumes prior GPU results in queue order. Distinct
         // canonical aliases must publish their producer before capturing RAM.
         self.buffer_alias_dependency(runtime, &[span], Some(span.serial))?;
+        let pool = &self.pools[&span.serial];
+        // The shader's guarded span can cover every byte of this range, not
+        // only its queued CPU fragments. Unknown dynamic tails stay fully backed.
+        self.gpu
+            .ensure_buffer_resident(pool.id, span.offset, span.size)
+            .map_err(Error::Renderer)?;
+        Ok((pool.id, span.offset, span.size))
+    }
+
+    pub(in crate::native::replay) fn ensure_pool_storage(
+        &mut self,
+        runtime: &Runtime,
+        span: crate::native::virtual_pool::Span,
+    ) -> Result<(), Error> {
         if !self.pools.contains_key(&span.serial) {
             let id = self.id()?;
             // Native guest stores bypass admission hooks. Importing these
@@ -68,13 +83,7 @@ impl Executor {
                 .map_err(Error::Renderer)?;
             self.pools.insert(span.serial, Pool { id, shadow: source });
         }
-        let pool = &self.pools[&span.serial];
-        // The shader's guarded span can cover every byte of this range, not
-        // only its queued CPU fragments. Unknown dynamic tails stay fully backed.
-        self.gpu
-            .ensure_buffer_resident(pool.id, span.offset, span.size)
-            .map_err(Error::Renderer)?;
-        Ok((pool.id, span.offset, span.size))
+        Ok(())
     }
 
     pub(in crate::native) fn retire_pools(&mut self, runtime: &Runtime) -> Result<(), Error> {

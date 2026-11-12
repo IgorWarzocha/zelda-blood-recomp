@@ -269,6 +269,13 @@ impl ImageWriteback {
         state.replace(std::sync::Arc::new(storage), self.image_generation);
         // Keep the GPU image baseline, not independent CPU bytes. Otherwise a
         // later pending GPU subresource write could absorb a genuine conflict.
-        self.progress.finish(self.generation)
+        self.progress.finish(self.generation)?;
+        let bytes = match &self.ticket {
+            Ticket::Linear(ticket) => ticket.byte_len(),
+            Ticket::Tiled(ticket) | Ticket::Samples(ticket) => ticket.byte_len(),
+        };
+        super::super::traffic::readback(bytes);
+        super::super::traffic::materialized(runtime, self.storage, expected.len() as u64);
+        Ok(())
     }
 }

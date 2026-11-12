@@ -284,7 +284,7 @@ impl Executor {
     }
 }
 
-fn write_specs(
+pub(in crate::native::replay::textures) fn write_specs(
     description: layout::TexDesc,
     writes: &[AttachedTexture],
 ) -> Result<std::collections::BTreeMap<(u32, u32), Vec<std::ops::Range<u32>>>, Error> {

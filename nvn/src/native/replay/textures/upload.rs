@@ -29,6 +29,7 @@ impl Executor {
         info: layout::FormatInfo,
         astc: bool,
         bytes: std::sync::Arc<Vec<u8>>,
+        provenance: Option<super::traffic::Content>,
     ) -> Result<(), Error> {
         let shadow = self.textures[&serial].shadow.clone();
         if self.textures[&serial].progress.pending() {
@@ -91,6 +92,9 @@ impl Executor {
             self.gpu
                 .upload(source, 0, &bytes)
                 .map_err(Error::Renderer)?;
+            if let Some(recorded) = self.gpu.recorded() {
+                super::traffic::uploaded(recorded, bytes.len() as u64, provenance);
+            }
             let mut canonical = shadow.lock().map_err(|_| Error::Argument)?;
             for layer in 0..geometry.layers {
                 for level in 0..desc.level_count() {

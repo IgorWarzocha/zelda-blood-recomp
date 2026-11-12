@@ -115,7 +115,10 @@ impl Executor {
                     .iter()
                     .map(|w| w.retained_bytes()),
             )
-            .fold(images, u64::saturating_add)
+            .fold(
+                images.saturating_add(super::buffer_bridge::pending_scratch_bytes()),
+                u64::saturating_add,
+            )
     }
 
     pub(in crate::native) fn materialize_texture_span(
@@ -229,6 +232,14 @@ impl Executor {
     }
 
     pub(in crate::native::replay::textures) fn retire_materialized_texture(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+    ) -> Result<(), Error> {
+        self.relinquish_texture_dirty_owner(runtime, serial)
+    }
+
+    pub(in crate::native::replay::textures) fn relinquish_texture_dirty_owner(
         &mut self,
         runtime: &Runtime,
         serial: u64,

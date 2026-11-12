@@ -49,6 +49,9 @@ impl Executor {
     /// All driver submission/binding happens in the owned loan, never State.
     pub(in crate::native) fn finish_replay_recording(&mut self) -> Result<(), Error> {
         self.gpu.flush_recorded().map_err(Error::Renderer)?;
+        if let Some(batch) = self.gpu.submitted_batch() {
+            super::textures::traffic::submitted(batch);
+        }
         if let Some(recorded) = self.gpu.take_recorded_counters() {
             let batch = self.gpu.submitted_batch().ok_or(Error::Argument)?;
             self.submitted_counters = Some(super::counter::Submitted {
@@ -155,6 +158,7 @@ impl Executor {
             for image in &self.image_writebacks {
                 image.apply(runtime, &completed)?;
             }
+            super::textures::traffic::completed(completed);
         } else if !self.buffer_writebacks.is_empty()
             || !self.image_writebacks.is_empty()
             || !self.storage_faults.is_empty()

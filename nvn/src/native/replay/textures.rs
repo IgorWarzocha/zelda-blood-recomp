@@ -10,6 +10,7 @@ mod readback;
 pub(in crate::native) use readback::{ImageWriteback, RecordedImageWriteback};
 mod resident;
 mod source;
+pub(in crate::native) mod traffic;
 mod upload;
 use super::{Error, Executor, Runtime};
 use crate::native::texture_layout as layout;
@@ -262,7 +263,17 @@ impl Executor {
             let id = self.textures[&serial].id;
             timing.advance("source-upload");
             if let Some(bytes) = bytes {
-                self.upload_texture_storage(serial, id, desc, geometry, extent, info, astc, bytes)?;
+                self.upload_texture_storage(
+                    serial,
+                    id,
+                    desc,
+                    geometry,
+                    extent,
+                    info,
+                    astc,
+                    bytes,
+                    source.proof.as_ref().and_then(source::Proof::traffic_key),
+                )?;
             }
             if !overwrite && (storage || attachment) && self.textures[&serial].canonical_bytes == 0
             {

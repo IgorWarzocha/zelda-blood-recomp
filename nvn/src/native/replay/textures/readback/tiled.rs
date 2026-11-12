@@ -9,6 +9,42 @@ impl Executor {
         allocation: u64,
         subresources: &std::collections::BTreeSet<(u32, u32)>,
     ) -> Result<vk::RecordedBufferReadback, Error> {
+        let result = self.with_gpu_tiled_image(
+            serial,
+            description,
+            allocation,
+            subresources,
+            |executor, tiled, _| {
+                executor
+                    .gpu
+                    .record_buffer_readbacks(&[vk::BufferReadback {
+                        buffer: tiled,
+                        offset: 0,
+                        size: allocation,
+                    }])
+                    .map_err(Error::Renderer)
+            },
+        );
+        if result.is_ok() {
+            static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n.is_power_of_two() && n <= 65536 {
+                eprintln!(
+                    "nvn: native GPU tiled writebacks={n} serial={serial} allocation={allocation}; CPU canonical coverage/conflict/completion checks retained"
+                );
+            }
+        }
+        result
+    }
+
+    pub(in crate::native::replay::textures) fn with_gpu_tiled_image<T>(
+        &mut self,
+        serial: u64,
+        description: layout::TexDesc,
+        allocation: u64,
+        subresources: &std::collections::BTreeSet<(u32, u32)>,
+        consume: impl FnOnce(&mut Self, u64, u64) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let id = self.textures[&serial].id;
         let levels = subresources
             .iter()
@@ -36,7 +72,7 @@ impl Executor {
                 .map_err(Error::Renderer)?;
             transients.push(tiled);
             // Narrow rows can insert bytes into a shared word atomically. The
-            // canonical commit below still excludes every padding/unwritten byte.
+            // consumer must exclude every padding/unwritten byte.
             self.gpu
                 .fill_buffer(tiled, 0, (allocation + 3) & !3, 0)
                 .map_err(Error::Renderer)?;
@@ -91,27 +127,12 @@ impl Executor {
                     )
                     .map_err(Error::Renderer)?;
             }
-            self.gpu
-                .record_buffer_readbacks(&[vk::BufferReadback {
-                    buffer: tiled,
-                    offset: 0,
-                    size: allocation,
-                }])
-                .map_err(Error::Renderer)
+            consume(self, tiled, ((capacity + 3) & !3) + ((allocation + 3) & !3))
         })();
         for buffer in transients {
             let retired = self.gpu.destroy_buffer(buffer).map_err(Error::Renderer);
             if result.is_ok() {
                 retired?;
-            }
-        }
-        if result.is_ok() {
-            static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            if n.is_power_of_two() && n <= 65536 {
-                eprintln!(
-                    "nvn: native GPU tiled writebacks={n} serial={serial} allocation={allocation}; CPU canonical coverage/conflict/completion checks retained"
-                );
             }
         }
         result

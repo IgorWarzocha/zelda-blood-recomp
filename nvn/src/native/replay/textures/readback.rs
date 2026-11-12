@@ -3,6 +3,7 @@ use super::*;
 mod complete;
 mod progress;
 mod record;
+pub(super) use record::write_specs;
 mod tiled;
 pub(super) use progress::CanonicalProgress;
 

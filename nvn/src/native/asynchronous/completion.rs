@@ -109,6 +109,7 @@ impl CompletionWork {
                 for image in &self.submitted.images {
                     image.apply(&self.runtime, &completed)?;
                 }
+                crate::native::replay::textures::traffic::completed(completed);
             }
             timing.advance("counter-events");
             if let Some(counters) = self.submitted.counters.take() {

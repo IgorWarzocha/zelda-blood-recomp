@@ -16,6 +16,18 @@ pub(super) struct Proof {
 }
 
 impl Proof {
+    pub(super) fn traffic_key(&self) -> Option<super::traffic::Content> {
+        self.backing
+            .cpu_address
+            .is_none()
+            .then_some(super::traffic::Content {
+                serial: self.backing.serial,
+                offset: self.backing.offset,
+                size: self.backing.size,
+                version: self.gpu_version,
+            })
+    }
+
     fn unchanged(
         &self,
         runtime: &Runtime,
