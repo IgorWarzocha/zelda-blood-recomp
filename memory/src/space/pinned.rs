@@ -93,19 +93,7 @@ impl PinnedHostRange {
     pub fn read_into(&self, offset: u64, out: &mut [u8]) -> Result<(), Error> {
         let size = out.len() as u64;
         let addr = self.at(offset, size)?;
-        if !self
-            .guard
-            .as_ref()
-            .is_some_and(|guard| guard.overlaps(addr.get(), size))
-            && HostMap::read(addr.get(), out)
-        {
-            Ok(())
-        } else {
-            Err(Error::Unreadable {
-                addr: addr.get(),
-                size,
-            })
-        }
+        HostMap::read_cpu(self.guard.as_ref(), addr.get(), out)
     }
 
     pub fn write(&self, offset: u64, bytes: &[u8]) -> Result<(), Error> {

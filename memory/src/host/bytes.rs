@@ -5,6 +5,50 @@ use super::{Fail, IoVec, ST_READ, ST_RW, process_vm_readv};
 use crate::PAGE_SIZE;
 
 impl super::HostMap {
+    /// A kernel copy cannot service USER_MODE_ONLY minor faults. Retry that
+    /// copy after installing only unguarded guest PTEs, never through an alias.
+    pub(crate) fn read_cpu(
+        guard: Option<&super::CpuGuard>,
+        addr: u64,
+        out: &mut [u8],
+    ) -> Result<(), crate::Error> {
+        let size = out.len() as u64;
+        if out.is_empty() {
+            return Ok(());
+        }
+        if guard.is_some_and(|guard| guard.overlaps(addr, size)) {
+            return Err(crate::Error::Host {
+                what: "CPU read requires GPU page admission",
+                addr,
+                size,
+            });
+        }
+        if Self::read(addr, out) {
+            return Ok(());
+        }
+        if let Some(guard) = guard {
+            guard
+                .prepare_cpu_read(addr, size)
+                .map_err(|error| crate::Error::Host {
+                    what: if error.kind() == std::io::ErrorKind::WouldBlock {
+                        "CPU read raced GPU page admission"
+                    } else {
+                        "CPU read guest PTE preparation"
+                    },
+                    addr,
+                    size,
+                })?;
+            if Self::read(addr, out) {
+                return Ok(());
+            }
+        }
+        Err(crate::Error::Host {
+            what: "CPU read process_vm_readv copy",
+            addr,
+            size,
+        })
+    }
+
     /// `plat_mem_read`: copy `out.len()` bytes, or fail without faulting.
     pub fn read(addr: u64, out: &mut [u8]) -> bool {
         if out.is_empty() {

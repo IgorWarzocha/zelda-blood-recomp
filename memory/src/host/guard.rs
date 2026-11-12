@@ -178,6 +178,34 @@ impl CpuGuard {
             .copied()
     }
 
+    pub(crate) fn prepare_cpu_read(&self, address: u64, size: u64) -> io::Result<()> {
+        let (start, end) = span(address, size)?;
+        let state = self.state()?;
+        if state.pages.range(start..end).next().is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "CPU read still GPU-owned",
+            ));
+        }
+        for page in (start..end).step_by(PAGE_SIZE as usize) {
+            if let Some(view) = state
+                .views
+                .iter()
+                .find(|view| page >= view.start && page < view.end)
+            {
+                // Canonical captures can populate shmem before the guest ever
+                // touches it. USER_MODE_ONLY cannot service that minor fault
+                // inside process_vm_readv. Instantiate its guest PTE explicitly
+                // only after checking that no GPU owner guards this page.
+                unsafe {
+                    std::ptr::read_volatile((view.canonical + page - view.start) as *const u8);
+                }
+                super::guard_linux::resume(self.0.fd.as_raw_fd(), page)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn start(
         &self,
         callback: Arc<dyn Fn(CpuGuardFault) -> Result<(), String> + Send + Sync>,
