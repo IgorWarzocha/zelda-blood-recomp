@@ -1,5 +1,5 @@
 """NVN owner: residency, reclamation, resource ownership and native access."""
-from collections import deque
+from collections import Counter, deque
 import re
 
 from ._shared import logs, memory
@@ -19,6 +19,7 @@ def _evidence(out):
     ledger_status = None
     fault_header = None
     source_counters = {}
+    phase_totals = {}
     # Incident contexts are escaped multi-megabyte physical lines. Scan bounded
     # chunks without loading/dumping that line or losing its nested source IDs.
     with path.open(errors="replace") as source:
@@ -68,13 +69,17 @@ def _evidence(out):
                     minimum_budget = latest_budget if minimum_budget is None else min(minimum_budget, latest_budget)
                     budget_changes += 1
                     budget_line = number
-            for counter in ("immutable texture captures", "texture source upload_checks", "dependency-keyed image/sampler plans"):
+            for counter in ("immutable texture captures", "texture source upload_checks", "dependency-keyed image/sampler plans", "typed-stage device-image consumers"):
                 if counter in prefix:
                     source_counters[counter] = (number, prefix.strip()[:1024])
             if prefix.startswith("nvn.replay_cpu summary="):
-                kind = re.search(r"kind=(native-draw|native-stage)\b", prefix)
-                if kind:
-                    source_counters[kind[1]] = (number, prefix.strip()[:1024])
+                summary = re.search(r"kind=(\S+) calls=(\d+) total_wall_us=(\d+) first_elapsed_ms=(\d+) last_elapsed_ms=(\d+).*phases_wall_us=(.*?) nested", prefix)
+                if summary:
+                    kind, calls, total, first, last, phases = summary.groups()
+                    item = phase_totals.setdefault(kind, dict(line=number, first=int(first), last=0, windows=0, calls=0, total=0, phases=Counter()))
+                    item.update(line=number, last=int(last), windows=item["windows"] + 1,
+                                calls=item["calls"] + int(calls), total=item["total"] + int(total))
+                    item["phases"].update({name: int(us) for name, us in re.findall(r"([\w-]+):(\d+)", phases)})
             if prefix.startswith("nvn.replay_progress "):
                 text = prefix.strip()
                 source_counters["progress"] = (number, text[:1024] + (" [truncated; inspect raw line]" if len(text) > 1024 else ""))
@@ -89,6 +94,9 @@ def _evidence(out):
     if fault_header:
         result.append(f"game.err:{fault_header[0]}: {fault_header[1]}; first failed verdict alone is not a hang diagnosis")
     result.extend(f"game.err:{line}: {text}" for line, text in source_counters.values())
+    for kind, item in phase_totals.items():
+        phases = ",".join(f"{name}:{us / 1e6:.3f}" for name, us in item["phases"].most_common(5))
+        result.append(f"game.err:{item['line']}: phase total kind={kind} windows={item['windows']} interval_ms={item['first']}..{item['last']} calls={item['calls']} wall_s={item['total'] / 1e6:.3f} top_phases_wall_s={phases}; emitted windows only, nested/wait-inclusive, NOT additive CPU busy time or frame acceptance")
     return result
 
 

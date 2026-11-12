@@ -25,6 +25,15 @@ impl Executor {
         let mut declarations = Vec::new();
         let mut written = Vec::new();
         let mut map = Vec::new();
+        self.materialize_texture_candidates(
+            runtime,
+            plan.specializations
+                .iter()
+                .zip(&plan.entries)
+                .filter(|(spec, _)| spec.shape != n::ImageShape::Buffer)
+                .flat_map(|(_, entries)| entries.iter())
+                .filter_map(|(_, attached)| attached.map(|attached| attached.serial.value())),
+        )?;
         for (spec, entries) in plan.specializations.iter().zip(&plan.entries) {
             let storage = spec.kind == n::ImageKind::Storage;
             let texel = spec.shape == n::ImageShape::Buffer;

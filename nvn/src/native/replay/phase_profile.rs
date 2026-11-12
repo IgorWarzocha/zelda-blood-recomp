@@ -60,7 +60,7 @@ pub(super) fn initialize() {
             },
         };
         if enabled {
-            eprintln!("nvn.replay_cpu armed after_ms={after_ms} epoch=native-renderer-open windows_per_kind={LIMIT} window_ms={WINDOW_MS} min_us={MIN_US} selection=peak_per_kind_window native_summary=all_calls emit=next_window host_wall_includes_waits=true nested_not_additive=true");
+            eprintln!("nvn.replay_cpu armed after_ms={after_ms} epoch=native-renderer-open windows_per_kind={LIMIT} window_ms={WINDOW_MS} min_us={MIN_US} selection=peak_per_kind_window native_and_image_consumer_summary=all_calls emit=next_window host_wall_includes_waits=true nested_not_additive=true");
         }
         Capture {
             started: Instant::now(),
@@ -125,7 +125,15 @@ impl Drop for Span {
             return;
         };
         let total_us = started.elapsed().as_micros();
-        let aggregate = matches!(self.kind, "native-draw" | "native-stage");
+        let aggregate = matches!(
+            self.kind,
+            "native-draw"
+                | "native-stage"
+                | "texture-view"
+                | "image-consumer"
+                | "image-consumer-batch"
+                | "image-device-batch"
+        );
         if total_us < MIN_US && !aggregate {
             return;
         }

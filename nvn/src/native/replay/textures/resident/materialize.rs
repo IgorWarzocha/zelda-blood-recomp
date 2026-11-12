@@ -216,6 +216,14 @@ impl Executor {
             }
         }
         timing.advance("retire-ownership");
+        self.retire_materialized_texture(runtime, serial)
+    }
+
+    pub(in crate::native::replay::textures) fn retire_materialized_texture(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+    ) -> Result<(), Error> {
         if let Some(resident) = &mut self.textures.get_mut(&serial).unwrap().resident {
             resident.dirty.clear();
             resident.pending_writes.clear();

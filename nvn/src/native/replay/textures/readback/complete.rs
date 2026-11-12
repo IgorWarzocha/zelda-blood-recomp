@@ -63,7 +63,7 @@ impl ImageWriteback {
     ) -> Result<(), Error> {
         self.apply_audited(runtime, completed, None)
     }
-    pub(super) fn apply_audited(
+    pub(in crate::native::replay::textures) fn apply_audited(
         &self,
         runtime: &Runtime,
         completed: &vk::Completed,

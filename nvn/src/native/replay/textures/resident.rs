@@ -61,6 +61,7 @@ fn span_overlaps(a: &Span, b: &Span) -> bool {
 }
 
 mod alias;
+mod consumers;
 mod discard;
 mod materialize;
 mod overwrite;
