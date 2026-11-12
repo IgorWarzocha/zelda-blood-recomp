@@ -102,9 +102,11 @@ impl CompletionWork {
                 self.runtime
                     .complete_fault_checks(self.submitted.epoch, count)?;
                 timing.advance("buffer-canonical");
-                for buffer in &self.submitted.writes {
-                    buffer.apply(&self.runtime, &completed)?;
-                }
+                crate::native::replay::pools::BufferWriteback::apply_completed_prefix(
+                    &self.submitted.writes,
+                    &self.runtime,
+                    &completed,
+                )?;
                 timing.advance("image-canonical");
                 for image in &self.submitted.images {
                     image.apply(&self.runtime, &completed)?;

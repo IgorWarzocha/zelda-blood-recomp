@@ -1,0 +1,209 @@
+//! Independent completed publications share one canonical observation/store pass.
+use super::*;
+
+struct Merge<'a> {
+    writer: u64,
+    range: Range<usize>,
+    bytes: &'a [u8],
+    seeds: Vec<Seed>,
+}
+
+impl Shadow {
+    pub(in crate::native::replay::pools) fn apply_batch(
+        &self,
+        runtime: &Runtime,
+        inputs: &[(u64, &[u8])],
+    ) -> Result<(), Error> {
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        let result = (|| {
+            let mut at = 0;
+            while at < inputs.len() {
+                let mut group = Vec::new();
+                let mut bytes = 0;
+                let mut last_page = None;
+                let mut ordered_boundary = false;
+                while at < inputs.len() && group.len() < 64 {
+                    let (writer, payload) = inputs[at];
+                    let publication = state
+                        .publications
+                        .get(&writer)
+                        .filter(|p| p.submitted)
+                        .ok_or(Error::Argument)?;
+                    let range = &publication.range;
+                    if range.is_empty() || range.len() != payload.len() {
+                        return Err(Error::Argument);
+                    }
+                    if publication
+                        .seeded_inputs
+                        .iter()
+                        .any(|s| s.range.start < range.start || s.range.end > range.end)
+                    {
+                        return Err(
+                            Error::Argument.context("publication seed escapes its original range")
+                        );
+                    }
+                    let first = self.page_start(range.start);
+                    // A whole-page proof and seeded baseline cannot be split
+                    // between group members. Descending ranges also stay ordered.
+                    if last_page.is_some_and(|last| first <= last) {
+                        ordered_boundary = true;
+                        break;
+                    }
+                    if !group.is_empty() && bytes + payload.len() > 32 * 1024 * 1024 {
+                        break;
+                    }
+                    last_page = Some(self.page_start(range.end - 1));
+                    bytes += payload.len();
+                    group.push(Merge {
+                        writer,
+                        range: range.clone(),
+                        bytes: payload,
+                        seeds: publication.seeded_inputs.clone(),
+                    });
+                    at += 1;
+                }
+                self.publish_group(runtime, &mut state, &group, ordered_boundary)?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            state.faulted = true;
+            self.faulted
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        result
+    }
+
+    fn publish_group(
+        &self,
+        runtime: &Runtime,
+        state: &mut State,
+        group: &[Merge<'_>],
+        ordered_boundary: bool,
+    ) -> Result<(), Error> {
+        let mut timing = crate::native::replay::phase_profile::Span::begin(
+            "buffer-publication",
+            "disjoint-publications",
+        );
+        for item in group {
+            self.apply_seeded_inputs(state, &item.seeds)?;
+        }
+        let mut fragments = Vec::new();
+        let mut pages = Vec::new();
+        for (owner, item) in group.iter().enumerate() {
+            let mut lo = item.range.start;
+            while lo < item.range.end {
+                let page = self.page_start(lo);
+                let baseline = state.pages.get(&page).ok_or(Error::Argument)?;
+                let hi = (page + baseline.canonical.len()).min(item.range.end);
+                if hi <= lo {
+                    return Err(Error::Argument.context("canonical batch made no page progress"));
+                }
+                let part = lo - page..hi - page;
+                pages.push(crate::native::virtual_pool::PublishPage {
+                    offset: lo as u64,
+                    expected: &baseline.canonical[part.clone()],
+                    previous_gpu: &baseline.gpu[part],
+                    gpu: &item.bytes[lo - item.range.start..hi - item.range.start],
+                    ownership_proof: baseline.ownership_proof.as_ref(),
+                });
+                fragments.push((owner, page, lo, hi));
+                lo = hi;
+            }
+        }
+        // Existing backing implementation validates every changed page's
+        // original proof and all current bytes before any group store.
+        let applied = self.backing.publish_gpu_pages(&pages)?;
+        drop(pages);
+        timing.advance("per-publication-baselines");
+        let mut published: Vec<Vec<(u64, u64)>> = (0..group.len()).map(|_| Vec::new()).collect();
+        for applied in applied.pages {
+            let &(owner, page, lo, hi) = fragments.get(applied.index).ok_or(Error::Argument)?;
+            let item = &group[owner];
+            let baseline = state.pages.get_mut(&page).ok_or(Error::Argument)?;
+            let gpu = &item.bytes[lo - item.range.start..hi - item.range.start];
+            crate::native::virtual_pool::merge_gpu_bytes(
+                &mut baseline.canonical[lo - page..hi - page],
+                &baseline.gpu[lo - page..hi - page],
+                gpu,
+            )?;
+            baseline.gpu[lo - page..hi - page].copy_from_slice(gpu);
+            if let Some(proof) = applied.proof {
+                baseline.ownership_proof = Some(proof);
+            }
+            let ranges = &mut published[owner];
+            if let Some(last) = ranges
+                .last_mut()
+                .filter(|last| last.0 + last.1 == lo as u64)
+            {
+                last.1 += (hi - lo) as u64;
+            } else {
+                ranges.push((lo as u64, (hi - lo) as u64));
+            }
+        }
+        for (_, page, _, _) in &fragments {
+            state.pages.get_mut(page).ok_or(Error::Argument)?.proof = None;
+        }
+        // Publish versions in original destination order before retaining a
+        // fresh source envelope which may span several adjacent publications.
+        for ranges in &published {
+            runtime.note_gpu_write_ranges(self.span.serial, ranges)?;
+        }
+        runtime.retain_published_cpu_sources(self.span.serial, applied.sources)?;
+        timing.advance("writer-retirement-and-page-cleanup");
+        let ids: std::collections::HashSet<_> = group.iter().map(|p| p.writer).collect();
+        state
+            .writers
+            .retain(|w| !w.publication.is_some_and(|id| ids.contains(&id)));
+        for item in group {
+            state.publications.remove(&item.writer);
+        }
+        // Derived from ALL live writers after retirement, not a second ledger
+        // which freeze, splitting, input copies or transfers could leave stale.
+        let mut owned: Vec<_> = state.writers.iter().map(|w| w.range.clone()).collect();
+        union(&mut owned);
+        let mut cursor = 0;
+        for (_, page, _, _) in &fragments {
+            let baseline = state.pages.get_mut(page).ok_or(Error::Argument)?;
+            let end = page + baseline.canonical.len();
+            while cursor < owned.len() && owned[cursor].end <= *page {
+                cursor += 1;
+            }
+            if cursor == owned.len() || owned[cursor].start >= end {
+                baseline.ownership_proof = None;
+            }
+        }
+        timing.resource(
+            group.len() as u64,
+            group.iter().map(|p| p.bytes.len() as u64).sum(),
+        );
+        report(group.len(), fragments.len(), ordered_boundary);
+        Ok(())
+    }
+}
+
+fn report(destinations: usize, pages: usize, ordered: bool) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static GROUPS: AtomicU64 = AtomicU64::new(0);
+    static DESTINATIONS: AtomicU64 = AtomicU64::new(0);
+    static PAGES: AtomicU64 = AtomicU64::new(0);
+    static MULTI: AtomicU64 = AtomicU64::new(0);
+    static ORDERED: AtomicU64 = AtomicU64::new(0);
+    DESTINATIONS.fetch_add(destinations as u64, Relaxed);
+    PAGES.fetch_add(pages as u64, Relaxed);
+    MULTI.fetch_add(u64::from(destinations > 1), Relaxed);
+    ORDERED.fetch_add(u64::from(ordered), Relaxed);
+    let groups = GROUPS.fetch_add(1, Relaxed) + 1;
+    if groups.is_power_of_two() {
+        eprintln!(
+            "nvn: canonical publication groups={groups} destinations={} pages={} multi_groups={} ordered_page_boundaries={}; exact Shadow and original publication proofs/seeds, live-writer union cleanup, no extra GPU wait",
+            DESTINATIONS.load(Relaxed),
+            PAGES.load(Relaxed),
+            MULTI.load(Relaxed),
+            ORDERED.load(Relaxed)
+        );
+    }
+}

@@ -1,5 +1,6 @@
 //! Separate coherent GPU storage, canonical ownership, and CPU publication.
 //! Imported canonical host buffers bypass shadow byte storage only.
+mod batch;
 mod completion;
 mod inputs;
 mod publication;

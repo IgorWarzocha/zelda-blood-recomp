@@ -1,6 +1,7 @@
 //! Staging snapshots or already-canonical writes publish only with physical proof.
 use super::{Error, Runtime, shadow::Shadow};
 use std::sync::Arc;
+mod batch;
 
 pub(in crate::native::replay) struct Destination {
     pub shadow: Arc<Shadow>,
@@ -48,42 +49,15 @@ impl RecordedBufferWriteback {
     }
 }
 impl BufferWriteback {
-    pub(in crate::native) fn retained_bytes(&self) -> u64 {
-        self.bytes
-    }
+    /// Synchronous canonical consumers use the same bounded publication path.
     pub(in crate::native) fn apply(
         &self,
         runtime: &Runtime,
         completed: &vk::Completed,
     ) -> Result<(), Error> {
-        let ticket = match &self.ticket {
-            SubmittedTicket::Snapshot(ticket) => ticket,
-            SubmittedTicket::Canonical(submitted) => {
-                if !completed.covers(*submitted) {
-                    return Err(Error::Renderer(vk::Error::Phase));
-                }
-                for destination in &self.destinations {
-                    destination
-                        .shadow
-                        .apply_canonical(runtime, destination.writer)?;
-                }
-                return Ok(());
-            }
-        };
-        ticket
-            .with_ranges(completed, |snapshots| {
-                if snapshots.len() != self.destinations.len() {
-                    return Err(Error::Argument);
-                }
-                for (destination, bytes) in self.destinations.iter().zip(snapshots) {
-                    destination
-                        .shadow
-                        .apply(runtime, destination.writer, bytes)?;
-                }
-                Ok(())
-            })
-            .map_err(Error::Renderer)??;
-        crate::native::replay::textures::traffic::readback(self.bytes);
-        Ok(())
+        Self::apply_completed_prefix(std::slice::from_ref(self), runtime, completed)
+    }
+    pub(in crate::native) fn retained_bytes(&self) -> u64 {
+        self.bytes
     }
 }
