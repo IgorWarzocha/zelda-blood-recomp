@@ -69,6 +69,12 @@ pub(super) fn roots(words: &[Word], instructions: &[Inst]) -> (Vec<GlobalRoot>, 
         let mut unguarded = instruction;
         let guard = unguarded.take_guard();
         match instruction {
+            Inst::ZeroRegs { dest, count, .. } => {
+                for register in usize::from(dest)..(usize::from(dest) + usize::from(count)).min(255)
+                {
+                    registers[register] = None;
+                }
+            }
             Inst::Alu {
                 dest, op, a, b, c, ..
             } => {

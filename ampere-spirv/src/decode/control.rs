@@ -61,3 +61,16 @@ pub(super) fn special(word: Word, dest: Dest, guard: Guard, mode: Error) -> Resu
     }
     Ok(Inst::Special { dest, id, guard })
 }
+
+pub(super) fn zero_special(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
+    let dest = word.bits(16, 8) as u8;
+    let count = 1 + word.bits(80, 1) as u8;
+    if word.word(1) != 0
+        || word.bits(24, 8) != 0
+        || word.word(2) & !0x0001_0000 != 0x0000_ff00
+        || (dest != 255 && u16::from(dest) + u16::from(count) > 255)
+    {
+        return Err(mode);
+    }
+    Ok(Inst::ZeroRegs { dest, count, guard })
+}

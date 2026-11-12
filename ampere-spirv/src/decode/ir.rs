@@ -110,6 +110,11 @@ pub(crate) enum Cmp {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Inst {
     Nop,
+    ZeroRegs {
+        dest: u8,
+        count: u8,
+        guard: Guard,
+    },
     Native {
         word: Word,
         guard: Guard,
@@ -342,6 +347,7 @@ impl Inst {
     pub(crate) fn take_guard(&mut self) -> Guard {
         let guard = match self {
             Self::Native { guard, .. }
+            | Self::ZeroRegs { guard, .. }
             | Self::Alu { guard, .. }
             | Self::SetPred { guard, .. }
             | Self::Sel { guard, .. }

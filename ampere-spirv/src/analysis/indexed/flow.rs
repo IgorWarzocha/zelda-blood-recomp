@@ -90,7 +90,7 @@ pub(super) fn analyze(words: &[Word], instructions: &[Inst], roots: &mut Vec<Ind
             for index in starts[block]..starts[block + 1] {
                 let predicated = words[index].predicate() != 7 || words[index].bits(15, 1) != 0;
                 let before = predicated.then(|| state.clone());
-                step(index, words, instructions, &mut state, roots);
+                transfer::step(index, words, instructions, &mut state, roots);
                 // Architectural zero registers cannot acquire provenance even
                 // when an instruction encodes them as discarded destinations.
                 state.origins[255].clear();

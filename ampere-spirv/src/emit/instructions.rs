@@ -13,6 +13,13 @@ impl Gen {
         }
         match *inst {
             Inst::Native { word, guard } => self.native_instruction(word, guard)?,
+            Inst::ZeroRegs { dest, count, guard } => {
+                if dest != 255 {
+                    for lane in 0..count {
+                        self.write(Dest::Reg(dest + lane), self.zero, guard);
+                    }
+                }
+            }
             Inst::Nop
             | Inst::Exit { .. }
             | Inst::Kill { .. }
