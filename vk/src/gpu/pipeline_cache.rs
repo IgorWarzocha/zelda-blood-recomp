@@ -1,6 +1,7 @@
 //! Driver compilation data, not pipeline recipes: this speeds later creation,
 //! but cannot make unseen graphics state ready before its first use.
 mod mapped;
+mod mirror;
 mod progress;
 use std::{
     fs,
@@ -272,6 +273,13 @@ impl PipelineCache {
             match std::thread::Builder::new()
                 .name("vk-pipeline-cache".into())
                 .spawn(move || {
+                    let mut mirror = path.as_ref().and_then(|_| match mirror::Mirror::open(&device) {
+                        Ok(mirror) => Some(mirror),
+                        Err(error) => {
+                            eprintln!("vk.pipeline_cache persistence mirror unavailable={error:?}; live creation retained, previous saved data unchanged");
+                            None
+                        }
+                    });
                     let mut saved = 0;
                     loop {
                         let stopping = !matches!(
@@ -279,25 +287,12 @@ impl PipelineCache {
                             Err(mpsc::RecvTimeoutError::Timeout)
                         );
                         progress.report();
-                        // Driver serialization shares creation's host lock.
-                        // Hashing, flushing and atomic commit remain outside it.
-                        let snapshot = path.as_ref().and_then(|path| {
-                            // Long native calls own this lock. Skip this snapshot,
-                            // not the independent compile heartbeat, while busy.
-                            let state = match state.try_lock() {
-                                Ok(state) => state,
-                                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-                                Err(std::sync::TryLockError::WouldBlock) => return None,
-                            };
-                            if state.generation == saved {
-                                None
-                            } else {
-                                match mapped::Snapshot::capture(&device, state.handle, path) {
-                                    Ok(bytes) => Some((state.generation, bytes)),
-                                    Err(error) => {
-                                        eprintln!("vk.pipeline_cache snapshot failed={error:?}");
-                                        None
-                                    }
+                        let snapshot = path.as_ref().zip(mirror.as_mut()).and_then(|(path, mirror)| {
+                            match mirror.capture(&state, saved, path) {
+                                Ok(snapshot) => snapshot,
+                                Err(error) => {
+                                    eprintln!("vk.pipeline_cache snapshot failed={error:?}");
+                                    None
                                 }
                             }
                         });
