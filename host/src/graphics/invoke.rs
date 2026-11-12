@@ -57,10 +57,15 @@ pub(super) fn invoke(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
             nvn::native::Outcome::Done => {
                 if matches!(
                     name,
-                    "nvnQueueSubmitCommands" | "nvnQueuePresentTexture" | "nvnQueueFlush"
+                    "nvnQueueSubmitCommands"
+                        | "nvnQueuePresentTexture"
+                        | "nvnQueueFlush"
+                        | "nvnEventSignal"
                 ) {
-                    // Publish enqueued work before waking workers. Recording a
-                    // command or reading a predicate is not queue progress.
+                    // The word or the queued job is published before this wake.
+                    // Recording a command or reading a predicate is not replay
+                    // progress. A CPU event signal is: a queue may be parked
+                    // on that word.
                     active::with_rest(|rest| rest.workers.wake().notify());
                 }
                 if name == "nvnQueueSubmitCommands" {
