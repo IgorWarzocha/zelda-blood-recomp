@@ -325,7 +325,7 @@ impl Executor {
             self.audit.bindings(&[], &images);
             self.audit_images(runtime, &images);
             timing.advance("draw-record");
-            self.begin_visual_capture(runtime, &stages, &packet, || {
+            self.begin_visual_capture(runtime, &stages, &packet, &targets.color_formats, || {
                 format!(
                     "guest_state={state:#x?}\nvertex_bindings={:#?}\nvertex_attributes={:#?}",
                     vertices.bindings, vertices.attributes

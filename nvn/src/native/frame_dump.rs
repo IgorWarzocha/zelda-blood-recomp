@@ -2,6 +2,7 @@
 pub(in crate::native) mod input;
 pub(in crate::native) mod physical;
 mod producer;
+mod target;
 mod white;
 use super::Error;
 pub(super) use producer::CaptureProducer;
@@ -23,6 +24,7 @@ pub(super) struct FrameDump {
     after_ms: u64,
     pub(in crate::native) inputs: bool,
     producer: Option<[u8; 32]>,
+    target: Option<target::Target>,
     pub(super) white_match: Option<white::Search>,
 }
 
@@ -86,6 +88,7 @@ impl FrameDump {
         let inputs = std::env::var_os("ZELDA_FRAME_DUMP_INPUTS");
         let producer = std::env::var_os("ZELDA_FRAME_DUMP_PRODUCER");
         let matching = std::env::var_os("ZELDA_FRAME_DUMP_MATCH");
+        let target = std::env::var_os("ZELDA_FRAME_DUMP_TARGET");
         let Some(at) = at else {
             if path.is_some()
                 || stage.is_some()
@@ -95,6 +98,7 @@ impl FrameDump {
                 || inputs.is_some()
                 || producer.is_some()
                 || matching.is_some()
+                || target.is_some()
             {
                 return Err(Error::FrameDump(
                     "ZELDA_FRAME_DUMP options require ZELDA_FRAME_DUMP_AT".into(),
@@ -170,6 +174,7 @@ impl FrameDump {
             }
             Ok(identity)
         }).transpose()?;
+        let target = target::Target::from_env(producer.is_some())?;
         let path = path
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("build/diagnostics/guest-frame.rgba"));
@@ -194,7 +199,7 @@ impl FrameDump {
             )),
         };
         eprintln!(
-            "nvn: actual GPU frame dump enabled at {} ordinal {at}, after {after_ms} ms, count={count}, trigger={trigger:?}, physical_producer={producer:?}, output {}",
+            "nvn: actual GPU frame dump enabled at {} ordinal {at}, after {after_ms} ms, count={count}, trigger={trigger:?}, physical_producer={producer:?}, target={target:?}, output {}",
             stage.name(),
             path.display()
         );
@@ -210,6 +215,7 @@ impl FrameDump {
             after_ms,
             inputs,
             producer,
+            target,
             white_match,
         }))
     }

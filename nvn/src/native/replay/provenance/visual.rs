@@ -55,6 +55,7 @@ impl Executor {
         runtime: &Runtime,
         stages: &[super::super::native_shader::Prepared],
         packet: &vk::graphics::DrawPacket<'_>,
+        color_formats: &[vk::graphics::api::Format],
         state: impl FnOnce() -> String,
     ) -> Result<(), Error> {
         use crate::native::frame_dump::physical;
@@ -76,8 +77,14 @@ impl Executor {
                 constants: &stage.diagnostic_constants,
             })
             .collect();
-        let Some(plan) =
-            physical::Plan::from_draw(runtime, &stages, packet, self.producer_command, state)?
+        let Some(plan) = physical::Plan::from_draw(
+            runtime,
+            &stages,
+            packet,
+            color_formats,
+            self.producer_command,
+            state,
+        )?
         else {
             return Ok(());
         };

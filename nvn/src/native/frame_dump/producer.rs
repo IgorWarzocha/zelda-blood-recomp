@@ -2,7 +2,7 @@
 mod chain;
 mod inputs;
 use super::*;
-use crate::native::{replay::Executor, Runtime};
+use crate::native::{Runtime, replay::Executor};
 use std::{collections::HashSet, fmt::Write as _, path::Path, sync::Arc};
 
 pub(in crate::native) struct CaptureProducer {
@@ -161,13 +161,16 @@ impl CaptureProducer {
                 input.pipeline, input.binding, input.identity
             );
             match super::input::read(renderer, &input.identity) {
-                Ok(bytes) => {
+                Ok((bytes, block)) => {
                     let _ = writeln!(
                         self.text,
-                        "input_readback=CAPTURED gpu_image={} generation={} guest_format={:#x} layout=tightly_packed_rows width={} height={} byte_len={} elapsed_us={}",
+                        "input_readback=CAPTURED gpu_image={} generation={} guest_format={:#x} layout=tightly_packed_storage_blocks block_width={} block_height={} block_bytes={} width={} height={} byte_len={} elapsed_us={}",
                         input.identity.image,
                         input.identity.write_generation.unwrap(),
                         input.identity.description.format,
+                        block.width,
+                        block.height,
+                        block.bytes,
                         input.identity.description.width,
                         input.identity.description.height,
                         bytes.len(),

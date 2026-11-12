@@ -159,10 +159,9 @@ impl Plan {
         indirect: Option<&vk::graphics::IndirectBuffer>,
     ) -> Result<Option<Self>, Error> {
         if stage.stage != shader::native::Stage::Compute
-            || !runtime
-                .frame_dump
-                .as_ref()
-                .is_some_and(|dump| dump.capture_producer_source(stage.identity))
+            || !runtime.frame_dump.as_ref().is_some_and(|dump| {
+                dump.target.is_none() && dump.capture_producer_source(stage.identity)
+            })
         {
             return Ok(None);
         }
@@ -191,15 +190,19 @@ impl Plan {
         runtime: &Runtime,
         stages: &[Stage<'_>],
         packet: &vk::graphics::DrawPacket<'_>,
+        color_formats: &[vk::graphics::api::Format],
         command: Option<Command>,
         state: impl FnOnce() -> String,
     ) -> Result<Option<Self>, Error> {
         if !stages.iter().any(|stage| {
             stage.stage == shader::native::Stage::Fragment
-                && runtime
-                    .frame_dump
-                    .as_ref()
-                    .is_some_and(|dump| dump.capture_producer_source(stage.identity))
+                && runtime.frame_dump.as_ref().is_some_and(|dump| {
+                    dump.capture_producer_source(stage.identity)
+                        && dump
+                            .target
+                            .as_ref()
+                            .is_none_or(|target| target.matches(packet.area, color_formats))
+                })
         }) {
             return Ok(None);
         }
@@ -247,7 +250,7 @@ impl Plan {
             bytes,
             pipeline: packet.pipeline,
             metadata: format!(
-                "physical_draw_inputs_v1 pipeline={} producer_command={command:#x?} epoch={:?} root_bank_prefix_limit=4096 vertex_prefix_total_limit=65536 index_prefix_limit=4096\narea={:?} viewport={:?} scissor={:?} count={} instances={} first={} vertex_offset={} first_instance={} index_kind={:?} indirect_gpu_counts={}\n{}\n",
+                "physical_draw_inputs_v1 pipeline={} producer_command={command:#x?} epoch={:?} root_bank_prefix_limit=4096 vertex_prefix_total_limit=65536 index_prefix_limit=4096\ncolor_formats={color_formats:?} area={:?} viewport={:?} scissor={:?} count={} instances={} first={} vertex_offset={} first_instance={} index_kind={:?} indirect_gpu_counts={}\n{}\n",
                 packet.pipeline,
                 runtime.active_replay_epoch()?,
                 packet.area,

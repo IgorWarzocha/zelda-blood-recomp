@@ -7,25 +7,25 @@ pub(in crate::native) fn byte_size(texture: &ImageIdentity) -> Result<u64, Error
     let desc = texture.description;
     let info = texture_layout::format_info(desc.format)
         .map_err(|e| Error::FrameDump(format!("selected input format: {e:?}")))?;
-    let bytes = u64::from(desc.width)
-        .checked_mul(u64::from(desc.height))
-        .and_then(|n| n.checked_mul(u64::from(info.block.bytes)))
-        .ok_or(Error::Argument)?;
     if desc.target != 1
         || desc.depth != 1
         || desc.levels != 1
         || desc.samples > 1
-        || info.block.width != 1
-        || info.block.height != 1
+        || info.block.width == 0
+        || info.block.height == 0
         || info.expand_rgb
         || info.depth
         || info.stencil
         || info.conversion != texture_layout::Conversion::None
     {
         return Err(Error::FrameDump(
-            "selected input requires unconverted single-sample 2D mip-zero texels".into(),
+            "selected input requires unconverted single-sample 2D mip-zero storage blocks".into(),
         ));
     }
+    let bytes = u64::from(desc.width.div_ceil(info.block.width))
+        .checked_mul(u64::from(desc.height.div_ceil(info.block.height)))
+        .and_then(|n| n.checked_mul(u64::from(info.block.bytes)))
+        .ok_or(Error::Argument)?;
     if bytes > RAW_BUDGET {
         return Err(Error::FrameDump(format!(
             "selected input needs {bytes} bytes, shared capture budget={RAW_BUDGET}"
@@ -34,7 +34,10 @@ pub(in crate::native) fn byte_size(texture: &ImageIdentity) -> Result<u64, Error
     Ok(bytes)
 }
 
-pub(super) fn read(renderer: &mut Executor, texture: &ImageIdentity) -> Result<Vec<u8>, Error> {
+pub(super) fn read(
+    renderer: &mut Executor,
+    texture: &ImageIdentity,
+) -> Result<(Vec<u8>, texture_layout::Block), Error> {
     let expected = texture
         .write_generation
         .ok_or_else(|| Error::FrameDump("input write generation unavailable at draw".into()))?;
@@ -52,5 +55,7 @@ pub(super) fn read(renderer: &mut Executor, texture: &ImageIdentity) -> Result<V
             "input readback size or immutable generation changed".into(),
         ));
     }
-    Ok(bytes)
+    let info = texture_layout::format_info(texture.description.format)
+        .map_err(|e| Error::FrameDump(format!("selected input format: {e:?}")))?;
+    Ok((bytes, info.block))
 }
