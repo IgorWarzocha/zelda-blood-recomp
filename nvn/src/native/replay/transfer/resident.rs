@@ -74,6 +74,37 @@ impl Executor {
         address: u64,
         to_texture: bool,
     ) -> Result<bool, Error> {
+        let mut transients = Vec::new();
+        let result = self.resident_texture_buffer_copy_inner(
+            runtime,
+            serial,
+            view,
+            region,
+            address,
+            to_texture,
+            &mut transients,
+        ).map_err(|error| error.context(format!(
+            "resident texture/buffer transfer texture={} buffer={address:#x} to_texture={to_texture} region={region:?} view={view:?} strides={:?}",
+            serial.value(), self.copy_strides,
+        )));
+        if !result.as_ref().is_err_and(|error| error.renderer_failure()) {
+            for id in transients {
+                self.gpu.destroy_buffer(id).map_err(Error::Renderer)?;
+            }
+        }
+        result
+    }
+
+    fn resident_texture_buffer_copy_inner(
+        &mut self,
+        runtime: &Runtime,
+        serial: TextureSerial,
+        view: Option<TextureView>,
+        region: CopyRegion,
+        address: u64,
+        to_texture: bool,
+        transients: &mut Vec<u64>,
+    ) -> Result<bool, Error> {
         if !enabled() {
             return Ok(false);
         }
@@ -122,40 +153,6 @@ impl Executor {
         } else {
             runtime.pending_gpu_spans(&buffer_spans)?;
         }
-        // Preflight every mapping before the semantic operation. range() keeps
-        // same-owner GPU writes resident, but materializes incompatible image
-        // or canonical buffer aliases at their actual consumer boundary.
-        let mut plans = Vec::new();
-        let mut packed_size = 0u64;
-        let mut direct_owner = None;
-        let mut same_owner = true;
-        for &(row_address, size) in &ranges {
-            let mut at = 0;
-            while at < size {
-                let next =
-                    runtime.gpu_contiguous(row_address.checked_add(at).ok_or(Error::Argument)?)?;
-                let size = next.size.min(size - at);
-                if size == 0 {
-                    return Err(Error::Argument);
-                }
-                let piece = self.range(
-                    runtime,
-                    Range {
-                        address: row_address + at,
-                        size,
-                    },
-                )?;
-                let displacement = (row_address - address)
-                    .checked_add(at)
-                    .ok_or(Error::Argument)?;
-                let owner = *direct_owner.get_or_insert((piece.0, piece.1, next.storage_size));
-                same_owner &=
-                    piece.0 == owner.0 && owner.1.checked_add(displacement) == Some(piece.1);
-                plans.push((piece, packed_size));
-                packed_size = packed_size.checked_add(size).ok_or(Error::Argument)?;
-                at += size;
-            }
-        }
         let level = view
             .filter(|v| v.set_levels)
             .map_or(0, |v| u32::from(v.base_level));
@@ -202,6 +199,51 @@ impl Executor {
         };
         let _ = self.resolve_texture_view(runtime, prepared, false, true)?;
         let image = self.textures[&serial.value()].id;
+        // Image preparation can submit a prefix. Seed queued CPU sources only
+        // afterwards, into the same buffer owner the actual transfer consumes.
+        // GPU-produced complements and destination bytes retain normal ownership.
+        let mut plans = Vec::new();
+        let mut packed_size = 0u64;
+        let mut direct_owner = None;
+        let mut same_owner = true;
+        for &(row_address, size) in &ranges {
+            let mut at = 0;
+            while at < size {
+                let next =
+                    runtime.gpu_contiguous(row_address.checked_add(at).ok_or(Error::Argument)?)?;
+                let size = next.size.min(size - at);
+                if size == 0 {
+                    return Err(Error::Argument.context(format!(
+                        "transfer mapping made no byte progress row={row_address:#x} consumed={at} next_span_size={} pool={}",
+                        next.size, next.serial,
+                    )));
+                }
+                let range = Range {
+                    address: row_address + at,
+                    size,
+                };
+                let piece = if to_texture {
+                    self.range_with_queued_inputs(runtime, range, transients)?
+                } else {
+                    self.range(runtime, range)?
+                };
+                if piece.2 != size {
+                    return Err(Error::Argument.context(format!(
+                        "transfer source admission changed extent address={:#x} expected_bytes={size} actual_binding={piece:?}",
+                        range.address,
+                    )));
+                }
+                let displacement = (row_address - address)
+                    .checked_add(at)
+                    .ok_or(Error::Argument)?;
+                let owner = *direct_owner.get_or_insert((piece.0, piece.1, next.storage_size));
+                same_owner &=
+                    piece.0 == owner.0 && owner.1.checked_add(displacement) == Some(piece.1);
+                plans.push((piece, packed_size));
+                packed_size = packed_size.checked_add(size).ok_or(Error::Argument)?;
+                at += size;
+            }
+        }
         let copy = v::BufferImageCopy::default()
             .image_subresource(
                 v::ImageSubresourceLayers::default()
@@ -224,6 +266,16 @@ impl Executor {
         let tight_row = u64::from(region.width as u32) * bytes;
         let rows = u64::from(region.height as u32);
         let slices = u64::from(region.depth as u32);
+        let expected = tight_row
+            .checked_mul(rows)
+            .and_then(|bytes| bytes.checked_mul(slices))
+            .ok_or(Error::Argument)?;
+        if packed_size != expected {
+            return Err(Error::Argument.context(format!(
+                "transfer source coverage mismatch planned_bytes={packed_size} texel_bytes={expected} pieces={}",
+                plans.len(),
+            )));
+        }
         let row_pitch = if self.copy_strides[0] == 0 {
             tight_row
         } else {
@@ -266,7 +318,9 @@ impl Executor {
         });
         let mode;
         if let Some((buffer, offset, _)) = direct {
-            let (row_length, image_height) = pitch.unwrap();
+            let (row_length, image_height) = pitch.ok_or_else(|| {
+                Error::Argument.context("direct transfer selected without representable pitch")
+            })?;
             mode = usize::from(
                 row_pitch != tight_row || (slices > 1 && image_pitch != row_pitch * rows),
             );
@@ -316,9 +370,9 @@ impl Executor {
         if to_texture {
             let mut written = prepared;
             if volume {
-                let view = written.view.as_mut().unwrap();
-                view.min_layer = u16::try_from(region.z).map_err(|_| Error::Argument)?;
-                view.layers = u16::try_from(region.depth).map_err(|_| Error::Argument)?;
+                selected.min_layer = u16::try_from(region.z).map_err(|_| Error::Argument)?;
+                selected.layers = u16::try_from(region.depth).map_err(|_| Error::Argument)?;
+                written.view = Some(selected);
             }
             // Partial XY copies preserve the existing image. Existing writeback
             // coverage snapshots complete affected slices and merges untouched

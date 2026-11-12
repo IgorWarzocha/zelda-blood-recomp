@@ -5,6 +5,8 @@ mod indirect;
 mod native_roots;
 mod storage;
 pub(super) use native_roots::NativeRootInputs;
+mod transfers;
+pub(super) use transfers::TransferInputs;
 mod vertices;
 pub(super) use vertices::VertexInputs;
 
@@ -159,6 +161,12 @@ impl Runtime {
             .unwrap_or([None; 8]);
         let mut storage_ranges = Vec::new();
         let mut fixed_ranges = Vec::new();
+        let mut transfer_inputs = self
+            .asynchronous
+            .transfer_inputs
+            .get(&p.queue)
+            .cloned()
+            .unwrap_or_default();
         let mut vertex_inputs = self
             .asynchronous
             .vertex_inputs
@@ -174,6 +182,7 @@ impl Runtime {
         let mut native_roots = Vec::new();
         for c in &p.commands {
             indirect::capture(c, &mut fixed_ranges)?;
+            transfer_inputs.record(self, c, &mut fixed_ranges)?;
             native_inputs.record(c)?;
             vertex_inputs.record(c, &mut fixed_ranges)?;
             if let Body::BindProgram(binding) = c {
@@ -226,6 +235,9 @@ impl Runtime {
         self.asynchronous
             .vertex_inputs
             .insert(p.queue, vertex_inputs);
+        self.asynchronous
+            .transfer_inputs
+            .insert(p.queue, transfer_inputs);
         let sequence = self.recordings.issue_owned();
         self.issue(
             p.queue,

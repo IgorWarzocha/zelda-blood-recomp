@@ -314,7 +314,7 @@ impl Runtime {
                     packed.bytes = self.read(*address, packed.bytes.len())?
                 }
                 (true, Buffer::Gpu(address)) => {
-                    packed.bytes = self.gpu_read(*address, packed.bytes.len())?
+                    packed.bytes = self.uniform_read(*address, packed.bytes.len())?
                 }
                 (false, Buffer::Cpu(address)) => self.write(*address, &packed.bytes)?,
                 (false, Buffer::Gpu(address)) => self.gpu_write(*address, &packed.bytes)?,
@@ -338,7 +338,7 @@ impl Runtime {
                     if to_texture {
                         let source = match buffer {
                             Buffer::Cpu(_) => self.read(address, bytes.len())?,
-                            Buffer::Gpu(_) => self.gpu_read(address, bytes.len())?,
+                            Buffer::Gpu(_) => self.uniform_read(address, bytes.len())?,
                         };
                         bytes.copy_from_slice(&source);
                     } else {
