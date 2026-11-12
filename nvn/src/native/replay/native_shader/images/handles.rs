@@ -1,6 +1,7 @@
 //! Resolve handles from immutable source/queue values, never later CPU arenas.
 use super::*;
 
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum Word {
     Known(u32),
     Unavailable,
@@ -15,6 +16,30 @@ fn immediate(info: n::ProgramInfo, bank: u8, byte: u32) -> bool {
 }
 
 impl Executor {
+    pub(super) fn native_image_handle_words(
+        &self,
+        runtime: &Runtime,
+        source: &n::Source,
+        analysis: &n::Analysis,
+    ) -> Result<Vec<Word>, Error> {
+        let mut resolved: Vec<(n::ImageHandle, Word)> = Vec::new();
+        let mut words = Vec::with_capacity(analysis.images.len());
+        for usage in &analysis.images {
+            let word = if let Some((_, word)) =
+                resolved.iter().find(|(handle, _)| *handle == usage.handle)
+            {
+                *word
+            } else {
+                let word =
+                    self.native_image_handle_word(runtime, source, analysis.program, usage.handle)?;
+                resolved.push((usage.handle, word));
+                word
+            };
+            words.push(word);
+        }
+        Ok(words)
+    }
+
     pub(super) fn native_image_handle_word(
         &self,
         runtime: &Runtime,

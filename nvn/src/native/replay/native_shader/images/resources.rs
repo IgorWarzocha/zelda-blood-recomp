@@ -6,7 +6,7 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         stage: n::Stage,
-        plan: Plan,
+        plan: Arc<Plan>,
         uses: &mut Vec<vk::NativeBufferUse>,
         buffer_writes: &mut Vec<(u64, u64, u64)>,
         memory: &mut Vec<n::MemorySpan>,

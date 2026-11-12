@@ -187,6 +187,7 @@ impl Executor {
             native_pipelines: HashMap::new(),
             native_pipeline_counts: [0; 2],
             native_directories: Default::default(),
+            native_image_plans: Default::default(),
             native_constants: Default::default(),
             native_texel_views: HashMap::new(),
             native_mesh_pairs: HashMap::new(),

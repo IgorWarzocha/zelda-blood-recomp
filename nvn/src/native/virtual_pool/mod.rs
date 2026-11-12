@@ -82,6 +82,14 @@ pub(in crate::native) struct Pools {
     generation: u64,
 }
 
+impl Pools {
+    /// Every install, retirement and virtual-page mutation advances this under
+    /// the catalog write lock. Byte writes do not change mapping identity.
+    pub(in crate::native) fn mapping_generation(&self) -> u64 {
+        self.generation
+    }
+}
+
 fn bounds(offset: u64, size: u64, limit: u64) -> Result<(), Error> {
     if offset.checked_add(size).is_none_or(|end| end > limit) {
         return Err(Error::Argument);

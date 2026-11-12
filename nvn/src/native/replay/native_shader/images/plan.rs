@@ -8,9 +8,17 @@ pub(in crate::native::replay::native_shader) struct Plan {
     pub(super) entries: Vec<Vec<(u32, Option<AttachedTexture>)>>,
     handles: Vec<std::collections::HashSet<u32>>,
     pub(super) sampler_entries: Vec<(u32, Option<[u8; 44]>)>,
+    pub(super) dependencies: dependencies::Dependencies,
 }
 
 impl Plan {
+    pub(super) fn finish(&mut self) {
+        self.dependencies.normalize();
+        // Membership is a construction concern. Immutable readers retain the
+        // exact ordered entries and counts, not another copy of every handle.
+        self.handles = Vec::new();
+    }
+
     pub(super) fn add(
         &mut self,
         stage: n::Stage,

@@ -4,6 +4,8 @@ use crate::native::descriptor_slot::Value;
 use crate::record::{AttachedTexture, DescriptorPoolRef};
 
 mod backing;
+mod cache;
+mod dependencies;
 mod diagnostics;
 mod directories;
 mod handles;
@@ -11,17 +13,18 @@ mod plan;
 mod resources;
 mod samplers;
 mod types;
+pub(in crate::native::replay) use cache::Plans;
 pub(super) use diagnostics::compile_failure_facts;
 pub(in crate::native::replay) use directories::Directories;
 use plan::Plan;
 use types::{consumes_sampler, dimension};
 
 impl Executor {
-    pub(super) fn native_image_plan(
+    fn build_native_image_plan(
         &mut self,
         runtime: &Runtime,
-        source: &n::Source,
         analysis: &n::Analysis,
+        words: &[handles::Word],
     ) -> Result<Plan, Error> {
         let mut plan = Plan::default();
         if analysis.images.is_empty() {
@@ -36,11 +39,9 @@ impl Executor {
         let mut direct_handles = std::collections::HashMap::new();
         let mut mapped_textures = backing::Mapped::default();
         let mut null_sampler = false;
-        for usage in &analysis.images {
+        for (usage, &word) in analysis.images.iter().zip(words) {
             let mut static_sampler = None;
             let mut dynamic = false;
-            let word =
-                self.native_image_handle_word(runtime, source, analysis.program, usage.handle)?;
             let handles: Vec<(u32, Option<AttachedTexture>)> = match word {
                 handles::Word::Known(handle) => {
                     static_sampler = Some(handle >> 20);
@@ -51,7 +52,10 @@ impl Executor {
                         let attached = if let Some(&attached) = direct_handles.get(&id) {
                             attached
                         } else {
-                            let attached = runtime.texture_descriptor(pool, id)?;
+                            let attached = match plan.dependencies.descriptor(runtime, pool, id)? {
+                                Some(Value::Texture(attached)) => Some(attached),
+                                _ => None,
+                            };
                             direct_handles.insert(id, attached);
                             attached
                         };
@@ -62,7 +66,11 @@ impl Executor {
                 handles::Word::Opaque => {
                     dynamic = true;
                     if texture_directory.is_none() {
-                        texture_directory = Some(self.native_directories.resolve(runtime, pool)?);
+                        texture_directory = Some(self.native_directories.resolve(
+                            runtime,
+                            pool,
+                            &mut plan.dependencies,
+                        )?);
                     }
                     texture_directory
                         .as_ref()
@@ -90,10 +98,7 @@ impl Executor {
                     }
                     let key = runtime.descriptor_key(pool, 0)?;
                     if runtime.descriptors.contains_key(&key)
-                        || runtime
-                            .gpu_read(pool.addr.value(), 32)?
-                            .iter()
-                            .any(|&b| b != 0)
+                        || !plan.dependencies.null_empty(runtime, pool.addr.value())?
                         || !self.gpu.null_image_descriptor_supported()
                     {
                         continue;
@@ -159,14 +164,6 @@ impl Executor {
             dynamic_sampler,
             null_sampler,
         )?;
-        // Admission knows every candidate before residency begins. Protect the
-        // whole stage plan now: incrementally protecting resolved views lets
-        // the LRU evict candidates this same operation has not reached yet.
-        for (_, attached) in plan.entries.iter().flatten() {
-            if let Some(attached) = attached {
-                self.protect_texture(attached.serial.value());
-            }
-        }
         Ok(plan)
     }
 }

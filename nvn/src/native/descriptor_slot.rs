@@ -90,6 +90,14 @@ impl Runtime {
     }
 
     pub(super) fn descriptor_key(&self, pool: DescriptorPoolRef, index: u32) -> Result<Key, Error> {
+        self.descriptor_slot(pool, index).map(|(key, _)| key)
+    }
+
+    pub(super) fn descriptor_slot(
+        &self,
+        pool: DescriptorPoolRef,
+        index: u32,
+    ) -> Result<(Key, super::virtual_pool::Span), Error> {
         if pool.addr.value() % 32 != 0 || index >= pool.count {
             return Err(Error::Argument);
         }
@@ -105,7 +113,7 @@ impl Runtime {
                 "descriptor bytes cross noncontiguous physical storage".into(),
             ));
         };
-        Ok(match span.cpu_address {
+        let key = match span.cpu_address {
             Some(address) => Key {
                 storage: 0,
                 offset: address,
@@ -114,7 +122,8 @@ impl Runtime {
                 storage: span.serial,
                 offset: span.offset,
             },
-        })
+        };
+        Ok((key, *span))
     }
     pub(super) fn register_descriptor(
         &mut self,

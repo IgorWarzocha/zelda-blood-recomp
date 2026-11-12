@@ -16,7 +16,7 @@ impl Executor {
             if let Some(pool) = self.images.sampler_pool {
                 let candidates: Vec<_> = if dynamic_sampler {
                     self.native_directories
-                        .resolve(runtime, pool)?
+                        .resolve(runtime, pool, &mut plan.dependencies)?
                         .iter()
                         .filter_map(|&(id, value)| match value {
                             Value::Sampler(parameters) => Some((id, Some(parameters))),
@@ -33,13 +33,10 @@ impl Executor {
                     let parameters = if let Some(parameters) = registered {
                         Some(parameters)
                     } else {
-                        let key = runtime.descriptor_key(pool, id)?;
-                        runtime.descriptors.get(&key).and_then(|registration| {
-                            match registration.value {
-                                Value::Sampler(parameters) => Some(parameters),
-                                _ => None,
-                            }
-                        })
+                        match plan.dependencies.descriptor(runtime, pool, id)? {
+                            Some(Value::Sampler(parameters)) => Some(parameters),
+                            _ => None,
+                        }
                     };
                     if let Some(parameters) = parameters {
                         plan.sampler_entries.push((id, Some(parameters)));

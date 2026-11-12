@@ -30,6 +30,7 @@ impl Directories {
         &mut self,
         runtime: &Runtime,
         pool: DescriptorPoolRef,
+        dependencies: &mut dependencies::Dependencies,
     ) -> Result<Arc<Vec<(u32, Value)>>, Error> {
         if pool.count == 0 {
             return Ok(Arc::new(Vec::new()));
@@ -42,9 +43,8 @@ impl Directories {
             .ok_or(Error::Argument)?;
         let spans = runtime.gpu_spans(pool.addr.value(), size)?;
         runtime.counter_span_dependency(&spans)?;
-        let epoch = runtime
-            .descriptor_epoch
-            .load(std::sync::atomic::Ordering::Acquire);
+        dependencies.spans.extend_from_slice(&spans);
+        let epoch = runtime.descriptors.generation();
         if self.epoch != epoch {
             self.entries.clear();
             self.epoch = epoch;

@@ -62,6 +62,7 @@ pub(super) struct Executor {
     native_pipelines: HashMap<Vec<u8>, u64>,
     native_pipeline_counts: [u64; 2],
     native_directories: native_shader::images::Directories,
+    native_image_plans: native_shader::images::Plans,
     native_constants: native_shader::constants::Constants,
     native_texel_views: HashMap<(u64, u64, u64, u64, i32), u64>,
     native_mesh_pairs:
