@@ -1,9 +1,7 @@
 //! One bounded interval registry for captured and physically published CPU bytes.
 use super::*;
-use std::{
-    collections::{HashSet, VecDeque},
-    sync::{Arc, Weak},
-};
+use std::sync::{Arc, Weak};
+mod index;
 
 pub(super) const FRAGMENT_BYTES: u64 =
     crate::native::virtual_pool::PublishedSource::MAX_BYTES as u64;
@@ -69,12 +67,9 @@ impl Source {
     fn clip(&self, start: u64, end: u64) -> Self {
         let lo = (start - self.offset) as usize;
         let hi = (end - self.offset) as usize;
-        let mut source = self.clone();
-        source.offset = start;
-        source.start += lo;
-        source.size = hi - lo;
-        source.proof.address += lo as u64;
-        source.changed = self
+        let mut proof = self.proof.clone();
+        proof.address += lo as u64;
+        let changed = self
             .changed
             .iter()
             .filter_map(|r| {
@@ -83,7 +78,16 @@ impl Source {
                 (a < b).then(|| a - lo..b - lo)
             })
             .collect();
-        source
+        Self {
+            serial: self.serial,
+            offset: start,
+            payload: self.payload.clone(),
+            start: self.start + lo,
+            size: hi - lo,
+            proof,
+            version: self.version,
+            changed,
+        }
     }
 
     fn identity(&self) -> usize {
@@ -96,7 +100,7 @@ impl Source {
 
 #[derive(Default)]
 pub(in crate::native::asynchronous) struct Sources {
-    entries: VecDeque<Source>,
+    entries: index::Registry,
     pub hits: u64,
     pub reads: u64,
     pub reused_bytes: u64,
@@ -106,62 +110,10 @@ pub(in crate::native::asynchronous) struct Sources {
 
 impl Sources {
     pub(super) fn overlapping(&self, serial: u64, start: u64, end: u64) -> Vec<Source> {
-        let mut sources: Vec<_> = self
-            .entries
-            .iter()
-            .filter_map(|s| {
-                if s.serial != serial {
-                    return None;
-                }
-                let lo = start.max(s.offset);
-                let hi = end.min(s.offset + s.size as u64);
-                (lo < hi).then(|| s.clip(lo, hi))
-            })
-            .collect();
-        sources.sort_unstable_by_key(|s| s.offset);
-        sources
+        self.entries.overlapping(serial, start, end)
     }
 
     pub(super) fn insert(&mut self, source: Source) {
-        let end = source.offset + source.size as u64;
-        let mut retained = VecDeque::new();
-        for old in self.entries.drain(..) {
-            let old_end = old.offset + old.size as u64;
-            if old.serial != source.serial || old_end <= source.offset || old.offset >= end {
-                retained.push_back(old);
-                continue;
-            }
-            if old.offset < source.offset {
-                retained.push_back(old.clip(old.offset, source.offset));
-            }
-            if old_end > end {
-                retained.push_back(old.clip(end, old_end));
-            }
-        }
-        retained.push_back(source);
-        self.entries = retained;
-        while self.entries.len() > SOURCE_ENTRIES || self.retained_bytes() > SOURCE_BYTES {
-            let Some(old) = self.entries.pop_front() else {
-                break;
-            };
-            // Retire a shared envelope as a unit. Removing just one tiny slice
-            // cannot release its whole retained publication allocation.
-            let identity = old.identity();
-            self.entries.retain(|s| s.identity() != identity);
-        }
-    }
-
-    fn retained_bytes(&self) -> usize {
-        let mut seen = HashSet::new();
-        self.entries
-            .iter()
-            .map(|s| {
-                let payload = match &s.payload {
-                    Payload::Retained(bytes) if seen.insert(s.identity()) => bytes.len(),
-                    _ => 0,
-                };
-                payload + s.changed.len() * std::mem::size_of::<std::ops::Range<usize>>()
-            })
-            .sum()
+        self.entries.insert(source);
     }
 }

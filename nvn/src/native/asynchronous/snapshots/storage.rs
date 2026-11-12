@@ -173,7 +173,7 @@ impl Runtime {
             .storage_sources
             .lock()
             .map_err(|_| Error::Argument)?;
-        if let Some(proof) = &cpu_proof {
+        if let Some(proof) = cpu_proof.as_ref().filter(|_| !unchanged) {
             sources.insert(Source::new(
                 part.serial,
                 offset,
