@@ -100,7 +100,7 @@ struct Mapping {
     watch_failed: bool,
     identity: std::sync::Arc<()>,
     observation_topology: u64,
-    cpu_epochs: std::collections::HashMap<usize, u64>,
+    cpu_epochs: cpu_watch::PageEpochs,
 }
 
 /// Reservations owned by one address space. Drop releases them.
@@ -183,7 +183,7 @@ impl HostMap {
             watch_failed: false,
             identity: std::sync::Arc::new(()),
             observation_topology: 0,
-            cpu_epochs: std::collections::HashMap::new(),
+            cpu_epochs: Default::default(),
         });
         Ok(())
     }

@@ -1,0 +1,3 @@
+- Validate mapping identity/readability and observe native writes before consulting epoch-block validation. Cached positive page proofs never authorize skipping harvest, topology changes or sticky watch failures.
+- Block generations only reuse an exact immutable page-epoch comparison. On any block change, compare the stamp's original requested page subset; outside writes must neither invalidate it nor become CPU overwrite authority. In-range same-value/ABA stores still change page epochs.
+- Epoch blocks and their monotonic versions live for the entire mapping identity. Stamp clones share immutable snapshots and atomic positive-validation hints, not mutable captured epochs or ownership.

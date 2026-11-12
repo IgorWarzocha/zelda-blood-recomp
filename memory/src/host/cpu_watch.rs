@@ -1,6 +1,8 @@
 use super::{Fail, HostMap, Mapping};
 use crate::PAGE_SIZE;
 use std::sync::Arc;
+mod epochs;
+pub(super) use epochs::PageEpochs;
 
 /// Page-level observation, not a lock or permission to defer CPU visibility.
 /// Native stores after the observation can still race a consumer.
@@ -9,8 +11,7 @@ pub struct CpuWriteStamp {
     identity: Arc<()>,
     addr: u64,
     len: u64,
-    first: usize,
-    epochs: Vec<u64>,
+    epochs: epochs::Stamp,
 }
 
 /// First-touch native-store observations within a caller-owned source period.
@@ -37,8 +38,7 @@ impl Mapping {
 
     pub(super) fn cpu_written(&mut self, page: usize) {
         if self.native {
-            let epoch = self.cpu_epochs.entry(page).or_default();
-            *epoch = epoch.checked_add(1).expect("CPU write epoch exhausted");
+            self.cpu_epochs.written(page);
         }
     }
 }
@@ -108,10 +108,7 @@ impl HostMap {
             identity: mapping.identity.clone(),
             addr: start,
             len: size,
-            first,
-            epochs: (first..first + count)
-                .map(|page| mapping.cpu_epochs.get(&page).copied().unwrap_or(0))
-                .collect(),
+            epochs: mapping.cpu_epochs.stamp(first, count),
         }))
     }
 
@@ -135,14 +132,7 @@ impl HostMap {
         }
         self.observe_cpu_range(index, stamp.addr, stamp.len, observation)?;
         let mapping = &self.maps[index];
-        Ok(stamp.epochs.iter().enumerate().all(|(offset, epoch)| {
-            mapping
-                .cpu_epochs
-                .get(&(stamp.first + offset))
-                .copied()
-                .unwrap_or(0)
-                == *epoch
-        }))
+        Ok(mapping.cpu_epochs.unchanged(&stamp.epochs))
     }
 
     fn observe_cpu_range(
