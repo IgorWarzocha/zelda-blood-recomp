@@ -371,6 +371,40 @@ impl GameRenderer {
         }
     }
 
+    pub(super) fn defer_buffer_release(
+        &mut self,
+        id: u64,
+        release: impl FnOnce(&ash::Device) + Send + 'static,
+    ) -> Result<(), Error> {
+        if self.is_faulted() || self.recording_uses_buffer(id) {
+            self.defer_release(release);
+            return Ok(());
+        }
+        let last = self.submissions.buffer_uses.get(&id).copied();
+        if last.is_some_and(|last| last.value > self.submissions.completed) {
+            // Reclaim an older finished resource without making unrelated
+            // current recording work its new lifetime consumer. Never wait.
+            if let Err(error) = self.poll_completed() {
+                self.defer_release(release);
+                return Err(error);
+            }
+        }
+        if let Some(last) = last.filter(|last| last.value > self.submissions.completed) {
+            let at = self
+                .submissions
+                .releases
+                .iter()
+                .position(|(value, _)| *value > last.value)
+                .unwrap_or(self.submissions.releases.len());
+            self.submissions
+                .releases
+                .insert(at, (last.value, Box::new(release)));
+        } else {
+            release(&self.logical.device);
+        }
+        Ok(())
+    }
+
     pub(super) fn accept_submission(&mut self, value: u64) -> Submitted {
         self.submissions.accepted = value;
         self.lifetime.accepted.store(value, Ordering::Release);

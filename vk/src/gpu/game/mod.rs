@@ -324,13 +324,13 @@ impl GameRenderer {
             buffer_pool::Kind::Device
         };
         let source = self.buffer_publications.remove(&id);
-        self.forget_buffer_use(id);
         let lifetime = self.lifetime.clone();
-        self.defer_release(move |_| {
+        let result = self.defer_buffer_release(id, move |_| {
             lifetime.recycle_buffer(kind, buffer);
             drop(source);
         });
-        Ok(())
+        self.forget_buffer_use(id);
+        result
     }
 
     pub fn install_compute(
