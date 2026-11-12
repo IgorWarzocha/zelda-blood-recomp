@@ -2,10 +2,9 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    Error,
     decode::{Inst, Operand, Val},
     interface::*,
-    program,
+    program, Error,
 };
 
 pub fn analyze(control: &[u8], code: &[u8]) -> Result<Analysis, Error> {
@@ -122,7 +121,7 @@ pub(crate) fn analyze_program(guest: &program::Guest, instructions: &[Inst]) -> 
             _ => {}
         }
     }
-    let (global_roots, unresolved_global) = provenance::roots(&guest.words, &instructions);
+    let (global_roots, unresolved_global_access) = provenance::roots(&guest.words, &instructions);
     Analysis {
         program: guest.info,
         constants: banks.into_values().collect(),
@@ -130,7 +129,8 @@ pub(crate) fn analyze_program(guest: &program::Guest, instructions: &[Inst]) -> 
         global_access,
         global_roots,
         indexed_global_roots: indexed::roots(&guest.words, &instructions),
-        unresolved_global,
+        unresolved_global: unresolved_global_access != 0,
+        unresolved_global_access,
     }
 }
 

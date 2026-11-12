@@ -353,6 +353,10 @@ pub struct Analysis {
     /// At least one global address cannot yet be expressed as a static CB64
     /// origin. Bound resources remain valid; this is not permission to map RAM.
     pub unresolved_global: bool,
+    /// Access classes without exact, undisplaced static CB64 address provenance.
+    /// Indexed candidates do not remove fallback: joins can include unknowns.
+    /// Runtime failures or accesses outside the admitted root extent add fallback.
+    pub unresolved_global_access: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

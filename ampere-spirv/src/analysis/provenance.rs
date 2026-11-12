@@ -6,9 +6,9 @@ use crate::instruction::Word;
 
 type Origin = Option<(u8, u32)>;
 
-pub(super) fn roots(words: &[Word], instructions: &[Inst]) -> (Vec<GlobalRoot>, bool) {
+pub(super) fn roots(words: &[Word], instructions: &[Inst]) -> (Vec<GlobalRoot>, u32) {
     let mut roots = Vec::new();
-    let mut unresolved = false;
+    let mut unresolved = 0;
     let mut registers: [Origin; 256] = [None; 256];
     let mut uniforms: [Origin; 64] = [None; 64];
     let leaders: std::collections::BTreeSet<_> = crate::blocks::plan(words, instructions)
@@ -52,12 +52,27 @@ pub(super) fn roots(words: &[Word], instructions: &[Inst]) -> (Vec<GlobalRoot>, 
                     origins.push(origin);
                 }
             }
-            unresolved |= origins.is_empty() || descriptor;
             let access = match op {
                 0x381 | 0x981 | 0xfae => ACCESS_READ,
                 0x386 | 0x986 => ACCESS_WRITE,
                 _ => ACCESS_READ | ACCESS_WRITE,
             };
+            let exact_address = if op == 0xfae {
+                raw.bits(32, 12) == 0
+            } else if memory {
+                let ur = raw.bits(if op == 0x986 { 64 } else { 32 }, 6);
+                let only_register = extended && (!uniform_memory || ur == 63);
+                let only_uniform = uniform64 && raw.bits(24, 8) == 255;
+                (raw.word(1) as i32 >> 8) == 0 && (only_register || only_uniform)
+            } else {
+                (raw.word(1) as i32 >> 8) == 0
+            };
+            // Candidate origins do not cover another dynamic address addend or
+            // a displacement into a different allocation. Runtime also checks
+            // that the complete access fits the admitted declared allocation.
+            if origins.is_empty() || descriptor || !exact_address {
+                unresolved |= access;
+            }
             roots.extend(origins.into_iter().map(|(bank, byte)| GlobalRoot {
                 instruction: index as u32 * 16,
                 bank,
