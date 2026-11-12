@@ -2,6 +2,7 @@ use super::memory::u64_at;
 use super::{Error, Outcome, Runtime};
 use crate::record::{AttachedTexture, TextureSerial};
 use std::sync::atomic::{AtomicU8, Ordering};
+mod matching;
 
 pub use vk::{PresentOverlay, PresentTimings};
 pub type BeforePresent = fn() -> Result<Option<PresentOverlay>, String>;
@@ -36,7 +37,7 @@ impl Pending {
     }
 
     pub(super) fn apply(self, runtime: &mut Runtime) -> Result<(), Error> {
-        runtime.publish_present(self, None, false)
+        runtime.publish_present(self, None, false, None)
     }
 }
 
@@ -125,9 +126,19 @@ impl Runtime {
         let ordinal = u64_at(&bytes, 80)
             .checked_add(u64::from(host_displayed))
             .ok_or(Error::Argument)?;
-        let capture = self.frame_dump.as_mut().map_or(Ok(false), |dump| {
+        let mut capture = self.frame_dump.as_mut().map_or(Ok(false), |dump| {
             dump.observe_source(ordinal, host_displayed)
         })?;
+        let mut captured_image = None;
+        if capture
+            && self
+                .frame_dump
+                .as_ref()
+                .is_some_and(|dump| dump.white_match.is_some())
+        {
+            captured_image = self.match_white_source(&source)?;
+            capture = captured_image.is_some();
+        }
         let pending = Pending {
             window,
             serial,
@@ -147,7 +158,7 @@ impl Runtime {
         let completed = renderer.complete_gpu_prefix(self);
         self.renderer = Some(renderer);
         completed?;
-        self.publish_present(pending, Some(source), true)?;
+        self.publish_present(pending, Some(source), true, captured_image)?;
         Ok(super::ReplayProgress::Complete)
     }
 
@@ -156,6 +167,7 @@ impl Runtime {
         pending: Pending,
         source: Option<super::frame_dump::Source>,
         capture: bool,
+        captured_image: Option<vk::graphics::RgbaImage>,
     ) -> Result<(), Error> {
         let Pending {
             window,
@@ -225,11 +237,14 @@ impl Runtime {
             if inputs {
                 producer.capture_inputs(self.renderer.as_mut().ok_or(Error::Argument)?);
             }
-            let image = self
-                .renderer
-                .as_mut()
-                .ok_or_else(|| Error::FrameDump("presentation renderer is not open".into()))?
-                .capture_source(&source)?;
+            let image = match captured_image {
+                Some(image) => image,
+                None => self
+                    .renderer
+                    .as_mut()
+                    .ok_or_else(|| Error::FrameDump("presentation renderer is not open".into()))?
+                    .capture_source(&source)?,
+            };
             self.frame_dump
                 .as_mut()
                 .ok_or_else(|| Error::FrameDump("frame capture configuration disappeared".into()))?

@@ -2,6 +2,7 @@
 pub(in crate::native) mod input;
 pub(in crate::native) mod physical;
 mod producer;
+mod white;
 use super::Error;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -16,11 +17,12 @@ pub(super) struct FrameDump {
     count: u64,
     trigger: Option<PathBuf>,
     stage: Stage,
-    source_ordinal: u64,
+    pub(super) source_ordinal: u64,
     started: Instant,
     after_ms: u64,
     pub(in crate::native) inputs: bool,
     producer: Option<[u8; 32]>,
+    pub(super) white_match: Option<white::Search>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -50,6 +52,10 @@ pub(super) struct Source {
 impl FrameDump {
     pub(in crate::native) fn pending(&self) -> bool {
         self.written < self.count
+            && self
+                .white_match
+                .as_ref()
+                .is_none_or(|search| search.pending())
     }
 
     pub(in crate::native) fn capture_producer_inputs_pending(&self) -> bool {
@@ -74,6 +80,7 @@ impl FrameDump {
         let trigger = std::env::var_os("ZELDA_FRAME_DUMP_TRIGGER");
         let inputs = std::env::var_os("ZELDA_FRAME_DUMP_INPUTS");
         let producer = std::env::var_os("ZELDA_FRAME_DUMP_PRODUCER");
+        let matching = std::env::var_os("ZELDA_FRAME_DUMP_MATCH");
         let Some(at) = at else {
             if path.is_some()
                 || stage.is_some()
@@ -82,9 +89,10 @@ impl FrameDump {
                 || trigger.is_some()
                 || inputs.is_some()
                 || producer.is_some()
+                || matching.is_some()
             {
                 return Err(Error::FrameDump(
-                    "ZELDA_FRAME_DUMP_PATH/STAGE/AFTER_MS/COUNT/TRIGGER/INPUTS/PRODUCER requires ZELDA_FRAME_DUMP_AT".into(),
+                    "ZELDA_FRAME_DUMP options require ZELDA_FRAME_DUMP_AT".into(),
                 ));
             }
             return Ok(None);
@@ -165,6 +173,21 @@ impl FrameDump {
                 "ZELDA_FRAME_DUMP_PATH must name an output file".into(),
             ));
         }
+        let white_match = match matching.as_deref() {
+            None => None,
+            Some(value)
+                if value == "white"
+                    && stage == Stage::Source
+                    && count == 1
+                    && producer.is_none() =>
+            {
+                Some(white::Search::open(&path)?)
+            }
+            Some(_) => return Err(Error::FrameDump(
+                "ZELDA_FRAME_DUMP_MATCH supports white with STAGE=source, COUNT=1 and no PRODUCER"
+                    .into(),
+            )),
+        };
         eprintln!(
             "nvn: actual GPU frame dump enabled at {} ordinal {at}, after {after_ms} ms, count={count}, trigger={trigger:?}, physical_producer={producer:?}, output {}",
             stage.name(),
@@ -182,6 +205,7 @@ impl FrameDump {
             after_ms,
             inputs,
             producer,
+            white_match,
         }))
     }
 
@@ -192,7 +216,7 @@ impl FrameDump {
         physical_ordinal: u64,
         host_displayed: bool,
     ) -> Result<bool, Error> {
-        if self.written == self.count {
+        if !self.pending() {
             return Ok(false);
         }
         self.source_ordinal = self
@@ -249,6 +273,7 @@ impl FrameDump {
   "source_ordinal": {source_ordinal},
   "selection_basis": "{stage}",
   "selection_after_ms": {after_ms},
+  "selection_match": "{matching}",
   "capture_index": {capture_index},
   "capture_count": {capture_count},
   "capture_elapsed_ms": {elapsed_ms},
@@ -292,7 +317,12 @@ impl FrameDump {
             capture_index = self.written + 1,
             capture_count = self.count,
             elapsed_ms = self.started.elapsed().as_millis(),
-            stage = self.stage.name()
+            stage = self.stage.name(),
+            matching = if self.white_match.is_some() {
+                "white"
+            } else {
+                "none"
+            }
         );
         let result = (|| -> std::io::Result<()> {
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -325,6 +355,9 @@ impl FrameDump {
             ))
         })?;
         self.written += 1;
+        if let Some(search) = &mut self.white_match {
+            search.saved(self.source_ordinal)?;
+        }
         eprintln!(
             "nvn: actual GPU frame dump complete: source_ordinal={}, present={ordinal}, host_displayed={host_displayed}, texture_serial={}, gpu_image={}, {}x{}, source_format={:?}, bytes={}, output={}, metadata={}",
             self.source_ordinal,

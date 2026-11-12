@@ -4,6 +4,7 @@ use crate::Error;
 use ash::vk;
 
 mod batch;
+mod samples;
 pub use batch::{RecordedTextureReadback, TextureReadback, TextureReadbackTicket};
 
 /// Tightly packed mip-zero pixels read from an actual GPU color image.

@@ -136,4 +136,19 @@ impl Executor {
                 ))
             })
     }
+
+    pub(in crate::native) fn capture_source_grid(
+        &mut self,
+        runtime: &Runtime,
+        source: &Source,
+    ) -> Result<(Vec<u8>, [u32; 2]), Error> {
+        self.finish_replay_recording()?;
+        if let Some(token) = self.gpu.submitted() {
+            let completed = self.gpu.wait_submitted(token).map_err(Error::Renderer)?;
+            self.validate_storage_faults(runtime, &completed)?;
+        }
+        self.gpu
+            .download_rgba8_grid(source.image, source.crop)
+            .map_err(Error::Renderer)
+    }
 }
