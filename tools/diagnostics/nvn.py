@@ -1,8 +1,89 @@
 """NVN owner: residency, reclamation, resource ownership and native access."""
+from collections import deque
+import re
+
 from ._shared import logs, memory
 
 
+def _evidence(out):
+    path = out / "game.err"
+    if not path.exists():
+        return []
+    heap_attempts = heap_bytes = 0
+    heap_line = budget_line = ledger_line = None
+    budget_changes = 0
+    minimum_budget = latest_budget = None
+    candidates = deque(maxlen=2)
+    first_candidates = []
+    last_sequence = None
+    ledger_status = None
+    fault_header = None
+    # Incident contexts are escaped multi-megabyte physical lines. Scan bounded
+    # chunks without loading/dumping that line or losing its nested source IDs.
+    with path.open(errors="replace") as source:
+        number = 0
+        while True:
+            raw = source.readline(4096)
+            if not raw:
+                break
+            number += 1
+            prefix = raw
+            carry = ""
+            while raw:
+                chunk = carry + raw
+                if "immutable_pending_source_ledger" in chunk and ledger_line != number:
+                    ledger_line = number
+                    candidates.clear()
+                    first_candidates.clear()
+                    last_sequence = ledger_status = None
+                for found in re.finditer(r"sequence=(\d+) PendingStage \{ stage: (\w+), source: ([0-9a-f]{64})", chunk):
+                    item = (int(found[1]), found[2], found[3])
+                    if item[0] == last_sequence:
+                        continue
+                    last_sequence = item[0]
+                    if len(first_candidates) < 2:
+                        first_candidates.append(item)
+                    candidates.append(item)
+                status = re.search(r"ledger_pending_entries=(\d+) text_truncated=(true|false)", chunk)
+                if status:
+                    ledger_status = status.groups()
+                header = re.search(r"(?:native Ampere fault verdict allocation cookie mismatch|executed native Ampere access has no coherent resource): stage=\w+ source=[0-9a-f]{64}", chunk)
+                if header:
+                    fault_header = (number, header[0])
+                if raw.endswith("\n"):
+                    break
+                carry = chunk[-256:]
+                raw = source.readline(4096)
+            if "phase=resident-free-page-growth" in prefix:
+                sample = re.search(r"rss_before=Some\((\d+)\).*rss_after=Some\((\d+)\)", prefix)
+                if sample:
+                    heap_attempts += 1
+                    heap_bytes += max(0, int(sample[1]) - int(sample[2]))
+                    heap_line = number
+            if "texture residency budget adjusted" in prefix:
+                target = re.search(r"current=(\d+)", prefix)
+                if target:
+                    latest_budget = int(target[1])
+                    minimum_budget = latest_budget if minimum_budget is None else min(minimum_budget, latest_budget)
+                    budget_changes += 1
+                    budget_line = number
+    result = []
+    if heap_line:
+        result.append(f"game.err:{heap_line}: runtime idle-heap growth reclamation attempts={heap_attempts}, returned={heap_bytes / 1048576:.1f}MiB; live owners retained, not total-memory acceptance")
+    if budget_line:
+        result.append(f"game.err:{budget_line}: live image target changes={budget_changes}, min={minimum_budget}, latest={latest_budget} bytes; zero retains protected active work, not zero VRAM usage")
+    if ledger_line:
+        selected = list(dict.fromkeys(first_candidates + list(candidates)))
+        result.append(f"game.err:{ledger_line}: pending source ledger status={ledger_status or 'incomplete/unknown'}; first/latest stage candidates={selected}; NOT identified hang culprits; inspect full raw ledger")
+    if fault_header:
+        result.append(f"game.err:{fault_header[0]}: {fault_header[1]}; cookie order alone does not identify the hang")
+    return result
+
+
 def collect(out, phase):
-    return (memory(out) if phase != "build" else []) + logs(out, phase,
+    details = logs(out, phase,
                 ("nvn/", "native image", "canonical", "heap", "resident", "budget", "native Ampere access", "coherent resource"),
                 ("host idle-heap release", "texture residency budget", "texture lru", "canonical"))
+    if phase == "build":
+        return details
+    return memory(out) + _evidence(out) + details[-8:]
