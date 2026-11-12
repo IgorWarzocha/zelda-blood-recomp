@@ -21,9 +21,41 @@ pub trait NativeComputeJob: Send + 'static {
     fn spirv(&self) -> &[u32];
     fn bindings(&self) -> &[graphics::DescriptorBinding];
     fn options(&self) -> NativePipelineOptions;
+    fn graphics(&self) -> Option<&graphics::GraphicsPipelinePreparation> {
+        None
+    }
+    fn spirv_words(&self) -> usize {
+        self.spirv().len()
+    }
 }
 
-type Ready = (u64, Result<Program, Error>);
+enum Compiled {
+    Compute(Program),
+    Graphics(graphics::PreparedNative),
+}
+
+impl Compiled {
+    fn destroy(self, device: &ash::Device) {
+        match self {
+            Self::Compute(program) => program.destroy(device),
+            Self::Graphics(pipeline) => pipeline.destroy(device),
+        }
+    }
+    fn install(self, owner: &mut GameRenderer, id: u64) -> Result<(), Error> {
+        match self {
+            Self::Graphics(pipeline) => pipeline.install(owner, id),
+            Self::Compute(program) => {
+                if owner.programs.contains_key(&id) {
+                    program.destroy(&owner.logical.device);
+                    return Err(Error::Phase);
+                }
+                owner.programs.insert(id, program);
+                Ok(())
+            }
+        }
+    }
+}
+type Ready = (u64, Result<Compiled, Error>);
 
 /// A bounded CPU-to-driver pipeline, not submitted GPU work. Drop cancels queued
 /// jobs, drains and destroys uninstalled objects, and joins all driver workers.
@@ -44,12 +76,26 @@ impl GameRenderer {
     pub fn begin_native_compute_preparation<J: NativeComputeJob>(
         &mut self,
     ) -> Result<NativeComputePreparationSession<J>, Error> {
+        self.begin_native_pipeline_workers(self.preparation_workers)
+    }
+
+    /// Optional runtime PSOs share the preparation scheduler, with one bounded worker.
+    pub fn begin_native_pipeline_variants<J: NativeComputeJob>(
+        &mut self,
+    ) -> Result<NativeComputePreparationSession<J>, Error> {
+        self.begin_native_pipeline_workers(1)
+    }
+
+    fn begin_native_pipeline_workers<J: NativeComputeJob>(
+        &mut self,
+        worker_limit: usize,
+    ) -> Result<NativeComputePreparationSession<J>, Error> {
         if self.is_faulted() {
             return Err(Error::Device);
         }
         let workers = std::thread::available_parallelism()
             .map_or(1, usize::from)
-            .min(self.preparation_workers);
+            .min(worker_limit);
         let capacity = workers * 2;
         let (tx, rx) = mpsc::sync_channel(capacity);
         let mut session = NativeComputePreparationSession {
@@ -72,6 +118,7 @@ impl GameRenderer {
             let lifetime = session.lifetime.clone();
             let sender = tx.clone();
             let started = session.started;
+            let graphics_compile = self.native_graphics_worker();
             let result = std::thread::Builder::new().name(format!("vk-stream-{worker}"))
                 .spawn(move || {
                     while let Some(work) = queue.pop() {
@@ -79,8 +126,12 @@ impl GameRenderer {
                         let item = Instant::now();
                         let logical = &lifetime.logical;
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            create_program(logical, &logical.pipeline_cache, work.job.spirv(),
-                                work.job.bindings(), work.job.options())
+                            if let Some(recipe) = work.job.graphics() {
+                                graphics_compile(recipe, work.job.options()).map(Compiled::Graphics)
+                            } else {
+                                create_program(logical, &logical.pipeline_cache, work.job.spirv(),
+                                    work.job.bindings(), work.job.options()).map(Compiled::Compute)
+                            }
                         })).unwrap_or(Err(Error::Pipeline));
                         if let Err(error) = &result { queue.fail(*error); }
                         eprintln!("vk: native-compute streaming compiler worker={worker} job={} id={} typed={} spirv_words={} start_ms={start_ms} elapsed_ms={} success={}",
@@ -122,7 +173,7 @@ impl<J: NativeComputeJob> NativeComputePreparationSession<J> {
         let work = Work {
             id,
             typed: !job.bindings().is_empty(),
-            words: job.spirv().len(),
+            words: job.spirv_words(),
             sequence: self.accepted,
             job,
         };
@@ -156,12 +207,7 @@ impl<J: NativeComputeJob> NativeComputePreparationSession<J> {
         progress: &mut impl FnMut(&mut GameRenderer, u64, usize, usize) -> bool,
     ) -> Result<(), Error> {
         let (id, result) = ready;
-        let program = result?;
-        if owner.programs.contains_key(&id) {
-            program.destroy(&self.lifetime.logical.device);
-            return Err(Error::Phase);
-        }
-        owner.programs.insert(id, program);
+        result?.install(owner, id)?;
         self.installed += 1;
         if !progress(owner, id, self.installed, self.accepted) {
             return Err(Error::ShutDown);

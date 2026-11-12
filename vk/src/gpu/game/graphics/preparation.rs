@@ -3,7 +3,52 @@
 use super::{super::GameRenderer, GraphicsPipelinePreparation};
 use crate::Error;
 
+/// Driver-created, not installed and never submitted. Retains linked libraries.
+pub(in crate::gpu::game) struct PreparedNative(super::pipeline::Pipeline);
+
+impl PreparedNative {
+    pub(in crate::gpu::game) fn destroy(self, device: &ash::Device) {
+        self.0.destroy(device);
+    }
+
+    pub(in crate::gpu::game) fn install(
+        self,
+        owner: &mut GameRenderer,
+        id: u64,
+    ) -> Result<(), Error> {
+        if owner.graphics.pipelines.contains_key(&id) {
+            self.destroy(&owner.logical.device);
+            return Err(Error::Phase);
+        }
+        owner.graphics.pipelines.insert(id, self.0);
+        Ok(())
+    }
+}
+
 impl GameRenderer {
+    pub(in crate::gpu::game) fn native_graphics_worker(
+        &self,
+    ) -> impl Fn(
+        &GraphicsPipelinePreparation,
+        super::super::native::NativePipelineOptions,
+    ) -> Result<PreparedNative, Error>
+    + Send
+    + Sync
+    + 'static {
+        let compiler = self.compiler();
+        move |job, options| {
+            job.with_spec(|spec| {
+                compiler.build_graphics_native(
+                    spec,
+                    &compiler.logical.pipeline_cache,
+                    Some(job.id),
+                    options,
+                )
+            })
+            .map(PreparedNative)
+        }
+    }
+
     pub fn install_graphics_preparation(
         &mut self,
         jobs: &[GraphicsPipelinePreparation],

@@ -23,6 +23,7 @@ mod overlay;
 mod packet;
 mod pipeline;
 mod preparation;
+pub(in crate::gpu::game) use preparation::PreparedNative;
 mod shading_rate;
 mod texel;
 mod texture;
