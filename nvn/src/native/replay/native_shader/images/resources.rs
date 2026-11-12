@@ -40,26 +40,39 @@ impl Executor {
                 stages: flags(stage),
             });
             for (element, &(handle, attached)) in entries.iter().enumerate() {
+                let resource_error = |error: Error| {
+                    error.context(format!(
+                    "native typed image candidate stage={stage:?} binding={} element={element} handle={handle:#x} texture={attached:?} kind={:?} shape={:?} storage={storage}",
+                    spec.binding, spec.kind, spec.shape,
+                ))
+                };
                 let view = if let Some(attached) = attached {
                     if texel {
-                        Some(self.native_texel_view(
-                            runtime,
-                            attached,
-                            spec,
-                            stage,
-                            uses,
-                            buffer_writes,
-                            memory,
-                            global_access,
-                            transients,
-                        )?)
+                        Some(
+                            self.native_texel_view(
+                                runtime,
+                                attached,
+                                spec,
+                                stage,
+                                uses,
+                                buffer_writes,
+                                memory,
+                                global_access,
+                                transients,
+                            )
+                            .map_err(resource_error)?,
+                        )
                     } else {
                         if storage && spec.access & n::ACCESS_WRITE != 0 {
                             runtime.pending_texture_write(attached.serial.value())?;
                             self.bindless_image_write(runtime, attached)?;
                             written.push(attached);
                         }
-                        Some(self.texture_view(runtime, attached, storage)?.0)
+                        Some(
+                            self.texture_view(runtime, attached, storage)
+                                .map_err(resource_error)?
+                                .0,
+                        )
                     }
                 } else {
                     None

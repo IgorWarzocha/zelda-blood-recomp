@@ -113,6 +113,7 @@ impl Executor {
         let mut sampler_ids = std::collections::BTreeSet::new();
         let mut dynamic_sampler = false;
         let mut texture_directory = None;
+        let mut mapped_textures = std::collections::HashMap::new();
         let mut null_sampler = false;
         for usage in &analysis.images {
             let mut static_sampler = None;
@@ -214,6 +215,28 @@ impl Executor {
                     _ => return Err(Error::Unsupported(format!("native image target {target}"))),
                 };
                 if !dimension_matches(usage, shape, arrayed)? {
+                    continue;
+                }
+                // Registrations keep semantic texture definitions alive, not
+                // retired pool mappings. A dynamic handle can select another
+                // entry; leave this unavailable one absent from the GPU map.
+                let mapped = if let Some(&mapped) = mapped_textures.get(&attached.serial.value()) {
+                    mapped
+                } else {
+                    let size = crate::native::texture_layout::layout(&texture.desc)
+                        .map_err(|error| {
+                            Error::Unsupported(format!("native image layout: {error:?}"))
+                        })?
+                        .size;
+                    let mapped = match runtime.gpu_spans(texture.storage, size) {
+                        Ok(_) => true,
+                        Err(error) if unavailable_memory(&error) => false,
+                        Err(error) => return Err(error),
+                    };
+                    mapped_textures.insert(attached.serial.value(), mapped);
+                    mapped
+                };
+                if !mapped {
                     continue;
                 }
                 let format = attached

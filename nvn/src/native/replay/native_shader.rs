@@ -285,16 +285,23 @@ impl Executor {
                 }
             }
         }
-        let (images, declarations, image_writes, map) = self.native_image_resources(
-            runtime,
-            info.stage,
-            image_plan,
-            &mut uses,
-            &mut written,
-            &mut spans,
-            artifact.interface.global_access,
-            transients,
-        )?;
+        let (images, declarations, image_writes, map) = self
+            .native_image_resources(
+                runtime,
+                info.stage,
+                image_plan,
+                &mut uses,
+                &mut written,
+                &mut spans,
+                artifact.interface.global_access,
+                transients,
+            )
+            .map_err(|error| {
+                error.context(format!(
+                    "native image resources source={identity:02x?} stage={:?}",
+                    info.stage
+                ))
+            })?;
         normalize_spans(&mut spans)?;
         let memory_offset = if spans.is_empty() {
             0
