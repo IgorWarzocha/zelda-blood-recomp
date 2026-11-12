@@ -88,8 +88,12 @@ impl BufferReadbackTicket {
     pub fn submitted(&self) -> Submitted {
         self.submitted
     }
-    pub fn retained_bytes(&self) -> u64 {
+    /// Exact copied payload, excluding staging padding. Not completion proof.
+    pub fn byte_len(&self) -> u64 {
         self.ranges.iter().map(|r| r.1).sum()
+    }
+    pub fn retained_bytes(&self) -> u64 {
+        self.byte_len()
     }
     /// Borrow the exact recorded ranges while completed staging stays mapped.
     /// No slice can escape the callback; its result is independent of the borrow.

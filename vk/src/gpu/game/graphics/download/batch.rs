@@ -65,6 +65,11 @@ impl TextureReadbackTicket {
     pub fn submitted(&self) -> Submitted {
         self.submitted
     }
+    /// Exact copied payload in native format, excluding staging padding.
+    /// This describes the recording, not physical completion or CPU visibility.
+    pub fn byte_len(&self) -> u64 {
+        self.ranges.iter().map(|r| r.1).sum()
+    }
     pub fn read(&self, completed: &Completed) -> Result<Vec<Vec<u8>>, Error> {
         if !completed.covers(self.submitted) {
             return Err(Error::Phase);
