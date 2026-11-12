@@ -25,15 +25,22 @@ pub(super) struct Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.source.state.lock().unwrap_or_else(|e| e.into_inner())
-            .subscribers.retain(|(id, _)| *id != self.id);
+        self.source
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .subscribers
+            .retain(|(id, _)| *id != self.id);
     }
 }
 
 impl Wake {
     /// Take this before inspecting the producer's state, not after it.
     pub(crate) fn snapshot(&self) -> u64 {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).generation
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation
     }
 
     /// Publish state before calling this. Notification grants no guest result.
@@ -47,8 +54,11 @@ impl Wake {
     }
 
     pub(super) fn register_stop(&self, guest: &Arc<Wake>) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
-            .stop_subscribers.push(Arc::downgrade(guest));
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stop_subscribers
+            .push(Arc::downgrade(guest));
     }
 
     fn publish(&self, stopping: bool) {
@@ -73,11 +83,23 @@ impl Wake {
         let id = state.next_subscription;
         state.next_subscription = id.checked_add(1).expect("wake subscription IDs exhausted");
         state.subscribers.push((id, Arc::downgrade(guest)));
-        Subscription { source: self.clone(), id }
+        Subscription {
+            source: self.clone(),
+            id,
+        }
     }
 
     pub(crate) fn wait(&self, observed: u64, timeout: Option<Duration>) {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // Measure only a sampled callback's eligible condvar wait, not wake
+        // mutex contention or a generation that already changed. This span
+        // still includes condvar reacquisition and OS scheduling delay.
+        let park =
+            if state.generation == observed && timeout.is_none_or(|timeout| !timeout.is_zero()) {
+                crate::native::statistics::park_enter()
+            } else {
+                None
+            };
         if let Some(timeout) = timeout {
             drop(
                 self.ready
@@ -91,5 +113,6 @@ impl Wake {
                     .unwrap_or_else(|e| e.into_inner()),
             );
         }
+        crate::native::statistics::park_exit(park);
     }
 }
