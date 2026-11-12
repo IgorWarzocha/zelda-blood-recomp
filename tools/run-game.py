@@ -100,6 +100,8 @@ def main():
                         help="load mode: separate startup preparation ceiling (default 3600)")
     parser.add_argument("--input-delay", type=float, default=30,
                         help="load mode: seconds after pipeline readiness before pressing A (default 30)")
+    parser.add_argument("--input-pulses", type=int,
+                        help="stop automatic A input after this many presses; leave the scene for inspection")
     parser.add_argument("--interrupt-at", type=int,
                         help="load mode: interrupt the real game at this second for all-thread GDB stacks")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
@@ -121,6 +123,8 @@ def main():
         parser.error("--preparation-seconds must be positive")
     if args.input_delay < 0:
         parser.error("--input-delay must be nonnegative")
+    if args.input_pulses is not None and (args.mode != "load" or args.input_pulses < 1):
+        parser.error("--input-pulses requires load mode and a positive count")
     if args.memory_gib is not None and args.memory_gib < 1:
         parser.error("--memory-gib must be positive")
     if args.watch_address is not None and (args.mode != "load" or args.watch_address <= 0):
@@ -215,7 +219,8 @@ def main():
                                      startup_wall_seconds=gate.startup_seconds,
                                      frame_trigger=str(frame_trigger) if frame_trigger else None),
                     interrupt_at=args.interrupt_at,
-                    input_delay=args.input_delay, memory_gib=args.memory_gib, command=command,
+                    input_delay=args.input_delay, input_pulses=args.input_pulses,
+                    memory_gib=args.memory_gib, command=command,
                     live_input=str(live_input) if live_input is not None else None,
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
@@ -232,6 +237,7 @@ def main():
                                 start_new_session=True)
         start = time.monotonic()
         pid, held = None, False
+        presses = 0
         captures = set()
         previous_memory = None
         timed_out = False
@@ -257,6 +263,8 @@ def main():
                     timed_out = True
                     break
                 input_active = not gate.failure and ready_at is not None and elapsed >= ready_at + args.input_delay
+                input_active = input_active and (args.input_pulses is None or
+                                                 presses < args.input_pulses or held)
                 # The host's runtime deadline can itself be stuck behind the
                 # replay lock. Stop the inferior, not the debugger/process group,
                 # so the existing GDB post-run commands capture the real stall.
@@ -277,6 +285,11 @@ def main():
                                     meaning="A input only; menu and gameplay not verified")
                     held = not held
                     button(live_input, held)
+                    if held:
+                        presses += 1
+                    elif args.input_pulses is not None and presses >= args.input_pulses:
+                        gate.checkpoint("automatic-input-complete", elapsed, presses=presses,
+                                        meaning="input released; scene awaits inspection, not verified gameplay")
                 elif live_input is not None and held:
                     held = False
                     button(live_input, False)
@@ -315,7 +328,7 @@ def main():
                                           "(allocation change, not GPU utilisation)", flush=True)
                             previous_memory = (elapsed, resident) if resident is not None else None
                             print(f"{elapsed:.0f}s: captured game window; " +
-                                  (("spamming A" if input_active else "waiting before input")
+                                  (("pressing A" if input_active else "automatic input inactive")
                                    if args.mode == "load" else "measuring movie cadence"), flush=True)
                 gate.deadline(elapsed)
                 if len(gate.events) > reported_events:
