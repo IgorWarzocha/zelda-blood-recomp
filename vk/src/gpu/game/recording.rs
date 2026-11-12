@@ -229,10 +229,11 @@ impl GameRenderer {
             ready,
             self.lifetime.sparse_wait()?,
         ) {
+            let (accepted, completed) = self.submissions.progress_values();
             eprintln!(
                 "vk submission ownership at failure: accepted={} completed={} recorded={recorded:?} current_releases={} submitted_releases={} command_slots={}",
-                self.submissions.accepted,
-                self.submissions.completed,
+                accepted,
+                completed,
                 self.submissions
                     .recording
                     .as_ref()

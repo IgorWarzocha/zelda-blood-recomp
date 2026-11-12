@@ -207,6 +207,12 @@ impl Default for Submissions {
     }
 }
 
+impl Submissions {
+    pub(super) fn progress_values(&self) -> (u64, u64) {
+        (self.accepted, self.completed)
+    }
+}
+
 impl GameRenderer {
     pub fn completion_waiter(&self) -> CompletionWaiter {
         CompletionWaiter {
