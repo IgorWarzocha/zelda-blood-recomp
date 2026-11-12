@@ -50,7 +50,7 @@ impl Executor {
         ),
         Error,
     > {
-        let previous = std::mem::replace(&mut self.preparing_native_images, true);
+        let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
         let result = self.native_image_resources_inner(
             runtime,
             stage,
@@ -61,7 +61,7 @@ impl Executor {
             global_access,
             transients,
         );
-        self.preparing_native_images = previous;
+        self.preparing_image_consumer = previous;
         result
     }
 

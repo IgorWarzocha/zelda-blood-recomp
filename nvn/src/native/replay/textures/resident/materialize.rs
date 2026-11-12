@@ -195,6 +195,11 @@ impl Executor {
             .as_ref()
             .filter(|r| !r.dirty.is_empty())
         {
+            if self.can_suspend_image_consumer(runtime)
+                && (resident.unsnapshotted || self.textures[&serial].progress.pending())
+            {
+                return self.suspend_image_consumer(runtime, &[serial]);
+            }
             if runtime.replay_recording
                 && resident.backing.cpu_address.is_some()
                 && resident.unsnapshotted
@@ -211,18 +216,19 @@ impl Executor {
             }
             if resident.backing.cpu_address.is_some() && !resident.unsnapshotted {
                 if !runtime.canonical_completion {
-                    timing.advance("prior-writer-completion");
-                    runtime.wait_previous_writers(&[resident.backing])?;
+                    if self.can_suspend_image_consumer(runtime) {
+                        if let Some(epoch) = runtime.previous_span_epoch(&[resident.backing])? {
+                            return Err(Error::ReplayDependency(epoch));
+                        }
+                    } else {
+                        timing.advance("prior-writer-completion");
+                        runtime.wait_previous_writers(&[resident.backing])?;
+                    }
                 }
                 if self.textures[&serial].progress.pending() {
                     return Err(Error::Argument);
                 }
             } else {
-                if self.can_suspend_image_consumer(runtime)
-                    && !self.textures[&serial].progress.pending()
-                {
-                    return self.suspend_image_consumer(runtime, &[serial]);
-                }
                 timing.advance("record-wait-and-publish");
                 self.texture_writebacks(runtime, serial, &writes)?;
             }

@@ -11,13 +11,24 @@ pub(super) struct Owner {
     pub image: u64,
     pub image_generation: u64,
     pub canonical_generation: u64,
+    pub epoch: ReplayEpoch,
 }
 
 struct PendingConsumer {
-    epoch: ReplayEpoch,
     owners: Vec<Owner>,
     published: bool,
     _leases: crate::texture_lifetime::Leases,
+}
+
+impl PendingConsumer {
+    fn pending_epoch(&self, runtime: &Runtime) -> Result<Option<ReplayEpoch>, Error> {
+        for owner in &self.owners {
+            if !runtime.canonical_epoch_done(owner.epoch)? {
+                return Ok(Some(owner.epoch));
+            }
+        }
+        Ok(None)
+    }
 }
 
 #[derive(Default)]
@@ -44,11 +55,14 @@ impl Executor {
     }
 
     pub(super) fn can_suspend_image_consumer(&self, runtime: &Runtime) -> bool {
-        runtime.replay_recording && self.preparing_native_images && !self.audit.enabled()
+        runtime.replay_recording
+            && self.command_cursor.is_some()
+            && self.preparing_image_consumer
+            && !self.audit.enabled()
     }
 
-    /// Only typed-image preparation can suspend here: the consuming guest
-    /// draw/dispatch has not issued. Post-operation writebacks cannot restart.
+    /// View and typed-image admission precede the consuming guest operation.
+    /// Post-operation writebacks and synchronous CPU admission cannot restart.
     pub(super) fn suspend_image_consumer(
         &mut self,
         runtime: &Runtime,
@@ -71,21 +85,27 @@ impl Executor {
         let epoch = runtime.active_replay_epoch()?;
         let mut owners = Vec::with_capacity(serials.len());
         let mut tasks = Vec::with_capacity(serials.len());
+        let mut reused = 0;
         for &serial in serials {
             let (owner, task) = self.record_image_consumer_owner(runtime, serial)?;
             owners.push(owner);
-            tasks.push(task);
+            if let Some(task) = task {
+                tasks.push(task);
+            } else {
+                reused += 1;
+            }
         }
         // The ordinary prefix path seals/binds exactly once and hands these
         // immutable tickets to FIFO fault-checked canonical completion.
         self.recorded_image_writebacks.extend(tasks);
         for owner in &owners {
-            self.image_consumers.owners.insert(owner.serial, epoch);
+            self.image_consumers
+                .owners
+                .insert(owner.serial, owner.epoch);
         }
         self.image_consumers.commands.insert(
             key,
             PendingConsumer {
-                epoch,
                 owners,
                 published: false,
                 _leases: runtime.texture_owners.lease(serials.iter().copied()),
@@ -95,13 +115,20 @@ impl Executor {
         let count = self.image_consumers.submitted;
         if count.is_power_of_two() {
             eprintln!(
-                "nvn: EXPERIMENT resumable image consumers submitted={count} resumed={} images={} epoch={}; renderer returned through checked canonical prefix, consuming guest operation not issued",
+                "nvn: resumable image consumers submitted={count} resumed={} images={} reused_tickets={reused} new_snapshot_epoch={}; renderer returned through checked canonical prefix, consuming guest operation not issued",
                 self.image_consumers.resumed,
                 serials.len(),
                 epoch.0
             );
         }
-        Err(Error::ReplayDependency(epoch))
+        let consumer = &self.image_consumers.commands[&key];
+        if let Some(epoch) = consumer.pending_epoch(runtime)? {
+            return Err(Error::ReplayDependency(epoch));
+        }
+        // An existing snapshot may finish during admission. Retire its exact
+        // identity now instead of yielding on an already-completed epoch.
+        self.complete_ready_image_consumer(runtime, key)?;
+        self.finish_image_consumer(key)
     }
 
     /// Any recording loan may retire published dependencies. Otherwise an
@@ -110,27 +137,43 @@ impl Executor {
     pub(super) fn poll_image_consumers(&mut self, runtime: &Runtime) -> Result<(), Error> {
         let mut completed = Vec::new();
         for (&key, consumer) in &self.image_consumers.commands {
-            if !consumer.published && runtime.canonical_epoch_done(consumer.epoch)? {
-                completed.push((key, consumer.owners.clone()));
+            if !consumer.published && consumer.pending_epoch(runtime)?.is_none() {
+                completed.push(key);
             }
         }
-        for (key, owners) in completed {
-            for owner in &owners {
-                self.complete_image_consumer_owner(runtime, *owner)?;
-            }
-            for owner in owners {
-                self.image_consumers.owners.remove(&owner.serial);
-            }
-            self.image_consumers
-                .commands
-                .get_mut(&key)
-                .ok_or(Error::Argument)?
-                .published = true;
+        for key in completed {
+            self.complete_ready_image_consumer(runtime, key)?;
         }
         Ok(())
     }
 
-    pub(super) fn resume_image_consumer(&mut self) -> Result<(), Error> {
+    fn complete_ready_image_consumer(
+        &mut self,
+        runtime: &Runtime,
+        key: CommandKey,
+    ) -> Result<(), Error> {
+        let owners = self
+            .image_consumers
+            .commands
+            .get(&key)
+            .ok_or(Error::Argument)?
+            .owners
+            .clone();
+        for owner in &owners {
+            self.complete_image_consumer_owner(runtime, *owner)?;
+        }
+        for owner in owners {
+            self.image_consumers.owners.remove(&owner.serial);
+        }
+        self.image_consumers
+            .commands
+            .get_mut(&key)
+            .ok_or(Error::Argument)?
+            .published = true;
+        Ok(())
+    }
+
+    pub(super) fn resume_image_consumer(&mut self, runtime: &Runtime) -> Result<(), Error> {
         let key = self.image_consumer_key()?;
         if self
             .image_consumers
@@ -144,14 +187,24 @@ impl Executor {
             return Ok(());
         };
         if !consumer.published {
-            return Err(Error::ReplayDependency(consumer.epoch));
+            if let Some(epoch) = consumer.pending_epoch(runtime)? {
+                return Err(Error::ReplayDependency(epoch));
+            }
+            self.complete_ready_image_consumer(runtime, key)?;
         }
-        self.image_consumers.commands.remove(&key);
+        self.finish_image_consumer(key)
+    }
+
+    fn finish_image_consumer(&mut self, key: CommandKey) -> Result<(), Error> {
+        self.image_consumers
+            .commands
+            .remove(&key)
+            .ok_or(Error::Argument)?;
         self.image_consumers.resumed += 1;
         let count = self.image_consumers.resumed;
         if count.is_power_of_two() {
             eprintln!(
-                "nvn: EXPERIMENT resumable image consumers resumed={count} submitted={} other_queue_commands_while_pending={}; canonical generations validated before renderer ownership retirement",
+                "nvn: resumable image consumers resumed={count} submitted={} other_queue_commands_while_pending={}; canonical generations validated before renderer ownership retirement",
                 self.image_consumers.submitted, self.image_consumers.other_queue_commands
             );
         }

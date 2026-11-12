@@ -195,7 +195,7 @@ impl Executor {
                     },
                 });
                 self.producer_compute_key = None;
-                self.resume_image_consumer()?;
+                self.resume_image_consumer(runtime)?;
                 self.producer_native_sources.clear();
                 self.producer_native_pipeline = None;
                 let release = matches!(command, Body::SignalEvent(_));

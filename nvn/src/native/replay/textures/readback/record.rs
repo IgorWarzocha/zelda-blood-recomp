@@ -212,7 +212,12 @@ impl Executor {
             )
         };
         timing.advance("canonical-generation");
-        let generation = progress.next(written_ranges.clone())?;
+        let epoch = if runtime.replay_recording {
+            Some(runtime.active_replay_epoch()?)
+        } else {
+            None
+        };
+        let generation = progress.next(written_ranges.clone(), image_generation, epoch)?;
         Ok(Writeback {
             _texture_lease: runtime.texture_owners.lease([serial]),
             ticket,

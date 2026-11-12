@@ -7,15 +7,31 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         serial: u64,
-    ) -> Result<(Owner, RecordedImageWriteback), Error> {
+    ) -> Result<(Owner, Option<RecordedImageWriteback>), Error> {
         let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
         let resident = texture.resident.as_ref().ok_or(Error::Argument)?;
-        if resident.backing.cpu_address.is_some()
-            || !resident.unsnapshotted
-            || resident.dirty.is_empty()
-            || texture.progress.pending()
-        {
+        if resident.dirty.is_empty() {
             return Err(Error::Argument);
+        }
+        if !resident.unsnapshotted {
+            // Reuse this generation's existing immutable ticket and ORIGINAL
+            // producer epoch. Never snapshot/rebind an already pending image.
+            let publication = texture.progress.latest()?.ok_or(Error::Argument)?;
+            if publication.image_generation != texture.image_generation {
+                return Err(
+                    Error::Argument.context("pending image snapshot lost its native generation")
+                );
+            }
+            return Ok((
+                Owner {
+                    serial,
+                    image: texture.id,
+                    image_generation: publication.image_generation,
+                    canonical_generation: publication.generation,
+                    epoch: publication.epoch.ok_or(Error::Argument)?,
+                },
+                None,
+            ));
         }
         let writes = resident.pending_writes.clone();
         let mut owner = Owner {
@@ -23,10 +39,24 @@ impl Executor {
             image: texture.id,
             image_generation: texture.image_generation,
             canonical_generation: 0,
+            epoch: runtime.active_replay_epoch()?,
         };
         let task = self.queue_texture_writeback(runtime, serial, &writes)?;
         owner.canonical_generation = task.generation();
-        Ok((owner, task))
+        // Prefix release must not record a second mapped snapshot for the
+        // same image generation. Dirty authority and its CPU proof remain
+        // until the independent completion worker publishes this exact ticket.
+        let resident = self
+            .textures
+            .get_mut(&serial)
+            .unwrap()
+            .resident
+            .as_mut()
+            .unwrap();
+        resident.unsnapshotted = false;
+        resident.force_snapshot = false;
+        resident.pending_writes.clear();
+        Ok((owner, Some(task)))
     }
 
     pub(in crate::native::replay) fn complete_image_consumer_owner(

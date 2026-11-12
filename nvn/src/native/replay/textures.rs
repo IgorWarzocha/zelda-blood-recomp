@@ -80,6 +80,24 @@ impl Executor {
         attachment: bool,
         overwrite: bool,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
+        // View resolution is a pre-operation boundary for attachments, typed
+        // resources and native image transfers. Never extend this scope over
+        // the draw/copy/clear itself or its post-operation writeback hooks.
+        let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
+        let result =
+            self.resolve_texture_view_prepared(runtime, attached, storage, attachment, overwrite);
+        self.preparing_image_consumer = previous;
+        result
+    }
+
+    fn resolve_texture_view_prepared(
+        &mut self,
+        runtime: &Runtime,
+        attached: AttachedTexture,
+        storage: bool,
+        attachment: bool,
+        overwrite: bool,
+    ) -> Result<(u64, v::Format, v::Extent3D), Error> {
         let mut timing = super::phase_profile::Span::begin("texture-view", "description");
         let serial = attached.serial.value();
         self.texture_cache.clock = self
