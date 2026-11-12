@@ -13,6 +13,9 @@ impl super::HostMap {
     }
 
     pub fn decommit(&mut self, addr: u64, len: u64) -> Result<(), Fail> {
+        if self.guarded(addr, len) {
+            return Err(Fail { addr, size: len });
+        }
         if self.pinned_overlap(addr, len) {
             return Err(Fail { addr, size: len });
         }
@@ -26,6 +29,11 @@ impl super::HostMap {
         }
         let ptr = addr as *mut c_void;
         let bytes = len as usize;
+        if let Some(backing) = &self.maps[index].shared {
+            backing
+                .discard(addr - self.maps[index].addr, len)
+                .map_err(|_| Fail { addr, size: len })?;
+        }
         // `madvise` then `mprotect`, and skip the protect when the advice fails.
         let advice = unsafe { madvise(ptr, bytes, MADV_DONTNEED) };
         if advice != 0 || unsafe { mprotect(ptr, bytes, PROT_NONE) } != 0 {
@@ -83,6 +91,9 @@ impl super::HostMap {
     fn reprotect(&mut self, addr: u64, len: u64, prot: c_int, state: u8) -> Result<(), Fail> {
         if len == 0 {
             return Ok(());
+        }
+        if self.guarded(addr, len) {
+            return Err(Fail { addr, size: len });
         }
         if state != ST_RW && self.pinned_overlap(addr, len) {
             return Err(Fail { addr, size: len });

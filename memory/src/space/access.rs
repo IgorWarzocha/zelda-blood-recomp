@@ -7,7 +7,10 @@ impl super::AddressSpace {
     /// Refuses pages outside this address space before using `process_vm_readv`.
     /// A failed host copy can leave a prefix in `out`, but never faults.
     pub fn read(&self, addr: GuestAddr, out: &mut [u8]) -> Result<(), Error> {
-        if self.readable(addr, out.len() as u64) && HostMap::read(addr.get(), out) {
+        if self.readable(addr, out.len() as u64)
+            && !self.host.guarded(addr.get(), out.len() as u64)
+            && HostMap::read(addr.get(), out)
+        {
             Ok(())
         } else {
             Err(Error::Unreadable {

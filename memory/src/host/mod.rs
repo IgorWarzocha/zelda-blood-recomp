@@ -1,8 +1,7 @@
 //! Linux mappings for the identity guest address space.
 //!
-//! Reservations follow `plat_mem_reserve` in `runtime/platform/linux.c`:
-//! `MAP_FIXED_NOREPLACE` anonymous pages, commit via `mprotect`, decommit via
-//! `MADV_DONTNEED`. Guest addresses are the host addresses passed to those calls.
+//! Fixed identity reservations use `mprotect` for guest permissions. Watched
+//! ranges have shared backing and a separate canonical publication view.
 //!
 //! Flag values are the Linux ABI. libc supplies the symbols; libstd already
 //! links it.
@@ -11,15 +10,20 @@
 
 mod atomic;
 mod bytes;
+mod canonical;
 mod cpu_watch;
+mod guard;
+mod guard_linux;
 mod native_watch;
 mod pinned;
 mod protect;
+mod shared;
 
 pub(crate) use bytes::{
     load_u8, load_u16, load_u32, load_u64, store_u8, store_u16, store_u32, store_u64,
 };
 pub use cpu_watch::{CpuWriteObservation, CpuWriteStamp};
+pub use guard::{CpuGuard, CpuGuardBroker, CpuGuardFault};
 
 use std::ffi::c_void;
 use std::os::raw::{c_int, c_ulong};
@@ -101,6 +105,7 @@ struct Mapping {
     identity: std::sync::Arc<()>,
     observation_topology: u64,
     cpu_epochs: cpu_watch::PageEpochs,
+    shared: Option<shared::Shared>,
 }
 
 /// Reservations owned by one address space. Drop releases them.
@@ -116,6 +121,13 @@ pub struct HostMap {
 impl Drop for HostMap {
     fn drop(&mut self) {
         for mapping in &self.maps {
+            if mapping.native {
+                self.native_watch
+                    .as_ref()
+                    .expect("native watcher")
+                    .guard()
+                    .remove_view(mapping.addr);
+            }
             unsafe {
                 munmap(mapping.addr as *mut c_void, mapping.len as usize);
             }
@@ -132,9 +144,22 @@ impl HostMap {
         if !page_range(addr, len) {
             return Err(Fail { addr, size: len });
         }
-        let flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE;
+        let shared = if watch {
+            Some(shared::Shared::new(len).map_err(|error| {
+                eprintln!("memory: canonical shared backing failed: {error}");
+                Fail { addr, size: len }
+            })?)
+        } else {
+            None
+        };
+        let (kind, fd) = shared
+            .as_ref()
+            .map_or((MAP_PRIVATE | MAP_ANONYMOUS, -1), |backing| {
+                (1, backing.fd())
+            });
+        let flags = kind | MAP_NORESERVE | MAP_FIXED_NOREPLACE;
         let requested = addr as *mut c_void;
-        let mapped = unsafe { mmap(requested, len as usize, PROT_NONE, flags, -1, 0) };
+        let mapped = unsafe { mmap(requested, len as usize, PROT_NONE, flags, fd, 0) };
         if mapped != requested {
             if !mapped.is_null() && mapped != mmap_failed() {
                 unsafe { munmap(mapped, len as usize) };
@@ -172,6 +197,21 @@ impl HostMap {
             false
         };
         let pages = (len / PAGE_SIZE) as usize;
+        if native {
+            self.native_watch
+                .as_ref()
+                .expect("native watcher")
+                .guard()
+                .add_view(
+                    addr,
+                    len,
+                    shared.as_ref().expect("shared watched mapping").address(0),
+                )
+                .map_err(|_| {
+                    unsafe { munmap(mapped, len as usize) };
+                    Fail { addr, size: len }
+                })?;
+        }
         let dirty_words = if watch { pages.div_ceil(64) } else { 0 };
         self.maps.push(Mapping {
             addr,
@@ -184,8 +224,18 @@ impl HostMap {
             identity: std::sync::Arc::new(()),
             observation_topology: 0,
             cpu_epochs: Default::default(),
+            shared,
         });
         Ok(())
+    }
+
+    pub fn cpu_guard(&self) -> Option<CpuGuard> {
+        self.native_watch.as_ref().map(|watcher| watcher.guard())
+    }
+
+    pub(crate) fn guarded(&self, addr: u64, len: u64) -> bool {
+        self.cpu_guard()
+            .is_some_and(|guard| guard.overlaps(addr, len))
     }
 
     fn find_span(&self, addr: u64, len: u64) -> Result<(usize, usize, usize), Fail> {

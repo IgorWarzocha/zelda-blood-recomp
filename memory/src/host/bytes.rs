@@ -35,6 +35,9 @@ impl super::HostMap {
         if !self.is_writable(addr, len) {
             return Err(Fail { addr, size: len });
         }
+        if self.guarded(addr, len) {
+            return Err(Fail { addr, size: len });
+        }
         unsafe {
             std::ptr::copy_nonoverlapping(data.as_ptr(), addr as *mut u8, data.len());
         }
@@ -49,6 +52,16 @@ impl super::HostMap {
         addr: u64,
         data: &[u8],
         ranges: &[std::ops::Range<usize>],
+    ) -> Result<(), Fail> {
+        self.write_ranges_impl(addr, data, ranges, false)
+    }
+
+    pub(super) fn write_ranges_impl(
+        &mut self,
+        addr: u64,
+        data: &[u8],
+        ranges: &[std::ops::Range<usize>],
+        canonical: bool,
     ) -> Result<(), Fail> {
         let failure = || Fail {
             addr,
@@ -79,17 +92,22 @@ impl super::HostMap {
         // tiny texel/byte runs on one page need one lookup, not thousands.
         // Complete validation still precedes every store.
         for &(lo, hi) in &pages {
-            if !self.is_writable(lo, hi - lo) {
+            if !self.is_writable(lo, hi - lo) || (!canonical && self.guarded(lo, hi - lo)) {
                 return Err(failure());
             }
         }
         for range in ranges {
             // SAFETY: all destinations were checked while the caller owns the
             // address-space guard; only the requested bytes are overwritten.
+            let destination = if canonical {
+                self.canonical_address(addr + range.start as u64, range.len() as u64)?
+            } else {
+                addr + range.start as u64
+            };
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     data.as_ptr().add(range.start),
-                    (addr + range.start as u64) as *mut u8,
+                    destination as *mut u8,
                     range.len(),
                 );
             }
@@ -127,6 +145,12 @@ impl super::HostMap {
                 size: len,
             });
         }
+        if self.guarded(dst, len) || self.guarded(src, len) {
+            return Err(Fail {
+                addr: dst,
+                size: len,
+            });
+        }
         // SAFETY: both spans are committed with the checked permissions. The
         // address-space guard prevents unmapping; `copy` permits overlap.
         unsafe {
@@ -141,6 +165,9 @@ impl super::HostMap {
             return Ok(());
         }
         if !self.is_writable(addr, len) {
+            return Err(Fail { addr, size: len });
+        }
+        if self.guarded(addr, len) {
             return Err(Fail { addr, size: len });
         }
         unsafe {

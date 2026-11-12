@@ -10,28 +10,37 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub struct PinnedHostRange {
     space: Arc<Mutex<AddressSpace>>,
     address: u64,
+    canonical: u64,
+    guard: Option<crate::CpuGuard>,
     size: u64,
     id: u64,
 }
 
 impl PinnedHostRange {
     pub fn new(space: Arc<Mutex<AddressSpace>>, addr: GuestAddr, size: u64) -> Result<Self, Error> {
-        let id = {
+        let (id, canonical, cpu_guard) = {
             let mut guard = space
                 .lock()
                 .map_err(|_| failure("pin lock poisoned", addr.get(), size))?;
             guard.ready()?;
-            guard.host.pin(addr.get(), size).map_err(|_| {
+            let canonical = guard
+                .host
+                .canonical_address(addr.get(), size)
+                .map_err(|_| failure("pin canonical view", addr.get(), size))?;
+            let id = guard.host.pin(addr.get(), size).map_err(|_| {
                 failure(
                     "pin requires owned committed read-write pages",
                     addr.get(),
                     size,
                 )
-            })?
+            })?;
+            (id, canonical, guard.cpu_guard())
         };
         Ok(Self {
             space,
             address: addr.get(),
+            canonical,
+            guard: cpu_guard,
             size,
             id,
         })
@@ -42,6 +51,10 @@ impl PinnedHostRange {
     }
     pub fn size(&self) -> u64 {
         self.size
+    }
+    /// Stable internal GPU/publication pointer; never CPU visibility admission.
+    pub fn canonical_address(&self) -> u64 {
+        self.canonical
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, AddressSpace>, Error> {
@@ -80,7 +93,12 @@ impl PinnedHostRange {
     pub fn read_into(&self, offset: u64, out: &mut [u8]) -> Result<(), Error> {
         let size = out.len() as u64;
         let addr = self.at(offset, size)?;
-        if HostMap::read(addr.get(), out) {
+        if !self
+            .guard
+            .as_ref()
+            .is_some_and(|guard| guard.overlaps(addr.get(), size))
+            && HostMap::read(addr.get(), out)
+        {
             Ok(())
         } else {
             Err(Error::Unreadable {
@@ -93,6 +111,23 @@ impl PinnedHostRange {
     pub fn write(&self, offset: u64, bytes: &[u8]) -> Result<(), Error> {
         let addr = self.at(offset, bytes.len() as u64)?;
         self.lock()?.write(addr, bytes)
+    }
+
+    pub fn canonical_read_into(&self, offset: u64, out: &mut [u8]) -> Result<(), Error> {
+        let addr = self.at(offset, out.len() as u64)?;
+        if HostMap::read(self.canonical + offset, out) {
+            Ok(())
+        } else {
+            Err(Error::Unreadable {
+                addr: addr.get(),
+                size: out.len() as u64,
+            })
+        }
+    }
+
+    pub fn canonical_write(&self, offset: u64, bytes: &[u8]) -> Result<(), Error> {
+        let addr = self.at(offset, bytes.len() as u64)?;
+        self.lock()?.canonical_write(addr, bytes)
     }
 }
 

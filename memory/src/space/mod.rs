@@ -8,6 +8,7 @@
 mod access;
 mod atomic;
 mod backing;
+mod canonical;
 mod freeze;
 mod heap;
 mod image;

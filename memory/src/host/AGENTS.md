@@ -1,0 +1,5 @@
+- Native GPU ownership is armed through `AddressSpace::arm_gpu_write`, which harvests write watch and invalidates newly revoked CPU proofs. Continuously guarded pages must retain their original proof epochs.
+- Canonical aliases are internal capture, import and publication views, not CPU admission. Keep guest pointers for native instructions. Locked host CPU APIs must reject guarded ranges rather than fault while holding the address-space lock.
+- The minor-fault broker calls NVN without registry, address-space, graphics or kernel locks. Keep the faulting guest core owned. Restore only the unchanged generation after whole-page publication, including overlapping owners and holes.
+- Shared backing decommit must punch a hole. `MADV_DONTNEED` alone retains shmem bytes. Pins retain both views through real device completion.
+- Validate this cross-crate path in the coordinated memory/NVN/Vulkan/host gate and actual game run. Do not start an independent game or build while those owners are editing.

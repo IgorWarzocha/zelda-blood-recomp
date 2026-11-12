@@ -1,10 +1,10 @@
-//! Linux 6.7 async userfaultfd write watch. No handler thread or guest views.
+//! Async native write watch and synchronous shmem minor-fault registration.
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::raw::{c_int, c_long, c_ulong};
 
-const FEATURES: u64 = (1 << 15) | (1 << 13); // WP_ASYNC | WP_UNPOPULATED
+const FEATURES: u64 = (1 << 15) | (1 << 13) | (1 << 12) | (1 << 10);
 const WRITTEN: u64 = 1 << 1;
 const PRESENT: u64 = 1 << 3;
 const SWAPPED: u64 = 1 << 4;
@@ -70,6 +70,7 @@ unsafe extern "C" {
 pub(super) struct NativeWatch {
     uffd: OwnedFd,
     pagemap: File,
+    guard: super::CpuGuard,
 }
 impl NativeWatch {
     pub fn open() -> io::Result<Self> {
@@ -101,17 +102,25 @@ impl NativeWatch {
         if api.features & FEATURES != FEATURES {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "kernel lacks async/unpopulated WP",
+                "kernel lacks async/unpopulated/shmem WP or shmem minor faults",
             ));
         }
         let pagemap = OpenOptions::new().read(true).open("/proc/self/pagemap")?;
-        Ok(Self { uffd, pagemap })
+        let guard = super::CpuGuard::new(uffd.try_clone()?);
+        Ok(Self {
+            uffd,
+            pagemap,
+            guard,
+        })
+    }
+    pub fn guard(&self) -> super::CpuGuard {
+        self.guard.clone()
     }
     pub fn register(&self, addr: u64, len: u64) -> io::Result<()> {
         let mut reg = Register {
             start: addr,
             len,
-            mode: 1 << 1,
+            mode: (1 << 1) | (1 << 2),
             ioctls: 0,
         };
         if unsafe {
@@ -124,11 +133,37 @@ impl NativeWatch {
         {
             return Err(io::Error::last_os_error());
         }
-        self.arm(addr, len)?;
+        if reg.ioctls & ((1 << 7) | (1 << 6)) != ((1 << 7) | (1 << 6)) {
+            self.unregister(addr, len)?;
+            return Err(io::Error::other(
+                "shared mapping lacks CONTINUE/WRITEPROTECT ioctls",
+            ));
+        }
         // This is the actual new PROT_NONE reservation, before guest use.
         // Verify scan availability now, when an unsupported kernel can still
         // select eager operation without invalidating any issued observation.
-        self.scan(addr, len, 3, &mut |_| Ok(()))
+        let result = self
+            .arm(addr, len)
+            .and_then(|()| self.scan(addr, len, 3, &mut |_| Ok(())));
+        if result.is_err() {
+            self.unregister(addr, len)?;
+        }
+        result
+    }
+
+    fn unregister(&self, addr: u64, len: u64) -> io::Result<()> {
+        let range = [addr, len];
+        let request = ((2u64 << 30) | (16 << 16) | (0xaa << 8) | 1) as c_ulong;
+        if unsafe { ioctl(self.uffd.as_raw_fd(), request, range.as_ptr()) } < 0 {
+            // Leaving a failed minor registration active would allow an eager
+            // mapping to block without a visibility owner.
+            eprintln!(
+                "memory: failed to unregister unusable native guard: {}",
+                io::Error::last_os_error()
+            );
+            std::process::abort();
+        }
+        Ok(())
     }
     pub fn arm(&self, addr: u64, len: u64) -> io::Result<()> {
         let mut wp = WriteProtect {

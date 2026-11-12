@@ -19,7 +19,7 @@ mod space;
 
 pub use addr::GuestAddr;
 pub use error::Error;
-pub use host::{CpuWriteObservation, CpuWriteStamp};
+pub use host::{CpuGuard, CpuGuardBroker, CpuGuardFault, CpuWriteObservation, CpuWriteStamp};
 pub use space::{AddressSpace, PinnedHostRange};
 
 /// Every guest-visible region lies below this (`RT_ADDRESS_LIMIT`, 2^39).
