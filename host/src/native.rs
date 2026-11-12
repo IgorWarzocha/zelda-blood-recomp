@@ -3,9 +3,10 @@
 use compiled_guest::{CallbackError, Event, Host, RunError};
 
 use crate::{active, fault::BootFault};
-mod statistics;
+pub(crate) mod statistics;
 
 pub(crate) fn call(cpu: &mut cpu::Cpu, entry: u64, args: &[u64]) -> Result<u64, BootFault> {
+    statistics::guest_entry();
     if args.len() > 8 {
         return Err(BootFault::Arguments);
     }
@@ -81,6 +82,7 @@ impl Host for Callbacks {
     }
 
     fn callback(&mut self, event: Event, cpu: &mut cpu::Cpu) -> Result<u64, CallbackError> {
+        let _cost = statistics::callback(event, std::ptr::from_ref(cpu) as usize);
         // These callbacks neither release a virtual core nor mutate scheduler
         // state. Bound cooperative handoff latency instead of taking the global
         // kernel/event locks and scanning threads on every indirect dispatch.
