@@ -1,14 +1,16 @@
 //! Private selected-draw shader output storage, never a guest buffer or root.
 use super::*;
+mod fragment;
 
 const SLOTS: usize = 12 * 64;
-pub(in crate::native::replay) const BYTES: u64 = 16 + SLOTS as u64 * 64;
+const VERTEX_BYTES: u64 = 16 + SLOTS as u64 * 64;
+pub(in crate::native::replay) const BYTES: u64 = VERTEX_BYTES + fragment::BYTES;
 const COOKIE: u32 = 0x56534331;
 
 pub(in crate::native::replay) struct Invocations {
     pub(in crate::native::replay) buffer: u64,
     pub(in crate::native::replay) address: u64,
-    pub(in crate::native::replay) spirv: Option<Arc<[u32]>>,
+    pub(in crate::native::replay) spirv: Option<(Arc<[u32]>, Arc<[u32]>)>,
 }
 
 impl Invocations {
@@ -18,7 +20,8 @@ impl Invocations {
             offset: 0,
             size: BYTES,
             write: true,
-            stages: vk::graphics::api::ShaderStageFlags::VERTEX,
+            stages: vk::graphics::api::ShaderStageFlags::VERTEX
+                | vk::graphics::api::ShaderStageFlags::FRAGMENT,
         }
     }
 
@@ -33,22 +36,23 @@ impl Invocations {
     pub(super) fn describe(&self, metadata: &mut String) -> Result<(), Error> {
         let spirv = self.spirv.as_ref().ok_or_else(|| {
             Error::FrameDump(
-                "selected vertex invocation buffer has no actual instrumented module".into(),
+                "selected shader invocation buffer has no actual instrumented module pair".into(),
             )
         })?;
         let _ = writeln!(
             metadata,
-            "glyph_vs_output_v1 buffer={} address={:#x} bytes={BYTES} actual_spirv_words={} binary_sidecar=glyph-vs-output-v1.spv header_words=4 slots={SLOTS} stride_words=16 slot=InstanceIndex*12+VertexIndex bound_vertex=12 bound_instance=64 cookie={COOKIE:#x} header0=out_of_range_invocations slot_words=invocation_count,completion_cookie,VertexIndex,InstanceIndex,clip_x,clip_y,clip_z,clip_w,loc0_w,loc1_w,loc8_x,loc8_y,flat14_x_raw,loc13_x,reserved,reserved; first invocation writes payload, normal shader outputs retained",
+            "glyph_vs_output_v1 buffer={} address={:#x} bytes={VERTEX_BYTES} total_private_bytes={BYTES} actual_spirv_words={} binary_sidecar=glyph-vs-output-v1.spv header_words=4 slots={SLOTS} stride_words=16 slot=InstanceIndex*12+VertexIndex bound_vertex=12 bound_instance=64 cookie={COOKIE:#x} header0=out_of_range_invocations slot_words=invocation_count,completion_cookie,VertexIndex,InstanceIndex,clip_x,clip_y,clip_z,clip_w,loc0_w,loc1_w,loc8_x,loc8_y,flat14_x_raw,loc13_x,reserved,reserved; first invocation writes payload, normal shader outputs retained",
             self.buffer,
             self.address,
-            spirv.len()
+            spirv.0.len()
         );
+        fragment::describe(metadata, self.address + VERTEX_BYTES, spirv.1.len());
         Ok(())
     }
 
     pub(super) fn evidence(
         &self,
-        bytes: Vec<u8>,
+        mut bytes: Vec<u8>,
         metadata: &mut String,
         physical: &mut Vec<(String, Vec<u8>)>,
     ) -> Result<(), Error> {
@@ -57,6 +61,7 @@ impl Invocations {
                 "vertex invocation ticket size changed".into(),
             ));
         }
+        let fragments = bytes.split_off(VERTEX_BYTES as usize);
         let words: Vec<_> = bytes
             .chunks_exact(4)
             .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
@@ -96,8 +101,13 @@ impl Invocations {
         let spirv = self.spirv.as_ref().ok_or(Error::Argument)?;
         physical.push((
             "glyph-vs-output-v1.spv".into(),
-            spirv.iter().flat_map(|w| w.to_le_bytes()).collect(),
+            spirv.0.iter().flat_map(|w| w.to_le_bytes()).collect(),
         ));
+        physical.push((
+            "glyph-fs-output-v1.spv".into(),
+            spirv.1.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        ));
+        fragment::evidence(fragments, metadata, physical)?;
         Ok(())
     }
 }
@@ -134,6 +144,11 @@ impl Executor {
         if !self.gpu.vertex_pipeline_stores_and_atomics_supported() {
             return Err(Error::FrameDump(
                 "selected vertex output capture requires vertexPipelineStoresAndAtomics".into(),
+            ));
+        }
+        if !self.gpu.fragment_stores_and_atomics_supported() {
+            return Err(Error::FrameDump(
+                "selected fragment output capture requires fragmentStoresAndAtomics".into(),
             ));
         }
         let buffer = self.id()?;

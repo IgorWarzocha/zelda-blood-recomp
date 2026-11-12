@@ -326,6 +326,7 @@ impl Executor {
             self.audit.bindings(&[], &images);
             self.audit_images(runtime, &images);
             timing.advance("draw-record");
+            let native_modes = (self.depth_minus_w, self.window_origin_upper);
             self.begin_visual_capture(
                 runtime,
                 &stages,
@@ -335,8 +336,8 @@ impl Executor {
                 invocations,
                 || {
                     format!(
-                        "guest_state={state:#x?}\nvertex_bindings={:#?}\nvertex_attributes={:#?}",
-                        vertices.bindings, vertices.attributes
+                        "actual_native_modes depth_minus_w={} window_origin_upper={}\nactual_native_fixed_state={fixed_state:#x?}\nguest_state={state:#x?}\nvertex_bindings={:#?}\nvertex_attributes={:#?}",
+                        native_modes.0, native_modes.1, vertices.bindings, vertices.attributes
                     )
                 },
             )?;
