@@ -313,6 +313,17 @@ impl Executor {
                 first_instance: draw.first_instance,
                 indirect,
             };
+            let audit = self.audit.begin(pipeline, || format!(
+                "op=native-draw sources={:02x?} programs={:?} primitive={} count={} instances={} first={} base_vertex={} first_instance={} index={:?} indirect={indirect:?} area={:?} guest_viewport={viewport:?} viewport={:?} scissor={scissor:?} color_word={:#x} blend_constants={:?} channel_mask={:#x} discard={} color_formats={:?} depth_format={:?} stencil_format={:?} color_views={:?} output_masks={masks:x?} sample_mask={:#x} alpha_to_coverage={} blend_words={:x?} depth_word={:#x} polygon_word={:#x}",
+                stages.iter().map(|stage| (stage.artifact.stage, stage.identity)).collect::<Vec<_>>(),
+                state.programs, draw.primitive, draw.count, draw.instances, draw.first, draw.base_vertex,
+                draw.first_instance, draw.index, targets.area, packet.viewport, state.color, state.blend_color,
+                state.channel_mask, state.discard, targets.color_formats, targets.depth_format, targets.stencil_format,
+                targets.colors.iter().map(|color| color.view).collect::<Vec<_>>(), state.sample_mask,
+                state.alpha_to_coverage, state.blend, state.depth, state.polygon
+            ));
+            self.audit.bindings(&[], &images);
+            self.audit_images(runtime, &images);
             timing.advance("draw-record");
             self.begin_visual_capture(runtime, &stages, &packet, || {
                 format!(
@@ -342,6 +353,7 @@ impl Executor {
                     .draw_native(&packet, &roots, &uses, fixed_state.as_ref())
                     .map_err(Error::Renderer)?;
             }
+            self.audit.phase(audit, "native-draw-record", true);
             timing.advance("ownership-fault-tickets");
             self.complete_visual_capture_operation(pipeline, &targets.written)?;
             self.producer_native_sources = stages
