@@ -63,6 +63,7 @@ pub(crate) enum Alu {
     },
     I2F {
         signed: bool,
+        toward_zero: bool,
     },
     IMnmx {
         signed: bool,

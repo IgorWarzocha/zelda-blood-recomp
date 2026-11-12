@@ -93,20 +93,27 @@ impl Gen {
                     converted
                 }
             }
-            Alu::I2F { signed } => {
+            Alu::I2F {
+                signed,
+                toward_zero,
+            } => {
                 let raw = self.operand(a, false)?;
-                let (ty, opcode) = if signed {
-                    (self.int_ty, 111)
+                let float = if !signed && toward_zero {
+                    self.unsigned_f32_toward_zero(raw)
                 } else {
-                    (self.uint_ty, 112)
+                    let (ty, opcode) = if signed {
+                        (self.int_ty, 111)
+                    } else {
+                        (self.uint_ty, 112)
+                    };
+                    let source = if signed {
+                        self.bitcast(self.int_ty, raw)
+                    } else {
+                        raw
+                    };
+                    let _ = ty;
+                    self.module.with_id(opcode, self.float_ty, &[source])
                 };
-                let source = if signed {
-                    self.bitcast(self.int_ty, raw)
-                } else {
-                    raw
-                };
-                let float = self.module.with_id(opcode, self.float_ty, &[source]);
-                let _ = ty;
                 self.bitcast(self.uint_ty, float)
             }
             Alu::IMnmx { signed, select } => self.imnmx(a, b, signed, select)?,
@@ -188,6 +195,42 @@ impl Gen {
             }
         };
         Ok(value)
+    }
+
+    /// Unsigned 32-bit to f32, round toward zero.
+    ///
+    /// `OpConvertUToF` rounds to nearest, so a value at or above 2^24 can
+    /// round away from zero (`0xffffffff` would become 2^32). Keep the top
+    /// 24 significant bits. `FindUMsb(0)` is undefined, so the index comes
+    /// from `source | 1`. A 24-bit magnitude times 2^shift, with shift in
+    /// 0..=8, is exact in f32.
+    fn unsigned_f32_toward_zero(&mut self, source: u32) -> u32 {
+        let one = self.uconst(1);
+        let twenty_three_u = self.uconst(23);
+        let width = self.uconst(24);
+        let probed = self.module.with_id(197, self.uint_ty, &[source, one]);
+        let msb_u = self.module.ext(self.uint_ty, self.glsl, 75, &[probed]);
+        let msb = self.bitcast(self.int_ty, msb_u);
+        let twenty_three = self.bitcast(self.int_ty, twenty_three_u);
+        let one_s = self.bitcast(self.int_ty, one);
+        let clamped = self
+            .module
+            .ext(self.int_ty, self.glsl, 42, &[msb, twenty_three]);
+        let shift = self
+            .module
+            .with_id(130, self.int_ty, &[clamped, twenty_three]);
+        let offset = self.bitcast(self.uint_ty, shift);
+        let retained = self
+            .module
+            .with_id(203, self.uint_ty, &[source, offset, width]);
+        let magnitude = self.module.with_id(112, self.float_ty, &[retained]);
+        let pow2 = self.module.with_id(196, self.int_ty, &[one_s, shift]);
+        let scale = self.module.with_id(111, self.float_ty, &[pow2]);
+        let truncated = self.module.fmul(self.float_ty, magnitude, scale);
+        let exact = self.module.with_id(112, self.float_ty, &[source]);
+        let wide = self.module.with_id(173, self.bool_ty, &[msb, twenty_three]);
+        self.module
+            .with_id(169, self.float_ty, &[wide, truncated, exact])
     }
 
     pub(super) fn compare(

@@ -35,7 +35,7 @@ in `vendor/ryujinx/LICENSE.txt` and the component sources.
 
 `tools/xlate/Program.cs` and its project were adapted from MacNativeGames by
 DKB Recomp. The MIT licence, Copyright 2026 jhaizhou, is in
-`tools/xlate/LICENSE`. The 36 translator patches are retained as build inputs.
+`tools/xlate/LICENSE`. The 48 translator patches are retained as build inputs.
 They are applied only to the copy under the build output directory.
 
 No game code, shader dump or proprietary game asset is part of this bundle.

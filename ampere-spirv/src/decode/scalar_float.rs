@@ -117,10 +117,16 @@ pub(super) fn setp(word: Word, floating: bool, guard: Guard, mode: Error) -> Res
 }
 
 pub(super) fn i2f(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
+    let signed = word.bits(74, 1) != 0;
+    // I2FP.F32.U32 forwards bits 78-79 as RN/RM/RP/RZ. Bit 74 selects S32.
+    // Byte and half forms (0x306/0xd06) do not use this rounding field.
+    let toward_zero =
+        !signed && matches!(word.opcode(), 0x245 | 0xa45 | 0xc45) && word.bits(78, 2) == 3;
     Ok(Inst::Alu {
         dest: Dest::Reg(word.bits(16, 8) as u8),
         op: Alu::I2F {
-            signed: word.bits(74, 1) != 0,
+            signed,
+            toward_zero,
         },
         a: if word.opcode() == 0xd06 {
             reg_or_ur(word, 32, true)
