@@ -1,0 +1,3 @@
+- Keep source examinations, retained-request examinations and installed driver pipelines as separate units. An open driver stream has a growing received count, not an overall progress denominator.
+- All producers share one render throttle and persistent model. Pump the window on callbacks and timed waits, including waits that return no compiled job.
+- This host screen is not a guest frame or gameplay acceptance. Optimizer statistics come from `shader::native::optimizer_progress`, never inferred from source or pipeline counts.
