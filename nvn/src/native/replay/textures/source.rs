@@ -3,7 +3,10 @@
 use super::*;
 use crate::native::virtual_pool::Span;
 use std::sync::atomic::{AtomicBool, Ordering};
+mod captures;
+pub(in crate::native::replay::textures) use captures::Captures;
 
+#[derive(Clone)]
 pub(super) struct Proof {
     backing: Span,
     gpu_version: u64,
@@ -13,6 +16,91 @@ pub(super) struct Proof {
 }
 
 impl Proof {
+    fn unchanged(
+        &self,
+        runtime: &Runtime,
+        backing: Span,
+        gpu_version: u64,
+        observation: &mut ::memory::CpuWriteObservation,
+    ) -> Result<bool, Error> {
+        let old = self.backing;
+        if (
+            old.serial,
+            old.offset,
+            old.size,
+            old.storage_size,
+            old.cpu_address,
+        ) != (
+            backing.serial,
+            backing.offset,
+            backing.size,
+            backing.storage_size,
+            backing.cpu_address,
+        ) || self.gpu_version != gpu_version
+        {
+            return Ok(false);
+        }
+        match (backing.cpu_address, &self.stamp) {
+            (None, None) => Ok(true),
+            (Some(address), Some(stamp)) => runtime
+                .memory
+                .lock()
+                .map_err(|_| Error::Argument)?
+                .cpu_write_unchanged_observed(stamp, observation)
+                .map_err(|error| {
+                    Error::Memory {
+                        address,
+                        size: backing.size as usize,
+                    }
+                    .context(format!("texture CPU source watch: {error:?}"))
+                }),
+            _ => Ok(false),
+        }
+    }
+
+    fn observe(
+        runtime: &Runtime,
+        backing: Span,
+        gpu_version: u64,
+        observation: &mut ::memory::CpuWriteObservation,
+    ) -> Result<Option<Self>, Error> {
+        let stamp = if let Some(address) = backing.cpu_address {
+            let stamp = runtime
+                .memory
+                .lock()
+                .map_err(|_| Error::Argument)?
+                .cpu_write_stamp_observed(
+                    ::memory::GuestAddr::new(address),
+                    backing.size,
+                    observation,
+                )
+                .map_err(|error| {
+                    Error::Memory {
+                        address,
+                        size: backing.size as usize,
+                    }
+                    .context(format!("texture CPU source stamp: {error:?}"))
+                })?;
+            if stamp.is_none() {
+                static REPORTED: AtomicBool = AtomicBool::new(false);
+                if !REPORTED.swap(true, Ordering::Relaxed) {
+                    eprintln!(
+                        "nvn: texture source eager fallback: native CPU write coverage unavailable"
+                    );
+                }
+                return Ok(None);
+            }
+            stamp
+        } else {
+            None
+        };
+        Ok(Some(Self {
+            backing,
+            gpu_version,
+            stamp,
+        }))
+    }
+
     pub(super) fn published(
         backing: Span,
         gpu_version: u64,
@@ -34,6 +122,7 @@ impl Proof {
 pub(super) struct Prepared {
     pub(super) reuse: bool,
     pub(super) proof: Option<Proof>,
+    pub(super) bytes: Option<std::sync::Arc<Vec<u8>>>,
 }
 
 impl Executor {
@@ -69,41 +158,12 @@ impl Executor {
         }
         self.sync_source_observation(runtime);
         let proof = self.textures[&serial].source.as_ref().unwrap();
-        let old = proof.backing;
-        if (
-            old.serial,
-            old.offset,
-            old.size,
-            old.storage_size,
-            old.cpu_address,
-        ) != (
-            backing.serial,
-            backing.offset,
-            backing.size,
-            backing.storage_size,
-            backing.cpu_address,
-        ) || proof.gpu_version
-            != runtime.texture_source_version(backing.serial, backing.offset, backing.size)?
-        {
-            return Ok(false);
-        }
-        let length = usize::try_from(size).map_err(|_| Error::Argument)?;
-        match (backing.cpu_address, &proof.stamp) {
-            (None, None) => Ok(true),
-            (Some(address), Some(stamp)) => runtime
-                .memory
-                .lock()
-                .map_err(|_| Error::Argument)?
-                .cpu_write_unchanged_observed(stamp, &mut self.source_observation)
-                .map_err(|error| {
-                    Error::Memory {
-                        address,
-                        size: length,
-                    }
-                    .context(format!("texture CPU source watch: {error:?}"))
-                }),
-            _ => Ok(false),
-        }
+        proof.unchanged(
+            runtime,
+            *backing,
+            runtime.texture_source_version(backing.serial, backing.offset, backing.size)?,
+            &mut self.source_observation,
+        )
     }
 
     pub(in crate::native) fn begin_source_observation(&mut self, runtime: &Runtime) {
@@ -130,87 +190,42 @@ impl Executor {
             .get_mut(&serial)
             .and_then(|texture| texture.source.take());
         let [backing] = spans.as_slice() else {
-            return Ok(Prepared::default());
+            let bytes = std::sync::Arc::new(runtime.gpu_read(texture.storage, size as usize)?);
+            return Ok(Prepared {
+                reuse: false,
+                proof: None,
+                bytes: Some(bytes),
+            });
         };
-        let address = backing.cpu_address.unwrap_or(texture.storage);
-        let length = usize::try_from(size).map_err(|_| Error::Argument)?;
         let gpu_version =
             runtime.texture_source_version(backing.serial, backing.offset, backing.size)?;
-        let mut memory = if backing.cpu_address.is_some() {
-            Some(runtime.memory.lock().map_err(|_| Error::Memory {
-                address,
-                size: length,
-            })?)
-        } else {
-            None
-        };
-        if let Some(previous) = previous {
-            let old = previous.backing;
-            // Description/geometry are immutable for this texture serial. The
-            // exact current physical span additionally proves remap/lifetime.
-            if old.serial == backing.serial
-                && old.offset == backing.offset
-                && old.size == backing.size
-                && old.storage_size == backing.storage_size
-                && old.cpu_address == backing.cpu_address
-                && previous.gpu_version == gpu_version
-                && match (&mut memory, &previous.stamp) {
-                    (None, None) => true,
-                    (Some(memory), Some(stamp)) => memory
-                        .cpu_write_unchanged_observed(stamp, &mut self.source_observation)
-                        .map_err(|error| {
-                            Error::Memory {
-                                address,
-                                size: length,
-                            }
-                            .context(format!("texture CPU source watch: {error:?}"))
-                        })?,
-                    _ => false,
-                }
-            {
-                return Ok(Prepared {
-                    reuse: true,
-                    proof: Some(previous),
-                });
-            }
+        if let Some(previous) = &previous
+            && previous.unchanged(runtime, *backing, gpu_version, &mut self.source_observation)?
+        {
+            return Ok(Prepared {
+                reuse: true,
+                proof: Some(previous.clone()),
+                bytes: None,
+            });
         }
-        // Capture BEFORE the source read/upload. Tracked stores stay visible
-        // in this period; native writes are harvested at publication/acquire
-        // boundaries, not a promise about unsynchronised concurrent stores.
-        let stamp = if let Some(memory) = &mut memory {
-            let stamp = memory
-                .cpu_write_stamp_observed(
-                    ::memory::GuestAddr::new(address),
-                    size,
-                    &mut self.source_observation,
-                )
-                .map_err(|error| {
-                    Error::Memory {
-                        address,
-                        size: length,
-                    }
-                    .context(format!("texture CPU source stamp: {error:?}"))
-                })?;
-            let Some(stamp) = stamp else {
-                static REPORTED: AtomicBool = AtomicBool::new(false);
-                if !REPORTED.swap(true, Ordering::Relaxed) {
-                    eprintln!(
-                        "nvn: texture source eager fallback: native CPU write coverage unavailable"
-                    );
-                }
-                return Ok(Prepared::default());
-            };
-            Some(stamp)
+        self.texture_cache
+            .captures
+            .proof_miss(previous.as_ref(), *backing, gpu_version);
+        let baseline = if let Some(texture) = self.textures.get(&serial) {
+            texture
+                .shadow
+                .lock()
+                .map_err(|_| Error::Argument)?
+                .bytes
+                .clone()
         } else {
-            None
+            Default::default()
         };
+        let snapshot = self.capture_texture_source(runtime, texture.storage, size, baseline)?;
         Ok(Prepared {
             reuse: false,
-            proof: Some(Proof {
-                backing: *backing,
-                gpu_version,
-                stamp,
-            }),
+            proof: snapshot.proof,
+            bytes: Some(snapshot.bytes),
         })
     }
 }

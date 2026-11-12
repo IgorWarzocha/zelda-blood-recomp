@@ -1,0 +1,177 @@
+//! One immutable canonical capture per physical source, shared by TIC views.
+//! Weak metadata never pins payloads after canonical-shadow reclamation.
+use super::*;
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+
+#[derive(Eq, Hash, PartialEq)]
+struct Key(u64, u64, u64, u64, Option<u64>);
+impl From<Span> for Key {
+    fn from(s: Span) -> Self {
+        Self(s.serial, s.offset, s.size, s.storage_size, s.cpu_address)
+    }
+}
+
+#[derive(Clone)]
+struct Entry {
+    proof: Proof,
+    bytes: Weak<Vec<u8>>,
+}
+
+#[derive(Default)]
+pub(in crate::native::replay::textures) struct Captures {
+    entries: HashMap<Key, Entry>,
+    uses: u64,
+    reused: u64,
+    reads: u64,
+    read_bytes: u64,
+    equal_refreshes: u64,
+    proof_missing: u64,
+    proof_mapping: u64,
+    proof_gpu: u64,
+    proof_cpu: u64,
+    upload_checks: u64,
+    upload_skips: u64,
+}
+
+pub(in crate::native::replay::textures) struct Snapshot {
+    pub(in crate::native::replay::textures) proof: Option<Proof>,
+    pub(in crate::native::replay::textures) bytes: Arc<Vec<u8>>,
+}
+
+impl Captures {
+    pub(super) fn proof_miss(&mut self, previous: Option<&Proof>, backing: Span, version: u64) {
+        match previous {
+            None => self.proof_missing += 1,
+            Some(old) if Key::from(old.backing) != Key::from(backing) => self.proof_mapping += 1,
+            Some(old) if old.gpu_version != version => self.proof_gpu += 1,
+            Some(_) => self.proof_cpu += 1,
+        }
+    }
+    pub(in crate::native::replay::textures) fn upload(&mut self, skipped: bool) {
+        self.upload_checks += 1;
+        self.upload_skips += u64::from(skipped);
+        if self.upload_checks.is_power_of_two() {
+            eprintln!(
+                "nvn: texture source upload_checks={} generation_identity_skips={}; changed sources retain ordinary uploads",
+                self.upload_checks, self.upload_skips
+            );
+        }
+    }
+    fn record(&mut self, reused: bool, bytes: u64, equal: bool) {
+        self.uses += 1;
+        self.reused += u64::from(reused);
+        self.reads += u64::from(!reused);
+        self.read_bytes += if reused { 0 } else { bytes };
+        self.equal_refreshes += u64::from(equal);
+        if self.uses.is_power_of_two() {
+            eprintln!(
+                "nvn: EXPERIMENT immutable texture captures uses={} reused={} reads={} read_bytes={} equal_refreshes={} entries={} local_proof_misses=[missing:{},mapping:{},gpu:{},cpu:{}]; physical/CPU/GPU proofs retained, weak payload ownership, changed sources still uploaded",
+                self.uses,
+                self.reused,
+                self.reads,
+                self.read_bytes,
+                self.equal_refreshes,
+                self.entries.len(),
+                self.proof_missing,
+                self.proof_mapping,
+                self.proof_gpu,
+                self.proof_cpu
+            );
+        }
+    }
+}
+
+impl Executor {
+    pub(in crate::native::replay::textures) fn capture_texture_source(
+        &mut self,
+        runtime: &Runtime,
+        address: u64,
+        size: u64,
+        baseline: Arc<Vec<u8>>,
+    ) -> Result<Snapshot, Error> {
+        self.sync_source_observation(runtime);
+        let length = usize::try_from(size).map_err(|_| Error::Argument)?;
+        let spans = runtime.gpu_spans(address, size)?;
+        runtime.counter_span_dependency(&spans)?;
+        let [backing] = spans.as_slice() else {
+            return Ok(Snapshot {
+                proof: None,
+                bytes: Arc::new(runtime.gpu_read(address, length)?),
+            });
+        };
+        let version =
+            runtime.texture_source_version(backing.serial, backing.offset, backing.size)?;
+        let key = Key::from(*backing);
+        let previous = self.texture_cache.captures.entries.get(&key).cloned();
+        if let Some(previous) = &previous
+            && previous
+                .proof
+                .unchanged(runtime, *backing, version, &mut self.source_observation)?
+            && let Some(bytes) = previous.bytes.upgrade()
+        {
+            self.texture_cache.captures.record(true, size, false);
+            return Ok(Snapshot {
+                proof: Some(previous.proof.clone()),
+                bytes,
+            });
+        }
+        let proof = Proof::observe(runtime, *backing, version, &mut self.source_observation)?;
+        let bytes = runtime.gpu_read(address, length)?;
+        // The shared identity may justify other views, not just this upload.
+        // Validate a fresh observation after the actual read before publishing
+        // it; a cached first-touch token cannot close this capture interval.
+        if let Some(proof) = &proof {
+            let stable = match &proof.stamp {
+                Some(stamp) => runtime
+                    .memory
+                    .lock()
+                    .map_err(|_| Error::Argument)?
+                    .cpu_write_unchanged(stamp)
+                    .map_err(|_| Error::Argument)?,
+                None => true,
+            };
+            if !stable
+                || runtime.texture_source_version(backing.serial, backing.offset, backing.size)?
+                    != version
+            {
+                return Err(Error::ConcurrentWrite {
+                    address,
+                    size: length,
+                });
+            }
+        }
+        // Equal-value/ABA writes are not CPU ownership proofs. A fresh exact
+        // read can nevertheless prove identical image contents, once for all
+        // views, while retaining the NEW write proof for this capture.
+        let old = previous.and_then(|entry| entry.bytes.upgrade());
+        let (bytes, equal) = if let Some(old) = old.filter(|old| old.as_slice() == bytes.as_slice())
+        {
+            (old, true)
+        } else if baseline.as_slice() == bytes.as_slice() {
+            (baseline, true)
+        } else {
+            (Arc::new(bytes), false)
+        };
+        if let Some(proof) = &proof {
+            let captures = &mut self.texture_cache.captures;
+            if captures.entries.len() >= 4096 {
+                captures
+                    .entries
+                    .retain(|_, entry| entry.bytes.strong_count() != 0);
+            }
+            if captures.entries.len() >= 4096 {
+                captures.entries.clear();
+            }
+            captures.entries.insert(
+                key,
+                Entry {
+                    proof: proof.clone(),
+                    bytes: Arc::downgrade(&bytes),
+                },
+            );
+        }
+        self.texture_cache.captures.record(false, size, equal);
+        Ok(Snapshot { proof, bytes })
+    }
+}

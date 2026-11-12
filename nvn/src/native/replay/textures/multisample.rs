@@ -187,7 +187,7 @@ impl Executor {
         description: layout::TexDesc,
         allocation: layout::Layout,
         info: layout::FormatInfo,
-        source: Vec<u8>,
+        source: std::sync::Arc<Vec<u8>>,
     ) -> Result<(), Error> {
         if description.level_count() != 1 || info.block.width != 1 || info.block.height != 1 {
             return Err(Error::Unsupported(
@@ -253,7 +253,11 @@ impl Executor {
             self.texture_cache.canonical_bytes -= texture.canonical_bytes;
             texture.canonical_bytes = source.len() as u64;
             self.texture_cache.canonical_bytes += texture.canonical_bytes;
-            texture.shadow.lock().map_err(|_| Error::Argument)?.bytes = source;
+            texture
+                .shadow
+                .lock()
+                .map_err(|_| Error::Argument)?
+                .replace(source, texture.image_generation);
             Ok(())
         })();
         if !result

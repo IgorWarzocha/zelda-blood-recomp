@@ -322,7 +322,10 @@ impl Executor {
         self.texture_cache.canonical_bytes -= texture.canonical_bytes;
         texture.canonical_bytes = clear.baseline.len() as u64;
         self.texture_cache.canonical_bytes += texture.canonical_bytes;
-        texture.shadow.lock().map_err(|_| Error::Argument)?.bytes = clear.baseline;
+        texture.shadow.lock().map_err(|_| Error::Argument)?.replace(
+            std::sync::Arc::new(clear.baseline),
+            texture.image_generation,
+        );
         texture.source = None;
         texture.resident = Some(Resident {
             backing: clear.backing,

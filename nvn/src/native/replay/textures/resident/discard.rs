@@ -122,8 +122,7 @@ impl Executor {
                     .shadow
                     .lock()
                     .map_err(|_| Error::Argument)?
-                    .bytes
-                    .clear();
+                    .replace(Default::default(), 0);
                 self.texture_cache.canonical_bytes -= texture.canonical_bytes;
                 texture.canonical_bytes = 0;
             }

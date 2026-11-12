@@ -29,6 +29,7 @@ impl RecordedImageWriteback {
             shadow: self.shadow,
             progress: self.progress,
             generation: self.generation,
+            image_generation: self.image_generation,
             written_ranges: self.written_ranges,
             description: self.description,
             info: self.info,
@@ -78,7 +79,7 @@ impl ImageWriteback {
             self.progress.validate(self.generation)?;
             state.bytes.clone()
         };
-        let mut storage = expected.clone();
+        let mut storage = expected.as_ref().clone();
         let ticket = match &self.ticket {
             Ticket::Samples(ticket) => {
                 ticket
@@ -245,10 +246,15 @@ impl ImageWriteback {
         self.publish(runtime, &expected, storage)
     }
 
-    fn publish(&self, runtime: &Runtime, expected: &[u8], storage: Vec<u8>) -> Result<(), Error> {
+    fn publish(
+        &self,
+        runtime: &Runtime,
+        expected: &std::sync::Arc<Vec<u8>>,
+        storage: Vec<u8>,
+    ) -> Result<(), Error> {
         let mut state = self.shadow.lock().map_err(|_| Error::Argument)?;
         self.progress.validate(self.generation)?;
-        if state.bytes.as_slice() != expected {
+        if !std::sync::Arc::ptr_eq(&state.bytes, expected) {
             return Err(Error::Argument);
         }
         runtime.gpu_write_ranges_if_unchanged(
@@ -257,7 +263,7 @@ impl ImageWriteback {
             &storage,
             &self.written_ranges,
         )?;
-        state.bytes = storage;
+        state.replace(std::sync::Arc::new(storage), self.image_generation);
         // Keep the GPU image baseline, not independent CPU bytes. Otherwise a
         // later pending GPU subresource write could absorb a genuine conflict.
         self.progress.finish(self.generation)

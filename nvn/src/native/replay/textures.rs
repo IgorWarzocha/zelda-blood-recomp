@@ -28,6 +28,17 @@ pub(super) struct Texture {
     pub(super) views: HashMap<Vec<u8>, u64>,
     resident: Option<resident::Resident>,
     source: Option<source::Proof>,
+    image_generation: u64,
+}
+
+impl Texture {
+    fn next_image_generation(&mut self) -> Result<u64, Error> {
+        self.image_generation = self
+            .image_generation
+            .checked_add(1)
+            .ok_or(Error::Argument)?;
+        Ok(self.image_generation)
+    }
 }
 
 impl Executor {
@@ -184,7 +195,7 @@ impl Executor {
                 self.materialize_buffer_address(runtime, texture.storage, geometry.size)?;
             }
             timing.advance("source-proof");
-            let source = if resident_dirty {
+            let mut source = if resident_dirty {
                 source::Prepared::default()
             } else {
                 self.prepare_texture_source(runtime, serial, geometry.size)?
@@ -193,10 +204,7 @@ impl Executor {
             let bytes = if resident_dirty || source.reuse {
                 None
             } else {
-                Some(runtime.gpu_read(
-                    texture.storage,
-                    usize::try_from(geometry.size).map_err(|_| Error::Argument)?,
-                )?)
+                Some(source.bytes.take().ok_or(Error::Argument)?)
             };
             timing.advance("image-allocation");
             if !self.textures.contains_key(&serial) {
@@ -247,6 +255,7 @@ impl Executor {
                         views: HashMap::new(),
                         resident: None,
                         source: None,
+                        image_generation: 0,
                     },
                 );
             }
@@ -257,10 +266,14 @@ impl Executor {
             }
             if !overwrite && (storage || attachment) && self.textures[&serial].canonical_bytes == 0
             {
-                let bytes = runtime.gpu_read(
-                    texture.storage,
-                    usize::try_from(geometry.size).map_err(|_| Error::Argument)?,
-                )?;
+                let bytes = self
+                    .capture_texture_source(
+                        runtime,
+                        texture.storage,
+                        geometry.size,
+                        Default::default(),
+                    )?
+                    .bytes;
                 if let Some(stamp) = source.proof.as_ref().and_then(|proof| proof.stamp.as_ref()) {
                     // Reusing a GPU image does not permit a fresh CPU baseline to
                     // acknowledge stores that raced the snapshot read. A new
@@ -281,7 +294,11 @@ impl Executor {
                 let native = self.textures.get_mut(&serial).unwrap();
                 native.canonical_bytes = bytes.len() as u64;
                 self.texture_cache.canonical_bytes += native.canonical_bytes;
-                native.shadow.lock().map_err(|_| Error::Argument)?.bytes = bytes;
+                native
+                    .shadow
+                    .lock()
+                    .map_err(|_| Error::Argument)?
+                    .replace(bytes, native.image_generation);
             }
             // Retain only the proof captured before a successful source upload (or
             // the unchanged proof that justified reusing that exact image).

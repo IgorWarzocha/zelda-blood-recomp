@@ -65,6 +65,7 @@ impl Executor {
         runtime.record_image_producer(&spans, self.producer_fact(runtime), writes)?;
         self.promote_volume_owner(runtime, serial)?;
         if let Some(texture) = self.textures.get_mut(&serial) {
+            texture.next_image_generation()?;
             texture.source = None;
         }
         if let Some(resident) = self
@@ -153,6 +154,7 @@ impl Executor {
         timing.advance("record-gpu-copy");
         let gpu = self.textures.get(&serial).ok_or(Error::Object(serial))?;
         let gpu_id = gpu.id;
+        let image_generation = gpu.image_generation;
         let shadow = gpu.shadow.clone();
         let progress = gpu.progress.clone();
         let aspects = if info.depth && info.stencil {
@@ -217,6 +219,7 @@ impl Executor {
             shadow,
             progress,
             generation,
+            image_generation,
             written_ranges,
             description,
             info,

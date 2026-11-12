@@ -28,7 +28,7 @@ impl Executor {
         extent: v::Extent3D,
         info: layout::FormatInfo,
         astc: bool,
-        bytes: Vec<u8>,
+        bytes: std::sync::Arc<Vec<u8>>,
     ) -> Result<(), Error> {
         let shadow = self.textures[&serial].shadow.clone();
         if self.textures[&serial].progress.pending() {
@@ -36,12 +36,24 @@ impl Executor {
                 "source upload overtook image canonical completion".into(),
             ));
         }
-        if shadow.lock().map_err(|_| Error::Argument)?.bytes == bytes {
-            return Ok(());
+        {
+            let mut canonical = shadow.lock().map_err(|_| Error::Argument)?;
+            if canonical.image_generation == self.textures[&serial].image_generation
+                && canonical.same_capture(&bytes)
+            {
+                self.texture_cache.captures.upload(true);
+                return Ok(());
+            }
         }
+        self.texture_cache.captures.upload(false);
         if bytes.len() as u64 != geometry.size {
             return Err(Error::Argument);
         }
+        let image_generation = self
+            .textures
+            .get_mut(&serial)
+            .unwrap()
+            .next_image_generation()?;
         if desc.samples > 1 {
             return self.upload_multisample_storage(serial, id, desc, geometry, info, bytes);
         }
@@ -52,7 +64,10 @@ impl Executor {
             self.texture_cache.canonical_bytes -= native.canonical_bytes;
             native.canonical_bytes = bytes.len() as u64;
             self.texture_cache.canonical_bytes += native.canonical_bytes;
-            shadow.lock().map_err(|_| Error::Argument)?.bytes = bytes;
+            shadow
+                .lock()
+                .map_err(|_| Error::Argument)?
+                .replace(bytes, image_generation);
             return Ok(());
         }
         let result = (|| {
@@ -81,7 +96,9 @@ impl Executor {
                 for level in 0..desc.level_count() {
                     let geometry =
                         layout::level_geometry(&desc, level, layer).map_err(texture_error)?;
-                    if canonical.bytes.len() == bytes.len() {
+                    if canonical.image_generation.checked_add(1) == Some(image_generation)
+                        && canonical.bytes.len() == bytes.len()
+                    {
                         // A source epoch covers the allocation, not a mip or
                         // layer. Compare the exact tiled texel ranges so a
                         // changed neighbour (or padding) does not detile and
@@ -213,7 +230,7 @@ impl Executor {
             self.texture_cache.canonical_bytes -= native.canonical_bytes;
             native.canonical_bytes = bytes.len() as u64;
             self.texture_cache.canonical_bytes += native.canonical_bytes;
-            canonical.bytes = bytes;
+            canonical.replace(bytes, image_generation);
             Ok(())
         })();
         result

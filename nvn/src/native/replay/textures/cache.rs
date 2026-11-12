@@ -10,6 +10,7 @@ const RESIDENT_GROWTH: u64 = 256 * 1024 * 1024;
 
 #[derive(Default)]
 pub(in crate::native::replay) struct TextureCache {
+    pub(in crate::native::replay::textures) captures: source::Captures,
     pub(in crate::native::replay) inactive: index::Index,
     pub(in crate::native::replay::textures) upload: super::upload::workspace::Workspace,
     pub(in crate::native::replay) clock: u64,
@@ -206,8 +207,12 @@ impl Executor {
                     ));
                 }
                 let texture = self.textures.get_mut(&serial).unwrap();
-                let bytes =
-                    std::mem::take(&mut texture.shadow.lock().map_err(|_| Error::Argument)?.bytes);
+                let bytes = {
+                    let mut canonical = texture.shadow.lock().map_err(|_| Error::Argument)?;
+                    let bytes = canonical.bytes.clone();
+                    canonical.replace(Default::default(), 0);
+                    bytes
+                };
                 self.texture_cache.canonical_bytes -= texture.canonical_bytes;
                 texture.canonical_bytes = 0;
                 drop(bytes);

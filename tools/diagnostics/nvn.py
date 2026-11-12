@@ -18,6 +18,7 @@ def _evidence(out):
     last_sequence = None
     ledger_status = None
     fault_header = None
+    source_counters = {}
     # Incident contexts are escaped multi-megabyte physical lines. Scan bounded
     # chunks without loading/dumping that line or losing its nested source IDs.
     with path.open(errors="replace") as source:
@@ -67,6 +68,9 @@ def _evidence(out):
                     minimum_budget = latest_budget if minimum_budget is None else min(minimum_budget, latest_budget)
                     budget_changes += 1
                     budget_line = number
+            for counter in ("immutable texture captures", "texture source upload_checks"):
+                if counter in prefix:
+                    source_counters[counter] = (number, prefix.strip()[:1024])
     result = []
     if heap_line:
         result.append(f"game.err:{heap_line}: runtime idle-heap growth reclamation attempts={heap_attempts}, returned={heap_bytes / 1048576:.1f}MiB; live owners retained, not total-memory acceptance")
@@ -77,6 +81,7 @@ def _evidence(out):
         result.append(f"game.err:{ledger_line}: pending source ledger status={ledger_status or 'incomplete/unknown'}; first/latest stage candidates={selected}; NOT identified hang culprits; inspect full raw ledger")
     if fault_header:
         result.append(f"game.err:{fault_header[0]}: {fault_header[1]}; first failed verdict alone is not a hang diagnosis")
+    result.extend(f"game.err:{line}: {text}" for line, text in source_counters.values())
     return result
 
 

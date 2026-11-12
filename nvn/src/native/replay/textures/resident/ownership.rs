@@ -124,17 +124,16 @@ impl Executor {
         timing.advance("pending-coverage");
         let coverage = self.texture_write_coverage(runtime, serial, &pending_writes)?;
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let baseline = shadow.lock().map_err(|_| Error::Argument)?;
+        let mut baseline = shadow.lock().map_err(|_| Error::Argument)?;
         timing.advance("canonical-read");
-        let current = runtime.gpu_read(
-            texture.storage,
-            usize::try_from(size).map_err(|_| Error::Argument)?,
-        )?;
+        let current = self
+            .capture_texture_source(runtime, texture.storage, size, baseline.bytes.clone())?
+            .bytes;
         timing.advance("conflict-detection");
         if current.len() != baseline.bytes.len() {
             return Err(Error::Argument);
         }
-        let changed = current != baseline.bytes;
+        let changed = !baseline.same_capture(&current);
         if changed && self.same_texture_texels(serial, texture.desc, &baseline.bytes, &current)? {
             // A later alias may have written bytes that are padding in this
             // image. They are independent canonical bytes, not new image
@@ -256,10 +255,12 @@ impl Executor {
             // the former can promote this already-native image to source reuse.
             let mut proof =
                 source::Proof::published(resident.backing, version, resident.cpu_stamp.clone());
-            let current = runtime.gpu_read(
-                texture.storage,
-                usize::try_from(resident.backing.size).map_err(|_| Error::Argument)?,
-            )?;
+            let size = resident.backing.size;
+            let shadow = self.textures[&serial].shadow.clone();
+            let mut baseline = shadow.lock().map_err(|_| Error::Argument)?;
+            let current = self
+                .capture_texture_source(runtime, texture.storage, size, baseline.bytes.clone())?
+                .bytes;
             let unchanged = match proof.as_ref().and_then(|p| p.stamp.as_ref()) {
                 Some(stamp) => runtime
                     .memory
@@ -269,18 +270,15 @@ impl Executor {
                     .map_err(|_| Error::Argument)?,
                 None => true,
             };
-            if current
-                != self.textures[&serial]
-                    .shadow
-                    .lock()
-                    .map_err(|_| Error::Argument)?
-                    .bytes
+            if !baseline.same_capture(&current)
+                || baseline.image_generation != self.textures[&serial].image_generation
                 || !unchanged
             {
                 // No pending GPU write needs this baseline. Keep the image
                 // allocation but require a real source upload on its next use.
                 proof = None;
             }
+            drop(baseline);
             runtime.track_resident_texture(serial, None)?;
             let texture = self.textures.get_mut(&serial).unwrap();
             texture.resident = None;
