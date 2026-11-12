@@ -10,6 +10,7 @@ impl Gen {
         image: &Declaration,
         sampler: &SamplerBinding,
         element: u32,
+        gradients: &mut Option<(u32, u32)>,
     ) {
         // Cube addressing is face selection, not S/T/R sampler wrapping.
         let dimensions = match image.binding.shape {
@@ -42,6 +43,13 @@ impl Gen {
             // LOD derivatives must come from the original guest coordinates.
             // Border filtering remains in the host sampler after this transform.
             if has_mirror {
+                if let Some((dx, dy)) = gradients {
+                    let zero = self.fconst(0f32.to_bits());
+                    let negative = self.module.with_id(184, self.bool_ty, &[*coordinate, zero]);
+                    let reflect = self.module.with_id(167, self.bool_ty, &[mirror, negative]);
+                    *dx = self.native_reflect_gradient(*dx, dimensions, axis, reflect);
+                    *dy = self.native_reflect_gradient(*dy, dimensions, axis, reflect);
+                }
                 let absolute = self.module.ext(self.float_ty, self.glsl, 4, &[*coordinate]);
                 *coordinate =
                     self.module
@@ -57,6 +65,32 @@ impl Gen {
                     self.module
                         .with_id(169, self.float_ty, &[clamp, bounded, *coordinate]);
             }
+        }
+    }
+
+    fn native_reflect_gradient(
+        &mut self,
+        gradient: u32,
+        dimensions: usize,
+        axis: usize,
+        reflect: u32,
+    ) -> u32 {
+        let component = if dimensions == 1 {
+            gradient
+        } else {
+            self.module
+                .with_id(81, self.float_ty, &[gradient, axis as u32])
+        };
+        let negative = self.module.with_id(127, self.float_ty, &[component]);
+        let component = self
+            .module
+            .with_id(169, self.float_ty, &[reflect, negative, component]);
+        if dimensions == 1 {
+            component
+        } else {
+            let ty = self.module.type_vector(self.float_ty, dimensions as u32);
+            self.module
+                .with_id(82, ty, &[component, gradient, axis as u32])
         }
     }
 
@@ -103,8 +137,6 @@ impl Gen {
             let layer = self.module.with_id(199, self.uint_ty, &[packed, mask]);
             values.push(self.module.with_id(112, self.float_ty, &[layer]));
         }
-        self.native_sampler_coordinates(&mut values, image, sampler, sampler_element);
-        let coordinate = self.native_float_coordinate(&values);
         let x = [
             self.native_float_register(b),
             self.native_float_register(b + 1),
@@ -115,6 +147,16 @@ impl Gen {
         ];
         let dx = self.native_float_coordinate(&x);
         let dy = self.native_float_coordinate(&y);
+        let mut gradients = Some((dx, dy));
+        self.native_sampler_coordinates(
+            &mut values,
+            image,
+            sampler,
+            sampler_element,
+            &mut gradients,
+        );
+        let (dx, dy) = gradients.unwrap();
+        let coordinate = self.native_float_coordinate(&values);
         let ty = self.module.type_vector(image.scalar, 4);
         let result = self
             .module
@@ -207,7 +249,13 @@ impl Gen {
                 layer,
             ];
         }
-        self.native_sampler_coordinates(&mut coordinate, image, sampler, sampler_element);
+        self.native_sampler_coordinates(
+            &mut coordinate,
+            image,
+            sampler,
+            sampler_element,
+            &mut None,
+        );
         let coordinate = self.native_float_coordinate(&coordinate);
         let component = self.uconst(word.bits(87, 2));
         let reference = if depth {

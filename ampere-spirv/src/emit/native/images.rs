@@ -773,7 +773,7 @@ impl Gen {
         operands: &crate::texture::Operands,
         image: &Declaration,
         sampled: u32,
-        gradients: Option<(u32, u32)>,
+        mut gradients: Option<(u32, u32)>,
         sampler: &SamplerBinding,
         sampler_element: u32,
     ) -> Result<(), Error> {
@@ -792,7 +792,13 @@ impl Gen {
             coordinates.remove(0);
             coordinates.push(layer);
         }
-        self.native_sampler_coordinates(&mut coordinates, image, sampler, sampler_element);
+        self.native_sampler_coordinates(
+            &mut coordinates,
+            image,
+            sampler,
+            sampler_element,
+            &mut gradients,
+        );
         let coordinate = if coordinates.len() == 1 {
             coordinates[0]
         } else {
