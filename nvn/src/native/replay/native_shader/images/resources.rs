@@ -224,7 +224,7 @@ impl Executor {
                 guest: texture.storage,
                 physical,
                 bytes: binding.2,
-                access,
+                access: global_access,
             });
         }
         if write {

@@ -116,6 +116,14 @@ impl Runtime {
                 )
             });
             for root in &roots {
+                let unresolved = || NativeRoot {
+                    program: serial,
+                    stage,
+                    range: None,
+                    access: root.access,
+                    captured_cpu: false,
+                    declared: false,
+                };
                 let depth = usize::from(root.path.depth);
                 let Some(offsets) = root.path.offsets.get(..depth) else {
                     return Err(Error::Argument.context("native pointer path depth"));
@@ -129,8 +137,10 @@ impl Runtime {
                     &storage[stage],
                 )?
                 else {
+                    captured.push(unresolved());
                     continue;
                 };
+                let mut complete = false;
                 for hop in 0..=depth {
                     if pointer == 0 {
                         break;
@@ -149,14 +159,7 @@ impl Runtime {
                             .min_by_key(|range| range.size)
                     });
                     let (range, declared) = if let Some(range) = known {
-                        let offset = pointer - range.address;
-                        (
-                            Range {
-                                address: pointer,
-                                size: range.size - offset,
-                            },
-                            true,
-                        )
+                        (range, true)
                     } else {
                         let Ok(span) = self.gpu_contiguous(pointer) else {
                             break;
@@ -179,7 +182,7 @@ impl Runtime {
                     captured.push(NativeRoot {
                         program: serial,
                         stage,
-                        range,
+                        range: Some(range),
                         access: if hop == depth {
                             root.access
                         } else {
@@ -189,6 +192,13 @@ impl Runtime {
                         declared,
                     });
                     let Some(&offset) = offsets.get(hop) else {
+                        complete = declared
+                            && pointer.checked_add(16).is_some_and(|end| {
+                                range
+                                    .address
+                                    .checked_add(range.size)
+                                    .is_some_and(|limit| end <= limit)
+                            });
                         break;
                     };
                     let Some(address) = pointer.checked_add_signed(i64::from(offset)) else {
@@ -198,6 +208,9 @@ impl Runtime {
                         break;
                     };
                     pointer = next;
+                }
+                if !complete {
+                    captured.push(unresolved());
                 }
             }
         }

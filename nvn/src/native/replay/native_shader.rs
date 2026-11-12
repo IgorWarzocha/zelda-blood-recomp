@@ -3,6 +3,7 @@ pub(super) mod compute;
 pub(super) mod constants;
 mod driver;
 pub(super) mod images;
+mod memory;
 pub(super) mod metadata;
 pub(super) mod pipeline;
 pub(super) mod recipes;
@@ -246,60 +247,17 @@ impl Executor {
         timing.advance("global-span-admission");
         let mut spans = Vec::new();
         let mut written = Vec::new();
-        if artifact.interface.global_access != 0 {
-            let storage_count = usize::from(info.driver.storage_buffers);
-            let uniform_count = usize::from(info.driver.uniform_buffers);
-            let mut ranges: Vec<_> = self.ssbos[stage][..storage_count]
-                .iter()
-                .chain(&self.ubos[stage][..uniform_count])
-                .copied()
-                .map(|range| (range, artifact.interface.global_access))
-                .collect();
-            ranges.extend(
-                runtime
-                    .queued_native_roots(serial, stage)?
-                    .into_iter()
-                    .filter(|root| root.captured_cpu || root.declared)
-                    .map(|root| (root.range, root.access)),
-            );
-            for (range, access) in ranges {
-                if range.address == 0 || range.size == 0 {
-                    continue;
-                }
-                if runtime.captured_storage_failure(range)?.is_some() {
-                    continue;
-                }
-                let mapping = match runtime.gpu_spans(range.address, range.size) {
-                    Ok(mapping) => mapping,
-                    Err(error) if unavailable_memory(&error) => continue,
-                    Err(error) => return Err(error),
-                };
-                let mut guest = range.address;
-                for mapping in mapping {
-                    let binding = self.range_with_queued_inputs(
-                        runtime,
-                        Range {
-                            address: guest,
-                            size: mapping.size,
-                        },
-                        transients,
-                    )?;
-                    let write = access & n::ACCESS_WRITE != 0;
-                    let physical = self.native_use(binding, write, info.stage, &mut uses)?;
-                    diagnostic_constants.memory_source(physical, binding);
-                    spans.push(n::MemorySpan {
-                        guest,
-                        physical,
-                        bytes: binding.2,
-                        access,
-                    });
-                    if write {
-                        written.push(binding);
-                    }
-                    guest = guest.checked_add(mapping.size).ok_or(Error::Argument)?;
-                }
-            }
-        }
+        let unresolved_global_access = self.native_global_spans(
+            runtime,
+            serial,
+            identity,
+            &analysis,
+            &mut uses,
+            &mut written,
+            &mut spans,
+            &mut diagnostic_constants,
+            transients,
+        )?;
         timing.advance("image-resources");
         let (images, image_writes, map) = self
             .native_image_resources(
@@ -309,7 +267,7 @@ impl Executor {
                 &mut uses,
                 &mut written,
                 &mut spans,
-                artifact.interface.global_access,
+                unresolved_global_access,
                 transients,
             )
             .map_err(|error| {
@@ -319,7 +277,7 @@ impl Executor {
                 ))
             })?;
         timing.advance("span-map-normalization");
-        normalize_spans(&mut spans)?;
+        memory::normalize_spans(&mut spans)?;
         if info.stage == n::Stage::Compute {
             diagnostic_constants.memory_prefixes(
                 runtime,
@@ -434,36 +392,6 @@ impl Executor {
             diagnostic_constants,
         })
     }
-}
-
-fn normalize_spans(spans: &mut Vec<n::MemorySpan>) -> Result<(), Error> {
-    spans.sort_by_key(|span| span.guest);
-    let mut out: Vec<n::MemorySpan> = Vec::with_capacity(spans.len());
-    for span in spans.drain(..) {
-        if let Some(last) = out.last_mut() {
-            let end = last.guest.checked_add(last.bytes).ok_or(Error::Argument)?;
-            if span.guest <= end {
-                let expected = last
-                    .physical
-                    .checked_add(span.guest - last.guest)
-                    .ok_or(Error::Argument)?;
-                if expected != span.physical {
-                    if span.guest == end {
-                        out.push(span);
-                        continue;
-                    }
-                    return Err(Error::Unsupported("one native operation aliases a guest interval through distinct physical owners".into()));
-                }
-                last.bytes = end.max(span.guest.checked_add(span.bytes).ok_or(Error::Argument)?)
-                    - last.guest;
-                last.access |= span.access;
-                continue;
-            }
-        }
-        out.push(span);
-    }
-    *spans = out;
-    Ok(())
 }
 
 fn append_state(arena: &mut Vec<u8>, data: &[u8]) -> Result<(u64, u32), Error> {

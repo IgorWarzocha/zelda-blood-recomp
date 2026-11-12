@@ -60,10 +60,11 @@ impl Constants {
         let roots = runtime.queued_native_roots(program, stage)?;
         let targets: Vec<_> = roots.iter()
             .filter(|root| (root.captured_cpu || root.declared) && root.access & shader::native::ACCESS_READ != 0)
+            .filter_map(|root| root.range)
             .take(16).enumerate()
-            .map(|(slot, root)| {
-                let _ = writeln!(self.memory.metadata, "queued_global_root slot={slot} guest_base={:#x} declared_extent={} prefix_limit=1024", root.range.address, root.range.size);
-                (slot as u8, root.range.address, root.range.size.min(1024))
+            .map(|(slot, range)| {
+                let _ = writeln!(self.memory.metadata, "queued_global_root slot={slot} guest_base={:#x} declared_extent={} prefix_limit=1024", range.address, range.size);
+                (slot as u8, range.address, range.size.min(1024))
             }).collect();
         self.memory
             .resolve(runtime, spans, &targets, "global-root")?;

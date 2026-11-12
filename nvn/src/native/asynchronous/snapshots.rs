@@ -47,7 +47,9 @@ pub(super) struct Packet {
 pub(in crate::native) struct NativeRoot {
     pub program: u64,
     pub stage: usize,
-    pub range: crate::native::replay::Range,
+    // Missing pointer authority retains this consumer's access class on the
+    // declared alternatives; it is not permission to inspect later CPU bytes.
+    pub range: Option<crate::native::replay::Range>,
     pub access: u32,
     pub captured_cpu: bool,
     pub declared: bool,
