@@ -86,6 +86,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--frame-trigger-on-video", action="store_true",
+                        help="create ZELDA_FRAME_DUMP_TRIGGER after actual nonblank picture delivery")
     parser.add_argument("--report-to", action="append", type=destination, default=[],
                         metavar="SCOPE=TERMINAL", help="deliver one area-specific hc report after run exit (or build failure); repeat per owner")
     parser.add_argument("--checkpoint-to", type=destination, metavar="SCOPE=TERMINAL",
@@ -102,6 +104,16 @@ def main():
                         help="load mode: interrupt the real game at this second for all-thread GDB stacks")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
     args = parser.parse_args()
+    frame_trigger = None
+    if args.frame_trigger_on_video:
+        trigger = os.environ.get("ZELDA_FRAME_DUMP_TRIGGER")
+        if not trigger:
+            parser.error("--frame-trigger-on-video requires ZELDA_FRAME_DUMP_TRIGGER")
+        frame_trigger = Path(trigger)
+        if not frame_trigger.is_absolute():
+            frame_trigger = ROOT / frame_trigger
+        if frame_trigger.exists():
+            parser.error("frame trigger must be a fresh nonexistent path")
     seconds = args.seconds if args.seconds is not None else (60 if args.mode == "performance" else 180)
     if seconds < 1:
         parser.error("--seconds must be positive")
@@ -128,7 +140,7 @@ def main():
     out = ROOT / "build/diagnostics" / (stamp + "-" + args.mode)
     out.mkdir(parents=True)
     print(f"Run artifacts: {out}", flush=True)
-    gate = VisualGate(out)
+    gate = VisualGate(out, frame_trigger=frame_trigger)
     gate.checkpoint("runner-started", 0)
     env = os.environ.copy()
     live_input = out / "live-input.txt" if args.mode == "load" else None
@@ -200,7 +212,8 @@ def main():
         command = ["gdb", "-q", "-batch", *sum((["-ex", c] for c in commands), []), command[0]]
     manifest = dict(mode=args.mode, seconds=seconds, preparation_seconds=args.preparation_seconds,
                     visual_gate=dict(movie_fade_seconds=gate.grace, blank_seconds=gate.blank_seconds,
-                                     startup_wall_seconds=gate.startup_seconds),
+                                     startup_wall_seconds=gate.startup_seconds,
+                                     frame_trigger=str(frame_trigger) if frame_trigger else None),
                     interrupt_at=args.interrupt_at,
                     input_delay=args.input_delay, memory_gib=args.memory_gib, command=command,
                     live_input=str(live_input) if live_input is not None else None,

@@ -27,7 +27,7 @@ def pixels(path):
 
 
 class VisualGate:
-    def __init__(self, out, grace=10.0, blank_seconds=5.0):
+    def __init__(self, out, grace=10.0, blank_seconds=5.0, frame_trigger=None):
         self.out = out
         self.grace = grace
         self.blank_seconds = blank_seconds
@@ -37,6 +37,7 @@ class VisualGate:
         self.visible_source_at = None
         self.media_seconds = 0.0
         self.startup_seconds = 60.0
+        self.frame_trigger = frame_trigger
         self.blank_since = None
         self.blank_kind = None
         self.last_sample = None
@@ -83,6 +84,12 @@ class VisualGate:
                     self.movie_at = elapsed
                 elif stage == "nonblank-video-source-delivered":
                     self.visible_source_at = elapsed
+                    if self.frame_trigger is not None:
+                        self.frame_trigger.parent.mkdir(parents=True, exist_ok=True)
+                        self.frame_trigger.touch(exist_ok=False)
+                        self.checkpoint("nonblank-source-capture-armed", elapsed,
+                                        trigger=str(self.frame_trigger),
+                                        meaning="queued GPU captures still require source identity comparison")
         for match in re.finditer(r"video: picture progress [^\n]*elapsed_ns=(\d+)", text):
             self.media_seconds = int(match[1]) / 1e9
         self.tail = text[-256:]
