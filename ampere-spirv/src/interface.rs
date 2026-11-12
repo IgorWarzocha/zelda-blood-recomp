@@ -25,6 +25,10 @@ pub const ACCESS_LOCAL: u32 = 16;
 pub const ACCESS_SHARED: u32 = 32;
 pub const ACCESS_EXECUTE: u32 = 64;
 pub const ACCESS_ATTRIBUTE: u32 = 128;
+/// Executed sampler selection requires unavailable wrap/filter lowering.
+pub const ACCESS_SAMPLER_WRAP: u32 = 256;
+/// Three raw NVN wrap modes occupy three bits each, S then T then R.
+pub const SAMPLER_WRAP_SHIFT: u32 = 16;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DriverKind {

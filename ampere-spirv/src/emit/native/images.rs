@@ -692,12 +692,20 @@ impl Gen {
                 } else {
                     operands.offset.is_some()
                 };
+                let directory_valid =
+                    self.module
+                        .with_id(167, self.bool_ty, &[image_valid, sampler_valid]);
+                matched = self
+                    .module
+                    .with_id(166, self.bool_ty, &[matched, directory_valid]);
                 let supported = self.native_sampler_supported(
                     word,
                     &image,
                     &sampler.binding,
                     sampler_element,
                     offset,
+                    directory_valid,
+                    sampler_handle,
                 );
                 let sampler_valid =
                     self.module
@@ -705,7 +713,6 @@ impl Gen {
                 let valid = self
                     .module
                     .with_id(167, self.bool_ty, &[image_valid, sampler_valid]);
-                matched = self.module.with_id(166, self.bool_ty, &[matched, valid]);
                 let body = self.module.id();
                 let merge = self.module.id();
                 self.module.selection_merge(merge);

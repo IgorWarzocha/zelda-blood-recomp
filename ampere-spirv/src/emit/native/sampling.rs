@@ -11,6 +11,8 @@ impl Gen {
         sampler: &SamplerBinding,
         element: u32,
         offset: bool,
+        directory_valid: u32,
+        sampler_handle: u32,
     ) -> u32 {
         if image.binding.shape == ImageShape::Cube || matches!(word.opcode(), 0xb69 | 0xf69 | 0x36a)
         {
@@ -32,6 +34,24 @@ impl Gen {
                 let index = self.uconst(index as u32);
                 let other = self.module.with_id(171, self.bool_ty, &[element, index]);
                 supported = self.module.with_id(167, self.bool_ty, &[supported, other]);
+                let selected = self.module.with_id(170, self.bool_ty, &[element, index]);
+                let executed = self
+                    .module
+                    .with_id(167, self.bool_ty, &[directory_valid, selected]);
+                let fault = self.module.id();
+                let merge = self.module.id();
+                self.module.selection_merge(merge);
+                self.module.branch_cond(executed, fault, merge);
+                self.module.label_id(fault);
+                let raw =
+                    u32::from(modes[0]) | (u32::from(modes[1]) << 3) | (u32::from(modes[2]) << 6);
+                let access =
+                    ACCESS_READ | ACCESS_IMAGE | ACCESS_SAMPLER_WRAP | (raw << SAMPLER_WRAP_SHIFT);
+                let address = self.native_widen(sampler_handle);
+                let site = self.native.as_ref().unwrap().site;
+                self.native_fault(address, 4, access, site);
+                self.module.branch(merge);
+                self.module.label_id(merge);
             }
         }
         supported
