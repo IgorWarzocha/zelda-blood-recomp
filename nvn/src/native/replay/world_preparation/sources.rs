@@ -1,20 +1,25 @@
-//! Independent native source compilation. Only the owner updates progress.
+//! Independent source and typed-recipe workers stream products to the owner.
 use super::*;
 use std::sync::{
-    Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc,
 };
+use std::time::{Duration, Instant};
 
 pub(super) struct Sources {
-    pub artifacts: Vec<Arc<n::Artifact>>,
     pub compilers: Vec<n::Compiler>,
     pub typed: usize,
     pub unavailable: usize,
 }
 
+pub(super) enum Event {
+    Variant(ComputeVariant),
+    Progress(&'static str, usize, usize),
+    Tick(usize, usize),
+}
+
 enum Outcome {
-    Compute(Arc<n::Artifact>),
+    Compute(ComputeVariant),
     Typed,
     Unavailable(String),
 }
@@ -22,30 +27,33 @@ enum Outcome {
 pub(super) fn compile(
     root: &Path,
     digests: &[[u8; 32]],
+    recipes: &[native_shader::recipes::Recipe],
     caps: vk::NativeCapabilities,
+    fault_source: Option<[u8; 32]>,
     template: n::Compiler,
-    mut progress: impl FnMut(usize, usize) -> Result<(), Error>,
+    mut consume: impl FnMut(Event) -> Result<(), Error>,
 ) -> Result<Sources, Error> {
     let mut sources = Sources {
-        artifacts: Vec::new(),
         compilers: Vec::new(),
         typed: 0,
         unavailable: 0,
     };
+    let total = digests.len() + recipes.len();
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(12)
-        .min(digests.len());
+        .min(total);
     if workers == 0 {
         return Ok(sources);
     }
     let next = AtomicUsize::new(0);
     let cancel = AtomicBool::new(false);
     let (tx, rx) = mpsc::sync_channel(workers * 2);
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     eprintln!(
-        "nvn: original Ampere source compilation workers={workers} sources={} compiler=independent; actual native emission, not discovery-only parallelism",
-        digests.len()
+        "nvn: original Ampere source compilation workers={workers} sources={} typed_recipes={} compiler=independent driver=streamed",
+        digests.len(),
+        recipes.len()
     );
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
@@ -59,55 +67,86 @@ pub(super) fn compile(
                 let mut emitted = 0;
                 while !cancel.load(Ordering::Acquire) {
                     let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(digest) = digests.get(index) else {
-                        break;
+                    if index >= total { break; }
+                    // Actual typed requests enter first, not after every archive source joins.
+                    let (digest, result) = if let Some(recipe) = recipes.get(index) {
+                        let begin = Instant::now();
+                        eprintln!("nvn: known native compute begin worker={worker} recipe={index} source={:02x?}", recipe.identity);
+                        let result = variants::compile(root, recipe, caps, fault_source, &mut compiler).map(Outcome::Compute);
+                        eprintln!("nvn: known native compute end worker={worker} recipe={index} source={:02x?} success={} elapsed_ms={}", recipe.identity, result.is_ok(), begin.elapsed().as_millis());
+                        (recipe.identity, result)
+                    } else {
+                        let digest = digests[index - recipes.len()];
+                        (digest, compile_one(root, &digest, caps, &mut compiler))
                     };
-                    let result = compile_one(root, digest, caps, &mut compiler);
                     jobs += 1;
                     emitted += usize::from(matches!(&result, Ok(Outcome::Compute(_))));
-                    if tx.send((*digest, result)).is_err() {
-                        break;
-                    }
+                    if tx.send((index, digest, result)).is_err() { break; }
                 }
-                eprintln!(
-                    "nvn: original Ampere source compiler worker={worker} sources={jobs} compute_artifacts={emitted} elapsed_ms={}",
-                    started.elapsed().as_millis()
-                );
+                eprintln!("nvn: original Ampere source compiler worker={worker} jobs={jobs} compute_artifacts={emitted} elapsed_ms={}", started.elapsed().as_millis());
                 compiler
             }));
         }
         drop(tx);
         let mut failure = None;
         let mut ready = 0;
-        // Drain even after cancellation: workers can be blocked on the bounded
-        // result queue and must join before returning the first real failure.
-        for (digest, result) in rx {
-            if failure.is_some() {
-                continue;
-            }
-            ready += 1;
-            match result {
-                Ok(Outcome::Compute(artifact)) => sources.artifacts.push(artifact),
-                Ok(Outcome::Typed) => sources.typed += 1,
-                Ok(Outcome::Unavailable(error)) => {
-                    sources.unavailable += 1;
-                    if sources.unavailable <= 8 {
-                        eprintln!(
-                            "nvn: native archive compiler coverage missing digest={digest:02x?}: {error}; live use remains an explicit error"
-                        );
+        let mut known_ready = 0;
+        let mut emitted = 0;
+        let mut heartbeat = Instant::now();
+        // Continue draining on every failure so a blocked sender can always join.
+        loop {
+            let received = rx.recv_timeout(Duration::from_millis(100));
+            let event = match received {
+                Ok((index, digest, result)) => {
+                    if failure.is_some() {
+                        continue;
                     }
+                    let known = index < recipes.len();
+                    if known {
+                        known_ready += 1;
+                    } else {
+                        ready += 1;
+                    }
+                    match result {
+                        Ok(Outcome::Compute(variant)) => {
+                            emitted += 1;
+                            consume(Event::Variant(variant))
+                        }
+                        Ok(Outcome::Typed) => { sources.typed += 1; Ok(()) }
+                        Ok(Outcome::Unavailable(error)) => {
+                            sources.unavailable += 1;
+                            if sources.unavailable <= 8 {
+                                eprintln!("nvn: native archive compiler coverage missing digest={digest:02x?}: {error}; live use remains an explicit error");
+                            }
+                            Ok(())
+                        }
+                        Err(error) => Err(Error::Unsupported(error)),
+                    }.and_then(|()| {
+                        if known {
+                            consume(Event::Progress("KNOWN AMPERE VARIANTS", known_ready, recipes.len()))
+                        } else if ready % 128 == 0 || ready == digests.len() {
+                            consume(Event::Progress("AMPERE SOURCES", ready, digests.len()))
+                        } else { Ok(()) }
+                    })
                 }
-                Err(error) => {
-                    failure = Some(Error::Unsupported(error));
-                    cancel.store(true, Ordering::Release);
-                    continue;
+                Err(mpsc::RecvTimeoutError::Timeout) if failure.is_none() => {
+                    consume(Event::Tick(ready + known_ready, total))
                 }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            if let Err(error) = event {
+                failure = Some(error);
+                cancel.store(true, Ordering::Release);
             }
-            if ready % 128 == 0 || ready == digests.len() {
-                if let Err(error) = progress(ready, digests.len()) {
-                    failure = Some(error);
-                    cancel.store(true, Ordering::Release);
-                }
+            if heartbeat.elapsed() >= Duration::from_secs(5) {
+                eprintln!(
+                    "nvn: native preparation CPU heartbeat sources={ready}/{} typed_recipes={known_ready}/{} compute_artifacts={emitted} elapsed_ms={}",
+                    digests.len(),
+                    recipes.len(),
+                    started.elapsed().as_millis()
+                );
+                heartbeat = Instant::now();
             }
         }
         for handle in handles {
@@ -116,7 +155,7 @@ pub(super) fn compile(
                 Err(_) if failure.is_none() => {
                     failure = Some(Error::Unsupported(
                         "native source compiler worker panicked".into(),
-                    ));
+                    ))
                 }
                 Err(_) => (),
             }
@@ -124,12 +163,14 @@ pub(super) fn compile(
         if let Some(error) = failure {
             return Err(error);
         }
-        if ready != digests.len() {
+        if ready + known_ready != total {
             return Err(Error::Argument.context("native source workers joined before completion"));
         }
         eprintln!(
-            "nvn: original Ampere source compilation joined workers={workers} sources={ready} compute_artifacts={} elapsed_ms={}",
-            sources.artifacts.len(),
+            "nvn: known native compute requests rebuilt={known_ready}; current compiler and device ABI, same live artifact/declaration keys; no roots or guest bindings restored"
+        );
+        eprintln!(
+            "nvn: original Ampere source compilation joined workers={workers} sources={ready} compute_artifacts={emitted} elapsed_ms={}",
             started.elapsed().as_millis()
         );
         Ok(sources)
@@ -160,7 +201,10 @@ fn compile_one(
         ..Default::default()
     };
     match compiler.compile(&source, &spec) {
-        Ok(artifact) => Ok(Outcome::Compute(artifact)),
+        Ok(artifact) => Ok(Outcome::Compute(ComputeVariant {
+            artifact,
+            declarations: Vec::new(),
+        })),
         Err(n::CompileFailure::SourcePersistence(error)) => {
             Err(format!("native original source persistence: {error}"))
         }
