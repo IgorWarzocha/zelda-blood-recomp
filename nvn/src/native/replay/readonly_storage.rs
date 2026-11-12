@@ -102,7 +102,7 @@ impl Executor {
             None
         };
         if let Some(key) = &key {
-            if let Some(id) = self.readonly_storage.get(key) {
+            if let Some(id) = self.readonly_storage.get(key, transients) {
                 return Ok((id, 0, range.size));
             }
         }
@@ -150,7 +150,7 @@ impl Executor {
     ) -> Result<u64, Error> {
         let source = Source::from_part(part);
         let key = Key::Source(source.clone());
-        if let Some(id) = self.readonly_storage.get(&key) {
+        if let Some(id) = self.readonly_storage.get(&key, transients) {
             return Ok(id);
         }
         let id = self.id()?;

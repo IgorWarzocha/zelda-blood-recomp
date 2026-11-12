@@ -92,6 +92,7 @@ struct Entry {
 #[derive(Default)]
 pub(in crate::native::replay) struct Cache {
     entries: VecDeque<Entry>,
+    transient_sources: VecDeque<(Source, u64)>,
     bytes: u64,
     pub(super) hits: u64,
     pub(super) uploads: u64,
@@ -102,11 +103,24 @@ pub(in crate::native::replay) struct Cache {
 }
 
 impl Cache {
-    pub(super) fn get(&mut self, key: &Key) -> Option<u64> {
-        let index = self.entries.iter().rposition(|e| e.key.same(key))?;
-        let entry = self.entries.remove(index)?;
-        let id = entry.buffer;
-        self.entries.push_back(entry);
+    pub(super) fn get(&mut self, key: &Key, transients: &[u64]) -> Option<u64> {
+        // These IDs belong to this operation, not the persistent cache. A
+        // destroyed ID must never survive into a later operation's lookup.
+        self.transient_sources
+            .retain(|(_, id)| transients.contains(id));
+        let id = if let Some(index) = self.entries.iter().rposition(|e| e.key.same(key)) {
+            let entry = self.entries.remove(index)?;
+            let id = entry.buffer;
+            self.entries.push_back(entry);
+            id
+        } else if let Key::Source(source) = key {
+            self.transient_sources
+                .iter()
+                .find(|(old, _)| old.same_bytes(source))?
+                .1
+        } else {
+            return None;
+        };
         self.hits += 1;
         if self.hits.is_power_of_two() {
             eprintln!(
@@ -125,6 +139,15 @@ impl Cache {
     pub(super) fn insert(&mut self, key: Key, buffer: u64, bytes: u64, transients: &mut Vec<u64>) {
         if bytes > BYTES {
             transients.push(buffer);
+            // Oversized immutable slices can appear in several root/CB views
+            // of one command. Reuse their actual snapshot without retaining it
+            // across commands or suppressing any destination seed copy.
+            if let Key::Source(source) = key {
+                if self.transient_sources.len() >= ENTRIES {
+                    self.transient_sources.pop_front();
+                }
+                self.transient_sources.push_back((source, buffer));
+            }
             return;
         }
         while self.bytes + bytes > BYTES || self.entries.len() >= ENTRIES {
