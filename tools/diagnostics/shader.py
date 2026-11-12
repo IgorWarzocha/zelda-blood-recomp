@@ -17,7 +17,7 @@ def _faults(out):
     path = out / "game.err"
     if not path.exists():
         return ["game.err: unavailable; shader execution evidence unknown."]
-    fault = ledger_line = ledger_status = None
+    fault = compiler = ledger_line = ledger_status = None
     with path.open(errors="replace") as source:
         number = 0
         while True:
@@ -33,6 +33,11 @@ def _faults(out):
                 for found in FAULT.finditer(chunk):
                     if "cookie mismatch" in found[1] or found[4] is not None:
                         fault = (number, found.groups())
+                for found in re.finditer(r'native Ampere compilation: ([^"\\\n]{1,180})', chunk):
+                    context = chunk[max(0, found.start() - 256):found.start()]
+                    identity = re.search(r"original native source=\[([0-9a-f, ]+)\]", context)
+                    digest = "".join(re.findall(r"\b[0-9a-f]{2}\b", identity[1])) if identity else "unknown"
+                    compiler = (number, digest, found[1])
                 if "immutable_pending_source_ledger" in chunk:
                     ledger_line = number
                 status = re.search(r"ledger_pending_entries=(\d+) text_truncated=(true|false)", chunk)
@@ -43,6 +48,9 @@ def _faults(out):
                 carry = chunk[-512:]
                 raw = source.readline(4096)
     result = []
+    if compiler:
+        line, digest, reason = compiler
+        result.append(f"game.err:{line}: COMPILER REJECTED source={digest}: {reason}; this compile error is distinct from pending-stage candidates.")
     if fault:
         line, (kind, stage, digest, misses, address, site, access, size) = fault
         identity = f"game.err:{line}: stage={stage} source={digest}"
