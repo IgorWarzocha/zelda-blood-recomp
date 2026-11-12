@@ -164,7 +164,11 @@ pub(super) fn roots(words: &[Word], instructions: &[Inst]) -> (Vec<GlobalRoot>, 
                     }
                 }
             }
-            Inst::Native { .. } if matches!(op, 0x386 | 0x986 | 0x992 | 0x9ab | 0xb1d | 0xb9b) => {}
+            Inst::Native { .. } if op == 0x923 => {
+                registers[raw.bits(16, 8) as usize] = None;
+            }
+            Inst::Native { .. }
+                if matches!(op, 0x386 | 0x986 | 0x927 | 0x992 | 0x9ab | 0xb1d | 0xb9b) => {}
             // Keeping stale register facts is worse than an explicit boundary.
             _ => {
                 registers.fill(None);

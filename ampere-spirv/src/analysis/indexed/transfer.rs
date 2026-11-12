@@ -316,6 +316,10 @@ pub(super) fn step(
         Inst::AttrLoad { dest, count, .. } => {
             clear(indices, origins, usize::from(*dest), usize::from(*count));
         }
+        Inst::Native { .. } if op == 0x923 => {
+            clear(indices, origins, word.bits(16, 8) as usize, 1);
+        }
+        Inst::Native { .. } if op == 0x927 => {}
         Inst::Plop { dest, .. } => {
             if *dest < 7 {
                 carries[0][usize::from(*dest)].clear();
