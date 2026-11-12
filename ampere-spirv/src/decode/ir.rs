@@ -71,7 +71,6 @@ pub(crate) enum Alu {
     Mufu {
         op: u8,
     },
-    HAdd2,
     Bits {
         cmp: Cmp,
         floating: bool,

@@ -20,7 +20,7 @@ mod images;
 use images::*;
 mod collectives;
 use collectives::*;
-pub(crate) use operands::source;
+pub(crate) use operands::{half_source, source};
 
 pub(crate) fn decode(words: &[Word]) -> Result<Vec<Inst>, Error> {
     let mut insts = Vec::with_capacity(words.len());
@@ -100,6 +100,9 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
             | 0x892
             | 0x81c
             | 0x89c
+            | 0x230
+            | 0x430
+            | 0x630
             | 0x23c
             | 0x240
             | 0x840
@@ -362,7 +365,6 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
             sat: false,
             guard,
         }),
-        0x230 => hadd(word, guard, mode),
         0x326 => ipa(word, guard, mode),
         0x321 => attr_load(word, guard, mode),
         0x322 => attr_store(word, guard, mode),

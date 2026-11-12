@@ -1,6 +1,43 @@
 //! Native operand forms, predication, constant-bank fields and aliases.
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(crate) struct HalfSource {
+    pub value: Operand,
+    pub swizzle: u32,
+    pub absolute: bool,
+    pub negate: bool,
+}
+
+pub(crate) fn half_source(word: Word, which: u32) -> Result<HalfSource, ()> {
+    let value = source(word, which, false)?;
+    if matches!(value.val, Val::Ur(_)) {
+        return Err(());
+    }
+    let (swizzle, absolute, negate) = if which == 0 {
+        (74, 73, 72)
+    } else if matches!(value.val, Val::Imm(_)) {
+        return Ok(HalfSource {
+            value,
+            swizzle: 0,
+            absolute: false,
+            negate: false,
+        });
+    } else if matches!(value.val, Val::CBuf { .. }) {
+        (60, 62, 63)
+    } else if which == 2 || matches!(word.bits(9, 3), 2 | 3 | 7) {
+        (81, 83, 84)
+    } else {
+        (60, 62, 63)
+    };
+    Ok(HalfSource {
+        value,
+        swizzle: word.bits(swizzle, 2),
+        absolute: word.bits(absolute, 1) != 0,
+        negate: word.bits(negate, 1) != 0,
+    })
+}
+
 pub(super) fn alias(opcode: u32) -> u32 {
     match opcode {
         0x4a4 => 0x424,

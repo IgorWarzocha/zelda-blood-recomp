@@ -193,19 +193,6 @@ pub(super) fn mufu(word: Word, opcode: u32, guard: Guard, mode: Error) -> Result
     })
 }
 
-pub(super) fn hadd(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
-    Ok(Inst::Alu {
-        dest: Dest::Reg(word.bits(16, 8) as u8),
-        op: Alu::HAdd2,
-        a: source(word, 0, false).map_err(|()| mode)?,
-        b: source(word, 1, false).map_err(|()| mode)?,
-        c: zero_op(),
-        scale: 4,
-        sat: false,
-        guard,
-    })
-}
-
 pub(super) fn fset(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
     let raw = word.bits(76, 4);
     let cmp = Cmp::Float(raw as u8);

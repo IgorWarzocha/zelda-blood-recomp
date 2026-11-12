@@ -111,7 +111,6 @@ impl Gen {
             }
             Alu::IMnmx { signed, select } => self.imnmx(a, b, signed, select)?,
             Alu::Mufu { op } => self.mufu(op, a)?,
-            Alu::HAdd2 => self.hadd(a, b)?,
             Alu::HMul2 => self.hmul(a, b)?,
             Alu::HFma => self.hfma(a, b, c)?,
             Alu::Popc => {
