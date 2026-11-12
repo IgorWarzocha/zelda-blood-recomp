@@ -62,13 +62,24 @@ impl Engine {
     }
 }
 
+struct Pending {
+    ticket: crate::av1_gpu::ReadbackTicket,
+    width: u16,
+    height: u16,
+    pitch: u32,
+    pts: i64,
+    end: bool,
+}
+
 pub(crate) struct Video {
     device: Arc<VideoDevice>,
     movie: MovieDecoder,
-    ready: VecDeque<PictureOut>,
+    pending: VecDeque<Pending>,
+    completed: VecDeque<PictureOut>,
     ended: bool,
     produced: bool,
     trailing_eos: bool,
+    admission_reported: bool,
 }
 
 impl Video {
@@ -76,10 +87,12 @@ impl Video {
         Self {
             movie: MovieDecoder::new(device.clone()),
             device,
-            ready: VecDeque::new(),
+            pending: VecDeque::new(),
+            completed: VecDeque::new(),
             ended: false,
             produced: false,
             trailing_eos: false,
+            admission_reported: false,
         }
     }
 
@@ -90,68 +103,126 @@ impl Video {
     ) -> Result<Vec<PictureOut>, Error> {
         let mut output = Vec::new();
         while output.len() < waiting {
-            if let Some(picture) = self.ready.pop_front() {
-                output.push(picture);
-                continue;
+            // Admit independently owned bitstreams/transfers before waiting for
+            // the oldest host-visible pixels. The worker separately bounds its
+            // published lookahead; this private GPU window is three pictures.
+            while self.pending.len() + self.completed.len() < crate::av1_gpu::IN_FLIGHT
+                && !self.ended
+            {
+                let Some(packet) = packets.pop_front() else {
+                    break;
+                };
+                self.admit(packet)?;
             }
-            if self.ended {
-                break;
-            }
-            let Some(packet) = packets.pop_front() else {
+            let picture = if let Some(picture) = self.completed.pop_front() {
+                picture
+            } else if !self.pending.is_empty() {
+                self.finish_oldest()?
+            } else {
                 break;
             };
-            if !packet.data.is_empty() {
-                let shown = self.movie.decode(&packet.data).map_err(video_error)?;
-                // Copy each shown DPB picture before accepting another temporal
-                // unit, which may reuse that slot. The queued NV12 owns its bytes.
-                for picture in shown {
-                    let width = u16::try_from(picture.width)
-                        .map_err(|_| Error::Rejected("codec: AV1 width overflows"))?;
-                    let height = u16::try_from(picture.height)
-                        .map_err(|_| Error::Rejected("codec: AV1 height overflows"))?;
-                    let pitch = picture.width.next_multiple_of(2);
-                    let mut nv12 = vec![0; super::av1_gpu::nv12_size(picture.height, pitch)];
-                    self.movie
-                        .read_nv12(picture, pitch, &mut nv12)
-                        .map_err(video_error)?;
-                    // Guest luma is tight even for odd widths; Vulkan's NV12
-                    // transfer uses an even pitch for both planes.
-                    if pitch != u32::from(width) {
-                        let w = usize::from(width);
-                        let h = usize::from(height);
-                        let p = pitch as usize;
-                        for row in 0..h {
-                            nv12.copy_within(row * p..row * p + w, row * w);
-                        }
-                        nv12.copy_within(p * h.., w * h);
-                        nv12.truncate(w * h + p * h.div_ceil(2));
-                    }
-                    self.ready.push_back(PictureOut {
-                        image: Surface {
-                            width,
-                            height,
-                            nv12,
-                        },
-                        pts: packet.pts_ns,
-                        end: false,
-                    });
-                    self.produced = true;
-                }
-            }
-            if packet.end_of_stream {
-                self.ended = true;
-                if let Some(last) = self.ready.back_mut().or_else(|| output.last_mut()) {
-                    last.end = true;
-                } else if self.produced {
-                    self.trailing_eos = true;
-                } else {
-                    return Err(Error::Rejected(
-                        "codec: AV1 end of movie without a decoded picture",
-                    ));
-                }
+            output.push(picture);
+        }
+        if self.trailing_eos {
+            if let Some(last) = output.last_mut() {
+                last.end = true;
+                self.trailing_eos = false;
             }
         }
         Ok(output)
+    }
+
+    fn admit(&mut self, packet: Packet) -> Result<(), Error> {
+        if !packet.data.is_empty() {
+            let shown = self.movie.decode(&packet.data).map_err(video_error)?;
+            // Queue every shown surface's copy before admitting another temporal
+            // unit. Subsequent DPB reuse must follow those transfers on the timeline.
+            for picture in shown {
+                let width = u16::try_from(picture.width)
+                    .map_err(|_| Error::Rejected("codec: AV1 width overflows"))?;
+                let height = u16::try_from(picture.height)
+                    .map_err(|_| Error::Rejected("codec: AV1 height overflows"))?;
+                let pitch = picture.width.next_multiple_of(2);
+                if !self.movie.readback_available() {
+                    let oldest = self.finish_oldest()?;
+                    self.completed.push_back(oldest);
+                }
+                let ticket = self
+                    .movie
+                    .enqueue_readback(picture, pitch)
+                    .map_err(video_error)?;
+                self.pending.push_back(Pending {
+                    ticket,
+                    width,
+                    height,
+                    pitch,
+                    pts: packet.pts_ns,
+                    end: false,
+                });
+                if !self.admission_reported && self.pending.len() == crate::av1_gpu::IN_FLIGHT {
+                    eprintln!(
+                        "codec.av1 video_admission queued_readbacks={} before_host_consumption=true; admitted work, not physical concurrency",
+                        self.pending.len()
+                    );
+                    self.admission_reported = true;
+                }
+                self.produced = true;
+            }
+        }
+        if packet.end_of_stream {
+            self.ended = true;
+            if let Some(last) = self.pending.back_mut() {
+                last.end = true;
+            } else if let Some(last) = self.completed.back_mut() {
+                last.end = true;
+            } else if self.produced {
+                self.trailing_eos = true;
+            } else {
+                return Err(Error::Rejected(
+                    "codec: AV1 end of movie without a decoded picture",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_oldest(&mut self) -> Result<PictureOut, Error> {
+        let pending = self
+            .pending
+            .pop_front()
+            .ok_or(Error::Rejected("codec: video readback ownership missing"))?;
+        let mut nv12 = self
+            .movie
+            .finish_readback(pending.ticket)
+            .map_err(video_error)?;
+        let Pending {
+            width,
+            height,
+            pitch,
+            pts,
+            end,
+            ..
+        } = pending;
+        // Vulkan requires even NV12 pitch; the guest's luma is tightly packed.
+        if pitch != u32::from(width) {
+            let w = usize::from(width);
+            let h = usize::from(height);
+            let p = pitch as usize;
+            for row in 0..h {
+                nv12.copy_within(row * p..row * p + w, row * w);
+            }
+            nv12.copy_within(p * h.., w * h);
+            nv12.truncate(w * h + p * h.div_ceil(2));
+        }
+        Ok(PictureOut {
+            image: Surface {
+                width,
+                height,
+                nv12,
+            },
+            pts,
+            end,
+        })
     }
 }
 

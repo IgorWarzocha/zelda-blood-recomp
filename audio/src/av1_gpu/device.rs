@@ -171,11 +171,13 @@ impl VideoDevice {
             );
         }
         let extensions: Vec<_> = EXTENSIONS.iter().map(|name| name.as_ptr()).collect();
+        let mut features12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
         let mut features13 = vk::PhysicalDeviceVulkan13Features::default().synchronization2(true);
         let info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
             .enabled_extension_names(&extensions)
-            .push_next(&mut features13);
+            .push_next(&mut features13)
+            .push_next(&mut features12);
         // SAFETY: valid create info; the device is destroyed in Drop.
         let device = match unsafe { instance.create_device(physical, &info, None) } {
             Ok(device) => device,
@@ -243,36 +245,32 @@ impl VideoDevice {
         &self,
         queue: &Mutex<vk::Queue>,
         command: vk::CommandBuffer,
-        fence: vk::Fence,
         semaphore: vk::Semaphore,
-        has_previous: bool,
+        previous: u64,
+        next: u64,
     ) -> Result<(), String> {
         let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(command)];
-        let dependency = [vk::SemaphoreSubmitInfo::default()
+        let wait = [vk::SemaphoreSubmitInfo::default()
             .semaphore(semaphore)
+            .value(previous)
             .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-        let waits = if has_previous { &dependency[..] } else { &[] };
-        // Fences protect host reuse; this semaphore carries device-memory
-        // dependencies between the decode engine and the transfer engine.
+        let signal = [vk::SemaphoreSubmitInfo::default()
+            .semaphore(semaphore)
+            .value(next)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+        let waits = if previous != 0 { &wait[..] } else { &[] };
         let submit = [vk::SubmitInfo2::default()
             .command_buffer_infos(&commands)
             .wait_semaphore_infos(waits)
-            .signal_semaphore_infos(&dependency)];
+            .signal_semaphore_infos(&signal)];
         let queue = queue.lock().unwrap_or_else(|poison| poison.into_inner());
-        // SAFETY: the queue is held; the command buffer is recorded and the
-        // fence unsignaled.
+        // SAFETY: the queue is held; recording resources remain owned until
+        // their signalled timeline value completes, not merely until submit.
         unsafe {
             self.device
-                .reset_fences(&[fence])
-                .map_err(vk_error("vkResetFences"))?;
-            self.device
-                .queue_submit2(*queue, &submit, fence)
-                .map_err(vk_error("vkQueueSubmit2 (video)"))?;
+                .queue_submit2(*queue, &submit, vk::Fence::null())
         }
-        drop(queue);
-        // SAFETY: the fence belongs to this device.
-        unsafe { self.device.wait_for_fences(&[fence], true, u64::MAX) }
-            .map_err(vk_error("vkWaitForFences (video)"))
+        .map_err(vk_error("vkQueueSubmit2 (video admission)"))
     }
 }
 

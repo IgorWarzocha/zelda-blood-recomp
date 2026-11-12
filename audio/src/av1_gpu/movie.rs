@@ -274,8 +274,8 @@ impl MovieDecoder {
 
     /// Decodes one temporal unit (low-overhead OBUs) and returns the
     /// pictures it shows, in order. Errors for what the session does not
-    /// support (film grain, superres, a size change), so the caller can
-    /// fall back to the CPU.
+    /// support (film grain, superres, a size change). Midstream errors are
+    /// fatal: another decoder does not own the preceding reference history.
     pub fn decode(&mut self, unit: &[u8]) -> Result<Vec<Shown>, String> {
         let outputs = self
             .parser
@@ -326,12 +326,28 @@ impl MovieDecoder {
         Some((color.color_range, u32::from(color.matrix_coefficients)))
     }
 
-    /// Copies a shown picture into `out` as NV12 (`video::nv12_size`).
-    pub fn read_nv12(&mut self, shown: Shown, pitch: u32, out: &mut [u8]) -> Result<(), String> {
+    pub fn readback_available(&self) -> bool {
+        self.decoder
+            .as_ref()
+            .is_some_and(|decoder| decoder.readback_available())
+    }
+
+    pub fn enqueue_readback(
+        &mut self,
+        shown: Shown,
+        pitch: u32,
+    ) -> Result<super::ReadbackTicket, String> {
         self.decoder
             .as_mut()
             .ok_or("no AV1 session")?
-            .read_nv12(shown.slot, pitch, out)
+            .enqueue_readback(shown.slot, pitch)
+    }
+
+    pub fn finish_readback(&mut self, ticket: super::ReadbackTicket) -> Result<Vec<u8>, String> {
+        self.decoder
+            .as_mut()
+            .ok_or("no AV1 session")?
+            .finish_readback(ticket)
     }
 
     fn slot_of(&self, id: PictureId) -> Option<u32> {

@@ -44,16 +44,15 @@ impl Av1Decoder {
             session_memory: Vec::new(),
             parameters: vk::VideoSessionParametersKHR::null(),
             pictures: Vec::new(),
-            bitstream: Mapped::NONE,
+            decode_work: Vec::new(),
+            decode_next: 0,
             size_alignment: capabilities.bitstream_size_alignment.max(1),
-            readback: Mapped::NONE,
+            readbacks: Vec::new(),
             decode_pool: vk::CommandPool::null(),
             transfer_pool: vk::CommandPool::null(),
-            decode_command: vk::CommandBuffer::null(),
-            transfer_command: vk::CommandBuffer::null(),
-            fence: vk::Fence::null(),
             semaphore: vk::Semaphore::null(),
-            submitted: false,
+            submitted: 0,
+            completed: Cell::new(0),
             fresh: true,
             decoded: [None; SLOTS as usize],
             video,
@@ -212,45 +211,7 @@ impl Av1Decoder {
                 .map_err(vk_error("vkCreateImageView (DPB)"))?;
         }
 
-        self.readback = Mapped::new(
-            &video,
-            nv12_size(self.extent.height, self.extent.width.next_multiple_of(2)) as u64,
-            vk::BufferUsageFlags::TRANSFER_DST,
-            true,
-        )?;
-
-        for (family, pool, command) in [
-            (
-                video.decode_family,
-                &mut self.decode_pool,
-                &mut self.decode_command,
-            ),
-            (
-                video.transfer_family,
-                &mut self.transfer_pool,
-                &mut self.transfer_command,
-            ),
-        ] {
-            let info = vk::CommandPoolCreateInfo::default()
-                .queue_family_index(family)
-                .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
-            // SAFETY: valid create info; destroyed in Drop.
-            *pool = unsafe { device.create_command_pool(&info, None) }
-                .map_err(vk_error("vkCreateCommandPool (video)"))?;
-            let info = vk::CommandBufferAllocateInfo::default()
-                .command_pool(*pool)
-                .level(vk::CommandBufferLevel::PRIMARY)
-                .command_buffer_count(1);
-            // SAFETY: a live pool.
-            *command = unsafe { device.allocate_command_buffers(&info) }
-                .map_err(vk_error("vkAllocateCommandBuffers (video)"))?[0];
-        }
-        // SAFETY: valid create info; destroyed in Drop.
-        self.fence = unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }
-            .map_err(vk_error("vkCreateFence (video)"))?;
-        self.semaphore =
-            unsafe { device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }
-                .map_err(vk_error("vkCreateSemaphore (video)"))?;
+        self.create_work()?;
         Ok(())
     }
 
@@ -258,6 +219,7 @@ impl Av1Decoder {
     /// the session parameters for the frames that follow. Pointers inside
     /// `header` need only be valid for the call.
     pub fn set_sequence(&mut self, header: &StdVideoAV1SequenceHeader) -> Result<(), String> {
+        self.wait(self.submitted)?;
         let device = &self.video.device;
         let functions = self.video.video.fp();
         let mut av1 =

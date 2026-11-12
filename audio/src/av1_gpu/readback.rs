@@ -12,9 +12,9 @@ impl Av1Decoder {
             .map(|extent| (extent.width, extent.height))
     }
 
-    /// Copies the picture in `slot` into `out` as NV12 with rows `pitch`
-    /// bytes apart (`nv12_size(height, pitch)` bytes).
-    pub fn read_nv12(&mut self, slot: u32, pitch: u32, out: &mut [u8]) -> Result<(), String> {
+    /// Enqueues a real NV12 transfer. The ticket leases the mapped storage
+    /// until finish_readback waits for and copies its actual bytes.
+    pub fn enqueue_readback(&mut self, slot: u32, pitch: u32) -> Result<ReadbackTicket, String> {
         let extent = self
             .decoded
             .get(slot as usize)
@@ -28,13 +28,15 @@ impl Av1Decoder {
             ));
         }
         let size = nv12_size(extent.height, pitch);
-        if out.len() < size {
-            return Err(format!("NV12 output holds {} of {size} bytes", out.len()));
-        }
-        if size as u64 > self.readback.size {
+        let index = self
+            .readbacks
+            .iter()
+            .position(|work| !work.leased)
+            .ok_or("all video readback slots are leased")?;
+        if size as u64 > self.readbacks[index].buffer.size {
             let video = self.video.clone();
-            self.readback.destroy(&video);
-            self.readback = Mapped::new(
+            self.readbacks[index].buffer.destroy(&video);
+            self.readbacks[index].buffer = Mapped::new(
                 &video,
                 size as u64,
                 vk::BufferUsageFlags::TRANSFER_DST,
@@ -96,10 +98,10 @@ impl Av1Decoder {
             .dst_access_mask(vk::AccessFlags2::HOST_READ)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .buffer(self.readback.buffer)
+            .buffer(self.readbacks[index].buffer.buffer)
             .size(vk::WHOLE_SIZE)];
         let device = &self.video.device;
-        let command = self.transfer_command;
+        let command = self.readbacks[index].command;
         // SAFETY: the command buffer is idle; the image and buffer are live.
         unsafe {
             device
@@ -117,7 +119,7 @@ impl Av1Decoder {
                 command,
                 image,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                self.readback.buffer,
+                self.readbacks[index].buffer.buffer,
                 &regions,
             );
             device.cmd_pipeline_barrier2(
@@ -130,25 +132,9 @@ impl Av1Decoder {
                 .end_command_buffer(command)
                 .map_err(vk_error("vkEndCommandBuffer (video)"))?;
         }
-        self.video.submit(
-            &self.video.transfer_queue,
-            command,
-            self.fence,
-            self.semaphore,
-            self.submitted,
-        )?;
-        self.submitted = true;
-        if !self.readback.coherent {
-            let range = vk::MappedMemoryRange::default()
-                .memory(self.readback.memory)
-                .size(vk::WHOLE_SIZE);
-            // SAFETY: the memory is mapped.
-            unsafe { device.invalidate_mapped_memory_ranges(&[range]) }
-                .map_err(vk_error("vkInvalidateMappedMemoryRanges (video)"))?;
-        }
-        // SAFETY: the copy finished; the mapping holds `size` bytes.
-        let picture = unsafe { std::slice::from_raw_parts(self.readback.pointer, size) };
-        out[..size].copy_from_slice(picture);
-        Ok(())
+        let value = self.submit(false, command)?;
+        self.readbacks[index].last = value;
+        self.readbacks[index].leased = true;
+        Ok(ReadbackTicket { index, value, size })
     }
 }

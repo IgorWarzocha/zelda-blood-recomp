@@ -214,13 +214,11 @@ fn run(shared: &Shared, mut decoder: Decoder) -> Result<(), Error> {
             drop(shared.wake.wait(state).map_err(poisoned)?);
             continue;
         }
-        if !runnable {
-            packets.push_back(
-                state
-                    .input
-                    .pop_front()
-                    .ok_or(Error::Rejected("codec: AV1 input ownership disappeared"))?,
-            );
+        while packets.len() < INPUTS {
+            let Some(packet) = state.input.pop_front() else {
+                break;
+            };
+            packets.push_back(packet);
         }
         state.busy = true;
         drop(state);

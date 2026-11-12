@@ -95,8 +95,8 @@ impl Mapped {
     }
 
     pub(super) fn destroy(&mut self, video: &VideoDevice) {
-        // SAFETY: no GPU work using the buffer is pending (decoding waits
-        // for every submission); freeing memory unmaps it.
+        // SAFETY: callers retire the resource's timeline value before reuse
+        // or teardown; freeing memory unmaps it.
         unsafe {
             if self.buffer != vk::Buffer::null() {
                 video.device.destroy_buffer(self.buffer, None);

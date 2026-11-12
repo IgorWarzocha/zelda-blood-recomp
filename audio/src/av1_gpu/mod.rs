@@ -6,6 +6,7 @@ use ash::vk;
 use ash::vk::native::{
     StdVideoAV1SequenceHeader, StdVideoDecodeAV1PictureInfo, StdVideoDecodeAV1ReferenceInfo,
 };
+use std::cell::Cell;
 use std::sync::Arc;
 mod device;
 pub(crate) use device::VideoDevice;
@@ -14,6 +15,9 @@ pub(crate) use capabilities::nv12_size;
 use capabilities::*;
 mod mapped;
 use mapped::Mapped;
+mod admission;
+use admission::{DecodeWork, ReadbackWork};
+pub(crate) use admission::{IN_FLIGHT, ReadbackTicket};
 mod decode;
 pub(crate) mod movie;
 mod readback;
@@ -43,9 +47,7 @@ pub(crate) fn check_capabilities(video: &VideoDevice) -> Result<(), String> {
     }
     Ok(())
 }
-/// An AV1 decode session: the DPB (an image per slot, that decoded
-/// pictures are also written to), the bitstream buffer and a
-/// read-back buffer. Decoding is synchronous: each call waits for the GPU.
+/// AV1 session with bounded, timeline-owned decode and readback admission.
 pub struct Av1Decoder {
     video: Arc<VideoDevice>,
     extent: vk::Extent2D,
@@ -54,16 +56,15 @@ pub struct Av1Decoder {
     parameters: vk::VideoSessionParametersKHR,
     /// The DPB, one image per slot.
     pictures: Vec<DpbPicture>,
-    bitstream: Mapped,
+    decode_work: Vec<DecodeWork>,
+    decode_next: usize,
     size_alignment: u64,
-    readback: Mapped,
+    readbacks: Vec<ReadbackWork>,
     decode_pool: vk::CommandPool,
     transfer_pool: vk::CommandPool,
-    decode_command: vk::CommandBuffer,
-    transfer_command: vk::CommandBuffer,
-    fence: vk::Fence,
     semaphore: vk::Semaphore,
-    submitted: bool,
+    submitted: u64,
+    completed: Cell<u64>,
     /// No picture was decoded yet: the DPB layers are uninitialized and the
     /// session needs a reset.
     fresh: bool,
@@ -102,14 +103,17 @@ impl Drop for Av1Decoder {
         let video = self.video.clone();
         let device = &video.device;
         let functions = video.video.fp();
-        self.bitstream.destroy(&video);
-        self.readback.destroy(&video);
-        // SAFETY: every submission was waited for, so nothing below is in
-        // use; null handles are skipped.
+        // Lifecycle is a real consumer boundary: flush/drop must retire every
+        // admitted command before freeing DPB, parameters or mapped buffers.
+        let _ = self.wait(self.submitted);
+        for work in &mut self.decode_work {
+            work.bitstream.destroy(&video);
+        }
+        for work in &mut self.readbacks {
+            work.buffer.destroy(&video);
+        }
+        // SAFETY: all admitted commands retired, or the device is lost.
         unsafe {
-            if self.fence != vk::Fence::null() {
-                device.destroy_fence(self.fence, None);
-            }
             if self.semaphore != vk::Semaphore::null() {
                 device.destroy_semaphore(self.semaphore, None);
             }

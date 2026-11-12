@@ -13,7 +13,7 @@ impl Av1Decoder {
             .image_view_binding(self.pictures[slot as usize].view)
     }
 
-    /// Decodes `frame` into its slot and waits for it.
+    /// Admits a decode; dependencies and surface lifetime follow the timeline.
     pub fn decode(&mut self, frame: &Av1Frame) -> Result<(), String> {
         if self.parameters == vk::VideoSessionParametersKHR::null() {
             return Err("AV1 frame before a sequence header".into());
@@ -50,14 +50,16 @@ impl Av1Decoder {
             references.push((*slot, *info, decoded));
         }
 
+        let work = self.decode_next;
+        self.wait(self.decode_work[work].last)?;
         // The bitstream, padded to the size alignment.
         let range = (frame.bitstream.len() as u64)
             .max(1)
             .next_multiple_of(self.size_alignment);
-        if range > self.bitstream.size {
+        if range > self.decode_work[work].bitstream.size {
             let video = self.video.clone();
-            self.bitstream.destroy(&video);
-            self.bitstream = Mapped::new(
+            self.decode_work[work].bitstream.destroy(&video);
+            self.decode_work[work].bitstream = Mapped::new(
                 &video,
                 range.next_power_of_two().max(1 << 20),
                 vk::BufferUsageFlags::VIDEO_DECODE_SRC_KHR,
@@ -67,7 +69,7 @@ impl Av1Decoder {
         // SAFETY: the mapping holds at least `range` bytes and no GPU work
         // reads it now.
         unsafe {
-            let pointer = self.bitstream.pointer;
+            let pointer = self.decode_work[work].bitstream.pointer;
             std::ptr::copy_nonoverlapping(frame.bitstream.as_ptr(), pointer, frame.bitstream.len());
             std::ptr::write_bytes(
                 pointer.add(frame.bitstream.len()),
@@ -75,9 +77,9 @@ impl Av1Decoder {
                 range as usize - frame.bitstream.len(),
             );
         }
-        if !self.bitstream.coherent {
+        if !self.decode_work[work].bitstream.coherent {
             let flush = vk::MappedMemoryRange::default()
-                .memory(self.bitstream.memory)
+                .memory(self.decode_work[work].bitstream.memory)
                 .size(vk::WHOLE_SIZE);
             // SAFETY: the memory is mapped.
             unsafe { self.video.device.flush_mapped_memory_ranges(&[flush]) }
@@ -135,7 +137,7 @@ impl Av1Decoder {
             .tile_offsets(frame.tile_offsets)
             .tile_sizes(frame.tile_sizes);
         let decode = vk::VideoDecodeInfoKHR::default()
-            .src_buffer(self.bitstream.buffer)
+            .src_buffer(self.decode_work[work].bitstream.buffer)
             .src_buffer_range(range)
             .dst_picture_resource(target)
             .setup_reference_slot(&setup)
@@ -148,10 +150,10 @@ impl Av1Decoder {
 
         let device = &self.video.device;
         let functions = self.video.video.fp();
-        let command = self.decode_command;
-        // SAFETY: the command buffer is idle (every submission is waited
-        // for); everything recorded is live and the structures above
-        // outlive the recording.
+        let command = self.decode_work[work].command;
+        // SAFETY: this ring slot has retired; its bitstream and command buffer
+        // stay owned until the new submission completes. StdVideo pointers
+        // are consumed by recording, not retained by queue submission.
         unsafe {
             device
                 .begin_command_buffer(
@@ -196,14 +198,9 @@ impl Av1Decoder {
                 .end_command_buffer(command)
                 .map_err(vk_error("vkEndCommandBuffer (video)"))?;
         }
-        self.video.submit(
-            &self.video.decode_queue,
-            command,
-            self.fence,
-            self.semaphore,
-            self.submitted,
-        )?;
-        self.submitted = true;
+        let value = self.submit(true, command)?;
+        self.decode_work[work].last = value;
+        self.decode_next = (work + 1) % IN_FLIGHT;
         self.fresh = false;
         self.decoded[frame.slot as usize] = Some(extent);
         Ok(())
