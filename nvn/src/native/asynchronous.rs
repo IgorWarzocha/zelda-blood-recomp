@@ -53,7 +53,7 @@ pub(super) struct Scheduler {
     vertex_inputs: HashMap<u64, prepare::VertexInputs>,
     transfer_inputs: HashMap<u64, prepare::TransferInputs>,
     native_roots: HashMap<u64, prepare::NativeRootInputs>,
-    storage_sources: snapshots::storage::Sources,
+    storage_sources: Mutex<snapshots::storage::Sources>,
     visibility: std::sync::Arc<Mutex<snapshots::Visibility>>,
     queued_bytes: usize,
     next_replay_epoch: u64,

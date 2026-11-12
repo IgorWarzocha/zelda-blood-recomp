@@ -3,10 +3,12 @@ mod events;
 mod pending;
 mod provenance;
 mod renewal;
+mod source;
 pub(super) mod storage;
 mod uniforms;
 use super::*;
 use renewal::CpuProof;
+use source::SourceSlice;
 #[derive(Default)]
 pub(super) struct Visibility {
     pending_sources: crate::native::replay::storage_fault::PendingSources,
@@ -67,10 +69,11 @@ impl Runtime {
         }))
     }
 }
+#[derive(Clone)]
 struct Snapshot {
     serial: u64,
     offset: u64,
-    bytes: std::sync::Arc<Vec<u8>>,
+    bytes: SourceSlice,
     invalid: Vec<std::ops::Range<usize>>,
     cpu_changed: Vec<std::ops::Range<usize>>,
     canonical_version: u64,
@@ -158,11 +161,11 @@ impl Packet {
         self.ranges
             .iter()
             .map(|r| {
-                let source = std::sync::Arc::as_ptr(&r.bytes) as usize;
+                let source = std::sync::Arc::as_ptr(&r.bytes.bytes) as usize;
                 (r.invalid.len() + r.cpu_changed.len())
                     * std::mem::size_of::<std::ops::Range<usize>>()
                     + if sources.insert(source) {
-                        r.bytes.len()
+                        r.bytes.bytes.len()
                     } else {
                         0
                     }

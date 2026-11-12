@@ -104,7 +104,7 @@ impl Shadow {
             let applied = self.backing.publish_gpu_pages(&pages)?;
             drop(pages);
             let mut published: Vec<(u64, u64)> = Vec::new();
-            for applied in applied {
+            for applied in applied.pages {
                 let &(page, lo, hi) = fragments.get(applied.index).ok_or(Error::Argument)?;
                 let baseline = state.pages.get_mut(&page).ok_or(Error::Argument)?;
                 let gpu = &bytes[lo - range.start..hi - range.start];
@@ -134,6 +134,7 @@ impl Shadow {
                 state.pages.get_mut(&page).ok_or(Error::Argument)?.proof = None;
             }
             runtime.note_gpu_write_ranges(self.span.serial, &published)?;
+            runtime.retain_published_cpu_sources(self.span.serial, applied.sources)?;
             state.writers.retain(|w| w.publication != Some(writer));
             state.publications.remove(&writer);
             let mut lo = range.start;

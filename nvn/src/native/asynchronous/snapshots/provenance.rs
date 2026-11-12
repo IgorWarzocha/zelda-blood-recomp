@@ -63,7 +63,7 @@ impl Visibility {
                 serial: snapshot.serial,
                 offset: snapshot.offset,
                 canonical_version_observed: snapshot.canonical_version,
-                source_identity: Arc::as_ptr(&snapshot.bytes) as usize,
+                source_identity: Arc::as_ptr(&snapshot.bytes.bytes) as usize,
                 requested_bytes: bytes,
                 valid_bytes: bytes.saturating_sub(invalid),
                 cpu_delta_claim_bytes: changed,

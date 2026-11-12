@@ -116,24 +116,14 @@ impl Runtime {
             )))?;
             for span in spans {
                 span.cpu_address.ok_or(Error::Argument)?;
-                let (bytes, cpu_changed, canonical_version, cpu_proof) = if storage {
-                    self.capture_storage_source(span, &mut observation)?
-                } else {
-                    let (bytes, version, proof) =
-                        self.capture_cpu_source(span, &mut observation)?;
-                    (bytes, Vec::new(), version, proof)
-                };
-                packet.ranges.push(Snapshot {
-                    serial: span.serial,
-                    offset: span.offset,
-                    bytes,
-                    invalid: Vec::new(),
-                    cpu_changed,
-                    canonical_version,
-                    cpu_proof,
-                    last_invalidation: None,
-                    first_full_invalidation: None,
-                });
+                let (mut captured, _) =
+                    self.capture_storage_sources(span, &mut observation, "cpu-input-capture")?;
+                if !storage {
+                    for snapshot in &mut captured {
+                        snapshot.cpu_changed.clear();
+                    }
+                }
+                packet.ranges.extend(captured);
             }
         }
         Ok(packet)
@@ -203,8 +193,8 @@ impl Runtime {
                             let output = base + snapshot.offset + lo as u64 - span.offset;
                             parts.push(CapturedInputPart {
                                 output: output..output + (hi - lo) as u64,
-                                bytes: snapshot.bytes.clone(),
-                                offset: lo,
+                                bytes: snapshot.bytes.bytes.clone(),
+                                offset: snapshot.bytes.offset + lo,
                                 cpu_changed,
                             });
                         };

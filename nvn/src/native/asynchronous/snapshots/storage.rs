@@ -1,57 +1,10 @@
-//! Optional candidate capture is distinct from executed descriptor admission.
+//! Immutable CPU generations shared by queue capture and event acquire.
 use super::*;
 use crate::native::{replay::Range, virtual_pool::Span};
-use std::{
-    collections::VecDeque,
-    sync::{Arc, Weak},
-};
-
-const SOURCE_BYTES: usize = 128 * 1024 * 1024;
-const SOURCE_ENTRIES: usize = 2048;
-
-struct Source {
-    key: (u64, u64, u64),
-    bytes: SourceBytes,
-    stamp: ::memory::CpuWriteStamp,
-    version: u64,
-    cpu_changed: Vec<std::ops::Range<usize>>,
-}
-
-impl Source {
-    fn retained_len(&self) -> usize {
-        self.bytes.retained_len()
-            + self.cpu_changed.len() * std::mem::size_of::<std::ops::Range<usize>>()
-    }
-}
-
-enum SourceBytes {
-    Retained(Arc<Vec<u8>>),
-    Queued(Weak<Vec<u8>>),
-}
-
-impl SourceBytes {
-    fn get(&self) -> Option<Arc<Vec<u8>>> {
-        match self {
-            Self::Retained(bytes) => Some(bytes.clone()),
-            Self::Queued(bytes) => bytes.upgrade(),
-        }
-    }
-
-    fn retained_len(&self) -> usize {
-        match self {
-            Self::Retained(bytes) => bytes.len(),
-            Self::Queued(_) => 0,
-        }
-    }
-}
-
-#[derive(Default)]
-pub(in crate::native::asynchronous) struct Sources {
-    entries: VecDeque<Source>,
-    bytes: usize,
-    reads: u64,
-    hits: u64,
-}
+mod cache;
+mod delta;
+pub(in crate::native::asynchronous) use cache::Sources;
+use cache::{FRAGMENT_BYTES, Source};
 
 pub(super) fn missing_memory(error: &Error) -> bool {
     match error {
@@ -70,8 +23,6 @@ pub(super) fn unavailable_fixed_input(error: &Error) -> bool {
 }
 
 impl Runtime {
-    /// An absent candidate may be an unused binding or shader alternative.
-    /// Retain its queue-time failure for real use, including later remapping.
     pub(in crate::native) fn captured_storage_failure(
         &self,
         range: Range,
@@ -91,163 +42,214 @@ impl Runtime {
         }))
     }
 
-    /// Reuse only proven unchanged native CPU bytes at the same live physical
-    /// backing and exact canonical publication version. A pending GPU producer
-    /// changes GPU ownership, not these still-canonical CPU bytes.
-    pub(in crate::native::asynchronous) fn capture_storage_source(
-        &mut self,
+    pub(super) fn capture_storage_sources(
+        &self,
         span: Span,
         observation: &mut ::memory::CpuWriteObservation,
-    ) -> Result<
-        (
-            Arc<Vec<u8>>,
-            Vec<std::ops::Range<usize>>,
-            u64,
-            Option<CpuProof>,
-        ),
-        Error,
-    > {
-        let mut timing =
-            crate::native::replay::phase_profile::Span::begin("cpu-input-capture", "source-proof");
+        kind: &'static str,
+    ) -> Result<(Vec<Snapshot>, u64), Error> {
+        let mut timing = crate::native::replay::phase_profile::Span::begin(kind, "source-proof");
         timing.resource(span.serial, span.size);
-        let key = (span.serial, span.offset, span.size);
-        let address = span.cpu_address.ok_or(Error::Argument)?;
-        let version = self.canonical_source_version(span.serial, span.offset, span.size)?;
+        span.cpu_address.ok_or(Error::Argument)?;
+        self.counter_span_dependency(&[span])?;
+        let end = span.offset.checked_add(span.size).ok_or(Error::Argument)?;
         let old = self
             .asynchronous
             .storage_sources
-            .entries
-            .iter()
-            .position(|s| s.key == key)
-            .and_then(|i| self.asynchronous.storage_sources.entries.remove(i));
-        let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
-        let mut previous = None;
-        if let Some(old) = old {
-            self.asynchronous.storage_sources.bytes -= old.retained_len();
-            let previous_bytes = old.bytes.get();
-            if previous_bytes.is_some()
-                && old.version == version
-                && memory
-                    .cpu_write_unchanged_observed(&old.stamp, observation)
-                    .map_err(|e| {
-                        Error::Unsupported(format!("queued storage source observation: {e:?}"))
-                    })?
-            {
-                let bytes = previous_bytes.ok_or(Error::Argument)?;
-                let changed = old.cpu_changed.clone();
-                let proof = CpuProof {
-                    address,
-                    stamp: old.stamp.clone(),
-                };
-                let sources = &mut self.asynchronous.storage_sources;
-                sources.bytes += old.retained_len();
-                sources.entries.push_back(old);
-                sources.hits += 1;
-                if sources.hits.is_power_of_two() {
-                    eprintln!(
-                        "nvn: queued storage immutable_source_hits={} source_reads={} latest_bytes={}",
-                        sources.hits, sources.reads, span.size
-                    );
-                }
-                return Ok((bytes, changed, version, Some(proof)));
-            }
-            if old.version == version {
-                previous = previous_bytes.map(|bytes| (bytes, old.cpu_changed));
-            }
+            .lock()
+            .map_err(|_| Error::Argument)?
+            .overlapping(span.serial, span.offset, end);
+        let mut at = span.offset;
+        let mut snapshots = Vec::new();
+        let mut read_bytes = 0;
+        for source in old {
+            read_bytes += self.capture_source_gap(
+                span,
+                at,
+                source.offset,
+                observation,
+                &mut snapshots,
+                &mut timing,
+            )?;
+            at = source.offset + source.size as u64;
+            let (snapshot, read) = self.capture_source_piece(
+                span,
+                source.offset,
+                source.size as u64,
+                Some(source),
+                observation,
+                &mut timing,
+            )?;
+            snapshots.push(snapshot);
+            read_bytes += read;
         }
-        let stamp = memory
-            .cpu_write_stamp_observed(::memory::GuestAddr::new(address), span.size, observation)
-            .map_err(|e| Error::Unsupported(format!("queued storage source stamp: {e:?}")))?;
-        drop(memory);
-        timing.advance("fresh-canonical-source");
-        let bytes = Arc::new(self.gpu_storage_read(
-            span.serial,
-            span.offset,
-            usize::try_from(span.size).map_err(|_| Error::Argument)?,
-        )?);
-        timing.advance("source-validation-and-delta");
-        let stable = if let Some(stamp) = stamp.as_ref() {
+        read_bytes +=
+            self.capture_source_gap(span, at, end, observation, &mut snapshots, &mut timing)?;
+        Ok((snapshots, read_bytes))
+    }
+
+    fn capture_source_gap(
+        &self,
+        span: Span,
+        mut start: u64,
+        end: u64,
+        observation: &mut ::memory::CpuWriteObservation,
+        snapshots: &mut Vec<Snapshot>,
+        timing: &mut crate::native::replay::phase_profile::Span,
+    ) -> Result<u64, Error> {
+        let mut read_bytes = 0;
+        while start < end {
+            let size = (end - start).min(FRAGMENT_BYTES);
+            let (snapshot, read) =
+                self.capture_source_piece(span, start, size, None, observation, timing)?;
+            snapshots.push(snapshot);
+            read_bytes += read;
+            start += size;
+        }
+        Ok(read_bytes)
+    }
+
+    fn capture_source_piece(
+        &self,
+        span: Span,
+        offset: u64,
+        size: u64,
+        old: Option<Source>,
+        observation: &mut ::memory::CpuWriteObservation,
+        timing: &mut crate::native::replay::phase_profile::Span,
+    ) -> Result<(Snapshot, u64), Error> {
+        let address = span
+            .cpu_address
+            .ok_or(Error::Argument)?
+            .checked_add(offset - span.offset)
+            .ok_or(Error::Argument)?;
+        let part = Span {
+            offset,
+            size,
+            cpu_address: Some(address),
+            ..span
+        };
+        timing.advance("source-proof");
+        let version = self.canonical_source_version(part.serial, offset, size)?;
+        let previous = old.as_ref().and_then(Source::bytes);
+        let unchanged = if let Some(old) = old.as_ref().filter(|old| {
+            old.version == version && old.proof.address == address && previous.is_some()
+        }) {
             self.memory
                 .lock()
                 .map_err(|_| Error::Argument)?
-                .cpu_write_unchanged(stamp)
-                .map_err(|e| Error::Unsupported(format!("queued CPU delta observation: {e:?}")))?
+                .cpu_write_unchanged_observed(&old.proof.stamp, observation)
+                .map_err(|e| {
+                    Error::Unsupported(format!("queued CPU fragment observation: {e:?}"))
+                })?
         } else {
             false
         };
-        let stable = stable
-            && self.canonical_source_version(span.serial, span.offset, span.size)? == version;
-        if !stable {
-            // No mixed-time comparison is permission to overwrite a real GPU
-            // owner. The ordinary exact invalidation path remains in force.
-            previous = None;
-        }
-        // A changed native CPU source at the same exact canonical version is not
-        // stale canonical output. Keep only its changed byte runs eligible to
-        // supersede an older job's broad declared GPU-write footprint.
-        let mut changed = Vec::new();
-        if let Some((previous, prior_changes)) = previous {
-            changed = prior_changes;
-            let mut start = None;
-            for (i, (&old, &new)) in previous.iter().zip(bytes.iter()).enumerate() {
-                if old != new {
-                    start.get_or_insert(i);
-                } else if let Some(lo) = start.take() {
-                    changed.push(lo..i);
-                }
-            }
-            if let Some(lo) = start {
-                changed.push(lo..bytes.len());
-            }
-            changed.sort_unstable_by_key(|r| r.start);
-            let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
-            for range in changed {
-                if let Some(last) = merged.last_mut().filter(|r| range.start <= r.end) {
-                    last.end = last.end.max(range.end);
-                } else {
-                    merged.push(range);
-                }
-            }
-            changed = merged;
-            if changed.len() > 65536 {
-                static FRAGMENTED: std::sync::Once = std::sync::Once::new();
-                FRAGMENTED.call_once(|| eprintln!("nvn: queued CPU delta fragmentation exceeds 65536 exact runs; no widened CPU overwrite authority, ordinary GPU ownership retained"));
-                changed.clear();
-            }
-        }
-        let sources = &mut self.asynchronous.storage_sources;
-        sources.reads += 1;
-        let metadata = changed.len() * std::mem::size_of::<std::ops::Range<usize>>();
-        let source_bytes = if bytes.len() + metadata <= SOURCE_BYTES {
-            SourceBytes::Retained(bytes.clone())
-        } else {
-            // Queued packets already own oversized captures. Preserve their
-            // exact write proof and identity without pinning another payload.
-            SourceBytes::Queued(Arc::downgrade(&bytes))
-        };
-        let retained = source_bytes.retained_len() + metadata;
-        let proof = stamp.as_ref().filter(|_| stable).map(|stamp| CpuProof {
-            address,
-            stamp: stamp.clone(),
-        });
-        if let Some(stamp) = stamp {
-            while sources.bytes + retained > SOURCE_BYTES || sources.entries.len() >= SOURCE_ENTRIES
-            {
-                let old = sources.entries.pop_front().ok_or(Error::Argument)?;
-                sources.bytes -= old.retained_len();
-            }
-            sources.bytes += retained;
-            sources.entries.push_back(Source {
-                key,
-                bytes: source_bytes,
-                stamp,
+        // Never hold AddressSpace while acquiring the canonical version lock.
+        let unchanged =
+            unchanged && self.canonical_source_version(part.serial, offset, size)? == version;
+        let (bytes, canonical_version, cpu_proof, cpu_changed) = if unchanged {
+            let old = old.as_ref().ok_or(Error::Argument)?;
+            (
+                previous.clone().ok_or(Error::Argument)?,
                 version,
-                cpu_changed: changed.clone(),
-            });
+                Some(old.proof.clone()),
+                old.changed.clone(),
+            )
         } else {
-            static REPORT: std::sync::Once = std::sync::Once::new();
-            REPORT.call_once(|| eprintln!("nvn: queued storage source has no reusable CPU-write proof; fresh immutable capture retained"));
+            timing.advance("fresh-canonical-source");
+            let (bytes, version, proof) = self.capture_cpu_source(part, observation)?;
+            timing.advance("source-validation-and-delta");
+            let changed = match (old.as_ref(), previous.as_ref()) {
+                (Some(old), Some(previous)) if old.version == version && proof.is_some() => {
+                    delta::changed(previous, &bytes, &old.changed)
+                }
+                _ => Vec::new(),
+            };
+            (bytes, version, proof, changed)
+        };
+        let mut sources = self
+            .asynchronous
+            .storage_sources
+            .lock()
+            .map_err(|_| Error::Argument)?;
+        if let Some(proof) = &cpu_proof {
+            sources.insert(Source::new(
+                part.serial,
+                offset,
+                bytes.clone(),
+                proof.clone(),
+                canonical_version,
+                cpu_changed.clone(),
+            ));
         }
-        Ok((bytes, changed, version, proof))
+        if unchanged {
+            sources.hits += 1;
+            sources.reused_bytes += size;
+        } else {
+            sources.reads += 1;
+            sources.read_bytes += size;
+        }
+        if (sources.hits + sources.reads).is_power_of_two() {
+            eprintln!(
+                "nvn: EXPERIMENT immutable CPU fragments hits={} reads={} reused_bytes={} read_bytes={} published_bytes={}; canonical/native proofs and exact CPU deltas retained",
+                sources.hits,
+                sources.reads,
+                sources.reused_bytes,
+                sources.read_bytes,
+                sources.published_bytes
+            );
+        }
+        Ok((
+            Snapshot {
+                serial: part.serial,
+                offset,
+                bytes,
+                canonical_version,
+                cpu_proof,
+                cpu_changed,
+                invalid: Vec::new(),
+                last_invalidation: None,
+                first_full_invalidation: None,
+            },
+            if unchanged { 0 } else { size },
+        ))
+    }
+
+    /// Bytes already merged and stored behind physical completion. Their fresh
+    /// post-store stamps are source proofs, never new CPU overwrite authority.
+    pub(in crate::native) fn retain_published_cpu_sources(
+        &self,
+        serial: u64,
+        published: Vec<crate::native::virtual_pool::PublishedSource>,
+    ) -> Result<(), Error> {
+        for source in published {
+            let version =
+                self.canonical_source_version(serial, source.offset, source.size as u64)?;
+            let bytes = SourceSlice {
+                bytes: source.bytes,
+                offset: source.bytes_offset,
+                size: source.size,
+            };
+            let proof = CpuProof {
+                address: source.address,
+                stamp: source.proof,
+            };
+            let mut sources = self
+                .asynchronous
+                .storage_sources
+                .lock()
+                .map_err(|_| Error::Argument)?;
+            sources.published_bytes += source.size as u64;
+            sources.insert(Source::new(
+                serial,
+                source.offset,
+                bytes,
+                proof,
+                version,
+                Vec::new(),
+            ));
+        }
+        Ok(())
     }
 }

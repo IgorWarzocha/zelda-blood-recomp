@@ -17,11 +17,29 @@ pub(in crate::native) struct PublishedPage {
     pub proof: Option<::memory::CpuWriteStamp>,
 }
 
+pub(in crate::native) struct PublishedSource {
+    pub offset: u64,
+    pub address: u64,
+    pub bytes: std::sync::Arc<Vec<u8>>,
+    pub bytes_offset: usize,
+    pub size: usize,
+    pub proof: ::memory::CpuWriteStamp,
+}
+
+impl PublishedSource {
+    pub const MAX_BYTES: usize = 1024 * 1024;
+}
+
+pub(in crate::native) struct PublishedPages {
+    pub pages: Vec<PublishedPage>,
+    pub sources: Vec<PublishedSource>,
+}
+
 impl BackingLease {
     pub(in crate::native) fn publish_gpu_pages(
         &self,
         pages: &[PublishPage<'_>],
-    ) -> Result<Vec<PublishedPage>, Error> {
+    ) -> Result<PublishedPages, Error> {
         let mut timing =
             crate::native::replay::phase_profile::Span::begin("buffer-publication", "page-diff");
         let mut plans = Vec::new();
@@ -43,7 +61,10 @@ impl BackingLease {
             }
         }
         if plans.is_empty() {
-            return Ok(plans);
+            return Ok(PublishedPages {
+                pages: plans,
+                sources: Vec::new(),
+            });
         }
         let mut coverage: Vec<Range<u64>> = Vec::new();
         for plan in &plans {
@@ -58,6 +79,7 @@ impl BackingLease {
                 coverage.push(page.offset..end);
             }
         }
+        let mut sources = Vec::new();
         match self {
             Self::Guest { memory, base, .. } => {
                 timing.advance("CPU-before-observation");
@@ -115,10 +137,10 @@ impl BackingLease {
                 // These images retain CURRENT canonical bytes in every hole;
                 // never bulk-copy the GPU envelope or its previous baseline.
                 // All original page ownership proofs still precede all stores.
-                for (address, current) in merged {
+                for (address, current) in &merged {
                     memory
-                        .write(::memory::GuestAddr::new(address), &current)
-                        .map_err(|_| missing(address, current.len() as u64))?;
+                        .write(::memory::GuestAddr::new(*address), current)
+                        .map_err(|_| missing(*address, current.len() as u64))?;
                 }
                 // A separate fresh observation acknowledges only our completed,
                 // validated stores. Never reuse the pre-store harvest here.
@@ -143,6 +165,34 @@ impl BackingLease {
                                 )
                             })?,
                     );
+                }
+                // Share the exact stored CURRENT-hole-preserving image, not
+                // GPU bytes or comparison baselines. Bounded proof fragments
+                // keep a small later CPU edit from recopying the whole pool.
+                for (address, current) in merged {
+                    let bytes = std::sync::Arc::new(current);
+                    for start in (0..bytes.len()).step_by(PublishedSource::MAX_BYTES) {
+                        let size = (bytes.len() - start).min(PublishedSource::MAX_BYTES);
+                        let at = address.checked_add(start as u64).ok_or(Error::Argument)?;
+                        let proof = memory
+                            .cpu_write_stamp_observed(
+                                ::memory::GuestAddr::new(at),
+                                size as u64,
+                                &mut after,
+                            )
+                            .map_err(|e| observation_error("source", e))?
+                            .ok_or_else(|| {
+                                Error::Unsupported("published CPU source lost native proof".into())
+                            })?;
+                        sources.push(PublishedSource {
+                            offset: at.checked_sub(*base).ok_or(Error::Argument)?,
+                            address: at,
+                            bytes: bytes.clone(),
+                            bytes_offset: start,
+                            size,
+                            proof,
+                        });
+                    }
                 }
             }
             Self::Physical(storage) => {
@@ -178,7 +228,10 @@ impl BackingLease {
                 0
             },
         );
-        Ok(plans)
+        Ok(PublishedPages {
+            pages: plans,
+            sources,
+        })
     }
 }
 

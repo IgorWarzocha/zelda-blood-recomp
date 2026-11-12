@@ -139,6 +139,7 @@ impl Drop for Span {
                 | "canonical-access"
                 | "cpu-input-acquire"
                 | "cpu-input-capture"
+                | "cpu-input-renewal-source"
                 | "buffer-publication"
         );
         if total_us < MIN_US && !aggregate {

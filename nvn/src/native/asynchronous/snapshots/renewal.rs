@@ -6,17 +6,18 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
+#[derive(Clone)]
 pub(in crate::native::asynchronous) struct CpuProof {
     pub(super) address: u64,
     pub(super) stamp: ::memory::CpuWriteStamp,
 }
 
 impl Runtime {
-    pub(in crate::native::asynchronous) fn capture_cpu_source(
+    pub(super) fn capture_cpu_source(
         &self,
         span: Span,
         observation: &mut ::memory::CpuWriteObservation,
-    ) -> Result<(Arc<Vec<u8>>, u64, Option<CpuProof>), Error> {
+    ) -> Result<(SourceSlice, u64, Option<CpuProof>), Error> {
         let address = span.cpu_address.ok_or(Error::Argument)?;
         let version = self.canonical_source_version(span.serial, span.offset, span.size)?;
         let stamp = self
@@ -48,10 +49,10 @@ impl Runtime {
         } else {
             None
         };
-        Ok((bytes, version, proof))
+        Ok((SourceSlice::whole(bytes), version, proof))
     }
 
-    pub(super) fn renew_cpu_sources(&self, ranges: &mut [Snapshot]) -> Result<(), Error> {
+    pub(super) fn renew_cpu_sources(&self, ranges: &mut Vec<Snapshot>) -> Result<(), Error> {
         let mut timing =
             crate::native::replay::phase_profile::Span::begin("cpu-input-acquire", "source-proof");
         timing.resource(0, ranges.iter().map(|r| r.bytes.len() as u64).sum());
@@ -59,7 +60,8 @@ impl Runtime {
         // never acknowledge native stores made before this release/acquire.
         let mut observation = ::memory::CpuWriteObservation::default();
         let (mut reused, mut copied) = (0u64, 0u64);
-        for r in ranges {
+        let mut refreshed = Vec::new();
+        for r in ranges.iter() {
             timing.advance("source-proof");
             let size = r.bytes.len() as u64;
             let span = self
@@ -89,14 +91,20 @@ impl Runtime {
             };
             if unchanged {
                 reused += size;
+                refreshed.push(r.clone());
             } else {
                 timing.advance("fresh-canonical-source");
-                let (bytes, version, proof) = self.capture_cpu_source(span, &mut observation)?;
-                r.bytes = bytes;
-                r.canonical_version = version;
-                r.cpu_proof = proof;
-                copied += size;
+                let (captured, read_bytes) = self.capture_storage_sources(
+                    span,
+                    &mut observation,
+                    "cpu-input-renewal-source",
+                )?;
+                refreshed.extend(captured);
+                copied += read_bytes;
+                reused += size - read_bytes;
             }
+        }
+        for r in &mut refreshed {
             // Acquired canonical bytes have no old CPU-delta overwrite claim.
             // The caller still replays every invalidation after read_epoch.
             r.invalid.clear();
@@ -104,6 +112,7 @@ impl Runtime {
             r.last_invalidation = None;
             r.first_full_invalidation = None;
         }
+        *ranges = refreshed;
         static CALLS: AtomicU64 = AtomicU64::new(0);
         static REUSED: AtomicU64 = AtomicU64::new(0);
         static COPIED: AtomicU64 = AtomicU64::new(0);
