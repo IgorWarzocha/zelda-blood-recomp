@@ -9,6 +9,41 @@ mod types;
 pub(in crate::native::replay) use directories::Directories;
 use types::{add, consumes_sampler, dimension, dimension_matches, immediate_bank, texel_swizzle};
 
+pub(super) fn compile_failure_facts(spec: &n::Specialization) -> String {
+    use std::fmt::Write;
+    let mut facts =
+        String::from("immutable native image/sampler specialization at compilation failure:\n");
+    for image in spec.images.iter().take(255) {
+        let kept = image.instructions.len().min(16);
+        let _ = writeln!(
+            facts,
+            "binding={} count={} kind={:?} shape={:?} component={:?} arrayed={} multisampled={} physical_depth={} format={:#x} access={:#x} swizzle={:?} instructions={:x?} omitted_instructions={}",
+            image.binding,
+            image.count,
+            image.kind,
+            image.shape,
+            image.component,
+            image.arrayed,
+            image.multisampled,
+            image.depth,
+            image.format,
+            image.access,
+            image.texel_swizzle,
+            &image.instructions[..kept],
+            image.instructions.len() - kept
+        );
+    }
+    let samplers = &spec.samplers[..spec.samplers.len().min(8)];
+    let _ = write!(
+        facts,
+        "image_groups={} omitted_image_groups={} samplers={samplers:?} omitted_samplers={}; declared typed facts, not proof of an executed descriptor selection",
+        spec.images.len(),
+        spec.images.len().saturating_sub(255),
+        spec.samplers.len().saturating_sub(8)
+    );
+    facts
+}
+
 pub(super) struct Plan {
     pub specializations: Vec<n::ImageBinding>,
     pub samplers: Vec<n::SamplerBinding>,

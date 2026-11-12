@@ -129,6 +129,7 @@ impl Executor {
             .compile(source, &specialization)
             .map_err(|error| {
                 Error::Unsupported(format!("native Ampere compilation: {error}"))
+                    .context(images::compile_failure_facts(&specialization))
                     .context(format!("original native source={identity:02x?}"))
             })?;
         let required = artifact.interface.required_features;
