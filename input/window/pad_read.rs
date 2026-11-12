@@ -37,9 +37,13 @@ pub fn read(pad: &mut Pad) -> Option<Physical> {
         return None;
     }
     let now = clock::monotonic_ns() / 1_000_000;
-    if !settled(pad) && now >= pad.next_scan_ms {
+    // This path opens a pad and keeps it. A Steam Input pad has no gyro; the
+    // Valve controller that does can be enumerated after that pad is already open.
+    if now >= pad.next_scan_ms && (!settled(pad) || awaiting_valve(pad)) {
         pad.next_scan_ms = now + RESCAN_MS;
-        scan(pad);
+        if !settled(pad) || super::pad_scan::valve_arrived(pad) {
+            scan(pad);
+        }
     }
     unsafe { SDL_UpdateGamepads() };
     if !alive(pad) {
@@ -117,6 +121,15 @@ pub fn has_motion(pad: &Pad) -> bool {
 
 pub(super) fn settled(pad: &Pad) -> bool {
     alive(pad) && (pad.motion == 0 || gamepad_connected(pad.motion))
+}
+
+pub(super) fn button_connected(pad: &Pad) -> bool {
+    gamepad_connected(pad.raw)
+}
+
+/// Steam Input is the button pad and its gyro is still missing.
+fn awaiting_valve(pad: &Pad) -> bool {
+    pad.steam != 0 && pad.motion == 0 && !pad.raw_sensors
 }
 
 fn sensor_raw(pad: &Pad) -> *mut SDL_Gamepad {

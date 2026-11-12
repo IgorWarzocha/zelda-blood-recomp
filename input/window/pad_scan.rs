@@ -54,16 +54,16 @@ pub fn ensure(pad: &mut Pad) {
 }
 
 pub fn scan(pad: &mut Pad) {
-    if pad_read::settled(pad) {
-        return;
-    }
-    close(pad);
+    let gone = pad.raw != 0 && !pad_read::button_connected(pad);
+    close(pad, gone);
     let mut count = 0;
     let ids = unsafe { SDL_GetGamepads(&mut count) };
     if ids.is_null() {
+        pad.seen_n = 0;
         return;
     }
     let list = unsafe { std::slice::from_raw_parts(ids, count as usize) };
+    remember(pad, list);
     let mut opened = Vec::with_capacity(list.len());
     for id in list {
         let raw = unsafe { SDL_OpenGamepad(*id) };
@@ -98,7 +98,31 @@ struct Opened {
     sensors: bool,
 }
 
-fn close(pad: &mut Pad) {
+/// A gamepad id that was not in the last scan. Used when a Steam Input pad is
+/// already open and its Valve controller shows up afterwards.
+pub(super) fn valve_arrived(pad: &Pad) -> bool {
+    let mut count = 0;
+    let ids = unsafe { SDL_GetGamepads(&mut count) };
+    if ids.is_null() {
+        return false;
+    }
+    let list = unsafe { std::slice::from_raw_parts(ids, count as usize) };
+    let fresh = list
+        .iter()
+        .any(|id| !pad.seen[..pad.seen_n as usize].contains(&id.0));
+    unsafe { SDL_free(ids as *mut _) };
+    fresh
+}
+
+fn remember(pad: &mut Pad, ids: &[sdl3_sys::joystick::SDL_JoystickID]) {
+    let n = ids.len().min(pad.seen.len());
+    for (slot, id) in ids.iter().take(n).enumerate() {
+        pad.seen[slot] = id.0;
+    }
+    pad.seen_n = n as u8;
+}
+
+fn close(pad: &mut Pad, announce: bool) {
     let had = pad.raw != 0;
     if pad.motion != 0 {
         unsafe { SDL_CloseGamepad(pad.motion as *mut SDL_Gamepad) };
@@ -109,11 +133,12 @@ fn close(pad: &mut Pad) {
         pad.raw = 0;
     }
     pad.steam = 0;
+    pad.raw_sensors = false;
     pad.rumble = false;
     pad.east_a = false;
     pad.labels = [PadFaceLabel::None; 4];
     pad_read::forget_sensors(pad);
-    if had {
+    if announce && had {
         eprintln!("input: gamepad disconnected");
     }
 }
@@ -214,6 +239,7 @@ fn describe(pad: &mut Pad) {
     let motion = unsafe {
         SDL_GamepadHasSensor(raw, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(raw, SDL_SENSOR_ACCEL)
     };
+    pad.raw_sensors = motion;
     eprintln!(
         "input: gamepad \"{}\" ({}, {}{}, east button {})",
         c_string(unsafe { SDL_GetGamepadName(raw) }),
