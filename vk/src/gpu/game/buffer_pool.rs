@@ -3,7 +3,7 @@ use super::super::buffer::Buffer;
 use super::{GameRenderer, submission::DeviceLifetime};
 use crate::Error;
 use ash::vk;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_BUFFERS: usize = 4096;
@@ -20,7 +20,9 @@ pub(super) enum Kind {
 
 #[derive(Default)]
 pub(super) struct BufferPool {
-    bins: HashMap<(Kind, u64), Vec<Buffer>>,
+    bins: HashMap<(Kind, u64), VecDeque<(u64, Buffer)>>,
+    idle_order: BTreeMap<u64, (Kind, u64)>,
+    next_age: u64,
     bytes: u64,
     count: usize,
     requests: u64,
@@ -29,7 +31,7 @@ pub(super) struct BufferPool {
 
 impl BufferPool {
     fn acquire(&mut self, kind: Kind, capacity: u64) -> Option<Buffer> {
-        let buffer = self.take(kind, capacity);
+        let buffer = self.take(kind, capacity, false);
         self.requests += 1;
         self.hits += u64::from(buffer.is_some());
         if self.requests == 1 || self.requests % 4096 == 0 {
@@ -45,15 +47,20 @@ impl BufferPool {
         buffer
     }
 
-    fn take(&mut self, kind: Kind, capacity: u64) -> Option<Buffer> {
+    fn take(&mut self, kind: Kind, capacity: u64, oldest: bool) -> Option<Buffer> {
         let key = (kind, capacity);
         let bin = self.bins.get_mut(&key)?;
-        let buffer = bin.pop()?;
+        let (age, buffer) = if oldest {
+            bin.pop_front()?
+        } else {
+            bin.pop_back()?
+        };
         if bin.is_empty() {
             self.bins.remove(&key);
         }
         self.bytes -= buffer.allocation_size;
         self.count -= 1;
+        self.idle_order.remove(&age);
         Some(buffer)
     }
 
@@ -63,36 +70,35 @@ impl BufferPool {
             return;
         }
         // Keep the bound on real VkMemoryRequirements bytes, not logical spans.
-        // Evict the largest idle allocation first, never a live GPU/CPU owner.
+        // Count pressure from tiny roots must not always evict warm staging
+        // buffers. Reuse the newest matching size; evict the oldest idle owner.
         while self.bytes + buffer.allocation_size > MAX_BYTES || self.count >= MAX_BUFFERS {
-            let key = self
-                .bins
-                .keys()
-                .max_by_key(|(_, capacity)| *capacity)
-                .copied();
+            let key = self.idle_order.first_key_value().map(|(_, key)| *key);
             let Some((old_kind, capacity)) = key else {
                 break;
             };
-            if let Some(old) = self.take(old_kind, capacity) {
+            if let Some(old) = self.take(old_kind, capacity, true) {
                 old.destroy(device);
             }
         }
         self.bytes += buffer.allocation_size;
         self.count += 1;
-        self.bins
-            .entry((kind, buffer.capacity))
-            .or_default()
-            .push(buffer);
+        let age = self.next_age;
+        self.next_age = age.checked_add(1).expect("buffer pool idle age exhausted");
+        let key = (kind, buffer.capacity);
+        self.idle_order.insert(age, key);
+        self.bins.entry(key).or_default().push_back((age, buffer));
     }
 
     pub(super) fn destroy(&mut self, device: &ash::Device) {
         for (_, bin) in self.bins.drain() {
-            for buffer in bin {
+            for (_, buffer) in bin {
                 buffer.destroy(device);
             }
         }
         self.bytes = 0;
         self.count = 0;
+        self.idle_order.clear();
     }
 }
 
