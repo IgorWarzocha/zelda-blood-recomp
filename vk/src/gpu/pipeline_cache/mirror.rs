@@ -1,7 +1,12 @@
 //! Persistence owns a separate Vulkan cache, not the live creation lock.
 use super::{State, mapped};
 use ash::vk;
-use std::{io, path::Path, sync::Mutex, time::Instant};
+use std::{
+    io,
+    path::Path,
+    sync::{RwLock, atomic::Ordering},
+    time::Instant,
+};
 
 pub(super) struct Mirror {
     device: ash::Device,
@@ -20,21 +25,21 @@ impl Mirror {
 
     pub(super) fn capture(
         &mut self,
-        live: &Mutex<State>,
+        live: &RwLock<State>,
         saved: u64,
         path: &Path,
     ) -> io::Result<Option<(u64, mapped::Snapshot)>> {
         // Only merge reads the live cache. The mirror has exactly one owner;
         // later creation cannot mutate the cache being queried/serialized.
-        let state = match live.try_lock() {
+        let state = match live.try_write() {
             Ok(state) => state,
             Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
         };
-        if state.generation == saved {
+        let generation = state.generation.load(Ordering::Relaxed);
+        if generation == saved {
             return Ok(None);
         }
-        let generation = state.generation;
         let started = Instant::now();
         unsafe {
             self.device
