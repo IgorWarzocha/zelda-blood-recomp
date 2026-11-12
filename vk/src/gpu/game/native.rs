@@ -169,6 +169,14 @@ pub(super) fn validate_hardware(
 }
 
 impl GameRenderer {
+    pub fn vertex_pipeline_stores_and_atomics_supported(&self) -> bool {
+        // Device creation enables the complete supported core feature set.
+        self.logical
+            .core_features
+            .vertex_pipeline_stores_and_atomics
+            == vk::TRUE
+    }
+
     pub fn native_capabilities(&self) -> NativeCapabilities {
         NativeCapabilities {
             sampler_mirror_clamp_to_edge: self.logical.sampler_mirror_clamp_to_edge,
