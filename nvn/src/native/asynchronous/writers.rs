@@ -79,6 +79,18 @@ impl Writers {
 }
 
 impl Runtime {
+    /// Cached diagnostics only. Contention is unknown, not a reason to block
+    /// replay or a substitute for canonical/fault admission.
+    pub(in crate::native) fn observed_canonical_progress(
+        &self,
+    ) -> Option<(u64, Option<ReplayEpoch>, bool)> {
+        self.asynchronous
+            .writers
+            .state
+            .try_lock()
+            .ok()
+            .map(|state| (state.completed, state.active, state.failure.is_some()))
+    }
     pub(in crate::native) fn record_fault_checks(&self, count: u64) -> Result<(), Error> {
         let mut writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;

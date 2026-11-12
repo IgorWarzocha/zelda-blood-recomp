@@ -89,6 +89,8 @@ impl Executor {
         mut specialization: n::Specialization,
         transients: &mut Vec<u64>,
     ) -> Result<Prepared, Error> {
+        let mut timing = super::phase_profile::Span::begin("native-stage", "analysis-capabilities");
+        timing.resource(serial, source.code().len() as u64);
         let identity = source.identity();
         self.native_compiler.remember(source).map_err(|error| {
             Error::Unsupported(format!("native original source persistence: {error}"))
@@ -122,9 +124,11 @@ impl Executor {
             ));
         }
         let capture_scalars = specialization.fault_capture;
+        timing.advance("image-plan");
         let image_plan = self.native_image_plan(runtime, source, &analysis)?;
         specialization.images = image_plan.specializations.clone();
         specialization.samplers = image_plan.samplers.clone();
+        timing.advance("artifact-lookup-compile");
         let artifact = self
             .native_compiler
             .compile(source, &specialization)
@@ -157,6 +161,7 @@ impl Executor {
         {
             return Err(Error::Unsupported("native Ampere requires storageImageMultisample for an actual multisampled storage binding".into()));
         }
+        timing.advance("constant-banks");
         let stage = info.stage.nvn_index();
         let mut uses = Vec::new();
         let mut diagnostic_constants =
@@ -245,6 +250,7 @@ impl Executor {
                 driver = Some((offset, size));
             }
         }
+        timing.advance("global-span-admission");
         let mut spans = Vec::new();
         let mut written = Vec::new();
         if artifact.interface.global_access != 0 {
@@ -301,6 +307,7 @@ impl Executor {
                 }
             }
         }
+        timing.advance("image-resources");
         let (images, declarations, image_writes, map) = self
             .native_image_resources(
                 runtime,
@@ -318,6 +325,7 @@ impl Executor {
                     info.stage
                 ))
             })?;
+        timing.advance("span-map-normalization");
         normalize_spans(&mut spans)?;
         if info.stage == n::Stage::Compute {
             diagnostic_constants.memory_prefixes(
@@ -329,6 +337,7 @@ impl Executor {
                 }),
             )?;
         }
+        timing.advance("root-map-serialization");
         let memory_offset = if spans.is_empty() {
             0
         } else {
@@ -364,6 +373,7 @@ impl Executor {
         let fault_offset = append_state(&mut arena, &bytes(fault_words))?.0;
         let state_size = arena.len() as u64;
         let mut address = 0;
+        timing.advance("root-arena-allocation");
         self.gpu
             .create_addressed_snapshot_buffer(state_id, state_size, |base| {
                 address = base;
@@ -386,6 +396,7 @@ impl Executor {
                 Ok(arena)
             })
             .map_err(Error::Renderer)?;
+        timing.advance("root-use-fault-metadata");
         diagnostic_constants.internal(state_id, address, state_size, &root);
         transients.push(state_id);
         uses.push(vk::NativeBufferUse {

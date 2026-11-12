@@ -32,6 +32,7 @@ impl Executor {
         indirect: Option<g::IndirectBuffer>,
         mesh: Option<MeshLaunch>,
     ) -> Result<(), Error> {
+        let mut timing = super::super::phase_profile::Span::begin("native-draw", "sources-targets");
         let mut transients = Vec::new();
         let result = (|| {
             let sources = self.native_graphics_sources(runtime, state, mesh.is_some())?;
@@ -71,6 +72,7 @@ impl Executor {
             } else {
                 7
             };
+            timing.advance("prepare-stages");
             let mut stages = Vec::new();
             for bound in &sources {
                 let source = &bound.source;
@@ -136,6 +138,7 @@ impl Executor {
                     &mut transients,
                 )?);
             }
+            timing.advance("vertex-index");
             let mut inputs = shader::Locations::default();
             if let Some(stage) = stages
                 .iter()
@@ -190,6 +193,7 @@ impl Executor {
                     "native color draw without fragment program".into(),
                 ));
             }
+            timing.advance("pipeline-key-create");
             let primitive = if mesh.is_some() {
                 mesh_primitive(&stages)?
             } else {
@@ -210,6 +214,8 @@ impl Executor {
                 mesh.is_some(),
                 samples,
             )?;
+            timing.resource(pipeline, draw.count as u64);
+            timing.advance("operation-bindings");
             let mut roots = [0; n::STAGE_COUNT];
             let mut uses = Vec::new();
             let mut images = Vec::new();
@@ -282,6 +288,7 @@ impl Executor {
                     .chain(indirect.iter().map(|args| (args.buffer, args.offset, 20))),
                 &written,
             )?;
+            timing.advance("render-state");
             let scissor = self.device_scissor(state, targets.area)?;
             let shading_rate = self.graphics_shading_rate_selected(runtime, state, selected)?;
             for &attached in &targets.written {
@@ -306,6 +313,7 @@ impl Executor {
                 first_instance: draw.first_instance,
                 indirect,
             };
+            timing.advance("draw-record");
             self.begin_visual_capture(runtime, &stages, &packet, || {
                 format!(
                     "guest_state={state:#x?}\nvertex_bindings={:#?}\nvertex_attributes={:#?}",
@@ -334,6 +342,7 @@ impl Executor {
                     .draw_native(&packet, &roots, &uses, fixed_state.as_ref())
                     .map_err(Error::Renderer)?;
             }
+            timing.advance("ownership-fault-tickets");
             self.complete_visual_capture_operation(pipeline, &targets.written)?;
             self.producer_native_sources = stages
                 .iter()
@@ -359,6 +368,7 @@ impl Executor {
             self.note_draw_recorded(mesh.is_some());
             Ok(())
         })();
+        timing.advance("transient-retirement");
         if !result
             .as_ref()
             .is_err_and(|error: &Error| error.renderer_failure())

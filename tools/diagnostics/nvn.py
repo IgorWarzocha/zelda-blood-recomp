@@ -71,6 +71,13 @@ def _evidence(out):
             for counter in ("immutable texture captures", "texture source upload_checks", "dependency-keyed image/sampler plans"):
                 if counter in prefix:
                     source_counters[counter] = (number, prefix.strip()[:1024])
+            if prefix.startswith("nvn.replay_cpu summary="):
+                kind = re.search(r"kind=(native-draw|native-stage)\b", prefix)
+                if kind:
+                    source_counters[kind[1]] = (number, prefix.strip()[:1024])
+            if prefix.startswith("nvn.replay_progress "):
+                text = prefix.strip()
+                source_counters["progress"] = (number, text[:1024] + (" [truncated; inspect raw line]" if len(text) > 1024 else ""))
     result = []
     if heap_line:
         result.append(f"game.err:{heap_line}: runtime idle-heap growth reclamation attempts={heap_attempts}, returned={heap_bytes / 1048576:.1f}MiB; live owners retained, not total-memory acceptance")

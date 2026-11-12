@@ -1,6 +1,7 @@
 //! Suspend at the unsatisfied event, never replaying already recorded work.
 use super::{Body, Error, Executor, Runtime, events::EventStep};
 use crate::record::WaitEvent;
+mod profile;
 
 #[derive(Debug)]
 pub enum ReplayProgress {
@@ -123,6 +124,7 @@ impl Executor {
         let result = (|| {
             self.retire_pools(runtime)?;
             while let Some(command) = pending.commands.get(pending.cursor) {
+                self.profile_progress(runtime, queue, &pending);
                 runtime.ensure_replay_healthy()?;
                 self.producer_command = Some(crate::native::provenance::Command {
                     queue,

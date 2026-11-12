@@ -27,7 +27,15 @@ impl Executor {
                 runtime.counter_span_dependency(&spans)?;
                 self.buffer_span_read_barrier(runtime, &spans)?;
                 let snapshot = runtime.event_snapshot(wait.storage.value())?;
-                if wait.satisfied(snapshot.value) && runtime.event_producer_done(&snapshot)? {
+                let ready =
+                    wait.satisfied(snapshot.value) && runtime.event_producer_done(&snapshot)?;
+                super::phase_profile::observe_wait(
+                    self.producer_command,
+                    *wait,
+                    snapshot.value,
+                    ready,
+                );
+                if ready {
                     runtime.acquire_uniforms(snapshot.cpu_epoch)?;
                     self.begin_source_observation(runtime);
                     Ok(EventStep::Done)

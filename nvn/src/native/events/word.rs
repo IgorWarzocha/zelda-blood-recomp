@@ -45,7 +45,13 @@ impl Runtime {
             signal.mode,
             signal.value,
             Some(epoch),
-        )
+        )?;
+        super::super::replay::phase_profile::observe_signal(
+            *signal,
+            epoch,
+            self.canonical_source_ticket,
+        );
+        Ok(())
     }
 
     pub(in crate::native) fn event_read_atomic(&self, address: u64) -> Result<u32, Error> {
