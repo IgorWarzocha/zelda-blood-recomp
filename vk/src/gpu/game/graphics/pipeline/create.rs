@@ -46,7 +46,9 @@ impl GraphicsCompiler {
                         "vk.pipeline_failure result={error:?} failed_stage={:?}",
                         stage.stage
                     );
-                    Error::Shader
+                    Error::PipelineCreate {
+                        result: error.as_raw(),
+                    }
                 })?;
                 modules.push(module);
             }
@@ -246,6 +248,9 @@ impl GraphicsCompiler {
                     capture.words(&label, stage.stage, words)?;
                 }
             }
+            if native.is_some_and(|options| options.cache_only) {
+                info.flags |= vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
+            }
             let mut flags2 = vk::PipelineCreateFlags2CreateInfoKHR::default().flags(
                 vk::PipelineCreateFlags2KHR::from_raw(
                     u64::from(info.flags.as_raw()) | crate::gpu::descriptor_heap::PIPELINE_FLAG,
@@ -278,12 +283,20 @@ impl GraphicsCompiler {
             match cache.create_graphics(device, &[info]) {
                 Ok(pipelines) => Ok(pipelines[0]),
                 Err((pipelines, error)) => {
-                    validate::pipeline_failure(spec, "create_graphics_pipelines", &[]);
-                    eprintln!("vk.pipeline_failure result={error:?}");
+                    if error != vk::Result::PIPELINE_COMPILE_REQUIRED {
+                        validate::pipeline_failure(spec, "create_graphics_pipelines", &[]);
+                        eprintln!("vk.pipeline_failure result={error:?}");
+                    }
                     for pipeline in pipelines {
                         unsafe { device.destroy_pipeline(pipeline, None) };
                     }
-                    Err(Error::Pipeline)
+                    Err(if error == vk::Result::PIPELINE_COMPILE_REQUIRED {
+                        Error::PipelineCompileRequired
+                    } else {
+                        Error::PipelineCreate {
+                            result: error.as_raw(),
+                        }
+                    })
                 }
             }
         })();

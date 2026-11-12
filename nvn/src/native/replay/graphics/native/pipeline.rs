@@ -127,6 +127,18 @@ impl Executor {
                 }
             }
         }
+        // Reserve real scheduler capacity before cloning any stage words.
+        // A permit is released automatically if recipe construction fails.
+        let permit = if capture_address.is_none() {
+            self.native_pipelines.reserve_variant(&mut self.gpu, &key)?
+        } else {
+            None
+        };
+        if let Some(id) = generic {
+            if permit.is_none() {
+                return Ok((id, draw_state, None));
+            }
+        }
         let id = match generic {
             Some(id) => id,
             None => self.id()?,
@@ -202,10 +214,10 @@ impl Executor {
                 "nvn: original Ampere graphics pipeline ready id={id} stages={flags:?} mesh={mesh}; not gameplay acceptance"
             );
         }
-        if capture_address.is_none() && self.native_pipelines.wants_variant(&key) {
+        if let Some(permit) = permit {
             job.id = self.id()?;
-            self.native_pipelines.queue_variant(
-                &mut self.gpu,
+            self.native_pipelines.submit_variant(
+                permit,
                 key,
                 native_shader::pipeline::VariantJob::Graphics {
                     recipe: job,

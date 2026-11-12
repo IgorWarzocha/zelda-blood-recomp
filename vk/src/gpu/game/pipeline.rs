@@ -109,8 +109,11 @@ impl Program {
         let set_layout = if heap.is_some() || (native.is_some() && sorted.is_empty()) {
             vk::DescriptorSetLayout::null()
         } else {
-            unsafe { device.create_descriptor_set_layout(&info, None) }
-                .map_err(|_| Error::Pipeline)?
+            unsafe { device.create_descriptor_set_layout(&info, None) }.map_err(|error| {
+                Error::PipelineCreate {
+                    result: error.as_raw(),
+                }
+            })?
         };
         let push_ranges: Vec<_> = native
             .as_ref()
@@ -134,9 +137,11 @@ impl Program {
         } else {
             match unsafe { device.create_pipeline_layout(&layout_info, None) } {
                 Ok(layout) => layout,
-                Err(_) => {
+                Err(error) => {
                     unsafe { device.destroy_descriptor_set_layout(set_layout, None) };
-                    return Err(Error::Pipeline);
+                    return Err(Error::PipelineCreate {
+                        result: error.as_raw(),
+                    });
                 }
             }
         };
@@ -145,12 +150,14 @@ impl Program {
             device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(words), None)
         } {
             Ok(module) => module,
-            Err(_) => {
+            Err(error) => {
                 unsafe {
                     device.destroy_pipeline_layout(layout, None);
                     device.destroy_descriptor_set_layout(set_layout, None);
                 }
-                return Err(Error::Shader);
+                return Err(Error::PipelineCreate {
+                    result: error.as_raw(),
+                });
             }
         };
         let mut subgroup = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default()
@@ -173,8 +180,13 @@ impl Program {
         let mut info = vk::ComputePipelineCreateInfo::default()
             .stage(stage)
             .layout(layout);
+        if native.as_ref().is_some_and(|options| options.cache_only) {
+            info.flags |= vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
+        }
         let mut heap_flags = vk::PipelineCreateFlags2CreateInfoKHR::default().flags(
-            vk::PipelineCreateFlags2KHR::from_raw(super::super::descriptor_heap::PIPELINE_FLAG),
+            vk::PipelineCreateFlags2KHR::from_raw(
+                super::super::descriptor_heap::PIPELINE_FLAG | u64::from(info.flags.as_raw()),
+            ),
         );
         if heap.is_some() {
             info = info.push_next(&mut heap_flags);
@@ -190,7 +202,7 @@ impl Program {
                 native,
                 heap: heap_plan,
             }),
-            Err((pipelines, _)) => {
+            Err((pipelines, error)) => {
                 unsafe {
                     for pipeline in pipelines {
                         device.destroy_pipeline(pipeline, None);
@@ -198,7 +210,13 @@ impl Program {
                     device.destroy_pipeline_layout(layout, None);
                     device.destroy_descriptor_set_layout(set_layout, None);
                 }
-                Err(Error::Pipeline)
+                Err(if error == vk::Result::PIPELINE_COMPILE_REQUIRED {
+                    Error::PipelineCompileRequired
+                } else {
+                    Error::PipelineCreate {
+                        result: error.as_raw(),
+                    }
+                })
             }
         }
     }

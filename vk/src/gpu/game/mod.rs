@@ -26,8 +26,8 @@ mod dispatch;
 mod native;
 pub use native::{
     NATIVE_ROOT_BYTES, NativeBufferUse, NativeCapabilities, NativeComputeJob,
-    NativeComputePreparation, NativeComputePreparationSession, NativePipelineOptions, NativeRoots,
-    NativeStageSpecialization,
+    NativeComputePreparation, NativeComputePreparationSession, NativePipelineOptions,
+    NativePreparationPermit, NativeRoots, NativeStageSpecialization,
 };
 mod frame_timing;
 pub mod graphics;
@@ -36,7 +36,7 @@ mod pipeline;
 mod pipeline_preparation;
 mod present;
 mod upload_arena;
-pub use present::{PresentOutcome, PresentUnavailable};
+pub use present::{MAX_PRESENTS_IN_FLIGHT, PresentOutcome, PresentUnavailable};
 
 use super::{adapter, buffer::Buffer, fence::Timeline, instance::Loaded, logical::Logical};
 use crate::Error;
@@ -281,7 +281,10 @@ impl GameRenderer {
         let (staging, source_offset) = self.stage_upload(bytes)?;
         let result = (|| {
             let command = self.begin_graphics()?;
-            graphics::command::memory_barrier(&self.logical.device, command);
+            self.order_accesses(
+                command,
+                vec![self.buffer_access(id, vk::PipelineStageFlags2::COPY, true)],
+            );
             unsafe {
                 self.logical.device.cmd_copy_buffer(
                     command,
@@ -293,7 +296,6 @@ impl GameRenderer {
                         .size(bytes.len() as u64)],
                 )
             };
-            graphics::command::memory_barrier(&self.logical.device, command);
             self.finish_graphics()
         })();
         if result.is_ok() {

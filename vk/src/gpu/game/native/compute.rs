@@ -9,6 +9,9 @@ pub(super) fn create_program(
     bindings: &[graphics::DescriptorBinding],
     options: NativePipelineOptions,
 ) -> Result<Program, Error> {
+    if options.cache_only && !logical.pipeline_cache_control {
+        return Err(Error::PipelineCompileRequired);
+    }
     validate_hardware(
         words,
         vk::ShaderStageFlags::COMPUTE,

@@ -35,9 +35,11 @@ impl vk::NativeComputeJob for Job {
         }
     }
     fn options(&self) -> vk::NativePipelineOptions {
-        match self {
+        let mut value = match self {
             Self::Compute { options, .. } | Self::Graphics { options, .. } => options.clone(),
-        }
+        };
+        value.cache_only = true;
+        value
     }
     fn graphics(&self) -> Option<&g::GraphicsPipelinePreparation> {
         match self {
@@ -63,11 +65,17 @@ impl Pipelines {
         };
         let pending = &mut self.pending;
         let entries = &mut self.entries;
+        let declined = &mut self.declined;
         let mut invalid = false;
-        compiler.poll(gpu, |_, id, _, _| {
+        compiler.poll_optional(gpu, |_, id, _, _, rejection| {
             let Some(key) = pending.remove(&id) else { invalid = true; return false; };
-            entries.insert(key, id);
-            eprintln!("nvn: optional native state variant READY id={id} pending={}; owner-installed executable only, no guest completion implied", pending.len());
+            if let Some(error) = rejection {
+                declined.insert(key, error);
+                eprintln!("nvn: optional native state variant DECLINED id={id} pending={} reason={error:?}; exact generic retained, no retry this session", pending.len());
+            } else {
+                entries.insert(key, id);
+                eprintln!("nvn: optional native state variant READY id={id} pending={}; owner-installed cache hit only", pending.len());
+            }
             true
         }).map_err(Error::Renderer)?;
         if invalid {
@@ -84,18 +92,17 @@ impl Pipelines {
         specialized
             && self.pending.len() < 4
             && !self.entries.contains_key(key)
+            && !self.declined.contains_key(key)
             && !self.pending.values().any(|pending| pending == key)
     }
 
-    pub(in crate::native::replay) fn queue_variant(
+    pub(in crate::native::replay) fn reserve_variant(
         &mut self,
         gpu: &mut vk::GameRenderer,
-        key: Key,
-        job: Job,
-    ) -> Result<(), Error> {
-        use vk::NativeComputeJob;
-        if !self.wants_variant(&key) {
-            return Ok(());
+        key: &Key,
+    ) -> Result<Option<vk::NativePreparationPermit<Job>>, Error> {
+        if !self.wants_variant(key) {
+            return Ok(None);
         }
         if self.compiler.is_none() {
             self.compiler = Some(
@@ -103,21 +110,31 @@ impl Pipelines {
                     .map_err(Error::Renderer)?,
             );
         }
-        let id = job.id();
-        if self
-            .compiler
+        self.compiler
             .as_mut()
             .unwrap()
-            .try_submit(job)
-            .map_err(Error::Renderer)?
-            .is_none()
-        {
-            self.pending.insert(id, key);
-            eprintln!(
-                "nvn: optional native state variant QUEUED id={id} pending={}; executing ready exact generic PSO until owner installs result",
-                self.pending.len()
-            );
-        }
+            .try_reserve()
+            .map_err(Error::Renderer)
+    }
+
+    pub(in crate::native::replay) fn submit_variant(
+        &mut self,
+        permit: vk::NativePreparationPermit<Job>,
+        key: Key,
+        job: Job,
+    ) -> Result<(), Error> {
+        use vk::NativeComputeJob;
+        let id = job.id();
+        self.compiler
+            .as_mut()
+            .ok_or(Error::Argument)?
+            .submit_reserved(permit, job)
+            .map_err(Error::Renderer)?;
+        self.pending.insert(id, key);
+        eprintln!(
+            "nvn: optional native state variant QUEUED id={id} pending={}; reserved actual scheduler slot before recipe construction, exact generic remains executable",
+            self.pending.len()
+        );
         Ok(())
     }
 }

@@ -98,7 +98,15 @@ impl GraphicsCompiler {
         cache: &PipelineCache,
         capture_id: Option<u64>,
     ) -> Result<Arc<Library>, Error> {
-        self.shader_library_configured(part, stages, rates, cache, capture_id, State::default())
+        self.shader_library_configured(
+            part,
+            stages,
+            rates,
+            cache,
+            capture_id,
+            State::default(),
+            false,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -110,6 +118,7 @@ impl GraphicsCompiler {
         cache: &PipelineCache,
         capture_id: Option<u64>,
         mut state: State,
+        cache_only: bool,
     ) -> Result<Arc<Library>, Error> {
         let mut stages: Vec<_> = stages
             .iter()
@@ -190,6 +199,21 @@ impl GraphicsCompiler {
             rates: used_rates,
             state,
         };
+        if cache_only {
+            // Optional executable probes cannot wait for another library
+            // compiler or initiate constituent work. Only installed parts earn
+            // a probe; this policy does not change their semantic cache key.
+            return self
+                .logical
+                .shader_libraries
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .and_then(|entry| entry.get())
+                .cloned()
+                .unwrap_or(Err(Error::PipelineCompileRequired));
+        }
         let entry = self
             .logical
             .shader_libraries

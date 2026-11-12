@@ -188,7 +188,10 @@ impl GameRenderer {
         }
         let result = (|| {
             let command = self.begin_graphics()?;
-            super::command::memory_barrier(&self.logical.device, command);
+            self.order_accesses(
+                command,
+                vec![self.texture_access(id, vk::PipelineStageFlags2::COPY, true)],
+            );
             let image = &self.graphics.images[&id];
             unsafe {
                 self.logical.device.cmd_copy_buffer_to_image(
@@ -199,7 +202,6 @@ impl GameRenderer {
                     &regions,
                 )
             };
-            super::command::memory_barrier(&self.logical.device, command);
             self.finish_graphics()
         })();
         result?;

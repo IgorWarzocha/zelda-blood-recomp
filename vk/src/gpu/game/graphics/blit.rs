@@ -64,6 +64,7 @@ impl GameRenderer {
             return Err(Error::Unsupported);
         }
         let image_id = dst.image;
+        let source_id = src.image;
         let mut copies = Vec::new();
         for aspect in [
             vk::ImageAspectFlags::COLOR,
@@ -95,7 +96,13 @@ impl GameRenderer {
         let (layer, layers, level, aspect) =
             (dst.base_layer, dst.layers, dst.base_level, dst.aspect);
         let command = self.begin_graphics()?;
-        super::command::memory_barrier(&self.logical.device, command);
+        self.order_accesses(
+            command,
+            vec![
+                self.texture_access(source_id, vk::PipelineStageFlags2::BLIT, false),
+                self.texture_access(image_id, vk::PipelineStageFlags2::BLIT, true),
+            ],
+        );
         unsafe {
             self.logical.device.cmd_blit_image(
                 command,
@@ -111,7 +118,6 @@ impl GameRenderer {
                 },
             );
         }
-        super::command::memory_barrier(&self.logical.device, command);
         self.finish_graphics()?;
         self.note_texture_write(image_id)?;
         let image = self

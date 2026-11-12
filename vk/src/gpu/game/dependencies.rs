@@ -23,6 +23,21 @@ pub(super) struct Access {
     write: bool,
 }
 
+impl Access {
+    /// Private staging/scratch has no guest-visible imported alias domain.
+    pub(super) fn private_buffer(
+        buffer: vk::Buffer,
+        stage: vk::PipelineStageFlags2,
+        write: bool,
+    ) -> Self {
+        Self {
+            resource: Resource::Buffer(buffer),
+            stage,
+            write,
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     writer: vk::PipelineStageFlags2,

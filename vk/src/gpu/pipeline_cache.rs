@@ -184,11 +184,28 @@ impl PipelineCache {
         infos: &[vk::GraphicsPipelineCreateInfo<'_>],
     ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
         let call = self.progress.begin("graphics", infos.len());
+        let mut feedback = vec![vk::PipelineCreationFeedback::default(); infos.len()];
+        let mut feedback_infos: Vec<_> = feedback
+            .iter_mut()
+            .map(|feedback| {
+                vk::PipelineCreationFeedbackCreateInfo::default()
+                    .pipeline_creation_feedback(feedback)
+            })
+            .collect();
+        let instrumented: Vec<_> = infos
+            .iter()
+            .copied()
+            .zip(&mut feedback_infos)
+            .map(|(info, feedback)| info.push_next(feedback))
+            .collect();
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let result = unsafe { device.create_graphics_pipelines(state.handle, infos, None) };
-        state
-            .generation
-            .fetch_add(infos.len() as u64, Ordering::Relaxed);
+        let result = unsafe { device.create_graphics_pipelines(state.handle, &instrumented, None) };
+        if result.is_ok() {
+            state.generation.fetch_add(
+                cache_updates(&feedback, infos.iter().map(|info| info.flags)),
+                Ordering::Relaxed,
+            );
+        }
         call.finish(result.is_ok());
         result
     }
@@ -199,11 +216,28 @@ impl PipelineCache {
         infos: &[vk::ComputePipelineCreateInfo<'_>],
     ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
         let call = self.progress.begin("compute", infos.len());
+        let mut feedback = vec![vk::PipelineCreationFeedback::default(); infos.len()];
+        let mut feedback_infos: Vec<_> = feedback
+            .iter_mut()
+            .map(|feedback| {
+                vk::PipelineCreationFeedbackCreateInfo::default()
+                    .pipeline_creation_feedback(feedback)
+            })
+            .collect();
+        let instrumented: Vec<_> = infos
+            .iter()
+            .copied()
+            .zip(&mut feedback_infos)
+            .map(|(info, feedback)| info.push_next(feedback))
+            .collect();
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let result = unsafe { device.create_compute_pipelines(state.handle, infos, None) };
-        state
-            .generation
-            .fetch_add(infos.len() as u64, Ordering::Relaxed);
+        let result = unsafe { device.create_compute_pipelines(state.handle, &instrumented, None) };
+        if result.is_ok() {
+            state.generation.fetch_add(
+                cache_updates(&feedback, infos.iter().map(|info| info.flags)),
+                Ordering::Relaxed,
+            );
+        }
         call.finish(result.is_ok());
         result
     }
@@ -221,6 +255,25 @@ impl PipelineCache {
         unsafe { device.destroy_pipeline_cache(state.handle, None) };
         state.handle = vk::PipelineCache::null();
     }
+}
+
+// A successful cache hit creates an executable, not new compiler data. Avoid
+// serializing a multi-GiB blob again just for warmed PSO installation. Invalid
+// feedback is deliberately conservative: unseen driver data still gets saved.
+fn cache_updates(
+    feedback: &[vk::PipelineCreationFeedback],
+    flags: impl Iterator<Item = vk::PipelineCreateFlags>,
+) -> u64 {
+    let hit = vk::PipelineCreationFeedbackFlags::VALID
+        | vk::PipelineCreationFeedbackFlags::APPLICATION_PIPELINE_CACHE_HIT;
+    feedback
+        .iter()
+        .zip(flags)
+        .filter(|(item, flags)| {
+            !flags.contains(vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED)
+                && !item.flags.contains(hit)
+        })
+        .count() as u64
 }
 
 fn hex(bytes: &[u8]) -> String {

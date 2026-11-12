@@ -32,7 +32,9 @@ impl GraphicsCompiler {
                             None,
                         )
                     }
-                    .map_err(|_| Error::Shader)?,
+                    .map_err(|error| Error::PipelineCreate {
+                        result: error.as_raw(),
+                    })?,
                 );
             }
             let mappings: Vec<Vec<_>> = key
@@ -197,7 +199,9 @@ impl GraphicsCompiler {
                         "vk.shader_part_failure: {:?} native creation result={result:?}",
                         key.part
                     );
-                    return Err(Error::Pipeline);
+                    return Err(Error::PipelineCreate {
+                        result: result.as_raw(),
+                    });
                 }
             };
             if let Some((id, capture)) = key

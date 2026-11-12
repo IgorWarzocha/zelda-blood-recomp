@@ -53,6 +53,7 @@ impl GraphicsCompiler {
             cache,
             capture,
             state.clone(),
+            native.is_some_and(|options| options.cache_only),
         )?;
         let fragment = stages
             .iter()
@@ -65,6 +66,7 @@ impl GraphicsCompiler {
                     cache,
                     capture,
                     state,
+                    native.is_some_and(|options| options.cache_only),
                 )
             })
             .transpose()?;

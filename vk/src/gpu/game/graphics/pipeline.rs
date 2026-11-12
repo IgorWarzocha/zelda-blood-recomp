@@ -154,6 +154,9 @@ impl GraphicsCompiler {
         id: Option<u64>,
         native: super::super::native::NativePipelineOptions,
     ) -> Result<Pipeline, Error> {
+        if native.cache_only && !self.logical.pipeline_cache_control {
+            return Err(Error::PipelineCompileRequired);
+        }
         self.build_graphics_options(spec, cache, id, Some(native))
     }
 
@@ -361,7 +364,9 @@ impl GraphicsCompiler {
             .map_err(|error| {
                 validate::pipeline_failure(spec, "create_descriptor_set_layout", &[]);
                 eprintln!("vk.pipeline_failure result={error:?}");
-                Error::Pipeline
+                Error::PipelineCreate {
+                    result: error.as_raw(),
+                }
             })?
         };
         let push_ranges: Vec<_> = native
@@ -394,7 +399,9 @@ impl GraphicsCompiler {
                     validate::pipeline_failure(spec, "create_pipeline_layout", &[]);
                     eprintln!("vk.pipeline_failure result={error:?}");
                     unsafe { device.destroy_descriptor_set_layout(set_layout, None) };
-                    return Err(Error::Pipeline);
+                    return Err(Error::PipelineCreate {
+                        result: error.as_raw(),
+                    });
                 }
             }
         };

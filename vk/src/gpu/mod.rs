@@ -29,10 +29,10 @@ pub use game::{
     BufferReadbackCookieFacts, BufferReadbackEvidence, BufferReadbackSourceFacts,
     BufferReadbackTicket, BufferUpload, Completed, CompletionWaiter, ComputeBinding,
     ComputeBindingKind, ComputeCaps, CounterClock, CounterCommand, CounterResult, GameRenderer,
-    NATIVE_ROOT_BYTES, NativeBufferUse, NativeCapabilities, NativeComputeJob,
-    NativeComputePreparation, NativeComputePreparationSession, NativePipelineOptions, NativeRoots,
-    NativeStageSpecialization, PresentOutcome, PresentOverlay, PresentTimings, PresentUnavailable,
-    Recorded, RecordedBufferReadback, RecordedCounters, Submitted, SubmittedBatch,
-    SubmittedCounters,
+    MAX_PRESENTS_IN_FLIGHT, NATIVE_ROOT_BYTES, NativeBufferUse, NativeCapabilities,
+    NativeComputeJob, NativeComputePreparation, NativeComputePreparationSession,
+    NativePipelineOptions, NativePreparationPermit, NativeRoots, NativeStageSpecialization,
+    PresentOutcome, PresentOverlay, PresentTimings, PresentUnavailable, Recorded,
+    RecordedBufferReadback, RecordedCounters, Submitted, SubmittedBatch, SubmittedCounters,
 };
 pub(crate) use session::Session;

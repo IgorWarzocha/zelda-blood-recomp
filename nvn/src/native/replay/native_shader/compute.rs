@@ -75,10 +75,10 @@ impl Executor {
                     );
                     id
                 };
-                if self.native_pipelines.wants_variant(&key) {
+                if let Some(permit) = self.native_pipelines.reserve_variant(&mut self.gpu, &key)? {
                     let id = self.id()?;
-                    self.native_pipelines.queue_variant(
-                        &mut self.gpu,
+                    self.native_pipelines.submit_variant(
+                        permit,
                         key,
                         pipeline::VariantJob::Compute {
                             id,

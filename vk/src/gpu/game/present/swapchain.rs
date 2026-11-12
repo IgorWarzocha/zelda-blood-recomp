@@ -290,7 +290,7 @@ impl GameRenderer {
             extent,
             requested,
         };
-        for _ in 0..PRESENT_SLOTS {
+        for _ in 0..2 {
             match unsafe {
                 self.logical
                     .device

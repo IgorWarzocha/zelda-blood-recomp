@@ -1,63 +1,14 @@
 //! Logical device, queue, and command pool.
 
+mod device;
+mod policy;
 use ash::vk;
+pub(super) use device::Logical;
+use device::command_pool;
 
 use super::adapter::Adapter;
 use super::instance::Loaded;
 use crate::error::Error;
-
-pub(super) struct Logical {
-    pub(super) limits: vk::PhysicalDeviceLimits,
-    pub(super) core_features: vk::PhysicalDeviceFeatures,
-    pub(super) shader_float16: bool,
-    pub(super) shader_int8: bool,
-    pub(super) storage_buffer8: bool,
-    pub(super) storage_buffer16: bool,
-    pub(super) shader_stencil_export: bool,
-    pub(super) maintenance5: bool,
-    pub(super) texel_alignment: [u64; 2],
-    pub(super) texel_single_alignment: [bool; 2],
-    pub(super) buffer_int64_atomics: bool,
-    pub(super) shared_int64_atomics: bool,
-    pub(super) device: ash::Device,
-    pub(super) device_fault: Option<super::device_fault::Monitor>,
-    pub(super) queue: vk::Queue,
-    pub(super) family: u32,
-    pub(super) pool: vk::CommandPool,
-    pub(super) swapchain: ash::khr::swapchain::Device,
-    pub(super) view_2d: bool,
-    pub(super) provoking_last: bool,
-    pub(super) mesh: Option<ash::ext::mesh_shader::Device>,
-    pub(super) task: bool,
-    pub(super) primitive_rate_mesh: bool,
-    pub(super) draw_indirect_count: bool,
-    pub(super) draw_indirect_first_instance: bool,
-    pub(super) index_type_uint8: bool,
-    pub(super) depth_clip_control: bool,
-    pub(super) calibrated_timestamps: bool,
-    pub(super) memory_budget: bool,
-    pub(super) host_import: Option<ash::ext::external_memory_host::Device>,
-    pub(super) host_import_alignment: Option<u64>,
-    pub(super) cooperative_matrix: bool,
-    pub(super) buffer_device_address: bool,
-    pub(super) native_subgroup_size: u32,
-    pub(super) native_subgroup_stages: vk::ShaderStageFlags,
-    pub(super) native_subgroup_operations: vk::SubgroupFeatureFlags,
-    pub(super) native_subgroup32_stages: vk::ShaderStageFlags,
-    pub(super) native_shader_stages: vk::ShaderStageFlags,
-    pub(super) null_descriptor: bool,
-    pub(super) native_bindless: bool,
-    pub(super) native_graphics: Option<super::native_graphics::Native>,
-    pub(super) shader_draw_parameters: bool,
-    pub(super) sampler_anisotropy: bool,
-    pub(super) sampler_mirror_clamp_to_edge: bool,
-    pub(super) sampler_anisotropy_floor: f32,
-    pub(super) shader_libraries: super::game::graphics::libraries::Cache,
-    pub(super) shading_rate: Option<super::shading_rate::Capabilities>,
-    pub(super) attachment_feedback: bool,
-    pub(super) pipeline_cache: super::pipeline_cache::PipelineCache,
-    pub(super) pipeline_capture: Option<super::pipeline_capture::Capture>,
-}
 
 impl Logical {
     pub(super) fn open(
@@ -268,37 +219,6 @@ impl Logical {
                 "vk: native F16 cooperative matrix unavailable; using software matrix lowering"
             );
         }
-        let mut extensions = vec![ash::khr::swapchain::NAME.as_ptr()];
-        if fault_reporting {
-            extensions.push(super::device_fault::NAME.as_ptr());
-        }
-        if maintenance5_enabled && !native_graphics {
-            extensions.push(ash::khr::maintenance5::NAME.as_ptr());
-        }
-        if shader_stencil_export {
-            extensions.push(c"VK_EXT_shader_stencil_export".as_ptr());
-        }
-        if capture_request.is_some() {
-            extensions.push(ash::khr::pipeline_executable_properties::NAME.as_ptr());
-        }
-        if native_graphics {
-            extensions.extend([
-                super::descriptor_heap::NAME.as_ptr(),
-                ash::ext::graphics_pipeline_library::NAME.as_ptr(),
-                ash::khr::pipeline_library::NAME.as_ptr(),
-                ash::ext::extended_dynamic_state3::NAME.as_ptr(),
-                ash::khr::maintenance5::NAME.as_ptr(),
-            ]);
-        }
-        if memory_budget {
-            extensions.push(ash::ext::memory_budget::NAME.as_ptr());
-        }
-        if null_descriptor {
-            extensions.push(ash::ext::robustness2::NAME.as_ptr());
-        }
-        if attachment_feedback {
-            extensions.push(ash::ext::attachment_feedback_loop_layout::NAME.as_ptr());
-        }
         let shading_rate = has(ash::khr::fragment_shading_rate::NAME)
             .then(|| super::shading_rate::query(loaded, adapter))
             .flatten();
@@ -306,81 +226,58 @@ impl Logical {
             && mesh.primitive_fragment_shading_rate_mesh_shader != 0
             && shading_rate.as_ref().is_some_and(|c| c.primitive);
         eprintln!("vk: native mesh primitive shading rate enabled={primitive_rate_mesh}");
-        if shading_rate.is_some() {
-            extensions.push(ash::khr::fragment_shading_rate::NAME.as_ptr());
-        } else {
+        if shading_rate.is_none() {
             eprintln!(
                 "vk: native KHR shading-rate attachments unavailable; bound NVN shading-rate images will fail explicitly"
             );
         }
-        if index_type_uint8 {
-            extensions.push(ash::ext::index_type_uint8::NAME.as_ptr());
-        }
-        if cooperative_matrix {
-            extensions.push(ash::khr::cooperative_matrix::NAME.as_ptr());
-        }
-        if host_import_alignment.is_some() {
-            extensions.push(ash::ext::external_memory_host::NAME.as_ptr());
-        }
-        if calibrated_timestamps {
-            extensions.push(ash::ext::calibrated_timestamps::NAME.as_ptr());
-        }
-        if provoking_last {
-            extensions.push(ash::ext::provoking_vertex::NAME.as_ptr());
-        }
-        if mesh_enabled {
-            extensions.push(ash::ext::mesh_shader::NAME.as_ptr());
-        }
-        if depth_clip_control {
-            extensions.push(ash::ext::depth_clip_control::NAME.as_ptr());
-        }
-        if adapter.view_2d {
-            extensions.push(ash::ext::image_2d_view_of_3d::NAME.as_ptr());
-        }
-        let mut rendering = vk::PhysicalDeviceVulkan13Features::default()
-            .dynamic_rendering(true)
-            .synchronization2(true)
-            .subgroup_size_control(native_subgroup32)
-            .compute_full_subgroups(supported13.compute_full_subgroups != 0);
+        let extensions: Vec<_> = [
+            (true, ash::khr::swapchain::NAME),
+            (fault_reporting, super::device_fault::NAME),
+            (
+                maintenance5_enabled && !native_graphics,
+                ash::khr::maintenance5::NAME,
+            ),
+            (shader_stencil_export, c"VK_EXT_shader_stencil_export"),
+            (
+                capture_request.is_some(),
+                ash::khr::pipeline_executable_properties::NAME,
+            ),
+            (memory_budget, ash::ext::memory_budget::NAME),
+            (null_descriptor, ash::ext::robustness2::NAME),
+            (
+                attachment_feedback,
+                ash::ext::attachment_feedback_loop_layout::NAME,
+            ),
+            (index_type_uint8, ash::ext::index_type_uint8::NAME),
+            (cooperative_matrix, ash::khr::cooperative_matrix::NAME),
+            (
+                host_import_alignment.is_some(),
+                ash::ext::external_memory_host::NAME,
+            ),
+            (calibrated_timestamps, ash::ext::calibrated_timestamps::NAME),
+            (provoking_last, ash::ext::provoking_vertex::NAME),
+            (mesh_enabled, ash::ext::mesh_shader::NAME),
+            (depth_clip_control, ash::ext::depth_clip_control::NAME),
+            (adapter.view_2d, ash::ext::image_2d_view_of_3d::NAME),
+            (native_graphics, super::descriptor_heap::NAME),
+            (native_graphics, ash::ext::graphics_pipeline_library::NAME),
+            (native_graphics, ash::khr::pipeline_library::NAME),
+            (native_graphics, ash::ext::extended_dynamic_state3::NAME),
+            (native_graphics, ash::khr::maintenance5::NAME),
+            (
+                shading_rate.is_some(),
+                ash::khr::fragment_shading_rate::NAME,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(enabled, name)| enabled.then_some(name.as_ptr()))
+        .collect();
+        let mut rendering = policy::v13(&supported13, native_subgroup32);
         let native_bindless = supported12.runtime_descriptor_array != 0
             && supported12.shader_sampled_image_array_non_uniform_indexing != 0;
         eprintln!("vk: native sampled-image descriptor arrays enabled={native_bindless}");
-        let mut timeline = vk::PhysicalDeviceVulkan12Features::default()
-            .sampler_mirror_clamp_to_edge(supported12.sampler_mirror_clamp_to_edge != 0)
-            .runtime_descriptor_array(native_bindless)
-            .shader_sampled_image_array_non_uniform_indexing(native_bindless)
-            .shader_storage_image_array_non_uniform_indexing(
-                supported12.shader_storage_image_array_non_uniform_indexing != 0,
-            )
-            .shader_uniform_texel_buffer_array_dynamic_indexing(
-                supported12.shader_uniform_texel_buffer_array_dynamic_indexing != 0,
-            )
-            .shader_storage_texel_buffer_array_dynamic_indexing(
-                supported12.shader_storage_texel_buffer_array_dynamic_indexing != 0,
-            )
-            .shader_uniform_texel_buffer_array_non_uniform_indexing(
-                supported12.shader_uniform_texel_buffer_array_non_uniform_indexing != 0,
-            )
-            .shader_storage_texel_buffer_array_non_uniform_indexing(
-                supported12.shader_storage_texel_buffer_array_non_uniform_indexing != 0,
-            )
-            .buffer_device_address(supported12.buffer_device_address != 0)
-            .timeline_semaphore(true)
-            .draw_indirect_count(supported12.draw_indirect_count != 0)
-            .shader_float16(supported12.shader_float16 != 0)
-            .shader_subgroup_extended_types(supported12.shader_subgroup_extended_types != 0)
-            .subgroup_broadcast_dynamic_id(supported12.subgroup_broadcast_dynamic_id != 0)
-            .shader_buffer_int64_atomics(supported12.shader_buffer_int64_atomics != 0)
-            .shader_shared_int64_atomics(supported12.shader_shared_int64_atomics != 0)
-            .vulkan_memory_model(cooperative_matrix)
-            .vulkan_memory_model_device_scope(cooperative_matrix)
-            .shader_int8(supported12.shader_int8 != 0)
-            .storage_buffer8_bit_access(supported12.storage_buffer8_bit_access != 0)
-            .uniform_and_storage_buffer8_bit_access(
-                supported12.uniform_and_storage_buffer8_bit_access != 0,
-            )
-            .shader_output_viewport_index(supported12.shader_output_viewport_index != 0)
-            .shader_output_layer(supported12.shader_output_layer != 0);
+        let mut timeline = policy::v12(&supported12, native_bindless, cooperative_matrix);
         let mut provoking = vk::PhysicalDeviceProvokingVertexFeaturesEXT::default()
             .provoking_vertex_last(provoking_last);
         let mut mesh_features = vk::PhysicalDeviceMeshShaderFeaturesEXT::default()
@@ -399,36 +296,9 @@ impl Logical {
                 .instance()
                 .get_physical_device_features(adapter.physical)
         };
-        // The same core feature set is enabled below. Cache this policy once
-        // per device, not once per sampler or descriptor encoding.
-        let requested_anisotropy = match std::env::var("TOTK_ANISO") {
-            Err(std::env::VarError::NotPresent) => 16,
-            Ok(text) => text
-                .trim()
-                .parse::<i32>()
-                .map_err(|_| {
-                    eprintln!("vk: TOTK_ANISO must be an integer (0 keeps guest anisotropy)");
-                    Error::Unsupported
-                })?
-                .clamp(0, 16),
-            Err(_) => return Err(Error::Unsupported),
-        };
-        let sampler_anisotropy = supported.sampler_anisotropy != 0;
-        let sampler_anisotropy_floor = if sampler_anisotropy {
-            (requested_anisotropy as f32).min(adapter.limits.max_sampler_anisotropy)
-        } else {
-            0.0
-        };
-        eprintln!(
-            "vk: sampler anisotropy floor={sampler_anisotropy_floor}x requested={requested_anisotropy}x enabled_device_feature={sampler_anisotropy}; normalized linear minification with a mip range only; higher guest requests preserved, TOTK_ANISO=0 opts out"
-        );
-        let mut draw_parameters = vk::PhysicalDeviceVulkan11Features::default()
-            .shader_draw_parameters(supported11.shader_draw_parameters != 0)
-            .storage_buffer16_bit_access(supported11.storage_buffer16_bit_access != 0)
-            .uniform_and_storage_buffer16_bit_access(
-                supported11.uniform_and_storage_buffer16_bit_access != 0,
-            )
-            .storage_push_constant16(supported11.storage_push_constant16 != 0);
+        let (sampler_anisotropy, sampler_anisotropy_floor) =
+            policy::anisotropy(&supported, adapter.limits.max_sampler_anisotropy)?;
+        let mut draw_parameters = policy::v11(&supported11);
         eprintln!(
             "vk: native shader draw parameters enabled={}",
             supported11.shader_draw_parameters != 0
@@ -562,6 +432,7 @@ impl Logical {
             storage_buffer16: supported11.storage_buffer16_bit_access != 0,
             shader_stencil_export,
             maintenance5: maintenance5_enabled,
+            pipeline_cache_control: supported13.pipeline_creation_cache_control != 0,
             texel_alignment: [
                 texel_alignment.uniform_texel_buffer_offset_alignment_bytes,
                 texel_alignment.storage_texel_buffer_offset_alignment_bytes,
@@ -612,22 +483,6 @@ impl Logical {
             pipeline_capture,
         })
     }
-
-    pub(super) fn destroy(&self) {
-        self.shader_libraries.destroy(&self.device);
-        self.pipeline_cache.destroy(&self.device);
-        unsafe {
-            self.device.destroy_command_pool(self.pool, None);
-            self.device.destroy_device(None);
-        }
-    }
-}
-
-fn command_pool(device: &ash::Device, family: u32) -> Result<vk::CommandPool, Error> {
-    let info = vk::CommandPoolCreateInfo::default()
-        .queue_family_index(family)
-        .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
-    unsafe { device.create_command_pool(&info, None) }.map_err(open_err)
 }
 
 fn open_err(result: vk::Result) -> Error {

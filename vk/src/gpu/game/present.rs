@@ -1,14 +1,15 @@
 //! Copies the guest's actual present image to the existing host window.
 mod blit;
+mod slots;
 mod swapchain;
 use super::{GameRenderer, PresentOverlay, PresentTimings, graphics::command::image_barrier};
 use crate::Error;
 use ash::vk;
 use std::time::Instant;
 
-// Match the reference present ring: overlap two physical submissions, without
-// making WSI image ownership or overlay upload storage depend on CPU timing.
-pub(super) const PRESENT_SLOTS: usize = 2;
+/// Bounded physical present overlap, shared with guest queue backpressure.
+pub const MAX_PRESENTS_IN_FLIGHT: usize = 4;
+pub(super) const PRESENT_SLOTS: usize = MAX_PRESENTS_IN_FLIGHT;
 
 struct PresentSlot {
     acquire: vk::Semaphore,
@@ -157,15 +158,8 @@ impl GameRenderer {
                     ));
                 }
             }
-            let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
-            let slot = present.next_slot;
-            let acquire = present.slots[slot].acquire;
-            // Only reuse this frame's acquire semaphore and overlay staging
-            // after its actual GPU submission completed, not after queue acceptance.
-            if let Some(submitted) = present.slots[slot].submitted {
-                self.wait_submitted(submitted)?;
-                self.graphics.present.as_mut().ok_or(Error::Surface)?.slots[slot].submitted = None;
-            }
+            let slot = self.available_present_slot()?;
+            let acquire = self.graphics.present.as_ref().ok_or(Error::Surface)?.slots[slot].acquire;
             if let Some(overlay) = overlay {
                 let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
                 if present.views.len() != present.images.len() {
@@ -248,7 +242,7 @@ impl GameRenderer {
             .submitted();
         let present = self.graphics.present.as_mut().ok_or(Error::Surface)?;
         present.slots[slot].submitted = Some(submitted);
-        present.next_slot = (slot + 1) % PRESENT_SLOTS;
+        present.next_slot = (slot + 1) % present.slots.len();
         let present_start = Instant::now();
         let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
         let handles = [present.handle];

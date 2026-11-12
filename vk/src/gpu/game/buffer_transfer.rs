@@ -1,23 +1,18 @@
 //! Queue-ordered resident buffer operations. No canonical CPU intermediate.
 use super::buffer_pool::Kind;
-use super::{GameRenderer, graphics::command::memory_barrier};
+use super::{GameRenderer, dependencies::Access};
 use crate::Error;
 use ash::vk;
 use std::collections::HashMap;
 
-// Transfers only publish transfer writes. Do not pull unrelated shader/host
-// writes into a second ALL_COMMANDS source dependency after every copy/fill.
-// Keep this memory-scoped (not buffer-scoped) for physical backing aliases.
+// Scatter order is internal to one merged ledger operation. Keep this
+// memory-scoped for imported aliases, but do not stall unrelated shader stages.
 fn transfer_write_barrier(device: &ash::Device, command: vk::CommandBuffer) {
     let barrier = vk::MemoryBarrier2::default()
         .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
         .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-        .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS | vk::PipelineStageFlags2::HOST)
-        .dst_access_mask(
-            vk::AccessFlags2::MEMORY_READ
-                | vk::AccessFlags2::MEMORY_WRITE
-                | vk::AccessFlags2::HOST_READ,
-        );
+        .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+        .dst_access_mask(vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
     unsafe {
         device.cmd_pipeline_barrier2(
             command,
@@ -95,7 +90,17 @@ impl GameRenderer {
         let storage = self.buffers[&packed].buffer;
         let command = self.begin_graphics()?;
         self.note_buffer_ranges(touched)?;
-        memory_barrier(&self.logical.device, command);
+        let mut accesses =
+            vec![self.buffer_access(packed, vk::PipelineStageFlags2::COPY, to_packed)];
+        accesses.extend(
+            pieces
+                .iter()
+                .filter(|piece| piece.3 != 0)
+                .map(|&(id, _, _, _)| {
+                    self.buffer_access(id, vk::PipelineStageFlags2::COPY, !to_packed)
+                }),
+        );
+        self.order_accesses(command, accesses);
         for (owner, regions) in groups {
             let (src, dst) = if to_packed {
                 (owner, storage)
@@ -120,9 +125,6 @@ impl GameRenderer {
                         .cmd_copy_buffer(command, src, dst, &regions)
                 };
             }
-        }
-        if !ordered {
-            transfer_write_barrier(&self.logical.device, command);
         }
         self.finish_graphics()
     }
@@ -166,7 +168,19 @@ impl GameRenderer {
             // Declare both ranges before recording: all initial CPU inputs
             // join the universal pre-body upload, not an in-body host write.
             self.note_buffer_ranges([(src, src_offset, size), (dst, dst_offset, size)])?;
-            memory_barrier(&self.logical.device, command);
+            let first_destination = scratch.as_ref().map_or_else(
+                || self.buffer_access(dst, vk::PipelineStageFlags2::COPY, true),
+                |scratch| {
+                    Access::private_buffer(scratch.buffer, vk::PipelineStageFlags2::COPY, true)
+                },
+            );
+            self.order_accesses(
+                command,
+                vec![
+                    self.buffer_access(src, vk::PipelineStageFlags2::COPY, false),
+                    first_destination,
+                ],
+            );
             unsafe {
                 if let Some(scratch) = &scratch {
                     self.logical.device.cmd_copy_buffer(
@@ -175,7 +189,17 @@ impl GameRenderer {
                         scratch.buffer,
                         &[vk::BufferCopy::default().src_offset(src_offset).size(size)],
                     );
-                    transfer_write_barrier(&self.logical.device, command);
+                    self.order_accesses(
+                        command,
+                        vec![
+                            Access::private_buffer(
+                                scratch.buffer,
+                                vk::PipelineStageFlags2::COPY,
+                                false,
+                            ),
+                            self.buffer_access(dst, vk::PipelineStageFlags2::COPY, true),
+                        ],
+                    );
                     self.logical.device.cmd_copy_buffer(
                         command,
                         scratch.buffer,
@@ -194,10 +218,13 @@ impl GameRenderer {
                     );
                 }
             }
-            transfer_write_barrier(&self.logical.device, command);
             self.finish_graphics()
         })();
         if let Some(scratch) = scratch {
+            // No operation can consume this private intermediate again. Its
+            // allocation cannot be recycled until this recording completes.
+            self.dependencies
+                .forget(super::dependencies::Resource::Buffer(scratch.buffer));
             self.defer_buffer_recycle(Kind::Transfer, scratch);
         }
         result
@@ -245,13 +272,15 @@ impl GameRenderer {
         }
         let command = self.begin_graphics()?;
         self.note_buffer_ranges([(id, offset, size)])?;
-        memory_barrier(&self.logical.device, command);
+        self.order_accesses(
+            command,
+            vec![self.buffer_access(id, vk::PipelineStageFlags2::CLEAR, true)],
+        );
         unsafe {
             self.logical
                 .device
                 .cmd_fill_buffer(command, target, offset, size, value)
         };
-        transfer_write_barrier(&self.logical.device, command);
         self.finish_graphics()
     }
 }

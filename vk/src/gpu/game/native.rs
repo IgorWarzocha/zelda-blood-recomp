@@ -7,7 +7,7 @@ mod compute;
 mod mesh_arguments;
 mod preparation;
 mod specialization;
-pub use preparation::{NativeComputeJob, NativeComputePreparationSession};
+pub use preparation::{NativeComputeJob, NativeComputePreparationSession, NativePreparationPermit};
 pub use specialization::NativeStageSpecialization;
 pub(in crate::gpu::game) use specialization::StageSpecialization;
 
@@ -38,6 +38,8 @@ pub struct NativePipelineOptions {
     /// Zero or one selects single sampling; otherwise an actual Vulkan sample count.
     pub rasterization_samples: u32,
     pub specialization: std::sync::Arc<[NativeStageSpecialization]>,
+    /// Creation policy only, not executable identity. Never compile on a miss.
+    pub cache_only: bool,
 }
 
 /// Borrowed immutable recipes; the preparation call joins all workers before

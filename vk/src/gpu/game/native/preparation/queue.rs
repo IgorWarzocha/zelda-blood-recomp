@@ -1,5 +1,5 @@
 use super::NativeComputeJob;
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 pub(super) struct Work<J> {
     pub id: u64,
@@ -14,12 +14,50 @@ struct State<J> {
     closed: bool,
     cancelled: bool,
     failure: Option<crate::Error>,
+    reserved: usize,
 }
 
 pub(super) struct Queue<J> {
     state: Mutex<State<J>>,
     changed: Condvar,
     capacity: usize,
+}
+
+pub(super) struct Permit<J> {
+    queue: Arc<Queue<J>>,
+    active: bool,
+}
+
+impl<J> Permit<J> {
+    pub(super) fn belongs_to(&self, queue: &Arc<Queue<J>>) -> bool {
+        Arc::ptr_eq(&self.queue, queue)
+    }
+    pub(super) fn push(mut self, work: Work<J>) -> Result<(), crate::Error> {
+        let mut state = self.queue.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.reserved -= 1;
+        self.active = false;
+        if let Some(error) = state.failure {
+            return Err(error);
+        }
+        if state.closed || state.cancelled {
+            return Err(crate::Error::Phase);
+        }
+        state.pending.push(work);
+        self.queue.changed.notify_one();
+        Ok(())
+    }
+}
+
+impl<J> Drop for Permit<J> {
+    fn drop(&mut self) {
+        if self.active {
+            self.queue
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .reserved -= 1;
+        }
+    }
 }
 
 impl<J: NativeComputeJob> Queue<J> {
@@ -30,6 +68,7 @@ impl<J: NativeComputeJob> Queue<J> {
                 closed: false,
                 cancelled: false,
                 failure: None,
+                reserved: 0,
             }),
             changed: Condvar::new(),
             capacity,
@@ -44,12 +83,30 @@ impl<J: NativeComputeJob> Queue<J> {
         if state.closed || state.cancelled {
             return Err(crate::Error::Phase);
         }
-        if state.pending.len() == self.capacity {
+        if state.pending.len() + state.reserved == self.capacity {
             return Ok(Some(work.job));
         }
         state.pending.push(work);
         self.changed.notify_one();
         Ok(None)
+    }
+
+    pub(super) fn try_reserve(self: &Arc<Self>) -> Result<Option<Permit<J>>, crate::Error> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(error) = state.failure {
+            return Err(error);
+        }
+        if state.closed || state.cancelled {
+            return Err(crate::Error::Phase);
+        }
+        if state.pending.len() + state.reserved == self.capacity {
+            return Ok(None);
+        }
+        state.reserved += 1;
+        Ok(Some(Permit {
+            queue: self.clone(),
+            active: true,
+        }))
     }
 
     pub fn pop(&self) -> Option<Work<J>> {

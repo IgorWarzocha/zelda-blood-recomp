@@ -57,6 +57,9 @@ impl Compiled {
 }
 type Ready = (u64, Result<Compiled, Error>);
 
+/// A real queue slot, released on Drop if recipe construction does not finish.
+pub struct NativePreparationPermit<J: NativeComputeJob>(queue::Permit<J>);
+
 /// A bounded CPU-to-driver pipeline, not submitted GPU work. Drop cancels queued
 /// jobs, drains and destroys uninstalled objects, and joins all driver workers.
 pub struct NativeComputePreparationSession<J: NativeComputeJob> {
@@ -67,6 +70,7 @@ pub struct NativeComputePreparationSession<J: NativeComputeJob> {
     ids: HashSet<u64>,
     accepted: usize,
     installed: usize,
+    resolved: usize,
     closed: bool,
     failure: Option<Error>,
     started: Instant,
@@ -106,6 +110,7 @@ impl GameRenderer {
             ids: self.programs.keys().copied().collect(),
             accepted: 0,
             installed: 0,
+            resolved: 0,
             closed: false,
             failure: None,
             started: Instant::now(),
@@ -132,10 +137,12 @@ impl GameRenderer {
                                 create_program(logical, &logical.pipeline_cache, work.job.spirv(),
                                     work.job.bindings(), work.job.options()).map(Compiled::Compute)
                             }
-                        })).unwrap_or(Err(Error::Pipeline));
-                        if let Err(error) = &result { queue.fail(*error); }
-                        eprintln!("vk: native-compute streaming compiler worker={worker} job={} id={} typed={} spirv_words={} start_ms={start_ms} elapsed_ms={} success={}",
-                            work.sequence, work.id, work.typed, work.words, item.elapsed().as_millis(), result.is_ok());
+                        })).unwrap_or(Err(Error::CompilerPanic));
+                        if let Err(error) = &result {
+                            if !work.job.options().cache_only || !error.optional_pipeline_rejection() { queue.fail(*error); }
+                        }
+                        eprintln!("vk: native-compute streaming compiler worker={worker} job={} id={} typed={} spirv_words={} start_ms={start_ms} elapsed_ms={} success={} compile_required={}",
+                            work.sequence, work.id, work.typed, work.words, item.elapsed().as_millis(), result.is_ok(), matches!(&result, Err(Error::PipelineCompileRequired)));
                         // The shader artifact can be released before a full result
                         // queue stalls this worker; Program retains no SPIR-V.
                         drop(work.job);
@@ -160,6 +167,43 @@ impl GameRenderer {
 }
 
 impl<J: NativeComputeJob> NativeComputePreparationSession<J> {
+    pub fn try_reserve(&mut self) -> Result<Option<NativePreparationPermit<J>>, Error> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        if self.closed {
+            return Err(Error::Phase);
+        }
+        self.queue
+            .try_reserve()
+            .map(|permit| permit.map(NativePreparationPermit))
+    }
+
+    pub fn submit_reserved(
+        &mut self,
+        permit: NativePreparationPermit<J>,
+        job: J,
+    ) -> Result<(), Error> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        if self.closed || self.ids.contains(&job.id()) || !permit.0.belongs_to(&self.queue) {
+            return Err(Error::Phase);
+        }
+        let id = job.id();
+        let work = Work {
+            id,
+            typed: !job.bindings().is_empty(),
+            words: job.spirv_words(),
+            sequence: self.accepted,
+            job,
+        };
+        permit.0.push(work)?;
+        self.ids.insert(id);
+        self.accepted += 1;
+        Ok(())
+    }
+
     /// None means admitted. Some returns the unchanged job when the queue is
     /// full: drain ready results with poll before retrying, never block enqueue.
     pub fn try_submit(&mut self, job: J) -> Result<Option<J>, Error> {
@@ -204,12 +248,21 @@ impl<J: NativeComputeJob> NativeComputePreparationSession<J> {
         &mut self,
         owner: &mut GameRenderer,
         ready: Ready,
-        progress: &mut impl FnMut(&mut GameRenderer, u64, usize, usize) -> bool,
+        allow_decline: bool,
+        progress: &mut impl FnMut(&mut GameRenderer, u64, usize, usize, Option<Error>) -> bool,
     ) -> Result<(), Error> {
         let (id, result) = ready;
-        result?.install(owner, id)?;
-        self.installed += 1;
-        if !progress(owner, id, self.installed, self.accepted) {
+        let rejection = match result {
+            Ok(program) => {
+                program.install(owner, id)?;
+                self.installed += 1;
+                None
+            }
+            Err(error) if allow_decline && error.optional_pipeline_rejection() => Some(error),
+            Err(error) => return Err(error),
+        };
+        self.resolved += 1;
+        if !progress(owner, id, self.installed, self.accepted, rejection) {
             return Err(Error::ShutDown);
         }
         Ok(())
@@ -220,6 +273,26 @@ impl<J: NativeComputeJob> NativeComputePreparationSession<J> {
         owner: &mut GameRenderer,
         mut progress: impl FnMut(&mut GameRenderer, u64, usize, usize) -> bool,
     ) -> Result<usize, Error> {
+        self.poll_inner(owner, false, |owner, id, ready, total, _| {
+            progress(owner, id, ready, total)
+        })
+    }
+
+    /// Cache-only misses resolve an optional request without installing an ID.
+    pub fn poll_optional(
+        &mut self,
+        owner: &mut GameRenderer,
+        progress: impl FnMut(&mut GameRenderer, u64, usize, usize, Option<Error>) -> bool,
+    ) -> Result<usize, Error> {
+        self.poll_inner(owner, true, progress)
+    }
+
+    fn poll_inner(
+        &mut self,
+        owner: &mut GameRenderer,
+        allow_decline: bool,
+        mut progress: impl FnMut(&mut GameRenderer, u64, usize, usize, Option<Error>) -> bool,
+    ) -> Result<usize, Error> {
         self.check_owner(owner)?;
         let before = self.installed;
         loop {
@@ -227,7 +300,7 @@ impl<J: NativeComputeJob> NativeComputePreparationSession<J> {
                 Ok(ready) => ready,
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected)
-                    if self.closed && self.installed == self.accepted =>
+                    if self.closed && self.resolved == self.accepted =>
                 {
                     break;
                 }
@@ -237,7 +310,7 @@ impl<J: NativeComputeJob> NativeComputePreparationSession<J> {
                     return Err(Error::Pipeline);
                 }
             };
-            if let Err(error) = self.install(owner, ready, &mut progress) {
+            if let Err(error) = self.install(owner, ready, allow_decline, &mut progress) {
                 self.failure = Some(error);
                 self.queue.cancel();
                 return Err(error);
@@ -260,7 +333,9 @@ impl<J: NativeComputeJob> NativeComputePreparationSession<J> {
             Err(mpsc::RecvTimeoutError::Timeout) => return Ok(0),
             Err(mpsc::RecvTimeoutError::Disconnected) => return self.poll(owner, progress),
         };
-        if let Err(error) = self.install(owner, ready, &mut progress) {
+        if let Err(error) = self.install(owner, ready, false, &mut |owner, id, ready, total, _| {
+            progress(owner, id, ready, total)
+        }) {
             self.failure = Some(error);
             self.queue.cancel();
             return Err(error);
@@ -276,16 +351,21 @@ impl<J: NativeComputeJob> NativeComputePreparationSession<J> {
         mut progress: impl FnMut(&mut GameRenderer, u64, usize, usize) -> bool,
     ) -> Result<usize, Error> {
         self.check_owner(owner)?;
+        if self.resolved != self.installed {
+            return Err(Error::PipelineCompileRequired);
+        }
         self.closed = true;
         self.queue.close();
-        while self.installed < self.accepted {
+        while self.resolved < self.accepted {
             let ready = self
                 .results
                 .as_ref()
                 .unwrap()
                 .recv()
                 .map_err(|_| Error::Pipeline)?;
-            self.install(owner, ready, &mut progress)?;
+            self.install(owner, ready, false, &mut |owner, id, ready, total, _| {
+                progress(owner, id, ready, total)
+            })?;
         }
         let mut failed = false;
         while let Some(worker) = self.workers.pop() {

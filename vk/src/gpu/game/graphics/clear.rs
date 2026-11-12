@@ -106,7 +106,10 @@ impl GameRenderer {
             .base_array_layer(view.base_layer)
             .layer_count(view.layers);
         let command = self.begin_graphics()?;
-        super::command::memory_barrier(&self.logical.device, command);
+        self.order_accesses(
+            command,
+            vec![self.texture_access(image_id, vk::PipelineStageFlags2::CLEAR, true)],
+        );
         unsafe {
             if aspect == vk::ImageAspectFlags::COLOR {
                 self.logical.device.cmd_clear_color_image(
@@ -126,7 +129,6 @@ impl GameRenderer {
                 );
             }
         }
-        super::command::memory_barrier(&self.logical.device, command);
         self.finish_graphics()?;
         self.note_texture_write(image_id)?;
         let image = self

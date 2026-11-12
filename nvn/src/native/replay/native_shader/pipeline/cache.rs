@@ -6,13 +6,20 @@ use std::collections::HashMap;
 const PER_BASE: usize = 8;
 const BASES: usize = 512;
 const VARIANTS: usize = 1024;
+const HOT_REUSES: u32 = 32;
+
+struct Observed {
+    values: Arc<[vk::NativeStageSpecialization]>,
+    uses: u32,
+}
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Pipelines {
     pub(super) compiler: Option<vk::NativeComputePreparationSession<super::variants::Job>>,
     pub(super) pending: HashMap<u64, Key>,
     pub(super) entries: HashMap<Key, u64>,
-    variants: HashMap<Key, Vec<Arc<[vk::NativeStageSpecialization]>>>,
+    pub(super) declined: HashMap<Key, vk::Error>,
+    variants: HashMap<Key, Vec<Observed>>,
     retained: usize,
     requests: u64,
     hits: u64,
@@ -46,20 +53,29 @@ impl Pipelines {
                 Ok(value) if value == "0" => false,
                 _ => return Err("ZELDA_NATIVE_STATE_SPECIALIZE must be 0 or 1".into()),
             };
-            eprintln!("nvn: EXPERIMENT native queued-state specialization enabled={enabled} variants_per_base={PER_BASE} bases={BASES} variants={VARIANTS}; exact metadata keys, live addresses/faults, visible generic fallback");
+            eprintln!("nvn: EXPERIMENT native queued-state specialization enabled={enabled} variants_per_base={PER_BASE} bases={BASES} variants={VARIANTS} hot_reuses={HOT_REUSES}; hot cache-only probes, cold variants remain exact generic, no speculative driver compilation");
             Ok(enabled)
         }).as_ref().map_err(|error| Error::Unsupported(error.clone()))?;
         if !enabled {
             return Ok(Arc::from([]));
         }
         self.requests = self.requests.saturating_add(1);
-        if let Some(variants) = self.variants.get(base) {
-            if let Some(existing) = variants.iter().find(|existing| **existing == state) {
+        if let Some(variants) = self.variants.get_mut(base) {
+            if let Some(existing) = variants
+                .iter_mut()
+                .find(|existing| existing.values == state)
+            {
+                existing.uses = existing.uses.saturating_add(1);
+                let value = if existing.uses >= HOT_REUSES {
+                    existing.values.clone()
+                } else {
+                    Arc::from([])
+                };
                 self.hits = self.hits.saturating_add(1);
                 if self.requests.is_power_of_two() {
                     self.report();
                 }
-                return Ok(existing.clone());
+                return Ok(value);
             }
         }
         let reason = if self.retained >= VARIANTS {
@@ -84,12 +100,15 @@ impl Pipelines {
         self.variants
             .entry(base.clone())
             .or_default()
-            .push(state.clone());
+            .push(Observed {
+                values: state,
+                uses: 1,
+            });
         self.retained += 1;
         if self.requests.is_power_of_two() {
             self.report();
         }
-        Ok(state)
+        Ok(Arc::from([]))
     }
 
     fn report(&self) {
