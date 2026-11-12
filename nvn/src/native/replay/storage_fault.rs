@@ -569,6 +569,14 @@ impl Check {
                 let scalar_snapshot = self
                     .native_scalar_capture
                     .then(|| scalars::decode(&bytes[FAULT_BYTES as usize..]));
+                if words[5] & shader::native::ACCESS_SAMPLER_WRAP != 0 {
+                    let modes = words[5] >> shader::native::SAMPLER_WRAP_SHIFT;
+                    let raw_wrap = [modes & 7, (modes >> 3) & 7, (modes >> 6) & 7];
+                    return Err(Error::Unsupported(format!(
+                        "executed native sampler wrap requires filter/offset lowering: stage={:?} source={:?} misses={} sampler_id={address:#x} raw_wrap={raw_wrap:?} native_site=+{:#x} access={:#x} fault_words={words:#x?} immutable_native_context={:#x?}; actual selected S/T/R modes, not a missing image; command outputs/completion not published",
+                        self.stage, self.key, words[1], words[4], words[5], self.native_context
+                    )));
+                }
                 return Err(Error::Unsupported(format!(
                     "executed native Ampere access has no coherent resource: stage={:?} source={:?} misses={} first_address={address:#x} native_site=+{:#x} access={:#x} bytes={} fault_words={words:#x?} first_fault_gpu_scalars={scalar_snapshot:#x?} immutable_native_context={:#x?}; command outputs/completion not published",
                     self.stage,

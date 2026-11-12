@@ -263,9 +263,9 @@ impl Executor {
     ) -> Result<u64, Error> {
         let mut host = parameters;
         for mode in &mut host[2..5] {
-            // Vulkan has no GL_CLAMP/MIRROR_CLAMP/MIRROR_CLAMP_TO_BORDER.
-            // Original raw modes remain in the native specialization; shader
-            // coordinate lowering supplies their clamp/reflection semantics.
+            // Host border addressing alone cannot implement GL wrap variants.
+            // Keep raw modes for native coordinate lowering and its executed
+            // capability guard; declaration does not prove a mode executed.
             if matches!(*mode, 0 | 2 | 4) {
                 *mode = 5;
             }

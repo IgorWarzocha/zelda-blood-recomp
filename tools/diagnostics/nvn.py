@@ -47,7 +47,7 @@ def _evidence(out):
                 status = re.search(r"ledger_pending_entries=(\d+) text_truncated=(true|false)", chunk)
                 if status:
                     ledger_status = status.groups()
-                header = re.search(r"(?:native Ampere fault verdict allocation cookie mismatch|executed native Ampere access has no coherent resource): stage=\w+ source=[0-9a-f]{64}", chunk)
+                header = re.search(r"(?:native Ampere fault verdict allocation cookie mismatch|executed native Ampere access has no coherent resource|executed native sampler wrap requires filter/offset lowering): stage=\w+ source=[0-9a-f]{64}(?: misses=\d+ sampler_id=0x[0-9a-f]+ raw_wrap=\[[0-7, ]+\])?", chunk)
                 if header:
                     fault_header = (number, header[0])
                 if raw.endswith("\n"):
@@ -76,7 +76,7 @@ def _evidence(out):
         selected = list(dict.fromkeys(first_candidates + list(candidates)))
         result.append(f"game.err:{ledger_line}: pending source ledger status={ledger_status or 'incomplete/unknown'}; first/latest stage candidates={selected}; NOT identified hang culprits; inspect full raw ledger")
     if fault_header:
-        result.append(f"game.err:{fault_header[0]}: {fault_header[1]}; cookie order alone does not identify the hang")
+        result.append(f"game.err:{fault_header[0]}: {fault_header[1]}; first failed verdict alone is not a hang diagnosis")
     return result
 
 
