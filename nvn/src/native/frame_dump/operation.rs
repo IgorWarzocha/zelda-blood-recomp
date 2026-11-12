@@ -7,6 +7,18 @@ pub(super) struct Progress {
 }
 
 impl FrameDump {
+    pub(in crate::native) fn operation_target_matches(
+        &self,
+        area: vk::graphics::api::Rect2D,
+        formats: &[vk::graphics::api::Format],
+    ) -> bool {
+        self.operation_pending()
+            && self
+                .target
+                .as_ref()
+                .is_some_and(|target| target.matches(area, formats))
+    }
+
     pub(in crate::native) fn operation_accepts_sources(
         &self,
         sources: &[[u8; 32]],

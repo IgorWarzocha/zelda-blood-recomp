@@ -176,7 +176,18 @@ impl Executor {
             } else {
                 draw.primitive
             };
-            let (pipeline, fixed_state) = self.native_graphics_pipeline(
+            let mut invocations = if pipeline::glyph_capture_selected(&stages) {
+                self.prepare_vertex_invocations(
+                    runtime,
+                    &stages,
+                    targets.area,
+                    &targets.color_formats,
+                    &mut transients,
+                )?
+            } else {
+                None
+            };
+            let (pipeline, fixed_state, capture_spirv) = self.native_graphics_pipeline(
                 state,
                 primitive,
                 &stages,
@@ -190,11 +201,22 @@ impl Executor {
                 shading,
                 mesh.is_some(),
                 samples,
+                invocations.as_ref().map(|capture| capture.address),
             )?;
+            if let Some(capture) = &mut invocations {
+                capture.spirv = Some(capture_spirv.ok_or_else(|| {
+                    Error::FrameDump(
+                        "selected private pipeline did not retain its actual SPIR-V".into(),
+                    )
+                })?);
+            }
             timing.resource(pipeline, draw.count as u64);
             timing.advance("operation-bindings");
             let mut roots = [0; n::STAGE_COUNT];
             let mut uses = Vec::new();
+            if let Some(capture) = &invocations {
+                uses.push(capture.usage());
+            }
             let mut images = Vec::new();
             let mut written = Vec::new();
             for stage in &stages {
@@ -308,6 +330,7 @@ impl Executor {
                 &packet,
                 &targets.color_formats,
                 &targets.written,
+                invocations,
                 || {
                     format!(
                         "guest_state={state:#x?}\nvertex_bindings={:#?}\nvertex_attributes={:#?}",

@@ -1,6 +1,7 @@
 //! One selected operation's physical inputs, copied before the operation can write.
 use super::*;
 use std::fmt::Write as _;
+pub(in crate::native::replay) mod invocations;
 mod operation;
 
 pub(in crate::native::replay) struct Capture {
@@ -13,6 +14,7 @@ pub(in crate::native::replay) struct Capture {
     metadata: String,
     prefixes_complete: bool,
     operation: Option<operation::Operation>,
+    invocations: Option<invocations::Invocations>,
 }
 
 impl Executor {
@@ -59,6 +61,7 @@ impl Executor {
         packet: &vk::graphics::DrawPacket<'_>,
         color_formats: &[vk::graphics::api::Format],
         outputs: &[crate::record::AttachedTexture],
+        invocations: Option<invocations::Invocations>,
         state: impl FnOnce() -> String,
     ) -> Result<(), Error> {
         use crate::native::frame_dump::physical;
@@ -107,6 +110,16 @@ impl Executor {
             .as_mut()
             .ok_or(Error::Argument)?
             .operation = operation;
+        if let Some(invocations) = invocations {
+            let capture = self.visual_capture.as_mut().ok_or(Error::Argument)?;
+            if capture.operation.is_none() {
+                return Err(Error::FrameDump(
+                    "vertex invocation capture requires an exact operation capture".into(),
+                ));
+            }
+            invocations.describe(&mut capture.metadata)?;
+            capture.invocations = Some(invocations);
+        }
         Ok(())
     }
 
@@ -174,6 +187,7 @@ impl Executor {
             metadata,
             prefixes_complete,
             operation: None,
+            invocations: None,
         };
         let mut offset = 0;
         for (label, request) in requests {

@@ -125,12 +125,30 @@ impl Executor {
             .gpu
             .record_texture_readbacks(&[operation.target])
             .map_err(Error::Renderer)?;
+        // Copy the same draw's private BDA output before sealing its prefix.
+        // This immutable ticket shares the operation's physical/fault proof.
+        let invocations = capture
+            .invocations
+            .as_ref()
+            .map(|capture| {
+                self.gpu
+                    .record_buffer_readbacks(&[capture.readback()])
+                    .map_err(Error::Renderer)
+            })
+            .transpose()?;
         self.finish_replay_recording()?;
         let batch = self.gpu.submitted_batch().ok_or(Error::Argument)?;
         let before = batch
             .bind_readback(operation.before)
             .map_err(Error::Renderer)?;
         let after = batch.bind_readback(after).map_err(Error::Renderer)?;
+        let invocations = invocations
+            .map(|recorded| {
+                batch
+                    .bind_buffer_readback(recorded)
+                    .map_err(Error::Renderer)
+            })
+            .transpose()?;
         let completed = self
             .gpu
             .wait_submitted(after.submitted())
@@ -168,6 +186,16 @@ impl Executor {
         }
         physical.push(("target-before-native".into(), target_before));
         physical.push(("target-after-native".into(), target_after));
+        if let Some(ticket) = invocations {
+            let bytes = ticket
+                .with_ranges(&completed, |ranges| ranges[0].to_vec())
+                .map_err(Error::Renderer)?;
+            capture
+                .invocations
+                .as_ref()
+                .ok_or(Error::Argument)?
+                .evidence(bytes, &mut capture.metadata, &mut physical)?;
+        }
         let _ = writeln!(
             capture.metadata,
             "STATUS {} actual operation output image={image} generation={generation}; immutable pre-operation input and prior-target tickets plus immediate post-operation target ticket physically completed and older storage fault verdicts validated; present ancestry not consulted or modified; no pixel contribution claim",

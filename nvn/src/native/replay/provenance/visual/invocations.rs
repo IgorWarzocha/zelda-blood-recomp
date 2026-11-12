@@ -1,0 +1,157 @@
+//! Private selected-draw shader output storage, never a guest buffer or root.
+use super::*;
+
+pub(in crate::native::replay) const BYTES: u64 = 16 + 24 * 64;
+const COOKIE: u32 = 0x56534331;
+
+pub(in crate::native::replay) struct Invocations {
+    pub(in crate::native::replay) buffer: u64,
+    pub(in crate::native::replay) address: u64,
+    pub(in crate::native::replay) spirv: Option<Arc<[u32]>>,
+}
+
+impl Invocations {
+    pub(in crate::native::replay) fn usage(&self) -> vk::NativeBufferUse {
+        vk::NativeBufferUse {
+            buffer: self.buffer,
+            offset: 0,
+            size: BYTES,
+            write: true,
+            stages: vk::graphics::api::ShaderStageFlags::VERTEX,
+        }
+    }
+
+    pub(super) fn readback(&self) -> vk::BufferReadback {
+        vk::BufferReadback {
+            buffer: self.buffer,
+            offset: 0,
+            size: BYTES,
+        }
+    }
+
+    pub(super) fn describe(&self, metadata: &mut String) -> Result<(), Error> {
+        let spirv = self.spirv.as_ref().ok_or_else(|| {
+            Error::FrameDump(
+                "selected vertex invocation buffer has no actual instrumented module".into(),
+            )
+        })?;
+        let _ = writeln!(
+            metadata,
+            "glyph_vs_output_v1 buffer={} address={:#x} bytes={BYTES} actual_spirv_words={} binary_sidecar=glyph-vs-output-v1.spv header_words=4 slots=24 stride_words=16 slot=InstanceIndex*12+VertexIndex bound_vertex=12 bound_instance=2 cookie={COOKIE:#x} header0=out_of_range_invocations slot_words=invocation_count,completion_cookie,VertexIndex,InstanceIndex,clip_x,clip_y,clip_z,clip_w,loc0_w,loc1_w,loc8_x,loc8_y,flat14_x_raw,loc13_x,reserved,reserved; first invocation writes payload, normal shader outputs retained",
+            self.buffer,
+            self.address,
+            spirv.len()
+        );
+        Ok(())
+    }
+
+    pub(super) fn evidence(
+        &self,
+        bytes: Vec<u8>,
+        metadata: &mut String,
+        physical: &mut Vec<(String, Vec<u8>)>,
+    ) -> Result<(), Error> {
+        if bytes.len() as u64 != BYTES {
+            return Err(Error::FrameDump(
+                "vertex invocation ticket size changed".into(),
+            ));
+        }
+        let words: Vec<_> = bytes
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        let (mut observed, mut completed) = (0, 0);
+        for slot in 0..24 {
+            let r = &words[4 + slot * 16..4 + (slot + 1) * 16];
+            let status = if r[0] == 0 {
+                "UNOBSERVED"
+            } else if r[1] == COOKIE {
+                observed += 1;
+                completed += 1;
+                "COMPLETE"
+            } else {
+                observed += 1;
+                "INCOMPLETE"
+            };
+            let floats: Vec<_> = r[4..12].iter().copied().map(f32::from_bits).collect();
+            let _ = writeln!(
+                metadata,
+                "glyph_vs_slot slot={slot} status={status} invocations={} cookie={:#x} vertex={} instance={} clip_loc0w_loc1w_uv={floats:?} flat14x_raw={:#x} loc13x={} raw_words={r:08x?}",
+                r[0],
+                r[1],
+                r[2],
+                r[3],
+                r[12],
+                f32::from_bits(r[13])
+            );
+        }
+        let _ = writeln!(
+            metadata,
+            "glyph_vs_output_summary observed_slots={observed} completed_slots={completed} out_of_range_invocations={} expected_slot_coverage=UNKNOWN_ACTUAL_INVOCATIONS_ONLY physically_completed=true older_shader_faults_validated=true; missing slots do not prove no rasterization or successful execution",
+            words[0]
+        );
+        physical.push(("glyph-vs-output-v1".into(), bytes));
+        let spirv = self.spirv.as_ref().ok_or(Error::Argument)?;
+        physical.push((
+            "glyph-vs-output-v1.spv".into(),
+            spirv.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        ));
+        Ok(())
+    }
+}
+
+impl Executor {
+    pub(in crate::native::replay) fn prepare_vertex_invocations(
+        &mut self,
+        runtime: &Runtime,
+        stages: &[super::super::super::native_shader::Prepared],
+        area: vk::graphics::api::Rect2D,
+        formats: &[vk::graphics::api::Format],
+        transients: &mut Vec<u64>,
+    ) -> Result<Option<Invocations>, Error> {
+        let Some(dump) = runtime
+            .frame_dump
+            .as_ref()
+            .filter(|dump| dump.operation_pending())
+        else {
+            return Ok(None);
+        };
+        if self.visual_capture.is_some()
+            || !dump.operation_target_matches(area, formats)
+            || !stages
+                .iter()
+                .any(|s| dump.capture_producer_source(s.identity))
+            || !dump
+                .operation_accepts_sources(&stages.iter().map(|s| s.identity).collect::<Vec<_>>())?
+        {
+            return Ok(None);
+        }
+        if !self.gpu.vertex_pipeline_stores_and_atomics_supported() {
+            return Err(Error::FrameDump(
+                "selected vertex output capture requires vertexPipelineStoresAndAtomics".into(),
+            ));
+        }
+        let buffer = self.id()?;
+        self.gpu
+            .create_buffer(buffer, BYTES)
+            .map_err(Error::Renderer)?;
+        transients.push(buffer);
+        self.gpu
+            .upload(buffer, 0, &vec![0; BYTES as usize])
+            .map_err(Error::Renderer)?;
+        let address = self
+            .gpu
+            .buffer_device_address(buffer, 0, BYTES)
+            .map_err(Error::Renderer)?;
+        if address == 0 || address % 16 != 0 {
+            return Err(Error::FrameDump(
+                "vertex output capture BDA is not nonzero 16-byte aligned".into(),
+            ));
+        }
+        Ok(Some(Invocations {
+            buffer,
+            address,
+            spirv: None,
+        }))
+    }
+}
