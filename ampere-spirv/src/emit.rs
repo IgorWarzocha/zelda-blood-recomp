@@ -1,5 +1,5 @@
 //! Native module orchestration and owned SPIR-V emission state.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::attribute::{self, Slot};
 use crate::blocks::{self, Term};
@@ -68,6 +68,8 @@ struct Gen {
     one: u32,
     index0: u32,
     native: Option<native::State>,
+    shared_load_barrier: BTreeSet<usize>,
+    shared_branch_barrier: BTreeSet<usize>,
 }
 
 pub(crate) fn native_module(
@@ -164,7 +166,13 @@ fn module_inner(
                     native.site = index as u32 * 16;
                     native.instruction = Some(guest.words[index]);
                 }
+                if code.shared_load_barrier.contains(&index) {
+                    code.subgroup_shared_barrier();
+                }
                 code.inst(guest.stage, &insts[index])?;
+            }
+            if code.shared_branch_barrier.contains(&step.body_end) {
+                code.subgroup_shared_barrier();
             }
             // Switch cases may fall through to subsequent case heads. Keep
             // every indirect entry, but redispatch only guest control changes.

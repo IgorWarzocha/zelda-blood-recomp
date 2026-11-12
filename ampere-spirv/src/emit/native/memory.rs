@@ -237,6 +237,14 @@ impl Gen {
         Ok(())
     }
 
+    pub(in crate::emit) fn subgroup_shared_barrier(&mut self) {
+        // Subgroup scope: other warps may not reach this load, so a workgroup
+        // barrier would wait for invocations that never arrive.
+        let scope = self.uconst(3);
+        let semantics = self.uconst(0x108);
+        self.module.code(224, &[scope, scope, semantics]);
+    }
+
     fn native_fence(&mut self, scope: u32) {
         // Vertex/fragment invocations have no Vulkan workgroup. Widen a
         // native CTA fence to device scope rather than emit an illegal scope.

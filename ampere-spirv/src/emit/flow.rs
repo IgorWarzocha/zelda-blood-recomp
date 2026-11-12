@@ -5,12 +5,19 @@ use super::*;
 pub(super) enum Node {
     Instruction(usize),
     Skip {
+        index: usize,
         guard: Guard,
         body: Vec<Node>,
         falls: bool,
     },
-    Exit(Guard),
-    Kill(Guard),
+    Exit {
+        index: usize,
+        guard: Guard,
+    },
+    Kill {
+        index: usize,
+        guard: Guard,
+    },
 }
 
 pub(super) fn plan(instructions: &[Inst]) -> Option<(Vec<Node>, bool)> {
@@ -30,19 +37,24 @@ fn region(instructions: &[Inst], mut at: usize, end: usize) -> Option<(Vec<Node>
                     continue;
                 }
                 let (body, falls) = region(instructions, at + 1, target)?;
-                nodes.push(Node::Skip { guard, body, falls });
+                nodes.push(Node::Skip {
+                    index: at,
+                    guard,
+                    body,
+                    falls,
+                });
                 at = target;
             }
             Inst::Indirect { .. } => return None,
             Inst::Exit { guard } => {
-                nodes.push(Node::Exit(guard));
+                nodes.push(Node::Exit { index: at, guard });
                 if guard.is_always() {
                     return Some((nodes, false));
                 }
                 at += 1;
             }
             Inst::Kill { guard } => {
-                nodes.push(Node::Kill(guard));
+                nodes.push(Node::Kill { index: at, guard });
                 if guard.is_always() {
                     return Some((nodes, false));
                 }
@@ -71,9 +83,20 @@ impl Gen {
                         native.site = *index as u32 * 16;
                         native.instruction = Some(guest.words[*index]);
                     }
+                    if self.shared_load_barrier.contains(index) {
+                        self.subgroup_shared_barrier();
+                    }
                     self.inst(guest.stage, &instructions[*index])?;
                 }
-                Node::Skip { guard, body, falls } => {
+                Node::Skip {
+                    index,
+                    guard,
+                    body,
+                    falls,
+                } => {
+                    if self.shared_branch_barrier.contains(index) {
+                        self.subgroup_shared_barrier();
+                    }
                     let condition = self.guard(*guard);
                     let merge = self.module.id();
                     let run = self.module.id();
@@ -86,7 +109,10 @@ impl Gen {
                     }
                     self.module.label_id(merge);
                 }
-                Node::Exit(guard) | Node::Kill(guard) => {
+                Node::Exit { index, guard } | Node::Kill { index, guard } => {
+                    if self.shared_branch_barrier.contains(index) {
+                        self.subgroup_shared_barrier();
+                    }
                     let merge = if !guard.is_always() {
                         let condition = self.guard(*guard);
                         let run = self.module.id();
@@ -98,7 +124,7 @@ impl Gen {
                     } else {
                         None
                     };
-                    if matches!(node, Node::Exit(_)) {
+                    if matches!(node, Node::Exit { .. }) {
                         self.native_return();
                     } else {
                         self.module.kill();

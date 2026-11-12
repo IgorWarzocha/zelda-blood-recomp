@@ -193,6 +193,8 @@ impl Gen {
             }
         }
         let _ = (vec2, vec3f, int_ty);
+        let (shared_load_barrier, shared_branch_barrier) =
+            crate::blocks::barriers(&guest.words, insts);
         if guest.stage == Stage::Vertex && position.is_none() {
             position = Some(position_var(module, float_ty, vec4));
         }
@@ -240,6 +242,8 @@ impl Gen {
             stage: guest.stage,
             fragment_interpolation: guest.fragment_interpolation,
             native,
+            shared_load_barrier,
+            shared_branch_barrier,
         };
         generator.configure_interpolation(insts);
         Ok(generator)

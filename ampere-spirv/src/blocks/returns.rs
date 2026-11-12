@@ -6,7 +6,7 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
-pub(super) fn targets(words: &[Word], insts: &[Inst]) -> Option<BTreeSet<usize>> {
+pub(crate) fn targets(words: &[Word], insts: &[Inst]) -> Option<BTreeSet<usize>> {
     if !insts
         .iter()
         .any(|inst| matches!(inst, Inst::Indirect { .. }))

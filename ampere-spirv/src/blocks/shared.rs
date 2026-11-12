@@ -1,0 +1,289 @@
+//! Subgroup ordering for one warp's shared memory.
+//!
+//! The guest runs a warp's shared stores and later loads in order. Vulkan
+//! makes another lane's store visible to this lane's load only through a
+//! control barrier. Pending stores move across branch edges and loop
+//! backedges. A divergent split hoists the barrier to the point every lane
+//! still reaches when the arms only consume that earlier store.
+use super::returns::targets;
+use super::{Term, plan};
+use crate::decode::Inst;
+use crate::instruction::Word;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Touch {
+    None,
+    Store,
+    Load,
+    Atomic,
+    Sync,
+}
+
+enum Edges {
+    Some(Vec<usize>),
+    All,
+}
+
+/// Load sites that need a barrier immediately before them, and divergent
+/// terminators that need one immediately before the split.
+pub(crate) fn barriers(words: &[Word], insts: &[Inst]) -> (BTreeSet<usize>, BTreeSet<usize>) {
+    if words.len() != insts.len() || insts.is_empty() {
+        return (BTreeSet::new(), BTreeSet::new());
+    }
+    let planned = plan(words, insts);
+    let proven = targets(words, insts);
+    let blocks: Vec<_> = planned
+        .steps
+        .iter()
+        .map(|step| (step.index, step.body_end, step.term))
+        .collect();
+    let leaders: BTreeMap<usize, usize> = blocks
+        .iter()
+        .enumerate()
+        .map(|(ordinal, (start, _, _))| (*start, ordinal))
+        .collect();
+    let edges: Vec<Edges> = blocks
+        .iter()
+        .map(|(_, _, term)| edges_from(*term, &leaders, &proven))
+        .collect();
+    let wants = wants_sync(words, &blocks, &edges);
+    let (incoming, seen) = propagate(words, &blocks, &edges, &wants);
+    let mut loads = BTreeSet::new();
+    let mut splits = BTreeSet::new();
+    for (ordinal, &(start, end, term)) in blocks.iter().enumerate() {
+        if !seen[ordinal] {
+            continue;
+        }
+        let (pending, sites) = walk(words, start, end, incoming[ordinal]);
+        loads.extend(sites);
+        if pending
+            && splits_lanes(term, &edges[ordinal])
+            && successor_wants(&edges[ordinal], &wants)
+        {
+            splits.insert(end);
+        }
+    }
+    (loads, splits)
+}
+
+fn touch(word: Word) -> Touch {
+    match word.opcode() {
+        0x388 | 0x988 | 0xfae => Touch::Store,
+        0x984 | 0x83b => Touch::Load,
+        0x38c | 0x38d | 0xf8c => Touch::Atomic,
+        // Full unpredicated BAR.SYNC. A memory fence does not publish one
+        // lane's shared store to the other lanes.
+        0xb1d if word.predicate() == 7 && word.word(1) == 0 && word.word(2) & !0x10000 == 0 => {
+            Touch::Sync
+        }
+        _ => Touch::None,
+    }
+}
+
+fn walk(words: &[Word], start: usize, end: usize, mut pending: bool) -> (bool, Vec<usize>) {
+    let mut loads = Vec::new();
+    for index in start..end {
+        match touch(words[index]) {
+            Touch::None => {}
+            Touch::Load => {
+                if pending {
+                    loads.push(index);
+                    pending = false;
+                }
+            }
+            Touch::Atomic => {
+                if pending {
+                    loads.push(index);
+                }
+                pending = true;
+            }
+            Touch::Store => pending = true,
+            Touch::Sync => pending = false,
+        }
+    }
+    (pending, loads)
+}
+
+fn wants_entry(words: &[Word], start: usize, end: usize) -> bool {
+    for index in start..end {
+        match touch(words[index]) {
+            Touch::None => {}
+            Touch::Load | Touch::Atomic => return true,
+            Touch::Store | Touch::Sync => return false,
+        }
+    }
+    false
+}
+
+fn passes(words: &[Word], start: usize, end: usize) -> bool {
+    (start..end).all(|index| matches!(touch(words[index]), Touch::None))
+}
+
+fn wants_sync(words: &[Word], blocks: &[(usize, usize, Term)], edges: &[Edges]) -> Vec<bool> {
+    let count = blocks.len();
+    let mut wants = vec![false; count];
+    let mut queue = VecDeque::new();
+    for (ordinal, &(start, end, _)) in blocks.iter().enumerate() {
+        if wants_entry(words, start, end) {
+            wants[ordinal] = true;
+            queue.push_back(ordinal);
+        }
+    }
+    let mut predecessors = vec![Vec::new(); count];
+    let mut fans = Vec::new();
+    for (ordinal, edge) in edges.iter().enumerate() {
+        match edge {
+            Edges::Some(next) => {
+                for &succ in next {
+                    predecessors[succ].push(ordinal);
+                }
+            }
+            Edges::All => fans.push(ordinal),
+        }
+    }
+    if !fans.is_empty() {
+        for preds in &mut predecessors {
+            preds.extend_from_slice(&fans);
+        }
+    }
+    while let Some(block) = queue.pop_front() {
+        for &pred in &predecessors[block] {
+            let (start, end, _) = blocks[pred];
+            if passes(words, start, end) && !wants[pred] {
+                wants[pred] = true;
+                queue.push_back(pred);
+            }
+        }
+    }
+    wants
+}
+
+fn propagate(
+    words: &[Word],
+    blocks: &[(usize, usize, Term)],
+    edges: &[Edges],
+    wants: &[bool],
+) -> (Vec<bool>, Vec<bool>) {
+    let count = blocks.len();
+    let mut incoming = vec![false; count];
+    let mut outgoing = vec![false; count];
+    let mut seen = vec![false; count];
+    let mut queued = vec![false; count];
+    let mut queue = VecDeque::new();
+    if count > 0 {
+        queue.push_back(0);
+        queued[0] = true;
+    }
+    while let Some(block) = queue.pop_front() {
+        queued[block] = false;
+        let (start, end, term) = blocks[block];
+        let (mut pending, _) = walk(words, start, end, incoming[block]);
+        if pending && splits_lanes(term, &edges[block]) && successor_wants(&edges[block], wants) {
+            pending = false;
+        }
+        let first = !seen[block];
+        seen[block] = true;
+        if !first && pending == outgoing[block] {
+            continue;
+        }
+        outgoing[block] = pending;
+        each_successor(&edges[block], count, |succ| {
+            let enter = incoming[succ] || pending;
+            let changed = enter != incoming[succ];
+            incoming[succ] = enter;
+            if (changed || !seen[succ]) && !queued[succ] {
+                queue.push_back(succ);
+                queued[succ] = true;
+            }
+        });
+    }
+    (incoming, seen)
+}
+
+fn splits_lanes(term: Term, edges: &Edges) -> bool {
+    let many = match edges {
+        Edges::All => true,
+        Edges::Some(next) => next.iter().collect::<BTreeSet<_>>().len() > 1,
+    };
+    match term {
+        Term::Fall(_) => false,
+        Term::Jump { guard, .. } | Term::Exit { guard, .. } | Term::Kill { guard, .. } => {
+            !guard.is_always()
+        }
+        Term::Indirect { guard, .. } => many || !guard.is_always(),
+    }
+}
+
+fn successor_wants(edges: &Edges, wants: &[bool]) -> bool {
+    match edges {
+        Edges::All => wants.iter().any(|want| *want),
+        Edges::Some(next) => next.iter().any(|succ| wants[*succ]),
+    }
+}
+
+fn each_successor(edges: &Edges, count: usize, mut visit: impl FnMut(usize)) {
+    match edges {
+        Edges::Some(next) => {
+            for &succ in next {
+                visit(succ);
+            }
+        }
+        Edges::All => {
+            for succ in 0..count {
+                visit(succ);
+            }
+        }
+    }
+}
+
+fn edges_from(
+    term: Term,
+    leaders: &BTreeMap<usize, usize>,
+    proven: &Option<BTreeSet<usize>>,
+) -> Edges {
+    let at = |pc: usize| leaders.get(&pc).copied();
+    match term {
+        Term::Fall(next) => Edges::Some(at(next).into_iter().collect()),
+        Term::Exit { guard, fall } | Term::Kill { guard, fall } => {
+            Edges::Some(if guard.is_always() {
+                Vec::new()
+            } else {
+                at(fall).into_iter().collect()
+            })
+        }
+        Term::Jump {
+            target,
+            fall,
+            guard,
+        } => {
+            let mut next = Vec::new();
+            if let Some(block) = at(target) {
+                next.push(block);
+            }
+            if !guard.is_always()
+                && let Some(block) = at(fall)
+            {
+                next.push(block);
+            }
+            Edges::Some(next)
+        }
+        Term::Indirect { guard, fall, .. } => {
+            let Some(returns) = proven else {
+                return Edges::All;
+            };
+            let mut next = Vec::new();
+            for pc in returns {
+                if let Some(block) = at(*pc) {
+                    next.push(block);
+                }
+            }
+            if !guard.is_always()
+                && let Some(block) = at(fall)
+            {
+                next.push(block);
+            }
+            Edges::Some(next)
+        }
+    }
+}
