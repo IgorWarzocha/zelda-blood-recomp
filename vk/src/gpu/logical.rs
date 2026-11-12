@@ -89,7 +89,7 @@ impl Logical {
         fault_features.p_next = std::ptr::null_mut();
         if !masked_fault_reporting {
             eprintln!(
-                "vk: masked device fault reports unavailable; reset detection is limited to Vulkan-reported device loss and existing result-integrity guards"
+                "vk: masked KHR device fault reports unavailable; native reset-observer capability is checked separately"
             );
         }
         let capture_request = super::pipeline_capture::Request::from_env()?;
@@ -516,21 +516,18 @@ impl Logical {
                 .create_device(adapter.physical, &info, None)
         }
         .map_err(open_err)?;
-        let device_fault = if fault_reporting {
-            match super::device_fault::Monitor::load(
-                loaded.instance(),
-                &device,
-                masked_fault_reporting,
-                lost_on_masked,
-            ) {
-                Ok(monitor) => Some(monitor),
-                Err(error) => {
-                    unsafe { device.destroy_device(None) };
-                    return Err(error);
-                }
+        let device_fault = match super::device_fault::Monitor::load(
+            loaded.instance(),
+            &device,
+            adapter.physical,
+            has(c"VK_EXT_physical_device_drm"),
+            fault_reporting.then_some((masked_fault_reporting, lost_on_masked)),
+        ) {
+            Ok(monitor) => monitor,
+            Err(error) => {
+                unsafe { device.destroy_device(None) };
+                return Err(error);
             }
-        } else {
-            None
         };
         let queue = unsafe { device.get_device_queue(adapter.family, 0) };
         let pool = command_pool(&device, adapter.family)?;

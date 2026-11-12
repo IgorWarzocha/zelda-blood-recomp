@@ -33,6 +33,8 @@ pub enum Error {
     DeviceLost,
     /// A reported device fault, including driver-masked recovery/reset.
     DeviceFault { flags: u32 },
+    /// Linux AMDGPU reports a reset or lost VRAM since this device was opened.
+    DeviceReset { flags: u64 },
     /// Device memory could not be allocated.
     Memory,
     /// A shader module could not be created.

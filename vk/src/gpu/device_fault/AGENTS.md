@@ -1,0 +1,2 @@
+- Do not infer watchdog coverage from `deviceFaultReportMasked`: RADV 26.2 reports GPUVM faults and OpAbort, not gfx timeouts. Keep the selected-device AMDGPU reset observer until the owning driver boundary demonstrates equivalent coverage.
+- `QUERY_STATE2` compares global reset/VRAM generations against context creation and does not clear the reset flag. The observer submits no jobs and cannot identify the guilty workload. Bind it to Vulkan's verified render major/minor; never assume a DRM node or substitute journal polling.

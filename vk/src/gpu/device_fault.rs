@@ -1,6 +1,7 @@
 //! VK_KHR_device_fault revision 1 (extension 574), owned registry ABI.
 //! Masked driver recovery does not necessarily return VK_ERROR_DEVICE_LOST;
 //! written resources are undefined and cannot establish guest completion.
+mod amdgpu;
 use crate::Error;
 use ash::vk;
 use std::{
@@ -85,7 +86,8 @@ impl Default for Report {
 type GetReports = unsafe extern "system" fn(vk::Device, u64, *mut u32, *mut Report) -> vk::Result;
 
 pub(super) struct Monitor {
-    get_reports: GetReports,
+    get_reports: Option<GetReports>,
+    reset: Option<amdgpu::Observer>,
     // Reports are consumed exactly once. Keep the first cause sticky under
     // the same lock so another completion thread cannot miss a consumed reset.
     fault: Mutex<Option<Error>>,
@@ -94,22 +96,51 @@ impl Monitor {
     pub(super) fn load(
         instance: &ash::Instance,
         device: &ash::Device,
-        masked: bool,
-        lost_on_masked: bool,
-    ) -> Result<Self, Error> {
-        let function = unsafe {
-            instance.get_device_proc_addr(device.handle(), c"vkGetDeviceFaultReportsKHR".as_ptr())
+        physical: vk::PhysicalDevice,
+        drm_supported: bool,
+        khr: Option<(bool, bool)>,
+    ) -> Result<Option<Self>, Error> {
+        let get_reports = if let Some((masked, lost_on_masked)) = khr {
+            let function = unsafe {
+                instance
+                    .get_device_proc_addr(device.handle(), c"vkGetDeviceFaultReportsKHR".as_ptr())
+            }
+            .ok_or(Error::Unsupported)?;
+            eprintln!(
+                "vk: KHR device fault monitoring enabled masked_reports={masked} device_lost_on_masked={lost_on_masked}; watchdog coverage additionally requires native reset observation"
+            );
+            Some(unsafe {
+                std::mem::transmute::<unsafe extern "system" fn(), GetReports>(function)
+            })
+        } else {
+            None
+        };
+        let reset = if drm_supported {
+            match amdgpu::Observer::open(instance, physical) {
+                Ok(observer) => Some(observer),
+                Err(error) => {
+                    eprintln!(
+                        "vk: AMDGPU reset observer unavailable: {error}; KHR-only fault reports may not cover driver-masked watchdog recovery"
+                    );
+                    None
+                }
+            }
+        } else {
+            eprintln!(
+                "vk: selected Vulkan device lacks DRM identity; KHR-only fault reports may not cover driver-masked watchdog recovery"
+            );
+            None
+        };
+        if get_reports.is_none() && reset.is_none() {
+            return Ok(None);
         }
-        .ok_or(Error::Unsupported)?;
-        let get_reports =
-            unsafe { std::mem::transmute::<unsafe extern "system" fn(), GetReports>(function) };
-        eprintln!(
-            "vk: KHR device fault monitoring enabled masked_reports={masked} device_lost_on_masked={lost_on_masked}; nonblocking fault checks gate completion, publication and resource retirement"
-        );
-        Ok(Self {
+        let monitor = Self {
             get_reports,
+            reset,
             fault: Mutex::new(None),
-        })
+        };
+        monitor.check(device)?;
+        Ok(Some(monitor))
     }
 
     pub(super) fn check(&self, device: &ash::Device) -> Result<(), Error> {
@@ -117,10 +148,32 @@ impl Monitor {
         if let Some(error) = *fault {
             return Err(error);
         }
+        if let Some(reset) = &self.reset {
+            match reset.flags() {
+                Ok(flags) if flags & amdgpu::INVALID_WRITES != 0 => {
+                    let error = Error::DeviceReset { flags };
+                    *fault = Some(error);
+                    eprintln!(
+                        "vk: AMDGPU GLOBAL RESET/VRAM LOSS flags={flags:#x}; driver may retire timeline fences without valid writes, refusing completion/publication/retirement. Observer submits no GPU jobs; this does not identify the guilty workload"
+                    );
+                    return Err(error);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    *fault = Some(Error::Device);
+                    eprintln!(
+                        "vk: AMDGPU reset status query failed: {error}; refusing completion/publication"
+                    );
+                    return Err(Error::Device);
+                }
+            }
+        }
+        let Some(get_reports) = self.get_reports else {
+            return Ok(());
+        };
         let mut reports = [Report::default(); 4];
         let mut count = reports.len() as u32;
-        let result =
-            unsafe { (self.get_reports)(device.handle(), 0, &mut count, reports.as_mut_ptr()) };
+        let result = unsafe { get_reports(device.handle(), 0, &mut count, reports.as_mut_ptr()) };
         if result == vk::Result::TIMEOUT {
             return Ok(());
         }
