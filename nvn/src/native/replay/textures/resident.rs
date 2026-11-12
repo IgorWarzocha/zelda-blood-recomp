@@ -3,6 +3,7 @@
 //! policy leaves large mapped images GPU-owned until a real canonical consumer;
 //! native raw CPU loads of those images are an explicit experimental risk.
 use super::*;
+mod consumer_owner;
 use crate::native::virtual_pool::Span;
 use std::sync::atomic::{AtomicU32, Ordering};
 

@@ -56,7 +56,9 @@ impl Executor {
         // A future catalogue member needs residency protection, not a fixed
         // destination allocation. Once its view is prepared, identity is fixed.
         // Keep protected owners fixed: a later candidate may still need them.
-        if self.operation_textures.contains(&owner)
+        if self.image_consumers.pinned(owner)
+            || self.image_consumers.pinned(serial)
+            || self.operation_textures.contains(&owner)
             || self.operation_textures.view_prepared(serial)
             || self.textures.get(&serial).is_some_and(|t| {
                 t.progress.pending() || t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty())

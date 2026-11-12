@@ -169,6 +169,10 @@ impl Executor {
             return Err(Error::Renderer(vk::Error::Device));
         }
         self.begin_source_observation(runtime);
+        self.poll_image_consumers(runtime)?;
+        if let Some(epoch) = self.image_consumers.dependency(serial) {
+            return Err(Error::ReplayDependency(epoch));
+        }
         timing.resource(
             serial,
             self.textures[&serial]
@@ -211,6 +215,11 @@ impl Executor {
                     return Err(Error::Argument);
                 }
             } else {
+                if self.can_suspend_image_consumer(runtime)
+                    && !self.textures[&serial].progress.pending()
+                {
+                    return self.suspend_image_consumer(runtime, &[serial]);
+                }
                 timing.advance("record-wait-and-publish");
                 self.texture_writebacks(runtime, serial, &writes)?;
             }

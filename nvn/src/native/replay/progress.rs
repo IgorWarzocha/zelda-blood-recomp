@@ -122,10 +122,12 @@ impl Executor {
         state.swap(self);
         pending.blocked = None;
         let result = (|| {
+            self.poll_image_consumers(runtime)?;
             self.retire_pools(runtime)?;
             while let Some(command) = pending.commands.get(pending.cursor) {
                 self.profile_progress(runtime, queue, &pending);
                 runtime.ensure_replay_healthy()?;
+                self.command_cursor = Some((queue, sequence, pending.cursor));
                 self.producer_command = Some(crate::native::provenance::Command {
                     queue,
                     submission: sequence,
@@ -184,6 +186,7 @@ impl Executor {
                     },
                 });
                 self.producer_compute_key = None;
+                self.resume_image_consumer()?;
                 self.producer_native_sources.clear();
                 self.producer_native_pipeline = None;
                 let release = matches!(command, Body::SignalEvent(_));
@@ -246,6 +249,7 @@ impl Executor {
             }
             other => other,
         };
+        self.command_cursor = None;
         state.swap(self);
         self.queues.insert(queue, state);
         if !matches!(result, Ok(ReplayProgress::Complete)) {

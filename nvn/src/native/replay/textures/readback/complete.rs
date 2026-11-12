@@ -1,6 +1,9 @@
 //! Bind immutable readback tickets and publish physically completed bytes.
 use super::*;
 impl RecordedImageWriteback {
+    pub(in crate::native::replay) fn generation(&self) -> u64 {
+        self.generation
+    }
     pub(in crate::native) fn retained_bytes(&self) -> u64 {
         self.retained_bytes
     }

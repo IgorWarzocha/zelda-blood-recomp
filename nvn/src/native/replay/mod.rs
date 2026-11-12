@@ -16,6 +16,7 @@ mod descriptors;
 mod events;
 mod graphics;
 mod graphics_source;
+mod image_consumer;
 mod images;
 mod indirect;
 pub(in crate::native) mod native_shader;
@@ -106,6 +107,9 @@ pub(super) struct Executor {
     depth_minus_w: bool,
     queues: HashMap<u64, queue_state::QueueState>,
     pending: HashMap<u64, progress::Pending>,
+    image_consumers: image_consumer::Consumers,
+    command_cursor: Option<image_consumer::CommandKey>,
+    preparing_native_images: bool,
     copy_strides: [u64; 2],
     counter_reports: std::collections::VecDeque<counter::Report>,
     submitted_counters: Option<counter::Submitted>,

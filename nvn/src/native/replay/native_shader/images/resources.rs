@@ -51,6 +51,40 @@ impl Executor {
         ),
         Error,
     > {
+        let previous = std::mem::replace(&mut self.preparing_native_images, true);
+        let result = self.native_image_resources_inner(
+            runtime,
+            stage,
+            plan,
+            uses,
+            buffer_writes,
+            memory,
+            global_access,
+            transients,
+        );
+        self.preparing_native_images = previous;
+        result
+    }
+
+    fn native_image_resources_inner(
+        &mut self,
+        runtime: &Runtime,
+        stage: n::Stage,
+        plan: Arc<Plan>,
+        uses: &mut Vec<vk::NativeBufferUse>,
+        buffer_writes: &mut Vec<(u64, u64, u64)>,
+        memory: &mut Vec<n::MemorySpan>,
+        global_access: u32,
+        transients: &mut Vec<u64>,
+    ) -> Result<
+        (
+            Vec<g::ImageBinding>,
+            Vec<g::DescriptorBinding>,
+            Vec<AttachedTexture>,
+            Vec<n::ImageMapEntry>,
+        ),
+        Error,
+    > {
         let mut images = Vec::new();
         let declarations = declarations(stage, &plan.specializations, &plan.samplers);
         let mut written = Vec::new();

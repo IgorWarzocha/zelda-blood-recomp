@@ -8,6 +8,9 @@ pub(in crate::native::replay::textures) struct CanonicalProgress {
         std::sync::Mutex<std::collections::BTreeMap<u64, std::sync::Arc<[std::ops::Range<usize>]>>>,
 }
 impl CanonicalProgress {
+    pub(in crate::native::replay) fn published(&self, generation: u64) -> bool {
+        self.committed.load(std::sync::atomic::Ordering::Acquire) >= generation
+    }
     pub(in crate::native::replay::textures) fn pending(&self) -> bool {
         use std::sync::atomic::Ordering::Acquire;
         self.queued.load(Acquire) != self.committed.load(Acquire)

@@ -251,6 +251,9 @@ impl Executor {
             cpu_buffer_reads: Vec::new(),
             canonical_release_pending: false,
             recording_budget_yield: false,
+            image_consumers: Default::default(),
+            command_cursor: None,
+            preparing_native_images: false,
             workload: workload::Workload::from_env()?,
         };
         executor.preparation_progress("NATIVE HELPERS", 0, 1)?;

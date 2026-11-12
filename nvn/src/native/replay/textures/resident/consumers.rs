@@ -26,9 +26,9 @@ impl Executor {
             .texture_residents
             .iter()
             .filter(|&&serial| batchable(&self.textures[&serial]))
-            .take(2)
+            .take(1)
             .count()
-            < 2
+            == 0
         {
             return Ok(());
         }
@@ -83,7 +83,7 @@ impl Executor {
             }
         }
         timing.advance("snapshot-submit-publish");
-        if owners.len() > 1 {
+        if !owners.is_empty() {
             self.materialize_device_image_batch(runtime, &owners)?;
         }
         Ok(())
@@ -94,11 +94,14 @@ impl Executor {
         runtime: &Runtime,
         owners: &[u64],
     ) -> Result<(), Error> {
-        if owners.len() < 2 {
+        if owners.is_empty() {
             return Ok(());
         }
         if !self.healthy() {
             return Err(Error::Renderer(vk::Error::Device));
+        }
+        if self.can_suspend_image_consumer(runtime) {
+            return self.suspend_image_consumer(runtime, owners);
         }
         let mut timing = crate::native::replay::phase_profile::Span::begin(
             "image-device-batch",
