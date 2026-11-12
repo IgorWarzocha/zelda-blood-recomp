@@ -5,7 +5,7 @@ pub struct ShaderStage<'a> {
     pub stage: vk::ShaderStageFlags,
     pub spirv: &'a [u32],
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct DescriptorBinding {
     pub binding: u32,
     pub kind: vk::DescriptorType,
