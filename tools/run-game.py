@@ -210,6 +210,8 @@ def main():
                     "run " + shlex.join(command[1:]) + " >" + shlex.quote(str(out / "game.out")) +
                     " 2>" + shlex.quote(str(out / "game.err")),
                     "info registers", "x/24i $pc-32", "bt full", "thread apply all bt",
+                    'printf "HOST_GUEST_FP_REGISTERS\\n"',
+                    "thread apply all info registers mxcsr fctrl fstat",
                     "info proc mappings", "set language c", "x/128gx $rbx",
                     "set $g28=*(unsigned long long*)($rbx+0xe0)",
                     "set $g29=*(unsigned long long*)($rbx+0xe8)",
