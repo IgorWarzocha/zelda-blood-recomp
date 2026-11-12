@@ -22,27 +22,6 @@ impl Gen {
         site: u32,
         fault: bool,
     ) -> u32 {
-        let physical = if self.native.as_ref().unwrap().span_cache.is_some() {
-            self.native_cached_span(guest, bytes, access)
-        } else {
-            self.native_search_span(guest, bytes, access)
-        };
-        if fault {
-            let zero = self.native_u64(0);
-            let missing = self.module.with_id(170, self.bool_ty, &[physical, zero]);
-            let failed = self.module.id();
-            let merge = self.module.id();
-            self.module.selection_merge(merge);
-            self.module.branch_cond(missing, failed, merge);
-            self.module.label_id(failed);
-            self.native_fault(guest, bytes, access, site);
-            self.module.branch(merge);
-            self.module.label_id(merge);
-        }
-        physical
-    }
-
-    pub(super) fn native_search_span(&mut self, guest: u32, bytes: u32, access: u32) -> u32 {
         let n = self.native.as_ref().unwrap();
         let (lo_var, hi_var, result_var, ty) = (n.lo, n.hi, n.resolved, n.uint64);
         let count = self.native_root32(1);
@@ -100,9 +79,11 @@ impl Gen {
         let enough = self.module.with_id(178, self.bool_ty, &[need, remaining]);
         let permission_offset = self.native_u64(24);
         let permission_address = self.native_add(span, permission_offset);
-        let flags = self.native_read32(permission_address);
+        let permission = self.native_read32(permission_address);
         let requested = self.uconst(access);
-        let permission = self.module.with_id(199, self.uint_ty, &[flags, requested]);
+        let permission = self
+            .module
+            .with_id(199, self.uint_ty, &[permission, requested]);
         let permitted = self
             .module
             .with_id(170, self.bool_ty, &[permission, requested]);
@@ -110,7 +91,6 @@ impl Gen {
         let eight = self.native_u64(8);
         let physical_address = self.native_add(span, eight);
         let physical = self.native_read64(physical_address);
-        self.native_span_cache_fill(base, physical, size, flags);
         let physical = self.native_add(physical, delta);
         let physical = self.module.with_id(169, ty, &[valid, physical, zero64]);
         self.store(result_var, physical);
@@ -123,6 +103,19 @@ impl Gen {
         self.module.label_id(next);
         self.module.branch(head);
         self.module.label_id(done);
-        self.module.load(ty, result_var)
+        let physical = self.module.load(ty, result_var);
+        if !fault {
+            return physical;
+        }
+        let missing = self.module.with_id(170, self.bool_ty, &[physical, zero64]);
+        let failed = self.module.id();
+        let merge = self.module.id();
+        self.module.selection_merge(merge);
+        self.module.branch_cond(missing, failed, merge);
+        self.module.label_id(failed);
+        self.native_fault(guest, bytes, access, site);
+        self.module.branch(merge);
+        self.module.label_id(merge);
+        physical
     }
 }
