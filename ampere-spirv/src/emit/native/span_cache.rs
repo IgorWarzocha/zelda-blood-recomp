@@ -2,19 +2,22 @@
 use super::*;
 
 pub(super) fn eligible(guest: &Guest) -> bool {
-    // Amortise cache state only in kernels with substantial global lookup work.
-    guest.stage == Stage::Compute
-        && guest
-            .words
-            .iter()
-            .filter(|w| {
-                matches!(
-                    w.opcode(),
-                    0x381 | 0x981 | 0xfae | 0x386 | 0x986 | 0x98e | 0x9a8 | 0x3a8 | 0x3a9
-                )
-            })
-            .count()
-            >= 48
+    if guest.stage != Stage::Compute {
+        return false;
+    }
+    let lookups = guest
+        .words
+        .iter()
+        .filter(|w| {
+            matches!(
+                w.opcode(),
+                0x381 | 0x981 | 0xfae | 0x386 | 0x986 | 0x98e | 0x9a8 | 0x3a8 | 0x3a9
+            )
+        })
+        .count();
+    // Amortise cache state without duplicating its branches into huge unrolled
+    // kernels, where the emitted-code and register costs outweigh lookup reuse.
+    (48..=256).contains(&lookups)
 }
 
 #[derive(Clone, Copy, Default)]
