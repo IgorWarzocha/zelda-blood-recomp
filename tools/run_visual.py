@@ -133,14 +133,17 @@ class VisualGate:
         if self.blank_kind != kind:
             self.blank_since, self.blank_kind = elapsed, kind
         source_expected = (self.visible_source_at is not None and
+                           self.visible_source_at >= self.blank_since and
                            elapsed - self.visible_source_at >= self.blank_seconds)
         prior_content = "video-nonblank-observed" in self.seen
+        blank_budget = self.grace if prior_content else self.blank_seconds
         fade_elapsed = self.media_seconds >= self.grace
         startup_expired = elapsed - self.present_at >= self.startup_seconds
         if ((source_expected or prior_content or fade_elapsed or startup_expired) and
-                elapsed - self.blank_since >= self.blank_seconds):
+                elapsed - self.blank_since >= blank_budget):
             reason = (f"sustained {kind} output after nonblank video source delivery"
-                      if source_expected else f"sustained {kind} output after visible content"
+                      if source_expected else
+                      f"{kind} transition exceeded {blank_budget:g}s; current source visibility unverified"
                       if prior_content else
                       f"sustained {kind} output after {self.grace:g}s of delivered movie"
                       if fade_elapsed else
