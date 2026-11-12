@@ -349,22 +349,18 @@ impl Runtime {
             .map_or(Ok(0), |v| v.version(offset, size))
     }
 
-    pub(in crate::native) fn prune_texture_source_versions(&self) -> Result<(), Error> {
-        let live = self.live_pool_serials()?;
+    pub(in crate::native) fn retire_texture_source_versions(
+        &self,
+        serial: u64,
+    ) -> Result<(), Error> {
         let mut visibility = self
             .asynchronous
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
-        visibility
-            .texture_sources
-            .retain(|serial, _| live.contains(serial));
-        visibility
-            .canonical_sources
-            .retain(|serial, _| live.contains(serial));
-        visibility
-            .producers
-            .retain(|serial, _| live.contains(serial));
+        visibility.texture_sources.remove(&serial);
+        visibility.canonical_sources.remove(&serial);
+        visibility.producers.remove(&serial);
         Ok(())
     }
 

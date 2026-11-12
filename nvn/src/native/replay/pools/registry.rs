@@ -9,6 +9,7 @@ pub(in crate::native::replay) struct Registry {
     pools: HashMap<u64, Pool>,
     ids: HashMap<u64, u64>,
     backings: BackingIndex,
+    retirement_generation: Option<u64>,
     pub(super) faulted: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -30,12 +31,20 @@ impl Registry {
         self.backings.insert(serial, pool.shadow.span);
         self.ids.insert(pool.id, serial);
         self.pools.insert(serial, pool);
+        self.retirement_generation = None;
     }
     pub(super) fn remove(&mut self, serial: &u64) {
         if let Some(pool) = self.pools.remove(serial) {
             self.ids.remove(&pool.id);
             self.backings.remove(serial);
+            self.retirement_generation = None;
         }
+    }
+    pub(super) fn retirement_current(&self, generation: u64) -> bool {
+        self.retirement_generation == Some(generation)
+    }
+    pub(super) fn retirement_checked(&mut self, generation: u64) {
+        self.retirement_generation = Some(generation);
     }
     pub(in crate::native::replay) fn by_id(&self, id: u64) -> Option<&Pool> {
         self.ids.get(&id).and_then(|serial| self.pools.get(serial))

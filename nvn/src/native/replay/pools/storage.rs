@@ -87,13 +87,24 @@ impl Executor {
     }
 
     pub(in crate::native) fn retire_pools(&mut self, runtime: &Runtime) -> Result<(), Error> {
-        let live = runtime.live_pool_serials()?;
+        let mut timing = crate::native::replay::phase_profile::Span::begin(
+            "pool-retirement",
+            "catalog-generation",
+        );
+        let catalog = runtime.pool_catalog()?;
+        let generation = catalog.mapping_generation();
+        if self.pools.retirement_current(generation) {
+            return Ok(());
+        }
+        timing.advance("indexed-resident-owner-check");
         let retired: Vec<_> = self
             .pools
             .keys()
             .copied()
-            .filter(|serial| !live.contains(serial))
+            .filter(|serial| !catalog.storage_serial_live(*serial))
             .collect();
+        drop(catalog);
+        timing.advance("retired-native-resources");
         for serial in retired {
             let pool = self.pools.get(&serial).ok_or(Error::Object(serial))?;
             if pool.shadow.has_writers()? {
@@ -120,6 +131,9 @@ impl Executor {
             self.gpu.destroy_buffer(id).map_err(Error::Renderer)?;
             self.pools.remove(&serial);
         }
+        // Registry insert/remove invalidates this proof. A concurrent catalog
+        // mutation has a different generation and is checked on the next loan.
+        self.pools.retirement_checked(generation);
         Ok(())
     }
 }

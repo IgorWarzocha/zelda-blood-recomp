@@ -94,19 +94,6 @@ impl Runtime {
             .map_err(|error| error.context(format!("resolve unsized GPU buffer at {address:#x}")))
     }
 
-    pub(in crate::native) fn live_pool_serials(
-        &self,
-    ) -> Result<std::collections::HashSet<u64>, Error> {
-        Ok(self
-            .pool_catalog()?
-            .entries
-            .values()
-            .filter_map(|pool| {
-                (!matches!(pool.storage, Storage::Virtual(_))).then_some(pool.info.serial)
-            })
-            .collect())
-    }
-
     pub(in crate::native) fn pool_info(&self, object: u64) -> Result<PoolInfo, Error> {
         self.pool_catalog()?.info(object)
     }

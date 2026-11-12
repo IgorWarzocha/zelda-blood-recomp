@@ -200,6 +200,7 @@ impl Drop for Span {
                 | "cpu-input-renewal-source"
                 | "buffer-publication"
                 | "buffer-prologue"
+                | "pool-retirement"
         );
         if total_us < MIN_US && !aggregate {
             return;

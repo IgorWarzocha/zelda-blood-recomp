@@ -89,6 +89,12 @@ impl Pools {
     pub(in crate::native) fn mapping_generation(&self) -> u64 {
         self.generation
     }
+    pub(in crate::native) fn storage_serial_live(&self, serial: u64) -> bool {
+        self.serial_objects
+            .get(&serial)
+            .and_then(|object| self.entries.get(object))
+            .is_some_and(|pool| !matches!(pool.storage, Storage::Virtual(_)))
+    }
     pub(in crate::native) fn mapping_version(&self, ranges: &[(u64, u64)]) -> Result<u64, Error> {
         ranges.iter().try_fold(0, |version, &(address, size)| {
             self.mapping_changes

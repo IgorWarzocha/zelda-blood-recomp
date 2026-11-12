@@ -7,7 +7,7 @@ impl Runtime {
         &mut self,
         old: super::virtual_pool::PoolInfo,
     ) -> Result<(), Error> {
-        self.prune_texture_source_versions()?;
+        self.retire_texture_source_versions(old.serial)?;
         let retired: Vec<_> = self
             .descriptors
             .keys()
