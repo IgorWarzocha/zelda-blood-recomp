@@ -1,0 +1,301 @@
+//! Native shader function and register-state construction.
+use super::*;
+
+impl Gen {
+    pub(super) fn prepare(
+        module: &mut Module,
+        glsl: u32,
+        guest: &Guest,
+        insts: &[Inst],
+        specialization: Option<&crate::interface::Specialization>,
+    ) -> Result<Self, Error> {
+        let bool_ty = module.type_bool();
+        let uint_ty = module.type_int(32, 0);
+        let int_ty = module.type_int(32, 1);
+        let float_ty = module.type_float();
+        let vec2 = module.type_vector(float_ty, 2);
+        let vec3f = module.type_vector(float_ty, 3);
+        let vec3u = module.type_vector(uint_ty, 3);
+        let vec4 = module.type_vector(float_ty, 4);
+        let vec2u = module.type_vector(uint_ty, 2);
+        let vec4u = module.type_vector(uint_ty, 4);
+        let pair_ty = module.type_struct(&[uint_ty, uint_ty]);
+        let void_ty = module.type_void();
+        let function_ty = module.type_function(void_ty);
+        let fn_uint = module.type_pointer(7, uint_ty);
+        let fn_bool = module.type_pointer(7, bool_ty);
+        let sb_uint = module.type_pointer(12, uint_ty);
+        let in_float = module.type_pointer(1, float_ty);
+        let out_float = module.type_pointer(3, float_ty);
+        let true_id = module.const_true(bool_ty);
+        let false_id = module.const_false(bool_ty);
+        let zero = module.constant(uint_ty, 0);
+        let one = module.constant(uint_ty, 1);
+        let index0 = zero;
+        let length = module.constant(uint_ty, 4096);
+        let native = specialization
+            .map(|spec| native::State::declare(module, guest, insts, spec, uint_ty))
+            .transpose()?;
+        let (cbuf, memory, local) = if native.is_some() {
+            (0, 0, 0)
+        } else {
+            (
+                storage(module, uint_ty, 0),
+                storage(module, uint_ty, 1),
+                storage(module, uint_ty, 5),
+            )
+        };
+        let mut images = BTreeMap::new();
+        for (key, dim, binding) in if native.is_some() {
+            Vec::new()
+        } else {
+            vec![(1u8, 1u32, 2u32), (2, 2, 3), (3, 3, 4)]
+        } {
+            images.insert(key, image_array(module, float_ty, dim, binding, length));
+        }
+        let mut inputs = BTreeMap::new();
+        let mut outputs = BTreeMap::new();
+        let mut builtins = BTreeMap::new();
+        if specialization.is_some_and(|spec| spec.fault_capture) {
+            for id in [33, 37] {
+                declare_builtin(module, &mut builtins, uint_ty, vec3u, bool_ty, id, false);
+            }
+        }
+        let mut position = None;
+        for (instruction_index, inst) in insts.iter().enumerate() {
+            if specialization.is_some()
+                && matches!(
+                    guest.stage,
+                    Stage::Geometry | Stage::TessControl | Stage::TessEval
+                )
+                && matches!(inst, Inst::AttrLoad { .. } | Inst::AttrStore { .. })
+            {
+                continue;
+            }
+            if specialization.is_some()
+                && matches!(inst, Inst::AttrLoad { .. } | Inst::AttrStore { .. })
+            {
+                let word = guest.words[instruction_index];
+                let load = word.opcode() == 0x321;
+                if word.bits(76, 1) != 0
+                    || word.bits(79, 1) != 0
+                    || word.bits(if load { 32 } else { 64 }, 8) != 255
+                {
+                    return Err(Error::Mode {
+                        index: instruction_index,
+                        opcode: word.opcode(),
+                    });
+                }
+            }
+            match *inst {
+                Inst::AttrLoad { address, count, .. } => {
+                    for lane in 0..count {
+                        declare_slot(
+                            module,
+                            &mut inputs,
+                            &mut outputs,
+                            &mut position,
+                            in_float,
+                            out_float,
+                            float_ty,
+                            vec2,
+                            vec4,
+                            uint_ty,
+                            bool_ty,
+                            address + u32::from(lane) * 4,
+                            guest.stage,
+                            true,
+                            specialization,
+                        )?;
+                    }
+                }
+                Inst::Ipa { address, .. } => declare_slot(
+                    module,
+                    &mut inputs,
+                    &mut outputs,
+                    &mut position,
+                    in_float,
+                    out_float,
+                    float_ty,
+                    vec2,
+                    vec4,
+                    uint_ty,
+                    bool_ty,
+                    address,
+                    guest.stage,
+                    true,
+                    specialization,
+                )?,
+                Inst::AttrStore { address, count, .. } => {
+                    for lane in 0..count {
+                        declare_slot(
+                            module,
+                            &mut inputs,
+                            &mut outputs,
+                            &mut position,
+                            in_float,
+                            out_float,
+                            float_ty,
+                            vec2,
+                            vec4,
+                            uint_ty,
+                            bool_ty,
+                            address + u32::from(lane) * 4,
+                            guest.stage,
+                            false,
+                            specialization,
+                        )?;
+                    }
+                }
+                Inst::Transpose { .. }
+                | Inst::Native { .. }
+                | Inst::Vote { .. }
+                | Inst::Shuffle { .. }
+                | Inst::Match { .. }
+                | Inst::Alu { op: Alu::Redux, .. } => {
+                    declare_builtin(
+                        module,
+                        &mut builtins,
+                        uint_ty,
+                        vec3u,
+                        bool_ty,
+                        0,
+                        guest.stage == Stage::Fragment,
+                    );
+                }
+                Inst::Special { id, .. } => {
+                    declare_builtin(
+                        module,
+                        &mut builtins,
+                        uint_ty,
+                        vec3u,
+                        bool_ty,
+                        id,
+                        guest.stage == Stage::Fragment,
+                    );
+                }
+                _ => {}
+            }
+        }
+        let mut input_types = BTreeMap::new();
+        if let Some(spec) = specialization {
+            for io in &spec.inputs {
+                let slot = Slot::User {
+                    location: io.location as u8,
+                    component: io.component,
+                };
+                let ty = match io.scalar {
+                    crate::interface::Scalar::Float => float_ty,
+                    crate::interface::Scalar::Sint => int_ty,
+                    crate::interface::Scalar::Uint => uint_ty,
+                };
+                input_types.insert(slot, ty);
+            }
+            for inst in insts {
+                if let Inst::Ipa {
+                    address,
+                    flat,
+                    centroid,
+                    ..
+                } = *inst
+                {
+                    if let Some(slot) = attribute::slot(address)
+                        && let Some(&variable) = inputs.get(&slot)
+                    {
+                        if flat {
+                            module.decorate(variable, 14, &[]);
+                        } else if centroid {
+                            module.decorate(variable, 16, &[]);
+                        }
+                    }
+                }
+            }
+        }
+        let _ = (vec2, vec3f, int_ty);
+        if guest.stage == Stage::Vertex && position.is_none() {
+            position = Some(position_var(module, float_ty, vec4));
+        }
+        Ok(Self {
+            module: take_module(module),
+            glsl,
+            uint_ty,
+            int_ty,
+            float_ty,
+            bool_ty,
+            vec2,
+            vec2u,
+            vec3f,
+            vec3u,
+            vec4,
+            vec4u,
+            pair_ty,
+            void_ty,
+            function_ty,
+            fn_uint,
+            fn_bool,
+            sb_uint,
+            true_id,
+            false_id,
+            regs: Vec::new(),
+            preds: Vec::new(),
+            upreds: Vec::new(),
+            urs: Vec::new(),
+            pc: 0,
+            uints: BTreeMap::from([(0, zero), (1, one)]),
+            cbuf,
+            memory,
+            local,
+            images,
+            inputs,
+            input_types,
+            outputs,
+            builtins,
+            position,
+            out_float,
+            in_float,
+            zero,
+            one,
+            index0,
+            stage: guest.stage,
+            native,
+        })
+    }
+
+    pub(super) fn open_function(&mut self, function: u32, guest: &Guest) {
+        self.module
+            .function(function, self.void_ty, self.function_ty);
+        self.module.label();
+        self.regs = (0..255).map(|_| self.module.fn_var(self.fn_uint)).collect();
+        self.preds = (0..7).map(|_| self.module.fn_var(self.fn_bool)).collect();
+        self.upreds = (0..7).map(|_| self.module.fn_var(self.fn_bool)).collect();
+        self.urs = (0..64).map(|_| self.module.fn_var(self.fn_uint)).collect();
+        self.pc = self.module.fn_var(self.fn_uint);
+        if let Some(native) = &mut self.native {
+            native.function_variables(&mut self.module, self.uint_ty);
+        }
+        for reg in self.regs.clone() {
+            self.store(reg, self.zero);
+        }
+        for ur in self.urs.clone() {
+            self.store(ur, self.zero);
+        }
+        for pred in self.preds.clone() {
+            self.store(pred, self.false_id);
+        }
+        for pred in self.upreds.clone() {
+            self.store(pred, self.false_id);
+        }
+        self.store(self.pc, self.zero);
+        self.native_open();
+        if self.native.is_none()
+            && guest.stage == Stage::Vertex
+            && let Some(position) = self.position
+        {
+            for component in 0u32..4 {
+                let bits = if component == 3 { 0x3f80_0000 } else { 0 };
+                let value = self.fconst(bits);
+                self.store_position(position, component, value);
+            }
+        }
+    }
+}

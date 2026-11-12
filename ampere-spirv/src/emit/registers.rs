@@ -1,0 +1,108 @@
+//! Register operands, predicate banks and scalar SPIR-V values.
+use super::*;
+
+impl Gen {
+    pub(super) fn operand(&mut self, operand: Operand, floating: bool) -> Result<u32, Error> {
+        let mut raw = match operand.val {
+            Val::Reg(reg) => self.reg(reg),
+            Val::Ur(reg) => {
+                if reg >= 63 {
+                    self.zero
+                } else {
+                    self.load(self.fn_uint, self.urs[reg as usize])
+                }
+            }
+            Val::Imm(bits) => self.uconst(bits),
+            Val::CBuf { bank, byte } => self.cbuf_word(bank, byte / 4)?,
+        };
+        if floating {
+            let mut value = self.bitcast(self.float_ty, raw);
+            if operand.abs {
+                value = self.module.ext(self.float_ty, self.glsl, 4, &[value]);
+            }
+            if operand.neg {
+                value = self.module.fneg(self.float_ty, value);
+            }
+            raw = self.bitcast(self.uint_ty, value);
+        } else if operand.neg {
+            raw = self.module.with_id(130, self.uint_ty, &[self.zero, raw]);
+        }
+        Ok(raw)
+    }
+
+    pub(super) fn write(&mut self, dest: Dest, value: u32, guard: Guard) {
+        let var = match dest {
+            Dest::Reg(255) | Dest::Ur(63) => return,
+            Dest::Reg(reg) => self.regs[reg as usize],
+            Dest::Ur(reg) => {
+                if reg >= 64 {
+                    return;
+                }
+                self.urs[reg as usize]
+            }
+        };
+        let value = if guard.is_always() {
+            value
+        } else {
+            let old = self.load(self.fn_uint, var);
+            let cond = self.guard(guard);
+            self.module.with_id(169, self.uint_ty, &[cond, value, old])
+        };
+        self.store(var, value);
+    }
+
+    pub(super) fn bitcast(&mut self, ty: u32, value: u32) -> u32 {
+        self.module.with_id(124, ty, &[value])
+    }
+
+    pub(super) fn reg(&mut self, index: u8) -> u32 {
+        if index == 255 {
+            self.zero
+        } else {
+            self.load(self.fn_uint, self.regs[index as usize])
+        }
+    }
+
+    pub(super) fn load(&mut self, _pointer_ty: u32, var: u32) -> u32 {
+        self.module.load(self.uint_ty, var)
+    }
+
+    pub(super) fn store(&mut self, var: u32, value: u32) {
+        self.module.store(var, value);
+    }
+
+    pub(super) fn uconst(&mut self, bits: u32) -> u32 {
+        if let Some(id) = self.uints.get(&bits) {
+            return *id;
+        }
+        let id = self.module.constant(self.uint_ty, bits);
+        self.uints.insert(bits, id);
+        id
+    }
+
+    pub(super) fn fconst(&mut self, bits: u32) -> u32 {
+        let raw = self.uconst(bits);
+        self.module.with_id(124, self.float_ty, &[raw])
+    }
+
+    pub(super) fn guard(&mut self, guard: Guard) -> u32 {
+        if guard.slot == 7 {
+            return if guard.negate {
+                self.false_id
+            } else {
+                self.true_id
+            };
+        }
+        let pointer = if guard.uniform {
+            self.upreds[guard.slot as usize]
+        } else {
+            self.preds[guard.slot as usize]
+        };
+        let value = self.module.load(self.bool_ty, pointer);
+        if guard.negate {
+            self.module.with_id(168, self.bool_ty, &[value])
+        } else {
+            value
+        }
+    }
+}

@@ -1,0 +1,325 @@
+//! Typed decode-result dispatch and instruction-side effects.
+use super::*;
+
+impl Gen {
+    pub(super) fn unconditional_inst(&mut self, stage: Stage, inst: &Inst) -> Result<(), Error> {
+        if self
+            .native
+            .as_ref()
+            .is_some_and(|n| n.vertex_stage.is_some())
+            && matches!(inst, Inst::AttrLoad { .. } | Inst::AttrStore { .. })
+        {
+            return self.native_vertex_attribute();
+        }
+        match *inst {
+            Inst::Native { word, guard } => self.native_instruction(word, guard)?,
+            Inst::Nop
+            | Inst::Exit { .. }
+            | Inst::Kill { .. }
+            | Inst::Branch { .. }
+            | Inst::Indirect { .. } => {}
+            Inst::Barrier => self
+                .module
+                .code(225, &[0x800 | 0x10 | 0x8 | 0x2, 0x8 | 0x2]),
+            Inst::Alu {
+                dest,
+                op,
+                a,
+                b,
+                c,
+                scale,
+                sat,
+                guard,
+            } => {
+                let value = self.alu(op, a, b, c, scale, sat)?;
+                self.write(dest, value, guard);
+            }
+            Inst::SetPred {
+                dest,
+                second,
+                uniform,
+                floating,
+                cmp,
+                a,
+                b,
+                signed,
+                combine,
+                input,
+                guard: _,
+            } => {
+                let bit = self.compare(floating, signed, cmp, a, b)?;
+                let input = self.guard(input);
+                for (target, invert) in [(dest, false), (second, true)] {
+                    if target == 7 {
+                        continue;
+                    }
+                    let value = if invert {
+                        self.module.with_id(168, self.bool_ty, &[bit])
+                    } else {
+                        bit
+                    };
+                    let combined = match combine {
+                        0 => self.module.with_id(167, self.bool_ty, &[value, input]),
+                        1 => self.module.with_id(166, self.bool_ty, &[value, input]),
+                        _ => self.module.with_id(164, self.bool_ty, &[value, input]),
+                    };
+                    let pointer = if uniform {
+                        self.upreds[target as usize]
+                    } else {
+                        self.preds[target as usize]
+                    };
+                    self.store(pointer, combined);
+                }
+            }
+            Inst::Sel {
+                dest,
+                floating,
+                cond,
+                a,
+                b,
+                guard,
+            } => {
+                let cond = self.guard(cond);
+                let mut left = self.operand(a, floating)?;
+                let mut right = self.operand(b, floating)?;
+                if floating {
+                    left = self.bitcast(self.float_ty, left);
+                    right = self.bitcast(self.float_ty, right);
+                }
+                let ty = if floating {
+                    self.float_ty
+                } else {
+                    self.uint_ty
+                };
+                let value = self.module.with_id(169, ty, &[cond, left, right]);
+                let value = if floating {
+                    self.bitcast(self.uint_ty, value)
+                } else {
+                    value
+                };
+                self.write(dest, value, guard);
+            }
+            Inst::Mem {
+                store,
+                data,
+                addr,
+                offset,
+                bytes,
+                signed,
+                words,
+                guard,
+            } => {
+                self.memory(store, data, addr, offset, bytes, signed, words, guard)?;
+            }
+            Inst::Tex {
+                dest,
+                index,
+                index_reg,
+                dim,
+                regs,
+                mask,
+                guard,
+            } => {
+                self.tex(dest, index, index_reg, dim, regs, mask, guard)?;
+            }
+            Inst::Ipa {
+                dest,
+                address,
+                guard,
+                ..
+            }
+            | Inst::AttrLoad {
+                dest,
+                address,
+                count: 1,
+                guard,
+            } => {
+                let value = self.read_attr(stage, address, true)?;
+                self.write(Dest::Reg(dest), value, guard);
+            }
+            Inst::AttrLoad {
+                dest,
+                address,
+                count,
+                guard,
+            } => {
+                for lane in 0..count {
+                    let value = self.read_attr(stage, address + u32::from(lane) * 4, true)?;
+                    self.write(Dest::Reg(dest.wrapping_add(lane)), value, guard);
+                }
+            }
+            Inst::AttrStore {
+                src,
+                address,
+                count,
+                guard,
+            } => {
+                if guard.is_always() {
+                    for lane in 0..count {
+                        let value = if src == 255 {
+                            self.zero
+                        } else {
+                            self.reg(src.wrapping_add(lane))
+                        };
+                        self.write_attr(address + u32::from(lane) * 4, value)?;
+                    }
+                }
+            }
+            Inst::Plop {
+                dest,
+                lut,
+                sources,
+                guard,
+            } => self.plop(dest, lut, sources, guard)?,
+            Inst::Ldc {
+                dest,
+                addr,
+                bank,
+                offset,
+                words,
+                flat,
+                guard,
+            } => {
+                self.ldc(dest, addr, bank, offset, words, flat, guard)?;
+            }
+            Inst::CBufLoad {
+                dest,
+                bank,
+                byte,
+                words,
+                index,
+                guard,
+            } => {
+                for word in 0..words {
+                    let value = match index {
+                        Some(reg) => self.cbuf_indexed(bank, byte / 4 + u32::from(word), reg)?,
+                        None => self.cbuf_word(bank, byte / 4 + u32::from(word))?,
+                    };
+                    self.write(Dest::Ur(dest.wrapping_add(word)), value, guard);
+                }
+            }
+            Inst::Atom {
+                dest,
+                data,
+                addr,
+                offset,
+                one,
+                guard,
+            } => self.atom(dest, data, addr, offset, one, guard)?,
+            Inst::Match { src, pred, guard } => self.warp_match(src, pred, guard)?,
+            Inst::Transpose { dest, src, guard } => self.transpose(dest, src, guard)?,
+            Inst::Swz {
+                dest,
+                a,
+                b,
+                lanes,
+                guard,
+            } => self.swz(dest, a, b, lanes, guard)?,
+            Inst::Prmt {
+                dest,
+                a,
+                c,
+                selector,
+                guard,
+            } => self.prmt(dest, a, c, selector, guard)?,
+            Inst::TexSize { dest, index, guard } => self.tex_size(dest, index, guard)?,
+            Inst::Gather {
+                dest,
+                index,
+                x,
+                y,
+                component,
+                guard,
+            } => {
+                self.gather(dest, index, x, y, component, guard)?;
+            }
+            Inst::QueryLod {
+                dest,
+                index,
+                coords,
+                count,
+                guard,
+            } => {
+                self.query_lod(dest, index, coords, count, guard)?;
+            }
+            Inst::TexGrad {
+                dest,
+                index,
+                coords,
+                deriv,
+                count,
+                mask,
+                guard,
+            } => {
+                self.tex_grad(dest, index, coords, deriv, count, mask, guard)?;
+            }
+            Inst::Fetch {
+                dest,
+                index,
+                coords,
+                count,
+                mask,
+                guard,
+            } => {
+                self.fetch(dest, index, coords, count, mask, guard)?;
+            }
+            Inst::R2p {
+                src,
+                mask,
+                byte,
+                guard,
+            } => self.r2p(src, mask, byte, guard)?,
+            Inst::P2r {
+                dest,
+                src,
+                mask,
+                byte,
+                uniform,
+                guard,
+            } => {
+                self.p2r(dest, src, mask, byte, uniform, guard)?;
+            }
+            Inst::Vote {
+                dest,
+                pred,
+                op,
+                guard,
+            } => self.vote(dest, pred, op, guard)?,
+            Inst::Local {
+                store,
+                data,
+                addr,
+                offset,
+                bytes,
+                signed,
+                words,
+                guard,
+            } => {
+                self.local_mem(store, data, addr, offset, bytes, signed, words, guard)?;
+            }
+            Inst::Shuffle {
+                dest,
+                src,
+                lane,
+                lane_reg,
+                guard,
+            } => {
+                let value = self.reg(src);
+                let lane = match lane_reg {
+                    Some(reg) => self.reg(reg),
+                    None => self.uconst(lane),
+                };
+                let scope = self.uconst(3);
+                let shuffled = self
+                    .module
+                    .with_id(345, self.uint_ty, &[scope, value, lane]);
+                self.write(Dest::Reg(dest), shuffled, guard);
+            }
+            Inst::Special { dest, id, guard } => {
+                let value = self.special(id)?;
+                self.write(dest, value, guard);
+            }
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,230 @@
+//! Stage attributes, position stores and builtin value construction.
+use super::*;
+
+impl Gen {
+    pub(super) fn read_attr(
+        &mut self,
+        stage: Stage,
+        address: u32,
+        _load: bool,
+    ) -> Result<u32, Error> {
+        let Some(slot) = attribute::slot(address) else {
+            if self.native.is_some() {
+                return Err(Error::Attribute {
+                    index: self.native.as_ref().unwrap().site as usize / 16,
+                    address: address as u16,
+                });
+            }
+            return Ok(self.zero);
+        };
+        let float = match (slot, stage) {
+            (Slot::Position(component), Stage::Fragment) | (Slot::FragCoord(component), _) => {
+                let var = *self
+                    .inputs
+                    .get(&Slot::FragCoord(0))
+                    .ok_or(Error::Attribute {
+                        index: 0,
+                        address: address as u16,
+                    })?;
+                let index = self.uconst(u32::from(component));
+                let pointer = self.module.access_chain(self.in_float, var, &[index]);
+                self.module.load(self.float_ty, pointer)
+            }
+            (Slot::User { .. }, _) => {
+                let var = *self.inputs.get(&slot).ok_or(Error::Attribute {
+                    index: 0,
+                    address: address as u16,
+                })?;
+                let ty = self
+                    .input_types
+                    .get(&slot)
+                    .copied()
+                    .unwrap_or(self.float_ty);
+                let value = self.module.load(ty, var);
+                return Ok(if ty == self.uint_ty {
+                    value
+                } else {
+                    self.bitcast(self.uint_ty, value)
+                });
+            }
+            (Slot::VertexIndex | Slot::InstanceIndex | Slot::PrimitiveId, _) => {
+                let var = *self.inputs.get(&slot).ok_or(Error::Attribute {
+                    index: 0,
+                    address: address as u16,
+                })?;
+                return Ok(self.module.load(self.uint_ty, var));
+            }
+            (Slot::FrontFacing, _) => {
+                let var = *self.inputs.get(&slot).ok_or(Error::Attribute {
+                    index: 0,
+                    address: address as u16,
+                })?;
+                let bit = self.module.load(self.bool_ty, var);
+                return Ok(self
+                    .module
+                    .with_id(169, self.uint_ty, &[bit, self.one, self.zero]));
+            }
+            _ if self.native.is_some() => {
+                return Err(Error::Attribute {
+                    index: self.native.as_ref().unwrap().site as usize / 16,
+                    address: address as u16,
+                });
+            }
+            _ => return Ok(self.zero),
+        };
+        Ok(self.bitcast(self.uint_ty, float))
+    }
+
+    pub(super) fn write_attr(&mut self, address: u32, value: u32) -> Result<(), Error> {
+        let Some(slot) = attribute::slot(address) else {
+            if self.native.is_some() {
+                return Err(Error::Attribute {
+                    index: self.native.as_ref().unwrap().site as usize / 16,
+                    address: address as u16,
+                });
+            }
+            return Ok(());
+        };
+        match slot {
+            Slot::ShadingRate => {
+                let variable = *self.outputs.get(&slot).ok_or(Error::Attribute {
+                    index: 0,
+                    address: address as u16,
+                })?;
+                let value = self.native_map_rate(value)?;
+                self.module.store(variable, value);
+            }
+            Slot::Position(component) => {
+                let position = self.position.ok_or(Error::Attribute {
+                    index: 0,
+                    address: address as u16,
+                })?;
+                let float = self.bitcast(self.float_ty, value);
+                self.store_position(position, u32::from(component), float);
+            }
+            Slot::User { .. } => {
+                let var = *self.outputs.get(&slot).ok_or(Error::Attribute {
+                    index: 0,
+                    address: address as u16,
+                })?;
+                let float = self.bitcast(self.float_ty, value);
+                self.module.store(var, float);
+            }
+            _ if self.native.is_some() => {
+                return Err(Error::Attribute {
+                    index: self.native.as_ref().unwrap().site as usize / 16,
+                    address: address as u16,
+                });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn special(&mut self, id: u32) -> Result<u32, Error> {
+        if matches!(id, 17 | 29)
+            && self
+                .native
+                .as_ref()
+                .is_some_and(|n| n.vertex_stage.is_some())
+        {
+            return self.native_vertex_special(id);
+        }
+        match id {
+            0 | 56..=60 => {
+                let lane = self.native_lane();
+                if id == 0 {
+                    return Ok(lane);
+                }
+                let shifted = self.module.with_id(196, self.uint_ty, &[self.one, lane]);
+                if id == 56 {
+                    return Ok(shifted);
+                }
+                let lt = self.module.with_id(130, self.uint_ty, &[shifted, self.one]);
+                let le = self.module.with_id(197, self.uint_ty, &[lt, shifted]);
+                Ok(match id {
+                    57 => lt,
+                    58 => le,
+                    59 => self.module.with_id(200, self.uint_ty, &[le]),
+                    _ => self.module.with_id(200, self.uint_ty, &[lt]),
+                })
+            }
+            19 => {
+                let var = self.builtins.get(&23).copied().ok_or(Error::Mode {
+                    index: 0,
+                    opcode: 0,
+                })?;
+                let bit = self.module.load(self.bool_ty, var);
+                Ok(self
+                    .module
+                    .with_id(169, self.uint_ty, &[bit, self.one, self.zero]))
+            }
+            33 | 34 | 35 => self.vec_lane(27, id - 33),
+            37 | 38 | 39 => self.vec_lane(26, id - 37),
+            32 => self.packed_tid(),
+            132 if self.native.is_some() => {
+                if self.stage != Stage::Fragment {
+                    return Err(Error::Mode {
+                        index: 0,
+                        opcode: 132,
+                    });
+                }
+                let rate = self.builtin_uint(4444);
+                let mask = self.uconst(3);
+                let two = self.uconst(2);
+                let width = self.module.with_id(194, self.uint_ty, &[rate, two]);
+                let width = self.module.with_id(199, self.uint_ty, &[width, mask]);
+                let height = self.module.with_id(199, self.uint_ty, &[rate, mask]);
+                let width = self.module.with_id(196, self.uint_ty, &[self.one, width]);
+                let height = self.module.with_id(196, self.uint_ty, &[self.one, height]);
+                let eight = self.uconst(8);
+                let sixteen = self.uconst(16);
+                let width = self.module.with_id(196, self.uint_ty, &[width, eight]);
+                let height = self.module.with_id(196, self.uint_ty, &[height, sixteen]);
+                Ok(self.module.with_id(197, self.uint_ty, &[width, height]))
+            }
+            132 => Ok(self.uconst(0x0001_0100)),
+            _ if self.native.is_some() => Err(Error::Mode {
+                index: self.native.as_ref().unwrap().site as usize / 16,
+                opcode: id,
+            }),
+            _ => Ok(self.zero),
+        }
+    }
+
+    pub(super) fn builtin_uint(&mut self, builtin: u32) -> u32 {
+        let Some(var) = self.builtins.get(&builtin).copied() else {
+            return self.zero;
+        };
+        self.module.load(self.uint_ty, var)
+    }
+
+    pub(super) fn vec_lane(&mut self, builtin: u32, lane: u32) -> Result<u32, Error> {
+        let var = self.builtins.get(&builtin).copied().ok_or(Error::Mode {
+            index: 0,
+            opcode: 0,
+        })?;
+        let loaded = self.module.load(self.vec3u, var);
+        Ok(self.module.with_id(81, self.uint_ty, &[loaded, lane]))
+    }
+
+    pub(super) fn packed_tid(&mut self) -> Result<u32, Error> {
+        let x = self.vec_lane(27, 0)?;
+        let y = self.vec_lane(27, 1)?;
+        let z = self.vec_lane(27, 2)?;
+        let sixteen = self.uconst(16);
+        let twenty_six = self.uconst(26);
+        let y = self.module.with_id(196, self.uint_ty, &[y, sixteen]);
+        let z = self.module.with_id(196, self.uint_ty, &[z, twenty_six]);
+        let xy = self.module.with_id(197, self.uint_ty, &[x, y]);
+        Ok(self.module.with_id(197, self.uint_ty, &[xy, z]))
+    }
+
+    pub(super) fn store_position(&mut self, position: u32, component: u32, value: u32) {
+        let index = self.uconst(component);
+        let pointer = self
+            .module
+            .access_chain(self.out_float, position, &[self.index0, index]);
+        self.module.store(pointer, value);
+    }
+}
