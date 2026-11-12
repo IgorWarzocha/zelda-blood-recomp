@@ -67,7 +67,7 @@ impl Runtime {
         if self.renderer.is_some() {
             return Err(Error::Argument);
         }
-        self.frame_dump = super::frame_dump::FrameDump::from_env()?;
+        self.frame_dump = crate::native::frame_dump::FrameDump::from_env()?;
         phase_profile::initialize();
         let gpu = vk::GameRenderer::open_with_surface_cache(
             extensions,
@@ -89,7 +89,7 @@ impl Runtime {
 }
 
 impl Executor {
-    fn open(
+    pub(super) fn open(
         mut gpu: vk::GameRenderer,
         translator: &Path,
         cache: &Path,
