@@ -26,6 +26,7 @@ def _faults(out):
                 break
             number += 1
             carry = ""
+            compiler_source = "unknown"
             while raw:
                 # Escaped physical incident lines can exceed 4 MiB. Scan them
                 # without retaining the full context or losing nested source IDs.
@@ -33,11 +34,11 @@ def _faults(out):
                 for found in FAULT.finditer(chunk):
                     if "cookie mismatch" in found[1] or found[4] is not None:
                         fault = (number, found.groups())
-                for found in re.finditer(r'native Ampere compilation: ([^"\\\n]{1,180})', chunk):
-                    context = chunk[max(0, found.start() - 256):found.start()]
-                    identity = re.search(r"original native source=\[([0-9a-f, ]+)\]", context)
-                    digest = "".join(re.findall(r"\b[0-9a-f]{2}\b", identity[1])) if identity else "unknown"
-                    compiler = (number, digest, found[1])
+                for found in re.finditer(r'original native source=\[([0-9a-f, ]+)\]|native Ampere compilation: ([^"\\\n]{1,180})', chunk):
+                    if found[1] is not None:
+                        compiler_source = "".join(re.findall(r"\b[0-9a-f]{2}\b", found[1]))
+                    else:
+                        compiler = (number, compiler_source, found[2])
                 if "immutable_pending_source_ledger" in chunk:
                     ledger_line = number
                 status = re.search(r"ledger_pending_entries=(\d+) text_truncated=(true|false)", chunk)
