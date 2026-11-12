@@ -4,6 +4,7 @@ The baseline C is consulted ONLY for continuation/patch/spin exclusions and
 entry boundaries. No statements from it are translated or compiled here.
 """
 import ctypes
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
@@ -11,7 +12,15 @@ import struct
 import subprocess
 
 DEFINITION = re.compile(r'^void f_([0-9a-f]+)\(Cpu \*c\) \{', re.M)
-SPECIAL = re.compile(r'rt_patch_on|rt_spin_gate|rt_guest_jump|setjmp|longjmp')
+SPECIAL = re.compile(r'rt_patch_on|rt_spin_gate|rt_guest_jump|setjmp|longjmp|\bswitch\s*\(|\bfb_[0-9a-f]+')
+
+
+@dataclass
+class NativeRegions:
+    objects: list
+    entries: set
+    definitions: set
+    header: Path
 
 
 def instruction_image(path, text_end):
@@ -40,8 +49,12 @@ def instruction_image(path, text_end):
 
 
 def build_native(compiler, generated, exefs, layout, work, cap):
-    """Return native objects and linker response files, with visible tier counts."""
-    outputs, wraps = [], []
+    """Return strong native entries and baseline definitions to recompile.
+
+    Only declaration attributes are emitted for the baseline C boundary.
+    Guest instructions are lowered exclusively by the Rust native compiler.
+    """
+    outputs, all_entries, definitions = [], set(), set()
     patch_header = (generated / 'patches.h').read_text()
     patches = re.findall(r'X\((0x[0-9a-f]+)ull, (0x[0-9a-f]+)u, '
                          r'(0x[0-9a-f]+)u\)', patch_header)
@@ -65,12 +78,14 @@ def build_native(compiler, generated, exefs, layout, work, cap):
             raise ValueError('native entry metadata disagrees with manifest')
         ends = dict(zip(entries, entries[1:] + [text_end]))
         spans = []
+        chunks = {}
         excluded = 0
         # Bound compilation work, not guest execution. Every unselected entry
         # remains the real baseline function in the existing dispatch table.
         for chunk in manifest['chunks']:
             source = (generated / name / chunk).read_text()
             matches = list(DEFINITION.finditer(source))
+            chunks[generated / name / chunk] = {'f_' + match[1] for match in matches}
             for i, match in enumerate(matches):
                 entry = int(match[1], 16)
                 end = ends[entry]
@@ -85,14 +100,27 @@ def build_native(compiler, generated, exefs, layout, work, cap):
         image_path = prefix.with_suffix('.image')
         span_path = prefix.with_suffix('.spans')
         obj = prefix.with_suffix('.o')
-        rsp = prefix.with_suffix('.wraps')
+        entries_path = prefix.with_suffix('.entries')
         report = prefix.with_suffix('.report')
         image_path.write_bytes(image)
         span_path.write_text(''.join(spans))
         subprocess.run([str(compiler), str(image_path), f'{base:x}',
-                        str(span_path), str(obj), str(rsp), str(report), str(cap)], check=True)
+                        str(span_path), str(obj), str(entries_path), str(report), str(cap)], check=True)
+        selected = set(entries_path.read_text().splitlines())
+        if not selected or any(not re.fullmatch(r'f_[0-9a-f]+', symbol) for symbol in selected):
+            raise ValueError('invalid native entry inventory')
+        available = set().union(*chunks.values())
+        if not selected <= available or selected & all_entries:
+            raise ValueError('native definitions missing or duplicated across modules')
+        all_entries.update(selected)
+        definitions.update(source for source, names in chunks.items() if names & selected)
         print(f'{name}: native candidates={len(spans)} '
               f'baseline size/continuation exclusions={excluded}', flush=True)
         outputs.append(obj)
-        wraps.append(rsp)
-    return outputs, wraps
+    header = work / 'native-routing.h'
+    marker = 'TOTK_RECOMP_' + 'GENERATED_FROM_GAME_CODE'
+    header.write_text('// ' + marker + '\n#pragma once\n#include "cpu.h"\n' + ''.join(
+        f'void {name}(Cpu *) __attribute__((weak, noinline));\n' for name in sorted(all_entries)))
+    print(f'native routing: strong entries={len(all_entries)} '
+          f'baseline definition chunks requiring weak/noinline rebuild={len(definitions)}', flush=True)
+    return NativeRegions(outputs, all_entries, definitions, header)

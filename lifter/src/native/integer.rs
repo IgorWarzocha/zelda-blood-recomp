@@ -121,7 +121,7 @@ impl Emitter<'_, '_> {
                 let s = self.b.ins().ushr(v[0], v[1]);
                 self.b.ins().band_imm_u(s, 1)
             }
-            _ => unreachable!("validated scalar operation"),
+            _ => self.extra_scalar(op, &v),
         }
     }
     pub(super) fn flags_add(&mut self, a: Value, b: Value, carry: Value, narrow: bool) -> Value {

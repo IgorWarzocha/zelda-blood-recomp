@@ -24,14 +24,18 @@ impl CodeSpace<'_> {
     }
 }
 
-/// Discover a closed leaf region. Bounds are entry-table metadata, not guessed
-/// returns. Any unsupported reachable path rejects the complete native entry.
+/// Discover a region between real entry boundaries. External edges leave via
+/// the GuestFn shim; calls return through the continuation island. Unsupported
+/// reachable instructions reject the complete entry.
 pub fn discover(
     space: &CodeSpace<'_>,
     entry: u64,
     end: u64,
     limit: usize,
 ) -> Result<BTreeMap<u64, Insn>, String> {
+    if entry >= end || entry & 3 != 0 || end & 3 != 0 || limit == 0 {
+        return Err("invalid native region bounds".into());
+    }
     let mut pending = VecDeque::from([entry]);
     let mut instructions = BTreeMap::new();
     while let Some(pc) = pending.pop_front() {
@@ -39,7 +43,7 @@ pub fn discover(
             continue;
         }
         if pc < entry || pc >= end {
-            return Err("external edge".into());
+            continue;
         }
         if instructions.len() == limit {
             return Err("region instruction limit".into());
@@ -52,9 +56,11 @@ pub fn discover(
                 pending.push_back(target);
                 pending.push_back(pc + 4);
             }
-            Control::Fallthrough => pending.push_back(pc + 4),
-            Control::Return if word == 0xd65f03c0 => {}
-            _ => return Err("non-leaf control or nonstandard return".into()),
+            Control::Fallthrough | Control::Call(_) | Control::CallIndirect => {
+                pending.push_back(pc + 4)
+            }
+            Control::Return | Control::JumpIndirect => {}
+            Control::Undefined => return Err("undefined control".into()),
         }
         super::validate::instruction(&insn)?;
         instructions.insert(pc, insn);

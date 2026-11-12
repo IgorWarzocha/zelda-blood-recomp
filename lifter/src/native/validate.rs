@@ -23,12 +23,14 @@ pub fn instruction(insn: &Insn) -> Result<(), String> {
             | Stmt::SetNzcv(e)
             | Stmt::SetV { value: e, .. }
             | Stmt::JumpIf(e, _)
+            | Stmt::JumpIndirect(e)
+            | Stmt::CallIndirect(e)
             | Stmt::Return(e) => expr(e)?,
             Stmt::Store { size, addr, value } if matches!(size, 1 | 2 | 4 | 8) => {
                 expr(addr)?;
                 expr(value)?;
             }
-            Stmt::Jump(_) => {}
+            Stmt::Jump(_) | Stmt::Call(_) | Stmt::Svc(_) => {}
             _ => return Err("service, system state, exclusive, or fence".into()),
         }
     }
@@ -71,6 +73,15 @@ fn expr(e: &Expr) -> Result<(), String> {
                     | Rbit32
                     | Rev64
                     | Rev32
+                    | Rev32x2
+                    | Rev16x4
+                    | Rev16x2
+                    | Cls64
+                    | Cls32
+                    | Udiv64
+                    | Udiv32
+                    | Sdiv64
+                    | Sdiv32
                     | FlagsAdd64
                     | FlagsAdd32
                     | FlagsLogic64

@@ -2,7 +2,7 @@
 
 `src/native/a64` adapts the scalar decoder, IR and operation descriptions from
 Kirikae `crates/a64/src/{bits,ir,lift,ops}.rs`. The native integer, immediate,
-expression and object lowering adapts `crates/recomp/src/clif.rs`. The word
+expression and object lowering and SSA register cache adapt `crates/recomp/src/clif.rs`. The word
 reader adapts `crates/recomp/src/discover.rs`.
 
 Source: https://github.com/Cor3Duo/kirikae at

@@ -115,6 +115,10 @@ def main():
         if int(manifest['base'], 0) != int(module['base'], 0):
             raise ValueError(f'layout/manifest base mismatch: {name}')
         manifests.append(manifest)
+    native = build_native(args.native_compiler.resolve(), generated, args.exefs.resolve(),
+                          layout, work, args.native_functions) if args.native_compiler else None
+    for module, manifest in zip(layout, manifests):
+        name = module['name']
         for source in [*manifest['chunks'], name + '_table.c']:
             if Path(source).name != source or not source.endswith('.c'):
                 raise ValueError('invalid generated source name')
@@ -122,9 +126,10 @@ def main():
                 obj = args.objects.resolve() / name / Path(source).with_suffix('.o')
                 if not obj.is_file():
                     raise ValueError(f'missing generated object: {obj}')
-            else:
+            if not args.objects or (native and generated / name / source in native.definitions):
                 obj = work / Path(source).with_suffix('.o')
-                compilations.append([args.clang, *flags, '-c', generated / name / source, '-o', obj])
+                routing = ['-include', native.header, '-ffunction-sections'] if native and generated / name / source in native.definitions else []
+                compilations.append([args.clang, *flags, *routing, '-c', generated / name / source, '-o', obj])
             objects.append(obj)
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         for index, _ in enumerate(pool.map(run, compilations), 1):
@@ -135,7 +140,7 @@ def main():
                               glue(layout, manifests, hashes, args.tick_hz))
     for source in [root / 'native/island.c', root / 'native/services.c',
                    root / 'native/fiber.c', root / 'native/fiber.S',
-                   root / 'native/jump.S', generated_glue]:
+                   root / 'native/jump.S', root / 'native/native_entry.S', generated_glue]:
         obj = work / (source.name.replace('.', '_') + '.o')
         run([args.clang, *flags, '-Wall', '-Wextra', '-Werror', '-c', source, '-o', obj])
         objects.append(obj)
@@ -144,23 +149,19 @@ def main():
                        'cg_fiber_unref; cg_fiber_claim; cg_fiber_release; '
                        'cg_fiber_status; cg_fiber_current; local: *; };\n')
     response = work / 'link.rsp'
+    if native:
+        objects.extend(native.objects)
     response.write_text('\n'.join(json.dumps(str(obj)) for obj in objects) + '\n')
-    native_flags = []
-    if args.native_compiler:
-        native, wraps = build_native(args.native_compiler.resolve(), generated,
-                                     args.exefs.resolve(), layout, work,
-                                     args.native_functions)
-        native_flags = [str(obj) for obj in native]
-        native_flags += ['-Wl,@' + str(rsp) for rsp in wraps]
-        print('backend=mixed native-cranelift + baseline-c (unsupported/unselected entries)', flush=True)
+    if native:
+        print('backend=mixed native-cranelift strong entries + baseline-c unsupported/unselected entries; no selected same-object baseline escape', flush=True)
     else:
         print('backend=baseline-c', flush=True)
     # Reject unresolved helper symbols. No C runtime/host objects are inputs.
     temporary = out.with_suffix(out.suffix + '.tmp')
     run([args.clang, '-fuse-ld=lld', '-shared', '-Wl,-Bsymbolic', '-Wl,-z,defs',
          '-Wl,--wrap=_setjmp', '-Wl,--wrap=longjmp',
-         '-Wl,-z,noexecstack', '-Wl,--version-script=' + str(exports),
-         '@' + str(response), *native_flags, '-lm', '-o', temporary])
+         '-Wl,-z,noexecstack', '-Wl,--gc-sections', '-Wl,--version-script=' + str(exports),
+         '@' + str(response), '-lm', '-o', temporary])
     temporary.replace(out)
     print(out)
 

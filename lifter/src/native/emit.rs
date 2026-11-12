@@ -1,6 +1,7 @@
 // Expression lowering adapted from Kirikae clif.rs @ 304a1093114f9ddbe268897e2ddb5576676d9b11.
 // Copyright (c) 2026 The Kirikae authors. MIT; see ../../LICENSE-Kirikae.
-use super::a64::ir::{Expr, Insn, Stmt};
+use super::a64::ir::{Control, Expr, Insn, Stmt};
+use super::registers::{Registers, vector_offset};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, Value, types};
 use cranelift_frontend::FunctionBuilder;
 use std::{collections::BTreeMap, mem::offset_of};
@@ -9,17 +10,38 @@ pub(super) type Temps = [Option<Value>; 256];
 pub(super) struct Emitter<'a, 'b> {
     pub b: &'a mut FunctionBuilder<'b>,
     pub cpu: Value,
+    registers: Registers,
 }
 
-pub(super) fn function(b: &mut FunctionBuilder<'_>, insns: &BTreeMap<u64, Insn>) {
+pub(super) fn function(
+    b: &mut FunctionBuilder<'_>,
+    insns: &BTreeMap<u64, Insn>,
+    dispatch: ir::FuncRef,
+    svc: ir::FuncRef,
+) {
     let head = b.create_block();
     b.append_block_params_for_function_params(head);
     b.switch_to_block(head);
     let cpu = b.block_params(head)[0];
+    let registers = Registers::new(b, cpu, insns);
     let blocks: BTreeMap<_, _> = insns.keys().map(|pc| (*pc, b.create_block())).collect();
     b.ins()
         .jump(blocks[insns.first_key_value().unwrap().0], &[]);
-    let mut e = Emitter { b, cpu };
+    let mut e = Emitter { b, cpu, registers };
+    let mut edges = blocks.clone();
+    for insn in insns.values() {
+        let targets = match insn.control() {
+            Control::Jump(t) => vec![t],
+            Control::JumpIf(t) => vec![t, insn.addr + 4],
+            Control::Fallthrough | Control::Call(_) | Control::CallIndirect => vec![insn.addr + 4],
+            _ => Vec::new(),
+        };
+        for target in targets {
+            if !edges.contains_key(&target) {
+                edges.insert(target, e.b.create_block());
+            }
+        }
+    }
     for (pc, insn) in insns {
         e.b.switch_to_block(blocks[pc]);
         let mut temps = [None; 256];
@@ -53,21 +75,64 @@ pub(super) fn function(b: &mut FunctionBuilder<'_>, insns: &BTreeMap<u64, Insn>)
                     e.b.ins().store(MemFlagsData::new(), v, p, 0);
                 }
                 Stmt::Jump(target) => {
-                    e.b.ins().jump(blocks[target], &[]);
+                    e.b.ins().jump(edges[target], &[]);
                 }
                 Stmt::JumpIf(cond, target) => {
                     let c = e.expr(cond, &temps);
-                    e.b.ins()
-                        .brif(c, blocks[target], &[], blocks[&(pc + 4)], &[]);
+                    e.b.ins().brif(c, edges[target], &[], edges[&(pc + 4)], &[]);
                 }
-                Stmt::Return(_) => {
-                    e.b.ins().return_(&[]);
+                Stmt::Call(target) => {
+                    let target = e.iconst(*target);
+                    e.store_cpu(offset_of!(cpu::Cpu, pc), target);
+                    e.registers.flush(e.b, e.cpu);
+                    e.b.ins().call(dispatch, &[e.cpu]);
+                    e.registers.reload(e.b, e.cpu);
                 }
-                _ => unreachable!("validated closed leaf"),
+                Stmt::CallIndirect(target) => {
+                    let target = e.expr(target, &temps);
+                    e.store_cpu(offset_of!(cpu::Cpu, pc), target);
+                    e.registers.flush(e.b, e.cpu);
+                    e.b.ins().call(dispatch, &[e.cpu]);
+                    e.registers.reload(e.b, e.cpu);
+                }
+                Stmt::Svc(imm) => {
+                    let imm = e.b.ins().iconst(types::I32, i64::from(*imm));
+                    let at = e.iconst(*pc);
+                    e.registers.flush(e.b, e.cpu);
+                    e.b.ins().call(svc, &[e.cpu, imm, at]);
+                    e.registers.reload(e.b, e.cpu);
+                }
+                Stmt::JumpIndirect(target) => {
+                    let target = e.expr(target, &temps);
+                    e.tail_exit(target);
+                }
+                Stmt::Return(target) => {
+                    if insn.word == 0xd65f03c0 {
+                        e.registers.flush(e.b, e.cpu);
+                        let normal = e.b.ins().iconst(types::I32, 0);
+                        e.b.ins().return_(&[normal]);
+                    } else {
+                        let target = e.expr(target, &temps);
+                        e.tail_exit(target);
+                    }
+                }
+                _ => unreachable!("validated native region"),
             }
         }
-        if matches!(insn.control(), super::a64::ir::Control::Fallthrough) {
-            e.b.ins().jump(blocks[&(pc + 4)], &[]);
+        if matches!(
+            insn.control(),
+            super::a64::ir::Control::Fallthrough
+                | super::a64::ir::Control::Call(_)
+                | super::a64::ir::Control::CallIndirect
+        ) {
+            e.b.ins().jump(edges[&(pc + 4)], &[]);
+        }
+    }
+    for (target, block) in edges {
+        if !blocks.contains_key(&target) {
+            e.b.switch_to_block(block);
+            let target = e.iconst(target);
+            e.tail_exit(target);
         }
     }
 }
@@ -81,23 +146,25 @@ fn int_type(bytes: u8) -> ir::Type {
         _ => unreachable!(),
     }
 }
-fn vector_offset(reg: u8, hi: bool) -> usize {
-    offset_of!(cpu::Cpu, v) + reg as usize * 16 + usize::from(hi) * 8
-}
-
 impl Emitter<'_, '_> {
+    fn tail_exit(&mut self, target: Value) {
+        self.registers.flush(self.b, self.cpu);
+        self.store_cpu(offset_of!(cpu::Cpu, pc), target);
+        let tail = self.b.ins().iconst(types::I32, 1);
+        self.b.ins().return_(&[tail]);
+    }
     pub(super) fn iconst(&mut self, v: u64) -> Value {
         self.b.ins().iconst(types::I64, v as i64)
     }
     fn load_cpu(&mut self, off: usize) -> Value {
-        self.b
-            .ins()
-            .load(types::I64, MemFlagsData::trusted(), self.cpu, off as i32)
+        self.registers.read(self.b, off)
     }
     fn store_cpu(&mut self, off: usize, v: Value) {
-        self.b
-            .ins()
-            .store(MemFlagsData::trusted(), v, self.cpu, off as i32);
+        if !self.registers.write(self.b, off, v) {
+            self.b
+                .ins()
+                .store(MemFlagsData::trusted(), v, self.cpu, off as i32);
+        }
     }
     pub(super) fn expr(&mut self, expr: &Expr, t: &Temps) -> Value {
         match expr {

@@ -1,5 +1,5 @@
 //! Private image and entry metadata in; relocatable native object out.
-use lifter::native::{CodeSpace, NativeCompiler, discover};
+use lifter::native::{CodeSpace, NativeCompiler, RegionCoverage, discover};
 use std::{collections::BTreeMap, env, fs, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -21,7 +21,7 @@ fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().collect();
     if args.len() != 8 {
         return Err(
-            "usage: native-object IMAGE BASE_HEX SPANS OBJECT WRAPS REPORT MAX_FUNCTIONS".into(),
+            "usage: native-object IMAGE BASE_HEX SPANS OBJECT ENTRIES REPORT MAX_FUNCTIONS".into(),
         );
     }
     // args includes the executable: six positional paths/numbers plus the cap.
@@ -32,9 +32,10 @@ fn run() -> Result<(), String> {
     };
     let spans = fs::read_to_string(&args[3]).map_err(|e| e.to_string())?;
     let mut compiler = NativeCompiler::new("zelda-native-regions")?;
-    let mut wraps = String::new();
+    let mut entries = String::new();
     let mut selected = 0;
-    let mut words = 0;
+    let mut coverage = RegionCoverage::default();
+    let mut control_regions = 0;
     let mut rejected = BTreeMap::<String, usize>::new();
     let cap: usize = args[7].parse::<usize>().map_err(|e| e.to_string())?;
     if cap == 0 {
@@ -54,17 +55,27 @@ fn run() -> Result<(), String> {
             continue;
         }
         // Backend failures are fatal, not silently reclassified as unsupported.
-        words += compiler.compile(&space, entry, end, 256)?;
-        wraps.push_str(&format!("--wrap=f_{entry:x}\n"));
+        let region = compiler.compile(&space, entry, end, 256)?;
+        control_regions += usize::from(
+            region.direct_calls
+                + region.indirect_calls
+                + region.svc_sites
+                + region.external_tails
+                + region.indirect_tails
+                > 0,
+        );
+        coverage.add(region);
+        entries.push_str(&format!("f_{entry:x}\n"));
         selected += 1;
     }
     if selected == 0 {
         return Err("no native-capable guest entries".into());
     }
     fs::write(&args[4], compiler.finish()?).map_err(|e| e.to_string())?;
-    fs::write(&args[5], wraps).map_err(|e| e.to_string())?;
+    fs::write(&args[5], entries).map_err(|e| e.to_string())?;
     let report = format!(
-        "native-cranelift functions={selected} instructions={words} cap={cap}\nbaseline capability rejections={rejected:?}\n"
+        "native-cranelift functions={selected} instructions={} control_regions={control_regions} cap={cap}\nstatic sites={coverage:?}\nbaseline capability rejections={rejected:?}\n",
+        coverage.instructions
     );
     fs::write(&args[6], &report).map_err(|e| e.to_string())?;
     print!("{report}");
