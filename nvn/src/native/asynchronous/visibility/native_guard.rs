@@ -15,6 +15,10 @@ impl Runtime {
         span: crate::native::virtual_pool::Span,
     ) -> Result<(), Error> {
         if let Some(address) = span.cpu_address {
+            // Publish page-granular admission before touching the PTE. A
+            // reservation arriving after this must wait for this prefix;
+            // an earlier CPU owner must finish before revocation.
+            self.pending_gpu_spans(&[span])?;
             let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
             if memory.cpu_guard().is_some_and(|g| g.is_active()) {
                 memory

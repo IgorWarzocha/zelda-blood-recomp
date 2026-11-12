@@ -111,6 +111,7 @@ impl Executor {
             return Ok(false);
         }
         runtime.counter_span_dependency(&[backing])?;
+        runtime.pending_gpu_spans(&[backing])?;
         self.buffer_alias_dependency(runtime, &[backing], Some(backing.serial))?;
         let coverage = self.texture_write_coverage(runtime, serial, &writes)?;
         if coverage.is_empty() {

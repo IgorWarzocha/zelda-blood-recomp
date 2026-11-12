@@ -117,8 +117,19 @@ impl Runtime {
         let ranges: Vec<_> = spans
             .iter()
             .filter_map(|span| {
-                span.cpu_address
-                    .map(|base| Ok((base, base.checked_add(span.size).ok_or(Error::Argument)?)))
+                span.cpu_address.map(|base| {
+                    let end = base.checked_add(span.size).ok_or(Error::Argument)?;
+                    if guarded && span.size != 0 {
+                        Ok((
+                            base & !(::memory::PAGE_SIZE - 1),
+                            end.checked_add(::memory::PAGE_SIZE - 1)
+                                .ok_or(Error::Argument)?
+                                & !(::memory::PAGE_SIZE - 1),
+                        ))
+                    } else {
+                        Ok((base, end))
+                    }
+                })
             })
             .collect::<Result<_, Error>>()?;
         let coordinator = &self.asynchronous.writers;

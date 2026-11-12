@@ -36,6 +36,7 @@ impl Executor {
             return Ok(false);
         }
         runtime.counter_span_dependency(&spans)?;
+        runtime.pending_gpu_spans(&spans)?;
         self.buffer_alias_dependency(runtime, &spans, Some(backing.serial))?;
         let pool_id = pool.id;
         // Original CPU stores must already be accounted for before replacing
