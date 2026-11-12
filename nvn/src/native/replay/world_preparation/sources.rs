@@ -219,6 +219,7 @@ fn compile_one(
     };
     match compiler.compile(&source, &spec) {
         Ok(artifact) => Ok(Outcome::Compute(ComputeVariant {
+            source: source.identity(),
             artifact,
             declarations: Vec::new(),
         })),

@@ -38,6 +38,7 @@ pub(super) fn compile(
     let declarations =
         native_shader::images::declarations(n::Stage::Compute, &spec.images, &spec.samplers);
     Ok(ComputeVariant {
+        source: source.identity(),
         artifact,
         declarations,
     })

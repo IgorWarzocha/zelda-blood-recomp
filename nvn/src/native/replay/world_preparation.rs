@@ -8,6 +8,7 @@ mod sources;
 mod variants;
 
 struct ComputeVariant {
+    source: [u8; 32],
     artifact: std::sync::Arc<n::Artifact>,
     declarations: Vec<vk::graphics::DescriptorBinding>,
 }

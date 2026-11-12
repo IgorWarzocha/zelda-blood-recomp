@@ -26,9 +26,19 @@ impl vk::NativeComputeJob for Job {
     }
 }
 
+struct Pending {
+    key: native_shader::pipeline::Key,
+    source: [u8; 32],
+    fingerprint: [u8; 32],
+}
+
+fn digest(bytes: &[u8; 32]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 #[derive(Default)]
 struct Receipts {
-    pending: HashMap<u64, native_shader::pipeline::Key>,
+    pending: HashMap<u64, Pending>,
     keys: HashSet<native_shader::pipeline::Key>,
     compiled: usize,
     failure: Option<Error>,
@@ -48,11 +58,16 @@ impl Receipts {
         let pipelines = &mut executor.native_pipelines;
         let counts = &mut executor.native_pipeline_counts;
         (&mut executor.gpu, move |gpu, id, ready, total| {
-            let Some(key) = self.pending.remove(&id) else {
+            let Some(pending) = self.pending.remove(&id) else {
                 self.failure = Some(Error::Argument.context("native preparation result ID"));
                 return false;
             };
-            pipelines.insert(key, id);
+            pipelines.insert(pending.key, id);
+            eprintln!(
+                "nvn: prepared native compute installed program=0x{id:x} source={} fingerprint={}; exact executable identity, not GPU execution",
+                digest(&pending.source),
+                digest(&pending.fingerprint),
+            );
             counts[0] += 1;
             self.compiled += 1;
             if let Some(screen) = screen.as_mut() {
@@ -114,7 +129,14 @@ impl Session {
             return self.poll(executor);
         }
         let id = executor.id()?;
-        self.receipts.pending.insert(id, key);
+        self.receipts.pending.insert(
+            id,
+            Pending {
+                key,
+                source: variant.source,
+                fingerprint: variant.artifact.fingerprint,
+            },
+        );
         let mut job = Job {
             id,
             variant,
