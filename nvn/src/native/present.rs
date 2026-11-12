@@ -37,7 +37,7 @@ impl Pending {
     }
 
     pub(super) fn apply(self, runtime: &mut Runtime) -> Result<(), Error> {
-        runtime.publish_present(self, None, false, None)
+        runtime.publish_present(self, None, false, None, None)
     }
 }
 
@@ -129,6 +129,23 @@ impl Runtime {
         let mut capture = self.frame_dump.as_mut().map_or(Ok(false), |dump| {
             dump.observe_source(ordinal, host_displayed)
         })?;
+        let mut captured_producer = None;
+        if capture
+            && self
+                .frame_dump
+                .as_ref()
+                .is_some_and(|dump| dump.requires_producer())
+        {
+            let renderer = self.renderer.as_ref().ok_or(Error::Argument)?;
+            capture = renderer.visual_capture_recorded();
+            if capture {
+                let producer = renderer.capture_source_provenance(self, &source, true)?;
+                capture = producer.matches_physical_capture(renderer);
+                if capture {
+                    captured_producer = Some(producer);
+                }
+            }
+        }
         let mut captured_image = None;
         if capture
             && self
@@ -158,7 +175,13 @@ impl Runtime {
         let completed = renderer.complete_gpu_prefix(self);
         self.renderer = Some(renderer);
         completed?;
-        self.publish_present(pending, Some(source), true, captured_image)?;
+        self.publish_present(
+            pending,
+            Some(source),
+            true,
+            captured_image,
+            captured_producer,
+        )?;
         Ok(super::ReplayProgress::Complete)
     }
 
@@ -168,6 +191,7 @@ impl Runtime {
         source: Option<super::frame_dump::Source>,
         capture: bool,
         captured_image: Option<vk::graphics::RgbaImage>,
+        captured_producer: Option<super::frame_dump::CaptureProducer>,
     ) -> Result<(), Error> {
         let Pending {
             window,
@@ -230,11 +254,14 @@ impl Runtime {
                 Error::FrameDump("exact source missing at present capture".into())
             })?;
             let inputs = self.frame_dump.as_ref().is_some_and(|dump| dump.inputs);
-            let mut producer = self
-                .renderer
-                .as_ref()
-                .ok_or_else(|| Error::FrameDump("presentation renderer is not open".into()))?
-                .capture_source_provenance(self, &source, inputs)?;
+            let mut producer = match captured_producer {
+                Some(producer) => producer,
+                None => self
+                    .renderer
+                    .as_ref()
+                    .ok_or_else(|| Error::FrameDump("presentation renderer is not open".into()))?
+                    .capture_source_provenance(self, &source, inputs)?,
+            };
             if inputs {
                 producer.capture_inputs(self.renderer.as_mut().ok_or(Error::Argument)?);
             }

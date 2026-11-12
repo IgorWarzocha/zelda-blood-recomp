@@ -4,6 +4,7 @@ pub(in crate::native) mod physical;
 mod producer;
 mod white;
 use super::Error;
+pub(super) use producer::CaptureProducer;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -69,6 +70,10 @@ impl FrameDump {
 
     pub(in crate::native) fn capture_producer_source(&self, source: [u8; 32]) -> bool {
         self.capture_producer_inputs_pending() && self.producer == Some(source)
+    }
+
+    pub(super) fn requires_producer(&self) -> bool {
+        self.producer.is_some()
     }
 
     pub(super) fn from_env() -> Result<Option<Self>, Error> {
@@ -320,6 +325,8 @@ impl FrameDump {
             stage = self.stage.name(),
             matching = if self.white_match.is_some() {
                 "white"
+            } else if self.producer.is_some() {
+                "producer_output_generation"
             } else {
                 "none"
             }

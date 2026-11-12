@@ -14,6 +14,42 @@ pub(in crate::native::replay) struct Capture {
 }
 
 impl Executor {
+    pub(in crate::native) fn visual_capture_matches(
+        &self,
+        selected: &[(u64, Option<u64>)],
+    ) -> bool {
+        self.visual_capture.as_ref().is_some_and(|capture| {
+            capture.operation_recorded.is_some()
+                && capture.outputs.iter().any(|&(image, generation)| {
+                    selected.contains(&(image, Some(generation)))
+                        && self.capture_image_generation(image).ok() == Some(generation)
+                })
+        })
+    }
+
+    pub(in crate::native) fn visual_capture_recorded(&self) -> bool {
+        self.visual_capture
+            .as_ref()
+            .is_some_and(|capture| capture.operation_recorded.is_some())
+    }
+
+    fn retire_stale_visual_capture(&mut self) -> Result<(), Error> {
+        let stale = self.visual_capture.as_ref().is_some_and(|capture| {
+            capture.operation_recorded.is_some()
+                && !capture.outputs.is_empty()
+                && capture.outputs.iter().all(|&(image, generation)| {
+                    self.capture_image_generation(image).ok() != Some(generation)
+                })
+        });
+        if stale {
+            let capture = self.visual_capture.take().ok_or(Error::Argument)?;
+            self.gpu
+                .destroy_buffer(capture.buffer)
+                .map_err(Error::Renderer)?;
+        }
+        Ok(())
+    }
+
     pub(in crate::native::replay) fn begin_visual_capture(
         &mut self,
         runtime: &Runtime,
@@ -22,6 +58,7 @@ impl Executor {
         state: impl FnOnce() -> String,
     ) -> Result<(), Error> {
         use crate::native::frame_dump::physical;
+        self.retire_stale_visual_capture()?;
         if self.visual_capture.is_some()
             || !runtime
                 .frame_dump
@@ -56,6 +93,7 @@ impl Executor {
         indirect: Option<vk::graphics::IndirectBuffer>,
     ) -> Result<(), Error> {
         use crate::native::frame_dump::physical;
+        self.retire_stale_visual_capture()?;
         if self.visual_capture.is_some()
             || !runtime
                 .frame_dump
@@ -172,15 +210,11 @@ impl Executor {
         &mut self,
         selected_inputs: &[(u64, Option<u64>)],
     ) -> Result<Option<(String, Vec<(String, Vec<u8>)>)>, Error> {
+        let matches = self.visual_capture_matches(selected_inputs);
         let Some(mut capture) = self.visual_capture.take() else {
             return Ok(None);
         };
-        if capture.operation_recorded.is_none()
-            || !capture
-                .outputs
-                .iter()
-                .any(|&(image, generation)| selected_inputs.contains(&(image, Some(generation))))
-        {
+        if !matches {
             capture.metadata.push_str("STATUS INCOMPLETE selected present ancestry does not contain the captured operation's exact output generation; no later input bytes substituted\n");
             self.gpu
                 .destroy_buffer(capture.buffer)

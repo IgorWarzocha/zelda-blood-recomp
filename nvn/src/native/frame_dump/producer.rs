@@ -9,6 +9,7 @@ pub(in crate::native) struct CaptureProducer {
     stages: Vec<(String, Arc<shader::native::Artifact>)>,
     inputs: Vec<CaptureInput>,
     physical_inputs: Vec<(String, Vec<u8>)>,
+    source_generation: (u64, Option<u64>),
 }
 
 struct CaptureInput {
@@ -45,6 +46,10 @@ impl Executor {
             stages: Vec::new(),
             inputs: Vec::new(),
             physical_inputs: Vec::new(),
+            source_generation: (
+                source.image,
+                Some(self.capture_image_generation(source.image)?),
+            ),
         };
         result.text.push_str(
             "image_bindings=bound_alternatives_not_proof_of_executed_descriptor_selection\n",
@@ -159,6 +164,20 @@ impl Executor {
 }
 
 impl CaptureProducer {
+    fn selected_generations(&self) -> Vec<(u64, Option<u64>)> {
+        std::iter::once(self.source_generation)
+            .chain(
+                self.inputs
+                    .iter()
+                    .map(|input| (input.identity.image, input.identity.write_generation)),
+            )
+            .collect()
+    }
+
+    pub(in crate::native) fn matches_physical_capture(&self, renderer: &Executor) -> bool {
+        renderer.visual_capture_matches(&self.selected_generations())
+    }
+
     pub(in crate::native) fn capture_inputs(&mut self, renderer: &mut Executor) {
         for input in &mut self.inputs {
             let started = Instant::now();
@@ -191,11 +210,7 @@ impl CaptureProducer {
                 }
             }
         }
-        let selected: Vec<_> = self
-            .inputs
-            .iter()
-            .map(|input| (input.identity.image, input.identity.write_generation))
-            .collect();
+        let selected = self.selected_generations();
         match renderer.capture_visual_input_bytes(&selected) {
             Ok(Some((metadata, bytes))) => {
                 self.text.push_str(&metadata);
