@@ -8,5 +8,5 @@ def collect(out, phase):
     if images:
         lines.append("Image for inspection: " + str(images[-1].with_suffix(".png")))
     return lines + logs(out, phase,
-                ("vk/", "vk:", "vk.", "vk ", "VUID", "DeviceFault", "device lost", "pipeline", "readback"),
+                ("vk/", "vk:", "vk.", "vk ", "hud.live:", "VUID", "DeviceFault", "device lost", "pipeline", "readback"),
                 ("preparation joined", "pipeline_cache", "device fault", "buffer pool"))

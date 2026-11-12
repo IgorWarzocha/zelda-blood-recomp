@@ -4,7 +4,6 @@ use diag::perf::{FrameSummary, Overlay, Timing};
 mod progress;
 mod system;
 use crate::PresentSample;
-use std::time::Instant;
 
 #[derive(Default)]
 pub struct Metrics {
@@ -30,7 +29,7 @@ impl Metrics {
         self.capture_only = sample.preparation_capture_only;
         if let Some(ns) = sample.gpu_frame_ns {
             let ms = ns as f64 / 1e6;
-            self.gpu_frame_ms = Some(self.gpu_frame_ms.map_or(ms, |old| old * 0.8 + ms * 0.2));
+            self.gpu_frame_ms = Some(ms);
         }
     }
 }
@@ -38,54 +37,43 @@ impl Metrics {
 pub fn text(timing: &Timing, window: &WindowRate, metrics: &Metrics, frames: u64) -> String {
     match timing.overlay() {
         Overlay::Off => String::new(),
-        Overlay::Fps => window.line(),
+        Overlay::Fps => format!("HUD\tGuest-present snapshot\n{}", window.line()),
         Overlay::Full => full(window, metrics, frames),
     }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct WindowRate {
-    pub line: String,
-    frames: u32,
-    span_ns: u64,
-    last_ns: Option<u64>,
-    last: Option<Instant>,
+    recent: progress::Recent,
+    frames: u64,
 }
 
 impl WindowRate {
     fn line(&self) -> String {
-        match self.last {
-            None => "FPS\tStarting".into(),
-            Some(last) if last.elapsed().as_secs() >= 2 => "FPS\tStalled".into(),
-            _ if self.line.is_empty() => "FPS\tMeasuring".into(),
-            _ => self.line.clone(),
+        let Some(age) = self.recent.age() else {
+            return "Guest presents\tNot observed".into();
+        };
+        if age >= 2.0 {
+            return format!("Guest presents\tStalled, age {age:.1}s");
+        }
+        match self.recent.rate() {
+            Some((_, fps)) => format!("Guest presents\t{fps:.1} fps, age {age:.1}s"),
+            None => format!("Guest presents\tMeasuring, age {age:.1}s"),
         }
     }
 
-    pub fn push(&mut self, now_ns: u64) {
-        let interval = self.last_ns.map(|last| now_ns.saturating_sub(last));
-        if interval.is_none_or(|interval| interval > 2_000_000_000) {
-            self.frames = 0;
-            self.span_ns = 0;
-            self.line.clear();
-        } else {
-            self.span_ns = self.span_ns.saturating_add(interval.unwrap_or(0));
-            self.frames = self.frames.saturating_add(1);
-            if self.span_ns >= 500_000_000 {
-                let fps = self.frames as f64 * 1e9 / self.span_ns as f64;
-                let ms = self.span_ns as f64 / self.frames as f64 / 1e6;
-                self.line = format!("FPS\t{fps:.1}  /  {ms:.1} ms");
-                self.frames = 0;
-                self.span_ns = 0;
-            }
-        }
-        self.last_ns = Some(now_ns);
-        self.last = Some(Instant::now());
+    pub fn push(&mut self) {
+        self.frames = self.frames.saturating_add(1);
+        self.recent.push(0, self.frames);
     }
 }
 
+pub fn live(window: &WindowRate, metrics: &Metrics) -> String {
+    format!("{} | {}", window.line(), metrics.movie.line()).replace('\t', ": ")
+}
+
 fn full(window: &WindowRate, metrics: &Metrics, frames: u64) -> String {
-    let mut lines = vec![window.line()];
+    let mut lines = vec!["HUD\tGuest-present snapshot".into(), window.line()];
     if let Some(cpu) = metrics.system.cpu_percent {
         lines.push(format!("CPU\t{cpu:.1}%"));
     }
@@ -100,11 +88,9 @@ fn full(window: &WindowRate, metrics: &Metrics, frames: u64) -> String {
         ));
     }
     if let Some(ms) = metrics.gpu_frame_ms {
-        lines.push(format!("GPU frame\t{ms:.1} ms"));
+        lines.push(format!("Last GPU span\t{ms:.1} ms"));
     }
-    if let Some((speed, fps)) = metrics.movie.current() {
-        lines.push(format!("Movie speed\t{speed:.1}%  /  {fps:.1} fps"));
-    }
+    lines.push(metrics.movie.line());
     if frames > 0 {
         if let Some([compute, graphics]) = metrics.pipelines {
             let count = compute.saturating_add(graphics);

@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 from PIL import Image, ImageChops
@@ -46,6 +47,8 @@ class VisualGate:
         self.seen = set()
         self.offset = 0
         self.tail = ""
+        self.live_progress = None
+        self.live_print_at = -2.0
 
     def checkpoint(self, stage, elapsed, **evidence):
         if stage in self.seen:
@@ -63,8 +66,24 @@ class VisualGate:
             return
         with path.open(errors="replace") as stream:
             stream.seek(self.offset)
-            text = self.tail + stream.read(1024 * 1024)
+            chunk = self.tail + stream.read(1024 * 1024)
             self.offset = stream.tell()
+        if "\n" in chunk:
+            text, self.tail = chunk.rsplit("\n", 1)
+        else:
+            text, self.tail = "", chunk[-4096:]
+        for match in re.finditer(r"^hud.live: unix_ms=(\d+) (.*)$", text, re.MULTILINE):
+            self.live_progress = (int(match[1]) / 1000, match[2])
+        if elapsed - self.live_print_at >= 2 and self.live_progress is not None:
+            self.live_print_at = elapsed
+            emitted, status = self.live_progress
+            age = max(0.0, time.time() - emitted)
+            if age >= 2.5:
+                status = f"Host progress heartbeat stale ({age:.1f}s old), current rates unknown"
+            print(f"{elapsed:.1f}s: LIVE {status}; guest delivery is not visible-scene acceptance", flush=True)
+            (self.out / "hud-progress.json").write_text(json.dumps(dict(
+                elapsed=elapsed, heartbeat_age_seconds=age, status=status,
+                boundary="Host progress, not rendered-image cadence. In-game HUD updates only on guest presents.")))
         markers = (
             ("pipeline preparation PREPARING", "shader-preparation-started"),
             ("pipeline preparation finished", "shader-preparation-complete"),
@@ -92,7 +111,6 @@ class VisualGate:
                                         meaning="queued GPU captures still require source identity comparison")
         for match in re.finditer(r"video: picture progress [^\n]*elapsed_ns=(\d+)", text):
             self.media_seconds = int(match[1]) / 1e9
-        self.tail = text[-256:]
 
     def fail(self, elapsed, reason, **evidence):
         if self.failure is None:

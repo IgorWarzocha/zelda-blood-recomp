@@ -1,12 +1,51 @@
-//! Actual media progress: distinct pictures delivered to guest memory, not
-//! decoder work queued or host presents of the same movie picture.
-use std::time::{Duration, Instant};
+//! Guest delivery progress over host wall time, including time without events.
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+
+const WINDOW: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Recent {
+    samples: VecDeque<(Instant, u64, u64)>,
+}
+
+impl Recent {
+    pub fn push(&mut self, value: u64, count: u64) {
+        let now = Instant::now();
+        self.samples.push_back((now, value, count));
+        // Retain the event immediately before the window for its baseline.
+        while self.samples.len() > 2 && now.duration_since(self.samples[1].0) > WINDOW {
+            self.samples.pop_front();
+        }
+    }
+
+    pub fn age(&self) -> Option<f64> {
+        self.samples
+            .back()
+            .map(|(at, _, _)| at.elapsed().as_secs_f64())
+    }
+
+    pub fn rate(&self) -> Option<(f64, f64)> {
+        let now = Instant::now();
+        let &(first, value, count) = self.samples.front()?;
+        let &(_, last_value, last_count) = self.samples.back()?;
+        let wall = now.duration_since(first).as_secs_f64();
+        (wall >= 0.5).then(|| {
+            (
+                last_value.saturating_sub(value) as f64 / wall,
+                last_count.saturating_sub(count) as f64 / wall,
+            )
+        })
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Progress {
-    last: Option<(u64, u64, i64, Instant)>,
-    window: Option<(i64, Instant, u32)>,
-    speed: Option<(f64, f64)>,
+    last: Option<(u64, u64, i64)>,
+    recent: Recent,
+    count: u64,
 }
 
 impl Progress {
@@ -14,47 +53,37 @@ impl Progress {
         if pts_ns < 0 {
             return;
         }
-        let now = Instant::now();
-        if let Some((old_source, old_sequence, old_pts, at)) = self.last {
-            if source == old_source && sequence == old_sequence && pts_ns == old_pts {
+        if let Some((old_source, old_sequence, old_pts)) = self.last {
+            if source == old_source && (sequence == old_sequence || pts_ns == old_pts) {
                 return;
             }
-            if source != old_source
-                || pts_ns < old_pts
-                || pts_ns - old_pts > 5_000_000_000
-                || now.duration_since(at) > Duration::from_secs(2)
-            {
-                self.window = None;
-                self.speed = None;
+            if source != old_source || pts_ns < old_pts || pts_ns - old_pts > 5_000_000_000 {
+                self.recent = Recent::default();
+                self.count = 0;
             }
+        } else {
+            eprintln!(
+                "hud: guest-delivered movie progress source={source:#x}; distinct pictures copied to guest memory, not rendered-image cadence"
+            );
         }
-        self.last = Some((source, sequence, pts_ns, now));
-        let (first_pts, first_at, count) = self.window.get_or_insert((pts_ns, now, 0));
-        *count += 1;
-        let elapsed = now.duration_since(*first_at).as_secs_f64();
-        if elapsed >= 0.5 {
-            let progress = pts_ns - *first_pts;
-            if progress > 0 && self.speed.is_none() {
-                eprintln!(
-                    "hud: guest-delivered movie progress source={source:#x} pts_delta_ns={progress} wall_s={elapsed:.6} speed_percent={:.2} picture_fps={:.3}; distinct decoded pictures copied to guest, not host presents",
-                    progress as f64 / 1e9 / elapsed * 100.0,
-                    (*count - 1) as f64 / elapsed
-                );
-            }
-            // Repeated/missing timestamps do not establish a simulation speed.
-            self.speed = (progress > 0).then(|| {
-                (
-                    progress as f64 / 1e9 / elapsed * 100.0,
-                    (*count - 1) as f64 / elapsed,
-                )
-            });
-            self.window = Some((pts_ns, now, 1));
-        }
+        self.last = Some((source, sequence, pts_ns));
+        self.count += 1;
+        self.recent.push(pts_ns as u64, self.count);
     }
 
-    pub fn current(&self) -> Option<(f64, f64)> {
-        self.last
-            .filter(|(_, _, _, at)| at.elapsed() < Duration::from_secs(2))
-            .and(self.speed)
+    pub fn line(&self) -> String {
+        let Some(age) = self.recent.age() else {
+            return "Movie delivery\tNot observed".into();
+        };
+        if age >= 2.0 {
+            return format!("Movie delivery\tStalled, PTS age {age:.1}s");
+        }
+        match self.recent.rate() {
+            Some((ns, fps)) => format!(
+                "Movie delivery\t{:.1}% / {fps:.1} fps, PTS age {age:.1}s",
+                ns / 1e7
+            ),
+            None => format!("Movie delivery\tMeasuring, PTS age {age:.1}s"),
+        }
     }
 }

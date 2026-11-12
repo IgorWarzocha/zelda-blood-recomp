@@ -6,6 +6,7 @@ mod controls;
 
 use controls::Held;
 use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cfg::Settings;
 use diag::perf::Timing;
@@ -31,12 +32,13 @@ pub struct Session {
     last_present_ns: u64,
     fsr_assets: PathBuf,
     notice: Option<String>,
+    last_heartbeat: Option<Instant>,
 }
 
 impl Session {
     pub fn new(settings: Settings, log_path: PathBuf, fsr_assets: PathBuf) -> Self {
         eprintln!(
-            "hud: FPS/frame = physically completed guest presents (not scanout or movie cadence); CPU = process share of all logical CPU capacity; RAM = process RSS; VRAM = driver device-local heap use/budget estimates, not residency; GPU frame = completed GPU timestamp span, not busy time; Movie speed/cadence = distinct guest-delivered picture PTS/wall progress; Prepared = installed known native pipelines, not total game coverage; unsupported/inactive counters omitted; F10 cycles full/off/fps"
+            "hud: on-screen HUD is a guest-present snapshot, frozen whenever guest presentation stops; live host-wall-clock progress/ages are emitted independently by the window thread as hud.live for the runner. Guest presents = physically completed guest presents, not scanout; Movie delivery = guest-memory PTS progress, not visible rendered cadence; rates include stalled wall time over a rolling 2s window; age >=2s means stalled. Last GPU span = completed timestamp span including queue idle, not GPU busy. CPU = process share of all logical CPUs; RAM = RSS; VRAM = driver heap use/budget; Pipelines = installed known pipelines, not coverage; F10 cycles full/off/fps"
         );
         let mode = settings
             .value("TOTK_PERF_OVERLAY")
@@ -54,6 +56,7 @@ impl Session {
             last_present_ns: 0,
             fsr_assets,
             notice: None,
+            last_heartbeat: None,
         }
     }
 
@@ -107,6 +110,19 @@ impl Session {
         if self.timing.overlay() == diag::perf::Overlay::Full {
             self.metrics.sample_system();
         }
+        if self
+            .last_heartbeat
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
+        {
+            self.last_heartbeat = Some(Instant::now());
+            if let Ok(wall) = SystemTime::now().duration_since(UNIX_EPOCH) {
+                eprintln!(
+                    "hud.live: unix_ms={} {}",
+                    wall.as_millis(),
+                    overlay::live(&self.rate, &self.metrics)
+                );
+            }
+        }
         let mut overlay = overlay::text(&self.timing, &self.rate, &self.metrics, self.frame);
         if let Some(notice) = &self.notice {
             if !overlay.is_empty() {
@@ -142,7 +158,7 @@ impl Session {
         if self.frame == 1 {
             eprintln!("player: first guest presentation completed");
         }
-        self.rate.push(now_ns);
+        self.rate.push();
         // Only these sources are instrumented. The log explicitly identifies
         // the other categories as unavailable, not as measured zero waits.
         let mut waits = [HostNanos::new(0); diag::perf::WAIT_KINDS];
