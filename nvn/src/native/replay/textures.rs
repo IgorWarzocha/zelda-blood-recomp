@@ -245,7 +245,7 @@ impl Executor {
             );
         }
         let id = self.textures[&serial].id;
-        self.textures.get_mut(&serial).unwrap().used_at = used_at;
+        self.touch_texture(serial, used_at);
         timing.advance("source-upload");
         if let Some(bytes) = bytes {
             self.upload_texture_storage(serial, id, desc, geometry, extent, info, astc, bytes)?;
@@ -404,9 +404,7 @@ impl Executor {
                 .insert(key, view_id);
             view_id
         };
-        if !self.operation_textures.contains(&serial) {
-            self.operation_textures.push(serial);
-        }
+        self.protect_texture(serial);
         self.trim_texture_cache(runtime)?;
         Ok((
             view_id,

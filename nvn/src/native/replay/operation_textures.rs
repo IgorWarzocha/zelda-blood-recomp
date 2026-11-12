@@ -1,0 +1,52 @@
+//! Insertion-ordered alias ownership with indexed residency protection.
+use super::Executor;
+use std::collections::HashSet;
+
+#[derive(Default)]
+pub(super) struct OperationTextures {
+    order: Vec<u64>,
+    members: HashSet<u64>,
+}
+
+impl OperationTextures {
+    pub(super) fn contains(&self, serial: &u64) -> bool {
+        self.members.contains(serial)
+    }
+
+    pub(super) fn snapshot(&self) -> Vec<u64> {
+        self.order.clone()
+    }
+}
+
+impl<'a> IntoIterator for &'a OperationTextures {
+    type Item = &'a u64;
+    type IntoIter = std::slice::Iter<'a, u64>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.order.iter()
+    }
+}
+
+impl Executor {
+    pub(super) fn protect_texture(&mut self, serial: u64) {
+        if self.operation_textures.members.insert(serial) {
+            self.operation_textures.order.push(serial);
+            self.texture_cache.inactive.remove(serial);
+        }
+    }
+
+    pub(super) fn clear_operation_textures(&mut self) {
+        self.operation_textures.members.clear();
+        for serial in self.operation_textures.order.drain(..) {
+            if let Some(texture) = self.textures.get(&serial) {
+                self.texture_cache.inactive.touch(serial, texture.used_at);
+            }
+        }
+    }
+
+    pub(super) fn touch_texture(&mut self, serial: u64, used_at: u64) {
+        self.textures.get_mut(&serial).unwrap().used_at = used_at;
+        if !self.operation_textures.contains(&serial) {
+            self.texture_cache.inactive.touch(serial, used_at);
+        }
+    }
+}

@@ -324,7 +324,7 @@ impl Executor {
         };
         // A previously prepared overlapping texture makes ownership ambiguous
         // within a single draw/dispatch (before either writer is reported).
-        for other in self.operation_textures.clone() {
+        for other in self.operation_textures.snapshot() {
             if other == serial {
                 continue;
             }

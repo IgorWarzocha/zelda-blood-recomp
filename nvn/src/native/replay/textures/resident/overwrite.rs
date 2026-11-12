@@ -276,9 +276,7 @@ impl Executor {
         // Normal cache trimming during view allocation cannot retire or detach
         // an owner whose exact mask this transaction is about to transfer.
         for owner in &owners {
-            if !self.operation_textures.contains(&owner.serial) {
-                self.operation_textures.push(owner.serial);
-            }
+            self.protect_texture(owner.serial);
         }
         Ok(Some(ClearOverwrite {
             serial,

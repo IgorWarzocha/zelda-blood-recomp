@@ -240,7 +240,7 @@ impl Executor {
             buffer_writebacks: Vec::new(),
             recorded_storage_faults: Vec::new(),
             storage_faults: Vec::new(),
-            operation_textures: Vec::new(),
+            operation_textures: Default::default(),
             source_observation: Default::default(),
             source_epoch: 0,
             cpu_materialization_required: false,

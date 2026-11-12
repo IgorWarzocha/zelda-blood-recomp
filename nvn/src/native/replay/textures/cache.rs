@@ -1,5 +1,6 @@
 //! Guest semantic references do not require permanent native image residency.
 use super::*;
+mod index;
 
 const CANONICAL_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 const PROCESS_HEADROOM: u64 = 3 * 1024 * 1024 * 1024;
@@ -9,6 +10,7 @@ const RESIDENT_GROWTH: u64 = 256 * 1024 * 1024;
 
 #[derive(Default)]
 pub(in crate::native::replay) struct TextureCache {
+    pub(in crate::native::replay) inactive: index::Index,
     pub(in crate::native::replay::textures) upload: super::upload::workspace::Workspace,
     pub(in crate::native::replay) clock: u64,
     pub(in crate::native::replay) gpu_bytes: u64,
@@ -176,17 +178,12 @@ impl Executor {
                 .saturating_sub(CANONICAL_HYSTERESIS)
                 .max(MIN_CANONICAL_BUDGET);
             while self.texture_cache.canonical_bytes > target {
-                let candidate = self
-                    .textures
-                    .iter()
-                    .filter(|(serial, t)| {
-                        !self.operation_textures.contains(serial)
-                            && t.canonical_bytes != 0
-                            && !t.progress.pending()
-                            && t.resident.as_ref().is_none_or(|r| !r.unsnapshotted)
-                    })
-                    .min_by_key(|(_, t)| t.used_at)
-                    .map(|(&serial, _)| serial);
+                let candidate = self.texture_cache.inactive.oldest().find(|serial| {
+                    let t = &self.textures[serial];
+                    t.canonical_bytes != 0
+                        && !t.progress.pending()
+                        && t.resident.as_ref().is_none_or(|r| !r.unsnapshotted)
+                });
                 let Some(serial) = candidate else {
                     // Dirty, pending and current-operation baselines are live
                     // coherency state, not evictable copies. Report the actual
@@ -230,19 +227,19 @@ impl Executor {
         let gpu_pressure = self.texture_cache.gpu_bytes > budget;
         while gpu_pressure && self.texture_cache.gpu_bytes > gpu_target {
             let candidates = || {
-                self.textures
-                    .iter()
-                    .filter(|(serial, _)| !self.operation_textures.contains(serial))
+                self.texture_cache
+                    .inactive
+                    .oldest()
+                    .map(|serial| (serial, &self.textures[&serial]))
             };
             let clean = candidates()
-                .filter(|(_, t)| {
+                .find(|(_, t)| {
                     !t.progress.pending()
                         && t.resident
                             .as_ref()
                             .is_none_or(|r| r.dirty.is_empty() || !r.unsnapshotted)
                 })
-                .min_by_key(|(_, t)| t.used_at)
-                .map(|(&serial, _)| serial);
+                .map(|(serial, _)| serial);
             if let Some(serial) = clean {
                 // Canonical bytes are already physically published. Future
                 // uses reconstruct from the current guest backing, not stale
@@ -263,9 +260,8 @@ impl Executor {
                 continue;
             }
             if let Some(serial) = candidates()
-                .filter(|(_, t)| !t.progress.pending())
-                .min_by_key(|(_, t)| t.used_at)
-                .map(|(&serial, _)| serial)
+                .find(|(_, t)| !t.progress.pending())
+                .map(|(serial, _)| serial)
             {
                 // Dirty bytes cannot be discarded to make a budget look met.
                 // This real retirement consumer uses the ordinary canonical

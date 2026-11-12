@@ -94,6 +94,7 @@ impl Executor {
         runtime.track_resident_texture(serial, dirty.then_some(*backing))?;
         runtime.track_resident_texture(owner, None)?;
         let mut texture = self.textures.remove(&owner).ok_or(Error::Object(owner))?;
+        self.texture_cache.inactive.remove(owner);
         let resident = texture.resident.as_mut().ok_or(Error::Argument)?;
         resident.backing = *backing;
         resident._dirty_lease = lease;
@@ -107,7 +108,9 @@ impl Executor {
         // The proof names the former pool wrapper. Dirty native bytes remain
         // resident; a later clean CPU source consumer obtains a fresh proof.
         texture.source = None;
+        let used_at = texture.used_at;
         self.textures.insert(serial, texture);
+        self.touch_texture(serial, used_at);
         self.texture_residents.remove(&owner);
         self.texture_residents.insert(serial);
         static ADOPTIONS: AtomicU64 = AtomicU64::new(0);

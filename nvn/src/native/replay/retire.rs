@@ -18,6 +18,7 @@ impl Executor {
                 .map_err(Error::Renderer)?;
         }
         let Some(texture) = self.textures.get(&serial) else {
+            self.texture_cache.inactive.remove(serial);
             return Ok(());
         };
         let id = texture.id;
@@ -29,6 +30,7 @@ impl Executor {
                 .map_err(Error::Renderer)?;
         }
         self.gpu.destroy_texture(id).map_err(Error::Renderer)?;
+        self.texture_cache.inactive.remove(serial);
         self.textures.remove(&serial);
         self.texture_cache.gpu_bytes -= gpu_bytes;
         self.texture_cache.canonical_bytes -= canonical_bytes;

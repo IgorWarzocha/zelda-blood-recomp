@@ -147,14 +147,9 @@ impl Executor {
         // Admission knows every candidate before residency begins. Protect the
         // whole stage plan now: incrementally protecting resolved views lets
         // the LRU evict candidates this same operation has not reached yet.
-        let mut protected: std::collections::HashSet<_> =
-            self.operation_textures.iter().copied().collect();
         for (_, attached) in plan.entries.iter().flatten() {
             if let Some(attached) = attached {
-                let serial = attached.serial.value();
-                if protected.insert(serial) {
-                    self.operation_textures.push(serial);
-                }
+                self.protect_texture(attached.serial.value());
             }
         }
         Ok(plan)

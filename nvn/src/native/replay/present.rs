@@ -24,7 +24,7 @@ impl Executor {
         self.producer_native_sources.clear();
         self.producer_native_pipeline = None;
         self.begin_source_observation(runtime);
-        self.operation_textures.clear();
+        self.clear_operation_textures();
         match self.texture_view(runtime, texture, false) {
             Ok(_) => Ok(None),
             Err(error) => match error.replay_dependency() {

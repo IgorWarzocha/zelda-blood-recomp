@@ -18,6 +18,7 @@ mod graphics_source;
 mod images;
 mod indirect;
 pub(in crate::native) mod native_shader;
+mod operation_textures;
 pub(super) mod phase_profile;
 pub(in crate::native) mod pools;
 mod preflight;
@@ -116,7 +117,7 @@ pub(super) struct Executor {
     buffer_writebacks: Vec<pools::BufferWriteback>,
     recorded_storage_faults: Vec<storage_fault::Recorded>,
     storage_faults: Vec<storage_fault::Submitted>,
-    operation_textures: Vec<u64>,
+    operation_textures: operation_textures::OperationTextures,
     source_observation: ::memory::CpuWriteObservation,
     source_epoch: u64,
     cpu_materialization_required: bool,
@@ -169,7 +170,7 @@ impl Executor {
     }
 
     fn command(&mut self, runtime: &Runtime, command: &Body) -> Result<(), Error> {
-        self.operation_textures.clear();
+        self.clear_operation_textures();
         if matches!(
             command,
             Body::Barrier(_)
