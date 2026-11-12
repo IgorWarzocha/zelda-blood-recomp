@@ -1,14 +1,22 @@
-//! Offline transformation of a captured glyph VS with the runtime instrumenter.
+//! Offline transformation of captured glyph stages with the runtime instrumenters.
 use nvn::native::Error;
 use std::{io::Write, path::Path};
 
+#[path = "../native/replay/graphics/native/capture_spirv.rs"]
+mod capture_spirv;
+#[path = "../native/replay/graphics/native/fragment_capture.rs"]
+mod fragment_capture;
 #[path = "../native/replay/graphics/native/output_capture.rs"]
 mod output_capture;
 
 fn run() -> Result<(), String> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let fragment = args.first().is_some_and(|arg| arg == "--fragment");
+    if fragment {
+        args.remove(0);
+    }
     if args.len() != 3 {
-        return Err("usage: capture-vertex-output INPUT.spv OUTPUT.spv BDA_HEX\nOffline only: BDA is embedded, never dereferenced; no invocation data is generated.".into());
+        return Err("usage: capture-vertex-output [--fragment] INPUT.spv OUTPUT.spv BDA_HEX\nOffline only: BDA is this stage's private region, embedded but never dereferenced; no invocation data is generated.".into());
     }
     let address = args[2].to_str().ok_or("BDA must be UTF-8 hexadecimal")?;
     let address = u64::from_str_radix(address.trim_start_matches("0x"), 16)
@@ -21,8 +29,12 @@ fn run() -> Result<(), String> {
         .chunks_exact(4)
         .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
         .collect();
-    let patched = output_capture::instrument(&words, address)
-        .map_err(|error| format!("instrumentation: {error:?}"))?;
+    let patched = if fragment {
+        fragment_capture::instrument(&words, address)
+    } else {
+        output_capture::instrument(&words, address)
+    }
+    .map_err(|error| format!("instrumentation: {error:?}"))?;
     let mut output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -34,13 +46,11 @@ fn run() -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     output.sync_all().map_err(|error| error.to_string())?;
+    let stage = if fragment { "FS" } else { "VS" };
     println!(
-        "captured VS transformed: original_words={} patched_words={} embedded_bda={address:#x} capacity_vertices={} capacity_instances={} capture_bytes={}; offline artifact only, no GPU execution or invocation evidence",
+        "captured {stage} transformed: original_words={} patched_words={} embedded_bda={address:#x}; offline artifact only, no GPU execution or invocation evidence",
         words.len(),
-        patched.len(),
-        output_capture::VERTICES,
-        output_capture::INSTANCE_CAPACITY,
-        output_capture::BUFFER_BYTES
+        patched.len()
     );
     Ok(())
 }

@@ -1,7 +1,13 @@
 //! Exact native source specialisations share the real fixed-function recipe.
 use super::*;
+#[path = "capture_spirv.rs"]
+mod capture_spirv;
+#[path = "fragment_capture.rs"]
+mod fragment_capture;
 #[path = "output_capture.rs"]
 mod output_capture;
+
+type CapturedModules = (Arc<[u32]>, Arc<[u32]>);
 
 pub(super) fn glyph_capture_selected(stages: &[Prepared]) -> bool {
     const VERTEX: [u8; 32] = [
@@ -41,10 +47,10 @@ impl Executor {
         mesh: bool,
         samples: u32,
         capture_address: Option<u64>,
-    ) -> Result<(u64, Option<g::NativeGraphicsState>, Option<Arc<[u32]>>), Error> {
+    ) -> Result<(u64, Option<g::NativeGraphicsState>, Option<CapturedModules>), Error> {
         if capture_address.is_some() && (mesh || !glyph_capture_selected(stages)) {
             return Err(Error::FrameDump(
-                "vertex output capture requires the exact glyph vertex/fragment pair".into(),
+                "shader output capture requires the exact glyph vertex/fragment pair".into(),
             ));
         }
         let dynamic = self.gpu.native_dynamic_graphics_supported();
@@ -69,7 +75,7 @@ impl Executor {
         };
         let caps = self.gpu.native_capabilities();
         let flags = recipe.flags;
-        let options = vk::NativePipelineOptions {
+        let mut options = vk::NativePipelineOptions {
             rasterization_samples: samples,
             subgroup32: caps.subgroup32_stages & flags,
             patch_control_points: if flags.intersects(
@@ -80,8 +86,9 @@ impl Executor {
             } else {
                 0
             },
+            ..Default::default()
         };
-        let key = key::graphics(
+        let base = key::graphics(
             state,
             primitive,
             recipe,
@@ -93,28 +100,44 @@ impl Executor {
             masks,
             shading,
             mesh,
-            options,
+            &options,
             native_shader::pipeline::Device::new(caps, dynamic, self.gpu.supports_provoking_last()),
             self.depth_minus_w,
         );
+        let state_specialization: Arc<[_]> = stages
+            .iter()
+            .map(|stage| stage.state_specialization.clone())
+            .collect();
+        options.specialization = self
+            .native_pipelines
+            .specialize(&base, state_specialization)?;
+        let key = base.with_specialization(options.specialization.clone());
         if capture_address.is_none() {
             if let Some(&id) = self.native_pipelines.get(&key) {
                 return Ok((id, draw_state, None));
             }
         }
         let id = self.id()?;
-        let mut captured_spirv = None;
+        let mut captured_vertex = None;
+        let mut captured_fragment = None;
         let code = stages
             .iter()
             .map(|stage| {
-                let spirv = if let Some(address) =
-                    capture_address.filter(|_| stage.artifact.stage == n::Stage::Vertex)
-                {
-                    let words = output_capture::instrument(&stage.artifact.spirv, address)?;
-                    captured_spirv = Some(Arc::<[u32]>::from(words.clone()));
-                    words
-                } else {
-                    stage.artifact.spirv.clone()
+                let spirv = match (capture_address, stage.artifact.stage) {
+                    (Some(address), n::Stage::Vertex) => {
+                        let words = output_capture::instrument(&stage.artifact.spirv, address)?;
+                        captured_vertex = Some(Arc::<[u32]>::from(words.clone()));
+                        words
+                    }
+                    (Some(address), n::Stage::Fragment) => {
+                        let address = address
+                            .checked_add(output_capture::BUFFER_BYTES)
+                            .ok_or(Error::Argument)?;
+                        let words = fragment_capture::instrument(&stage.artifact.spirv, address)?;
+                        captured_fragment = Some(Arc::<[u32]>::from(words.clone()));
+                        words
+                    }
+                    _ => stage.artifact.spirv.clone(),
                 };
                 Ok(g::PreparationShaderStage {
                     stage: native_shader::flags(stage.artifact.stage),
@@ -153,14 +176,22 @@ impl Executor {
             self.native_pipelines.insert(key, id);
         } else {
             eprintln!(
-                "nvn: private glyph vertex-output pipeline id={id} address={capture_address:?}; no normal artifact/cache identity changed"
+                "nvn: private glyph shader-output pipeline id={id} address={capture_address:?}; no normal artifact/cache identity changed"
             );
         }
         self.native_pipeline_counts[1] += 1;
         eprintln!(
             "nvn: original Ampere graphics pipeline ready id={id} stages={flags:?} mesh={mesh}; not gameplay acceptance"
         );
-        Ok((id, draw_state, captured_spirv))
+        let captured = if capture_address.is_some() {
+            Some((
+                captured_vertex.ok_or(Error::Argument)?,
+                captured_fragment.ok_or(Error::Argument)?,
+            ))
+        } else {
+            None
+        };
+        Ok((id, draw_state, captured))
     }
 }
 
