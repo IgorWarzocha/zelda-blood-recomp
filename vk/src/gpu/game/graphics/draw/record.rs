@@ -65,8 +65,38 @@ impl GameRenderer {
         feedback: &[u64],
         native: Option<&super::super::super::native::Invocation<'_>>,
     ) -> Result<(), Error> {
-        let command = self.begin_graphics()?;
+        let samples = self.graphics.pipelines[&packet.pipeline].samples;
+        let scope = if feedback.is_empty() {
+            super::super::super::rendering_scope::Scope::new(
+                packet.area,
+                colors,
+                depth,
+                stencil,
+                shading_rate.map(|rate| (rate.view, rate.texel)),
+                samples,
+                packet
+                    .colors
+                    .iter()
+                    .filter_map(|c| c.view)
+                    .chain(packet.depth.iter().map(|d| d.view))
+                    .map(|view| self.graphics.dependency_image(view))
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        let loads = colors.iter().chain(depth).chain(stencil).all(|a| {
+            a.image_view == vk::ImageView::null() || a.load_op == vk::AttachmentLoadOp::LOAD
+        });
+        self.prepare_rendering_scope(scope.as_ref(), loads);
+        let command = self.draw_recording_command()?;
         self.counter_prepare(command)?;
+        let profile = self.profile_draw_prepare(
+            command,
+            packet,
+            mesh,
+            self.graphics.pipelines[&packet.pipeline].handle,
+        )?;
         let mut accesses = self.descriptor_accesses(
             &self.graphics.pipelines[&packet.pipeline].bindings,
             packet.buffers,
@@ -239,7 +269,6 @@ impl GameRenderer {
         }
         let (pipeline, layout) = (pipeline.handle, pipeline.layout);
         let stages = self.graphics.pipelines[&packet.pipeline].stages;
-        let samples = self.graphics.pipelines[&packet.pipeline].samples;
         let device = self.logical.device.clone();
         // Zero attachments is a native dynamic-rendering pass, not a reason
         // to skip rasterization: shaders may write storage buffers/images.
@@ -264,30 +293,17 @@ impl GameRenderer {
         }
         if let Some(heap) = heap {
             let native = self.logical.native_graphics.as_ref().ok_or(Error::Phase)?;
-            let barrier = vk::MemoryBarrier2::default()
-                .src_stage_mask(vk::PipelineStageFlags2::HOST)
-                .src_access_mask(vk::AccessFlags2::HOST_WRITE)
-                .dst_stage_mask(vk::PipelineStageFlags2::ALL_GRAPHICS)
-                .dst_access_mask(
-                    crate::gpu::descriptor_heap::HEAP_READ
-                        | vk::AccessFlags2::SHADER_READ
-                        | vk::AccessFlags2::UNIFORM_READ,
-                );
             unsafe {
-                device.cmd_pipeline_barrier2(
-                    command,
-                    &vk::DependencyInfo::default().memory_barriers(&[barrier]),
-                );
                 heap.bind(&native.heap, command);
             }
         }
-        let profile = self.profile_draw_prepare(command, packet, mesh, pipeline)?;
         if let Some(native) = native {
             self.push_native_roots(command, layout, stages, native.roots, heap.is_some())?;
         }
         self.transition_feedback(command, feedback, true);
+        let retained = scope.is_some();
+        self.begin_rendering_scope(command, &rendering, scope);
         unsafe {
-            device.cmd_begin_rendering(command, &rendering);
             self.counter_begin(command, true, mesh.is_some())?;
             device.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, pipeline);
             if let Some((raster, negative_one, rate)) = &raster {
@@ -366,7 +382,9 @@ impl GameRenderer {
             }
             self.profile_end(command, profile);
             self.counter_end(command, true, mesh.is_some())?;
-            device.cmd_end_rendering(command);
+            if !retained {
+                device.cmd_end_rendering(command);
+            }
         }
         self.transition_feedback(command, feedback, false);
         self.finish_graphics()?;

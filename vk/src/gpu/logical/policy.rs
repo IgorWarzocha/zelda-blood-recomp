@@ -20,6 +20,7 @@ pub(super) fn v12(
     cooperative_matrix: bool,
 ) -> vk::PhysicalDeviceVulkan12Features<'static> {
     vk::PhysicalDeviceVulkan12Features::default()
+        .host_query_reset(supported12.host_query_reset != 0)
         .sampler_mirror_clamp_to_edge(supported12.sampler_mirror_clamp_to_edge != 0)
         .runtime_descriptor_array(native_bindless)
         .shader_sampled_image_array_non_uniform_indexing(native_bindless)

@@ -11,6 +11,7 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) shader_stencil_export: bool,
     pub(in crate::gpu) maintenance5: bool,
     pub(in crate::gpu) pipeline_cache_control: bool,
+    pub(in crate::gpu) host_query_reset: bool,
     pub(in crate::gpu) texel_alignment: [u64; 2],
     pub(in crate::gpu) texel_single_alignment: [bool; 2],
     pub(in crate::gpu) buffer_int64_atomics: bool,

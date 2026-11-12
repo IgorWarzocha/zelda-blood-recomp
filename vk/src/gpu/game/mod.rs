@@ -7,6 +7,7 @@ mod buffer_transfer;
 mod memory_budget;
 mod open;
 mod recording;
+mod rendering_scope;
 mod snapshot;
 mod sparse;
 mod submission;

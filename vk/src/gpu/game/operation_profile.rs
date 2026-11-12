@@ -192,11 +192,6 @@ impl GameRenderer {
             eprintln!("vk.operation_profile create_query_pool failed={error:?}");
             Error::Memory
         })?;
-        unsafe {
-            self.logical
-                .device
-                .cmd_reset_query_pool(command, pool, 0, 2)
-        };
         profile.captured += 1;
         profile.last_bucket = Some(bucket);
         let sample = profile.captured;
@@ -205,6 +200,16 @@ impl GameRenderer {
         let record_elapsed_ns = origin.elapsed().as_nanos();
         let record_instant = Instant::now();
         let record_wall_ns = wall_ns();
+        if self.logical.host_query_reset {
+            unsafe { self.logical.device.reset_query_pool(pool, 0, 2) };
+        } else {
+            self.end_rendering_scope();
+            unsafe {
+                self.logical
+                    .device
+                    .cmd_reset_query_pool(command, pool, 0, 2)
+            };
+        }
         let label = label();
         // The batch release survives submission and is retired by the existing
         // completion path. Teardown may discard an unsubmitted recording; in

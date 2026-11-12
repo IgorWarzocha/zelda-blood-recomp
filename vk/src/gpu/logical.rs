@@ -422,6 +422,10 @@ impl Logical {
         };
         let pipeline_capture = capture_request
             .map(|request| super::pipeline_capture::Capture::new(request, loaded, &device));
+        eprintln!(
+            "vk: host query reset={} (unsupported devices end rendering before GPU query resets)",
+            supported12.host_query_reset != 0
+        );
         Ok(Self {
             limits: adapter.limits,
             core_features: supported,
@@ -433,6 +437,7 @@ impl Logical {
             shader_stencil_export,
             maintenance5: maintenance5_enabled,
             pipeline_cache_control: supported13.pipeline_creation_cache_control != 0,
+            host_query_reset: supported12.host_query_reset != 0,
             texel_alignment: [
                 texel_alignment.uniform_texel_buffer_offset_alignment_bytes,
                 texel_alignment.storage_texel_buffer_offset_alignment_bytes,

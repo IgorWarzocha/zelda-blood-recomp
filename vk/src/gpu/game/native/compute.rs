@@ -189,18 +189,7 @@ impl GameRenderer {
             self.order_accesses(command, accesses);
             if let Some(heap) = &heap {
                 let native = self.logical.native_graphics.as_ref().ok_or(Error::Phase)?;
-                let publication = vk::MemoryBarrier2::default()
-                    .src_stage_mask(vk::PipelineStageFlags2::HOST)
-                    .src_access_mask(vk::AccessFlags2::HOST_WRITE)
-                    .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-                    .dst_access_mask(
-                        crate::gpu::descriptor_heap::HEAP_READ | vk::AccessFlags2::SHADER_READ,
-                    );
                 unsafe {
-                    self.logical.device.cmd_pipeline_barrier2(
-                        command,
-                        &vk::DependencyInfo::default().memory_barriers(&[publication]),
-                    );
                     heap.bind(&native.heap, command);
                 }
             }

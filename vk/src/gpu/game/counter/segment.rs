@@ -3,7 +3,7 @@ use crate::Error;
 use ash::vk;
 
 impl GameRenderer {
-    /// Call once outside rendering, before any draw/dispatch in this segment.
+    /// Pools are fresh or physically retired with immutable results captured.
     pub(in super::super) fn counter_prepare(
         &mut self,
         command: vk::CommandBuffer,
@@ -11,6 +11,9 @@ impl GameRenderer {
         self.initialize_counters()?;
         if self.counters.active_graphics.is_some() || self.counters.pending_graphics.is_some() {
             return Err(Error::Phase);
+        }
+        if !self.logical.host_query_reset {
+            self.end_rendering_scope();
         }
         for pool in [
             self.counters.occlusion,
@@ -21,9 +24,13 @@ impl GameRenderer {
         .flatten()
         {
             unsafe {
-                self.logical
-                    .device
-                    .cmd_reset_query_pool(command, pool, 0, 1)
+                if self.logical.host_query_reset {
+                    self.logical.device.reset_query_pool(pool, 0, 1);
+                } else {
+                    self.logical
+                        .device
+                        .cmd_reset_query_pool(command, pool, 0, 1);
+                }
             };
         }
         Ok(())

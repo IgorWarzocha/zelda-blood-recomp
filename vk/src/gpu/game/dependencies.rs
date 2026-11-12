@@ -53,7 +53,11 @@ impl Dependencies {
         self.0.remove(&resource);
     }
 
-    fn record(&mut self, accesses: Vec<Access>) -> Vec<vk::MemoryBarrier2<'static>> {
+    fn record(
+        &mut self,
+        accesses: Vec<Access>,
+        attachments: &[vk::Image],
+    ) -> Vec<vk::MemoryBarrier2<'static>> {
         // Merge aliases within this operation, not between its own stages.
         let mut operation = HashMap::<Resource, Access>::with_capacity(accesses.len());
         for access in accesses {
@@ -67,13 +71,25 @@ impl Dependencies {
         }
         let mut source = vk::PipelineStageFlags2::NONE;
         let mut destination = vk::PipelineStageFlags2::NONE;
+        let mut attachment_source = vk::PipelineStageFlags2::NONE;
+        let mut attachment_destination = vk::PipelineStageFlags2::NONE;
         for (resource, access) in operation {
             let state = self.0.entry(resource).or_default();
+            // Ordered attachment operations within ONE rendering instance need
+            // no external memory dependency. Shader aliases never qualify.
+            let framebuffer = vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+                | vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
+            let ordered_attachment = matches!(resource, Resource::Image(image) if attachments.contains(&image))
+                && framebuffer.contains(access.stage | state.writer | state.readers);
             if access.write {
                 let prior = state.writer | state.readers;
-                if !prior.is_empty() {
+                if !prior.is_empty() && !ordered_attachment {
                     source |= prior;
                     destination |= access.stage;
+                } else if !prior.is_empty() {
+                    attachment_source |= prior;
+                    attachment_destination |= access.stage;
                 }
                 *state = State {
                     writer: access.stage,
@@ -90,14 +106,15 @@ impl Dependencies {
                 state.readers |= access.stage;
             }
         }
-        let mut barriers = vec![
-            vk::MemoryBarrier2::default()
-                .src_stage_mask(vk::PipelineStageFlags2::HOST)
-                .src_access_mask(vk::AccessFlags2::HOST_WRITE)
-                .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE),
-        ];
+        // Queue submission performs the host-write memory-domain operation.
+        // All mapped snapshots are flushed/published before that submission;
+        // repeating HOST barriers at every resource use adds no visibility.
+        let mut barriers = Vec::new();
         if !source.is_empty() {
+            // A non-framebuffer hazard ends the instance. Include the
+            // attachment dependency too before re-entering rendering.
+            source |= attachment_source;
+            destination |= attachment_destination;
             barriers.push(
                 vk::MemoryBarrier2::default()
                     .src_stage_mask(source)
@@ -207,7 +224,17 @@ impl GameRenderer {
     }
 
     pub(super) fn order_accesses(&mut self, command: vk::CommandBuffer, accesses: Vec<Access>) {
-        let barriers = self.dependencies.record(accesses);
+        let attachments = self
+            .submissions
+            .recording
+            .as_ref()
+            .and_then(|batch| batch.rendering.as_ref())
+            .map_or(&[][..], |scope| scope.images.as_slice());
+        let barriers = self.dependencies.record(accesses, attachments);
+        if barriers.is_empty() {
+            return;
+        }
+        self.end_rendering_scope();
         unsafe {
             self.logical.device.cmd_pipeline_barrier2(
                 command,
