@@ -116,6 +116,8 @@ serves that goal; local correctness or benchmark wins are not game acceptance.
 - Sub-agents must inherit the parent model with Fast off. Do not request
   grok-4.7-high-fast or another Fast variant.
 - Delegate distinct implementation scopes in parallel, then let the batch finish.
+- If nothing changed, save one short checkpoint note and stop. Do not post
+  no-update messages to chat, Board or peers, or fan out duplicate status reports.
 - Owners use persistent read-only explorers for independent investigations while
   retaining implementation ownership. Keep codebase exploration separate from
   vendor/C/reference exploration; reuse those agents for related follow-ups rather
