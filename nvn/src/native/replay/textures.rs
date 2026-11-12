@@ -10,6 +10,7 @@ use description::{components, shape, texture_error};
 mod readback;
 pub(in crate::native) use readback::{ImageWriteback, RecordedImageWriteback};
 mod resident;
+pub(super) use resident::{ClearPreparation, observe_command_clear};
 mod source;
 pub(in crate::native) mod traffic;
 mod upload;
@@ -63,7 +64,7 @@ impl Executor {
         self.resolve_texture_view_inner(runtime, attached, storage, attachment, false)
     }
 
-    pub(in crate::native::replay::textures) fn clear_texture_view(
+    pub(in crate::native::replay) fn clear_texture_view(
         &mut self,
         runtime: &Runtime,
         attached: AttachedTexture,

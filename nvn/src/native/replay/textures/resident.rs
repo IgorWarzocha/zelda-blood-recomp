@@ -54,6 +54,8 @@ mod materialize;
 mod overwrite;
 mod ownership;
 mod volumes;
-pub(in crate::native::replay) use overwrite::ClearOverwrite;
+pub(in crate::native::replay) use overwrite::{
+    ClearOverwrite, ClearPreparation, observe_command_clear,
+};
 mod pool;
 mod runtime;

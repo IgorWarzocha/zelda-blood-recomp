@@ -21,7 +21,9 @@ impl Executor {
         Error,
     > {
         let attached = attachment_write(*attached);
-        let clear = self.prepare_clear_overwrite(runtime, attached, aspects)?;
+        let clear = self
+            .prepare_clear_overwrite(runtime, attached, aspects)?
+            .into_plan();
         let view = self.attachment_with_access(runtime, &attached, clear.is_some())?;
         Ok((view, clear))
     }

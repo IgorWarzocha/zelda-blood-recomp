@@ -2,6 +2,9 @@
 //! Plan before recording; transfer exact canonical ownership only after the
 //! real native clear has been recorded successfully.
 use super::*;
+mod decision;
+use decision::ClearFallback;
+pub(in crate::native::replay) use decision::{ClearPreparation, observe_command_clear};
 
 struct PriorOwner {
     serial: u64,
@@ -16,9 +19,13 @@ pub(in crate::native::replay) struct ClearOverwrite {
     baseline: Vec<u8>,
     stamp: Option<::memory::CpuWriteStamp>,
     owners: Vec<PriorOwner>,
+    discarded_dirty_texels: u64,
 }
 
 impl ClearOverwrite {
+    pub(in crate::native::replay) fn command_impact(&self) -> (u64, usize) {
+        (self.discarded_dirty_texels, self.owners.len())
+    }
     /// This is still preparation: no prior GPU owner has been cut yet.
     pub(in crate::native::replay) fn validate(&mut self, runtime: &Runtime) -> Result<(), Error> {
         if let Some(stamp) = &self.stamp {
@@ -126,12 +133,12 @@ impl Executor {
         Ok(intersects(&live, &requested))
     }
 
-    pub(in crate::native::replay::textures) fn prepare_clear_overwrite(
+    pub(in crate::native::replay) fn prepare_clear_overwrite(
         &mut self,
         runtime: &Runtime,
         attached: AttachedTexture,
         aspects: v::ImageAspectFlags,
-    ) -> Result<Option<ClearOverwrite>, Error> {
+    ) -> Result<ClearPreparation, Error> {
         let serial = attached.serial.value();
         if self.audit.enabled()
             || self
@@ -142,7 +149,7 @@ impl Executor {
             // Explicit image auditing needs the old production readbacks too.
             static AUDIT: std::sync::Once = std::sync::Once::new();
             AUDIT.call_once(|| eprintln!("nvn: full-clear canonical consumer fallback while explicit GPU image auditing is active"));
-            return Ok(None);
+            return Ok(ClearPreparation::Fallback(ClearFallback::Audit));
         }
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let d = texture.desc;
@@ -175,7 +182,7 @@ impl Executor {
         {
             static SHAPE: std::sync::Once = std::sync::Once::new();
             SHAPE.call_once(|| eprintln!("nvn: full-clear ownership capability fallback: target={} levels={} layers={} aspects={aspects:?}/{all_aspects:?}; ordinary canonical consumer retained for partial/complex clears", d.target, d.level_count(), geometry.layers));
-            return Ok(None);
+            return Ok(ClearPreparation::Fallback(ClearFallback::Shape));
         }
         let spans = runtime.gpu_spans(texture.storage, geometry.size)?;
         for &span in &spans {
@@ -183,7 +190,7 @@ impl Executor {
         }
         runtime.counter_span_dependency(&spans)?;
         let [backing] = spans.as_slice() else {
-            return Ok(None);
+            return Ok(ClearPreparation::Fallback(ClearFallback::SplitBacking));
         };
         let backing = *backing;
         if self
@@ -194,6 +201,21 @@ impl Executor {
             return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
         }
         let selected = self.texture_coverage(serial, d, 0, 0, 0..1)?;
+        let mut discarded_dirty_texels = 0u64;
+        if let Some(resident) = self
+            .textures
+            .get(&serial)
+            .and_then(|t| t.resident.as_ref())
+            .filter(|r| r.unsnapshotted)
+        {
+            let writes = resident.pending_writes.clone();
+            let overwritten = resident.overwritten.clone();
+            let live = self.texture_write_coverage(runtime, serial, &writes)?;
+            discarded_dirty_texels += super::super::coverage::subtract_ranges(&live, &overwritten)
+                .iter()
+                .map(|r| (r.end - r.start) as u64)
+                .sum::<u64>();
+        }
         let candidates: Vec<_> = self
             .texture_residents
             .iter()
@@ -214,7 +236,7 @@ impl Executor {
             if self.operation_textures.contains(&owner) {
                 // Never reassign an image already prepared by this operation.
                 // Its ordinary alias/consumer checks retain that boundary.
-                return Ok(None);
+                return Ok(ClearPreparation::Fallback(ClearFallback::PreparedAlias));
             }
             let r = self.textures[&owner].resident.as_ref().unwrap();
             let cuts = project(&selected, backing, r.backing)?;
@@ -229,7 +251,7 @@ impl Executor {
                 // The diagnostic pair survives the generic audit record budget.
                 // Keep its genuine historical alias consumer so the immutable
                 // readback sink can observe it before this clear replaces it.
-                return Ok(None);
+                return Ok(ClearPreparation::Fallback(ClearFallback::AuditedAlias));
             }
             // Earlier completed subresources already have canonical bytes;
             // retain only currently unsnapshotted GPU results, not historical
@@ -237,15 +259,25 @@ impl Executor {
             let dirty = r.pending_writes.clone();
             let unsnapshotted = r.unsnapshotted;
             let mut overwritten = r.overwritten.clone();
+            let previous_cuts = overwritten.clone();
             overwritten.extend(cuts);
             overwritten = merge(overwritten);
             if overwritten.len() > 65536 {
                 static FRAGMENTED: std::sync::Once = std::sync::Once::new();
                 FRAGMENTED.call_once(|| eprintln!("nvn: full-clear ownership fragmentation fallback at 65536 exact ranges; canonical consumer retained, no widened overwrite mask"));
-                return Ok(None);
+                return Ok(ClearPreparation::Fallback(ClearFallback::Fragmented));
             }
             let live = self.texture_write_coverage(runtime, owner, &dirty)?;
             let remaining = super::super::coverage::subtract_ranges(&live, &overwritten);
+            if unsnapshotted {
+                let before = super::super::coverage::subtract_ranges(&live, &previous_cuts);
+                discarded_dirty_texels +=
+                    before.iter().map(|r| (r.end - r.start) as u64).sum::<u64>()
+                        - remaining
+                            .iter()
+                            .map(|r| (r.end - r.start) as u64)
+                            .sum::<u64>();
+            }
             owners.push(PriorOwner {
                 serial: owner,
                 overwritten: (unsnapshotted && !remaining.is_empty()).then_some(overwritten),
@@ -267,7 +299,9 @@ impl Executor {
                 .map_err(|_| Error::Argument)?
                 .cpu_write_stamp(::memory::GuestAddr::new(address), backing.size)
                 .map_err(|_| Error::Argument)?;
-            let Some(stamp) = stamp else { return Ok(None) };
+            let Some(stamp) = stamp else {
+                return Ok(ClearPreparation::Fallback(ClearFallback::CpuObservation));
+            };
             Some(stamp)
         } else {
             None
@@ -281,7 +315,7 @@ impl Executor {
         for owner in &owners {
             self.protect_texture(owner.serial);
         }
-        Ok(Some(ClearOverwrite {
+        Ok(ClearPreparation::Ready(ClearOverwrite {
             serial,
             storage: texture.storage,
             backing,
@@ -289,6 +323,7 @@ impl Executor {
             baseline,
             stamp,
             owners,
+            discarded_dirty_texels,
         }))
     }
 
