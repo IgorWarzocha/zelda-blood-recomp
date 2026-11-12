@@ -8,40 +8,24 @@ pub(in crate::native::asynchronous) struct TransferInputs {
 }
 
 impl TransferInputs {
-    pub(super) fn record(
+    pub(super) fn set_stride(&mut self, index: usize, stride: u64) {
+        self.strides[index] = stride;
+    }
+    pub(super) fn copy_buffer_to_texture(
         &mut self,
         runtime: &Runtime,
-        command: &Body,
+        copy: &crate::record::CopyBufferToTexture,
         ranges: &mut Vec<Range>,
     ) -> Result<(), Error> {
-        match command {
-            Body::CopyStride(stride) => {
-                let invalid = || Error::Argument.context(format!(
-                    "queued transfer stride image={} stride={}; expected image 0..2 and nonnegative stride",
-                    stride.image, stride.stride,
-                ));
-                *self
-                    .strides
-                    .get_mut(stride.image as usize)
-                    .ok_or_else(invalid)? =
-                    u64::try_from(stride.stride).map_err(|_| invalid())?;
-            }
-            Body::CopyB2T(copy) => {
-                for (address, size) in runtime.texture_copy_buffer_ranges(
-                    copy.texture.value(),
-                    copy.view,
-                    copy.region,
-                    copy.source.value(),
-                    self.strides[0],
-                    self.strides[1],
-                ).map_err(|error| error.context(format!(
-                    "queued buffer-to-image source texture={} source={:#x} region={:?} view={:?} strides={:?}",
-                    copy.texture.value(), copy.source.value(), copy.region, copy.view, self.strides,
-                )))? {
-                    ranges.push(Range { address, size });
-                }
-            }
-            _ => (),
+        let source_ranges = runtime.texture_copy_buffer_ranges(
+            copy.texture.value(), copy.view, copy.region, copy.source.value(),
+            self.strides[0], self.strides[1],
+        ).map_err(|error| error.context(format!(
+            "queued buffer-to-image source texture={} source={:#x} region={:?} view={:?} strides={:?}",
+            copy.texture.value(), copy.source.value(), copy.region, copy.view, self.strides,
+        )))?;
+        for (address, size) in source_ranges {
+            ranges.push(Range { address, size });
         }
         Ok(())
     }

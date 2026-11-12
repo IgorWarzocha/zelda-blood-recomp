@@ -5,7 +5,9 @@
 //! replay. [`prepare`] chooses the bytes a submit replays. [`resolve`] reads
 //! deferred operands after producer fences are visible.
 
+mod actions;
 mod blocks;
+pub(crate) use actions::{PreparationAction, RootTarget};
 mod io;
 pub(crate) use blocks::Commands;
 mod lifetime;

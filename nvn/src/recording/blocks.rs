@@ -7,7 +7,7 @@ pub(super) struct Block {
     replay: Vec<usize>,
     waits: Vec<usize>,
     deferred: Vec<usize>,
-    capture: Vec<usize>,
+    actions: Vec<super::PreparationAction>,
     cpu_writes: Vec<usize>,
     leases: crate::texture_lifetime::Leases,
 }
@@ -20,7 +20,7 @@ impl Block {
             replay: Vec::new(),
             waits: Vec::new(),
             deferred: Vec::new(),
-            capture: Vec::new(),
+            actions: Vec::new(),
             cpu_writes: Vec::new(),
         };
         for (index, body) in block.records.iter().enumerate() {
@@ -46,26 +46,7 @@ impl Block {
             if matches!(body, Body::SignalEvent(_) | Body::ReportCounter(_)) {
                 block.cpu_writes.push(cursor);
             }
-            if matches!(
-                body,
-                Body::PushConst(_)
-                    | Body::BindProgram(_)
-                    | Body::BindUbo(_)
-                    | Body::BindSsbo(_)
-                    | Body::CopyStride(_)
-                    | Body::CopyB2T(_)
-                    | Body::BindVattr(_)
-                    | Body::BindVbuf(_)
-                    | Body::Draw(_)
-                    | Body::DrawIdx(_)
-                    | Body::DrawIdxInd(_)
-                    | Body::Dispatch(_)
-                    | Body::DispatchInd(_)
-                    | Body::DrawMesh(_)
-                    | Body::DrawMeshInd(_)
-            ) {
-                block.capture.push(cursor);
-            }
+            super::PreparationAction::compile(body, cursor, &mut block.actions);
         }
         block
     }
@@ -129,7 +110,7 @@ impl Commands {
     }
     pub(crate) fn stats(&self) -> (usize, usize, usize, usize) {
         let commands = self.len();
-        let capture = self.segments.iter().map(|s| s.block.capture.len()).sum();
+        let capture = self.segments.iter().map(|s| s.block.actions.len()).sum();
         (self.segments.len(), commands, capture, self.patches.len())
     }
     pub(crate) fn waits(&self) -> impl Iterator<Item = &Body> {
@@ -142,14 +123,10 @@ impl Commands {
             .iter()
             .flat_map(|s| s.block.deferred.iter().map(|&i| s.start + i))
     }
-    pub(crate) fn capture(&self) -> impl Iterator<Item = &Body> {
-        self.segments.iter().flat_map(move |s| {
-            s.block.capture.iter().map(move |&i| {
-                self.patches
-                    .get(&(s.start + i))
-                    .unwrap_or(&s.block.records[s.block.replay[i]])
-            })
-        })
+    pub(crate) fn actions(&self) -> impl Iterator<Item = (usize, &super::PreparationAction)> {
+        self.segments
+            .iter()
+            .flat_map(|s| s.block.actions.iter().map(move |a| (s.start, a)))
     }
     pub(crate) fn patch(&mut self, cursor: usize, body: Body) {
         Arc::make_mut(&mut self.patches).insert(cursor, body);

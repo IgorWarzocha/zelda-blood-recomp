@@ -69,12 +69,30 @@ impl<K: Eq + Hash + Clone + TrackedKey, V> Catalog<K, V> {
             .contains_key(key)
     }
     pub(super) fn insert(&mut self, key: K, value: V) {
+        self.insert_with_equivalence(key, value, |_, _| false);
+    }
+    /// Always publish the new immutable definition and provenance. Only an
+    /// equal immediate predecessor may retain the semantic point stamp;
+    /// removals and intervening unequal values remain observable mutations.
+    pub(super) fn insert_with_equivalence(
+        &mut self,
+        key: K,
+        value: V,
+        equivalent: impl FnOnce(&V, &V) -> bool,
+    ) -> bool {
         let mut definitions = self.0.write().expect("NVN definition catalog poisoned");
+        let unchanged = definitions
+            .entries
+            .get(&key)
+            .is_some_and(|old| equivalent(old, &value));
         definitions.changed();
-        let (domain, point) = key.location();
-        let generation = definitions.generation;
-        definitions.mutations.write(domain, point, generation);
+        if !unchanged {
+            let (domain, point) = key.location();
+            let generation = definitions.generation;
+            definitions.mutations.write(domain, point, generation);
+        }
         definitions.entries.insert(key, Arc::new(value));
+        unchanged
     }
     pub(super) fn remove(&mut self, key: &K) {
         let mut definitions = self.0.write().expect("NVN definition catalog poisoned");

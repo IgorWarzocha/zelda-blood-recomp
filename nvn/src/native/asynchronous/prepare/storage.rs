@@ -1,6 +1,6 @@
 //! A binding is not a consumer: overwritten/inactive slots can already be dead.
 use super::*;
-use crate::{native::replay::Range, record::BindProgram};
+use crate::native::replay::Range;
 
 fn stage_index(stage: shader::Stage) -> usize {
     match stage {
@@ -19,15 +19,12 @@ impl Runtime {
     pub(super) fn capture_program_binding(
         &self,
         programs: &mut [Option<u64>; 8],
-        binding: &BindProgram,
+        serial: u64,
+        stages: u8,
     ) -> Result<(), Error> {
-        if binding.stages < 0 || binding.stages & !0xff != 0 {
-            return Err(Error::Argument);
-        }
-        let serial = binding.program.value();
         let program = self.programs.get(&serial).ok_or(Error::Object(serial))?;
         for (index, slot) in programs.iter_mut().enumerate() {
-            if binding.stages & (1 << index) != 0 {
+            if stages & (1 << index) != 0 {
                 *slot = program
                     .stages
                     .iter()
@@ -40,19 +37,11 @@ impl Runtime {
 
     pub(super) fn capture_storage_consumers(
         &self,
-        command: &Body,
+        compute: bool,
         programs: &[Option<u64>; 8],
         bindings: &[[Range; 16]; 8],
         ranges: &mut Vec<Range>,
     ) -> Result<(), Error> {
-        let compute = match command {
-            Body::Dispatch(d) if d.x > 0 && d.y > 0 && d.z > 0 => true,
-            Body::DispatchInd(_) => true,
-            Body::Draw(d) if d.count > 0 => false,
-            Body::DrawIdx(d) if d.count > 0 => false,
-            Body::DrawIdxInd(_) | Body::DrawMesh(_) | Body::DrawMeshInd(_) => false,
-            _ => return Ok(()),
-        };
         for (index, serial) in programs.iter().enumerate() {
             if (index == 5) != compute {
                 continue;

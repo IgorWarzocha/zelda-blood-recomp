@@ -2,86 +2,50 @@
 use super::*;
 use crate::native::replay::Range;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(in crate::native::asynchronous) struct VertexInputs {
-    attributes: [u32; 16],
+    streams: Option<u16>,
     buffers: [Range; 16],
 }
-
-fn slots(first: i32, count: i32) -> Result<std::ops::Range<usize>, Error> {
-    let first = usize::try_from(first).map_err(|_| Error::Argument)?;
-    let end = first
-        .checked_add(usize::try_from(count).map_err(|_| Error::Argument)?)
-        .filter(|&end| end <= 16)
-        .ok_or(Error::Argument)?;
-    Ok(first..end)
-}
-
-fn index_stride(kind: i32) -> Result<u64, Error> {
-    match kind {
-        0 => Ok(1),
-        1 => Ok(2),
-        2 => Ok(4),
-        _ => Err(Error::Argument),
+impl Default for VertexInputs {
+    fn default() -> Self {
+        Self {
+            streams: Some(0),
+            buffers: [Default::default(); 16],
+        }
     }
 }
 
 impl VertexInputs {
-    pub(super) fn record(&mut self, command: &Body, ranges: &mut Vec<Range>) -> Result<(), Error> {
-        match command {
-            Body::BindVattr(bind) => {
-                let selected = slots(bind.first, bind.count)?;
-                self.attributes.fill(0);
-                self.attributes[selected.clone()].copy_from_slice(&bind.state[..selected.len()]);
-                return Ok(());
-            }
-            Body::BindVbuf(bind) => {
-                let selected = slots(bind.first, bind.count)?;
-                for (slot, binding) in selected.zip(&bind.ranges) {
-                    self.buffers[slot] = Range {
-                        address: binding.address.value(),
-                        size: binding.size,
-                    };
-                }
-                return Ok(());
-            }
-            Body::Draw(draw) if draw.count > 0 => {}
-            Body::DrawIdx(draw) if draw.count > 0 => {
-                ranges.push(Range {
-                    address: draw.index_buffer.value(),
-                    size: u64::try_from(draw.count)
-                        .map_err(|_| Error::Argument)?
-                        .checked_mul(index_stride(draw.index_type)?)
-                        .ok_or(Error::Argument)?,
-                });
-            }
-            Body::DrawIdxInd(draw) => {
-                index_stride(draw.index_type)?;
-                // Counts stay GPU-owned. The typed capture boundary resolves
-                // this mapped tail or retains its exact mapping failure for
-                // the actual native index consumer, not unrelated streams.
-                ranges.push(Range {
-                    address: draw.index_buffer.value(),
-                    size: 0,
-                });
-            }
-            _ => return Ok(()),
+    pub(super) fn attributes(&mut self, streams: Option<u16>) {
+        // Invalid stream selection belongs to the first actual fetch, not bind.
+        self.streams = streams;
+    }
+    pub(super) fn buffers(
+        &mut self,
+        selected: std::ops::Range<usize>,
+        values: &[crate::record::BufferRange; 16],
+    ) {
+        for (slot, binding) in selected.zip(values) {
+            self.buffers[slot] = Range {
+                address: binding.address.value(),
+                size: binding.size,
+            };
         }
+    }
+    pub(super) fn capture(&self, ranges: &mut Vec<Range>) -> Result<(), Error> {
         // Attribute declarations may exceed the active shader's use mask.
         // Missing captures remain deferred alternatives, checked only if the
         // real translated vertex input uses that stream. Never read indices
         // on the CPU to guess a smaller vertex extent.
-        let mut streams = 0u16;
-        for attribute in self.attributes {
-            if attribute & 255 == 0 {
-                continue;
-            }
-            let stream = (attribute >> 27) as usize;
-            let range = *self.buffers.get(stream).ok_or(Error::Argument)?;
-            if streams & (1 << stream) == 0 && range.address != 0 {
+        let mut streams = self.streams.ok_or(Error::Argument)?;
+        while streams != 0 {
+            let stream = streams.trailing_zeros() as usize;
+            let range = self.buffers[stream];
+            if range.address != 0 {
                 ranges.push(range);
             }
-            streams |= 1 << stream;
+            streams &= streams - 1;
         }
         Ok(())
     }

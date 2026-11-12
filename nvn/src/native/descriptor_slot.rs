@@ -9,7 +9,7 @@ pub(super) struct Key {
     pub offset: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Value {
     Texture(AttachedTexture),
     Sampler([u8; 44]),
@@ -164,7 +164,7 @@ impl Runtime {
             )
             .map_err(|_| Error::Argument)?
             + 1;
-        self.descriptors.insert(
+        let unchanged = self.descriptors.insert_with_equivalence(
             key,
             Registration {
                 _texture_lease: self.texture_owners.lease(match value {
@@ -177,7 +177,20 @@ impl Runtime {
                 pool,
                 index,
             },
+            |old, new| old.value == new.value,
         );
+        // This is semantic definition reuse only. The new registration still
+        // owns its exact lease/provenance; mappings and actual bytes stay live.
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static REGISTRATIONS: AtomicU64 = AtomicU64::new(0);
+        static REPEATS: AtomicU64 = AtomicU64::new(0);
+        let repeats = REPEATS.fetch_add(u64::from(unchanged), Relaxed) + u64::from(unchanged);
+        let registrations = REGISTRATIONS.fetch_add(1, Relaxed) + 1;
+        if registrations.is_power_of_two() {
+            eprintln!(
+                "nvn: descriptor definition publications={registrations} equal_predecessors={repeats}; exact values compared under catalog lock, fresh registrations and deletion/change stamps retained"
+            );
+        }
         Ok(())
     }
     pub(super) fn texture_descriptor(

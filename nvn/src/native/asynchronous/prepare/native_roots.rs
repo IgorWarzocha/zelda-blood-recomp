@@ -16,32 +16,21 @@ impl Default for NativeRootInputs {
     }
 }
 impl NativeRootInputs {
-    pub(super) fn record(&mut self, command: &Body) -> Result<(), Error> {
-        let Body::PushConst(push) = command else {
-            return Ok(());
-        };
-        if push.offset < 0 || push.bytes < 0 || push.offset % 4 != 0 || push.bytes % 4 != 0 {
-            return Err(Error::Argument);
-        }
-        let Operand::Immediate(words) = &push.words else {
-            return Err(Error::Argument);
-        };
-        let table = usize::try_from(push.table).map_err(|_| Error::Argument)?;
-        let first = push.offset as usize / 4;
-        let count = push.bytes as usize / 4;
-        let stages: &[usize] = if push.compute {
+    pub(super) fn push(&mut self, target: crate::recording::RootTarget, words: &[u32; 64]) {
+        let crate::recording::RootTarget {
+            compute,
+            table,
+            first,
+            count,
+        } = target;
+        let stages: &[usize] = if compute {
             &[5]
         } else {
             &[0, 1, 2, 3, 4, 6, 7]
         };
         for &stage in stages {
-            self.roots[stage]
-                .get_mut(table)
-                .and_then(|root| root.get_mut(first..first + count))
-                .ok_or(Error::Argument)?
-                .copy_from_slice(words.get(..count).ok_or(Error::Argument)?);
+            self.roots[stage][table][first..first + count].copy_from_slice(&words[..count]);
         }
-        Ok(())
     }
 }
 
@@ -49,7 +38,7 @@ impl Runtime {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn capture_native_roots(
         &self,
-        command: &Body,
+        stages: &[usize],
         programs: &[Option<u64>; 8],
         uniforms: &[[Range; 18]; 8],
         storage: &[[Range; 16]; 8],
@@ -57,12 +46,6 @@ impl Runtime {
         captured: &mut Vec<NativeRoot>,
         ranges: &mut Vec<Range>,
     ) -> Result<(), Error> {
-        let stages: &[usize] = match command {
-            Body::Dispatch(_) | Body::DispatchInd(_) => &[5],
-            Body::Draw(_) | Body::DrawIdx(_) | Body::DrawIdxInd(_) => &[0, 1, 2, 3, 4],
-            Body::DrawMesh(_) | Body::DrawMeshInd(_) => &[1, 6, 7],
-            _ => return Ok(()),
-        };
         for &stage in stages {
             let Some(serial) = programs[stage] else {
                 continue;

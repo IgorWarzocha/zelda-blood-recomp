@@ -3,6 +3,7 @@ use super::*;
 use crate::record::Operand;
 mod indirect;
 mod native_roots;
+mod state;
 mod storage;
 pub(super) use native_roots::NativeRootInputs;
 mod transfers;
@@ -142,104 +143,7 @@ impl Runtime {
             .ok_or(Error::Argument)?;
         let access = p.access.take().ok_or(Error::Argument)?;
         access.run(|| self.read_prepared_operands(&mut p.commands))??;
-        let mut bindings = self
-            .asynchronous
-            .bindings
-            .get(&p.queue)
-            .copied()
-            .unwrap_or([[Default::default(); 18]; 8]);
-        let mut ranges: Vec<_> = bindings.iter().flatten().copied().collect();
-        let mut storage = self
-            .asynchronous
-            .storage_bindings
-            .get(&p.queue)
-            .copied()
-            .unwrap_or([[Default::default(); 16]; 8]);
-        let mut programs = self
-            .asynchronous
-            .program_bindings
-            .get(&p.queue)
-            .copied()
-            .unwrap_or([None; 8]);
-        let mut storage_ranges = Vec::new();
-        let mut fixed_ranges = Vec::new();
-        let mut transfer_inputs = self
-            .asynchronous
-            .transfer_inputs
-            .get(&p.queue)
-            .cloned()
-            .unwrap_or_default();
-        let mut vertex_inputs = self
-            .asynchronous
-            .vertex_inputs
-            .get(&p.queue)
-            .cloned()
-            .unwrap_or_default();
-        let mut native_inputs = self
-            .asynchronous
-            .native_roots
-            .get(&p.queue)
-            .cloned()
-            .unwrap_or_default();
-        let mut native_roots = Vec::new();
-        for c in p.commands.capture() {
-            indirect::capture(c, &mut fixed_ranges)?;
-            transfer_inputs.record(self, c, &mut fixed_ranges)?;
-            native_inputs.record(c)?;
-            vertex_inputs.record(c, &mut fixed_ranges)?;
-            if let Body::BindProgram(binding) = c {
-                self.capture_program_binding(&mut programs, binding)?;
-            }
-            if let Body::BindUbo(b) | Body::BindSsbo(b) = c {
-                let stage = usize::try_from(b.stage)
-                    .ok()
-                    .filter(|&n| n < 8)
-                    .ok_or(Error::Argument)?;
-                let is_storage = matches!(c, Body::BindSsbo(_));
-                let slot = usize::try_from(b.index)
-                    .ok()
-                    .filter(|&n| n < if is_storage { 16 } else { 18 })
-                    .ok_or(Error::Argument)?;
-                let range = super::super::replay::Range {
-                    address: b.address.value(),
-                    size: b.size,
-                };
-                if is_storage {
-                    storage[stage][slot] = range;
-                } else {
-                    bindings[stage][slot] = range;
-                    ranges.push(range);
-                }
-            }
-            self.capture_storage_consumers(c, &programs, &storage, &mut storage_ranges)?;
-            self.capture_native_roots(
-                c,
-                &programs,
-                &bindings,
-                &storage,
-                &native_inputs,
-                &mut native_roots,
-                &mut storage_ranges,
-            )?;
-        }
-        storage_ranges.sort_unstable_by_key(|r| (r.address, r.size));
-        storage_ranges.dedup_by_key(|r| (r.address, r.size));
-        fixed_ranges.sort_unstable_by_key(|r| (r.address, r.size));
-        fixed_ranges.dedup_by_key(|r| (r.address, r.size));
-        let mut packet = self.capture_uniforms(ranges, storage_ranges, fixed_ranges)?;
-        packet.native_roots = native_roots;
-        self.asynchronous
-            .native_roots
-            .insert(p.queue, native_inputs);
-        self.asynchronous.bindings.insert(p.queue, bindings);
-        self.asynchronous.storage_bindings.insert(p.queue, storage);
-        self.asynchronous.program_bindings.insert(p.queue, programs);
-        self.asynchronous
-            .vertex_inputs
-            .insert(p.queue, vertex_inputs);
-        self.asynchronous
-            .transfer_inputs
-            .insert(p.queue, transfer_inputs);
+        let packet = self.capture_prepared_inputs(p.queue, &p.commands)?;
         let sequence = self.recordings.issue_owned();
         self.issue(
             p.queue,
