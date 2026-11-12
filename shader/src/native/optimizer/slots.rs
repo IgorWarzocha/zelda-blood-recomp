@@ -6,6 +6,10 @@ pub(super) const ACTIVE: usize = 8;
 static RUNNING: Mutex<usize> = Mutex::new(0);
 static AVAILABLE: Condvar = Condvar::new();
 
+pub(super) fn active() -> usize {
+    *RUNNING.lock().expect("optimizer scheduling lock poisoned")
+}
+
 pub(super) struct Slot;
 
 impl Slot {

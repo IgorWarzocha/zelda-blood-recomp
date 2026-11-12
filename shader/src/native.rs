@@ -17,6 +17,17 @@ mod artifact_store;
 mod optimizer;
 mod persistence;
 
+#[derive(Clone, Copy, Debug)]
+pub struct OptimizerProgress {
+    pub active: usize,
+    pub completed: u64,
+    pub cache_hits: u64,
+}
+
+pub fn optimizer_progress() -> OptimizerProgress {
+    optimizer::progress()
+}
+
 #[derive(Clone, Debug)]
 pub struct Source {
     control: Arc<[u8]>,
@@ -190,13 +201,25 @@ impl Compiler {
         specialization: &Specialization,
     ) -> Result<Arc<Artifact>, CompileFailure> {
         let optimize = optimizer::enabled()?;
-        let key = artifact_store::key(source, specialization, optimize);
-        if let Some(artifact) = self.artifacts.get(&key) {
-            return Ok(Arc::clone(artifact));
-        }
-        if let Some(root) = &self.directory {
+        let normal_key = artifact_store::key(source, specialization, optimize);
+        let large_key = optimizer::policy::cache_key(&normal_key);
+        let keys = if optimize {
+            vec![large_key, normal_key]
+        } else {
+            vec![normal_key]
+        };
+        for key in keys {
+            if let Some(artifact) = self.artifacts.get(&key) {
+                return Ok(Arc::clone(artifact));
+            }
+            let Some(root) = &self.directory else {
+                continue;
+            };
             match artifact_store::load(root, &key, source) {
                 Ok(Some(artifact)) => {
+                    if optimize && key == normal_key && optimizer::policy::large_cfg(&artifact) {
+                        continue;
+                    }
                     if optimize {
                         optimizer::cache_hit();
                     }
@@ -218,8 +241,10 @@ impl Compiler {
                 .map(|task| (&*task.control, &*task.code)),
             specialization,
         )?;
+        let large_cfg = optimize && optimizer::policy::large_cfg(&artifact);
+        let key = if large_cfg { large_key } else { normal_key };
         if optimize {
-            optimizer::optimize(&mut artifact)?;
+            optimizer::optimize(&mut artifact, large_cfg)?;
         }
         let artifact = Arc::new(artifact);
         // Cache every optimized product to avoid repeating external passes.

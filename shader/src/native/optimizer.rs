@@ -1,5 +1,6 @@
 //! Reversible real-game trial of the maintained SPIRV-Tools performance pipeline.
 use super::{Artifact, CompileFailure};
+pub(super) mod policy;
 mod slots;
 use std::{
     io::Write,
@@ -11,22 +12,20 @@ use std::{
     time::Instant,
 };
 
-const OPTIONS: &[&str] = &[
-    "--target-env=vulkan1.4",
-    "--preserve-bindings",
-    "--preserve-interface",
-    "--preserve-spec-constants",
-    "-O",
-    "-",
-    "-o",
-    "-",
-];
 static CONFIG: OnceLock<Result<bool, String>> = OnceLock::new();
 static COMPILED: AtomicU64 = AtomicU64::new(0);
 static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 static INPUT_BYTES: AtomicU64 = AtomicU64::new(0);
 static OUTPUT_BYTES: AtomicU64 = AtomicU64::new(0);
 static COMPILE_MS: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn progress() -> super::OptimizerProgress {
+    super::OptimizerProgress {
+        active: slots::active(),
+        completed: COMPILED.load(Ordering::Relaxed),
+        cache_hits: CACHE_HITS.load(Ordering::Relaxed),
+    }
+}
 
 pub(super) fn enabled() -> Result<bool, CompileFailure> {
     CONFIG.get_or_init(|| {
@@ -96,7 +95,7 @@ fn run(path: &str, options: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-pub(super) fn optimize(artifact: &mut Artifact) -> Result<(), CompileFailure> {
+pub(super) fn optimize(artifact: &mut Artifact, large_cfg: bool) -> Result<(), CompileFailure> {
     let _slot = slots::Slot::acquire()?;
     let started = Instant::now();
     let input: Vec<_> = artifact
@@ -104,8 +103,15 @@ pub(super) fn optimize(artifact: &mut Artifact) -> Result<(), CompileFailure> {
         .iter()
         .flat_map(|word| word.to_le_bytes())
         .collect();
+    let options = policy::options(large_cfg);
+    if large_cfg {
+        eprintln!(
+            "native optimizer: large-CFG policy=maintained-O/local-redundancy input_words={} function_blocks>8192; global value-numbering exceeded 19GiB on captured native CFG; input/output validation retained",
+            artifact.spirv.len()
+        );
+    }
     let output =
-        run(env!("ZELDA_SPIRV_OPT_PATH"), OPTIONS, &input).map_err(CompileFailure::Optimizer)?;
+        run(env!("ZELDA_SPIRV_OPT_PATH"), &options, &input).map_err(CompileFailure::Optimizer)?;
     if output.len() < 20 || output.len() % 4 != 0 || output[..4] != 0x07230203u32.to_le_bytes() {
         return Err(CompileFailure::Optimizer(
             "malformed optimized SPIR-V".into(),
@@ -132,7 +138,7 @@ pub(super) fn optimize(artifact: &mut Artifact) -> Result<(), CompileFailure> {
     let count = COMPILED.fetch_add(1, Ordering::Relaxed) + 1;
     if count.is_power_of_two() {
         eprintln!(
-            "native optimizer: optimized={count} input_bytes={} output_bytes={} accumulated_cpu_wall_ms={} pipeline=maintained-O input_and_output_validated=true",
+            "native optimizer: optimized={count} input_bytes={} output_bytes={} accumulated_cpu_wall_ms={} pipeline=maintained-O-based input_and_output_validated=true",
             INPUT_BYTES.load(Ordering::Relaxed),
             OUTPUT_BYTES.load(Ordering::Relaxed),
             COMPILE_MS.load(Ordering::Relaxed)

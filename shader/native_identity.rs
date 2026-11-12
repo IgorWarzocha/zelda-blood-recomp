@@ -11,7 +11,7 @@ pub fn identity() -> String {
             let path = entry.expect("direct compiler source entry").path();
             if path.is_dir() {
                 collect(&path, files);
-            } else {
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
                 files.push(path);
             }
         }
@@ -19,20 +19,23 @@ pub fn identity() -> String {
     let mut files = Vec::new();
     collect(Path::new("../ampere-spirv/src"), &mut files);
     collect(Path::new("src/native"), &mut files);
-    // Admission policy changes throughput, not emitted or optimized SPIR-V.
-    files.retain(|path| path != Path::new("src/native/optimizer/slots.rs"));
+    // Cache orchestration and optimizer scheduling do not emit guest semantics.
+    // Optimizer flags and tool binaries have their own content identity below.
+    files.retain(|path| {
+        path != Path::new("src/native/artifact_store.rs")
+            && path != Path::new("src/native/optimizer.rs")
+            && !path.starts_with("src/native/optimizer")
+    });
     files.extend(
         [
             "../ampere-spirv/Cargo.toml",
-            "native_identity.rs",
-            "build.rs",
             "src/native.rs",
             "src/sha256.rs",
         ]
         .map(PathBuf::from),
     );
     files.sort();
-    let mut bytes = b"DIRECT-RUST-COMPILER-1".to_vec();
+    let mut bytes = b"DIRECT-RUST-EMISSION-2".to_vec();
     for path in files {
         println!("cargo:rerun-if-changed={}", path.display());
         let name = path.to_string_lossy();
@@ -51,10 +54,18 @@ pub fn identity() -> String {
     assert!(rustc.status.success(), "Rust compiler identity failed");
     bytes.extend_from_slice(&rustc.stdout);
     bytes.extend_from_slice(env::var("TARGET").expect("target triple").as_bytes());
-    crate::sha256::sha256(&bytes)
+    let emission: String = crate::sha256::sha256(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect()
+        .collect();
+    // One exact legacy namespace migration. This baseline includes every
+    // emitter input, ordinary -O option, tool binary, rustc and target. Any
+    // changed input disables compatibility instead of trusting an old cache.
+    if emission == "f921ffea868ab20346c8f15bb99038db160825b9c115fd382d278372dcb08120" {
+        "9e01e9e0ee74a4c4375fc64f9b4ea090153443611464a2df66b717d3363b9ceb".into()
+    } else {
+        emission
+    }
 }
 
 fn optimizer_inputs(identity: &mut Vec<u8>) {
@@ -77,6 +88,49 @@ fn optimizer_inputs(identity: &mut Vec<u8>) {
             .expect("SPIRV-Tools libdir UTF-8")
             .trim(),
     );
+    const NORMAL: &str = "--target-env=vulkan1.4 --preserve-bindings --preserve-interface --preserve-spec-constants -O";
+    identity.extend_from_slice(NORMAL.as_bytes());
+    println!("cargo:rustc-env=ZELDA_SPIRV_NORMAL_OPTIONS={NORMAL}");
+    let help = Command::new(find("spirv-opt"))
+        .arg("--help")
+        .output()
+        .expect("read maintained optimization pipeline");
+    assert!(help.status.success(), "SPIRV-Tools help failed");
+    let help = String::from_utf8(help.stdout).expect("optimizer help UTF-8");
+    let performance = help
+        .split_once("  -O\n")
+        .and_then(|(_, rest)| rest.split_once("  -Os\n"))
+        .expect("maintained -O pass list")
+        .0;
+    let mut replaced = 0;
+    let passes: Vec<_> = performance
+        .lines()
+        .filter(|line| line.starts_with('\t'))
+        .map(|line| {
+            let pass = line.trim();
+            if pass == "redundancy-elimination" {
+                replaced += 1;
+                "--local-redundancy-elimination".to_owned()
+            } else {
+                format!("--{pass}")
+            }
+        })
+        .collect();
+    assert!(
+        replaced > 0 && !passes.is_empty(),
+        "maintained redundancy pass missing"
+    );
+    let options = passes.join(" ");
+    println!("cargo:rustc-env=ZELDA_SPIRV_LARGE_CFG_OPTIONS={options}");
+    let policy_path = Path::new("src/native/optimizer/policy.rs");
+    println!("cargo:rerun-if-changed={}", policy_path.display());
+    let mut policy = fs::read(policy_path).expect("large CFG optimizer policy");
+    policy.extend_from_slice(options.as_bytes());
+    let policy: String = crate::sha256::sha256(&policy)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    println!("cargo:rustc-env=ZELDA_SPIRV_LARGE_CFG_POLICY={policy}");
     for (name, path) in [
         ("OPT", find("spirv-opt")),
         ("VAL", find("spirv-val")),
