@@ -11,9 +11,9 @@ use sdl3_sys::gamepad::{
     SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_NORTH,
     SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2,
     SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_SOUTH,
-    SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_WEST, SDL_Gamepad, SDL_GamepadHasSensor,
-    SDL_GetGamepadAxis, SDL_GetGamepadButton, SDL_GetGamepadID, SDL_GetGamepadName,
-    SDL_GetGamepadSensorData, SDL_GetGamepadSensorDataRate, SDL_RumbleGamepad,
+    SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_WEST, SDL_Gamepad, SDL_GamepadConnected,
+    SDL_GamepadHasSensor, SDL_GetGamepadAxis, SDL_GetGamepadButton, SDL_GetGamepadID,
+    SDL_GetGamepadName, SDL_GetGamepadSensorData, SDL_GetGamepadSensorDataRate, SDL_RumbleGamepad,
     SDL_RumbleGamepadTriggers, SDL_SetGamepadSensorEnabled, SDL_UpdateGamepads,
 };
 use sdl3_sys::sensor::{SDL_SENSOR_ACCEL, SDL_SENSOR_GYRO};
@@ -37,12 +37,12 @@ pub fn read(pad: &mut Pad) -> Option<Physical> {
         return None;
     }
     let now = clock::monotonic_ns() / 1_000_000;
-    if (pad.raw == 0 || !alive(pad)) && now >= pad.next_scan_ms {
+    if !settled(pad) && now >= pad.next_scan_ms {
         pad.next_scan_ms = now + RESCAN_MS;
         scan(pad);
     }
     unsafe { SDL_UpdateGamepads() };
-    if pad.raw == 0 || !alive(pad) {
+    if !alive(pad) {
         return None;
     }
     let raw = pad.raw as *mut SDL_Gamepad;
@@ -77,7 +77,7 @@ pub fn rumble(pad: &Pad, low: u16, high: u16, ms: u32) -> bool {
 }
 
 pub fn sensors(pad: &mut Pad) -> Option<([f32; 3], [f32; 3])> {
-    if pad.raw == 0 || !alive(pad) {
+    if !alive(pad) || (pad.motion != 0 && !gamepad_connected(pad.motion)) {
         return None;
     }
     unsafe { SDL_UpdateGamepads() };
@@ -85,7 +85,7 @@ pub fn sensors(pad: &mut Pad) -> Option<([f32; 3], [f32; 3])> {
         pad.gyro_same_since_ns = 0;
         return None;
     }
-    let raw = pad.raw as *mut SDL_Gamepad;
+    let raw = sensor_raw(pad);
     let mut acc = [0f32; 3];
     let mut gyro = [0f32; 3];
     let ok = unsafe {
@@ -106,16 +106,30 @@ pub(super) fn forget_sensors(pad: &mut Pad) {
 }
 
 pub fn has_motion(pad: &Pad) -> bool {
-    pad.raw != 0
+    let raw = sensor_raw(pad);
+    !raw.is_null()
+        && gamepad_connected(raw as usize)
         && unsafe {
-            let raw = pad.raw as *mut SDL_Gamepad;
             SDL_GamepadHasSensor(raw, SDL_SENSOR_GYRO)
                 && SDL_GamepadHasSensor(raw, SDL_SENSOR_ACCEL)
         }
 }
 
+pub(super) fn settled(pad: &Pad) -> bool {
+    alive(pad) && (pad.motion == 0 || gamepad_connected(pad.motion))
+}
+
+fn sensor_raw(pad: &Pad) -> *mut SDL_Gamepad {
+    let handle = if pad.motion != 0 { pad.motion } else { pad.raw };
+    handle as *mut SDL_Gamepad
+}
+
 fn alive(pad: &Pad) -> bool {
-    pad.raw != 0 && unsafe { sdl3_sys::gamepad::SDL_GamepadConnected(pad.raw as *mut SDL_Gamepad) }
+    gamepad_connected(pad.raw)
+}
+
+fn gamepad_connected(handle: usize) -> bool {
+    handle != 0 && unsafe { SDL_GamepadConnected(handle as *mut SDL_Gamepad) }
 }
 
 fn axis_pair(
@@ -129,7 +143,10 @@ fn axis_pair(
 }
 
 fn arm(pad: &mut Pad) -> bool {
-    let raw = pad.raw as *mut SDL_Gamepad;
+    let raw = sensor_raw(pad);
+    if raw.is_null() {
+        return false;
+    }
     let id = unsafe { SDL_GetGamepadID(raw) }.0;
     if id == pad.sensor_id && pad.sensors_on {
         return pad.sensor_ok;
@@ -190,7 +207,10 @@ fn watch_gyro(pad: &mut Pad, gyro: Option<[f32; 3]>) {
 }
 
 fn release_sensors(pad: &mut Pad, now: u64) {
-    let raw = pad.raw as *mut SDL_Gamepad;
+    let raw = sensor_raw(pad);
+    if raw.is_null() {
+        return;
+    }
     unsafe {
         SDL_SetGamepadSensorEnabled(raw, SDL_SENSOR_ACCEL, false);
         SDL_SetGamepadSensorEnabled(raw, SDL_SENSOR_GYRO, false);

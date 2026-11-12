@@ -14,6 +14,7 @@ pub(crate) mod pad_read;
 pub(crate) mod pad_scan;
 mod probe;
 mod slot;
+mod steam_pads;
 mod surface;
 mod thread;
 mod types;
