@@ -191,6 +191,7 @@ pub(crate) fn image_use(word: crate::instruction::Word, instruction: u32) -> Opt
         handle,
         kind,
         dimension: word.bits(61, 3) as u8,
+        comparison: matches!(op, 0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63) && word.bits(78, 1) != 0,
         access,
     })
 }

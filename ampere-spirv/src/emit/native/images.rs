@@ -667,11 +667,7 @@ impl Gen {
             };
         let mut matched = self.false_id;
         for image in candidates {
-            if image.binding.kind != ImageKind::Sampled
-                || image.binding.multisampled
-                || image.binding.shape == ImageShape::Buffer
-                || !self.native_texture_type_matches(word, &image)
-            {
+            if !use_.accepts_binding(&image.binding) {
                 // A bindless directory contains real, differently typed
                 // alternatives. Only a compatible executed selection matches;
                 // an unsupported selection reaches the fault below.
@@ -770,23 +766,6 @@ impl Gen {
         self.module.branch(merge);
         self.module.label_id(merge);
         Ok(())
-    }
-
-    fn native_texture_type_matches(&self, word: Word, image: &Declaration) -> bool {
-        let array = word.bits(61, 3) == 5;
-        let comparison = word.bits(78, 1) != 0;
-        match word.opcode() {
-            0xb6c | 0xf6c => {
-                image.binding.shape == ImageShape::D2 && image.binding.arrayed == array
-            }
-            0xb69 | 0xf69 | 0x36a => !image.binding.arrayed,
-            0xb63 | 0xf63 => {
-                image.binding.shape == ImageShape::D2
-                    && image.binding.arrayed == array
-                    && (!comparison || image.binding.depth)
-            }
-            _ => !comparison || image.binding.depth,
-        }
     }
 
     fn native_sample(
