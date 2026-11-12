@@ -222,24 +222,7 @@ impl Gen {
         let a = word.bits(24, 8) as u8;
         let b = word.bits(32, 8) as u8;
         let c = word.bits(64, 8) as u8;
-        let mode = word.word(2) & !0xff;
-        let depth = if mode == 0 { 8 } else { 16 };
-        let ac = depth / 4;
-        let bc = depth / 8;
-        if word.predicate() != 7
-            || !matches!(mode, 0 | 0x800)
-            || word.word(1) & !0xff != 0
-            || word.word(3) & 0xc000_01ff != 0
-            || dest % 2 != 0
-            || dest > 252
-            || a % ac != 0
-            || u16::from(a) + u16::from(ac) > 255
-            || b % bc != 0
-            || u16::from(b) + u16::from(bc) > 255
-            || (c != 255 && (c % 2 != 0 || c > 252))
-        {
-            return Err(self.native_mode(word));
-        }
+        let depth = matrix::depth(word).ok_or_else(|| self.native_mode(word))?;
         if self.native.as_ref().unwrap().matrix.is_some() {
             return self.native_cooperative_hmma(word, depth);
         }

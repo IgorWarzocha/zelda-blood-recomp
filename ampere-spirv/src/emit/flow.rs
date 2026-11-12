@@ -76,17 +76,34 @@ impl Gen {
         instructions: &[Inst],
         nodes: &[Node],
     ) -> Result<(), Error> {
-        for node in nodes {
+        let entries = instructions
+            .iter()
+            .filter_map(|inst| match inst {
+                Inst::Branch { target, .. } => Some(*target),
+                _ => None,
+            })
+            .collect();
+        self.forward_nodes(guest, instructions, nodes, &entries)
+    }
+
+    fn forward_nodes(
+        &mut self,
+        guest: &Guest,
+        instructions: &[Inst],
+        nodes: &[Node],
+        entries: &BTreeSet<usize>,
+    ) -> Result<(), Error> {
+        let mut cursor = 0;
+        while cursor < nodes.len() {
+            let node = &nodes[cursor];
+            cursor += 1;
             match node {
                 Node::Instruction(index) => {
-                    if let Some(native) = &mut self.native {
-                        native.site = *index as u32 * 16;
-                        native.instruction = Some(guest.words[*index]);
-                    }
-                    if self.shared_load_barrier.contains(index) {
-                        self.subgroup_shared_barrier();
-                    }
-                    self.inst(guest.stage, &instructions[*index])?;
+                    let next = match nodes.get(cursor) {
+                        Some(Node::Instruction(next)) if !entries.contains(next) => Some(*next),
+                        _ => None,
+                    };
+                    cursor += self.guest_instruction(guest, instructions, *index, next)? - 1;
                 }
                 Node::Skip {
                     index,
@@ -103,7 +120,7 @@ impl Gen {
                     self.module.selection_merge(merge);
                     self.module.branch_cond(condition, merge, run);
                     self.module.label_id(run);
-                    self.forward_flow(guest, instructions, body)?;
+                    self.forward_nodes(guest, instructions, body, entries)?;
                     if *falls {
                         self.module.branch(merge);
                     }

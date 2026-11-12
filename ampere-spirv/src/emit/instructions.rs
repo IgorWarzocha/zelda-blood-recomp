@@ -2,6 +2,35 @@
 use super::*;
 
 impl Gen {
+    /// Emit one guest instruction or an adjacent independent HMMA pair. The
+    /// caller supplies a second site only within the same legal-entry region.
+    pub(super) fn guest_instruction(
+        &mut self,
+        guest: &Guest,
+        instructions: &[Inst],
+        index: usize,
+        next: Option<usize>,
+    ) -> Result<usize, Error> {
+        if let Some(native) = &mut self.native {
+            native.site = index as u32 * 16;
+            native.instruction = Some(guest.words[index]);
+        }
+        if self.shared_load_barrier.contains(&index) {
+            self.subgroup_shared_barrier();
+        }
+        if let Some(next) = next
+            && next == index + 1
+            && !self.shared_load_barrier.contains(&next)
+            && !self.shared_branch_barrier.contains(&index)
+            && !self.shared_branch_barrier.contains(&next)
+            && self.native_cooperative_hmma_pair(guest.words[index], guest.words[next])?
+        {
+            return Ok(2);
+        }
+        self.inst(guest.stage, &instructions[index])?;
+        Ok(1)
+    }
+
     pub(super) fn unconditional_inst(&mut self, stage: Stage, inst: &Inst) -> Result<(), Error> {
         if self
             .native

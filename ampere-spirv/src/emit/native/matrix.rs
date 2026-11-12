@@ -3,6 +3,31 @@
 //! hardware summation order need not match the software FMA reference bitwise.
 use super::*;
 use crate::instruction::Word;
+mod pair;
+
+pub(super) fn depth(word: Word) -> Option<u8> {
+    let dest = word.bits(16, 8);
+    let a = word.bits(24, 8);
+    let b = word.bits(32, 8);
+    let c = word.bits(64, 8);
+    let mode = word.word(2) & !0xff;
+    let depth = if mode == 0 { 8 } else { 16 };
+    let ac = depth / 4;
+    let bc = depth / 8;
+    (word.opcode() == 0x23c
+        && word.predicate() == 7
+        && matches!(mode, 0 | 0x800)
+        && word.word(1) & !0xff == 0
+        && word.word(3) & 0xc000_01ff == 0
+        && dest % 2 == 0
+        && dest <= 252
+        && a % ac == 0
+        && a + ac <= 255
+        && b % bc == 0
+        && b + bc <= 255
+        && (c == 255 || (c % 2 == 0 && c <= 252)))
+        .then_some(depth as u8)
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct State {
@@ -90,6 +115,15 @@ impl Gen {
         ]
     }
     pub(super) fn native_cooperative_hmma(&mut self, word: Word, depth: u8) -> Result<(), Error> {
+        self.native_cooperative_hmma_tiles(word, None, depth)
+    }
+
+    fn native_cooperative_hmma_tiles(
+        &mut self,
+        word: Word,
+        second: Option<Word>,
+        depth: u8,
+    ) -> Result<(), Error> {
         let state = self.native.as_ref().unwrap().matrix.unwrap();
         let lane = self.native_lane();
         let two = self.uconst(2);
@@ -114,14 +148,23 @@ impl Gen {
         let ci = self.module.with_id(128, self.uint_ty, &[cbase, aindex]);
         let zero = self.fconst(0);
         let zero = self.module.with_id(115, state.half, &[zero]);
-        // Snapshot both C rows before any destination can alias them.
-        let c = word.bits(64, 8) as u8;
-        for row in 0..2u8 {
-            let packed = self.reg(if c == 255 { 255 } else { c + row });
-            let values = self.native_matrix_half_pair(packed);
-            for j in 0..2u32 {
-                self.native_matrix_put(ci, u32::from(row) * 128 + j, values[j as usize]);
-                self.native_matrix_put(ci, u32::from(row) * 128 + j + 8, zero);
+        // Both tiles' accumulators are captured before either destination is written.
+        for (tile, source) in [Some(word), second].into_iter().enumerate() {
+            for row in 0..2u8 {
+                let values = if let Some(source) = source {
+                    let c = source.bits(64, 8) as u8;
+                    let packed = self.reg(if c == 255 { 255 } else { c + row });
+                    self.native_matrix_half_pair(packed)
+                } else {
+                    [zero; 2]
+                };
+                for j in 0..2u32 {
+                    self.native_matrix_put(
+                        ci,
+                        u32::from(row) * 128 + j + tile as u32 * 8,
+                        values[j as usize],
+                    );
+                }
             }
         }
         let mut accumulator = None;
@@ -129,7 +172,6 @@ impl Gen {
         let stride = sixteen;
         for k in 0..depth / 8 {
             let a = word.bits(24, 8) as u8;
-            let b = word.bits(32, 8) as u8;
             for row in 0..2u8 {
                 let packed = self.reg(a + k * 2 + row);
                 let values = self.native_matrix_half_pair(packed);
@@ -138,12 +180,18 @@ impl Gen {
                     self.native_matrix_put(ai, u32::from(row) * 128 + j + 8, zero);
                 }
             }
-            let packed = self.reg(b + k);
-            let values = self.native_matrix_half_pair(packed);
-            for j in 0..2u32 {
-                self.native_matrix_put(bi, j * 16, values[j as usize]);
-                for offset in [8, 128, 136] {
-                    self.native_matrix_put(bi, j * 16 + offset, zero);
+            for (tile, source) in [Some(word), second].into_iter().enumerate() {
+                let values = if let Some(source) = source {
+                    let b = source.bits(32, 8) as u8;
+                    let packed = self.reg(b + k);
+                    self.native_matrix_half_pair(packed)
+                } else {
+                    [zero; 2]
+                };
+                for j in 0..2u32 {
+                    let offset = j * 16 + tile as u32 * 8;
+                    self.native_matrix_put(bi, offset, values[j as usize]);
+                    self.native_matrix_put(bi, offset + 128, zero);
                 }
             }
             self.native_matrix_barrier();
@@ -170,21 +218,25 @@ impl Gen {
         );
         self.native_matrix_barrier();
         let mut packed = Vec::new();
-        for row in 0..2u32 {
-            let mut values = Vec::new();
-            for j in 0..2u32 {
-                let index = self.native_matrix_index(ci, row * 128 + j);
-                let pointer = self.native_matrix_pointer(index);
-                let value = self.module.load(state.half, pointer);
-                values.push(self.module.with_id(115, self.float_ty, &[value]));
+        for (tile, source) in [Some(word), second].into_iter().enumerate() {
+            let Some(source) = source else { continue };
+            let destination = source.bits(16, 8) as u8;
+            for row in 0..2u32 {
+                let mut values = Vec::new();
+                for j in 0..2u32 {
+                    let index = self.native_matrix_index(ci, row * 128 + j + tile as u32 * 8);
+                    let pointer = self.native_matrix_pointer(index);
+                    let value = self.module.load(state.half, pointer);
+                    values.push(self.module.with_id(115, self.float_ty, &[value]));
+                }
+                let vector = self.module.with_id(80, self.vec2, &values);
+                let value = self.module.ext(self.uint_ty, self.glsl, 58, &[vector]);
+                packed.push((destination + row as u8, value));
             }
-            let vector = self.module.with_id(80, self.vec2, &values);
-            packed.push(self.module.ext(self.uint_ty, self.glsl, 58, &[vector]));
         }
         self.native_matrix_barrier();
-        let destination = word.bits(16, 8) as u8;
-        for (row, value) in packed.into_iter().enumerate() {
-            self.write(Dest::Reg(destination + row as u8), value, Guard::always());
+        for (destination, value) in packed {
+            self.write(Dest::Reg(destination), value, Guard::always());
         }
         Ok(())
     }

@@ -162,15 +162,10 @@ fn module_inner(
         code.module.ret();
         for (ordinal, step) in steps.iter().enumerate() {
             code.module.label_id(labels[ordinal]);
-            for index in step.index..step.body_end {
-                if let Some(native) = &mut code.native {
-                    native.site = index as u32 * 16;
-                    native.instruction = Some(guest.words[index]);
-                }
-                if code.shared_load_barrier.contains(&index) {
-                    code.subgroup_shared_barrier();
-                }
-                code.inst(guest.stage, &insts[index])?;
+            let mut index = step.index;
+            while index < step.body_end {
+                let next = (index + 1 < step.body_end).then_some(index + 1);
+                index += code.guest_instruction(guest, insts, index, next)?;
             }
             if code.shared_branch_barrier.contains(&step.body_end) {
                 code.subgroup_shared_barrier();
