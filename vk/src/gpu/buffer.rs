@@ -46,13 +46,21 @@ impl Buffer {
         props: &vk::PhysicalDeviceMemoryProperties,
         size: vk::DeviceSize,
     ) -> Result<Self, Error> {
-        Self::create(
+        let mut buffer = Self::create(
             device,
             props,
             size,
             vk::BufferUsageFlags::TRANSFER_SRC,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-        )
+        )?;
+        match unsafe { device.map_memory(buffer.memory, 0, size, vk::MemoryMapFlags::empty()) } {
+            Ok(pointer) => buffer.host_mapping = Some(pointer as usize),
+            Err(_) => {
+                buffer.destroy(device);
+                return Err(Error::Memory);
+            }
+        }
+        Ok(buffer)
     }
 
     pub(super) fn snapshot(

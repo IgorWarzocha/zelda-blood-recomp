@@ -1,4 +1,3 @@
-use super::super::buffer_pool::Kind;
 use super::{super::GameRenderer, TextureUpload};
 use crate::Error;
 use ash::vk;
@@ -180,16 +179,21 @@ impl GameRenderer {
         if data.is_empty() {
             return Ok(());
         }
-        let staging = self.pooled_buffer(Kind::Upload, data.len() as u64)?;
+        let (staging, source_offset) = self.stage_upload(&data)?;
+        for region in &mut regions {
+            region.buffer_offset = region
+                .buffer_offset
+                .checked_add(source_offset)
+                .ok_or(Error::Memory)?;
+        }
         let result = (|| {
-            staging.upload(&self.logical.device, 0, &data)?;
             let command = self.begin_graphics()?;
             super::command::memory_barrier(&self.logical.device, command);
             let image = &self.graphics.images[&id];
             unsafe {
                 self.logical.device.cmd_copy_buffer_to_image(
                     command,
-                    staging.buffer,
+                    staging,
                     image.handle,
                     vk::ImageLayout::GENERAL,
                     &regions,
@@ -198,7 +202,6 @@ impl GameRenderer {
             super::command::memory_barrier(&self.logical.device, command);
             self.finish_graphics()
         })();
-        self.defer_buffer_recycle(Kind::Upload, staging);
         result?;
         self.note_texture_write(id)?;
         for index in full {

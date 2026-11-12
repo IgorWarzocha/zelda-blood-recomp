@@ -34,6 +34,7 @@ mod operation_profile;
 mod pipeline;
 mod pipeline_preparation;
 mod present;
+mod upload_arena;
 pub use present::{PresentOutcome, PresentUnavailable};
 
 use super::{adapter, buffer::Buffer, fence::Timeline, instance::Loaded, logical::Logical};
@@ -268,17 +269,17 @@ impl GameRenderer {
         // VkBufferCopy is byte-granular. Unlike vkCmdUpdateBuffer or image
         // copies, partial words and allocation tails need no CPU wait.
         let target = target.buffer;
-        let staging = self.pooled_buffer(buffer_pool::Kind::Upload, bytes.len() as u64)?;
+        let (staging, source_offset) = self.stage_upload(bytes)?;
         let result = (|| {
-            staging.upload(&self.logical.device, 0, bytes)?;
             let command = self.begin_graphics()?;
             graphics::command::memory_barrier(&self.logical.device, command);
             unsafe {
                 self.logical.device.cmd_copy_buffer(
                     command,
-                    staging.buffer,
+                    staging,
                     target,
                     &[vk::BufferCopy::default()
+                        .src_offset(source_offset)
                         .dst_offset(offset)
                         .size(bytes.len() as u64)],
                 )
@@ -286,7 +287,6 @@ impl GameRenderer {
             graphics::command::memory_barrier(&self.logical.device, command);
             self.finish_graphics()
         })();
-        self.defer_buffer_recycle(buffer_pool::Kind::Upload, staging);
         if result.is_ok() {
             self.note_buffer_ranges([(id, offset, bytes.len() as u64)])?;
         }

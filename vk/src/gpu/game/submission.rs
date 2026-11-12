@@ -455,6 +455,10 @@ impl GameRenderer {
             queries.destroy(&self.logical.device);
         }
         if let Some(batch) = self.submissions.recording.take() {
+            for page in batch.upload_pages {
+                self.lifetime
+                    .recycle_buffer(super::buffer_pool::Kind::Upload, page.buffer);
+            }
             for release in batch.releases {
                 release(&self.logical.device);
             }

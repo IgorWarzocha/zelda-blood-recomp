@@ -62,6 +62,7 @@ pub(super) struct RecordingBatch {
     pub releases: Vec<Release>,
     pub buffers: HashSet<u64>,
     pub publications: HashMap<u64, super::buffer_publication::PublicationUse>,
+    pub upload_pages: Vec<super::upload_arena::Page>,
 }
 
 impl GameRenderer {
@@ -145,6 +146,7 @@ impl GameRenderer {
             releases: Vec::new(),
             buffers: HashSet::new(),
             publications: HashMap::new(),
+            upload_pages: Vec::new(),
         });
         let result = unsafe {
             self.logical
@@ -196,6 +198,7 @@ impl GameRenderer {
         if self.counters_pending() {
             return Err(Error::Phase);
         }
+        self.seal_upload_pages();
         // The body belongs to this recording, never to a mutable renderer-wide
         // "last command" slot that a publication helper could replace.
         let body = self
