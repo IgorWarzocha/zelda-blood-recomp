@@ -1,5 +1,5 @@
 //! Queue-ordered image copies without a canonical CPU roundtrip.
-use super::super::{command::memory_barrier, upload::aspect_block};
+use super::super::upload::aspect_block;
 use super::{GameRenderer, Texture};
 use crate::Error;
 use ash::vk;
@@ -72,10 +72,14 @@ impl GameRenderer {
                 ..region
             });
         }
+        let accesses = vec![
+            self.texture_access(source, vk::PipelineStageFlags2::COPY, false),
+            self.texture_access(destination, vk::PipelineStageFlags2::COPY, true),
+        ];
         let destination_id = destination;
         let (source, destination) = (src.handle, dst.handle);
         let command = self.begin_graphics()?;
-        memory_barrier(&self.logical.device, command);
+        self.order_accesses(command, accesses);
         unsafe {
             self.logical.device.cmd_copy_image(
                 command,
@@ -86,7 +90,6 @@ impl GameRenderer {
                 &copies,
             );
         }
-        memory_barrier(&self.logical.device, command);
         self.finish_graphics()?;
         self.note_texture_write(destination_id)?;
         if full_destination {

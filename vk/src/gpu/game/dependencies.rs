@@ -129,6 +129,19 @@ impl GameRenderer {
         }
     }
 
+    pub(super) fn texture_access(
+        &self,
+        image: u64,
+        stage: vk::PipelineStageFlags2,
+        write: bool,
+    ) -> Access {
+        Access {
+            resource: Resource::Image(self.graphics.images[&image].handle),
+            stage,
+            write,
+        }
+    }
+
     pub(super) fn descriptor_accesses(
         &self,
         declarations: &[DescriptorBinding],

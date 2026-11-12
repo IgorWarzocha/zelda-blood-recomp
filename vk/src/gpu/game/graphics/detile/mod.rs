@@ -211,7 +211,13 @@ impl GameRenderer {
             let command = self.begin_graphics()?;
             self.note_buffer_ranges([(source, offset, source_size)])?;
             self.note_buffer_uses([target]);
-            super::command::memory_barrier(&device, command);
+            self.order_accesses(
+                command,
+                vec![
+                    self.buffer_access(source, vk::PipelineStageFlags2::COMPUTE_SHADER, false),
+                    self.buffer_access(target, vk::PipelineStageFlags2::COMPUTE_SHADER, true),
+                ],
+            );
             unsafe {
                 device.cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, pipeline);
                 device.cmd_bind_descriptor_sets(
@@ -256,7 +262,6 @@ impl GameRenderer {
                 }
                 first += count;
             }
-            super::command::memory_barrier(&device, command);
             self.finish_graphics()
         })();
         self.defer_release(move |device| unsafe {

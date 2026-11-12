@@ -1,5 +1,5 @@
 //! Resident pitched image/buffer copies in the ordinary graphics stream.
-use super::super::{command::memory_barrier, upload::aspect_block};
+use super::super::upload::aspect_block;
 use super::GameRenderer;
 use crate::Error;
 use ash::vk;
@@ -143,7 +143,13 @@ impl GameRenderer {
                 })
             }))?;
         }
-        memory_barrier(&self.logical.device, command);
+        self.order_accesses(
+            command,
+            vec![
+                self.texture_access(image, vk::PipelineStageFlags2::COPY, to_texture),
+                self.buffer_access(buffer, vk::PipelineStageFlags2::COPY, !to_texture),
+            ],
+        );
         unsafe {
             if to_texture {
                 self.logical.device.cmd_copy_buffer_to_image(
@@ -163,7 +169,6 @@ impl GameRenderer {
                 );
             }
         }
-        memory_barrier(&self.logical.device, command);
         self.finish_graphics()?;
         if to_texture {
             self.note_texture_write(image)?;
