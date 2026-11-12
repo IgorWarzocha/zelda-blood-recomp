@@ -159,7 +159,8 @@ impl Executor {
         }
         let stage = info.stage.nvn_index();
         let mut uses = Vec::new();
-        let mut diagnostic_constants = crate::native::frame_dump::physical::Constants::new(runtime);
+        let mut diagnostic_constants =
+            crate::native::frame_dump::physical::Constants::new(runtime, identity);
         let mut fault_context = storage_fault::NativeContext::new(
             runtime,
             serial,
@@ -286,6 +287,7 @@ impl Executor {
                     )?;
                     let write = access & n::ACCESS_WRITE != 0;
                     let physical = self.native_use(binding, write, info.stage, &mut uses)?;
+                    diagnostic_constants.memory_source(physical, binding);
                     spans.push(n::MemorySpan {
                         guest,
                         physical,
@@ -317,6 +319,15 @@ impl Executor {
                 ))
             })?;
         normalize_spans(&mut spans)?;
+        if info.stage == n::Stage::Compute {
+            diagnostic_constants.memory_prefixes(
+                &spans,
+                &[1u8, 2, 3].map(|slot| {
+                    let range = self.ssbos[stage][usize::from(slot)];
+                    (slot, range.address, range.size)
+                }),
+            )?;
+        }
         let memory_offset = if spans.is_empty() {
             0
         } else {

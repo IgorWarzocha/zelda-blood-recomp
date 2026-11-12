@@ -333,7 +333,7 @@ impl Executor {
                     .draw_native(&packet, &roots, &uses)
                     .map_err(Error::Renderer)?;
             }
-            self.complete_visual_capture_draw(pipeline, &targets.written)?;
+            self.complete_visual_capture_operation(pipeline, &targets.written)?;
             self.producer_native_sources = stages
                 .iter()
                 .map(|stage| (stage.artifact.stage, stage.identity))

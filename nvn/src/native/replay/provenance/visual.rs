@@ -1,4 +1,4 @@
-//! One selected draw's physical inputs, copied before the operation can write.
+//! One selected operation's physical inputs, copied before the operation can write.
 use super::*;
 use std::fmt::Write as _;
 
@@ -8,8 +8,9 @@ pub(in crate::native::replay) struct Capture {
     pipeline: u64,
     ranges: Vec<(String, u64, u64)>,
     outputs: Vec<(u64, u64)>,
-    draw_recorded: Option<vk::Recorded>,
+    operation_recorded: Option<vk::Recorded>,
     metadata: String,
+    prefixes_complete: bool,
 }
 
 impl Executor {
@@ -43,11 +44,57 @@ impl Executor {
         else {
             return Ok(());
         };
+        self.record_visual_plan(plan)
+    }
+
+    pub(in crate::native::replay) fn begin_visual_compute_capture(
+        &mut self,
+        runtime: &Runtime,
+        shader: &super::super::native_shader::Prepared,
+        pipeline: u64,
+        groups: [u32; 3],
+        indirect: Option<vk::graphics::IndirectBuffer>,
+    ) -> Result<(), Error> {
+        use crate::native::frame_dump::physical;
+        if self.visual_capture.is_some()
+            || !runtime
+                .frame_dump
+                .as_ref()
+                .is_some_and(|dump| dump.capture_producer_source(shader.identity))
+        {
+            return Ok(());
+        }
+        let stage = physical::Stage {
+            identity: shader.identity,
+            stage: shader.artifact.stage,
+            state: shader.state,
+            constants: &shader.diagnostic_constants,
+        };
+        let Some(plan) = physical::Plan::from_compute(
+            runtime,
+            stage,
+            pipeline,
+            self.producer_command,
+            groups,
+            indirect.as_ref(),
+        )?
+        else {
+            return Ok(());
+        };
+        self.record_visual_plan(plan)
+    }
+
+    fn record_visual_plan(
+        &mut self,
+        plan: crate::native::frame_dump::physical::Plan,
+    ) -> Result<(), Error> {
+        use crate::native::frame_dump::physical;
         let physical::Plan {
             requests,
             bytes,
             pipeline,
             metadata,
+            prefixes_complete,
         } = plan;
         let buffer = self.id()?;
         self.gpu
@@ -59,8 +106,9 @@ impl Executor {
             pipeline,
             ranges: Vec::new(),
             outputs: Vec::new(),
-            draw_recorded: None,
+            operation_recorded: None,
             metadata,
+            prefixes_complete,
         };
         let mut offset = 0;
         for (label, request) in requests {
@@ -77,14 +125,14 @@ impl Executor {
         }
         let _ = writeln!(
             capture.metadata,
-            "copies_recorded={:?} bytes={bytes} phase=BEFORE_SELECTED_DRAW",
+            "copies_recorded={:?} bytes={bytes} phase=BEFORE_SELECTED_OPERATION",
             self.gpu.recorded()
         );
         self.visual_capture = Some(capture);
         Ok(())
     }
 
-    pub(in crate::native::replay) fn complete_visual_capture_draw(
+    pub(in crate::native::replay) fn complete_visual_capture_operation(
         &mut self,
         pipeline: u64,
         outputs: &[crate::record::AttachedTexture],
@@ -92,13 +140,13 @@ impl Executor {
         let Some(capture) = &mut self.visual_capture else {
             return Ok(());
         };
-        if capture.draw_recorded.is_some() {
+        if capture.operation_recorded.is_some() {
             return Ok(());
         }
         if capture.pipeline != pipeline {
             return Err(Error::Argument);
         }
-        capture.draw_recorded = self.gpu.recorded();
+        capture.operation_recorded = self.gpu.recorded();
         for output in outputs {
             let image = self
                 .textures
@@ -114,8 +162,8 @@ impl Executor {
         }
         let _ = writeln!(
             capture.metadata,
-            "draw_recorded={:?} output_generations={:?}",
-            capture.draw_recorded, capture.outputs
+            "operation_recorded={:?} output_generations={:?}",
+            capture.operation_recorded, capture.outputs
         );
         Ok(())
     }
@@ -127,13 +175,13 @@ impl Executor {
         let Some(mut capture) = self.visual_capture.take() else {
             return Ok(None);
         };
-        if capture.draw_recorded.is_none()
+        if capture.operation_recorded.is_none()
             || !capture
                 .outputs
                 .iter()
                 .any(|&(image, generation)| selected_inputs.contains(&(image, Some(generation))))
         {
-            capture.metadata.push_str("STATUS INCOMPLETE selected present ancestry does not contain the captured draw's exact output generation; no later input bytes substituted\n");
+            capture.metadata.push_str("STATUS INCOMPLETE selected present ancestry does not contain the captured operation's exact output generation; no later input bytes substituted\n");
             self.gpu
                 .destroy_buffer(capture.buffer)
                 .map_err(Error::Renderer)?;
@@ -154,7 +202,15 @@ impl Executor {
                 bytes.get(start..end).ok_or(Error::Argument)?.to_vec(),
             ));
         }
-        capture.metadata.push_str("STATUS COMPLETE exact selected output generation; private same-draw pre-operation physical copies, physically completed and older shader verdicts validated before CPU observation; not timing acceptance\n");
+        let _ = writeln!(
+            capture.metadata,
+            "STATUS {} exact selected output generation; private pre-operation physical copies completed and older shader verdicts validated before CPU observation; not timing acceptance",
+            if capture.prefixes_complete {
+                "COMPLETE"
+            } else {
+                "INCOMPLETE_PREFIX_COVERAGE"
+            }
+        );
         self.gpu
             .destroy_buffer(capture.buffer)
             .map_err(Error::Renderer)?;

@@ -1,21 +1,45 @@
 //! Selected physical-input policy; replay owns all GPU copies and their lifetime.
 use crate::native::{Error, Runtime, provenance::Command};
+mod memory;
 
 #[derive(Default)]
 pub(in crate::native) struct Constants {
     enabled: bool,
     bindings: Vec<(u8, vk::BufferReadback)>,
+    memory_enabled: bool,
+    memory: memory::Memory,
 }
 
 impl Constants {
-    pub(in crate::native) fn new(runtime: &Runtime) -> Self {
+    pub(in crate::native) fn new(runtime: &Runtime, source: [u8; 32]) -> Self {
         Self {
             enabled: runtime
                 .frame_dump
                 .as_ref()
                 .is_some_and(|dump| dump.capture_producer_inputs_pending()),
+            memory_enabled: runtime
+                .frame_dump
+                .as_ref()
+                .is_some_and(|dump| dump.capture_producer_source(source)),
             ..Self::default()
         }
+    }
+
+    pub(in crate::native) fn memory_source(&mut self, physical: u64, binding: (u64, u64, u64)) {
+        if self.memory_enabled {
+            self.memory.source(physical, binding);
+        }
+    }
+
+    pub(in crate::native) fn memory_prefixes(
+        &mut self,
+        spans: &[shader::native::MemorySpan],
+        targets: &[(u8, u64, u64)],
+    ) -> Result<(), Error> {
+        if self.memory_enabled {
+            self.memory.resolve(spans, targets)?;
+        }
+        Ok(())
     }
 
     pub(in crate::native) fn external(
@@ -72,9 +96,96 @@ pub(in crate::native) struct Plan {
     pub bytes: u64,
     pub pipeline: u64,
     pub metadata: String,
+    pub prefixes_complete: bool,
 }
 
 impl Plan {
+    fn stage_requests(stages: &[Stage<'_>], compute: bool) -> Vec<(String, vk::BufferReadback)> {
+        let mut requests = Vec::new();
+        for stage in stages {
+            let source: String = stage.identity.iter().map(|b| format!("{b:02x}")).collect();
+            let label = format!("stage-{}-{source}", stage.stage.nvn_index());
+            requests.push((
+                format!("{label}-root"),
+                vk::BufferReadback {
+                    buffer: stage.state,
+                    offset: 0,
+                    size: (shader::native::ROOT_WORDS * 4) as u64,
+                },
+            ));
+            for &(bank, mut request) in &stage.constants.bindings {
+                if compute && bank != 0 {
+                    continue;
+                }
+                if compute {
+                    request.size = request.size.min(128);
+                }
+                requests.push((format!("{label}-cbuf{bank}"), request));
+            }
+            if compute {
+                requests.extend(
+                    stage
+                        .constants
+                        .memory
+                        .requests
+                        .iter()
+                        .map(|(name, request)| (format!("{label}-{name}"), *request)),
+                );
+            }
+        }
+        requests
+    }
+
+    fn byte_size(requests: &[(String, vk::BufferReadback)]) -> Result<u64, Error> {
+        let bytes = requests.iter().try_fold(0u64, |sum, (_, request)| {
+            sum.checked_add(request.size).ok_or(Error::Argument)
+        })?;
+        if bytes == 0 || bytes > 256 * 1024 || requests.len() > 80 {
+            return Err(Error::FrameDump(format!(
+                "selected physical input bounds exceeded bytes={bytes} requests={}",
+                requests.len()
+            )));
+        }
+        Ok(bytes)
+    }
+
+    pub(in crate::native) fn from_compute(
+        runtime: &Runtime,
+        stage: Stage<'_>,
+        pipeline: u64,
+        command: Option<Command>,
+        groups: [u32; 3],
+        indirect: Option<&vk::graphics::IndirectBuffer>,
+    ) -> Result<Option<Self>, Error> {
+        if stage.stage != shader::native::Stage::Compute
+            || !runtime
+                .frame_dump
+                .as_ref()
+                .is_some_and(|dump| dump.capture_producer_source(stage.identity))
+        {
+            return Ok(None);
+        }
+        let requests = Self::stage_requests(std::slice::from_ref(&stage), true);
+        Ok(Some(Self {
+            prefixes_complete: stage.constants.memory.complete
+                && stage
+                    .constants
+                    .bindings
+                    .iter()
+                    .any(|&(bank, request)| bank == 0 && request.size >= 128),
+            bytes: Self::byte_size(&requests)?,
+            requests,
+            pipeline,
+            metadata: format!(
+                "physical_compute_inputs_v1 pipeline={pipeline} source={:02x?} producer_command={command:#x?} epoch={:?} direct_groups_hint={groups:?} indirect={indirect:?} root_words={} cbuf0_prefix_limit=128 ssbo_prefix_limit=65536 slots=1,2,3\n{}",
+                stage.identity,
+                runtime.active_replay_epoch()?,
+                shader::native::ROOT_WORDS,
+                stage.constants.memory.metadata
+            ),
+        }))
+    }
+
     pub(in crate::native) fn from_draw(
         runtime: &Runtime,
         stages: &[Stage<'_>],
@@ -91,26 +202,7 @@ impl Plan {
         }) {
             return Ok(None);
         }
-        let mut requests = Vec::new();
-        for stage in stages {
-            let source: String = stage.identity.iter().map(|b| format!("{b:02x}")).collect();
-            let label = format!("stage-{}-{source}", stage.stage.nvn_index());
-            requests.push((
-                format!("{label}-root"),
-                vk::BufferReadback {
-                    buffer: stage.state,
-                    offset: 0,
-                    size: (shader::native::ROOT_WORDS * 4) as u64,
-                },
-            ));
-            requests.extend(
-                stage
-                    .constants
-                    .bindings
-                    .iter()
-                    .map(|&(bank, request)| (format!("{label}-cbuf{bank}"), request)),
-            );
-        }
+        let mut requests = Self::stage_requests(stages, false);
         let mut vertex_bytes = 0;
         for vertex in packet.vertices {
             let size = vertex.size.min(64 * 1024 - vertex_bytes);
@@ -147,16 +239,9 @@ impl Plan {
                 },
             ));
         }
-        let bytes = requests.iter().try_fold(0u64, |sum, (_, request)| {
-            sum.checked_add(request.size).ok_or(Error::Argument)
-        })?;
-        if bytes == 0 || bytes > 256 * 1024 || requests.len() > 80 {
-            return Err(Error::FrameDump(format!(
-                "selected physical draw input bounds exceeded bytes={bytes} requests={}",
-                requests.len()
-            )));
-        }
+        let bytes = Self::byte_size(&requests)?;
         Ok(Some(Self {
+            prefixes_complete: true,
             requests,
             bytes,
             pipeline: packet.pipeline,

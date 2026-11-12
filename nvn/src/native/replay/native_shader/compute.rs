@@ -90,6 +90,7 @@ impl Executor {
             )?;
             let mut roots = [0; n::STAGE_COUNT];
             roots[n::Stage::Compute.native_index()] = shader.root;
+            self.begin_visual_compute_capture(runtime, &shader, id, groups, indirect)?;
             self.gpu
                 .dispatch_native_resources(
                     id,
@@ -101,6 +102,7 @@ impl Executor {
                     &shader.images,
                 )
                 .map_err(Error::Renderer)?;
+            self.complete_visual_capture_operation(id, &shader.image_writes)?;
             self.producer_native_sources = vec![(n::Stage::Compute, shader.identity)];
             self.capture_native_pipeline(
                 runtime,
