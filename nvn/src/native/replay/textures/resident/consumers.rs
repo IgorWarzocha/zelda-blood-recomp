@@ -59,9 +59,9 @@ impl Executor {
                 if !batchable(native) {
                     continue;
                 }
-                // Whole-stage protection prevents identity transfer at this
-                // boundary. Never turn an adoptable alias into a CPU roundtrip.
-                if !self.operation_textures.contains(&serial)
+                // Catalogue-only destination protection permits exact adoption.
+                // Never preempt that path with a canonical CPU roundtrip.
+                if !self.operation_textures.view_prepared(serial)
                     && !self.operation_textures.contains(&owner)
                 {
                     continue;

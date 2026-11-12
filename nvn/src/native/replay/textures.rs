@@ -433,7 +433,7 @@ impl Executor {
                 .insert(key, view_id);
             view_id
         };
-        self.protect_texture(serial);
+        self.protect_texture_view(serial);
         self.trim_texture_cache(runtime)?;
         Ok((
             view_id,

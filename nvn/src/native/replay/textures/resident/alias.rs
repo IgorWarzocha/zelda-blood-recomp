@@ -53,10 +53,11 @@ impl Executor {
         spans: &[Span],
     ) -> Result<bool, Error> {
         let [backing] = spans else { return Ok(false) };
-        // Do not change either identity halfway through one draw/dispatch.
-        // Previously recorded commands already own immutable Vulkan views.
+        // A future catalogue member needs residency protection, not a fixed
+        // destination allocation. Once its view is prepared, identity is fixed.
+        // Keep protected owners fixed: a later candidate may still need them.
         if self.operation_textures.contains(&owner)
-            || self.operation_textures.contains(&serial)
+            || self.operation_textures.view_prepared(serial)
             || self.textures.get(&serial).is_some_and(|t| {
                 t.progress.pending() || t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty())
             })
@@ -117,7 +118,7 @@ impl Executor {
         let count = ADOPTIONS.fetch_add(1, Ordering::Relaxed) + 1;
         if count.is_power_of_two() && count <= 65536 {
             eprintln!(
-                "nvn: native image alias adoptions={count} owner={owner} target={serial} bytes={} dirty={dirty}; same GPU image, no canonical roundtrip",
+                "nvn: EXPERIMENT native image alias adoptions={count} owner={owner} target={serial} bytes={} dirty={dirty}; unprepared destination may adopt, protected owner fixed, same GPU image, no canonical roundtrip",
                 backing.size
             );
         }

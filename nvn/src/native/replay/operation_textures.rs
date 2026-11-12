@@ -6,6 +6,7 @@ use std::collections::HashSet;
 pub(super) struct OperationTextures {
     order: Vec<u64>,
     members: HashSet<u64>,
+    prepared_views: HashSet<u64>,
 }
 
 impl OperationTextures {
@@ -15,6 +16,10 @@ impl OperationTextures {
 
     pub(super) fn snapshot(&self) -> Vec<u64> {
         self.order.clone()
+    }
+
+    pub(super) fn view_prepared(&self, serial: u64) -> bool {
+        self.prepared_views.contains(&serial)
     }
 }
 
@@ -27,6 +32,11 @@ impl<'a> IntoIterator for &'a OperationTextures {
 }
 
 impl Executor {
+    pub(super) fn protect_texture_view(&mut self, serial: u64) {
+        self.protect_texture(serial);
+        self.operation_textures.prepared_views.insert(serial);
+    }
+
     pub(super) fn protect_texture(&mut self, serial: u64) {
         if self.operation_textures.members.insert(serial) {
             self.operation_textures.order.push(serial);
@@ -36,6 +46,7 @@ impl Executor {
 
     pub(super) fn clear_operation_textures(&mut self) {
         self.operation_textures.members.clear();
+        self.operation_textures.prepared_views.clear();
         for serial in self.operation_textures.order.drain(..) {
             if let Some(texture) = self.textures.get(&serial) {
                 self.texture_cache.inactive.touch(serial, texture.used_at);
