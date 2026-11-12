@@ -95,8 +95,10 @@ impl Runtime {
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
-        if refreshed.is_ok() {
-            p.index = index::Index::build(&p.ranges);
+        if let Ok(changed_layout) = &refreshed {
+            if *changed_layout {
+                p.index = index::Index::build(&p.ranges);
+            }
             p.cpu_epoch = epoch;
             p.epoch = read_epoch;
             // Renewal cleared old invalidations. Reconcile the entire copy
@@ -105,7 +107,7 @@ impl Runtime {
         }
         p.reconcile(&v);
         v.active = Some(p);
-        refreshed
+        refreshed.map(|_| ())
     }
 
     pub(in crate::native::asynchronous) fn adopt_packet(&self, mut p: Packet) -> Result<(), Error> {

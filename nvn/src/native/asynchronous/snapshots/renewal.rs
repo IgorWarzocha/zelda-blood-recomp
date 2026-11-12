@@ -52,46 +52,70 @@ impl Runtime {
         Ok((SourceSlice::whole(bytes), version, proof))
     }
 
-    pub(super) fn renew_cpu_sources(&self, ranges: &mut Vec<Snapshot>) -> Result<(), Error> {
+    pub(super) fn renew_cpu_sources(&self, ranges: &mut Vec<Snapshot>) -> Result<bool, Error> {
         let mut timing =
             crate::native::replay::phase_profile::Span::begin("cpu-input-acquire", "source-proof");
         timing.resource(0, ranges.iter().map(|r| r.bytes.len() as u64).sum());
         // Every acquire starts a new period: a previous command's harvest must
         // never acknowledge native stores made before this release/acquire.
         let mut observation = ::memory::CpuWriteObservation::default();
+        let spans = {
+            let pools = self.pool_catalog()?;
+            ranges
+                .iter()
+                .map(|r| pools.storage_span(r.serial, r.offset, r.bytes.len() as u64))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        // Check all actual ranges under one writer observation, including hits.
+        self.counter_span_dependency(&spans)?;
+        let versions = |ranges: &[Snapshot]| -> Result<Vec<u64>, Error> {
+            let visibility = self
+                .asynchronous
+                .visibility
+                .lock()
+                .map_err(|_| Error::Argument)?;
+            ranges
+                .iter()
+                .map(|r| {
+                    visibility
+                        .canonical_sources
+                        .get(&r.serial)
+                        .map_or(Ok(0), |v| v.version(r.offset, r.bytes.len() as u64))
+                })
+                .collect()
+        };
+        let before = versions(ranges)?;
+        let observed = {
+            let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
+            ranges
+                .iter()
+                .zip(&spans)
+                .zip(&before)
+                .map(|((r, span), version)| match &r.cpu_proof {
+                    Some(proof)
+                        if span.cpu_address == Some(proof.address)
+                            && *version == r.canonical_version =>
+                    {
+                        memory
+                            .cpu_write_unchanged_observed(&proof.stamp, &mut observation)
+                            .map_err(|e| {
+                                Error::Unsupported(format!(
+                                    "acquired CPU source observation: {e:?}"
+                                ))
+                            })
+                    }
+                    _ => Ok(false),
+                })
+                .collect::<Result<Vec<_>, Error>>()?
+        };
+        // The version lock must not overlap the native memory observation.
+        let after = versions(ranges)?;
         let (mut reused, mut copied) = (0u64, 0u64);
-        let mut refreshed = Vec::new();
-        for r in ranges.iter() {
-            timing.advance("source-proof");
+        let mut replacements = Vec::new();
+        for (i, ((r, span), unchanged)) in ranges.iter().zip(spans).zip(observed).enumerate() {
             let size = r.bytes.len() as u64;
-            let span = self
-                .pool_catalog()?
-                .storage_span(r.serial, r.offset, size)?;
-            // A reusable payload is not permission to skip a real counter wait.
-            self.counter_span_dependency(&[span])?;
-            let version = self.canonical_source_version(r.serial, r.offset, size)?;
-            let unchanged = if let Some(proof) = &r.cpu_proof {
-                let observed = if span.cpu_address == Some(proof.address)
-                    && version == r.canonical_version
-                {
-                    self.memory
-                        .lock()
-                        .map_err(|_| Error::Argument)?
-                        .cpu_write_unchanged_observed(&proof.stamp, &mut observation)
-                        .map_err(|e| {
-                            Error::Unsupported(format!("acquired CPU source observation: {e:?}"))
-                        })?
-                } else {
-                    false
-                };
-                // Drop AddressSpace before taking the visibility/version lock.
-                observed && self.canonical_source_version(r.serial, r.offset, size)? == version
-            } else {
-                false
-            };
-            if unchanged {
+            if unchanged && before[i] == after[i] {
                 reused += size;
-                refreshed.push(r.clone());
             } else {
                 timing.advance("fresh-canonical-source");
                 let (captured, read_bytes) = self.capture_storage_sources(
@@ -99,12 +123,36 @@ impl Runtime {
                     &mut observation,
                     "cpu-input-renewal-source",
                 )?;
-                refreshed.extend(captured);
+                replacements.push((i, captured));
                 copied += read_bytes;
                 reused += size - read_bytes;
             }
         }
-        for r in &mut refreshed {
+        let mut changed_layout = false;
+        for (i, captured) in &replacements {
+            let old = &ranges[*i];
+            changed_layout |= captured.len() != 1
+                || captured[0].serial != old.serial
+                || captured[0].offset != old.offset
+                || captured[0].bytes.len() != old.bytes.len();
+        }
+        if changed_layout {
+            let mut replacements = replacements.into_iter().peekable();
+            let mut refreshed = Vec::new();
+            for (i, old) in std::mem::take(ranges).into_iter().enumerate() {
+                if replacements.peek().is_some_and(|(index, _)| *index == i) {
+                    refreshed.extend(replacements.next().unwrap().1);
+                } else {
+                    refreshed.push(old);
+                }
+            }
+            *ranges = refreshed;
+        } else {
+            for (i, mut captured) in replacements {
+                ranges[i] = captured.pop().ok_or(Error::Argument)?;
+            }
+        }
+        for r in ranges {
             // Acquired canonical bytes have no old CPU-delta overwrite claim.
             // The caller still replays every invalidation after read_epoch.
             r.invalid.clear();
@@ -112,7 +160,6 @@ impl Runtime {
             r.last_invalidation = None;
             r.first_full_invalidation = None;
         }
-        *ranges = refreshed;
         static CALLS: AtomicU64 = AtomicU64::new(0);
         static REUSED: AtomicU64 = AtomicU64::new(0);
         static COPIED: AtomicU64 = AtomicU64::new(0);
@@ -124,6 +171,6 @@ impl Runtime {
                 "nvn: EXPERIMENT acquired CPU source renewal calls={calls} reused_bytes={reused} copied_bytes={copied}; fresh native observations, canonical versions and exact later invalidations retained"
             );
         }
-        Ok(())
+        Ok(changed_layout)
     }
 }
