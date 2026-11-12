@@ -160,7 +160,7 @@ impl Executor {
         };
         let views = prepared_views.entry(attached.serial.value()).or_default();
         if !views.contains(&attached) {
-            self.texture_view(runtime, attached, false)?;
+            let (_prepared_view, _format, _extent) = self.texture_view(runtime, attached, false)?;
             views.push(attached);
         }
         Ok((

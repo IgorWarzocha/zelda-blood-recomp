@@ -83,8 +83,10 @@ impl Executor {
         if volume != (dst.desc.target == 2) {
             return fallback(4, "array/volume dimensionality conversion");
         }
-        self.resolve_texture_view(runtime, source, false, true)?;
-        self.resolve_texture_view(runtime, destination, false, true)?;
+        let (_source_view, _source_format, _source_extent) =
+            self.resolve_texture_view(runtime, source, false, true)?;
+        let (_destination_view, _destination_format, _destination_extent) =
+            self.resolve_texture_view(runtime, destination, false, true)?;
         let aspect = if info.depth {
             v::ImageAspectFlags::DEPTH
                 | if info.stencil {
