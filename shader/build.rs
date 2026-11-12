@@ -1,5 +1,6 @@
 use std::{env, path::PathBuf, process::Command};
 
+mod native_identity;
 #[path = "src/sha256.rs"]
 mod sha256;
 
@@ -103,6 +104,10 @@ fn prepare_native(source: &std::path::Path, out: &std::path::Path) -> PathBuf {
 }
 
 fn main() {
+    println!(
+        "cargo:rustc-env=ZELDA_DIRECT_COMPILER_ID={}",
+        native_identity::identity()
+    );
     println!("cargo:rustc-check-cfg=cfg(ampere_native)");
     println!("cargo:rerun-if-env-changed=CXX");
     println!("cargo:rerun-if-changed=native/ampere.cpp");

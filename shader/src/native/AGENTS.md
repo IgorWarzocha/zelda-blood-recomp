@@ -1,0 +1,3 @@
+- `Compiler` owns the only immutable SPIR-V artifact store under its existing source directory. Runtime programs, descriptors, GPU owners and faults are never restored from it.
+- `artifact_codec.rs` encodes complete `Artifact` and `Specialization` records. Decode must reconstruct every field, reject malformed tags and extents, and never supply defaults for missing metadata.
+- `native_identity.rs` hashes direct Rust compiler and cache inputs independently of legacy C lowering. Add new external compiler inputs there before allowing their artifacts to persist.

@@ -1,0 +1,282 @@
+//! Owned binary representation of the complete native artifact and specialization.
+use super::*;
+
+type ReadResult<T> = Result<T, &'static str>;
+pub(super) trait Codec: Sized {
+    fn put(&self, out: &mut Vec<u8>);
+    fn get(input: &mut &[u8]) -> ReadResult<Self>;
+}
+impl Codec for u8 {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(*self);
+    }
+    fn get(input: &mut &[u8]) -> ReadResult<Self> {
+        let (&value, rest) = input.split_first().ok_or("truncated native artifact")?;
+        *input = rest;
+        Ok(value)
+    }
+}
+impl Codec for u32 {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+    fn get(input: &mut &[u8]) -> ReadResult<Self> {
+        let bytes = input.get(..4).ok_or("truncated native word")?;
+        let value = Self::from_le_bytes(bytes.try_into().unwrap());
+        *input = &input[4..];
+        Ok(value)
+    }
+}
+impl Codec for bool {
+    fn put(&self, out: &mut Vec<u8>) {
+        u8::from(*self).put(out);
+    }
+    fn get(input: &mut &[u8]) -> ReadResult<Self> {
+        match u8::get(input)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err("native boolean"),
+        }
+    }
+}
+impl<T: Codec> Codec for Vec<T> {
+    fn put(&self, out: &mut Vec<u8>) {
+        (self.len() as u32).put(out);
+        for value in self {
+            value.put(out);
+        }
+    }
+    fn get(input: &mut &[u8]) -> ReadResult<Self> {
+        let len = u32::get(input)? as usize;
+        // Every encoded element consumes at least one byte. Bound allocations
+        // by authenticated payload size before allocating or decoding.
+        if len > input.len() {
+            return Err("native vector extent");
+        }
+        (0..len).map(|_| T::get(input)).collect()
+    }
+}
+impl<T: Codec, const N: usize> Codec for [T; N] {
+    fn put(&self, out: &mut Vec<u8>) {
+        for value in self {
+            value.put(out);
+        }
+    }
+    fn get(input: &mut &[u8]) -> ReadResult<Self> {
+        let values = (0..N)
+            .map(|_| T::get(input))
+            .collect::<ReadResult<Vec<_>>>()?;
+        values.try_into().map_err(|_| "native array extent")
+    }
+}
+impl<T: Codec> Codec for Option<T> {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.is_some().put(out);
+        if let Some(value) = self {
+            value.put(out);
+        }
+    }
+    fn get(input: &mut &[u8]) -> ReadResult<Self> {
+        if bool::get(input)? {
+            Ok(Some(T::get(input)?))
+        } else {
+            Ok(None)
+        }
+    }
+}
+macro_rules! record {
+    ($ty:ident { $($field:ident),* $(,)? }) => {
+        impl Codec for $ty {
+            fn put(&self, out: &mut Vec<u8>) { $(self.$field.put(out);)* }
+            fn get(input: &mut &[u8]) -> ReadResult<Self> {
+                Ok(Self { $($field: Codec::get(input)?,)* })
+            }
+        }
+    };
+}
+macro_rules! enumeration {
+    ($ty:ident { $($tag:literal => $variant:ident),* $(,)? }) => {
+        impl Codec for $ty {
+            fn put(&self, out: &mut Vec<u8>) {
+                let tag: u8 = match self { $(Self::$variant => $tag,)* };
+                tag.put(out);
+            }
+            fn get(input: &mut &[u8]) -> ReadResult<Self> {
+                match u8::get(input)? { $($tag => Ok(Self::$variant),)* _ => Err("native enum tag") }
+            }
+        }
+    };
+}
+enumeration!(Stage { 0 => Vertex, 1 => TessControl, 2 => TessEval, 3 => Geometry,
+    4 => Fragment, 5 => Compute, 6 => Task, 7 => Mesh });
+enumeration!(Scalar { 0 => Float, 1 => Sint, 2 => Uint });
+enumeration!(ControlFlow { 0 => Structured, 1 => BlockDispatch, 2 => InstructionDispatch });
+enumeration!(ImageShape { 0 => D1, 1 => D2, 2 => D3, 3 => Cube, 4 => Buffer });
+enumeration!(ImageKind { 0 => Sampled, 1 => Storage });
+enumeration!(GeometryInput { 0 => Points, 1 => Lines, 2 => LinesAdjacency,
+    3 => Triangles, 4 => TrianglesAdjacency });
+enumeration!(TessDomain { 0 => Triangles, 1 => Quads, 2 => Isolines });
+enumeration!(TessSpacing { 0 => Equal, 1 => FractionalEven, 2 => FractionalOdd });
+impl Codec for DriverKind {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Compute => 0u8.put(out),
+            Self::Graphics { storage_byte } => {
+                1u8.put(out);
+                storage_byte.put(out);
+            }
+        }
+    }
+    fn get(input: &mut &[u8]) -> ReadResult<Self> {
+        match u8::get(input)? {
+            0 => Ok(Self::Compute),
+            1 => Ok(Self::Graphics {
+                storage_byte: Codec::get(input)?,
+            }),
+            _ => Err("native driver tag"),
+        }
+    }
+}
+impl Codec for ImageHandle {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Constant { bank, byte } => {
+                0u8.put(out);
+                bank.put(out);
+                byte.put(out);
+            }
+            Self::Register { index, uniform } => {
+                1u8.put(out);
+                index.put(out);
+                uniform.put(out);
+            }
+        }
+    }
+    fn get(input: &mut &[u8]) -> ReadResult<Self> {
+        match u8::get(input)? {
+            0 => Ok(Self::Constant {
+                bank: Codec::get(input)?,
+                byte: Codec::get(input)?,
+            }),
+            1 => Ok(Self::Register {
+                index: Codec::get(input)?,
+                uniform: Codec::get(input)?,
+            }),
+            _ => Err("native image handle tag"),
+        }
+    }
+}
+record!(ConstantUse {
+    bank,
+    minimum_bytes,
+    indexed
+});
+record!(Io {
+    location,
+    component,
+    scalar,
+    flat,
+    per_primitive
+});
+record!(ImageBinding {
+    binding,
+    count,
+    kind,
+    shape,
+    component,
+    arrayed,
+    multisampled,
+    depth,
+    format,
+    access,
+    instructions,
+    texel_swizzle
+});
+record!(SamplerBinding {
+    binding,
+    count,
+    address_modes
+});
+record!(ImageUse {
+    instruction,
+    opcode,
+    handle,
+    kind,
+    dimension,
+    comparison,
+    access
+});
+record!(RequiredFeatures {
+    cooperative_matrix,
+    storage8,
+    storage16,
+    buffer_int64_atomics,
+    shared_int64_atomics,
+    storage_image_read_without_format,
+    storage_image_write_without_format
+});
+record!(Interface {
+    control_flow,
+    constants,
+    images,
+    samplers,
+    image_uses,
+    inputs,
+    outputs,
+    global_access,
+    local_bytes,
+    shared_bytes,
+    required_subgroup,
+    writes_shading_rate,
+    required_features
+});
+record!(DriverLayout {
+    kind,
+    roots,
+    uniform_buffers,
+    storage_buffers,
+    textures,
+    images
+});
+record!(ProgramInfo {
+    stage,
+    local_size,
+    local_bytes,
+    shared_bytes,
+    constants_offset,
+    constants_bytes,
+    driver,
+    fragment_mask,
+    fragment_depth,
+    fragment_sample_mask,
+    output_topology,
+    max_output_vertices,
+    invocations
+});
+record!(Artifact {
+    fingerprint,
+    abi_version,
+    stage,
+    spirv,
+    interface,
+    local_size,
+    program
+});
+record!(TessEval {
+    domain,
+    spacing,
+    clockwise,
+    point_mode
+});
+record!(Specialization {
+    fault_capture,
+    cooperative_matrix,
+    images,
+    samplers,
+    inputs,
+    fragment_outputs,
+    subgroup_size,
+    geometry_input,
+    patch_vertices,
+    tess_eval
+});

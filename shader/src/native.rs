@@ -11,7 +11,9 @@ use std::{
 
 pub use ampere_spirv::analyze;
 pub use ampere_spirv::inspect;
-pub use ampere_spirv::{Error, Stage, interface::*};
+pub use ampere_spirv::{interface::*, Error, Stage};
+mod artifact_codec;
+mod artifact_store;
 mod persistence;
 
 #[derive(Clone, Debug)]
@@ -184,15 +186,22 @@ impl Compiler {
         source: &Source,
         specialization: &Specialization,
     ) -> Result<Arc<Artifact>, CompileFailure> {
-        let mut key = source.identity().to_vec();
-        key.extend_from_slice(&ABI_VERSION.to_le_bytes());
-        // All specialization fields are integer/enumerated facts with stable
-        // Debug output; this cache is process-local, not an on-disk file ABI.
-        key.extend_from_slice(format!("{specialization:?}").as_bytes());
-        let key = crate::sha256::sha256(&key);
+        let key = artifact_store::key(source, specialization);
         if let Some(artifact) = self.artifacts.get(&key) {
             return Ok(Arc::clone(artifact));
         }
+        if let Some(root) = &self.directory {
+            match artifact_store::load(root, &key, source) {
+                Ok(Some(artifact)) => {
+                    let artifact = Arc::new(artifact);
+                    self.artifacts.insert(key, Arc::clone(&artifact));
+                    return Ok(artifact);
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("native artifact rejected, recompiling: {error}"),
+            }
+        }
+        let started = std::time::Instant::now();
         let artifact = Arc::new(ampere_spirv::compile(
             &source.control,
             &source.code,
@@ -202,6 +211,14 @@ impl Compiler {
                 .map(|task| (&*task.control, &*task.code)),
             specialization,
         )?);
+        // Persist only compilation work worth recovering next launch. Runtime
+        // programs, descriptor declarations and driver objects remain live-only.
+        if started.elapsed() >= std::time::Duration::from_millis(20) {
+            if let Some(root) = &self.directory {
+                artifact_store::remember(root, &key, &artifact)
+                    .map_err(CompileFailure::SourcePersistence)?;
+            }
+        }
         self.artifacts.insert(key, Arc::clone(&artifact));
         Ok(artifact)
     }
