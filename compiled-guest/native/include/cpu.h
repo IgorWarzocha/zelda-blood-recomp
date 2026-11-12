@@ -68,6 +68,15 @@ static inline void rt_fpcr_sync(const Cpu *c) {
 }
 #endif
 
+// DMB *LD and DMB *ST. x86-64 already orders those accesses, so the generated
+// instruction only stops the compiler from moving loads and stores across it.
+// A full DMB, DSB, and ISB stay a sequentially consistent fence at the lift site.
+#if defined(__x86_64__)
+#define rt_dmb_ldst() __asm__ volatile("" ::: "memory")
+#else
+#define rt_dmb_ldst() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#endif
+
 // ---- memory: guest addresses are host addresses
 typedef uint16_t __attribute__((aligned(1), may_alias)) u16u;
 typedef uint32_t __attribute__((aligned(1), may_alias)) u32u;

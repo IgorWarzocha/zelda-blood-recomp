@@ -331,6 +331,12 @@ class Lifter:
             if crn == 3 and op1 == 3 and rt == 31:  # barriers
                 if op2 == 2:
                     return Insn('op', 'c->excl_addr = ~0ull;')
+                # DMB *LD / *ST. Option bits [1:0] are 01 (loads) or 10 (stores). On x86-64
+                # those order only what the processor already orders, so rt_dmb_ldst is a
+                # compiler barrier there and a full fence on other hosts (Lichii
+                # 20621cda9508). A full DMB, DSB, and ISB keep the sequentially consistent fence.
+                if op2 == 5 and (crm & 3) in (1, 2):
+                    return Insn('op', 'rt_dmb_ldst();')
                 return Insn('op', '__atomic_thread_fence(__ATOMIC_SEQ_CST);')
             raise Unsupported(f'pstate/system {w:08x}')
         if op0 == 1:  # SYS
