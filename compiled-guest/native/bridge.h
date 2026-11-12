@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdatomic.h>
+#include <fenv.h>
 
 #define CG_EXPORT __attribute__((visibility("default")))
 #define CG_RET_HOST UINT64_C(0x70200ff000)
@@ -46,6 +47,7 @@ typedef struct CgFrame {
     CgCall *call;
     jmp_buf stop;
     struct CgFrame *previous;
+    fenv_t caller_fp;
 } CgFrame;
 
 extern _Thread_local CgFrame *cg_frame;

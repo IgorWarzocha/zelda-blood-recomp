@@ -1,6 +1,7 @@
 #include "bridge.h"
 #include "guest_jump.h"
 #include "fiber.h"
+#include "fp_env.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,7 +23,11 @@ uint64_t cg_callback(Cpu *c, uint32_t tag, uint64_t a, uint64_t b) {
     checkpoint(c);
     CgCall *call = cg_frame->call;
     CgReply reply = {0};
+    fenv_t guest_fp;
+    fegetenv(&guest_fp);
+    cg_host_fp();
     call->callback(call->context, c, tag, a, b, &reply);
+    cg_guest_fp(c, &guest_fp);
     // Only C frames are abandoned: the Rust callback has already returned.
     if (reply.kind == 3) {
         if (tag != 1 && tag != 8) {
@@ -40,6 +45,7 @@ uint64_t cg_callback(Cpu *c, uint32_t tag, uint64_t a, uint64_t b) {
 }
 
 _Noreturn void cg_fault(Cpu *c, const char *format, ...) {
+    cg_host_fp();
     CgReply *reply = &cg_frame->call->reply;
     reply->kind = 2;
     va_list ap;
@@ -90,12 +96,14 @@ void cg_enter(CgCall *call) {
     const uint64_t pc = c->pc, lr = c->x[30];
     volatile RtGuestJump *saved_jumps = c->guest_jumps;
     CgFrame frame = {.call = call, .previous = cg_frame};
+    fegetenv(&frame.caller_fp);
     CgFrame *saved_base = cg_base;
     cg_frame = &frame;
     if (!cg_current && !frame.previous) cg_base = &frame;
     c->guest_jumps = NULL;
     c->pc = call->entry;
     c->x[30] = CG_RET_HOST;
+    fesetenv(FE_DFL_ENV);
     rt_fpcr_sync(c);
     if (!setjmp(frame.stop)) {
         rt_dispatch(c);
@@ -105,6 +113,7 @@ void cg_enter(CgCall *call) {
     c->guest_jumps = saved_jumps;
     c->pc = pc;
     c->x[30] = lr;
+    fesetenv(&frame.caller_fp);
     leave_frame(&frame, saved_base);
 }
 
