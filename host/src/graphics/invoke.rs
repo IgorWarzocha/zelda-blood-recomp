@@ -179,63 +179,20 @@ pub(crate) fn reserve_cpu_access(
     cpu: &mut cpu::Cpu,
     ranges: &[(u64, u64)],
 ) -> Result<nvn::CpuAccess, BootFault> {
-    let (reservations, space) =
-        active::with_rest(|rest| (rest.cpu_access_reservations.clone(), rest.space.clone()));
-    let guard = space
-        .lock()
-        .map_err(|_| BootFault::Poisoned { what: "memory" })?
-        .cpu_guard();
-    let pages = if guard.is_some_and(|guard| guard.is_active()) {
-        Some(cpu_page_ranges(ranges)?)
-    } else {
-        None
-    };
-    // A neighbouring GPU byte write can revoke this operand's entire page.
-    // Keep that page excluded through the actual CPU access, not only during
-    // the visibility loan whose temporary page reservation ends at commit.
-    let ranges = pages.as_deref().unwrap_or(ranges);
+    let reservations = active::with_rest(|rest| rest.cpu_access_reservations.clone());
     let access = reservations.reserve_cpu_access(ranges).map_err(fault)?;
     let needs_visibility = reservations
         .cpu_access_needs_visibility(&access)
         .map_err(fault)?;
     // The reservation excludes new overlapping producers. No captured dirty
     // owner means this CPU-only copy needs neither a GPU loan nor core-away.
-    // Experimental resident images can outlive their released writer epoch.
+    // Resident images can outlive their released writer epoch.
     if needs_visibility {
         super::visibility::drive(cpu, |runtime| {
             runtime.take_cpu_visibility_work(&access).map_err(fault)
         })?;
     }
     Ok(access)
-}
-
-fn cpu_page_ranges(ranges: &[(u64, u64)]) -> Result<Vec<(u64, u64)>, BootFault> {
-    let mask = memory::PAGE_SIZE - 1;
-    let mut pages = Vec::with_capacity(ranges.len());
-    for &(address, size) in ranges {
-        if size == 0 {
-            continue;
-        }
-        let end = address
-            .checked_add(size)
-            .and_then(|end| end.checked_add(mask))
-            .map(|end| end & !mask)
-            .ok_or_else(|| fault("CPU page reservation overflow"))?;
-        pages.push((address & !mask, end));
-    }
-    pages.sort_unstable();
-    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(pages.len());
-    for (start, end) in pages {
-        if let Some(last) = merged.last_mut().filter(|last| start <= last.1) {
-            last.1 = last.1.max(end);
-        } else {
-            merged.push((start, end));
-        }
-    }
-    Ok(merged
-        .into_iter()
-        .map(|(start, end)| (start, end - start))
-        .collect())
 }
 
 /// Renderer consumers need atomic admission with their actual frontend call.
