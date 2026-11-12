@@ -25,8 +25,8 @@ mod dependencies;
 mod dispatch;
 mod native;
 pub use native::{
-    NATIVE_ROOT_BYTES, NativeBufferUse, NativeCapabilities, NativeComputePreparation,
-    NativePipelineOptions, NativeRoots,
+    NATIVE_ROOT_BYTES, NativeBufferUse, NativeCapabilities, NativeComputeJob,
+    NativeComputePreparation, NativeComputePreparationSession, NativePipelineOptions, NativeRoots,
 };
 mod frame_timing;
 pub mod graphics;

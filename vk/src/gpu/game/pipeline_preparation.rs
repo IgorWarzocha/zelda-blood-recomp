@@ -48,6 +48,7 @@ impl GameRenderer {
             self,
             "compute",
             jobs.len(),
+            |index| (!jobs[index].bindings.is_empty(), jobs[index].spirv.len()),
             |index, cache| {
                 let job = &jobs[index];
                 Program::create(
@@ -74,6 +75,7 @@ pub(super) fn run<T: Send>(
     owner: &mut GameRenderer,
     kind: &'static str,
     jobs: usize,
+    priority: impl Fn(usize) -> (bool, usize),
     compile: impl Fn(usize, &crate::gpu::pipeline_cache::PipelineCache) -> Result<T, Error> + Sync,
     mut install: impl FnMut(&mut GameRenderer, usize, T, usize, usize) -> bool,
     release: impl Fn(T, &ash::Device) + Sync,
@@ -81,6 +83,11 @@ pub(super) fn run<T: Send>(
     if jobs == 0 {
         return Ok(());
     }
+    // Known typed jobs follow archive sources at the handoff; a cold typed
+    // pipeline can otherwise monopolize the final worker. Start them first,
+    // then use module size as a cost proxy, not a compilation-time guarantee.
+    let mut order: Vec<_> = (0..jobs).map(|index| (index, priority(index))).collect();
+    order.sort_by_key(|&(_, cost)| std::cmp::Reverse(cost));
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(owner.preparation_workers)
@@ -88,15 +95,17 @@ pub(super) fn run<T: Send>(
     let logical = owner.logical.clone();
     if workers == 1 {
         let started = std::time::Instant::now();
-        eprintln!("vk: {kind} preparation workers=1 jobs={jobs} cache=shared-serial");
-        for index in 0..jobs {
+        eprintln!(
+            "vk: {kind} preparation workers=1 jobs={jobs} cache=shared-serial order=typed-largest-spirv-first"
+        );
+        for (ready, &(index, (typed, words))) in order.iter().enumerate() {
             let item = std::time::Instant::now();
             let object = compile(index, &logical.pipeline_cache)?;
             eprintln!(
-                "vk: {kind} compiler worker=0 job={index} elapsed_ms={} success=true",
+                "vk: {kind} compiler worker=0 job={index} typed={typed} spirv_words={words} elapsed_ms={} success=true",
                 item.elapsed().as_millis()
             );
-            if !install(owner, index, object, index + 1, jobs) {
+            if !install(owner, index, object, ready + 1, jobs) {
                 return Err(Error::ShutDown);
             }
         }
@@ -113,7 +122,7 @@ pub(super) fn run<T: Send>(
     let mut ready = 0;
     let started = std::time::Instant::now();
     eprintln!(
-        "vk: {kind} preparation workers={workers} jobs={} cache=shared-internally-synchronized",
+        "vk: {kind} preparation workers={workers} jobs={} cache=shared-internally-synchronized order=typed-largest-spirv-first",
         jobs
     );
     std::thread::scope(|scope| {
@@ -122,17 +131,19 @@ pub(super) fn run<T: Send>(
             let tx = tx.clone();
             let logical = &logical;
             let next = &next;
+            let order = &order;
             let cancel = &cancel;
             let compile = &compile;
             let release = &release;
             let handle = std::thread::Builder::new().name(format!("vk-compile-{worker}")).spawn_scoped(scope, move || {
                 while !cancel.load(Ordering::Acquire) {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    if index >= jobs { break; }
-                    let started = std::time::Instant::now();
+                    let ordinal = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&(index, (typed, words))) = order.get(ordinal) else { break; };
+                    let start_ms = started.elapsed().as_millis();
+                    let item = std::time::Instant::now();
                     let result = compile(index, &logical.pipeline_cache);
                     if result.is_err() { cancel.store(true, Ordering::Release); }
-                    eprintln!("vk: {kind} compiler worker={worker} job={index} elapsed_ms={} success={}", started.elapsed().as_millis(), result.is_ok());
+                    eprintln!("vk: {kind} compiler worker={worker} job={index} typed={typed} spirv_words={words} start_ms={start_ms} elapsed_ms={} success={}", item.elapsed().as_millis(), result.is_ok());
                     if let Err(unsent) = tx.send((index, result)) {
                         if let Ok(program) = unsent.0.1 { release(program, &logical.device); }
                         break;

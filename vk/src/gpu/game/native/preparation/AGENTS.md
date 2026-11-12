@@ -1,0 +1,3 @@
+- Streaming jobs own immutable artifact references, not copied SPIR-V. Only the renderer owner installs returned programs; progress counts admitted jobs, not a guessed archive total.
+- A full input queue requires draining results before retrying. Keep cancellation draining bounded results while joining, destroying every uninstalled Vulkan object exactly once.
+- Retain `DeviceLifetime` through every worker and result. A logical-device handle alone does not prevent renderer teardown; a session may install only into its original renderer.

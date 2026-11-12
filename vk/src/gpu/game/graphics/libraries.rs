@@ -214,7 +214,7 @@ impl super::super::GameRenderer {
     }
 
     /// Source-backed native shader work goes through the same bounded native
-    /// preparation workers and VkPipelineCache seeds as complete PSO recipes.
+    /// preparation workers and shared driver cache as complete PSO recipes.
     pub fn prepare_graphics_shader_parts(
         &mut self,
         jobs: &[super::GraphicsShaderPreparation],
@@ -231,6 +231,16 @@ impl super::super::GameRenderer {
             self,
             "graphics-shader-parts",
             jobs.len(),
+            |index| {
+                (
+                    !jobs[index].bindings.is_empty(),
+                    jobs[index]
+                        .stages
+                        .iter()
+                        .map(|stage| stage.spirv.len())
+                        .sum(),
+                )
+            },
             |index, cache| {
                 let job = &jobs[index];
                 let stages = job

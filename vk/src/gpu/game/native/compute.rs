@@ -85,6 +85,7 @@ impl GameRenderer {
             self,
             "native-compute",
             jobs.len(),
+            |index| (!jobs[index].bindings.is_empty(), jobs[index].spirv.len()),
             |index, cache| {
                 let job = &jobs[index];
                 create_program(&logical, cache, job.spirv, job.bindings, job.options)

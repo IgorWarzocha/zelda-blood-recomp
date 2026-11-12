@@ -5,6 +5,8 @@ use ash::vk;
 
 mod compute;
 mod mesh_arguments;
+mod preparation;
+pub use preparation::{NativeComputeJob, NativeComputePreparationSession};
 
 /// Canonical Vulkan order: vertex, tess-control, tess-eval, geometry,
 /// fragment, compute, task, mesh. This is not the NVN binding-stage order.

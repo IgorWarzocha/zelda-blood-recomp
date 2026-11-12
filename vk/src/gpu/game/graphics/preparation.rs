@@ -23,6 +23,16 @@ impl GameRenderer {
             self,
             "graphics",
             jobs.len(),
+            |index| {
+                (
+                    !jobs[index].bindings.is_empty(),
+                    jobs[index]
+                        .stages
+                        .iter()
+                        .map(|stage| stage.spirv.len())
+                        .sum(),
+                )
+            },
             |index, cache| {
                 jobs[index]
                     .with_spec(|spec| compiler.build_graphics(spec, cache, Some(jobs[index].id)))
