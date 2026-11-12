@@ -2,6 +2,7 @@
 """Real-game runner: --build, performance (60s), or load (spam A under GDB)."""
 import argparse
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -86,6 +87,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--native-code", type=Path,
+                        default=ROOT / "build/compiled-guest/oot-update.so",
+                        help="compiled guest library passed to host; default: baseline oot-update.so")
     parser.add_argument("--frame-trigger-on-video", action="store_true",
                         help="create ZELDA_FRAME_DUMP_TRIGGER after actual nonblank picture delivery")
     parser.add_argument("--report-to", action="append", type=destination, default=[],
@@ -132,6 +136,11 @@ def main():
     if args.interrupt_at is not None and (args.mode != "load" or not 0 < args.interrupt_at <= seconds):
         parser.error("--interrupt-at requires load mode and 0 < time <= --seconds")
     os.chdir(ROOT)
+    native_code = args.native_code.resolve()
+    if not native_code.is_file():
+        parser.error(f"compiled guest library unavailable: {native_code}")
+    with native_code.open("rb") as library:
+        native_sha256 = hashlib.file_digest(library, "sha256").hexdigest()
     os.umask(0o077)
     if (args.report_to or args.checkpoint_to) and not shutil.which("hc"):
         parser.error("report delivery requires hc")
@@ -171,7 +180,8 @@ def main():
         gate.checkpoint("build-complete", 0, duration=time.monotonic() - build_start)
     command = [str(ROOT / "target/release/host"), str(args.game_root / "oot-update/exefs"),
                str(args.game_root / "oot-update/romfs"), str(args.game_root / "fsr411"),
-               "--translator", "build/xlate/totk_xlate", "--profile", "build/profile-rust"]
+               "--translator", "build/xlate/totk_xlate", "--profile", "build/profile-rust",
+               "--native-code", str(native_code)]
     for name in ("RESIDENT_TEXTURE_TRANSFER", "BATCH_CHECKPOINTS", "C_TEXTURE_FENCE_POLICY"):
         env["ZELDA_EXPERIMENT_" + name] = "1"
     env.pop("ZELDA_EXPERIMENT_UNGATED_CORES", None)
@@ -221,6 +231,7 @@ def main():
                     interrupt_at=args.interrupt_at,
                     input_delay=args.input_delay, input_pulses=args.input_pulses,
                     memory_gib=args.memory_gib, command=command,
+                    native_code=dict(path=str(native_code), sha256=native_sha256),
                     live_input=str(live_input) if live_input is not None else None,
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
