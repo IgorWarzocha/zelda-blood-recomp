@@ -1,4 +1,5 @@
 //! Actual recorded producer identity, not a later currently-bound guess.
+pub(super) mod visual;
 use super::*;
 use std::sync::Arc;
 

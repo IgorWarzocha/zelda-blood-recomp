@@ -306,6 +306,12 @@ impl Executor {
                 first_instance: draw.first_instance,
                 indirect,
             };
+            self.begin_visual_capture(runtime, &stages, &packet, || {
+                format!(
+                    "guest_state={state:#x?}\nvertex_bindings={:#?}\nvertex_attributes={:#?}",
+                    vertices.bindings, vertices.attributes
+                )
+            })?;
             let launch_facts = Arc::new(super::super::storage_fault::GraphicsLaunch::new(
                 &packet,
                 draw.primitive,
@@ -327,6 +333,7 @@ impl Executor {
                     .draw_native(&packet, &roots, &uses)
                     .map_err(Error::Renderer)?;
             }
+            self.complete_visual_capture_draw(pipeline, &targets.written)?;
             self.producer_native_sources = stages
                 .iter()
                 .map(|stage| (stage.artifact.stage, stage.identity))

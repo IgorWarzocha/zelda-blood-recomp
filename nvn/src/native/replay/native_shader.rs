@@ -21,6 +21,7 @@ pub(super) struct Prepared {
     pub image_writes: Vec<crate::record::AttachedTexture>,
     pub fault: storage_fault::Check,
     pub driver: Option<(u64, u64, u64)>,
+    pub diagnostic_constants: Vec<(u8, vk::BufferReadback)>,
 }
 
 pub(super) fn flags(stage: n::Stage) -> v::ShaderStageFlags {
@@ -158,6 +159,11 @@ impl Executor {
         }
         let stage = info.stage.nvn_index();
         let mut uses = Vec::new();
+        let capture_constants = runtime
+            .frame_dump
+            .as_ref()
+            .is_some_and(|dump| dump.capture_producer_inputs_pending());
+        let mut diagnostic_constants = Vec::new();
         let mut fault_context = storage_fault::NativeContext::new(
             runtime,
             serial,
@@ -199,6 +205,16 @@ impl Executor {
                         bytes: info.constants_bytes,
                         flags: n::ACCESS_READ,
                     };
+                    if capture_constants {
+                        diagnostic_constants.push((
+                            bank as u8,
+                            vk::BufferReadback {
+                                buffer: binding.0,
+                                offset: binding.1,
+                                size: u64::from(root.constants[bank].bytes).min(4096),
+                            },
+                        ));
+                    }
                     continue;
                 }
                 2 if info.stage != n::Stage::Compute => self.native_texture_bank(stage),
@@ -214,6 +230,16 @@ impl Executor {
                         bytes: u32::try_from(range.size).map_err(|_| Error::Argument)?,
                         flags: n::ACCESS_READ,
                     };
+                    if capture_constants {
+                        diagnostic_constants.push((
+                            bank as u8,
+                            vk::BufferReadback {
+                                buffer: binding.0,
+                                offset: binding.1,
+                                size: u64::from(root.constants[bank].bytes).min(4096),
+                            },
+                        ));
+                    }
                     continue;
                 }
                 // Unavailable flat/indexed alternatives are not zero-filled
@@ -360,6 +386,26 @@ impl Executor {
                 Ok(arena)
             })
             .map_err(Error::Renderer)?;
+        if capture_constants {
+            for (bank, constant) in root.constants.iter().enumerate() {
+                if constant.bytes != 0
+                    && constant.address >= address
+                    && constant
+                        .address
+                        .checked_sub(address)
+                        .is_some_and(|offset| offset < state_size)
+                {
+                    diagnostic_constants.push((
+                        bank as u8,
+                        vk::BufferReadback {
+                            buffer: state_id,
+                            offset: constant.address - address,
+                            size: u64::from(constant.bytes).min(4096),
+                        },
+                    ));
+                }
+            }
+        }
         transients.push(state_id);
         uses.push(vk::NativeBufferUse {
             buffer: state_id,
@@ -398,6 +444,7 @@ impl Executor {
                 capture_scalars,
             ),
             driver,
+            diagnostic_constants,
         })
     }
 }

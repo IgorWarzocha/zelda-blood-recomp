@@ -18,6 +18,7 @@ pub(super) struct FrameDump {
     started: Instant,
     after_ms: u64,
     pub(in crate::native) inputs: bool,
+    producer: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -49,6 +50,19 @@ impl FrameDump {
         self.written < self.count
     }
 
+    pub(in crate::native) fn capture_producer_inputs_pending(&self) -> bool {
+        self.inputs
+            && self.producer.is_some()
+            && self.pending()
+            && self.source_ordinal >= self.at.saturating_sub(1)
+            && self.started.elapsed().as_millis() >= u128::from(self.after_ms)
+            && self.trigger.as_ref().is_none_or(|path| path.is_file())
+    }
+
+    pub(in crate::native) fn capture_producer_source(&self, source: [u8; 32]) -> bool {
+        self.capture_producer_inputs_pending() && self.producer == Some(source)
+    }
+
     pub(super) fn from_env() -> Result<Option<Self>, Error> {
         let at = std::env::var_os("ZELDA_FRAME_DUMP_AT");
         let path = std::env::var_os("ZELDA_FRAME_DUMP_PATH");
@@ -57,6 +71,7 @@ impl FrameDump {
         let count = std::env::var_os("ZELDA_FRAME_DUMP_COUNT");
         let trigger = std::env::var_os("ZELDA_FRAME_DUMP_TRIGGER");
         let inputs = std::env::var_os("ZELDA_FRAME_DUMP_INPUTS");
+        let producer = std::env::var_os("ZELDA_FRAME_DUMP_PRODUCER");
         let Some(at) = at else {
             if path.is_some()
                 || stage.is_some()
@@ -64,9 +79,10 @@ impl FrameDump {
                 || count.is_some()
                 || trigger.is_some()
                 || inputs.is_some()
+                || producer.is_some()
             {
                 return Err(Error::FrameDump(
-                    "ZELDA_FRAME_DUMP_PATH/STAGE/AFTER_MS/COUNT/TRIGGER/INPUTS requires ZELDA_FRAME_DUMP_AT".into(),
+                    "ZELDA_FRAME_DUMP_PATH/STAGE/AFTER_MS/COUNT/TRIGGER/INPUTS/PRODUCER requires ZELDA_FRAME_DUMP_AT".into(),
                 ));
             }
             return Ok(None);
@@ -128,6 +144,17 @@ impl FrameDump {
                 }
             },
         };
+        let producer = producer.map(|value| {
+            let text = value.to_str().ok_or_else(|| Error::FrameDump("producer source must be UTF-8".into()))?;
+            if !inputs || stage != Stage::Source || text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(Error::FrameDump("ZELDA_FRAME_DUMP_PRODUCER needs one exact 64-digit source, INPUTS=1 and STAGE=source".into()));
+            }
+            let mut identity = [0;32];
+            for (index, byte) in identity.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&text[index*2..index*2+2], 16).map_err(|_| Error::Argument)?;
+            }
+            Ok(identity)
+        }).transpose()?;
         let path = path
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("build/diagnostics/guest-frame.rgba"));
@@ -137,7 +164,7 @@ impl FrameDump {
             ));
         }
         eprintln!(
-            "nvn: actual GPU frame dump enabled at {} ordinal {at}, after {after_ms} ms, count={count}, trigger={trigger:?}, output {}",
+            "nvn: actual GPU frame dump enabled at {} ordinal {at}, after {after_ms} ms, count={count}, trigger={trigger:?}, physical_producer={producer:?}, output {}",
             stage.name(),
             path.display()
         );
@@ -152,6 +179,7 @@ impl FrameDump {
             started: Instant::now(),
             after_ms,
             inputs,
+            producer,
         }))
     }
 

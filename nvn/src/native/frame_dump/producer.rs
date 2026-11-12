@@ -8,6 +8,7 @@ pub(in crate::native) struct CaptureProducer {
     text: String,
     stages: Vec<(String, Arc<shader::native::Artifact>)>,
     inputs: Vec<CaptureInput>,
+    physical_inputs: Vec<(String, Vec<u8>)>,
 }
 
 struct CaptureInput {
@@ -43,6 +44,7 @@ impl Executor {
             ),
             stages: Vec::new(),
             inputs: Vec::new(),
+            physical_inputs: Vec::new(),
         };
         result.text.push_str(
             "image_bindings=bound_alternatives_not_proof_of_executed_descriptor_selection\n",
@@ -189,6 +191,23 @@ impl CaptureProducer {
                 }
             }
         }
+        let selected: Vec<_> = self
+            .inputs
+            .iter()
+            .map(|input| (input.identity.image, input.identity.write_generation))
+            .collect();
+        match renderer.capture_visual_input_bytes(&selected) {
+            Ok(Some((metadata, bytes))) => {
+                self.text.push_str(&metadata);
+                self.physical_inputs = bytes;
+            }
+            Ok(None) => self.text.push_str(
+                "physical_draw_inputs=NOT_CAPTURED no selected producer operation was armed\n",
+            ),
+            Err(error) => {
+                let _ = writeln!(self.text, "physical_draw_inputs=INCOMPLETE error={error:?}");
+            }
+        }
     }
 
     pub(super) fn write(&self, raw_path: &Path) -> std::io::Result<()> {
@@ -203,6 +222,9 @@ impl CaptureProducer {
             std::io::Write::write_all(&mut file, bytes)
         };
         write(".producer.txt", self.text.as_bytes())?;
+        for (label, bytes) in &self.physical_inputs {
+            write(&format!(".physical-{label}.bin"), bytes)?;
+        }
         for input in &self.inputs {
             if let Some(bytes) = &input.bytes {
                 write(
