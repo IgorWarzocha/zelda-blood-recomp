@@ -1,6 +1,9 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
+mod gpu;
+mod plan;
 pub(super) mod workspace;
+pub(in crate::native::replay) use gpu::GpuSourceData;
 
 fn observed(astc: bool, linear: bool, converted: bool, size: u64) {
     static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
@@ -121,102 +124,28 @@ impl Executor {
                         height: (extent.height >> level).max(1),
                         depth: (extent.depth >> level).max(1),
                     };
-                    let aspects: &[v::ImageAspectFlags] = if info.depth && info.stencil {
-                        &[v::ImageAspectFlags::DEPTH, v::ImageAspectFlags::STENCIL]
-                    } else if info.depth {
-                        &[v::ImageAspectFlags::DEPTH]
-                    } else if info.stencil {
-                        &[v::ImageAspectFlags::STENCIL]
-                    } else {
-                        &[v::ImageAspectFlags::COLOR]
-                    };
-                    for &aspect in aspects {
-                        let mut p = g::TextureDetile {
-                            base: geometry.base,
-                            row_bytes: geometry.row_bytes,
-                            rows: geometry.rows,
-                            slices: geometry.slices,
-                            tile_h: geometry.tile_h,
-                            tile_d: geometry.tile_d,
-                            stride: if desc.is_linear() {
-                                layout::linear_stride(&desc).map_err(texture_error)?
-                            } else {
-                                0
-                            },
-                            mode: 0,
-                            component: 0,
-                            alpha: 0,
-                            pixel_bytes: info.block.bytes,
-                            output_row: geometry.row_bytes,
+                    for &aspect in plan::aspects(info) {
+                        let part = plan::Part {
+                            level,
+                            layer,
+                            extent,
+                            aspect,
+                            detile: plan::parameters(desc, geometry, info, aspect)?,
                         };
-                        if info.depth && info.stencil {
-                            p.mode = if aspect == v::ImageAspectFlags::STENCIL {
-                                4
-                            } else if info.conversion == layout::Conversion::Depth24Stencil8ToFloat
-                            {
-                                2
-                            } else {
-                                3
-                            };
-                            p.output_row = geometry.row_bytes / info.block.bytes
-                                * if aspect == v::ImageAspectFlags::STENCIL {
-                                    1
-                                } else {
-                                    4
-                                };
-                        } else if info.conversion == layout::Conversion::Depth24ToFloat {
-                            p.mode = 2;
-                        } else if info.expand_rgb {
-                            p.mode = 1;
-                            p.component = info.block.bytes / 3;
-                            p.output_row = geometry.row_bytes / 3 * 4;
-                            p.alpha = match info.format {
-                                v::Format::R8G8B8A8_UNORM => 0xff,
-                                v::Format::R8G8B8A8_SNORM => 0x7f,
-                                v::Format::R16G16B16A16_UNORM => 0xffff,
-                                v::Format::R16G16B16A16_SNORM => 0x7fff,
-                                v::Format::R16G16B16A16_SFLOAT => 0x3c00,
-                                v::Format::R32G32B32A32_SFLOAT => 1f32.to_bits(),
-                                _ => 1,
-                            };
-                        }
-                        self.gpu
-                            .detile_texture_buffer(source, 0, bytes.len() as u64, scratch, &p)
-                            .map_err(|error| Error::Renderer(error).context(format!(
-                                "GPU texture detile serial={serial} level={level} layer={layer} row={} rows={} slices={} allocation={} mode={}",
-                                p.row_bytes, p.rows, p.slices, bytes.len(), p.mode
-                            )))?;
-                        if astc {
-                            self.gpu
-                                .upload_astc_texture_buffer(
-                                    id,
-                                    [info.block.width, info.block.height],
-                                    desc.format >= 0x87,
-                                    &[g::TextureUpload {
-                                        level,
-                                        layer,
-                                        offset: v::Offset3D::default(),
-                                        extent,
-                                        bytes: &[],
-                                    }],
-                                    scratch,
-                                    0,
-                                )
-                                .map_err(Error::Renderer)?;
-                        } else {
-                            let copy = v::BufferImageCopy::default()
-                                .image_subresource(
-                                    v::ImageSubresourceLayers::default()
-                                        .aspect_mask(aspect)
-                                        .mip_level(level)
-                                        .base_array_layer(layer)
-                                        .layer_count(1),
-                                )
-                                .image_extent(extent);
-                            self.gpu
-                                .copy_texture_buffer(id, scratch, copy, true)
-                                .map_err(Error::Renderer)?;
-                        }
+                        self.upload_texture_part(
+                            serial,
+                            id,
+                            desc,
+                            info,
+                            astc,
+                            GpuSourceData {
+                                buffer: source,
+                                offset: 0,
+                                size: bytes.len() as u64,
+                            },
+                            scratch,
+                            &part,
+                        )?;
                     }
                     observed(
                         astc,

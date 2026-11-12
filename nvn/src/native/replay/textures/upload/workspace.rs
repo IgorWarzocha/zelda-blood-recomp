@@ -16,6 +16,10 @@ pub(in crate::native::replay::textures) struct Workspace {
 }
 
 impl Executor {
+    pub(super) fn texture_upload_scratch(&mut self, size: u64) -> Result<u64, Error> {
+        self.texture_upload_buffer(false, size).map(|(id, _)| id)
+    }
+
     fn texture_upload_buffer(&mut self, source: bool, size: u64) -> Result<(u64, bool), Error> {
         let old = if source {
             self.texture_cache.upload.source

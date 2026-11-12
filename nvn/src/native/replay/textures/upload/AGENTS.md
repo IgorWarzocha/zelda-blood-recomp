@@ -1,0 +1,3 @@
+- CPU snapshots and resident GPU sources share the same storage-conversion plan. `GpuSourceData.offset` is the texture allocation's base in its native pool buffer; per-mip `base` is additional, not a replacement.
+- GPU-source uploads establish native image contents only. Their caller owns the queued source lease, CPU guards, image generations and canonical invalidation; never claim a CPU snapshot was captured or acknowledged by this path.
+- Keep source reads and scratch reuse queue-ordered through the ordinary recorder. A partially recorded upload cannot become a successful CPU fallback.
