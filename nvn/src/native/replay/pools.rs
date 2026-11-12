@@ -3,69 +3,14 @@ use super::{Error, Executor, Range, Runtime};
 use std::sync::Arc;
 mod inputs;
 mod shadow;
+mod storage;
 mod writeback;
 use shadow::Shadow;
 pub(in crate::native) use writeback::{BufferWriteback, RecordedBufferWriteback};
 
-pub(super) struct Pool {
-    pub(super) id: u64,
-    pub(super) shadow: Arc<Shadow>,
-}
-impl Pool {
-    pub(super) fn storage_offset(&self, offset: u64) -> Result<u64, Error> {
-        if offset > self.shadow.span.size {
-            return Err(Error::Argument);
-        }
-        Ok(offset)
-    }
-}
+pub(super) use storage::Pool;
 
 impl Executor {
-    pub(super) fn range(
-        &mut self,
-        runtime: &Runtime,
-        range: Range,
-    ) -> Result<(u64, u64, u64), Error> {
-        if range.address == 0 {
-            return Err(Error::Unsupported("unbound buffer descriptor".into()));
-        }
-        let span = if range.size == 0 {
-            runtime.gpu_contiguous(range.address)?
-        } else {
-            let spans = runtime.gpu_spans(range.address, range.size)?;
-            let [span] = spans.as_slice() else {
-                return Err(Error::Unsupported("buffer descriptor crosses noncontiguous physical mappings; sparse buffers required".into()));
-            };
-            *span
-        };
-        runtime.counter_span_dependency(&[span])?;
-        self.materialize_texture_span(runtime, span.serial, span.offset, span.size)?;
-        // The same shadow consumes prior GPU results in queue order. Distinct
-        // canonical aliases must publish their producer before capturing RAM.
-        self.buffer_alias_dependency(runtime, &[span], Some(span.serial))?;
-        if !self.pools.contains_key(&span.serial) {
-            let id = self.id()?;
-            // Native guest stores bypass admission hooks. Importing these
-            // mutable CPU pages lets later arena reuse change an earlier GPU
-            // producer/consumer after recording, even when readonly queued
-            // snapshots were invalidated in favour of that GPU owner. Keep
-            // the actual native owner independent; only checked canonical
-            // publication may merge its bytes back into guest memory.
-            let source = Shadow::new(runtime, span, false)?;
-            self.gpu
-                .create_buffer(id, span.storage_size)
-                .map_err(Error::Renderer)?;
-            static REPORTED: std::sync::Once = std::sync::Once::new();
-            REPORTED.call_once(|| eprintln!("nvn: EXPERIMENT isolated native GPU pool owners: mutable guest pages are not imported as live GPU storage; queued readonly CPU slices and ordered GPU buffers remain distinct, canonical publication still requires physical completion and fault verdicts; costs shadow uploads/readbacks"));
-            self.gpu
-                .set_buffer_publication(id, source.clone())
-                .map_err(Error::Renderer)?;
-            self.pools.insert(span.serial, Pool { id, shadow: source });
-        }
-        let pool = &self.pools[&span.serial];
-        Ok((pool.id, span.offset, span.size))
-    }
-
     /// Keep GPU output resident. A real CPU/guest-release boundary freezes one
     /// immutable snapshot of the coalesced final version, not one per operation.
     pub(super) fn record_buffer_writes(
@@ -351,43 +296,6 @@ impl Executor {
                     return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
                 }
             }
-        }
-        Ok(())
-    }
-
-    pub(in super::super) fn retire_pools(&mut self, runtime: &Runtime) -> Result<(), Error> {
-        let live = runtime.live_pool_serials()?;
-        let retired: Vec<_> = self
-            .pools
-            .keys()
-            .copied()
-            .filter(|serial| !live.contains(serial))
-            .collect();
-        for serial in retired {
-            let pool = self.pools.get(&serial).ok_or(Error::Object(serial))?;
-            if pool.shadow.has_writers()? {
-                return Err(Error::Unsupported(
-                    "shadow pool retired before canonical completion".into(),
-                ));
-            }
-            let id = pool.id;
-            let views: Vec<_> = self
-                .native_texel_views
-                .keys()
-                .filter(|key| key.1 == id)
-                .copied()
-                .collect();
-            for key in views {
-                let view = self
-                    .native_texel_views
-                    .remove(&key)
-                    .ok_or(Error::Argument)?;
-                self.gpu
-                    .destroy_texel_buffer_view(view)
-                    .map_err(Error::Renderer)?;
-            }
-            self.gpu.destroy_buffer(id).map_err(Error::Renderer)?;
-            self.pools.remove(&serial);
         }
         Ok(())
     }
