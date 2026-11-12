@@ -21,6 +21,16 @@ pub struct Physical {
 
 pub struct Pad {
     pub raw: usize,
+    /// Valve controller opened only for its gyroscope. Zero when `raw` is the
+    /// sensor source, including when that pad has no sensors.
+    pub motion: usize,
+    /// Steam Input handle of `raw`. Zero for a physical pad.
+    pub steam: u64,
+    /// `raw` itself has a gyro and accelerometer.
+    pub raw_sensors: bool,
+    /// Instance ids from the last scan. A new id is a controller arriving later.
+    pub seen: [u32; 16],
+    pub seen_n: u8,
     pub joy: usize,
     pub rumble: bool,
     pub east_a: bool,
@@ -43,6 +53,11 @@ impl Pad {
     pub fn new() -> Self {
         Self {
             raw: 0,
+            motion: 0,
+            steam: 0,
+            raw_sensors: false,
+            seen: [0; 16],
+            seen_n: 0,
             joy: 0,
             rumble: false,
             east_a: false,
