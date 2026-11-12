@@ -82,8 +82,19 @@ serves that goal; local correctness or benchmark wins are not game acceptance.
 - Own compiler sources and build recipes here. Do not use the C checkout as an
   include path or borrow its runtime tools. Keep private generated game inputs
   separate from compiler dependencies.
-- Keep files focused and navigable. Split multi-concern modules, not files that
-  merely cross an arbitrary line count.
+- This is our codebase, not somebody else's structure to patch around. Own its
+  architecture and future maintenance as well as the requested behaviour. Change
+  the structure within your area when needed; coordinate shared boundaries.
+- Do not keep appending to godfiles. Before extending an overloaded module,
+  extract the relevant coherent responsibilities and consolidate duplicated
+  logic in the same work. Fix nearby structural debt you encounter, not merely
+  report it or defer it until after the next bug.
+- Keep modules focused with narrow interfaces. Separate translation, resource
+  ownership, scheduling and diagnostics where they are distinct concerns; do
+  not disguise a monolith with arbitrary file chunks, include fragments or
+  giant shared context objects. Split by responsibility, not a line-count quota.
+  Keep restructuring local to the work and preserve behaviour; no unrelated
+  repository-wide cleanup detours.
 - Keep crate-local pull requests to one crate. Workspace-wide migrations and
   test removals land together. Do not push `main` yourself.
 - Sub-agents must inherit the parent model with Fast off. Do not request
