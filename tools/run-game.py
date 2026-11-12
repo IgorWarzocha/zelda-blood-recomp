@@ -16,6 +16,7 @@ import time
 
 from run_reports import destination, publish
 from run_visual import VisualGate
+from diagnostics._amdgpu import Sampler as GpuTelemetry
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -87,6 +88,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--gpu-telemetry-pci", help="read-only AMD telemetry for this PCI device over the first guest-present 60-second window")
     parser.add_argument("--native-code", type=Path,
                         default=ROOT / "build/compiled-guest/oot-update.so",
                         help="compiled guest library passed to host; default: baseline oot-update.so")
@@ -245,6 +247,7 @@ def main():
     scoped += command
     with (out / ("gdb.txt" if args.mode == "load" else "game.out")).open("x") as stdout, \
          (out / ("runner.err" if args.mode == "load" else "game.err")).open("x") as stderr, (out / "input.log").open("x") as inputs:
+        gpu_telemetry = GpuTelemetry(out, args.gpu_telemetry_pci) if args.gpu_telemetry_pci else None
         proc = subprocess.Popen(scoped, env=env, stdout=stdout,
                                 stderr=subprocess.STDOUT if args.mode == "load" else stderr,
                                 start_new_session=True)
@@ -264,6 +267,8 @@ def main():
                 pid = pid or game_pid(proc.pid)
                 previous_ready = ready_at
                 gate.observe_log(elapsed)
+                if gpu_telemetry:
+                    gpu_telemetry.observe(elapsed, gate.present_at)
                 ready_at = gate.ready_at
                 if previous_ready is None and ready_at is not None:
                     inputs.write(f"{elapsed:.3f}s: ready; input starts after {args.input_delay:g}s of video\n")
@@ -354,6 +359,8 @@ def main():
                         publish(out, [args.checkpoint_to], "checkpoint")
                 time.sleep(0.4)
         finally:
+            if gpu_telemetry:
+                gpu_telemetry.finish()
             if live_input is not None:
                 button(live_input, False)
             if proc.poll() is None:
