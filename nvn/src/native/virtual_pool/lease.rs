@@ -2,6 +2,8 @@
 use super::super::Runtime;
 use super::*;
 use std::sync::Arc;
+mod publication;
+pub(in crate::native) use publication::PublishPage;
 
 pub(in crate::native) enum BackingLease {
     Guest {
@@ -79,120 +81,5 @@ impl BackingLease {
             }
         }
         Ok(bytes)
-    }
-
-    /// Publish changed bytes under the guest's synchronized GPU ownership.
-    /// The fresh page proof detects prior same-value/ABA stores, not just
-    /// changed values. It is NOT exclusion against a racing native store:
-    /// native guests must wait for canonical release before accessing owned
-    /// bytes. The Space guard serializes host accesses, not native execution.
-    pub(in crate::native) fn publish_gpu(
-        &self,
-        offset: u64,
-        expected: &[u8],
-        previous_gpu: &[u8],
-        gpu: &[u8],
-        ownership_proof: Option<&::memory::CpuWriteStamp>,
-    ) -> Result<(Vec<std::ops::Range<usize>>, Option<::memory::CpuWriteStamp>), Error> {
-        if expected.len() != gpu.len() || previous_gpu.len() != gpu.len() {
-            return Err(Error::Argument);
-        }
-        if gpu == previous_gpu {
-            // Declared shader write ranges often contain unchanged pages.
-            // Preserve their ownership proof without building byte-run masks.
-            return Ok((Vec::new(), None));
-        }
-        let changed = || {
-            let mut ranges = Vec::new();
-            let mut start = None;
-            for i in 0..gpu.len() {
-                if gpu[i] != previous_gpu[i] {
-                    start.get_or_insert(i);
-                } else if let Some(lo) = start.take() {
-                    ranges.push(lo..i);
-                }
-            }
-            if let Some(lo) = start {
-                ranges.push(lo..gpu.len());
-            }
-            ranges
-        };
-        let ranges = changed();
-        let verify = |current: &[u8], address: u64| {
-            if current == expected {
-                return Ok(());
-            }
-            for range in &ranges {
-                if current[range.clone()] != expected[range.clone()] {
-                    return Err(Error::ConcurrentWrite {
-                        address: address + range.start as u64,
-                        size: range.len(),
-                    });
-                }
-            }
-            Ok(())
-        };
-        match self {
-            Self::Guest { memory, base, .. } => {
-                let address = base.checked_add(offset).ok_or(Error::Argument)?;
-                let mut memory = memory
-                    .lock()
-                    .map_err(|_| missing(address, gpu.len() as u64))?;
-                let proof = ownership_proof.ok_or_else(|| {
-                    Error::Unsupported(
-                        "canonical GPU publication has no native CPU ownership proof".into(),
-                    )
-                })?;
-                if !memory.cpu_write_unchanged(proof).map_err(|error| {
-                    Error::Unsupported(format!(
-                        "canonical GPU ownership observation failed: {error}"
-                    ))
-                })? {
-                    // Observation is page-granular. Conservatively reject a
-                    // store on THIS written page even when all values match;
-                    // never broaden this to the allocation or claim ABA-safe
-                    // merge from byte equality alone.
-                    return Err(Error::ConcurrentWrite {
-                        address,
-                        size: gpu.len(),
-                    });
-                }
-                let mut current = vec![0; gpu.len()];
-                memory
-                    .read(::memory::GuestAddr::new(address), &mut current)
-                    .map_err(|_| missing(address, gpu.len() as u64))?;
-                verify(&current, address)?;
-                memory
-                    .write_ranges(::memory::GuestAddr::new(address), gpu, &ranges)
-                    .map_err(|_| missing(address, gpu.len() as u64))?;
-                // Only a clean, validated writeback may acknowledge its own
-                // host writes for subsequent queued writers of this page.
-                // The ordinary CPU-input baseline is NOT advanced here.
-                let next = memory
-                    .cpu_write_stamp(::memory::GuestAddr::new(address), gpu.len() as u64)
-                    .map_err(|error| {
-                        Error::Unsupported(format!(
-                            "canonical GPU publication observation failed: {error}"
-                        ))
-                    })?
-                    .ok_or_else(|| {
-                        Error::Unsupported(
-                            "canonical GPU publication lost native CPU observation".into(),
-                        )
-                    })?;
-                Ok((ranges, Some(next)))
-            }
-            Self::Physical(storage) => {
-                let mut storage = storage.lock().map_err(|_| Error::Argument)?;
-                let start = usize::try_from(offset).map_err(|_| Error::Argument)?;
-                let end = start.checked_add(gpu.len()).ok_or(Error::Argument)?;
-                let current = storage.get_mut(start..end).ok_or(Error::Argument)?;
-                verify(current, offset)?;
-                for range in &ranges {
-                    current[range.clone()].copy_from_slice(&gpu[range.clone()]);
-                }
-                Ok((ranges, None))
-            }
-        }
     }
 }

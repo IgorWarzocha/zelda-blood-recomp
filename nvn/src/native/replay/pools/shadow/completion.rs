@@ -78,50 +78,59 @@ impl Shadow {
             self.apply_seeded_inputs(&mut state, &seeded_inputs)?;
             // Completion order supplies the previous GPU baseline even when
             // several later writes were submitted before this callback ran.
-            let mut published: Vec<(u64, u64)> = Vec::new();
+            let mut fragments = Vec::new();
+            let mut pages = Vec::new();
             let mut lo = range.start;
             while lo < range.end {
                 let page = self.page_start(lo);
-                let baseline = state.pages.get_mut(&page).ok_or(Error::Argument)?;
+                let baseline = state.pages.get(&page).ok_or(Error::Argument)?;
                 let hi = (page + baseline.canonical.len()).min(range.end);
+                if hi <= lo {
+                    return Err(
+                        Error::Argument.context("canonical publication made no page progress")
+                    );
+                }
                 let part = lo - page..hi - page;
+                pages.push(crate::native::virtual_pool::PublishPage {
+                    offset: lo as u64,
+                    expected: &baseline.canonical[part.clone()],
+                    previous_gpu: &baseline.gpu[part],
+                    gpu: &bytes[lo - range.start..hi - range.start],
+                    ownership_proof: baseline.ownership_proof.as_ref(),
+                });
+                fragments.push((page, lo, hi));
+                lo = hi;
+            }
+            let applied = self.backing.publish_gpu_pages(&pages)?;
+            drop(pages);
+            let mut published: Vec<(u64, u64)> = Vec::new();
+            for applied in applied {
+                let &(page, lo, hi) = fragments.get(applied.index).ok_or(Error::Argument)?;
+                let baseline = state.pages.get_mut(&page).ok_or(Error::Argument)?;
                 let gpu = &bytes[lo - range.start..hi - range.start];
-                let (written, next_proof) = self.backing.publish_gpu(
-                    lo as u64,
-                    &baseline.canonical[part.clone()],
-                    &baseline.gpu[part.clone()],
-                    gpu,
-                    baseline.ownership_proof.as_ref(),
-                )?;
-                for changed in &written {
-                    baseline.canonical[part.start + changed.start..part.start + changed.end]
-                        .copy_from_slice(&gpu[changed.clone()]);
+                for changed in applied.changed {
+                    baseline.canonical[lo - page + changed.start..lo - page + changed.end]
+                        .copy_from_slice(&gpu[changed]);
                 }
-                if !written.is_empty() {
-                    // An empty mask means publish_gpu already proved this
-                    // fragment equals the previous GPU baseline. Do not copy
-                    // that unchanged fragment back onto itself.
-                    baseline.gpu[part].copy_from_slice(gpu);
-                    // Cache invalidation may conservatively cover this owned
-                    // page fragment; canonical copies above remain exact byte
-                    // masks. Never scan all pool aliases once per changed byte
-                    // run or accumulate a new version epoch for each such run.
-                    if let Some(last) = published
-                        .last_mut()
-                        .filter(|last| last.0 + last.1 == lo as u64)
-                    {
-                        last.1 += (hi - lo) as u64;
-                    } else {
-                        published.push((lo as u64, (hi - lo) as u64));
-                    }
-                }
-                if let Some(proof) = next_proof {
+                baseline.gpu[lo - page..hi - page].copy_from_slice(gpu);
+                if let Some(proof) = applied.proof {
                     baseline.ownership_proof = Some(proof);
                 }
+                // Version metadata may cover the changed page fragment; the
+                // canonical stores above still preserve every byte-mask hole.
+                if let Some(last) = published
+                    .last_mut()
+                    .filter(|last| last.0 + last.1 == lo as u64)
+                {
+                    last.1 += (hi - lo) as u64;
+                } else {
+                    published.push((lo as u64, (hi - lo) as u64));
+                }
+            }
+            for (page, _, _) in fragments {
                 // A proof covering excluded bytes cannot hide CPU stores
                 // once this producer releases them. No fresh whole-pool stamp.
-                baseline.proof = None;
-                lo = hi;
+                state.pages.get_mut(&page).ok_or(Error::Argument)?.proof = None;
             }
             runtime.note_gpu_write_ranges(self.span.serial, &published)?;
             state.writers.retain(|w| w.publication != Some(writer));

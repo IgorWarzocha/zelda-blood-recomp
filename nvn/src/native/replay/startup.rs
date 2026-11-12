@@ -259,10 +259,6 @@ impl Executor {
             .prepare_builtin_pipelines()
             .map_err(Error::Renderer)?;
         executor.preparation_progress("NATIVE HELPERS", 1, 1)?;
-        executor
-            .gpu
-            .begin_pipeline_preparation()
-            .map_err(Error::Renderer)?;
         let preparation = (|| {
             executor.prepare_compute(prepared)?;
             if prepare_archives {
@@ -279,7 +275,6 @@ impl Executor {
             Ok(())
         })();
         executor.shaders.finish_preparation();
-        executor.gpu.finish_pipeline_preparation();
         preparation?;
         let count = executor.installed.len()
             + executor.graphics_pipelines.len()

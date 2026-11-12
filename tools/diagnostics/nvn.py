@@ -69,7 +69,7 @@ def _evidence(out):
                     minimum_budget = latest_budget if minimum_budget is None else min(minimum_budget, latest_budget)
                     budget_changes += 1
                     budget_line = number
-            for counter in ("immutable texture captures", "texture source upload_checks", "dependency-keyed image/sampler plans", "typed-stage device-image consumers"):
+            for counter in ("immutable texture captures", "texture source upload_checks", "dependency-keyed image/sampler plans", "typed-stage device-image consumers", "canonical buffer page batches"):
                 if counter in prefix:
                     source_counters[counter] = (number, prefix.strip()[:1024])
             if prefix.startswith("nvn.replay_cpu summary="):
@@ -94,7 +94,9 @@ def _evidence(out):
     if fault_header:
         result.append(f"game.err:{fault_header[0]}: {fault_header[1]}; first failed verdict alone is not a hang diagnosis")
     result.extend(f"game.err:{line}: {text}" for line, text in source_counters.values())
-    for kind, item in phase_totals.items():
+    priority = {kind: i for i, kind in enumerate(("completion-prefix", "buffer-publication", "replay-job", "compute", "canonical-access", "native-stage", "native-draw", "texture-view"))}
+    for kind in sorted(phase_totals, key=lambda kind: (priority.get(kind, len(priority)), kind)):
+        item = phase_totals[kind]
         phases = ",".join(f"{name}:{us / 1e6:.3f}" for name, us in item["phases"].most_common(5))
         result.append(f"game.err:{item['line']}: phase total kind={kind} windows={item['windows']} interval_ms={item['first']}..{item['last']} calls={item['calls']} wall_s={item['total'] / 1e6:.3f} top_phases_wall_s={phases}; emitted windows only, nested/wait-inclusive, NOT additive CPU busy time or frame acceptance")
     return result

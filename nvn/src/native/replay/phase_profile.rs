@@ -133,6 +133,11 @@ impl Drop for Span {
                 | "image-consumer"
                 | "image-consumer-batch"
                 | "image-device-batch"
+                | "completion-prefix"
+                | "replay-job"
+                | "compute"
+                | "canonical-access"
+                | "buffer-publication"
         );
         if total_us < MIN_US && !aggregate {
             return;

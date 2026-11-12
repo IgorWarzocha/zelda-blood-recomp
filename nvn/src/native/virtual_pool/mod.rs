@@ -6,7 +6,7 @@
 //! and key Vulkan allocations by backing serial, not virtual pool identity.
 mod access;
 mod lease;
-pub(in crate::native) use lease::BackingLease;
+pub(in crate::native) use lease::{BackingLease, PublishPage};
 mod api;
 mod mapping;
 mod storage;

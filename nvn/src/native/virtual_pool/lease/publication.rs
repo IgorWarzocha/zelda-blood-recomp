@@ -1,0 +1,277 @@
+//! One canonical consumer observes native CPU writes around its whole batch.
+//! The address-space lock excludes host access, not native execution: the guest
+//! must still wait for canonical release before accessing GPU-owned bytes.
+use super::*;
+use std::ops::Range;
+
+pub(in crate::native) struct PublishPage<'a> {
+    pub offset: u64,
+    pub expected: &'a [u8],
+    pub previous_gpu: &'a [u8],
+    pub gpu: &'a [u8],
+    pub ownership_proof: Option<&'a ::memory::CpuWriteStamp>,
+}
+
+pub(in crate::native) struct PublishedPage {
+    pub index: usize,
+    pub changed: Vec<Range<usize>>,
+    pub proof: Option<::memory::CpuWriteStamp>,
+}
+
+impl BackingLease {
+    pub(in crate::native) fn publish_gpu_pages(
+        &self,
+        pages: &[PublishPage<'_>],
+    ) -> Result<Vec<PublishedPage>, Error> {
+        let mut timing =
+            crate::native::replay::phase_profile::Span::begin("buffer-publication", "page-diff");
+        let mut plans = Vec::new();
+        let mut previous_end = 0;
+        for (index, page) in pages.iter().enumerate() {
+            if page.expected.len() != page.gpu.len()
+                || page.previous_gpu.len() != page.gpu.len()
+                || page.offset < previous_end
+                || page.gpu.is_empty()
+            {
+                return Err(Error::Argument.context("canonical publication page ordering/extent"));
+            }
+            previous_end = page
+                .offset
+                .checked_add(page.gpu.len() as u64)
+                .ok_or(Error::Argument)?;
+            if page.gpu != page.previous_gpu {
+                plans.push(PublishedPage {
+                    index,
+                    changed: changed(page.previous_gpu, page.gpu),
+                    proof: None,
+                });
+            }
+        }
+        if plans.is_empty() {
+            return Ok(plans);
+        }
+        let mut coverage: Vec<Range<u64>> = Vec::new();
+        for plan in &plans {
+            let page = &pages[plan.index];
+            let end = page
+                .offset
+                .checked_add(page.gpu.len() as u64)
+                .ok_or(Error::Argument)?;
+            if let Some(last) = coverage.last_mut().filter(|last| last.end == page.offset) {
+                last.end = end;
+            } else {
+                coverage.push(page.offset..end);
+            }
+        }
+        match self {
+            Self::Guest { memory, base, .. } => {
+                timing.advance("CPU-before-observation");
+                let mut memory = memory.lock().map_err(|_| Error::Argument)?;
+                let mut before = ::memory::CpuWriteObservation::default();
+                observe(&mut memory, *base, &coverage, &mut before)?;
+                timing.advance("ownership-validation");
+                // Validate every original page proof before any canonical store.
+                // Same-value/ABA stores remain conflicts on the written page.
+                for plan in &plans {
+                    let page = &pages[plan.index];
+                    let proof = page.ownership_proof.ok_or_else(|| {
+                        Error::Unsupported(
+                            "canonical GPU publication has no native CPU ownership proof".into(),
+                        )
+                    })?;
+                    if !memory
+                        .cpu_write_unchanged_observed(proof, &mut before)
+                        .map_err(|e| observation_error("ownership", e))?
+                    {
+                        return Err(Error::ConcurrentWrite {
+                            address: base.checked_add(page.offset).ok_or(Error::Argument)?,
+                            size: page.gpu.len(),
+                        });
+                    }
+                }
+                // One exact read per contiguous changed-page envelope, not one
+                // process_vm_readv and allocation per 4 KiB baseline page.
+                timing.advance("canonical-read-verify");
+                let mut at = 0;
+                for region in &coverage {
+                    let address = base.checked_add(region.start).ok_or(Error::Argument)?;
+                    let mut current = vec![
+                        0;
+                        usize::try_from(region.end - region.start)
+                            .map_err(|_| Error::Argument)?
+                    ];
+                    memory
+                        .read(::memory::GuestAddr::new(address), &mut current)
+                        .map_err(|_| missing(address, current.len() as u64))?;
+                    while at < plans.len() && pages[plans[at].index].offset < region.end {
+                        let plan = &plans[at];
+                        let page = &pages[plan.index];
+                        let lo = usize::try_from(page.offset - region.start)
+                            .map_err(|_| Error::Argument)?;
+                        verify(
+                            page,
+                            &plan.changed,
+                            &current[lo..lo + page.gpu.len()],
+                            *base,
+                        )?;
+                        at += 1;
+                    }
+                }
+                timing.advance("masked-canonical-stores");
+                for plan in &plans {
+                    let page = &pages[plan.index];
+                    let address = base.checked_add(page.offset).ok_or(Error::Argument)?;
+                    memory
+                        .write_ranges(::memory::GuestAddr::new(address), page.gpu, &plan.changed)
+                        .map_err(|_| missing(address, page.gpu.len() as u64))?;
+                }
+                // A separate fresh observation acknowledges only our completed,
+                // validated stores. Never reuse the pre-store harvest here.
+                timing.advance("CPU-after-observation");
+                let mut after = ::memory::CpuWriteObservation::default();
+                observe(&mut memory, *base, &coverage, &mut after)?;
+                timing.advance("page-stamp-capture");
+                for plan in &mut plans {
+                    let page = &pages[plan.index];
+                    let address = base.checked_add(page.offset).ok_or(Error::Argument)?;
+                    plan.proof = Some(
+                        memory
+                            .cpu_write_stamp_observed(
+                                ::memory::GuestAddr::new(address),
+                                page.gpu.len() as u64,
+                                &mut after,
+                            )
+                            .map_err(|e| observation_error("publication", e))?
+                            .ok_or_else(|| {
+                                Error::Unsupported(
+                                    "canonical GPU publication lost native CPU observation".into(),
+                                )
+                            })?,
+                    );
+                }
+            }
+            Self::Physical(storage) => {
+                timing.advance("physical-verify");
+                let mut storage = storage.lock().map_err(|_| Error::Argument)?;
+                for plan in &plans {
+                    let page = &pages[plan.index];
+                    let lo = usize::try_from(page.offset).map_err(|_| Error::Argument)?;
+                    let hi = lo.checked_add(page.gpu.len()).ok_or(Error::Argument)?;
+                    verify(
+                        page,
+                        &plan.changed,
+                        storage.get(lo..hi).ok_or(Error::Argument)?,
+                        0,
+                    )?;
+                }
+                for plan in &plans {
+                    let page = &pages[plan.index];
+                    let lo = usize::try_from(page.offset).map_err(|_| Error::Argument)?;
+                    for range in &plan.changed {
+                        storage[lo + range.start..lo + range.end]
+                            .copy_from_slice(&page.gpu[range.clone()]);
+                    }
+                }
+            }
+        }
+        timing.resource(
+            plans.len() as u64,
+            coverage.iter().map(|r| r.end - r.start).sum(),
+        );
+        report(
+            pages.len(),
+            &plans,
+            if matches!(self, Self::Guest { .. }) {
+                coverage.len()
+            } else {
+                0
+            },
+        );
+        Ok(plans)
+    }
+}
+
+fn observe(
+    memory: &mut ::memory::AddressSpace,
+    base: u64,
+    coverage: &[Range<u64>],
+    observation: &mut ::memory::CpuWriteObservation,
+) -> Result<(), Error> {
+    for region in coverage {
+        let address = base.checked_add(region.start).ok_or(Error::Argument)?;
+        memory
+            .cpu_write_stamp_observed(
+                ::memory::GuestAddr::new(address),
+                region.end - region.start,
+                observation,
+            )
+            .map_err(|e| observation_error("batch", e))?
+            .ok_or_else(|| {
+                Error::Unsupported("canonical GPU batch lost native CPU observation".into())
+            })?;
+    }
+    Ok(())
+}
+
+fn changed(previous: &[u8], gpu: &[u8]) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = None;
+    for i in 0..gpu.len() {
+        if gpu[i] != previous[i] {
+            start.get_or_insert(i);
+        } else if let Some(lo) = start.take() {
+            ranges.push(lo..i);
+        }
+    }
+    if let Some(lo) = start {
+        ranges.push(lo..gpu.len());
+    }
+    ranges
+}
+
+fn verify(
+    page: &PublishPage<'_>,
+    ranges: &[Range<usize>],
+    current: &[u8],
+    base: u64,
+) -> Result<(), Error> {
+    if current == page.expected {
+        return Ok(());
+    }
+    for range in ranges {
+        if current[range.clone()] != page.expected[range.clone()] {
+            return Err(Error::ConcurrentWrite {
+                address: base
+                    .checked_add(page.offset)
+                    .and_then(|a| a.checked_add(range.start as u64))
+                    .ok_or(Error::Argument)?,
+                size: range.len(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn observation_error(kind: &str, error: ::memory::Error) -> Error {
+    Error::Unsupported(format!("canonical GPU {kind} observation failed: {error}"))
+}
+
+fn report(pages: usize, changed: &[PublishedPage], native_regions: usize) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static BATCHES: AtomicU64 = AtomicU64::new(0);
+    static PAGES: AtomicU64 = AtomicU64::new(0);
+    static CHANGED: AtomicU64 = AtomicU64::new(0);
+    static REGIONS: AtomicU64 = AtomicU64::new(0);
+    PAGES.fetch_add(pages as u64, Ordering::Relaxed);
+    CHANGED.fetch_add(changed.len() as u64, Ordering::Relaxed);
+    REGIONS.fetch_add(native_regions as u64, Ordering::Relaxed);
+    let count = BATCHES.fetch_add(1, Ordering::Relaxed) + 1;
+    if count.is_power_of_two() {
+        eprintln!(
+            "nvn: EXPERIMENT canonical buffer page batches={count} pages={} changed_pages={} native_changed_regions={}; fresh before/after CPU observations, original page ownership and exact byte masks retained",
+            PAGES.load(Ordering::Relaxed),
+            CHANGED.load(Ordering::Relaxed),
+            REGIONS.load(Ordering::Relaxed)
+        );
+    }
+}
