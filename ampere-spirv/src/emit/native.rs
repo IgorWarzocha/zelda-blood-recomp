@@ -6,12 +6,15 @@ mod sampling;
 use crate::interface::*;
 mod atomic;
 mod copy;
-mod fault_capture;
+mod faults;
+mod image_access;
 mod images;
 mod matrix;
 mod memory;
 mod mesh;
+mod spans;
 mod stages;
+mod texture_sampling;
 mod vertex_stages;
 mod warp;
 
@@ -425,157 +428,5 @@ impl Gen {
         self.module.branch(done);
         self.module.label_id(done);
         self.module.load(self.uint_ty, result)
-    }
-
-    /// Keep a physical failure attached to this command's completion verdict.
-    /// First-address fields are written only by the invocation winning count0.
-    pub(super) fn native_fault(&mut self, guest: u32, bytes: u32, access: u32, site: u32) {
-        let address = self.native_root64(ROOT_FAULT_WORD);
-        let four = self.native_u64(4);
-        let count_address = self.native_add(address, four);
-        let pointer =
-            self.module
-                .with_id(120, self.native.as_ref().unwrap().ptr32, &[count_address]);
-        let scope = self.uconst(1); // Device
-        let semantics = self.uconst(0); // The completion dependency orders the payload.
-        let old = self
-            .module
-            .with_id(234, self.uint_ty, &[pointer, scope, semantics, self.one]);
-        let first = self.module.with_id(170, self.bool_ty, &[old, self.zero]);
-        let write = self.module.id();
-        let merge = self.module.id();
-        self.module.selection_merge(merge);
-        self.module.branch_cond(first, write, merge);
-        self.module.label_id(write);
-        let ty = self.native.as_ref().unwrap().uint64;
-        let shift = self.native_u64(32);
-        let high = self.module.with_id(194, ty, &[guest, shift]);
-        let low = self.module.with_id(113, self.uint_ty, &[guest]);
-        let high = self.module.with_id(113, self.uint_ty, &[high]);
-        let site = self.uconst(site);
-        let access = self.uconst(access);
-        let bytes = self.uconst(bytes);
-        for (word, value) in [(2, low), (3, high), (4, site), (5, access), (6, bytes)] {
-            let offset = self.native_u64(word * 4);
-            let at = self.native_add(address, offset);
-            let pointer = self
-                .module
-                .with_id(120, self.native.as_ref().unwrap().ptr32, &[at]);
-            self.module.store_aligned(pointer, value, 4);
-        }
-        self.native_capture_fault(address);
-        self.module.branch(merge);
-        self.module.label_id(merge);
-    }
-
-    /// Search only runtime-admitted initialized intervals. A miss is observable
-    /// and no physical access is made through the returned zero sentinel.
-    pub(super) fn native_resolve(&mut self, guest: u32, bytes: u32, access: u32, site: u32) -> u32 {
-        self.native_find_span(guest, bytes, access, site, true)
-    }
-
-    pub(super) fn native_find_span(
-        &mut self,
-        guest: u32,
-        bytes: u32,
-        access: u32,
-        site: u32,
-        fault: bool,
-    ) -> u32 {
-        let n = self.native.as_ref().unwrap();
-        let (lo_var, hi_var, result_var, ty) = (n.lo, n.hi, n.resolved, n.uint64);
-        let count = self.native_root32(1);
-        let directory = self.native_root64(ROOT_MEMORY_WORD);
-        let zero64 = self.native_u64(0);
-        self.store(lo_var, self.zero);
-        self.store(hi_var, count);
-        self.store(result_var, zero64);
-        let head = self.module.id();
-        let body = self.module.id();
-        let next = self.module.id();
-        let done = self.module.id();
-        self.module.branch(head);
-        self.module.label_id(head);
-        let lo = self.load(self.fn_uint, lo_var);
-        let hi = self.load(self.fn_uint, hi_var);
-        let more = self.module.with_id(176, self.bool_ty, &[lo, hi]);
-        self.module.loop_merge(done, next);
-        self.module.branch_cond(more, body, done);
-        self.module.label_id(body);
-        let sum = self.module.with_id(128, self.uint_ty, &[lo, hi]);
-        let mid = self.module.with_id(194, self.uint_ty, &[sum, self.one]);
-        let stride = self.uconst((MEMORY_SPAN_WORDS * 4) as u32);
-        let offset = self.module.with_id(132, self.uint_ty, &[mid, stride]);
-        let offset = self.native_widen(offset);
-        let span = self.native_add(directory, offset);
-        let base = self.native_read64(span);
-        let before = self.module.with_id(176, self.bool_ty, &[guest, base]);
-        let lower = self.module.id();
-        let upper = self.module.id();
-        let searched = self.module.id();
-        self.module.selection_merge(searched);
-        self.module.branch_cond(before, lower, upper);
-        self.module.label_id(lower);
-        self.store(hi_var, mid);
-        self.module.branch(searched);
-        self.module.label_id(upper);
-        let sixteen = self.native_u64(16);
-        let size_address = self.native_add(span, sixteen);
-        let size = self.native_read64(size_address);
-        let delta = self.module.with_id(130, ty, &[guest, base]);
-        let inside = self.module.with_id(176, self.bool_ty, &[delta, size]);
-        let found = self.module.id();
-        let beyond = self.module.id();
-        let checked = self.module.id();
-        self.module.selection_merge(checked);
-        self.module.branch_cond(inside, found, beyond);
-        self.module.label_id(beyond);
-        let after_mid = self.module.with_id(128, self.uint_ty, &[mid, self.one]);
-        self.store(lo_var, after_mid);
-        self.module.branch(checked);
-        self.module.label_id(found);
-        let need = self.native_u64(u64::from(bytes));
-        let remaining = self.module.with_id(130, ty, &[size, delta]);
-        let enough = self.module.with_id(178, self.bool_ty, &[need, remaining]);
-        let permission_offset = self.native_u64(24);
-        let permission_address = self.native_add(span, permission_offset);
-        let permission = self.native_read32(permission_address);
-        let requested = self.uconst(access);
-        let permission = self
-            .module
-            .with_id(199, self.uint_ty, &[permission, requested]);
-        let permitted = self
-            .module
-            .with_id(170, self.bool_ty, &[permission, requested]);
-        let valid = self.module.with_id(167, self.bool_ty, &[enough, permitted]);
-        let eight = self.native_u64(8);
-        let physical_address = self.native_add(span, eight);
-        let physical = self.native_read64(physical_address);
-        let physical = self.native_add(physical, delta);
-        let physical = self.module.with_id(169, ty, &[valid, physical, zero64]);
-        self.store(result_var, physical);
-        self.store(hi_var, lo); // Terminate even when this admitted interval lacks permission.
-        self.module.branch(checked);
-        self.module.label_id(checked);
-        self.module.branch(searched);
-        self.module.label_id(searched);
-        self.module.branch(next);
-        self.module.label_id(next);
-        self.module.branch(head);
-        self.module.label_id(done);
-        let physical = self.module.load(ty, result_var);
-        if !fault {
-            return physical;
-        }
-        let missing = self.module.with_id(170, self.bool_ty, &[physical, zero64]);
-        let failed = self.module.id();
-        let merge = self.module.id();
-        self.module.selection_merge(merge);
-        self.module.branch_cond(missing, failed, merge);
-        self.module.label_id(failed);
-        self.native_fault(guest, bytes, access, site);
-        self.module.branch(merge);
-        self.module.label_id(merge);
-        physical
     }
 }

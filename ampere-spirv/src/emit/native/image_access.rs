@@ -1,0 +1,387 @@
+//! Typed texel fetches, size queries, storage-image access and register results.
+use super::images::Declaration;
+use super::*;
+use crate::instruction::Word;
+
+impl Gen {
+    pub(super) fn native_image_operation(&mut self, word: Word) -> Result<(), Error> {
+        let site = self.native.as_ref().unwrap().site;
+        let use_ = crate::analysis::image_use(word, site).unwrap();
+        let handle = self.native_image_handle(use_);
+        let key = if use_.kind == ImageKind::Sampled {
+            let mask = self.uconst(0xfffff);
+            self.module.with_id(199, self.uint_ty, &[handle, mask])
+        } else {
+            handle
+        };
+        let candidates: Vec<_> = self
+            .native
+            .as_ref()
+            .unwrap()
+            .images
+            .iter()
+            .filter(|i| i.binding.instructions.contains(&site))
+            .cloned()
+            .collect();
+        let mut matched = self.false_id;
+        for image in candidates {
+            let element = self.native_image_element(image.binding.binding, key);
+            let count = self.uconst(image.binding.count);
+            let valid = self.module.with_id(176, self.bool_ty, &[element, count]);
+            matched = self.module.with_id(166, self.bool_ty, &[matched, valid]);
+            let body = self.module.id();
+            let merge = self.module.id();
+            self.module.selection_merge(merge);
+            self.module.branch_cond(valid, body, merge);
+            self.module.label_id(body);
+            let descriptor =
+                self.native_descriptor(image.variable, image.pointer, image.image, element);
+            match word.opcode() {
+                0x593 | 0x59f => {
+                    let pointer =
+                        self.module
+                            .access_chain(image.pointer, image.variable, &[element]);
+                    self.module.decorate(pointer, 5300, &[]);
+                    self.native_surface_atomic(word, &image, pointer)?;
+                }
+                0xb6f | 0x370 => self.native_image_query(word, &image, descriptor)?,
+                0xb97 | 0xb9b => self.native_surface(word, &image, descriptor)?,
+                _ => self.native_fetch(word, &image, descriptor)?,
+            }
+            self.module.branch(merge);
+            self.module.label_id(merge);
+        }
+        let fault = self.module.id();
+        let merge = self.module.id();
+        self.module.selection_merge(merge);
+        self.module.branch_cond(matched, merge, fault);
+        self.module.label_id(fault);
+        self.native_image_fault(handle, use_.access);
+        self.module.branch(merge);
+        self.module.label_id(merge);
+        Ok(())
+    }
+
+    fn native_coordinate(&mut self, values: &[u32]) -> u32 {
+        if values.len() == 1 {
+            values[0]
+        } else {
+            let ty = self.module.type_vector(self.int_ty, values.len() as u32);
+            self.module.with_id(80, ty, values)
+        }
+    }
+
+    fn native_image_query(
+        &mut self,
+        word: Word,
+        image: &Declaration,
+        descriptor: u32,
+    ) -> Result<(), Error> {
+        // TXQ has a query encoding, not TEX dimension bits. The actual typed
+        // descriptor supplies dimensionality; unknown query modes must not be
+        // emitted as an apparently successful size query.
+        if word.bits(59, 5) != u32::from(word.opcode() == 0x370)
+            || word.bits(76, 14) != 0
+            || word.bits(91, 1) != 0
+            || word.bits(72, 4) == 0
+            || image.binding.kind != ImageKind::Sampled
+        {
+            return Err(self.native_mode(word));
+        }
+        self.module.capability_raw(50); // ImageQuery
+        let dimensions = match image.binding.shape {
+            ImageShape::D1 | ImageShape::Buffer => 1,
+            ImageShape::D2 | ImageShape::Cube => 2,
+            ImageShape::D3 => 3,
+        } + u32::from(image.binding.arrayed);
+        let ty = if dimensions == 1 {
+            self.uint_ty
+        } else {
+            self.module.type_vector(self.uint_ty, dimensions)
+        };
+        let has_level = !image.binding.multisampled
+            && image.binding.shape != ImageShape::Buffer
+            && image.binding.kind == ImageKind::Sampled;
+        let query = if has_level {
+            let register = word.bits(24, 8) + u32::from(word.opcode() == 0x370);
+            let level = self.reg(register.min(255) as u8);
+            self.module.with_id(103, ty, &[descriptor, level])
+        } else {
+            self.module.with_id(104, ty, &[descriptor])
+        };
+        let mut values = Vec::new();
+        for component in 0..4 {
+            if word.bits(72, 4) & (1 << component) == 0 {
+                continue;
+            }
+            let value = if component < dimensions {
+                if dimensions == 1 {
+                    query
+                } else {
+                    self.module.with_id(81, self.uint_ty, &[query, component])
+                }
+            } else if component == 3 && has_level {
+                self.module.with_id(106, self.uint_ty, &[descriptor])
+            } else {
+                self.one
+            };
+            values.push(value);
+        }
+        self.native_texture_results(word, &values);
+        Ok(())
+    }
+
+    fn native_surface(
+        &mut self,
+        word: Word,
+        image: &Declaration,
+        descriptor: u32,
+    ) -> Result<(), Error> {
+        let store = word.opcode() == 0xb9b;
+        let dim = word.bits(61, 3);
+        if image.binding.kind != ImageKind::Storage
+            || dim == 2
+            || dim > 5
+            || image.binding.multisampled
+        {
+            return Err(self.native_mode(word));
+        }
+        let dimensions = if dim >= 4 {
+            3
+        } else if dim == 3 {
+            2
+        } else {
+            1
+        };
+        let base = word.bits(24, 8);
+        let mut values = Vec::new();
+        for i in 0..dimensions {
+            let v = self.reg((base + i).min(255) as u8);
+            values.push(self.bitcast(self.int_ty, v));
+        }
+        // Surface array addresses are x,y,layer (unlike TEX's layer,x,y).
+        let coordinate = self.native_coordinate(&values);
+        let ty = self.module.type_vector(image.scalar, 4);
+        let mask = word.bits(72, 4);
+        if store {
+            // A partial typed-image write preserves the other components.
+            // NVN format/channel semantics require an image read, never zeros.
+            let previous = if mask != 15 {
+                Some(self.module.with_id(98, ty, &[descriptor, coordinate]))
+            } else {
+                None
+            };
+            let mut values = Vec::new();
+            let mut source = word.bits(32, 8);
+            for component in 0..4 {
+                let value = if mask & (1 << component) != 0 {
+                    let value = self.reg(source.min(255) as u8);
+                    source += 1;
+                    if image.binding.component == Scalar::Uint {
+                        value
+                    } else {
+                        self.bitcast(image.scalar, value)
+                    }
+                } else {
+                    self.module
+                        .with_id(81, image.scalar, &[previous.unwrap(), component])
+                };
+                values.push(value);
+            }
+            let value = self.module.with_id(80, ty, &values);
+            self.module.code(99, &[descriptor, coordinate, value]);
+        } else {
+            let result = self.module.with_id(98, ty, &[descriptor, coordinate]);
+            let values = self.native_image_components(word, image, result);
+            // SULD has one contiguous destination, not TEX's second pair.
+            let base = word.bits(16, 8);
+            for (i, value) in values.into_iter().enumerate() {
+                if base + (i as u32) < 255 {
+                    self.module.store(self.regs[base as usize + i], value);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn native_image_components(
+        &mut self,
+        word: Word,
+        image: &Declaration,
+        result: u32,
+    ) -> Vec<u32> {
+        let mut values = Vec::new();
+        for component in 0..4 {
+            if word.bits(72, 4) & (1 << component) == 0 {
+                continue;
+            }
+            let selector = if image.binding.shape == ImageShape::Buffer {
+                image.binding.texel_swizzle[component as usize]
+            } else {
+                component as u8 + 2
+            };
+            let value = match selector {
+                0 => self.zero,
+                1 => {
+                    if image.binding.component == Scalar::Float {
+                        self.uconst(1f32.to_bits())
+                    } else {
+                        self.one
+                    }
+                }
+                _ => {
+                    let value =
+                        self.module
+                            .with_id(81, image.scalar, &[result, u32::from(selector - 2)]);
+                    if image.binding.component == Scalar::Uint {
+                        value
+                    } else {
+                        self.bitcast(self.uint_ty, value)
+                    }
+                }
+            };
+            values.push(value);
+        }
+        values
+    }
+
+    fn native_fetch(
+        &mut self,
+        word: Word,
+        image: &Declaration,
+        descriptor: u32,
+    ) -> Result<(), Error> {
+        let dim = word.bits(61, 3);
+        let base_a = word.bits(24, 8);
+        let base_b = word.bits(32, 8);
+        let level = word.bits(87, 3) == 3;
+        let offset = word.bits(76, 1) != 0;
+        let ms = word.bits(78, 1) != 0;
+        if image.binding.kind != ImageKind::Sampled
+            || !matches!(dim, 0 | 1 | 2 | 5)
+            || ms != image.binding.multisampled
+        {
+            return Err(self.native_mode(word));
+        }
+        let mut registers = if word.opcode() == 0x367 {
+            let count = if dim == 0 {
+                1
+            } else if dim == 1 {
+                2
+            } else {
+                3
+            };
+            let in_a = (count + 1u32).div_ceil(2);
+            (0..count)
+                .map(|i| {
+                    if i < in_a {
+                        base_a + i
+                    } else {
+                        base_b + i - in_a
+                    }
+                })
+                .collect::<Vec<_>>()
+        } else if ms {
+            if dim == 5 {
+                vec![base_a, base_a + 1, base_b]
+            } else {
+                vec![base_a, base_a + 1]
+            }
+        } else if level || offset {
+            if dim == 5 {
+                vec![base_a, base_a + 1, base_b]
+            } else if dim == 0 {
+                vec![base_a]
+            } else {
+                vec![base_a, base_a + 1]
+            }
+        } else {
+            match dim {
+                0 => vec![base_a],
+                1 => vec![base_a, base_b],
+                _ => vec![base_a, base_a + 1, base_b],
+            }
+        };
+        if dim == 5 && !ms {
+            let layer = registers.remove(0);
+            registers.push(layer);
+        }
+        let coordinates: Vec<_> = registers
+            .iter()
+            .map(|&r| {
+                let v = self.reg(r.min(255) as u8);
+                self.bitcast(self.int_ty, v)
+            })
+            .collect();
+        let coordinate = self.native_coordinate(&coordinates);
+        let mut arguments = vec![descriptor, coordinate];
+        let mut flags = 0;
+        let mut extra = Vec::new();
+        if ms {
+            flags |= 64;
+            extra.push(self.reg((base_b + u32::from(dim == 5)).min(255) as u8));
+        } else if image.binding.shape != ImageShape::Buffer {
+            flags |= 2;
+            let value = if level {
+                self.reg((base_b + u32::from(dim == 5)).min(255) as u8)
+            } else {
+                self.zero
+            };
+            extra.push(value);
+        }
+        if offset {
+            if ms || dim != 1 {
+                return Err(self.native_mode(word));
+            }
+            let packed = self.reg((base_b + u32::from(level)).min(255) as u8);
+            let packed = self.bitcast(self.int_ty, packed);
+            let width = self.uconst(4);
+            let mut components = Vec::new();
+            for i in 0..2 {
+                let start = self.uconst(i * 4);
+                components.push(
+                    self.module
+                        .with_id(202, self.int_ty, &[packed, start, width]),
+                );
+            }
+            let off = self.native_coordinate(&components);
+            flags |= 16;
+            extra.push(off);
+        }
+        if flags != 0 {
+            arguments.push(flags);
+            arguments.extend(extra);
+        }
+        let ty = self.module.type_vector(image.scalar, 4);
+        let result = self.module.with_id(95, ty, &arguments);
+        let values = self.native_image_components(word, image, result);
+        self.native_texture_results(word, &values);
+        Ok(())
+    }
+
+    pub(in crate::emit::native) fn native_texture_results(&mut self, word: Word, values: &[u32]) {
+        let destinations = crate::texture::destinations(word, values.len());
+        if word.bits(79, 1) != 0 {
+            for (destination, pair) in destinations.into_iter().zip(values.chunks(2)) {
+                let low = self.bitcast(self.float_ty, pair[0]);
+                let high = if pair.len() > 1 {
+                    self.bitcast(self.float_ty, pair[1])
+                } else {
+                    let zero = self.zero;
+                    self.bitcast(self.float_ty, zero)
+                };
+                let vector = self.module.with_id(80, self.vec2, &[low, high]);
+                let packed = self.module.ext(self.uint_ty, self.glsl, 58, &[vector]);
+                if destination != 255 {
+                    self.module.store(self.regs[destination as usize], packed);
+                }
+            }
+        } else {
+            for (destination, &value) in destinations.into_iter().zip(values) {
+                if destination < 255 {
+                    self.module.store(self.regs[destination as usize], value);
+                }
+            }
+        }
+    }
+}
