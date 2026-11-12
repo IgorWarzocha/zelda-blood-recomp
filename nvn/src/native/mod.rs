@@ -50,7 +50,7 @@ mod texture_region;
 mod texture_view;
 mod virtual_pool;
 mod window;
-pub use cpu_calls::invoke_cpu;
+pub use cpu_calls::{cpu_operand_ranges, invoke_cpu};
 pub use present::{AfterPresent, BeforePresent, PresentOverlay, PresentTimings};
 pub use replay::{CapturedPreparation, ReplayProgress, prepare_captured_pipelines};
 pub mod astc;
