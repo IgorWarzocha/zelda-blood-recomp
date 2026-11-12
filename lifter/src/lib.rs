@@ -8,8 +8,9 @@
 //! Integer, branch, and load/store lowering follows LAS Recomp (MIT,
 //! Copyright (c) 2026 Peiikai), as adapted in the Python lifter.
 //!
-//! This crate does not decompress an NSO, discover functions, resolve jump
-//! tables, apply patches, or write chunked C files.
+//! The `native` compiler-tool feature adds reachable-region discovery and
+//! direct Cranelift object emission. NSO preparation and continuation-aware
+//! entry selection belong to `compiled-guest/tools/native_regions.py`.
 
 #![forbid(unsafe_code)]
 
@@ -26,6 +27,8 @@ mod gpr;
 mod insn;
 mod ldst;
 mod ldst_excl;
+#[cfg(feature = "native")]
+pub mod native;
 mod place;
 mod regs;
 mod simd;

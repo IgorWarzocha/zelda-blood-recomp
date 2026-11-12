@@ -1,0 +1,4 @@
+- Build the native compiler tool with `cargo build -p lifter --features native --bin native-object`. Keep Cranelift out of the default runtime dependency graph.
+- Native regions use actual `cpu::Cpu` offsets and direct guest addresses. Kirikae's address masking, helper ABI and CPU offsets are incompatible here.
+- Reject the whole entry when a reachable operation exceeds the native tier. In particular, Kirikae may represent LDAR as plain Load and barriers as empty IR. Keep raw encoding checks until the owning memory protocol is implemented.
+- Continuation, patch and spin exclusions come from `compiled-guest/tools/native_regions.py`. Never bypass them by accepting an isolated instruction.
