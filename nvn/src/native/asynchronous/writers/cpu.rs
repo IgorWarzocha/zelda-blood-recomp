@@ -7,6 +7,7 @@ use super::*;
 pub struct CpuAccessReservations {
     coordinator: Arc<Coordinator>,
     resident_visibility: bool,
+    guard: Option<::memory::CpuGuard>,
 }
 
 /// Exact CPU access reservation, retained through the actual memory operation.
@@ -69,9 +70,6 @@ impl Runtime {
         serial: u64,
         span: Option<Span>,
     ) -> Result<(), Error> {
-        if !self.experiment_c_texture_fence_policy() {
-            return Ok(());
-        }
         let mut state = self.asynchronous.writers.lock()?;
         state.healthy()?;
         if let Some(span) = span.filter(|span| span.cpu_address.is_some()) {
@@ -141,7 +139,12 @@ impl Runtime {
     pub fn cpu_access_reservations(&self) -> CpuAccessReservations {
         CpuAccessReservations {
             coordinator: self.asynchronous.writers.clone(),
-            resident_visibility: self.experiment_c_texture_fence_policy(),
+            resident_visibility: true,
+            guard: self
+                .memory
+                .lock()
+                .expect("guest memory poisoned")
+                .cpu_guard(),
         }
     }
 
@@ -211,6 +214,12 @@ impl CpuAccessReservations {
         state.healthy()?;
         let access = state.accesses.get(&access.id).ok_or(Error::Argument)?;
         Ok(access.after.is_some()
+            || self.guard.as_ref().is_some_and(|guard| {
+                access
+                    .ranges
+                    .iter()
+                    .any(|&(start, end)| guard.overlaps(start, end - start))
+            })
             || (self.resident_visibility
                 && access.ranges.iter().any(|&cpu| {
                     state

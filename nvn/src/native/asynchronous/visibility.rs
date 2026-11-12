@@ -1,13 +1,13 @@
 //! SDK visibility is an owned renderer loan, never a device wait under State.
 use super::*;
 use crate::native::{memory::u64_at, texture, texture_layout};
+mod native_guard;
 
 enum Scope {
     All,
     Pool(u64),
     MappingRanges(Vec<(u64, u64)>),
     Range(u64, u64),
-    CpuPrefix,
     CpuRanges(Vec<(u64, u64)>),
 }
 
@@ -24,6 +24,8 @@ pub struct VisibilityWork {
     runtime: Runtime,
     epoch: ReplayEpoch,
     scope: Scope,
+    access: Option<CpuAccess>,
+    guards: Vec<(::memory::CpuGuard, u64, u64)>,
 }
 #[must_use]
 pub struct VisibilityCompletion {
@@ -42,16 +44,14 @@ impl VisibilityWork {
             Scope::Range(address, size) => {
                 self.runtime.materialize_range_visibility(*address, *size)
             }
-            Scope::CpuPrefix => self.runtime.materialize_canonical_prefix(false),
-            Scope::CpuRanges(ranges) => {
-                self.runtime
-                    .materialize_canonical_prefix(false)
-                    .and_then(|_| {
-                        ranges.iter().try_for_each(|&(address, size)| {
-                            self.runtime.materialize_cpu_textures(address, size)
-                        })
+            Scope::CpuRanges(ranges) => self
+                .runtime
+                .materialize_native_buffer_visibility()
+                .and_then(|_| {
+                    ranges.iter().try_for_each(|&(address, size)| {
+                        self.runtime.materialize_cpu_textures(address, size)
                     })
-            }
+                }),
         }))
         .unwrap_or_else(|_| {
             Err(Error::Unsupported(
@@ -72,8 +72,8 @@ impl Runtime {
         if !self.cpu_access_ready(access)? {
             return Ok(true);
         }
-        if !self.experiment_c_texture_fence_policy() {
-            return Ok(false);
+        if self.cpu_access_has_guarded_pages(access)? {
+            return Ok(true);
         }
         self.cpu_access_has_resident_textures(access)
     }
@@ -85,21 +85,22 @@ impl Runtime {
         self.ensure_replay_healthy()?;
         // The live reservation excludes newer overlapping GPU producers. This
         // check is valid even when another renderer loan is waiting for it.
-        let experiment = self.experiment_c_texture_fence_policy();
         if !self.cpu_access_needs_visibility(access)? {
             return Ok(CpuVisibilityAdmission::Ready);
         }
         if self.replay_in_flight() || self.completion_pending() {
             return Ok(CpuVisibilityAdmission::Busy);
         }
-        let scope = if experiment {
-            Scope::CpuRanges(self.cpu_access_ranges(access)?)
-        } else {
-            Scope::CpuPrefix
-        };
-        Ok(CpuVisibilityAdmission::Work(
-            self.loan_visibility_work(scope)?,
-        ))
+        let ranges = self.cpu_access_ranges(access)?;
+        let (pages, guards) = self.native_visibility_pages(&ranges)?;
+        let page_access = self.reserve_cpu_access(&pages)?;
+        if !self.cpu_access_ready(&page_access)? {
+            return Ok(CpuVisibilityAdmission::Busy);
+        }
+        let mut work = self.loan_visibility_work(Scope::CpuRanges(pages))?;
+        work.guards = guards;
+        work.access = Some(page_access);
+        Ok(CpuVisibilityAdmission::Work(work))
     }
 
     pub fn take_preparation_visibility_work(
@@ -169,6 +170,8 @@ impl Runtime {
             runtime,
             epoch,
             scope,
+            access: None,
+            guards: Vec::new(),
         })
     }
 
@@ -181,7 +184,7 @@ impl Runtime {
             return Ok(None);
         }
         let scope = match name {
-            "nvnMemoryPoolMapVirtual" if self.experiment_c_texture_fence_policy() => {
+            "nvnMemoryPoolMapVirtual" if self.native_gpu_guard_active() => {
                 let info = match self.pool_info(cpu.x[0]) {
                     Ok(info) if info.flags & 0x200 != 0 => info,
                     Ok(_) | Err(Error::Object(_)) => return Ok(None),
@@ -216,7 +219,7 @@ impl Runtime {
                 Scope::MappingRanges(ranges)
             }
             "nvnMemoryPoolInitialize" | "nvnMemoryPoolFinalize" | "nvnMemoryPoolMapVirtual" => {
-                if self.experiment_c_texture_fence_policy() {
+                if self.native_gpu_guard_active() {
                     match self.pool_info(cpu.x[0]) {
                         Ok(_) => Scope::Pool(cpu.x[0]),
                         Err(Error::Object(_)) => return Ok(None),
@@ -288,6 +291,12 @@ impl Runtime {
         self.complete_pending_writes_through(work.epoch)?;
         self.asynchronous.completed_replay_epoch =
             self.asynchronous.completed_replay_epoch.max(work.epoch.0);
+        for (guard, page, generation) in &work.guards {
+            guard
+                .release(*page, ::memory::PAGE_SIZE, *generation)
+                .map_err(|e| Error::Unsupported(format!("native CPU visibility release: {e}")))?;
+        }
+        drop(work.access.take());
         Ok(())
     }
 }

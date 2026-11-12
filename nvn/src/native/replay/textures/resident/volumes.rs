@@ -102,7 +102,7 @@ impl Executor {
             _dirty_lease: Default::default(),
             unsnapshotted: false,
             force_snapshot: false,
-            prefix_snapshot: backing.cpu_address.is_some(),
+            prefix_snapshot: backing.cpu_address.is_some() && !runtime.native_gpu_guard_active(),
             cpu_stamp: stamp,
             overwritten: Vec::new(),
         });

@@ -1,0 +1,73 @@
+//! Native allocation creation and immutable format compatibility.
+use super::*;
+impl Executor {
+    pub(super) fn ensure_texture_allocation(
+        &mut self,
+        serial: u64,
+        desc: layout::TexDesc,
+        geometry: layout::Layout,
+        extent: v::Extent3D,
+        backend_format: v::Format,
+        kind: v::ImageType,
+        view_kind: v::ImageViewType,
+        usage: v::ImageUsageFlags,
+        compressed: bool,
+        astc: bool,
+        info: layout::FormatInfo,
+        used_at: u64,
+    ) -> Result<(), Error> {
+        if !self.textures.contains_key(&serial) {
+            let id = self.id()?;
+            // Registered NVN views can reinterpret the same texel bits (e.g.
+            // RGBA8 attachment storage later used as an R32_UINT compute image).
+            // The immutable Vulkan list must permit the entire native class,
+            // not only the formats encountered when the allocation first appears.
+            let mut formats = g::compatible_texture_view_formats(backend_format);
+            if compressed && !astc && info.block.width == 4 && info.block.height == 4 {
+                formats.push(match info.block.bytes {
+                    8 => v::Format::R16G16B16A16_UINT,
+                    16 => v::Format::R32G32B32A32_UINT,
+                    _ => return Err(Error::Unsupported("compressed block byte size".into())),
+                });
+            }
+            self.gpu
+                .create_texture_samples(
+                    id,
+                    &g::TextureSpec {
+                        format: backend_format,
+                        extent,
+                        levels: desc.level_count(),
+                        layers: geometry.layers,
+                        kind,
+                        view_kind,
+                        usage,
+                        view_formats: &formats,
+                    },
+                    desc.samples.max(1),
+                )
+                .map_err(Error::Renderer)?;
+            let allocation_bytes = self
+                .gpu
+                .texture_allocation_bytes(id)
+                .map_err(Error::Renderer)?;
+            self.texture_cache.gpu_bytes += allocation_bytes;
+            self.textures.insert(
+                serial,
+                Texture {
+                    id,
+                    allocation_bytes,
+                    canonical_bytes: 0,
+                    used_at,
+                    shadow: Default::default(),
+                    progress: Default::default(),
+                    coverage: Default::default(),
+                    views: HashMap::new(),
+                    resident: None,
+                    source: None,
+                    image_generation: 0,
+                },
+            );
+        }
+        Ok(())
+    }
+}

@@ -34,12 +34,19 @@ impl Executor {
         Ok(())
     }
 
-    fn move_image_to_buffer(&mut self, runtime: &Runtime, serial: u64) -> Result<bool, Error> {
+    pub(super) fn move_image_to_buffer(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+    ) -> Result<bool, Error> {
+        self.refresh_mapped_owner(runtime, serial)?;
         let native = self.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let resident = native.resident.as_ref().ok_or(Error::Argument)?;
-        // Mapped native loads bypass host services. Their canonical release
-        // stays mandatory; this path makes no stale-CPU experimental exception.
-        if resident.backing.cpu_address.is_some() {
+        let Some(resident) = native.resident.as_ref() else {
+            return Ok(false);
+        };
+        // Only an actual active CPU guard permits mapped authority to move
+        // without publication; native accesses must fault into real admission.
+        if resident.backing.cpu_address.is_some() && !runtime.native_gpu_guard_active() {
             eager(
                 2048,
                 "GPU image-to-buffer path retains canonical release for native-mapped CPU backing",
@@ -95,8 +102,12 @@ impl Executor {
             current.offset,
             current.size,
             current.cpu_address,
-        ) != (backing.serial, backing.offset, backing.size, None)
-        {
+        ) != (
+            backing.serial,
+            backing.offset,
+            backing.size,
+            backing.cpu_address,
+        ) {
             return Ok(false);
         }
         runtime.counter_span_dependency(&[backing])?;

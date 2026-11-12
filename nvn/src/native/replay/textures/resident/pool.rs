@@ -64,7 +64,7 @@ impl Runtime {
         &mut self,
         object: u64,
     ) -> Result<(), Error> {
-        if !c_texture_fence_policy() {
+        if !self.native_gpu_guard_active() {
             return self.materialize_textures();
         }
         let info = match self.pool_info(object) {

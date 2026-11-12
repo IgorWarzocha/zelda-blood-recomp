@@ -178,6 +178,9 @@ impl Executor {
             return Ok(None);
         }
         let spans = runtime.gpu_spans(texture.storage, geometry.size)?;
+        for &span in &spans {
+            runtime.arm_native_gpu_span(span)?;
+        }
         runtime.counter_span_dependency(&spans)?;
         let [backing] = spans.as_slice() else {
             return Ok(None);

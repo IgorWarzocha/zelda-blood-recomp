@@ -1,26 +1,11 @@
-//! GPU owners survive recording loans. CPU-visible images are snapshotted at
-//! release and committed before guest readiness by default. The opt-in C fence
-//! policy leaves large mapped images GPU-owned until a real canonical consumer;
-//! native raw CPU loads of those images are an explicit experimental risk.
+//! GPU ownership outlives physical prefixes. Guarded native CPU pages fault
+//! into a real canonical consumer before their guest mapping can resume.
 use super::*;
 mod buffer_bridge;
+mod buffer_import;
 mod consumer_owner;
 use crate::native::virtual_pool::Span;
 use std::sync::atomic::{AtomicU32, Ordering};
-
-fn c_texture_fence_policy() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        let enabled = std::env::var("ZELDA_EXPERIMENT_C_TEXTURE_FENCE_POLICY")
-            .is_ok_and(|value| value == "1");
-        if enabled {
-            eprintln!(
-                "nvn: EXPERIMENT C texture fence policy: only mapped targets <=65536 bytes snapshot at ordinary release; larger targets retain GPU ownership until materialized; unhooked native CPU reads may see stale bytes"
-            );
-        }
-        enabled
-    })
-}
 
 fn eager(reason: u32, explanation: &str) {
     static REPORTED: AtomicU32 = AtomicU32::new(0);

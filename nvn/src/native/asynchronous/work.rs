@@ -111,7 +111,7 @@ impl Runtime {
         cpu: &cpu::Cpu,
     ) -> Result<Option<ReplayEpoch>, Error> {
         if name == "nvnMemoryPoolInitialize"
-            && self.experiment_c_texture_fence_policy()
+            && self.native_gpu_guard_active()
             && matches!(self.pool_info(cpu.x[0]), Err(Error::Object(_)))
         {
             return Ok(None);

@@ -172,6 +172,13 @@ impl Executor {
 }
 
 impl Runtime {
+    pub(in crate::native) fn materialize_native_buffer_visibility(&mut self) -> Result<(), Error> {
+        let mut renderer = self.renderer.take().ok_or(Error::Argument)?;
+        let result = renderer.publish_buffer_prefix(self);
+        self.renderer = Some(renderer);
+        result
+    }
+
     pub(in crate::native) fn materialize_canonical_prefix(
         &mut self,
         include_device_only: bool,

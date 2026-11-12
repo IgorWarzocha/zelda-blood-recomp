@@ -94,7 +94,7 @@ impl Runtime {
                 self.objects.remove(&object);
             }
             "nvnMemoryPoolMapVirtual" => {
-                if !self.experiment_c_texture_fence_policy() {
+                if !self.native_gpu_guard_active() {
                     self.materialize_pool_textures(object)?;
                 }
                 let count = x[1] as u32 as i32;
@@ -124,7 +124,7 @@ impl Runtime {
                             size: u64_at(r, 24),
                         })
                         .collect();
-                    if self.experiment_c_texture_fence_policy() {
+                    if self.native_gpu_guard_active() {
                         let info = self.pool_info(object)?;
                         if requests.iter().all(|r| {
                             r.virtual_offset

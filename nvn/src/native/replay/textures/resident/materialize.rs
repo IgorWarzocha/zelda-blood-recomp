@@ -259,15 +259,10 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
     ) -> Result<(), Error> {
-        // Match vk_texture_write_back_small's default allocation-size policy,
-        // not a claim that large targets cannot be read by native guest code.
-        // A replay consumer that blocked for canonical bytes must bypass the
-        // heuristic. CPU visibility loans materialize their actual range after
-        // publishing this prefix; a prefix alone does not make large images
-        // canonical. Never skip the image needed to resume a replay consumer.
-        // A buffer consumer also sets cpu_materialization_required; it must
-        // not accidentally download every unrelated large resident image.
-        let small_only = c_texture_fence_policy();
+        // Native loads/stores cannot pass guarded guest PTEs. Keep their GPU
+        // owner until actual CPU admission or an explicit canonical consumer.
+        // Unsupported guard backends retain the eager visibility boundary.
+        let guarded = runtime.native_gpu_guard_active();
         let owners: Vec<_> = self
             .texture_residents
             .iter()
@@ -277,7 +272,7 @@ impl Executor {
                     r.backing.cpu_address.is_some()
                         && r.unsnapshotted
                         && !r.dirty.is_empty()
-                        && (!small_only || r.force_snapshot || r.backing.size <= 64 * 1024)
+                        && (!guarded || r.force_snapshot)
                 })
             })
             .collect();

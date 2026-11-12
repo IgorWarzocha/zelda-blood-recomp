@@ -1,3 +1,4 @@
+mod allocation;
 mod attachment;
 mod cache;
 mod coverage;
@@ -105,6 +106,11 @@ impl Executor {
             info.format
         };
         let geometry = layout::layout(&desc).map_err(texture_error)?;
+        if storage || attachment {
+            for span in runtime.gpu_spans(texture.storage, geometry.size)? {
+                runtime.arm_native_gpu_span(span)?;
+            }
+        }
         timing.resource(serial, geometry.size);
         let (kind, view_kind) = shape(desc.target)?;
         let extent = v::Extent3D {
@@ -191,6 +197,26 @@ impl Executor {
                     "dirty native image has no canonical conflict baseline".into(),
                 ));
             }
+            // Allocate before choosing CPU or native-buffer source; both paths
+            // use the same image and immutable conversion plan.
+            self.ensure_texture_allocation(
+                serial,
+                desc,
+                geometry,
+                extent,
+                backend_format,
+                kind,
+                view_kind,
+                usage,
+                compressed,
+                astc,
+                info,
+                used_at,
+            )?;
+            let gpu_imported = !resident_dirty
+                && !overwrite
+                && self.import_buffer_texture(runtime, serial, geometry, extent, info, astc)?;
+            let resident_dirty = resident_dirty || gpu_imported;
             if !resident_dirty {
                 timing.advance("buffer-materialization");
                 self.materialize_buffer_address(runtime, texture.storage, geometry.size)?;
@@ -207,59 +233,6 @@ impl Executor {
             } else {
                 Some(source.bytes.take().ok_or(Error::Argument)?)
             };
-            timing.advance("image-allocation");
-            if !self.textures.contains_key(&serial) {
-                let id = self.id()?;
-                // Registered NVN views can reinterpret the same texel bits (e.g.
-                // RGBA8 attachment storage later used as an R32_UINT compute image).
-                // The immutable Vulkan list must permit the entire native class,
-                // not only the formats encountered when the allocation first appears.
-                let mut formats = g::compatible_texture_view_formats(backend_format);
-                if compressed && !astc && info.block.width == 4 && info.block.height == 4 {
-                    formats.push(match info.block.bytes {
-                        8 => v::Format::R16G16B16A16_UINT,
-                        16 => v::Format::R32G32B32A32_UINT,
-                        _ => return Err(Error::Unsupported("compressed block byte size".into())),
-                    });
-                }
-                self.gpu
-                    .create_texture_samples(
-                        id,
-                        &g::TextureSpec {
-                            format: backend_format,
-                            extent,
-                            levels: desc.level_count(),
-                            layers: geometry.layers,
-                            kind,
-                            view_kind,
-                            usage,
-                            view_formats: &formats,
-                        },
-                        desc.samples.max(1),
-                    )
-                    .map_err(Error::Renderer)?;
-                let allocation_bytes = self
-                    .gpu
-                    .texture_allocation_bytes(id)
-                    .map_err(Error::Renderer)?;
-                self.texture_cache.gpu_bytes += allocation_bytes;
-                self.textures.insert(
-                    serial,
-                    Texture {
-                        id,
-                        allocation_bytes,
-                        canonical_bytes: 0,
-                        used_at,
-                        shadow: Default::default(),
-                        progress: Default::default(),
-                        coverage: Default::default(),
-                        views: HashMap::new(),
-                        resident: None,
-                        source: None,
-                        image_generation: 0,
-                    },
-                );
-            }
             let id = self.textures[&serial].id;
             timing.advance("source-upload");
             if let Some(bytes) = bytes {

@@ -55,6 +55,11 @@ impl Executor {
                 producer.clone(),
             )?;
             for range in spans {
+                let mut guarded = pool.shadow.span;
+                guarded.cpu_address = guarded.cpu_address.map(|base| base + range.start as u64);
+                guarded.offset = range.start as u64;
+                guarded.size = range.len() as u64;
+                runtime.arm_native_gpu_span(guarded)?;
                 pool.shadow.record_writer(
                     range.start as u64,
                     range.len() as u64,
@@ -74,7 +79,9 @@ impl Executor {
         let mut canonical = Vec::new();
         for pool in self.pools.values() {
             let dirty = pool.shadow.dirty_ranges()?;
-            let ranges = if !include_device_only && pool.shadow.span.cpu_address.is_none() {
+            let ranges = if !include_device_only
+                && (pool.shadow.span.cpu_address.is_none() || pool.shadow.native_guarded()?)
+            {
                 let mut requested = Vec::new();
                 for span in self
                     .cpu_buffer_reads

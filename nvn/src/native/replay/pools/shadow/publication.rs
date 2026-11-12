@@ -133,7 +133,7 @@ impl Shadow {
     }
 }
 
-fn uncovered(range: Range<usize>, blocked: &[Range<usize>]) -> Vec<Range<usize>> {
+pub(super) fn uncovered(range: Range<usize>, blocked: &[Range<usize>]) -> Vec<Range<usize>> {
     let mut parts = Vec::new();
     let mut lo = range.start;
     let begin = blocked.partition_point(|r| r.end <= lo);

@@ -113,6 +113,7 @@ impl Runtime {
     }
 
     pub(in crate::native) fn pending_gpu_spans(&self, spans: &[Span]) -> Result<(), Error> {
+        let guarded = self.native_gpu_guard_active();
         let ranges: Vec<_> = spans
             .iter()
             .filter_map(|span| {
@@ -130,10 +131,7 @@ impl Runtime {
         // retained images even after its writer epoch was released. Yield the
         // loan before a conflicting new destination, rather than waiting for
         // a reservation whose owner is itself waiting for this loan.
-        if self.replay_recording
-            && self.experiment_c_texture_fence_policy()
-            && writers.cpu_conflict(epoch, &ranges)
-        {
+        if self.replay_recording && guarded && writers.cpu_conflict(epoch, &ranges) {
             return Err(Error::ReplayDependency(epoch));
         }
         if self.replay_recording

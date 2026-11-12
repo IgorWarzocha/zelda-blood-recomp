@@ -4,9 +4,7 @@ use super::{Error, Publication, Shadow, State, Writer, union};
 use std::ops::Range;
 
 impl Shadow {
-    pub(in crate::native::replay::pools) fn dirty_ranges(
-        &self,
-    ) -> Result<Vec<Range<usize>>, Error> {
+    pub(in crate::native::replay) fn dirty_ranges(&self) -> Result<Vec<Range<usize>>, Error> {
         let state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));

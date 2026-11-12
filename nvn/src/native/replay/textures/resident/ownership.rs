@@ -38,6 +38,9 @@ impl Executor {
                 if !self.cut_owner_needed(runtime, owner, serial, &spans)? {
                     continue;
                 }
+                if self.move_image_to_buffer(runtime, owner)? {
+                    continue;
+                }
                 self.materialize_texture(runtime, owner)?;
                 self.textures.get_mut(&owner).unwrap().resident = None;
                 self.texture_residents.remove(&owner);
