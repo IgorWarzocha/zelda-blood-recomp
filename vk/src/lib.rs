@@ -34,6 +34,7 @@ pub use gpu::{
     NativePipelineOptions, NativePreparationPermit, NativeRoots, NativeStageSpecialization,
     PresentOutcome, PresentOverlay, PresentTimings, PresentUnavailable, Recorded,
     RecordedBufferReadback, RecordedCounters, Submitted, SubmittedBatch, SubmittedCounters,
+    anchor_gpu_operation_profile,
 };
 pub use ids::{CompletionFence, GuestTicket};
 pub use image::{

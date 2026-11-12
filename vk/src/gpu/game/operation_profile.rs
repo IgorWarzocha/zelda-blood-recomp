@@ -8,13 +8,25 @@ use super::graphics::{DrawPacket, MeshDispatch};
 use super::{GameRenderer, Loaded, adapter};
 use crate::Error;
 use ash::vk;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const LIMIT: u32 = 512;
+static FIRST_DISPLAYED: OnceLock<Instant> = OnceLock::new();
+
+/// The caller supplies the same guest-present epoch as its CPU phase capture.
+/// Preparation-window presents must not call this hook.
+pub fn anchor_gpu_operation_profile(origin: Instant) {
+    FIRST_DISPLAYED.get_or_init(|| origin);
+}
 
 pub(super) struct Profile {
     created: Instant,
     delay: Duration,
+    duration: Duration,
+    after_present: bool,
+    last_bucket: Option<u32>,
+    closed: bool,
     captured: u32,
     period_ns: f64,
     bits: u32,
@@ -27,17 +39,17 @@ impl Profile {
         if std::env::var("ZELDA_GPU_OPERATION_PROFILE").as_deref() != Ok("1") {
             return Ok(None);
         }
-        // The default bounded capture closes before the load UI appears.
-        // Select a later real-game phase without adding queries or waits.
-        let delay_ms = match std::env::var_os("ZELDA_GPU_OPERATION_PROFILE_AFTER_MS") {
-            None => 20_000,
-            Some(value) => value
-                .to_str()
-                .and_then(|value| value.parse::<u64>().ok())
-                .ok_or_else(|| {
-                    eprintln!("vk.operation_profile AFTER_MS must be unsigned milliseconds");
-                    Error::Unsupported
-                })?,
+        let delay_ms = milliseconds("ZELDA_GPU_OPERATION_PROFILE_AFTER_MS", 0)?;
+        let duration_ms = milliseconds("ZELDA_GPU_OPERATION_PROFILE_DURATION_MS", 60_000)?;
+        if duration_ms == 0 || duration_ms > 60_000 {
+            eprintln!("vk.operation_profile DURATION_MS must be 1..=60000");
+            return Err(Error::Unsupported);
+        }
+        let after_present = match std::env::var("ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT") {
+            Err(std::env::VarError::NotPresent) => true,
+            Ok(value) if value == "1" => true,
+            Ok(value) if value == "0" => false,
+            _ => return Err(Error::Unsupported),
         };
         let instance = loaded.instance();
         let families =
@@ -54,16 +66,38 @@ impl Profile {
             );
             return Err(Error::Unsupported);
         }
+        let epoch = if after_present {
+            "first-displayed-present"
+        } else {
+            "native-renderer-open"
+        };
         eprintln!(
-            "vk.operation_profile armed delay_ms={delay_ms} limit={LIMIT} timestamp_bits={bits} period_ns={period_ns} endpoints=ALL_COMMANDS"
+            "vk.operation_profile armed delay_ms={delay_ms} duration_ms={duration_ms} epoch={epoch} limit={LIMIT} selection=first-operation-per-time-bucket timestamp_bits={bits} period_ns={period_ns} endpoints=ALL_COMMANDS sparse_samples_not_totals=true"
         );
         Ok(Some(Self {
             created: Instant::now(),
             delay: Duration::from_millis(delay_ms),
+            duration: Duration::from_millis(duration_ms),
+            after_present,
+            last_bucket: None,
+            closed: false,
             captured: 0,
             period_ns,
             bits,
         }))
+    }
+}
+
+fn milliseconds(name: &str, default: u64) -> Result<u64, Error> {
+    match std::env::var_os(name) {
+        None => Ok(default),
+        Some(value) => value
+            .to_str()
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| {
+                eprintln!("vk.operation_profile {name} must be unsigned milliseconds");
+                Error::Unsupported
+            }),
     }
 }
 
@@ -116,7 +150,34 @@ impl GameRenderer {
         let Some(profile) = self.operation_profile.as_mut() else {
             return Ok(None);
         };
-        if profile.captured == LIMIT || profile.created.elapsed() < profile.delay {
+        if profile.closed {
+            return Ok(None);
+        }
+        let origin = if profile.after_present {
+            let Some(origin) = FIRST_DISPLAYED.get() else {
+                return Ok(None);
+            };
+            *origin
+        } else {
+            profile.created
+        };
+        let Some(elapsed) = origin.elapsed().checked_sub(profile.delay) else {
+            return Ok(None);
+        };
+        if elapsed >= profile.duration {
+            profile.closed = true;
+            eprintln!(
+                "vk.operation_profile capture_closed samples={} reason=duration elapsed_ms={} record_wall_ns={}",
+                profile.captured,
+                elapsed.as_millis(),
+                wall_ns()
+            );
+            return Ok(None);
+        }
+        // Spread the finite query budget across the real window, rather than
+        // consuming it in the first batch. Missed buckets are not backfilled.
+        let bucket = (elapsed.as_nanos() * u128::from(LIMIT) / profile.duration.as_nanos()) as u32;
+        if profile.last_bucket == Some(bucket) || profile.captured == LIMIT {
             return Ok(None);
         }
         let pool = unsafe {
@@ -137,18 +198,14 @@ impl GameRenderer {
                 .cmd_reset_query_pool(command, pool, 0, 2)
         };
         profile.captured += 1;
+        profile.last_bucket = Some(bucket);
         let sample = profile.captured;
         let period_ns = profile.period_ns;
         let bits = profile.bits;
-        let record_elapsed_ns = profile.created.elapsed().as_nanos();
+        let record_elapsed_ns = origin.elapsed().as_nanos();
         let record_instant = Instant::now();
         let record_wall_ns = wall_ns();
         let label = label();
-        if sample == LIMIT {
-            eprintln!(
-                "vk.operation_profile capture_closed samples={LIMIT} record_wall_ns={record_wall_ns}"
-            );
-        }
         // The batch release survives submission and is retired by the existing
         // completion path. Teardown may discard an unsubmitted recording; in
         // that case NOT_READY is reported, never waited for or treated as data.

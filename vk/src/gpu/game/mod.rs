@@ -32,6 +32,7 @@ pub use native::{
 mod frame_timing;
 pub mod graphics;
 mod operation_profile;
+pub use operation_profile::anchor_gpu_operation_profile;
 mod pipeline;
 mod pipeline_preparation;
 mod present;
