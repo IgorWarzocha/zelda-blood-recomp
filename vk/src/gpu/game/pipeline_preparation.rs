@@ -28,9 +28,9 @@ impl GameRenderer {
     }
 
     /// Select a bounded compiler count for captured-workload comparisons. The
-    /// normal game defaults to eight; this changes no recipes or shader facts.
+    /// normal game defaults to twelve, bounded by available logical CPUs.
     pub fn set_preparation_workers(&mut self, workers: usize) -> Result<(), Error> {
-        if !(1..=8).contains(&workers) {
+        if !(1..=12).contains(&workers) {
             return Err(Error::Unsupported);
         }
         self.preparation_workers = workers;

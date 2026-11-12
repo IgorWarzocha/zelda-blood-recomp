@@ -207,7 +207,7 @@ impl GameRenderer {
             counter_actions: Vec::new(),
             operation_profile,
             frame_timing,
-            preparation_workers: 8,
+            preparation_workers: 12,
             submissions: Default::default(),
             dependencies: Default::default(),
         })
