@@ -126,7 +126,7 @@ impl Gen {
                 let value = self.operand(a, false)?;
                 self.module.with_id(204, self.uint_ty, &[value])
             }
-            Alu::PackF16 => self.pack_f16(a, b)?,
+            Alu::PackF16 { merge } => self.pack_f16(a, b, merge)?,
             Alu::F2ip => self.f2ip(a, b)?,
             Alu::Redux => {
                 let value = self.operand(a, false)?;

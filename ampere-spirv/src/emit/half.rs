@@ -13,13 +13,26 @@ impl Gen {
         Ok(self.module.ext(self.uint_ty, self.glsl, 58, &[pair]))
     }
 
-    pub(super) fn pack_f16(&mut self, a: Operand, b: Operand) -> Result<u32, Error> {
+    pub(super) fn pack_f16(&mut self, a: Operand, b: Operand, merge: bool) -> Result<u32, Error> {
         let a = self.operand(a, false)?;
         let b = self.operand(b, false)?;
-        let x = self.bitcast(self.float_ty, a);
         let y = self.bitcast(self.float_ty, b);
-        let pair = self.module.with_id(80, self.vec2, &[x, y]);
-        Ok(self.module.ext(self.uint_ty, self.glsl, 58, &[pair]))
+        // F2FP puts converted B in the low half and A in the high half.
+        // MERGE_C copies C's low half into the high half without converting it.
+        let x = if merge {
+            self.fconst(0)
+        } else {
+            self.bitcast(self.float_ty, a)
+        };
+        let pair = self.module.with_id(80, self.vec2, &[y, x]);
+        let packed = self.module.ext(self.uint_ty, self.glsl, 58, &[pair]);
+        Ok(if merge {
+            let sixteen = self.uconst(16);
+            let high = self.module.with_id(196, self.uint_ty, &[a, sixteen]);
+            self.module.with_id(197, self.uint_ty, &[packed, high])
+        } else {
+            packed
+        })
     }
 
     pub(super) fn f2ip(&mut self, a: Operand, b: Operand) -> Result<u32, Error> {

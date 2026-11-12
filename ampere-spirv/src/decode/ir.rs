@@ -86,7 +86,9 @@ pub(crate) enum Alu {
     Popc,
     Flo,
     BitRev,
-    PackF16,
+    PackF16 {
+        merge: bool,
+    },
     HMul2,
     F2ip,
     Redux,

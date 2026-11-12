@@ -227,11 +227,19 @@ pub(super) fn frnd(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error>
     })
 }
 
-pub(super) fn pack_f16(word: Word, guard: Guard, _mode: Error) -> Result<Inst, Error> {
+pub(super) fn pack_f16(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
+    if word.bits(62, 2) != 0
+        || word.bits(72, 6) != 0
+        || word.bits(79, 2) != 0
+        || word.bits(81, 10) != 0
+        || word.bits(91, 1) != 0
+    {
+        return Err(mode);
+    }
     let merge = word.bits(78, 1) != 0;
     Ok(Inst::Alu {
         dest: Dest::Reg(word.bits(16, 8) as u8),
-        op: Alu::PackF16,
+        op: Alu::PackF16 { merge },
         a: reg_or_ur(word, if merge { 64 } else { 24 }, false),
         b: reg_or_ur(word, 32, false),
         c: zero_op(),
