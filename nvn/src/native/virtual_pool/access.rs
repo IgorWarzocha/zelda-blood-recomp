@@ -280,7 +280,7 @@ impl Runtime {
             let out = &mut current[at..at + length];
             if let Some(base) = span.cpu_address {
                 memory
-                    .read(::memory::GuestAddr::new(base), out)
+                    .canonical_read(::memory::GuestAddr::new(base), out)
                     .map_err(|_| missing(base, span.size))?;
             } else {
                 let start = usize::try_from(span.offset).map_err(|_| Error::Argument)?;
@@ -324,7 +324,7 @@ impl Runtime {
                     // Preserve exact texel holes while publishing the touched
                     // watch pages once, rather than once per tiled byte run.
                     memory
-                        .write_ranges(
+                        .canonical_write_ranges(
                             ::memory::GuestAddr::new(base),
                             &data[at..at + length],
                             &local,
@@ -343,7 +343,7 @@ impl Runtime {
                         if ranges.is_none() {
                             let base = base.checked_add(offset).ok_or(Error::Argument)?;
                             memory
-                                .write(::memory::GuestAddr::new(base), bytes)
+                                .canonical_write(::memory::GuestAddr::new(base), bytes)
                                 .map_err(|_| missing(base, bytes.len() as u64))?;
                         }
                     } else {

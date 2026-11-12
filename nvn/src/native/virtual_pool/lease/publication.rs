@@ -119,7 +119,7 @@ impl BackingLease {
                             .map_err(|_| Error::Argument)?
                     ];
                     memory
-                        .read(::memory::GuestAddr::new(address), &mut current)
+                        .canonical_read(::memory::GuestAddr::new(address), &mut current)
                         .map_err(|_| missing(address, current.len() as u64))?;
                     while at < plans.len() && pages[plans[at].index].offset < region.end {
                         let plan = &plans[at];
@@ -139,7 +139,7 @@ impl BackingLease {
                 // All original page ownership proofs still precede all stores.
                 for (address, current) in &merged {
                     memory
-                        .write(::memory::GuestAddr::new(*address), current)
+                        .canonical_write(::memory::GuestAddr::new(*address), current)
                         .map_err(|_| missing(*address, current.len() as u64))?;
                 }
                 // A separate fresh observation acknowledges only our completed,

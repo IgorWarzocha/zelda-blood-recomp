@@ -70,7 +70,7 @@ impl BackingLease {
             } => {
                 let address = base.checked_add(offset).ok_or(Error::Argument)?;
                 let pin_offset = address.checked_sub(pin.address()).ok_or(Error::Argument)?;
-                pin.read_into(pin_offset, &mut bytes)
+                pin.canonical_read_into(pin_offset, &mut bytes)
                     .map_err(|_| missing(address, size as u64))?;
             }
             Self::Physical(storage) => {
