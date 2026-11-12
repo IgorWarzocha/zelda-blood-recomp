@@ -34,19 +34,31 @@ def main():
     parser.add_argument("modules", type=Path, nargs="+")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seconds", type=float, default=55)
+    parser.add_argument("--local-redundancy", action="store_true",
+                        help="replace global redundancy passes in the installed -O list")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     started = time.monotonic()
+    options = ["-O"]
+    if args.local_redundancy:
+        help_text = subprocess.check_output(["spirv-opt", "--help"], text=True)
+        macro = help_text.split("  -O\n", 1)[1].split("  -Os\n", 1)[0]
+        passes = [line.strip() for line in macro.splitlines() if line.startswith("\t")]
+        if not passes or "redundancy-elimination" not in passes:
+            raise ValueError("installed optimizer does not expose its maintained -O pipeline")
+        options = ["--" + ("local-redundancy-elimination" if name == "redundancy-elimination"
+                           else name) for name in passes]
     report = []
     for index, module in enumerate(args.modules):
         data = module.read_bytes()
         output = args.output / f"{index}-{module.parent.name}.spv"
         began = time.monotonic()
-        row = dict(input=str(module), output=str(output), before=metrics(data))
+        row = dict(input=str(module), output=str(output), before=metrics(data),
+                   policy="maintained-O/local-redundancy" if args.local_redundancy else "maintained-O")
         try:
             optimized = subprocess.run(
                 ["spirv-opt", "--target-env=vulkan1.4", "--preserve-bindings",
-                 "--preserve-interface", "--preserve-spec-constants", "-O",
+                 "--preserve-interface", "--preserve-spec-constants", *options,
                  str(module), "-o", str(output)],
                 capture_output=True, text=True,
                 timeout=max(0.01, args.seconds - (began - started)), check=True)
