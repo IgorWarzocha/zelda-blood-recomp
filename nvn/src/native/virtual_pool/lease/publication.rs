@@ -264,7 +264,7 @@ fn report(pages: usize, changed: &[PublishedPage], native_regions: usize) {
     let count = BATCHES.fetch_add(1, Ordering::Relaxed) + 1;
     if count.is_power_of_two() {
         eprintln!(
-            "nvn: EXPERIMENT canonical buffer page batches={count} pages={} changed_pages={} native_changed_regions={}; fresh before/after CPU observations, original page ownership and exact byte masks retained",
+            "nvn: canonical buffer page batches={count} pages={} changed_pages={} native_changed_regions={}; fresh before/after CPU observations, original page ownership and exact byte masks retained",
             PAGES.load(Ordering::Relaxed),
             CHANGED.load(Ordering::Relaxed),
             REGIONS.load(Ordering::Relaxed)
