@@ -857,10 +857,9 @@ impl Gen {
     }
 
     pub(in crate::emit::native) fn native_texture_results(&mut self, word: Word, values: &[u32]) {
-        let first = word.bits(16, 8);
-        let second = word.bits(64, 8);
+        let destinations = crate::texture::destinations(word, values.len());
         if word.bits(79, 1) != 0 {
-            for (i, pair) in values.chunks(2).enumerate() {
+            for (destination, pair) in destinations.into_iter().zip(values.chunks(2)) {
                 let low = self.bitcast(self.float_ty, pair[0]);
                 let high = if pair.len() > 1 {
                     self.bitcast(self.float_ty, pair[1])
@@ -870,26 +869,12 @@ impl Gen {
                 };
                 let vector = self.module.with_id(80, self.vec2, &[low, high]);
                 let packed = self.module.ext(self.uint_ty, self.glsl, 58, &[vector]);
-                let destination = if i == 0 {
-                    first
-                } else if second != 255 {
-                    second
-                } else {
-                    first.saturating_add(1).min(255)
-                };
                 if destination != 255 {
                     self.module.store(self.regs[destination as usize], packed);
                 }
             }
         } else {
-            for (i, &value) in values.iter().enumerate() {
-                let destination = if second != 255 && i >= 2 {
-                    second + i as u32 - 2
-                } else if first == 255 {
-                    255
-                } else {
-                    first + i as u32
-                };
+            for (destination, &value) in destinations.into_iter().zip(values) {
                 if destination < 255 {
                     self.module.store(self.regs[destination as usize], value);
                 }

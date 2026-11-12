@@ -56,6 +56,20 @@ fn step(
     } = state;
     let word = words[index];
     let op = word.opcode();
+    if super::image_use(word, index as u32 * 16).is_some() {
+        let count = word.bits(72, 4).count_ones() as usize;
+        match op {
+            0xb9b | 0x59f => {}
+            0x593 => clear(indices, origins, word.bits(16, 8) as usize, 1),
+            0xb97 => clear(indices, origins, word.bits(16, 8) as usize, count),
+            _ => {
+                for register in crate::texture::destinations(word, count) {
+                    clear(indices, origins, usize::from(register), 1);
+                }
+            }
+        }
+        return;
+    }
     let input = arithmetic::address(word, origins, uniform);
     if matches!(
         op,

@@ -1,4 +1,4 @@
-//! Native TEX operand packing, shared by resource provenance and emission.
+//! Native TEX operand/result packing, shared by provenance and emission.
 use crate::instruction::Word;
 
 pub(crate) struct Operands {
@@ -7,6 +7,32 @@ pub(crate) struct Operands {
     pub lod: Option<u8>,
     pub offset: Option<u8>,
     pub reference: Option<u8>,
+}
+
+/// Packed result registers, including the optional second pair and FP16 pack.
+pub(crate) fn destinations(word: Word, count: usize) -> impl Iterator<Item = u8> {
+    let first = word.bits(16, 8);
+    let second = word.bits(64, 8);
+    let half = word.bits(79, 1) != 0;
+    (0..if half { count.div_ceil(2) } else { count }).map(move |i| {
+        let i = i as u32;
+        let register = if half {
+            if i == 0 {
+                first
+            } else if second != 255 {
+                second
+            } else {
+                first.saturating_add(1)
+            }
+        } else if second != 255 && i >= 2 {
+            second + i - 2
+        } else if first == 255 {
+            255
+        } else {
+            first + i
+        };
+        register.min(255) as u8
+    })
 }
 
 pub(crate) fn operands(word: Word) -> Operands {
