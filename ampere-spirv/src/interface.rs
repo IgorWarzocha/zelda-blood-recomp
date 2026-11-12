@@ -306,6 +306,8 @@ pub struct ImageBinding {
     pub component: Scalar,
     pub arrayed: bool,
     pub multisampled: bool,
+    /// Physical depth aspect; ordinary samples are legal too. The guest
+    /// instruction independently selects comparison (Dref) sampling.
     pub depth: bool,
     pub format: u32,
     pub access: u32,

@@ -765,7 +765,9 @@ impl Gen {
         } else {
             false
         };
-        if depth != image.binding.depth {
+        // Physical depth images also support ordinary, non-comparison reads.
+        // Only Dref operations require a comparison-capable depth image.
+        if depth && !image.binding.depth {
             return Err(self.native_mode(word));
         }
         let mode = word.bits(87, 3);

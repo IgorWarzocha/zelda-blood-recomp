@@ -27,7 +27,6 @@ impl Gen {
         let array = word.bits(61, 3) == 5;
         if !matches!(word.bits(61, 3), 1 | 5)
             || word.bits(76, 4) != 0
-            || image.binding.depth
             || image.binding.shape != ImageShape::D2
             || image.binding.arrayed != array
         {
@@ -77,7 +76,6 @@ impl Gen {
             || dim > 3
             || word.bits(72, 4) & !3 != 0
             || image.binding.arrayed
-            || image.binding.depth
         {
             return Err(self.native_mode(word));
         }
@@ -125,7 +123,7 @@ impl Gen {
             || offset_mode == 3
             || image.binding.shape != ImageShape::D2
             || image.binding.arrayed != array
-            || image.binding.depth != depth
+            || (depth && !image.binding.depth)
             || (array && (depth || offset_mode != 0))
         {
             return Err(self.native_mode(word));
