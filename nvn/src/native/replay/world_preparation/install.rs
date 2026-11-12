@@ -22,7 +22,7 @@ impl vk::NativeComputeJob for Job {
     }
 
     fn options(&self) -> vk::NativePipelineOptions {
-        self.options
+        self.options.clone()
     }
 }
 
@@ -118,7 +118,7 @@ impl Session {
         let mut job = Job {
             id,
             variant,
-            options: self.options,
+            options: self.options.clone(),
         };
         loop {
             match self.driver.try_submit(job).map_err(Error::Renderer)? {

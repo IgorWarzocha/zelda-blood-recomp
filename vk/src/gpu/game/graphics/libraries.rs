@@ -28,7 +28,7 @@ struct Key {
     state: State,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+#[derive(Clone, Eq, PartialEq, Hash)]
 pub(super) struct State {
     pub native_abi: bool,
     pub subgroup32: vk::ShaderStageFlags,
@@ -37,6 +37,7 @@ pub(super) struct State {
     pub patch_points: u32,
     pub depth: vk::Format,
     pub stencil: vk::Format,
+    pub specialization: Arc<[super::super::native::NativeStageSpecialization]>,
 }
 
 impl Default for State {
@@ -49,6 +50,7 @@ impl Default for State {
             patch_points: 0,
             depth: vk::Format::UNDEFINED,
             stencil: vk::Format::UNDEFINED,
+            specialization: Arc::from([]),
         }
     }
 }
@@ -146,6 +148,12 @@ impl GraphicsCompiler {
             return Err(Error::Unsupported);
         }
         state.subgroup32 &= mask;
+        state.specialization = state
+            .specialization
+            .iter()
+            .filter(|s| mask.contains(s.stage))
+            .cloned()
+            .collect();
         if part == GraphicsShaderPart::Fragment {
             state.patch_points = 0;
         } else {

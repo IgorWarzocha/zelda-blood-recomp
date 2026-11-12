@@ -70,6 +70,14 @@ impl Program {
         if words.first() != Some(&0x07230203) {
             return Err(Error::Shader);
         }
+        let specialization = super::native::StageSpecialization::new(
+            vk::ShaderStageFlags::COMPUTE,
+            native
+                .as_ref()
+                .map_or(&[][..], |options| &options.specialization),
+            std::iter::empty(),
+        )?;
+        let specialization_info = specialization.info();
         let heap_plan = heap
             .map(|stage| super::graphics::heap::Plan::new(std::slice::from_ref(stage)))
             .transpose()?;
@@ -105,6 +113,7 @@ impl Program {
                 .map_err(|_| Error::Pipeline)?
         };
         let push_ranges: Vec<_> = native
+            .as_ref()
             .map(|_| {
                 vk::PushConstantRange::default()
                     .stage_flags(vk::ShaderStageFlags::COMPUTE)
@@ -149,7 +158,8 @@ impl Program {
         let mut stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::COMPUTE)
             .module(module)
-            .name(c"main");
+            .name(c"main")
+            .specialization_info(&specialization_info);
         if pin_subgroup32 {
             stage = stage.push_next(&mut subgroup);
         }

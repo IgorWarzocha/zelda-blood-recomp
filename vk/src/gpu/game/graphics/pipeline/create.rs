@@ -11,7 +11,7 @@ impl GraphicsCompiler {
         pre_raster: Option<&std::sync::Arc<super::super::libraries::Library>>,
         fragment: Option<&std::sync::Arc<super::super::libraries::Library>>,
         layout: vk::PipelineLayout,
-        native: Option<super::super::super::native::NativePipelineOptions>,
+        native: Option<&super::super::super::native::NativePipelineOptions>,
         samples: vk::SampleCountFlags,
         sample_shading: bool,
         shading_rate: super::super::ShadingRateState,
@@ -50,21 +50,22 @@ impl GraphicsCompiler {
                 })?;
                 modules.push(module);
             }
-            let rate_entries: Vec<_> = (0..16)
-                .map(|i| vk::SpecializationMapEntry {
-                    constant_id: 0x5652_0000 + i,
-                    offset: i * 4,
-                    size: 4,
-                })
-                .collect();
-            let rate_data: Vec<_> = shading_rate
-                .primitive_rates
+            let specialization_data: Vec<_> = spec
+                .stages
                 .iter()
-                .flat_map(|v| v.to_ne_bytes())
-                .collect();
-            let rate_specialization = vk::SpecializationInfo::default()
-                .map_entries(&rate_entries)
-                .data(&rate_data);
+                .map(|stage| {
+                    super::super::super::native::StageSpecialization::new(
+                        stage.stage,
+                        native.map_or(&[][..], |options| &options.specialization),
+                        shading_rate
+                            .primitive_rates
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &value)| (0x5652_0000 + i as u32, value)),
+                    )
+                })
+                .collect::<Result<_, _>>()?;
+            let specializations: Vec<_> = specialization_data.iter().map(|s| s.info()).collect();
             let heap_mappings: Vec<_> = if let Some(stages) = &heap_stages {
                 let native = self.logical.native_graphics.as_ref().ok_or(Error::Phase)?;
                 stages
@@ -87,21 +88,22 @@ impl GraphicsCompiler {
                 .stages
                 .iter()
                 .zip(&modules)
+                .zip(&specializations)
                 .zip(heap_infos.iter_mut())
                 .zip(subgroup_infos.iter_mut())
-                .filter(|(((s, _), _), _)| {
+                .filter(|((((s, _), _), _), _)| {
                     if s.stage == vk::ShaderStageFlags::FRAGMENT {
                         fragment.is_none()
                     } else {
                         pre_raster.is_none()
                     }
                 })
-                .map(|(((s, &m), mapping), subgroup)| {
+                .map(|((((s, &m), specialization), mapping), subgroup)| {
                     let mut stage = vk::PipelineShaderStageCreateInfo::default()
                         .stage(s.stage)
                         .module(m)
                         .name(c"main")
-                        .specialization_info(&rate_specialization);
+                        .specialization_info(specialization);
                     if native.is_some_and(|n| n.subgroup32.intersects(s.stage)) {
                         stage = stage.push_next(subgroup);
                     }

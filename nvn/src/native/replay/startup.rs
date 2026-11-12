@@ -187,7 +187,7 @@ impl Executor {
                 &cache.join("native-source"),
             )?,
             native_fault_source: storage_fault::capture_source_from_env()?,
-            native_pipelines: HashMap::new(),
+            native_pipelines: Default::default(),
             native_products: Default::default(),
             native_draw_recipes: Default::default(),
             native_pipeline_counts: [0; 2],

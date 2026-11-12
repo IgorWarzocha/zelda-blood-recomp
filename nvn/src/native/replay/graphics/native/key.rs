@@ -15,7 +15,7 @@ pub(super) fn graphics(
     masks: &[u32; 8],
     shading: g::ShadingRateState,
     mesh: bool,
-    options: vk::NativePipelineOptions,
+    options: &vk::NativePipelineOptions,
     device: p::Device,
     negative_one_to_one: bool,
 ) -> p::Key {

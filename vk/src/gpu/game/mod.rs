@@ -27,6 +27,7 @@ mod native;
 pub use native::{
     NATIVE_ROOT_BYTES, NativeBufferUse, NativeCapabilities, NativeComputeJob,
     NativeComputePreparation, NativeComputePreparationSession, NativePipelineOptions, NativeRoots,
+    NativeStageSpecialization,
 };
 mod frame_timing;
 pub mod graphics;

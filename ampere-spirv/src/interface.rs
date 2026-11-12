@@ -16,6 +16,23 @@ pub const ROOT_MEMORY_WORD: u32 = ROOT_CBUF_WORD + CBUF_COUNT as u32 * 4;
 pub const ROOT_IMAGES_WORD: u32 = ROOT_MEMORY_WORD + 2;
 pub const ROOT_FAULT_WORD: u32 = ROOT_IMAGES_WORD + 2;
 pub const ROOT_WORDS: usize = (ROOT_FAULT_WORD + 4) as usize;
+/// Optional per-stage queue-state specialization. Defaults retain live root
+/// metadata; addresses, guest contents and executed verdicts never specialize.
+pub const STATE_SPECIALIZATION_ENABLE: u32 = 0x5354_0000;
+pub const STATE_SPECIALIZATION_BASE: u32 = 0x5354_0100;
+pub const STATE_SPECIALIZATION_WORDS: [u32; CBUF_COUNT + 4] = {
+    let mut words = [0; CBUF_COUNT + 4];
+    words[0] = 1;
+    words[1] = 2;
+    words[2] = 3;
+    words[3] = ROOT_FAULT_WORD + 2;
+    let mut bank = 0;
+    while bank < CBUF_COUNT {
+        words[bank + 4] = ROOT_CBUF_WORD + bank as u32 * 4 + 2;
+        bank += 1;
+    }
+    words
+};
 pub const MEMORY_SPAN_WORDS: usize = 8;
 pub const ACCESS_READ: u32 = 1;
 pub const ACCESS_WRITE: u32 = 2;

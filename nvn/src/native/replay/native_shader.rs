@@ -6,6 +6,7 @@ pub(super) mod images;
 pub(super) mod metadata;
 pub(super) mod pipeline;
 pub(super) mod recipes;
+mod state_specialization;
 
 use super::{Error, Executor, Range, Runtime, storage_fault};
 use shader::native as n;
@@ -15,6 +16,7 @@ use vk::graphics::{self as g, api as v};
 pub(super) struct Prepared {
     pub product: Arc<metadata::Product>,
     pub root: u64,
+    pub state_specialization: vk::NativeStageSpecialization,
     pub state: u64,
     pub uses: Vec<vk::NativeBufferUse>,
     pub images: Vec<g::ImageBinding>,
@@ -408,11 +410,13 @@ impl Executor {
             &spans,
             &uses,
         );
+        let state_specialization = state_specialization::snapshot(info.stage, &root);
         let root = address;
         let driver = driver.map(|(offset, size)| (state_id, offset, u64::from(size)));
         Ok(Prepared {
             product,
             root,
+            state_specialization,
             state: state_id,
             uses,
             images,

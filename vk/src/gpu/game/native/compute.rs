@@ -12,7 +12,7 @@ pub(super) fn create_program(
     validate_hardware(
         words,
         vk::ShaderStageFlags::COMPUTE,
-        options,
+        &options,
         logical.cooperative_matrix,
     )?;
     if !logical.buffer_device_address
@@ -88,7 +88,13 @@ impl GameRenderer {
             |index| (!jobs[index].bindings.is_empty(), jobs[index].spirv.len()),
             |index, cache| {
                 let job = &jobs[index];
-                create_program(&logical, cache, job.spirv, job.bindings, job.options)
+                create_program(
+                    &logical,
+                    cache,
+                    job.spirv,
+                    job.bindings,
+                    job.options.clone(),
+                )
             },
             |owner, index, program, ready, total| {
                 let id = jobs[index].id;

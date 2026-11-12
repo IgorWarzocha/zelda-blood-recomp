@@ -175,8 +175,9 @@ impl GraphicsCompiler {
             .stages
             .iter()
             .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s.stage);
-        let samples =
-            super::super::native::sample_count(native.map_or(1, |n| n.rasterization_samples))?;
+        let samples = super::super::native::sample_count(
+            native.as_ref().map_or(1, |n| n.rasterization_samples),
+        )?;
         let dynamic_native = native.is_some() && self.logical.native_graphics.is_some();
         let sample_shading = samples != vk::SampleCountFlags::TYPE_1
             && spec.stages.iter().any(|s| {
@@ -185,7 +186,7 @@ impl GraphicsCompiler {
         if sample_shading && self.logical.core_features.sample_rate_shading == 0 {
             return Err(Error::Unsupported);
         }
-        if let Some(options) = native {
+        if let Some(options) = native.as_ref() {
             for stage in spec.stages {
                 super::super::native::validate_entry(stage.spirv, stage.stage)?;
                 super::super::native::validate_hardware(
@@ -212,7 +213,7 @@ impl GraphicsCompiler {
                 return Err(Error::Unsupported);
             }
         }
-        let (mesh, task, bindings) = self.validate_graphics(spec, native)?;
+        let (mesh, task, bindings) = self.validate_graphics(spec, native.as_ref())?;
         if !matches!(
             spec.shading_rate.combiner,
             vk::FragmentShadingRateCombinerOpKHR::KEEP
@@ -330,7 +331,7 @@ impl GraphicsCompiler {
         let (pre_raster, fragment) = self.linked_shader_libraries(
             spec,
             heap_stages.as_deref(),
-            native,
+            native.as_ref(),
             samples,
             sample_shading,
             shading_rate.primitive_rates,
@@ -364,6 +365,7 @@ impl GraphicsCompiler {
             })?
         };
         let push_ranges: Vec<_> = native
+            .as_ref()
             .map(|_| {
                 vk::PushConstantRange::default()
                     .stage_flags(stages_mask)
@@ -403,7 +405,7 @@ impl GraphicsCompiler {
             pre_raster.as_ref(),
             fragment.as_ref(),
             layout,
-            native,
+            native.as_ref(),
             samples,
             sample_shading,
             shading_rate,

@@ -6,7 +6,10 @@ use ash::vk;
 mod compute;
 mod mesh_arguments;
 mod preparation;
+mod specialization;
 pub use preparation::{NativeComputeJob, NativeComputePreparationSession};
+pub use specialization::NativeStageSpecialization;
+pub(in crate::gpu::game) use specialization::StageSpecialization;
 
 /// Canonical Vulkan order: vertex, tess-control, tess-eval, geometry,
 /// fragment, compute, task, mesh. This is not the NVN binding-stage order.
@@ -25,7 +28,7 @@ pub struct NativeBufferUse {
     pub stages: vk::ShaderStageFlags,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct NativePipelineOptions {
     /// Only request this for stages which the actual device can pin to 32.
     /// Other stages need explicit compiler subwarp semantics.
@@ -34,6 +37,7 @@ pub struct NativePipelineOptions {
     pub patch_control_points: u32,
     /// Zero or one selects single sampling; otherwise an actual Vulkan sample count.
     pub rasterization_samples: u32,
+    pub specialization: std::sync::Arc<[NativeStageSpecialization]>,
 }
 
 /// Borrowed immutable recipes; the preparation call joins all workers before
@@ -141,7 +145,7 @@ pub(super) fn validate_entry(words: &[u32], stage: vk::ShaderStageFlags) -> Resu
 pub(super) fn validate_hardware(
     words: &[u32],
     stage: vk::ShaderStageFlags,
-    options: NativePipelineOptions,
+    options: &NativePipelineOptions,
     cooperative_matrix: bool,
 ) -> Result<(), Error> {
     let mut at = 5;
@@ -175,6 +179,10 @@ impl GameRenderer {
             .core_features
             .vertex_pipeline_stores_and_atomics
             == vk::TRUE
+    }
+
+    pub fn fragment_stores_and_atomics_supported(&self) -> bool {
+        self.logical.core_features.fragment_stores_and_atomics == vk::TRUE
     }
 
     pub fn native_capabilities(&self) -> NativeCapabilities {

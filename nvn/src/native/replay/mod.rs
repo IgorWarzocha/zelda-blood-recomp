@@ -61,7 +61,7 @@ pub(super) struct Executor {
     native_compiler: shader::native::Compiler,
     native_compute_recipes: native_shader::recipes::Recipes,
     native_fault_source: Option<[u8; 32]>,
-    native_pipelines: HashMap<native_shader::pipeline::Key, u64>,
+    native_pipelines: native_shader::pipeline::Pipelines,
     native_products: native_shader::metadata::Products,
     native_draw_recipes: graphics::NativeRecipes,
     native_pipeline_counts: [u64; 2],

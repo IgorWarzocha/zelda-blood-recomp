@@ -34,13 +34,18 @@ impl Executor {
             shader
                 .fault
                 .native_launch(self, runtime, groups, indirect, indirect_guest)?;
-            let key = shader.compute_key.as_ref().ok_or(Error::Argument)?;
-            let id = if let Some(&id) = self.native_pipelines.get(key) {
+            let base = shader.compute_key.as_ref().ok_or(Error::Argument)?;
+            let mut options = pipeline::compute_options(self.gpu.native_capabilities());
+            options.specialization = self
+                .native_pipelines
+                .specialize(base, Arc::from([shader.state_specialization.clone()]))?;
+            let key = base
+                .clone()
+                .with_specialization(options.specialization.clone());
+            let id = if let Some(&id) = self.native_pipelines.get(&key) {
                 id
             } else {
                 let id = self.id()?;
-                let caps = self.gpu.native_capabilities();
-                let options = pipeline::compute_options(caps);
                 eprintln!(
                     "nvn: original Ampere compute pipeline create id={id} source={:02x?} words={} local={:?}",
                     shader.identity,

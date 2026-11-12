@@ -3,7 +3,7 @@ impl GraphicsCompiler {
     pub(super) fn validate_graphics(
         &self,
         spec: &GraphicsPipeline<'_>,
-        native: Option<super::super::super::native::NativePipelineOptions>,
+        native: Option<&super::super::super::native::NativePipelineOptions>,
     ) -> Result<(bool, bool, Vec<DescriptorBinding>), Error> {
         if self.is_faulted() {
             return Err(Error::Device);

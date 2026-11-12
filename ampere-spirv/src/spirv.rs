@@ -11,6 +11,7 @@ pub(crate) struct Module {
     types: Vec<u32>,
     code: Vec<u32>,
     type_ids: HashMap<(u32, Vec<u32>), u32>,
+    specialization_ids: HashMap<u32, (u32, u32, u32)>,
     decoration_ids: HashSet<Vec<u32>>,
 }
 
@@ -26,6 +27,7 @@ impl Module {
             types: Vec::new(),
             code: Vec::new(),
             type_ids: HashMap::new(),
+            specialization_ids: HashMap::new(),
             decoration_ids: HashSet::new(),
         }
     }
@@ -155,9 +157,14 @@ impl Module {
     }
 
     pub(crate) fn spec_constant(&mut self, ty: u32, bits: u32, spec_id: u32) -> u32 {
+        if let Some(&(id, old_ty, old_bits)) = self.specialization_ids.get(&spec_id) {
+            assert_eq!((ty, bits), (old_ty, old_bits), "conflicting native SpecId");
+            return id;
+        }
         let id = self.id();
         put(&mut self.types, 50, &[ty, id, bits]);
         self.decorate(id, 1, &[spec_id]);
+        self.specialization_ids.insert(spec_id, (id, ty, bits));
         id
     }
 

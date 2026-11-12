@@ -56,17 +56,21 @@ impl GraphicsCompiler {
                 .iter()
                 .map(|m| descriptor_heap::MappingInfo::new(m))
                 .collect();
-            let entries: Vec<_> = (0..16)
-                .map(|i| vk::SpecializationMapEntry {
-                    constant_id: 0x5652_0000 + i,
-                    offset: i * 4,
-                    size: 4,
+            let specialization_data: Vec<_> = key
+                .stages
+                .iter()
+                .map(|stage| {
+                    super::super::super::native::StageSpecialization::new(
+                        stage.stage,
+                        &key.state.specialization,
+                        key.rates
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &value)| (0x5652_0000 + i as u32, value)),
+                    )
                 })
-                .collect();
-            let data: Vec<_> = key.rates.iter().flat_map(|v| v.to_ne_bytes()).collect();
-            let specialization = vk::SpecializationInfo::default()
-                .map_entries(&entries)
-                .data(&data);
+                .collect::<Result<_, _>>()?;
+            let specializations: Vec<_> = specialization_data.iter().map(|s| s.info()).collect();
             let mut subgroups = vec![
                 vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default(
                 )
@@ -77,14 +81,15 @@ impl GraphicsCompiler {
                 .stages
                 .iter()
                 .zip(&modules)
+                .zip(&specializations)
                 .zip(mapping_infos.iter_mut())
                 .zip(subgroups.iter_mut())
-                .map(|(((s, &module), mapping), subgroup)| {
+                .map(|((((s, &module), specialization), mapping), subgroup)| {
                     let stage = vk::PipelineShaderStageCreateInfo::default()
                         .stage(s.stage)
                         .module(module)
                         .name(c"main")
-                        .specialization_info(&specialization)
+                        .specialization_info(specialization)
                         .push_next(mapping);
                     if key.state.subgroup32.intersects(s.stage) {
                         stage.push_next(subgroup)

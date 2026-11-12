@@ -15,7 +15,7 @@ impl GraphicsCompiler {
         &self,
         spec: &GraphicsPipeline<'_>,
         stages: Option<&[heap::Stage]>,
-        native: Option<NativePipelineOptions>,
+        native: Option<&NativePipelineOptions>,
         samples: vk::SampleCountFlags,
         sample_shading: bool,
         rates: [u32; 16],
@@ -44,6 +44,7 @@ impl GraphicsCompiler {
             patch_points: native.map_or(0, |n| n.patch_control_points),
             depth: spec.depth_format,
             stencil: spec.stencil_format,
+            specialization: native.map_or_else(|| Arc::from([]), |n| n.specialization.clone()),
         };
         let pre = self.shader_library_configured(
             GraphicsShaderPart::PreRaster,
@@ -51,7 +52,7 @@ impl GraphicsCompiler {
             rates,
             cache,
             capture,
-            state,
+            state.clone(),
         )?;
         let fragment = stages
             .iter()
