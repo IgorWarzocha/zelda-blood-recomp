@@ -87,6 +87,10 @@ serves that goal; local correctness or benchmark wins are not game acceptance.
 - Own compiler sources and build recipes here. Do not use the C checkout as an
   include path or borrow its runtime tools. Keep private generated game inputs
   separate from compiler dependencies.
+- C reference sources are read-only at `/home/igorw/Work/zelda-pc` (desktop
+  SSHFS view of the server checkout); `Documents/zelda_pc` is staging, not source.
+  Consult `SOURCE-MAP.md` before reference work; resolve stale file paths within
+  the real checkout rather than declaring the reference unavailable.
 - This is our codebase, not somebody else's structure to patch around. Own its
   architecture and future maintenance as well as the requested behaviour. Change
   the structure within your area when needed; coordinate shared boundaries.
