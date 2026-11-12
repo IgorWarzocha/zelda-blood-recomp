@@ -168,11 +168,14 @@ impl GameRenderer {
             .filter(|heap| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
             .map(|heap| heap.size)
             .sum();
-        let ceiling = (local / 2).clamp(512 * 1024 * 1024, 8 * 1024 * 1024 * 1024);
         self.device_memory_sample()
-            .map_or(ceiling, |[usage, budget, images]| {
+            .map_or_else(|| {
+                static REPORTED: std::sync::Once = std::sync::Once::new();
+                REPORTED.call_once(|| eprintln!("vk: live device memory budget unavailable; image allowance uses physical local heap minus 512 MiB reserve, not measured free memory"));
+                local.saturating_sub(512 * 1024 * 1024)
+            }, |[usage, budget, images]| {
                 let other_allocations = usage.saturating_sub(images);
-                ceiling.min(budget.saturating_sub(other_allocations))
+                budget.saturating_sub(other_allocations)
             })
     }
 
