@@ -116,7 +116,7 @@ impl Executor {
                     .map(|w| w.retained_bytes()),
             )
             .fold(
-                images.saturating_add(super::buffer_bridge::pending_scratch_bytes()),
+                images.saturating_add(self.bridge_scratch.bytes()),
                 u64::saturating_add,
             )
     }

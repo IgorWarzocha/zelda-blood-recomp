@@ -2,17 +2,9 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-static PENDING_SCRATCH: AtomicU64 = AtomicU64::new(0);
-
-struct ScratchBytes(u64);
-impl Drop for ScratchBytes {
-    fn drop(&mut self) {
-        PENDING_SCRATCH.fetch_sub(self.0, Ordering::Relaxed);
-    }
-}
-
-pub(super) fn pending_scratch_bytes() -> u64 {
-    PENDING_SCRATCH.load(Ordering::Relaxed)
+pub(super) enum Bridge {
+    Recorded,
+    Unsupported,
 }
 
 impl Executor {
@@ -27,7 +19,12 @@ impl Executor {
                 .resident
                 .as_ref()
                 .is_some_and(|r| !r.dirty.is_empty() && span_overlaps(&r.backing, &requested));
-            if dirty && !self.move_image_to_buffer(runtime, owner)? {
+            if dirty
+                && matches!(
+                    self.move_image_to_buffer(runtime, owner)?,
+                    Bridge::Unsupported
+                )
+            {
                 self.materialize_texture(runtime, owner)?;
             }
         }
@@ -38,11 +35,11 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         serial: u64,
-    ) -> Result<bool, Error> {
+    ) -> Result<Bridge, Error> {
         self.refresh_mapped_owner(runtime, serial)?;
         let native = self.textures.get(&serial).ok_or(Error::Object(serial))?;
         let Some(resident) = native.resident.as_ref() else {
-            return Ok(false);
+            return Ok(Bridge::Unsupported);
         };
         // Only an actual active CPU guard permits mapped authority to move
         // without publication; native accesses must fault into real admission.
@@ -51,7 +48,7 @@ impl Executor {
                 2048,
                 "GPU image-to-buffer path retains canonical release for native-mapped CPU backing",
             );
-            return Ok(false);
+            return Ok(Bridge::Unsupported);
         }
         if !runtime.replay_recording
             || self.audit.enabled()
@@ -64,14 +61,7 @@ impl Executor {
                 4096,
                 "GPU image-to-buffer path retains pending, audited, synchronous or same-operation prepared image consumers",
             );
-            return Ok(false);
-        }
-        if pending_scratch_bytes() >= 64 * 1024 * 1024 {
-            eager(
-                16384,
-                "GPU image-to-buffer scratch reached the existing prefix backpressure budget; canonical consumer drains physical work before more workspace",
-            );
-            return Ok(false);
+            return Ok(Bridge::Unsupported);
         }
         let backing = resident.backing;
         let writes = resident.pending_writes.clone();
@@ -91,11 +81,11 @@ impl Executor {
                 8192,
                 "GPU image-to-buffer path retains multisample, converted/depth/ASTC or oversized canonical consumers",
             );
-            return Ok(false);
+            return Ok(Bridge::Unsupported);
         }
         let spans = runtime.gpu_spans(texture.storage, allocation.size)?;
         let [current] = spans.as_slice() else {
-            return Ok(false);
+            return Ok(Bridge::Unsupported);
         };
         if (
             current.serial,
@@ -108,14 +98,14 @@ impl Executor {
             backing.size,
             backing.cpu_address,
         ) {
-            return Ok(false);
+            return Ok(Bridge::Unsupported);
         }
         runtime.counter_span_dependency(&[backing])?;
         runtime.pending_gpu_spans(&[backing])?;
         self.buffer_alias_dependency(runtime, &[backing], Some(backing.serial))?;
         let coverage = self.texture_write_coverage(runtime, serial, &writes)?;
         if coverage.is_empty() {
-            return Ok(false);
+            return Ok(Bridge::Unsupported);
         }
         let subresources = super::super::readback::write_specs(description, &writes)?
             .into_keys()
@@ -157,8 +147,9 @@ impl Executor {
                     .gpu
                     .copy_buffer_pack(tiled, &pieces, false)
                     .map_err(Error::Renderer)?;
-                PENDING_SCRATCH.fetch_add(bytes, Ordering::Relaxed);
-                executor.gpu.retain_until_complete(ScratchBytes(bytes));
+                let recorded = executor.gpu.recorded().ok_or(Error::Argument)?;
+                let lease = executor.bridge_scratch.retain(recorded, bytes);
+                executor.gpu.retain_until_complete(lease);
                 Ok(())
             },
         )?;
@@ -183,6 +174,6 @@ impl Executor {
                 backing.serial
             );
         }
-        Ok(true)
+        Ok(Bridge::Recorded)
     }
 }

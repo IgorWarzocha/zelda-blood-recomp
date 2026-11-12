@@ -4,6 +4,8 @@ use super::*;
 mod buffer_bridge;
 mod buffer_import;
 mod consumer_owner;
+mod scratch;
+pub(in crate::native::replay) use scratch::Scratch;
 use crate::native::virtual_pool::Span;
 use std::sync::atomic::{AtomicU32, Ordering};
 

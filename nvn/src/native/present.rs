@@ -79,6 +79,7 @@ impl Runtime {
 
     pub(super) fn perform_present(
         &mut self,
+        queue: u64,
         present: &Presentation,
     ) -> Result<super::ReplayProgress, Error> {
         let Presentation {
@@ -97,7 +98,7 @@ impl Runtime {
             .renderer
             .take()
             .ok_or_else(|| Error::Unsupported("presentation renderer is not open".into()))?;
-        let prepared = renderer.prepare_present_source(self, attached);
+        let prepared = renderer.prepare_present_source(self, queue, attached);
         self.renderer = Some(renderer);
         match prepared.map_err(|error| {
             error.context(format!("prepare present source texture_serial={serial}"))

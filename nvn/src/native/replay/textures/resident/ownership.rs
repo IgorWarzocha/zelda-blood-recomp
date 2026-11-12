@@ -38,7 +38,10 @@ impl Executor {
                 if !self.cut_owner_needed(runtime, owner, serial, &spans)? {
                     continue;
                 }
-                if self.move_image_to_buffer(runtime, owner)? {
+                if matches!(
+                    self.move_image_to_buffer(runtime, owner)?,
+                    super::buffer_bridge::Bridge::Recorded
+                ) {
                     continue;
                 }
                 self.materialize_texture(runtime, owner)?;

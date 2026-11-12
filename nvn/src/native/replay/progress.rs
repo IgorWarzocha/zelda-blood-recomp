@@ -68,6 +68,12 @@ impl Executor {
         runtime: &Runtime,
         queue: u64,
     ) -> Result<bool, Error> {
+        if !self
+            .bridge_scratch
+            .ready(queue, self.gpu.completion_waiter())?
+        {
+            return Ok(false);
+        }
         let Some(pending) = self.pending.get(&queue) else {
             return Ok(true);
         };
@@ -127,6 +133,9 @@ impl Executor {
             while let Some(command) = pending.commands.get(pending.cursor) {
                 self.profile_progress(runtime, queue, &pending);
                 runtime.ensure_replay_healthy()?;
+                if Self::bridge_scratch_consumer(command) && !self.admit_bridge_scratch(queue)? {
+                    return Ok(ReplayProgress::Yielded);
+                }
                 self.command_cursor = Some((queue, sequence, pending.cursor));
                 self.producer_command = Some(crate::native::provenance::Command {
                     queue,

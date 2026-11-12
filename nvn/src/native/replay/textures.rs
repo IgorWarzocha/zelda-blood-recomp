@@ -9,7 +9,7 @@ mod multisample;
 use description::{components, shape, texture_error};
 mod readback;
 pub(in crate::native) use readback::{ImageWriteback, RecordedImageWriteback};
-mod resident;
+pub(super) mod resident;
 pub(super) use resident::{ClearPreparation, observe_command_clear};
 mod source;
 pub(in crate::native) mod traffic;

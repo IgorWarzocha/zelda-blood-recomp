@@ -9,10 +9,14 @@ impl Executor {
     pub(in crate::native) fn prepare_present_source(
         &mut self,
         runtime: &Runtime,
+        queue: u64,
         texture: AttachedTexture,
     ) -> Result<Option<super::ReplayProgress>, Error> {
         if self.faulted {
             return Err(Error::Renderer(vk::Error::Device));
+        }
+        if !self.admit_bridge_scratch(queue)? {
+            return Ok(Some(super::ReplayProgress::Yielded));
         }
         if let Some(epoch) = runtime.pending_fault_epoch()? {
             // A real frame/scanout is an observable result. Seal and validate

@@ -99,6 +99,7 @@ pub(super) struct Executor {
     // Only eligible physical image owners, so source binds need not scan the
     // entire sampled-texture catalog to resolve deferred aliases.
     texture_residents: backing_index::BackingIndex,
+    bridge_scratch: textures::resident::Scratch,
     graphics: graphics::State,
     viewport_size: [f32; 2],
     point_size: f32,

@@ -51,6 +51,7 @@ impl Executor {
         self.gpu.flush_recorded().map_err(Error::Renderer)?;
         if let Some(batch) = self.gpu.submitted_batch() {
             super::textures::traffic::submitted(batch);
+            self.bridge_scratch.bind(batch)?;
         }
         if let Some(recorded) = self.gpu.take_recorded_counters() {
             let batch = self.gpu.submitted_batch().ok_or(Error::Argument)?;

@@ -222,6 +222,7 @@ impl Executor {
             texture_cache: Default::default(),
             texture_coverage: HashMap::new(),
             texture_residents: Default::default(),
+            bridge_scratch: Default::default(),
             graphics: graphics::State::default(),
             viewport_size: [0.; 2],
             point_size: 1.,

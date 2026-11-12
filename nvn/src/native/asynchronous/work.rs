@@ -33,7 +33,7 @@ impl ReplayWork {
                 } => self
                     .runtime
                     .execute_replay(self.queue, *sequence, commands, self.job.modes),
-                Kind::Present(present) => self.runtime.perform_present(present),
+                Kind::Present(present) => self.runtime.perform_present(self.queue, present),
             }?;
             self.job.blocked = match progress {
                 ReplayProgress::Blocked(epoch) => Some(epoch),
