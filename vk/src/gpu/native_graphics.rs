@@ -81,7 +81,7 @@ impl Native {
             );
         } else if diagnostic_sets {
             eprintln!(
-                "vk: DIAGNOSTIC descriptor-set monolithic graphics enabled: same guest shaders and resources, heap binding bypassed to isolate world rendering; not a performance acceptance mode"
+                "vk: DIAGNOSTIC descriptor-set monolithic graphics enabled: same guest shaders and resources, graphics heap binding bypassed; native compute retains capability-selected binding; not a performance acceptance mode"
             );
         } else {
             eprintln!(

@@ -32,11 +32,10 @@ pub(super) fn create_program(
     {
         return Err(Error::Pipeline);
     }
-    let native = logical.native_graphics.as_ref().filter(|n| {
-        !bindings.is_empty()
-            && !n.diagnostic_sets
-            && n.heap.properties.max_push_data >= NATIVE_HEAP_END
-    });
+    let native = logical
+        .native_graphics
+        .as_ref()
+        .filter(|n| !bindings.is_empty() && n.heap.properties.max_push_data >= NATIVE_HEAP_END);
     let stage = native
         .map(|_| {
             graphics::heap::native_stage(
@@ -46,9 +45,12 @@ pub(super) fn create_program(
             )
         })
         .transpose()?;
-    if !bindings.is_empty() && native.is_none() {
+    if let Some(native) = native {
+        static HEAP: std::sync::Once = std::sync::Once::new();
+        HEAP.call_once(|| eprintln!("vk.native_compute: binding=descriptor-heap graphics_diagnostic_sets={}; capability-selected native SPIR-V/BDA roots, graphics diagnostic does not alter compute",native.diagnostic_sets));
+    } else if !bindings.is_empty() {
         static FALLBACK: std::sync::Once = std::sync::Once::new();
-        FALLBACK.call_once(|| eprintln!("vk.native_compute: descriptor-set capability path; descriptor heap with 128 push-data bytes unavailable/diagnostically disabled; direct SPIR-V and resident BDA roots retained"));
+        FALLBACK.call_once(|| eprintln!("vk.native_compute: descriptor-set capability path; descriptor heap with 128 push-data bytes unavailable; direct SPIR-V and resident BDA roots retained"));
     }
     Program::create_native(
         &logical.device,
