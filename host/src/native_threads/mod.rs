@@ -7,6 +7,7 @@
 mod events;
 mod gate;
 mod incident;
+mod svc;
 mod wait_host;
 mod wake;
 mod worker;
@@ -116,7 +117,9 @@ impl Workers {
                 .filter(|&value| value != 0)
                 .ok_or_else(|| fault("ZELDA_RUN_LIMIT_MS must be positive milliseconds"))?;
             workers.run_limit_ms = Some(limit);
-            eprintln!("host: diagnostic native run budget {limit} ms; expiry saves an incident, not a game-fault claim");
+            eprintln!(
+                "host: diagnostic native run budget {limit} ms; expiry saves an incident, not a game-fault claim"
+            );
         }
         Ok(Arc::new(workers))
     }
@@ -130,7 +133,10 @@ impl Workers {
             return Ok(());
         }
         let candidates: Vec<_> = active::with_kernel(|kernel| {
-            Ok(kernel.threads.threads.iter()
+            Ok(kernel
+                .threads
+                .threads
+                .iter()
                 .filter(|thread| thread.started && !thread.is_main && !thread.exited)
                 .map(worker::Start::from_thread)
                 .collect())

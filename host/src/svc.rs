@@ -14,33 +14,14 @@ pub(crate) fn execute(cpu: *mut cpu::Cpu, pc: u64, imm: u32) -> Result<(), BootF
             detail: format!("null CPU in SVC {imm:#x} at {pc:#x}"),
         });
     }
-    let (thread, workers) = active::with_rest(|rest| (rest.thread, rest.workers.clone()));
+    let workers = active::with_rest(|rest| rest.workers.clone());
     let mut regs = Registers { x: [0; 31], pc };
     // SAFETY: the native callback exclusively owns this thread's register file.
     let cpu = unsafe { &mut *cpu };
     regs.x.copy_from_slice(&cpu.x[..31]);
     let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3]];
     let lr = regs.x[30];
-    let step = loop {
-        workers.checkpoint(cpu)?;
-        let step = active::with_kernel(|kernel| {
-            if kernel
-                .thread(thread)
-                .map_err(|detail| BootFault::Kernel { pc, detail })?
-                .phase
-                != kernel::Phase::Running
-            {
-                return Ok(None);
-            }
-            kernel
-                .call_svc(thread, imm, &mut regs)
-                .map(Some)
-                .map_err(|detail| BootFault::Kernel { pc, detail })
-        })?;
-        if let Some(step) = step {
-            break step;
-        }
-    };
+    let step = workers.call_svc(cpu, imm, &mut regs)?;
     let handled = match step {
         SvcStep::Returned(handled) => handled,
         SvcStep::Parked => workers.wait_gate(cpu, &mut regs)?,
@@ -77,7 +58,12 @@ pub(crate) fn route(
             })?;
         }
     }
-    crate::ipc_svc::drain_closed()?;
+    // Only CloseHandle produces session/transfer close work here. IPC's own
+    // dispatch paths drain their closes internally; queued producer closes
+    // are event handles and never enter the IPC teardown queue.
+    if imm == 0x16 {
+        crate::ipc_svc::drain_closed()?;
+    }
     match handled {
         SvcHandled::Routed(SvcOwner::Memory) if imm == 0x06 => crate::query_svc::answer(regs),
         SvcHandled::Routed(SvcOwner::Memory) => crate::memory_svc::answer(regs, imm),

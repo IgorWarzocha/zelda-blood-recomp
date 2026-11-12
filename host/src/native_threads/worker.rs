@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use cpu::Cpu;
-use kernel::{GuestThread, Phase, Registers, Stop, SvcStep, ThreadId};
+use kernel::{GuestThread, Registers, Stop, SvcStep, ThreadId};
 
 use super::{Workers, fault};
 use crate::active::{self, Boot};
@@ -61,27 +61,7 @@ pub(super) fn run(workers: Arc<Workers>, mut boot: Boot, start: Start) {
             pc: cpu.pc,
         };
         regs.x.copy_from_slice(&cpu.x[..31]);
-        let step = loop {
-            workers.checkpoint(&mut cpu)?;
-            let step = active::with_kernel(|kernel| {
-                // Admission and issuing the SVC must be atomic.
-                if kernel
-                    .thread(start.id)
-                    .map_err(|detail| BootFault::Kernel { pc: cpu.pc, detail })?
-                    .phase
-                    != Phase::Running
-                {
-                    return Ok(None);
-                }
-                kernel
-                    .call_svc(start.id, 0x0a, &mut regs)
-                    .map(Some)
-                    .map_err(|detail| BootFault::Kernel { pc: cpu.pc, detail })
-            })?;
-            if let Some(step) = step {
-                break step;
-            }
-        };
+        let step = workers.call_svc(&cpu, 0x0a, &mut regs)?;
         match step {
             SvcStep::Stopped(Stop::Thread) => Ok(()),
             SvcStep::Stopped(stop) => Err(BootFault::Stopped { pc: cpu.pc, stop }),
