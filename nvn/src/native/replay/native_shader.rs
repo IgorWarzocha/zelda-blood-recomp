@@ -3,6 +3,7 @@ pub(super) mod compute;
 pub(super) mod constants;
 mod driver;
 pub(super) mod images;
+pub(super) mod recipes;
 
 use super::{Error, Executor, Range, Runtime, storage_fault};
 use shader::native as n;
@@ -12,6 +13,7 @@ use vk::graphics::{self as g, api as v};
 pub(super) struct Prepared {
     pub artifact: Arc<n::Artifact>,
     pub identity: [u8; 32],
+    pub specialization: n::Specialization,
     pub root: u64,
     pub state: u64,
     pub uses: Vec<vk::NativeBufferUse>,
@@ -419,6 +421,7 @@ impl Executor {
         let driver = driver.map(|(offset, size)| (state_id, offset, u64::from(size)));
         Ok(Prepared {
             artifact,
+            specialization,
             identity: source.identity(),
             root,
             state: state_id,

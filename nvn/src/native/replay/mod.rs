@@ -58,6 +58,7 @@ pub(super) struct Executor {
     gpu: vk::GameRenderer,
     shaders: shader::ShaderService,
     native_compiler: shader::native::Compiler,
+    native_compute_recipes: native_shader::recipes::Recipes,
     native_fault_source: Option<[u8; 32]>,
     native_pipelines: HashMap<Vec<u8>, u64>,
     native_pipeline_counts: [u64; 2],

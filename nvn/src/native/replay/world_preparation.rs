@@ -4,6 +4,12 @@ use shader::native as n;
 use std::{collections::HashSet, path::Path};
 
 mod sources;
+mod variants;
+
+struct ComputeVariant {
+    artifact: std::sync::Arc<n::Artifact>,
+    declarations: Vec<vk::graphics::DescriptorBinding>,
+}
 
 impl Executor {
     pub(super) fn prepare_archive_native(&mut self, root: &Path) -> Result<(), Error> {
@@ -29,30 +35,58 @@ impl Executor {
                     Error::Unsupported(format!("native prepared compiler handoff: {error}"))
                 })?;
         }
+        let mut variants: Vec<_> = sources
+            .artifacts
+            .into_iter()
+            .map(|artifact| ComputeVariant {
+                artifact,
+                declarations: Vec::new(),
+            })
+            .collect();
+        variants.extend(self.compile_native_compute_recipes(root)?);
+        let compiled = self.install_native_compute_variants(variants)?;
+        eprintln!(
+            "nvn: original Ampere archive preparation sources={total} native_compute_pipelines={compiled} live_typed_specializations={} compiler_coverage_missing={}; source inventory is not whole-game pipeline or gameplay acceptance; no mandatory Eglantine/Maxwell startup",
+            sources.typed, sources.unavailable
+        );
+        Ok(())
+    }
+
+    pub(super) fn prepare_known_native_compute(&mut self, root: &Path) -> Result<(), Error> {
+        let variants = self.compile_native_compute_recipes(root)?;
+        self.install_native_compute_variants(variants)?;
+        Ok(())
+    }
+
+    fn install_native_compute_variants(
+        &mut self,
+        variants: Vec<ComputeVariant>,
+    ) -> Result<usize, Error> {
         let options = vk::NativePipelineOptions {
-            subgroup32: caps.subgroup32_stages & vk::graphics::api::ShaderStageFlags::COMPUTE,
+            subgroup32: self.gpu.native_capabilities().subgroup32_stages
+                & vk::graphics::api::ShaderStageFlags::COMPUTE,
             ..Default::default()
         };
         let mut unique = HashSet::new();
         let mut pending = std::collections::HashMap::new();
         let mut artifacts = Vec::new();
-        for artifact in sources.artifacts {
-            let key = native_shader::compute::key(&artifact, &[]);
+        for variant in variants {
+            let key = native_shader::compute::key(&variant.artifact, &variant.declarations);
             if self.native_pipelines.contains_key(&key) || !unique.insert(key.clone()) {
                 continue;
             }
             let id = self.id()?;
             pending.insert(id, key);
-            artifacts.push((id, artifact));
+            artifacts.push((id, variant));
         }
         // Retain immutable artifacts for one joined batch. Tiny batches would
         // repeatedly snapshot and merge the large persistent driver cache.
         let jobs: Vec<_> = artifacts
             .iter()
-            .map(|(id, artifact)| vk::NativeComputePreparation {
+            .map(|(id, variant)| vk::NativeComputePreparation {
                 id: *id,
-                spirv: &artifact.spirv,
-                bindings: &[],
+                spirv: &variant.artifact.spirv,
+                bindings: &variant.declarations,
                 options,
             })
             .collect();
@@ -86,10 +120,6 @@ impl Executor {
         if !pending.is_empty() {
             return Err(Error::Argument.context("native pipeline batch joined before installation"));
         }
-        eprintln!(
-            "nvn: original Ampere archive preparation sources={total} native_compute_pipelines={compiled} live_typed_specializations={} compiler_coverage_missing={}; source inventory is not whole-game pipeline or gameplay acceptance; no mandatory Eglantine/Maxwell startup",
-            sources.typed, sources.unavailable
-        );
-        Ok(())
+        Ok(compiled)
     }
 }

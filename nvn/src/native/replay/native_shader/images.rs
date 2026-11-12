@@ -11,6 +11,7 @@ mod directories;
 mod handles;
 mod plan;
 mod resources;
+pub(in crate::native::replay) use resources::declarations;
 mod samplers;
 mod types;
 pub(in crate::native::replay) use cache::Plans;

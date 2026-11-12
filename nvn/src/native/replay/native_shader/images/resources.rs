@@ -1,6 +1,36 @@
 //! Native typed descriptors retain the real image or same-owner texel buffer.
 use super::*;
 
+pub(in crate::native::replay) fn declarations(
+    stage: n::Stage,
+    images: &[n::ImageBinding],
+    samplers: &[n::SamplerBinding],
+) -> Vec<g::DescriptorBinding> {
+    images
+        .iter()
+        .map(|spec| g::DescriptorBinding {
+            binding: spec.binding,
+            kind: match (
+                spec.shape == n::ImageShape::Buffer,
+                spec.kind == n::ImageKind::Storage,
+            ) {
+                (true, true) => v::DescriptorType::STORAGE_TEXEL_BUFFER,
+                (true, false) => v::DescriptorType::UNIFORM_TEXEL_BUFFER,
+                (false, true) => v::DescriptorType::STORAGE_IMAGE,
+                (false, false) => v::DescriptorType::SAMPLED_IMAGE,
+            },
+            count: spec.count,
+            stages: flags(stage),
+        })
+        .chain(samplers.iter().take(1).map(|spec| g::DescriptorBinding {
+            binding: spec.binding,
+            kind: v::DescriptorType::SAMPLER,
+            count: spec.count,
+            stages: flags(stage),
+        }))
+        .collect()
+}
+
 impl Executor {
     pub(in crate::native::replay::native_shader) fn native_image_resources(
         &mut self,
@@ -22,7 +52,7 @@ impl Executor {
         Error,
     > {
         let mut images = Vec::new();
-        let mut declarations = Vec::new();
+        let declarations = declarations(stage, &plan.specializations, &plan.samplers);
         let mut written = Vec::new();
         let mut map = Vec::new();
         self.materialize_texture_candidates(
@@ -37,17 +67,6 @@ impl Executor {
         for (spec, entries) in plan.specializations.iter().zip(&plan.entries) {
             let storage = spec.kind == n::ImageKind::Storage;
             let texel = spec.shape == n::ImageShape::Buffer;
-            declarations.push(g::DescriptorBinding {
-                binding: spec.binding,
-                kind: match (texel, storage) {
-                    (true, true) => v::DescriptorType::STORAGE_TEXEL_BUFFER,
-                    (true, false) => v::DescriptorType::UNIFORM_TEXEL_BUFFER,
-                    (false, true) => v::DescriptorType::STORAGE_IMAGE,
-                    (false, false) => v::DescriptorType::SAMPLED_IMAGE,
-                },
-                count: spec.count,
-                stages: flags(stage),
-            });
             for (element, &(handle, attached)) in entries.iter().enumerate() {
                 let resource_error = |error: Error| {
                     error.context(format!(
@@ -100,12 +119,6 @@ impl Executor {
             }
         }
         if let Some(spec) = plan.samplers.first() {
-            declarations.push(g::DescriptorBinding {
-                binding: spec.binding,
-                kind: v::DescriptorType::SAMPLER,
-                count: spec.count,
-                stages: flags(stage),
-            });
             for (element, &(id, parameters)) in plan.sampler_entries.iter().enumerate() {
                 let sampler = if let Some(parameters) = parameters {
                     self.native_sampler(parameters).map_err(|error| error.context(format!(

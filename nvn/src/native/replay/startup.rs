@@ -183,6 +183,9 @@ impl Executor {
             gpu,
             shaders,
             native_compiler,
+            native_compute_recipes: native_shader::recipes::Recipes::open(
+                &cache.join("native-source"),
+            )?,
             native_fault_source: storage_fault::capture_source_from_env()?,
             native_pipelines: HashMap::new(),
             native_pipeline_counts: [0; 2],
@@ -265,6 +268,7 @@ impl Executor {
             if prepare_archives {
                 executor.prepare_archive_native(&cache.join("native-source"))?;
             } else {
+                executor.prepare_known_native_compute(&cache.join("native-source"))?;
                 eprintln!(
                     "nvn: archive native preparation not requested by captured-only renderer entry; whole-world coverage not claimed"
                 );
