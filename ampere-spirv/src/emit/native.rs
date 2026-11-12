@@ -13,6 +13,7 @@ mod images;
 mod matrix;
 mod memory;
 mod mesh;
+mod span_cache;
 mod spans;
 mod stages;
 mod texture_sampling;
@@ -37,6 +38,7 @@ pub(super) struct State {
     pub hi: u32,
     pub resolved: u32,
     pub cb_result: u32,
+    span_cache: Option<span_cache::Cache>,
     pub stage: usize,
     pub site: u32,
     pub instruction: Option<crate::instruction::Word>,
@@ -166,6 +168,7 @@ impl State {
             hi: 0,
             resolved: 0,
             cb_result: 0,
+            span_cache: (guest.stage == Stage::Compute).then(span_cache::Cache::default),
             stage: guest.stage.native_index(),
             site: 0,
             instruction: None,
@@ -226,6 +229,9 @@ impl State {
         self.cb_result = module.fn_var(p32);
         self.cas_seen = module.fn_var(p32);
         self.cas_seen64 = module.fn_var(p64);
+        if let Some(cache) = &mut self.span_cache {
+            cache.function_variables(module, p32, p64);
+        }
     }
 }
 
@@ -293,6 +299,7 @@ impl Gen {
             .access_chain(pointer, push, &[self.index0, stage]);
         let root = self.module.load(ty, pointer);
         self.native.as_mut().unwrap().root = root;
+        self.native_span_cache_open();
     }
 
     pub(super) fn native_u64(&mut self, value: u64) -> u32 {
