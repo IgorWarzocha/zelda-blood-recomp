@@ -28,7 +28,7 @@ impl Product {
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Products {
-    entries: HashMap<Identity, Arc<Product>>,
+    entries: HashMap<[u8; 32], Vec<Arc<Product>>>,
     order: VecDeque<Identity>,
     requests: u64,
     hits: u64,
@@ -38,24 +38,30 @@ pub(in crate::native::replay) struct Products {
 impl Products {
     pub fn get(
         &mut self,
-        artifact: Arc<n::Artifact>,
         identity: [u8; 32],
         specialization: n::Specialization,
         declarations: Arc<[g::DescriptorBinding]>,
         caps: vk::NativeCapabilities,
+        compile: impl FnOnce(&n::Specialization) -> Result<Arc<n::Artifact>, Error>,
     ) -> Result<Arc<Product>, Error> {
-        // The retained Arc makes this compiler-product identity immune to ABA.
-        let key = Identity {
-            artifact: Arc::as_ptr(&artifact) as usize,
-            source: identity,
-            declarations: declarations.clone(),
-        };
         self.requests += 1;
-        let product = if let Some(product) = self.entries.get(&key) {
+        let product = if let Some(product) = self.entries.get(&identity).and_then(|products| {
+            products.iter().find(|product| {
+                product.specialization == specialization && product.declarations == declarations
+            })
+        }) {
             self.hits += 1;
             product.clone()
         } else {
+            let artifact = compile(&specialization)?;
             validate(&artifact, caps)?;
+            // Keep the compiler-owned artifact alive through every retained
+            // product identity; the pre-compile key compares ALL static facts.
+            let key = Identity {
+                artifact: Arc::as_ptr(&artifact) as usize,
+                source: identity,
+                declarations: declarations.clone(),
+            };
             let compute_key = (artifact.stage == n::Stage::Compute)
                 .then(|| pipeline::compute_key(&artifact, declarations.clone(), caps));
             let product = Arc::new(Product {
@@ -66,14 +72,21 @@ impl Products {
                 declarations,
                 compute_key,
             });
-            if self.entries.len() >= LIMIT {
+            if self.order.len() >= LIMIT {
                 if let Some(old) = self.order.pop_front() {
-                    self.entries.remove(&old);
+                    let products = self.entries.get_mut(&old.source).ok_or(Error::Argument)?;
+                    products.retain(|product| product.key != old);
+                    if products.is_empty() {
+                        self.entries.remove(&old.source);
+                    }
                     self.evicted += 1;
                 }
             }
             self.order.push_back(key.clone());
-            self.entries.insert(key, product.clone());
+            self.entries
+                .entry(identity)
+                .or_default()
+                .push(product.clone());
             product
         };
         if self.requests.is_power_of_two() {
@@ -82,7 +95,7 @@ impl Products {
                 self.requests,
                 self.hits,
                 self.requests - self.hits,
-                self.entries.len(),
+                self.order.len(),
                 self.evicted
             );
         }

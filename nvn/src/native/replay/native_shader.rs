@@ -139,21 +139,21 @@ impl Executor {
         specialization.images = image_plan.specializations.clone();
         specialization.samplers = image_plan.samplers.clone();
         timing.advance("artifact-lookup-compile");
-        let artifact = self
-            .native_compiler
-            .compile(source, &specialization)
-            .map_err(|error| {
-                Error::Unsupported(format!("native Ampere compilation: {error}"))
-                    .context(images::compile_failure_facts(&specialization))
-                    .context(format!("original native source={identity:02x?}"))
-            })?;
+        let compiler = &mut self.native_compiler;
         let product = self.native_products.get(
-            artifact.clone(),
             identity,
             specialization,
             image_plan.declarations.clone(),
             caps,
+            |specialization| {
+                compiler.compile(source, specialization).map_err(|error| {
+                    Error::Unsupported(format!("native Ampere compilation: {error}"))
+                        .context(images::compile_failure_facts(specialization))
+                        .context(format!("original native source={identity:02x?}"))
+                })
+            },
         )?;
+        let artifact = &product.artifact;
         timing.advance("constant-banks");
         let stage = info.stage.nvn_index();
         let mut uses = Vec::new();

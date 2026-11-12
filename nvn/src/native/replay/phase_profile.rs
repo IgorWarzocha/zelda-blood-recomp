@@ -51,6 +51,11 @@ struct Capture {
 
 static CAPTURE: OnceLock<Capture> = OnceLock::new();
 
+/// Shared actual-display epoch; reading it never starts a clock or GPU query.
+pub fn first_displayed_present_time() -> Option<Instant> {
+    CAPTURE.get()?.first_present.get().copied()
+}
+
 impl Capture {
     fn elapsed(&self) -> Option<Duration> {
         Some(if self.after_present {
