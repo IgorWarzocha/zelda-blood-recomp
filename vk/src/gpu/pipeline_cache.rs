@@ -4,9 +4,7 @@ mod mapped;
 mod mirror;
 mod progress;
 use std::{
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
@@ -70,10 +68,10 @@ impl PipelineCache {
                 hex(&p.pipeline_cache_uuid),
             ))
         });
-        let initial = path
+        let source = path
             .as_ref()
-            .and_then(|path| match read_blob(path, &p) {
-                Ok(bytes) => Some(bytes),
+            .and_then(|path| match mapped::Source::open(path, &p) {
+                Ok(source) => Some(source),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(error) => {
                     eprintln!(
@@ -82,31 +80,43 @@ impl PipelineCache {
                     );
                     None
                 }
-            })
-            .unwrap_or_default();
-        let info = vk::PipelineCacheCreateInfo::default().initial_data(&initial);
-        let result = unsafe { device.create_pipeline_cache(&info, None) };
-        let (handle, seeded) = match result {
-            Ok(handle) => (handle, initial.len()),
-            Err(error) => {
-                eprintln!("vk.pipeline_cache create failed={error:?}; retrying empty");
-                (
-                    unsafe {
-                        device.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)
-                    }
-                    .unwrap_or_else(|error| {
-                        eprintln!("vk.pipeline_cache unavailable={error:?}; uncached compilation");
-                        vk::PipelineCache::null()
-                    }),
-                    0,
-                )
+            });
+        let (handle, seeded) = {
+            // The mapping stays alive until vkCreatePipelineCache returns. The
+            // driver copies what it keeps; this view is not an anonymous blob.
+            let initial = source.as_ref().map(mapped::Source::payload).unwrap_or(&[]);
+            let info = vk::PipelineCacheCreateInfo::default().initial_data(initial);
+            let seeded = initial.len();
+            let result = unsafe { device.create_pipeline_cache(&info, None) };
+            match result {
+                Ok(handle) => (handle, seeded),
+                Err(error) => {
+                    eprintln!("vk.pipeline_cache create failed={error:?}; retrying empty");
+                    (
+                        unsafe {
+                            device.create_pipeline_cache(
+                                &vk::PipelineCacheCreateInfo::default(),
+                                None,
+                            )
+                        }
+                        .unwrap_or_else(|error| {
+                            eprintln!(
+                                "vk.pipeline_cache unavailable={error:?}; uncached compilation"
+                            );
+                            vk::PipelineCache::null()
+                        }),
+                        0,
+                    )
+                }
             }
         };
+        drop(source);
         eprintln!(
-            "vk.pipeline_cache loaded_bytes={seeded} path={} (driver data, not preloaded pipelines)",
+            "vk.pipeline_cache loaded_bytes={seeded} path={} storage={} anonymous_snapshot_bytes=0 (driver data, not preloaded pipelines)",
             path.as_ref()
                 .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "memory-only".into())
+                .unwrap_or_else(|| "memory-only".into()),
+            if seeded == 0 { "empty" } else { "file-mapped" },
         );
         let state = Arc::new(RwLock::new(State {
             handle,
@@ -278,61 +288,6 @@ fn cache_updates(
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn read_blob(path: &Path, p: &vk::PhysicalDeviceProperties) -> std::io::Result<Vec<u8>> {
-    let mut file = fs::File::open(path)?;
-    let metadata = file.metadata()?;
-    let invalid = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "incompatible or corrupt Vulkan cache file",
-        )
-    };
-    // Reject oversized/truncated files before allocating or reading their body.
-    // Keep the envelope separate: draining it from a multi-GiB Vec would move
-    // every byte just before the driver consumes the same allocation.
-    if !metadata.is_file()
-        || metadata.len() < ENVELOPE_BYTES + 32
-        || metadata.len() > MAX_BLOB + ENVELOPE_BYTES
-    {
-        return Err(invalid());
-    }
-    let mut envelope = [0u8; ENVELOPE_BYTES as usize];
-    file.read_exact(&mut envelope)?;
-    let length = u64::from_le_bytes(envelope[8..16].try_into().unwrap());
-    let checksum = u64::from_le_bytes(envelope[16..24].try_into().unwrap());
-    if &envelope[..8] != MAGIC
-        || length < 32
-        || length > MAX_BLOB
-        || length != metadata.len() - ENVELOPE_BYTES
-    {
-        return Err(invalid());
-    }
-    let capacity = usize::try_from(length).map_err(|_| invalid())?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(capacity)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::OutOfMemory, error))?;
-    Read::by_ref(&mut file)
-        .take(length)
-        .read_to_end(&mut bytes)?;
-    let mut trailing = [0u8; 1];
-    if bytes.len() != capacity || file.read(&mut trailing)? != 0 || checksum != fingerprint(&bytes)
-    {
-        return Err(invalid());
-    }
-    let word = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
-    if word(0) < 32
-        || word(0) as usize > bytes.len()
-        || word(4) != vk::PipelineCacheHeaderVersion::ONE.as_raw() as u32
-        || word(8) != p.vendor_id
-        || word(12) != p.device_id
-        || bytes[16..32] != p.pipeline_cache_uuid
-    {
-        return Err(invalid());
-    }
-    Ok(bytes)
 }
 
 // Detect accidental corruption before opaque driver bytes reach Vulkan.
