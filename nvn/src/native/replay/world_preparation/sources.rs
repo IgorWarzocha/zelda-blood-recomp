@@ -164,6 +164,9 @@ fn compile_one(
         Err(n::CompileFailure::SourcePersistence(error)) => {
             Err(format!("native original source persistence: {error}"))
         }
+        Err(n::CompileFailure::Optimizer(error)) => {
+            Err(format!("native original source optimizer: {error}"))
+        }
         Err(n::CompileFailure::Shader(error)) => Ok(Outcome::Unavailable(format!("{error:?}"))),
     }
 }
