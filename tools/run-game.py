@@ -86,7 +86,9 @@ def main():
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--report-to", action="append", type=destination, default=[],
-                        metavar="SCOPE=TERMINAL", help="deliver area-specific hc reports at build, 60s and exit boundaries; repeat per owner")
+                        metavar="SCOPE=TERMINAL", help="deliver one area-specific hc report after run exit (or build failure); repeat per owner")
+    parser.add_argument("--checkpoint-to", type=destination, metavar="SCOPE=TERMINAL",
+                        help="optional 60-second report to the integrating agent, not the workers")
     parser.add_argument("--memory-gib", type=int, help="optional scope RAM limit in GiB; default unrestricted")
     parser.add_argument("--watch-address", type=lambda value: int(value, 0),
                         help="load mode: log hardware write-watchpoint hits at this guest address")
@@ -114,8 +116,8 @@ def main():
         parser.error("--interrupt-at requires load mode and 0 < time <= --seconds")
     os.chdir(ROOT)
     os.umask(0o077)
-    if args.report_to and not shutil.which("hc"):
-        parser.error("--report-to requires hc")
+    if (args.report_to or args.checkpoint_to) and not shutil.which("hc"):
+        parser.error("report delivery requires hc")
     if len({role for role, _ in args.report_to}) != len(args.report_to):
         parser.error("--report-to accepts one destination per scope")
     for tool in ("hyprctl", "grim", "pgrep", "systemd-run", *( ["gdb"] if args.mode == "load" else [])):
@@ -141,8 +143,8 @@ def main():
                                    env=build_env, stdout=log, stderr=subprocess.STDOUT)
         (out / "build-result.json").write_text(json.dumps(dict(
             exit_code=built.returncode, elapsed_seconds=time.monotonic() - build_start)))
-        publish(out, args.report_to, "build")
         if built.returncode:
+            publish(out, args.report_to, "build")
             print(f"Build failed; game not started; artifacts: {out}", flush=True)
             return built.returncode
     command = [str(ROOT / "target/release/host"), str(args.game_root / "oot-update/exefs"),
@@ -289,7 +291,8 @@ def main():
                                    if args.mode == "load" else "measuring movie cadence"), flush=True)
                 if elapsed >= 60 and not checkpoint_reported:
                     checkpoint_reported = True
-                    publish(out, args.report_to, "checkpoint")
+                    if args.checkpoint_to:
+                        publish(out, [args.checkpoint_to], "checkpoint")
                 time.sleep(0.4)
         finally:
             if live_input is not None:
