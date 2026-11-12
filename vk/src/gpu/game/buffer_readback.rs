@@ -8,7 +8,9 @@ use ash::vk;
 use ash::vk::Handle;
 use std::sync::{Arc, Mutex};
 
+mod deferred;
 mod evidence;
+pub(super) use deferred::DeferredReadbacks;
 pub use evidence::{
     BufferReadbackCookie, BufferReadbackCookieFacts, BufferReadbackEvidence,
     BufferReadbackSourceFacts,

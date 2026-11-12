@@ -64,6 +64,7 @@ pub(super) struct RecordingBatch {
     pub publications: HashMap<u64, super::buffer_publication::PublicationUse>,
     pub upload_pages: Vec<super::upload_arena::Page>,
     pub rendering: Option<super::rendering_scope::Scope>,
+    pub readbacks: super::buffer_readback::DeferredReadbacks,
 }
 
 impl GameRenderer {
@@ -160,6 +161,7 @@ impl GameRenderer {
             publications: HashMap::new(),
             upload_pages: Vec::new(),
             rendering: None,
+            readbacks: Default::default(),
         });
         let result = unsafe {
             self.logical
@@ -202,15 +204,16 @@ impl GameRenderer {
         ready: Option<vk::Semaphore>,
     ) -> Result<Option<SubmittedBatch>, Error> {
         self.lifetime.check_device_faults()?;
+        if self.counters_pending() {
+            return Err(Error::Phase);
+        }
+        self.flush_deferred_readbacks()?;
         let Some(recorded) = self.recorded() else {
             if self.submissions.recording.is_some() {
                 return Err(Error::Phase);
             }
             return Ok(None);
         };
-        if self.counters_pending() {
-            return Err(Error::Phase);
-        }
         self.end_rendering_scope();
         self.seal_upload_pages();
         // The body belongs to this recording, never to a mutable renderer-wide

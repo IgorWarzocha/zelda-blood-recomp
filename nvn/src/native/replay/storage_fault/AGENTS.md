@@ -5,3 +5,5 @@
 - A transfer marker proves readback staging identity, not source freshness. Preserve the original fault and immutable source/staging/timeline facts on the same ticket and completion boundary; do not add a wait or accept incomplete evidence as success.
 - Hardware-proof errors retain pending immutable launch/producer facts without inspecting uncompleted verdict bytes. Queued CPU argument words are not GPU-observed indirect counts; missing or GPU-owned bytes remain unknown.
 - Pending-source ledgers retain compact host identities, not GPU resources or full root contexts. Include retained sibling and prefix candidates with visible bounds; the first failed cookie does not identify the hung command.
+- Defer copies only for direct-native fault ranges in fresh per-operation state arenas with no later writers. Reflected/reused headers, mutable input captures and explicit association evidence use immediate snapshots.
+- Each check keeps its own pending identity, cookie, source context and verdict. Sharing immutable staging pages or a prefix copy phase never shares verdicts or admits canonical publication before physical fault validation.

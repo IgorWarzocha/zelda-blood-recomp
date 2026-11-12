@@ -53,7 +53,7 @@ impl Dependencies {
         self.0.remove(&resource);
     }
 
-    fn record(
+    pub(super) fn record(
         &mut self,
         accesses: Vec<Access>,
         attachments: &[vk::Image],
