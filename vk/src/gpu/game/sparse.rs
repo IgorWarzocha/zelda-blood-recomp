@@ -172,6 +172,9 @@ impl GameRenderer {
             }
             let prepared = pages.prepare(&self.logical.device, &self.adapter.memory, offset, size);
             buffer.allocation_size = pages.physical_bytes();
+            buffer
+                .accounting
+                .resize(pages.physical_bytes(), pages.allocation_count());
             let binds = prepared?;
             if binds.is_empty() {
                 return Ok(());

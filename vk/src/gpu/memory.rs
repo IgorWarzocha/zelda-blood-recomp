@@ -44,6 +44,7 @@ pub(super) fn allocate_preferred(
     }
     let memory = unsafe { device.allocate_memory(&info, None) }.map_err(|result| {
         eprintln!("vk allocate: {result:?}");
+        super::buffer::accounting::report("memory-allocation-error");
         Error::Memory
     })?;
     // Log actual selected properties, not an inference from aggregate VRAM use.

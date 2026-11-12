@@ -229,6 +229,17 @@ impl GameRenderer {
             ready,
             self.lifetime.sparse_wait()?,
         ) {
+            eprintln!(
+                "vk submission ownership at failure: accepted={} completed={} recorded={recorded:?} current_releases={} submitted_releases={} command_slots={}",
+                self.submissions.accepted,
+                self.submissions.completed,
+                self.submissions
+                    .recording
+                    .as_ref()
+                    .map_or(0, |batch| batch.releases.len()),
+                self.submissions.releases.len(),
+                self.submissions.slots.len()
+            );
             self.lifetime.faulted.store(true, Ordering::Release);
             return Err(error);
         }

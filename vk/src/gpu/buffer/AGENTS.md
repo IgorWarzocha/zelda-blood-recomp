@@ -1,2 +1,3 @@
 - `sparse.rs` commits physical chunks under a stable full buffer VA. Chunk overcoverage is allocation granularity, not guest-access admission; expose only the NVN-authorized span and never rely on unbound reads returning zero.
 - Sparse allocations bypass the reusable dense-buffer pool. Free their backing and decrement accounting only after both actual GPU uses and their last accepted sparse bind complete, or proven device idle.
+- `accounting.rs` counts actual allocated bytes by buffer role until explicit Vulkan destruction, including cache/deferred ownership. Ordinary Rust drops on failed-idle leak paths must not decrement it. Imported host bindings are separate; these counts exclude images and driver-owned allocations.

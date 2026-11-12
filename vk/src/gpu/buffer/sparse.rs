@@ -65,6 +65,7 @@ impl Buffer {
                 physical: 0,
                 last_bind: 0,
             }),
+            accounting: accounting::Allocation::new(accounting::Role::Sparse, 0),
         })
     }
 }
@@ -72,6 +73,10 @@ impl Buffer {
 impl Pages {
     pub(in crate::gpu) fn physical_bytes(&self) -> u64 {
         self.physical
+    }
+
+    pub(in crate::gpu) fn allocation_count(&self) -> u64 {
+        self.allocations.len() as u64
     }
 
     pub(in crate::gpu) fn covers(&self, offset: u64, size: u64) -> bool {

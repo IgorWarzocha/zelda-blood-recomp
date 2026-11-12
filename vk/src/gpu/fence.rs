@@ -128,6 +128,7 @@ fn submit_fence(
     info = info.wait_semaphore_infos(&waits);
     unsafe { device.queue_submit2(queue, std::slice::from_ref(&info), fence) }.map_err(|result| {
         eprintln!("vk submit: {result:?}");
+        super::buffer::accounting::report("queue-submit-error");
         if result == vk::Result::ERROR_DEVICE_LOST {
             Error::DeviceLost
         } else {
