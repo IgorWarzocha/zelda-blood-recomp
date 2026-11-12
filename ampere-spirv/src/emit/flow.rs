@@ -1,6 +1,8 @@
-//! Structured forward guest control flow, without an artificial PC loop.
-//! Crossing regions and reachable backedges retain the explicit dispatcher.
+//! Structured guest regions and single-entry natural loops without a PC switch.
 use super::*;
+mod loops;
+mod planner;
+pub(super) use planner::plan;
 
 pub(super) enum Node {
     Instruction(usize),
@@ -18,55 +20,15 @@ pub(super) enum Node {
         index: usize,
         guard: Guard,
     },
-}
-
-pub(super) fn plan(instructions: &[Inst]) -> Option<(Vec<Node>, bool)> {
-    region(instructions, 0, instructions.len())
-}
-
-fn region(instructions: &[Inst], mut at: usize, end: usize) -> Option<(Vec<Node>, bool)> {
-    let mut nodes = Vec::new();
-    while at < end {
-        match instructions[at] {
-            Inst::Branch { target, guard } => {
-                if target <= at || target > end {
-                    return None;
-                }
-                if guard.is_always() {
-                    at = target;
-                    continue;
-                }
-                let (body, falls) = region(instructions, at + 1, target)?;
-                nodes.push(Node::Skip {
-                    index: at,
-                    guard,
-                    body,
-                    falls,
-                });
-                at = target;
-            }
-            Inst::Indirect { .. } => return None,
-            Inst::Exit { guard } => {
-                nodes.push(Node::Exit { index: at, guard });
-                if guard.is_always() {
-                    return Some((nodes, false));
-                }
-                at += 1;
-            }
-            Inst::Kill { guard } => {
-                nodes.push(Node::Kill { index: at, guard });
-                if guard.is_always() {
-                    return Some((nodes, false));
-                }
-                at += 1;
-            }
-            _ => {
-                nodes.push(Node::Instruction(at));
-                at += 1;
-            }
-        }
-    }
-    Some((nodes, true))
+    Loop {
+        latch: usize,
+        body: Vec<Node>,
+        falls: bool,
+    },
+    Break {
+        index: usize,
+        guard: Guard,
+    },
 }
 
 impl Gen {
@@ -83,7 +45,7 @@ impl Gen {
                 _ => None,
             })
             .collect();
-        self.forward_nodes(guest, instructions, nodes, &entries)
+        self.forward_nodes(guest, instructions, nodes, &entries, None)
     }
 
     fn forward_nodes(
@@ -92,6 +54,7 @@ impl Gen {
         instructions: &[Inst],
         nodes: &[Node],
         entries: &BTreeSet<usize>,
+        loop_merge: Option<u32>,
     ) -> Result<(), Error> {
         let mut cursor = 0;
         while cursor < nodes.len() {
@@ -120,11 +83,18 @@ impl Gen {
                     self.module.selection_merge(merge);
                     self.module.branch_cond(condition, merge, run);
                     self.module.label_id(run);
-                    self.forward_nodes(guest, instructions, body, entries)?;
+                    self.forward_nodes(guest, instructions, body, entries, loop_merge)?;
                     if *falls {
                         self.module.branch(merge);
                     }
                     self.module.label_id(merge);
+                }
+                Node::Loop { latch, body, falls } => {
+                    self.natural_loop(guest, instructions, entries, *latch, body, *falls)?;
+                }
+                Node::Break { index, guard } => {
+                    let target = loop_merge.ok_or(Error::Code)?;
+                    self.natural_loop_break(*index, *guard, target);
                 }
                 Node::Exit { index, guard } | Node::Kill { index, guard } => {
                     if self.shared_branch_barrier.contains(index) {
