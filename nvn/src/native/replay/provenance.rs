@@ -10,67 +10,13 @@ impl Executor {
             .map_err(Error::Renderer)
     }
 
-    pub(in crate::native) fn capture_input_size(
-        texture: &crate::native::provenance::ImageIdentity,
-    ) -> Result<u64, Error> {
-        let desc = texture.description;
-        let info = crate::native::texture_layout::format_info(desc.format)
-            .map_err(|e| Error::FrameDump(format!("selected input format: {e:?}")))?;
-        let bytes = u64::from(desc.width) * u64::from(desc.height) * u64::from(info.block.bytes);
-        if desc.target != 1
-            || desc.depth != 1
-            || desc.levels != 1
-            || desc.samples > 1
-            || info.block.width != 1
-            || info.block.height != 1
-            || info.expand_rgb
-            || info.depth
-            || info.stencil
-            || info.conversion != crate::native::texture_layout::Conversion::None
-            || bytes > 8 * 1024 * 1024
-        {
-            return Err(Error::FrameDump(
-                "selected input is outside bounded unconverted single-sample 2D mip-zero boundary"
-                    .into(),
-            ));
-        }
-        Ok(bytes)
-    }
-
-    pub(in crate::native) fn capture_producer_input(
+    pub(in crate::native) fn download_capture_input(
         &mut self,
-        texture: &crate::native::provenance::ImageIdentity,
+        image: u64,
     ) -> Result<Vec<u8>, Error> {
-        let expected = texture
-            .write_generation
-            .ok_or_else(|| Error::FrameDump("input write generation unavailable at draw".into()))?;
-        let current = self
-            .gpu
-            .texture_write_generation(texture.image)
-            .map_err(Error::Renderer)?;
-        if current != expected {
-            return Err(Error::FrameDump(format!(
-                "input changed after draw: image={} expected_generation={expected} current_generation={current}",
-                texture.image
-            )));
-        }
-        let bytes = Self::capture_input_size(texture)?;
-        let data = self
-            .gpu
-            .download_texture(texture.image, 0, 0)
-            .map_err(Error::Renderer)?;
-        if data.len() as u64 != bytes
-            || self
-                .gpu
-                .texture_write_generation(texture.image)
-                .map_err(Error::Renderer)?
-                != expected
-        {
-            return Err(Error::FrameDump(
-                "input readback size or immutable generation changed".into(),
-            ));
-        }
-        Ok(data)
+        self.gpu
+            .download_texture(image, 0, 0)
+            .map_err(Error::Renderer)
     }
 
     /// Armed present capture only. Snapshot input identities at this actual

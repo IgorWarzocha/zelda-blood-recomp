@@ -8,6 +8,10 @@ impl CaptureProducer {
         runtime: &Runtime,
     ) -> Result<(), Error> {
         let mut cursor = 0;
+        let mut raw_bytes = self.inputs.iter().try_fold(0u64, |sum, input| {
+            sum.checked_add(super::super::input::byte_size(&input.identity)?)
+                .ok_or(Error::Argument)
+        })?;
         let mut seen: HashSet<_> = self
             .inputs
             .iter()
@@ -120,11 +124,25 @@ impl CaptureProducer {
                 {
                     continue;
                 }
-                if let Err(reason) = crate::native::replay::Executor::capture_input_size(texture) {
+                let size = match super::super::input::byte_size(texture) {
+                    Ok(size) => size,
+                    Err(reason) => {
+                        let _ = writeln!(
+                            self.text,
+                            "chain_input_omitted parent_image={} binding={} identity={texture:#x?} reason={reason:?}",
+                            identity.image, binding.binding
+                        );
+                        continue;
+                    }
+                };
+                if size > super::super::input::RAW_BUDGET - raw_bytes {
                     let _ = writeln!(
                         self.text,
-                        "chain_input_omitted parent_image={} binding={} identity={texture:#x?} reason={reason:?}",
-                        identity.image, binding.binding
+                        "chain_input_omitted parent_image={} binding={} image={} reason=SHARED_RAW_BUDGET bytes={size} already_selected_bytes={raw_bytes} budget={}",
+                        identity.image,
+                        binding.binding,
+                        texture.image,
+                        super::super::input::RAW_BUDGET
                     );
                     continue;
                 }
@@ -134,6 +152,7 @@ impl CaptureProducer {
                     break;
                 }
                 seen.insert((texture.image, texture.write_generation));
+                raw_bytes += size;
                 self.inputs.push(CaptureInput {
                     identity: texture.clone(),
                     pipeline: draw.pipeline,

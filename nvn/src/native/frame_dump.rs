@@ -1,4 +1,6 @@
 //! Opt-in capture of real GPU present sources, never UI or desktop pixels.
+pub(in crate::native) mod input;
+pub(in crate::native) mod physical;
 mod producer;
 use super::Error;
 use std::fs::OpenOptions;

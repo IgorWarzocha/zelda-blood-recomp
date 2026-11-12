@@ -164,10 +164,10 @@ impl CaptureProducer {
             let started = Instant::now();
             let _ = writeln!(
                 self.text,
-                "input_readback_begin pipeline={} binding={} identity={:#x?} max_inputs=8 max_raw_bytes=8388608 extra_consumer_waits_at_most=8",
+                "input_readback_begin pipeline={} binding={} identity={:#x?} max_inputs=8 shared_raw_budget=67108864 extra_consumer_waits_at_most=8",
                 input.pipeline, input.binding, input.identity
             );
-            match renderer.capture_producer_input(&input.identity) {
+            match super::input::read(renderer, &input.identity) {
                 Ok(bytes) => {
                     let _ = writeln!(
                         self.text,
