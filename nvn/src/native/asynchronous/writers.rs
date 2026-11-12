@@ -4,11 +4,13 @@
 mod cpu;
 mod intervals;
 mod publication;
+mod visibility;
 
 use super::*;
 use crate::native::virtual_pool::Span;
 pub use cpu::{CpuAccess, CpuAccessReservations};
 use std::sync::{Arc, Condvar, MutexGuard};
+pub(super) use visibility::CpuPublication;
 
 #[derive(Default)]
 pub(super) struct Coordinator {
@@ -20,6 +22,7 @@ pub(super) struct Coordinator {
 struct Access {
     ranges: Vec<(u64, u64)>,
     after: Option<ReplayEpoch>,
+    visibility_requested: bool,
 }
 
 impl Coordinator {
@@ -39,13 +42,16 @@ fn overlaps(a: (u64, u64), b: (u64, u64)) -> bool {
 #[derive(Default)]
 pub(super) struct Writers {
     active: Option<ReplayEpoch>,
+    active_fault_limit: Option<ReplayEpoch>,
     completed: u64,
+    completed_visibility: BTreeSet<u64>,
     counter_producers: Vec<(ReplayEpoch, Vec<Span>)>,
     // Fault verdicts are physical checks, not canonical/frontier completion.
     // Internal yielded prefixes can validate these before a later CPU release.
     fault_checks: std::collections::BTreeMap<u64, u64>,
     failure: Option<Error>,
     intervals: intervals::Intervals,
+    publications: intervals::Intervals,
     accesses: HashMap<u64, Access>,
     // Survives renderer loans and released epochs in the texture experiment.
     resident_textures: HashMap<u64, (u64, u64)>,
@@ -139,11 +145,12 @@ impl Runtime {
         let mut writers = coordinator.lock()?;
         loop {
             writers.healthy()?;
-            if !writers
-                .fault_checks
-                .keys()
-                .any(|&epoch| Some(ReplayEpoch(epoch)) != writers.active)
-            {
+            if !writers.fault_checks.keys().any(|&epoch| {
+                Some(ReplayEpoch(epoch)) != writers.active
+                    && writers
+                        .active_fault_limit
+                        .is_none_or(|limit| epoch <= limit.0)
+            }) {
                 return Ok(());
             }
             writers = coordinator.released.wait(writers).map_err(|_| poisoned())?;
@@ -189,6 +196,7 @@ impl Runtime {
             return Ok(false);
         }
         writers.active = Some(epoch);
+        writers.active_fault_limit = None;
         writers.intervals.begin(epoch.0);
         for &(start, end) in intervals {
             writers.insert(epoch, start, end);
@@ -215,6 +223,17 @@ impl Runtime {
             .counter_producers
             .retain(|(producer, _)| producer.0 > epoch.0);
         writers.completed = writers.completed.max(epoch.0);
+        let completed = writers.completed;
+        writers
+            .completed_visibility
+            .retain(|epoch| *epoch > completed);
+        loop {
+            let next = writers.completed + 1;
+            if !writers.completed_visibility.remove(&next) {
+                break;
+            }
+            writers.completed = next;
+        }
         for access in writers.accesses.values_mut() {
             if access.after.is_some_and(|producer| producer.0 <= epoch.0) {
                 access.after = None;
@@ -233,6 +252,7 @@ impl Runtime {
             return Err(Error::Argument);
         }
         writers.active = None;
+        writers.active_fault_limit = None;
         Ok(())
     }
 

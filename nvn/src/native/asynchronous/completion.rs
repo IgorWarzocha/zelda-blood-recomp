@@ -222,6 +222,7 @@ impl Runtime {
                 return Err(error);
             }
         }
+        self.retire_cpu_publications(submitted.epoch)?;
         self.asynchronous.submitted_bytes = self
             .asynchronous
             .submitted_bytes
@@ -245,10 +246,7 @@ impl Runtime {
             }
         }
         if submitted.canonical {
-            self.asynchronous.completed_replay_epoch = self
-                .asynchronous
-                .completed_replay_epoch
-                .max(submitted.epoch.0);
+            self.asynchronous.complete_replay_through(submitted.epoch);
         }
         // Catalog reclamation needs the renderer. The replay worker performs
         // it at admission, never from this independent completion path.

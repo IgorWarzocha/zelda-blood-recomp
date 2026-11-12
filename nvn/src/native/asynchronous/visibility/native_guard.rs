@@ -77,23 +77,38 @@ impl Runtime {
         address: u64,
     ) -> Result<CpuVisibilityAdmission, Error> {
         self.ensure_replay_healthy()?;
-        if self.replay_in_flight() || self.completion_pending() {
-            return Ok(CpuVisibilityAdmission::Busy);
-        }
         let page = address & !(::memory::PAGE_SIZE - 1);
-        let access = self.reserve_cpu_access(&[(page, ::memory::PAGE_SIZE)])?;
-        let dirty = self
-            .renderer
-            .as_ref()
-            .ok_or(Error::Argument)?
-            .native_page_dirty(page, ::memory::PAGE_SIZE)?;
-        if !dirty && self.cpu_access_ready(&access)? {
+        // Reserve before renderer/backlog admission, once per fault. Replacing
+        // this token on retries could keep capturing newer producers forever.
+        let access = match self.asynchronous.native_cpu_accesses.remove(&page) {
+            Some(access) => access,
+            None => self.reserve_cpu_access(&[(page, ::memory::PAGE_SIZE)])?,
+        };
+        if !self.replay_in_flight()
+            && self.cpu_access_ready(&access)?
+            && !self
+                .renderer
+                .as_ref()
+                .ok_or(Error::Argument)?
+                .native_page_dirty(page, ::memory::PAGE_SIZE)?
+            && self.request_cpu_visibility(&access)?.is_some()
+        {
+            self.clear_cpu_visibility_request(&access)?;
             return Ok(CpuVisibilityAdmission::Ready);
         }
-        let mut work =
-            self.loan_visibility_work(Scope::CpuRanges(vec![(page, ::memory::PAGE_SIZE)]))?;
-        // The fault broker performs generation-checked CONTINUE after commit.
-        work.access = Some(access);
-        Ok(CpuVisibilityAdmission::Work(work))
+        match self.take_cpu_visibility_work(&access)? {
+            CpuVisibilityAdmission::Busy => {
+                self.asynchronous.native_cpu_accesses.insert(page, access);
+                Ok(CpuVisibilityAdmission::Busy)
+            }
+            CpuVisibilityAdmission::Ready => Ok(CpuVisibilityAdmission::Ready),
+            CpuVisibilityAdmission::Work(mut work) => {
+                // The broker compares its original generation before CONTINUE.
+                // Never release a newly armed generation from the NVN side.
+                work.guards.clear();
+                work.access = Some(access);
+                Ok(CpuVisibilityAdmission::Work(work))
+            }
+        }
     }
 }

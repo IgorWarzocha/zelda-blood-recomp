@@ -2,6 +2,7 @@
 use super::*;
 use crate::native::{memory::u64_at, texture, texture_layout};
 mod native_guard;
+mod publications;
 
 enum Scope {
     All,
@@ -14,8 +15,8 @@ enum Scope {
 #[must_use]
 pub enum CpuVisibilityAdmission {
     Ready,
-    /// Only an actual replay/physical-completion/visibility owner can make
-    /// progress; its normal commit wakes the host. Taking Busy queues nothing.
+    /// An actual renderer owner or overlapping submitted CPU publication must
+    /// finish. Native faults retain their original reservation across retries.
     Busy,
     Work(VisibilityWork),
 }
@@ -25,6 +26,7 @@ pub struct VisibilityWork {
     epoch: ReplayEpoch,
     scope: Scope,
     access: Option<CpuAccess>,
+    cpu_publication: Option<writers::CpuPublication>,
     guards: Vec<(::memory::CpuGuard, u64, u64)>,
 }
 #[must_use]
@@ -35,23 +37,38 @@ pub struct VisibilityCompletion {
 
 impl VisibilityWork {
     pub fn execute(mut self) -> VisibilityCompletion {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &self.scope {
-            Scope::All => self.runtime.materialize_canonical_prefix(true),
-            Scope::Pool(object) => self.runtime.materialize_pool_visibility(*object),
-            Scope::MappingRanges(ranges) => self.runtime.materialize_mapping_visibility(ranges),
-            // Keep the canonical buffer-prefix frontier, but texture initialize
-            // and texel IO need only their named images, not unrelated volumes.
-            Scope::Range(address, size) => {
-                self.runtime.materialize_range_visibility(*address, *size)
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match &self.scope {
+                Scope::All => self.runtime.materialize_canonical_prefix(true),
+                Scope::Pool(object) => self.runtime.materialize_pool_visibility(*object),
+                Scope::MappingRanges(ranges) => self.runtime.materialize_mapping_visibility(ranges),
+                // Keep the canonical buffer-prefix frontier, but texture initialize
+                // and texel IO need only their named images, not unrelated volumes.
+                Scope::Range(address, size) => {
+                    self.runtime.materialize_range_visibility(*address, *size)
+                }
+                Scope::CpuRanges(ranges) => self
+                    .runtime
+                    .wait_previous_fault_checks()
+                    .and_then(|_| self.runtime.materialize_native_buffer_visibility(ranges))
+                    .and_then(|_| {
+                        ranges.iter().try_for_each(|&(address, size)| {
+                            self.runtime.materialize_cpu_textures(address, size)
+                        })
+                    }),
+            }?;
+            self.runtime.ensure_replay_healthy()?;
+            // Physical, fault and canonical publication succeeded. Restore
+            // only these captured generations outside the frontend lock; the
+            // original CPU reservation still excludes overlapping producers.
+            for (guard, page, generation) in &self.guards {
+                guard
+                    .release(*page, ::memory::PAGE_SIZE, *generation)
+                    .map_err(|e| {
+                        Error::Unsupported(format!("native CPU visibility release: {e}"))
+                    })?;
             }
-            Scope::CpuRanges(ranges) => self
-                .runtime
-                .materialize_native_buffer_visibility(ranges)
-                .and_then(|_| {
-                    ranges.iter().try_for_each(|&(address, size)| {
-                        self.runtime.materialize_cpu_textures(address, size)
-                    })
-                }),
+            Ok(())
         }))
         .unwrap_or_else(|_| {
             Err(Error::Unsupported(
@@ -86,9 +103,26 @@ impl Runtime {
         // The live reservation excludes newer overlapping GPU producers. This
         // check is valid even when another renderer loan is waiting for it.
         if !self.cpu_access_needs_visibility(access)? {
+            self.clear_cpu_visibility_request(access)?;
             return Ok(CpuVisibilityAdmission::Ready);
         }
-        if self.replay_in_flight() || self.completion_pending() {
+        let guarded = self.native_gpu_guard_active();
+        let publication = if guarded {
+            let Some(publication) = self.request_cpu_visibility(access)? else {
+                return Ok(CpuVisibilityAdmission::Busy);
+            };
+            Some(publication)
+        } else {
+            // Mutable imported backing has no native CPU-fault coherency path.
+            // It retains its full-prefix publication and completion boundary.
+            static NOTICE: std::sync::Once = std::sync::Once::new();
+            NOTICE.call_once(|| eprintln!("nvn: unguarded CPU visibility retains full-prefix completion admission for mutable imported backing"));
+            if self.completion_pending() {
+                return Ok(CpuVisibilityAdmission::Busy);
+            }
+            None
+        };
+        if self.replay_in_flight() {
             return Ok(CpuVisibilityAdmission::Busy);
         }
         let ranges = self.cpu_access_ranges(access)?;
@@ -97,6 +131,21 @@ impl Runtime {
         // actual access. Its captured canonical dependency is precisely what
         // this loan publishes; a fresh reservation would wait on this loan.
         let mut work = self.loan_visibility_work(Scope::CpuRanges(pages))?;
+        if let Some(publication) = publication {
+            self.begin_cpu_publication(work.epoch, &publication)?;
+            work.cpu_publication = Some(publication);
+            static LOANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let count = LOANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if count.is_power_of_two() {
+                eprintln!(
+                    "nvn: producer-specific CPU visibility loans={count} captured_producer={:?} ranges={} prefixes_pending={}; exact reservations, submitted publication conflicts and fault proofs retained",
+                    access.replay_epoch(),
+                    ranges.len(),
+                    self.asynchronous.submitted.len()
+                        + usize::from(self.asynchronous.completion_in_flight.is_some())
+                );
+            }
+        }
         work.guards = guards;
         Ok(CpuVisibilityAdmission::Work(work))
     }
@@ -169,6 +218,7 @@ impl Runtime {
             epoch,
             scope,
             access: None,
+            cpu_publication: None,
             guards: Vec::new(),
         })
     }
@@ -286,13 +336,15 @@ impl Runtime {
             return Err(error);
         }
         self.finish_recording_writes(work.epoch)?;
-        self.complete_pending_writes_through(work.epoch)?;
-        self.asynchronous.completed_replay_epoch =
-            self.asynchronous.completed_replay_epoch.max(work.epoch.0);
-        for (guard, page, generation) in &work.guards {
-            guard
-                .release(*page, ::memory::PAGE_SIZE, *generation)
-                .map_err(|e| Error::Unsupported(format!("native CPU visibility release: {e}")))?;
+        if let Some(publication) = work.cpu_publication.take() {
+            if let Err(error) = self.complete_cpu_publication(work.epoch, publication) {
+                self.fault_replay_with(&error);
+                return Err(error);
+            }
+            self.asynchronous.complete_visibility_epoch(work.epoch);
+        } else {
+            self.complete_pending_writes_through(work.epoch)?;
+            self.asynchronous.complete_replay_through(work.epoch);
         }
         drop(work.access.take());
         Ok(())

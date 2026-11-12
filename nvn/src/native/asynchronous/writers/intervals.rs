@@ -64,4 +64,38 @@ impl Intervals {
             }
         }
     }
+
+    pub(super) fn release_epoch(&mut self, epoch: u64) {
+        if let Some(ranges) = self.epochs.remove(&epoch) {
+            for (start, _) in ranges {
+                self.tree.remove(start, epoch);
+            }
+        }
+    }
+
+    /// A checked CPU consumer publishes only its reserved bytes, not an epoch.
+    pub(super) fn release_ranges_through(&mut self, completed: u64, cuts: &[(u64, u64)]) {
+        for (&epoch, ranges) in self.epochs.range_mut(..=completed) {
+            for &(lo, hi) in cuts {
+                let first = ranges.partition_point(|&(_, end)| end <= lo);
+                let last = ranges.partition_point(|&(start, _)| start < hi);
+                if first >= last {
+                    continue;
+                }
+                let start = ranges[first].0;
+                let end = ranges[last - 1].1;
+                for &(old, _) in &ranges[first..last] {
+                    self.tree.remove(old, epoch);
+                }
+                let remaining = [(start, lo), (hi, end)]
+                    .into_iter()
+                    .filter(|&(a, b)| a < b)
+                    .collect::<Vec<_>>();
+                for &(start, end) in &remaining {
+                    self.tree.insert(start, end, epoch);
+                }
+                ranges.splice(first..last, remaining);
+            }
+        }
+    }
 }

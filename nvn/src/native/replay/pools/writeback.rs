@@ -49,6 +49,18 @@ impl RecordedBufferWriteback {
     }
 }
 impl BufferWriteback {
+    pub(in crate::native) fn cpu_publication_ranges(&self) -> Result<Vec<(u64, u64)>, Error> {
+        self.destinations
+            .iter()
+            .filter_map(|destination| {
+                destination
+                    .shadow
+                    .publication_cpu_range(destination.writer)
+                    .transpose()
+            })
+            .collect()
+    }
+
     pub(in crate::native) fn retained_bytes(&self) -> u64 {
         self.bytes
     }

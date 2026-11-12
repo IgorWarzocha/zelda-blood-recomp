@@ -1,5 +1,6 @@
 //! Issued tickets are distinct from physical completion and recording retirement.
 mod completion;
+mod epochs;
 mod prepare;
 mod pump;
 mod shutdown;
@@ -59,6 +60,8 @@ pub(super) struct Scheduler {
     queued_bytes: usize,
     next_replay_epoch: u64,
     completed_replay_epoch: u64,
+    completed_visibility: BTreeSet<u64>,
+    native_cpu_accesses: HashMap<u64, CpuAccess>,
     in_flight: Option<ReplayEpoch>,
     in_flight_present: bool,
     recording_packet_epoch: Option<u64>,

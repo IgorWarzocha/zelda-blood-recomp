@@ -12,11 +12,11 @@ pub struct CpuAccessReservations {
 
 /// Exact CPU access reservation, retained through the actual memory operation.
 /// It owns no frontend or guest-memory guard and releases on error or unwind.
-#[must_use = "wait its captured epoch, then run the CPU access through this token"]
+#[must_use = "publish captured producer bytes, then run the CPU access through this token"]
 pub struct CpuAccess {
-    coordinator: Arc<Coordinator>,
-    id: u64,
-    epoch: Option<ReplayEpoch>,
+    pub(super) coordinator: Arc<Coordinator>,
+    pub(super) id: u64,
+    pub(super) epoch: Option<ReplayEpoch>,
 }
 
 impl CpuAccess {
@@ -34,7 +34,7 @@ impl CpuAccess {
             let access = state.accesses.get(&self.id).ok_or(Error::Argument)?;
             if access.after.is_some() {
                 return Err(Error::Unsupported(
-                    "CPU access epoch has not physically committed".into(),
+                    "CPU reservation has not acquired checked canonical bytes".into(),
                 ));
             }
         }
@@ -216,6 +216,7 @@ impl CpuAccessReservations {
             Access {
                 ranges,
                 after: epoch,
+                visibility_requested: false,
             },
         );
         Ok(CpuAccess {

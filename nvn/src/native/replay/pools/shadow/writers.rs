@@ -4,6 +4,29 @@ use super::{Error, Publication, Shadow, State, Writer, union};
 use std::ops::Range;
 
 impl Shadow {
+    pub(in crate::native::replay::pools) fn publication_cpu_range(
+        &self,
+        writer: u64,
+    ) -> Result<Option<(u64, u64)>, Error> {
+        let Some(base) = self.span.cpu_address else {
+            return Ok(None);
+        };
+        let state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        let range = &state
+            .publications
+            .get(&writer)
+            .ok_or(Error::Argument)?
+            .range;
+        Ok(Some((
+            base.checked_add(range.start as u64)
+                .ok_or(Error::Argument)?,
+            base.checked_add(range.end as u64).ok_or(Error::Argument)?,
+        )))
+    }
+
     pub(in crate::native::replay) fn dirty_ranges(&self) -> Result<Vec<Range<usize>>, Error> {
         let state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {

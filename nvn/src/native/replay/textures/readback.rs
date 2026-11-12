@@ -77,3 +77,24 @@ pub(in crate::native) struct Writeback<T> {
     retained_bytes: u64,
     world: Option<crate::native::replay::audit::WorldReadback>,
 }
+
+impl ImageWriteback {
+    pub(in crate::native) fn cpu_publication_ranges(
+        &self,
+        runtime: &Runtime,
+    ) -> Result<Vec<(u64, u64)>, Error> {
+        let mut ranges = Vec::new();
+        // CanonicalProgress orders this image's generations even for disjoint
+        // texels. This is a publication dependency envelope, not byte ownership
+        // or permission to overwrite the padding in written_ranges.
+        let size = layout::layout(&self.description)
+            .map_err(texture_error)?
+            .size;
+        for span in runtime.gpu_spans(self.storage, size)? {
+            if let Some(base) = span.cpu_address {
+                ranges.push((base, base.checked_add(span.size).ok_or(Error::Argument)?));
+            }
+        }
+        Ok(ranges)
+    }
+}

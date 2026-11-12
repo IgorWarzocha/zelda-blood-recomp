@@ -136,6 +136,12 @@ impl Runtime {
             return Ok(None);
         }
         self.ensure_replay_healthy()?;
+        // A reserved CPU consumer gets the next legal renderer boundary once
+        // its overlapping immutable publications have committed. Unrelated
+        // queue heads must not continually overtake that real consumer.
+        if self.cpu_visibility_waiting_for_renderer()? {
+            return Ok(None);
+        }
         // Resource backpressure, not an operation-completion policy. Several
         // independent prefixes remain in flight while completion frees staging.
         if self.asynchronous.submitted.len()
@@ -312,6 +318,22 @@ impl Runtime {
         }
         let present = complete && matches!(job.kind, Kind::Present(_));
         let yielded = matches!(progress, ReplayProgress::Yielded);
+        let present_window = if runtime.asynchronous.present_result.is_some() {
+            match &job.kind {
+                Kind::Present(present) => Some(present.window),
+                _ => return Err(Error::Argument),
+            }
+        } else {
+            None
+        };
+        self.record_submitted_cpu_publications(
+            epoch,
+            &writes,
+            &images,
+            counters.as_ref(),
+            &events,
+            present_window,
+        )?;
         let source_ticket = job.ticket;
         let job = if complete {
             Some(job)
