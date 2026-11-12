@@ -48,20 +48,12 @@ impl Registration {
 }
 
 impl Runtime {
-    /// Registered slots in this actual pool mapping. Dynamic native handles
-    /// need a directory of real definitions, not a scan of every possible ID.
-    pub(super) fn descriptor_directory(
+    /// Build registered definitions from the caller's validated live mapping.
+    /// Its canonical counter dependency must already cover these exact spans.
+    pub(super) fn descriptor_directory_spans(
         &self,
-        pool: DescriptorPoolRef,
+        spans: &[super::virtual_pool::Span],
     ) -> Result<Vec<(u32, Value)>, Error> {
-        let size = u64::from(pool.count)
-            .checked_mul(32)
-            .ok_or(Error::Argument)?;
-        if size == 0 {
-            return Ok(Vec::new());
-        }
-        self.counter_address_dependency(pool.addr.value(), size)?;
-        let spans = self.gpu_spans(pool.addr.value(), size)?;
         let mut out = Vec::new();
         let mut logical = 0u64;
         let registrations = self.descriptors.iter().collect::<Vec<_>>();

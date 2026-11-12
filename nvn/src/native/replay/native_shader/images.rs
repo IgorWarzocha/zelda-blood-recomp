@@ -33,6 +33,7 @@ impl Executor {
         let mut sampler_ids = std::collections::BTreeSet::new();
         let mut dynamic_sampler = false;
         let mut texture_directory = None;
+        let mut direct_handles = std::collections::HashMap::new();
         let mut mapped_textures = backing::Mapped::default();
         let mut null_sampler = false;
         for usage in &analysis.images {
@@ -40,10 +41,22 @@ impl Executor {
             let mut dynamic = false;
             let word =
                 self.native_image_handle_word(runtime, source, analysis.program, usage.handle)?;
-            let handles: Vec<u32> = match word {
+            let handles: Vec<(u32, Option<AttachedTexture>)> = match word {
                 handles::Word::Known(handle) => {
                     static_sampler = Some(handle >> 20);
-                    vec![handle & 0xfffff]
+                    let id = handle & 0xfffff;
+                    if id >= pool.count {
+                        Vec::new()
+                    } else {
+                        let attached = if let Some(&attached) = direct_handles.get(&id) {
+                            attached
+                        } else {
+                            let attached = runtime.texture_descriptor(pool, id)?;
+                            direct_handles.insert(id, attached);
+                            attached
+                        };
+                        vec![(id, attached)]
+                    }
                 }
                 handles::Word::Unavailable => Vec::new(),
                 handles::Word::Opaque => {
@@ -55,15 +68,17 @@ impl Executor {
                         .as_ref()
                         .unwrap()
                         .iter()
-                        .filter_map(|&(id, value)| matches!(value, Value::Texture(_)).then_some(id))
+                        .filter_map(|&(id, value)| match value {
+                            Value::Texture(attached) => Some((id, Some(attached))),
+                            _ => None,
+                        })
                         .collect()
                 }
             };
-            for handle in handles {
+            for (handle, attached) in handles {
                 if handle >= pool.count {
                     continue;
                 }
-                let attached = runtime.texture_descriptor(pool, handle)?;
                 let Some(attached) = attached else {
                     // Only an explicitly zero handle and genuinely empty TIC
                     // denote NVN's null texture; no missing nonzero substitute.

@@ -14,30 +14,35 @@ impl Executor {
     ) -> Result<(), Error> {
         if dynamic_sampler || !sampler_ids.is_empty() {
             if let Some(pool) = self.images.sampler_pool {
-                let ids: Vec<_> = if dynamic_sampler {
+                let candidates: Vec<_> = if dynamic_sampler {
                     self.native_directories
                         .resolve(runtime, pool)?
                         .iter()
-                        .filter_map(|&(id, value)| matches!(value, Value::Sampler(_)).then_some(id))
+                        .filter_map(|&(id, value)| match value {
+                            Value::Sampler(parameters) => Some((id, Some(parameters))),
+                            _ => None,
+                        })
                         .collect()
                 } else {
-                    sampler_ids.into_iter().collect()
+                    sampler_ids.into_iter().map(|id| (id, None)).collect()
                 };
-                for id in ids {
+                for (id, registered) in candidates {
                     if id >= pool.count {
                         continue;
                     }
-                    let key = runtime.descriptor_key(pool, id)?;
-                    match runtime
-                        .descriptors
-                        .get(&key)
-                        .map(|registration| registration.value)
-                    {
-                        Some(crate::native::descriptor_slot::Value::Sampler(parameters)) => {
-                            plan.sampler_entries.push((id, Some(parameters)))
-                        }
-                        _ if dynamic_sampler => (),
-                        _ => (),
+                    let parameters = if let Some(parameters) = registered {
+                        Some(parameters)
+                    } else {
+                        let key = runtime.descriptor_key(pool, id)?;
+                        runtime.descriptors.get(&key).and_then(|registration| {
+                            match registration.value {
+                                Value::Sampler(parameters) => Some(parameters),
+                                _ => None,
+                            }
+                        })
+                    };
+                    if let Some(parameters) = parameters {
+                        plan.sampler_entries.push((id, Some(parameters)));
                     }
                 }
             }
