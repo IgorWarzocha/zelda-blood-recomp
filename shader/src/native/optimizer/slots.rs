@@ -2,7 +2,7 @@
 use super::CompileFailure;
 use std::sync::{Condvar, Mutex};
 
-pub(super) const ACTIVE: usize = 2;
+pub(super) const ACTIVE: usize = 8;
 static RUNNING: Mutex<usize> = Mutex::new(0);
 static AVAILABLE: Condvar = Condvar::new();
 

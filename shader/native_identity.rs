@@ -19,6 +19,8 @@ pub fn identity() -> String {
     let mut files = Vec::new();
     collect(Path::new("../ampere-spirv/src"), &mut files);
     collect(Path::new("src/native"), &mut files);
+    // Admission policy changes throughput, not emitted or optimized SPIR-V.
+    files.retain(|path| path != Path::new("src/native/optimizer/slots.rs"));
     files.extend(
         [
             "../ampere-spirv/Cargo.toml",
