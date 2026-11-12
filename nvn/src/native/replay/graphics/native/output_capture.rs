@@ -1,8 +1,12 @@
 //! Private, selected-draw VS observation; normal outputs and guest control flow stay intact.
+//! The 49,168-byte buffer holds a 16-byte header and 12 vertices x 64 instances x 64 bytes.
 use super::Error;
 use std::collections::{BTreeMap, BTreeSet};
 
 const PHYSICAL: u32 = 5349;
+pub(super) const VERTICES: u32 = 12;
+pub(super) const INSTANCE_CAPACITY: u32 = 64;
+pub(super) const BUFFER_BYTES: u64 = 16 + VERTICES as u64 * INSTANCE_CAPACITY as u64 * 64;
 // "VSC1": written last after the first invocation owns and fills its slot.
 const COOKIE: u32 = 0x5653_4331;
 
@@ -180,7 +184,7 @@ impl Layout {
 }
 
 pub(super) fn instrument(words: &[u32], address: u64) -> Result<Vec<u32>, Error> {
-    if address == 0 || address & 15 != 0 || address.checked_add(1552).is_none() {
+    if address == 0 || address & 15 != 0 || address.checked_add(BUFFER_BYTES).is_none() {
         return Err(fail(
             "capture BDA must be nonzero, 16-byte aligned and nonoverflowing",
         ));
@@ -295,10 +299,10 @@ pub(super) fn instrument(words: &[u32], address: u64) -> Result<Vec<u32>, Error>
     module.instruction(248, &[entry]);
     let vid = module.value(61, uint, &[vertex]);
     let iid = module.value(61, uint, &[instance]);
-    let twelve = module.constant(12);
-    let two = module.constant(2);
-    let valid_vertex = module.value(176, module.bool_ty, &[vid, twelve]);
-    let valid_instance = module.value(176, module.bool_ty, &[iid, two]);
+    let vertices = module.constant(VERTICES);
+    let instances = module.constant(INSTANCE_CAPACITY);
+    let valid_vertex = module.value(176, module.bool_ty, &[vid, vertices]);
+    let valid_instance = module.value(176, module.bool_ty, &[iid, instances]);
     let valid = module.value(167, module.bool_ty, &[valid_vertex, valid_instance]);
     let inside = module.id();
     let outside = module.id();
@@ -312,7 +316,7 @@ pub(super) fn instrument(words: &[u32], address: u64) -> Result<Vec<u32>, Error>
     module.value(234, uint, &[header, one, zero, one]);
     module.instruction(249, &[end]);
     module.instruction(248, &[inside]);
-    let index = module.value(132, uint, &[iid, twelve]);
+    let index = module.value(132, uint, &[iid, vertices]);
     let index = module.value(128, uint, &[index, vid]);
     let sixteen = module.constant(16);
     let slot = module.value(132, uint, &[index, sixteen]);

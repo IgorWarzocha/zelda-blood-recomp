@@ -35,9 +35,12 @@ fn run() -> Result<(), String> {
     }
     output.sync_all().map_err(|error| error.to_string())?;
     println!(
-        "captured VS transformed: original_words={} patched_words={} embedded_bda={address:#x}; offline artifact only, no GPU execution or invocation evidence",
+        "captured VS transformed: original_words={} patched_words={} embedded_bda={address:#x} capacity_vertices={} capacity_instances={} capture_bytes={}; offline artifact only, no GPU execution or invocation evidence",
         words.len(),
-        patched.len()
+        patched.len(),
+        output_capture::VERTICES,
+        output_capture::INSTANCE_CAPACITY,
+        output_capture::BUFFER_BYTES
     );
     Ok(())
 }
