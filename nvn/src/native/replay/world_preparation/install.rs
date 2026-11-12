@@ -38,6 +38,8 @@ impl Receipts {
     fn observer<'a>(
         &'a mut self,
         executor: &'a mut Executor,
+        receiving_sources: bool,
+        backpressured: bool,
     ) -> (
         &'a mut vk::GameRenderer,
         impl FnMut(&mut vk::GameRenderer, u64, usize, usize) -> bool + 'a,
@@ -54,7 +56,9 @@ impl Receipts {
             counts[0] += 1;
             self.compiled += 1;
             if let Some(screen) = screen.as_mut() {
-                if let Err(error) = screen.show(gpu, "AMPERE PIPELINES", ready, total) {
+                if let Err(error) =
+                    screen.driver_progress(gpu, ready, total, receiving_sources, backpressured)
+                {
                     self.failure = Some(error);
                     return false;
                 }
@@ -76,6 +80,8 @@ pub(super) struct Session {
     receipts: Receipts,
     options: vk::NativePipelineOptions,
     accepted: usize,
+    receiving_sources: bool,
+    backpressured: bool,
 }
 
 impl Session {
@@ -93,6 +99,8 @@ impl Session {
             receipts: Receipts::default(),
             options,
             accepted: 0,
+            receiving_sources: true,
+            backpressured: false,
         })
     }
 
@@ -116,10 +124,12 @@ impl Session {
             match self.driver.try_submit(job).map_err(Error::Renderer)? {
                 None => {
                     self.accepted += 1;
+                    self.backpressured = false;
                     break;
                 }
                 Some(returned) => {
                     job = returned;
+                    self.backpressured = true;
                     self.wait_ready(executor)?;
                 }
             }
@@ -128,22 +138,41 @@ impl Session {
     }
 
     pub(super) fn poll(&mut self, executor: &mut Executor) -> Result<(), Error> {
-        let (gpu, observer) = self.receipts.observer(executor);
+        let (gpu, observer) =
+            self.receipts
+                .observer(executor, self.receiving_sources, self.backpressured);
         let result = self.driver.poll(gpu, observer);
         self.receipts.check(result)?;
-        Ok(())
+        self.display(executor)
     }
 
     fn wait_ready(&mut self, executor: &mut Executor) -> Result<(), Error> {
-        let (gpu, observer) = self.receipts.observer(executor);
+        let (gpu, observer) =
+            self.receipts
+                .observer(executor, self.receiving_sources, self.backpressured);
         let result = self
             .driver
             .wait_ready(gpu, std::time::Duration::from_millis(50), observer);
         self.receipts.check(result)?;
-        executor.preparation_progress("AMPERE PIPELINES", self.receipts.compiled, self.accepted)
+        self.display(executor)
+    }
+
+    fn display(&self, executor: &mut Executor) -> Result<(), Error> {
+        if let Some(screen) = executor.preparation.as_mut() {
+            screen.driver_progress(
+                &mut executor.gpu,
+                self.receipts.compiled,
+                self.accepted,
+                self.receiving_sources,
+                self.backpressured,
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) fn finish(mut self, executor: &mut Executor) -> Result<usize, Error> {
+        self.receiving_sources = false;
+        self.poll(executor)?;
         // Continue pumping the window while the last real driver jobs run.
         while self.receipts.compiled < self.accepted {
             self.wait_ready(executor)?;
@@ -153,7 +182,7 @@ impl Session {
             mut receipts,
             ..
         } = self;
-        let (gpu, observer) = receipts.observer(executor);
+        let (gpu, observer) = receipts.observer(executor, false, false);
         let result = driver.finish(gpu, observer);
         let installed = receipts.check(result)?;
         if !receipts.pending.is_empty() || installed != receipts.compiled {
