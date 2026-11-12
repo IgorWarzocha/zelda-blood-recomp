@@ -111,55 +111,7 @@ impl CaptureProducer {
                     self.stages.push((name, artifact.clone()));
                 }
             }
-            for binding in &draw.images {
-                let Some(texture) = &binding.texture else {
-                    continue;
-                };
-                if binding.descriptor_kind != Some(2)
-                    || draw
-                        .outputs
-                        .iter()
-                        .any(|&(_, image)| image == texture.image)
-                    || seen.contains(&(texture.image, texture.write_generation))
-                {
-                    continue;
-                }
-                let size = match super::super::input::byte_size(texture) {
-                    Ok(size) => size,
-                    Err(reason) => {
-                        let _ = writeln!(
-                            self.text,
-                            "chain_input_omitted parent_image={} binding={} identity={texture:#x?} reason={reason:?}",
-                            identity.image, binding.binding
-                        );
-                        continue;
-                    }
-                };
-                if size > super::super::input::RAW_BUDGET - raw_bytes {
-                    let _ = writeln!(
-                        self.text,
-                        "chain_input_omitted parent_image={} binding={} image={} reason=SHARED_RAW_BUDGET bytes={size} already_selected_bytes={raw_bytes} budget={}",
-                        identity.image,
-                        binding.binding,
-                        texture.image,
-                        super::super::input::RAW_BUDGET
-                    );
-                    continue;
-                }
-                if self.inputs.len() == 8 {
-                    self.text
-                        .push_str("chain_status=INCOMPLETE_INPUT_LIMIT_8\n");
-                    break;
-                }
-                seen.insert((texture.image, texture.write_generation));
-                raw_bytes += size;
-                self.inputs.push(CaptureInput {
-                    identity: texture.clone(),
-                    pipeline: draw.pipeline,
-                    binding: binding.binding,
-                    bytes: None,
-                });
-            }
+            self.select_inputs(draw, identity.image, &mut seen, &mut raw_bytes);
         }
         Ok(())
     }

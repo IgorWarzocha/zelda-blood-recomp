@@ -1,7 +1,8 @@
 //! Selected-source producer evidence; optional exact-input readback is explicit.
 mod chain;
+mod inputs;
 use super::*;
-use crate::native::{Runtime, replay::Executor};
+use crate::native::{replay::Executor, Runtime};
 use std::{collections::HashSet, fmt::Write as _, path::Path, sync::Arc};
 
 pub(in crate::native) struct CaptureProducer {
@@ -91,36 +92,9 @@ impl Executor {
                 }
                 if inputs && !selected_inputs {
                     selected_inputs = true;
-                    for binding in &draw.images {
-                        if binding.descriptor_kind != Some(2) {
-                            continue;
-                        }
-                        let Some(texture) = &binding.texture else {
-                            continue;
-                        };
-                        // The requested diagnostic boundary is the exact B10
-                        // mip-zero 2D input, not arbitrary depth/array aliases.
-                        if texture.image == source.image
-                            || draw
-                                .outputs
-                                .iter()
-                                .any(|&(_, image)| image == texture.image)
-                            || !texture
-                                .view_key
-                                .starts_with(b"B10G11R11_UFLOAT_PACK32/TYPE_2D/0/1/0/1/")
-                        {
-                            continue;
-                        }
-                        result.inputs.push(CaptureInput {
-                            identity: texture.clone(),
-                            pipeline: draw.pipeline,
-                            binding: binding.binding,
-                            bytes: None,
-                        });
-                        break;
-                    }
+                    result.select_inputs(draw, source.image, &mut HashSet::new(), &mut 0);
                     if result.inputs.is_empty() {
-                        result.text.push_str("input_readback=NOT_CAPTURED latest_matching_writer_has_no_eligible_nonalias_B10_input\n");
+                        result.text.push_str("input_readback=NOT_CAPTURED latest_matching_writer_has_no_eligible_nonalias_2D_input\n");
                     }
                 }
                 for (identity, artifact) in &draw.stages {
