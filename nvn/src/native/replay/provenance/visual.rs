@@ -1,6 +1,7 @@
 //! One selected operation's physical inputs, copied before the operation can write.
 use super::*;
 use std::fmt::Write as _;
+mod operation;
 
 pub(in crate::native::replay) struct Capture {
     buffer: u64,
@@ -11,6 +12,7 @@ pub(in crate::native::replay) struct Capture {
     operation_recorded: Option<vk::Recorded>,
     metadata: String,
     prefixes_complete: bool,
+    operation: Option<operation::Operation>,
 }
 
 impl Executor {
@@ -56,6 +58,7 @@ impl Executor {
         stages: &[super::super::native_shader::Prepared],
         packet: &vk::graphics::DrawPacket<'_>,
         color_formats: &[vk::graphics::api::Format],
+        outputs: &[crate::record::AttachedTexture],
         state: impl FnOnce() -> String,
     ) -> Result<(), Error> {
         use crate::native::frame_dump::physical;
@@ -68,7 +71,17 @@ impl Executor {
         {
             return Ok(());
         }
-        let stages: Vec<_> = stages
+        if let Some(dump) = runtime
+            .frame_dump
+            .as_ref()
+            .filter(|dump| dump.operation_pending())
+        {
+            let sources: Vec<_> = stages.iter().map(|stage| stage.identity).collect();
+            if !dump.operation_accepts_sources(&sources)? {
+                return Ok(());
+            }
+        }
+        let physical_stages: Vec<_> = stages
             .iter()
             .map(|stage| physical::Stage {
                 identity: stage.identity,
@@ -79,7 +92,7 @@ impl Executor {
             .collect();
         let Some(plan) = physical::Plan::from_draw(
             runtime,
-            &stages,
+            &physical_stages,
             packet,
             color_formats,
             self.producer_command,
@@ -88,7 +101,13 @@ impl Executor {
         else {
             return Ok(());
         };
-        self.record_visual_plan(plan)
+        self.record_visual_plan(plan)?;
+        let operation = self.prepare_operation_capture(runtime, stages, packet, outputs)?;
+        self.visual_capture
+            .as_mut()
+            .ok_or(Error::Argument)?
+            .operation = operation;
+        Ok(())
     }
 
     pub(in crate::native::replay) fn begin_visual_compute_capture(
@@ -154,6 +173,7 @@ impl Executor {
             operation_recorded: None,
             metadata,
             prefixes_complete,
+            operation: None,
         };
         let mut offset = 0;
         for (label, request) in requests {

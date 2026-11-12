@@ -338,6 +338,8 @@ impl Executor {
                     (slot, range.address, range.size)
                 }),
             )?;
+        } else if artifact.interface.global_access & n::ACCESS_READ != 0 {
+            diagnostic_constants.graphics_memory(runtime, serial, stage, &spans)?;
         }
         timing.advance("root-map-serialization");
         let memory_offset = if spans.is_empty() {

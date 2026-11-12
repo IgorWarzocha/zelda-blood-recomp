@@ -325,12 +325,19 @@ impl Executor {
             self.audit.bindings(&[], &images);
             self.audit_images(runtime, &images);
             timing.advance("draw-record");
-            self.begin_visual_capture(runtime, &stages, &packet, &targets.color_formats, || {
-                format!(
-                    "guest_state={state:#x?}\nvertex_bindings={:#?}\nvertex_attributes={:#?}",
-                    vertices.bindings, vertices.attributes
-                )
-            })?;
+            self.begin_visual_capture(
+                runtime,
+                &stages,
+                &packet,
+                &targets.color_formats,
+                &targets.written,
+                || {
+                    format!(
+                        "guest_state={state:#x?}\nvertex_bindings={:#?}\nvertex_attributes={:#?}",
+                        vertices.bindings, vertices.attributes
+                    )
+                },
+            )?;
             let launch_facts = Arc::new(super::super::storage_fault::GraphicsLaunch::new(
                 &packet,
                 draw.primitive,
@@ -377,6 +384,7 @@ impl Executor {
                 }
             }
             self.textures_written(runtime, &targets.written)?;
+            self.finish_visual_operation_capture(runtime)?;
             self.note_draw_recorded(mesh.is_some());
             Ok(())
         })();

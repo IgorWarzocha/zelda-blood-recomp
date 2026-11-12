@@ -1,6 +1,7 @@
 //! Selected-source producer evidence; optional exact-input readback is explicit.
 mod chain;
 mod inputs;
+mod operation;
 use super::*;
 use crate::native::{Runtime, replay::Executor};
 use std::{collections::HashSet, fmt::Write as _, path::Path, sync::Arc};

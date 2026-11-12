@@ -17,10 +17,9 @@ impl Constants {
                 .frame_dump
                 .as_ref()
                 .is_some_and(|dump| dump.capture_producer_inputs_pending()),
-            memory_enabled: runtime
-                .frame_dump
-                .as_ref()
-                .is_some_and(|dump| dump.capture_producer_source(source)),
+            memory_enabled: runtime.frame_dump.as_ref().is_some_and(|dump| {
+                dump.operation_pending() || dump.capture_producer_source(source)
+            }),
             ..Self::default()
         }
     }
@@ -38,7 +37,44 @@ impl Constants {
         targets: &[(u8, u64, u64)],
     ) -> Result<(), Error> {
         if self.memory_enabled {
-            self.memory.resolve(runtime, spans, targets)?;
+            self.memory.resolve(runtime, spans, targets, "ssbo")?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::native) fn graphics_memory(
+        &mut self,
+        runtime: &Runtime,
+        program: u64,
+        stage: usize,
+        spans: &[shader::native::MemorySpan],
+    ) -> Result<(), Error> {
+        use std::fmt::Write as _;
+        if !runtime
+            .frame_dump
+            .as_ref()
+            .is_some_and(|dump| dump.operation_pending())
+        {
+            return Ok(());
+        }
+        let roots = runtime.queued_native_roots(program, stage)?;
+        let targets: Vec<_> = roots.iter()
+            .filter(|root| (root.captured_cpu || root.declared) && root.access & shader::native::ACCESS_READ != 0)
+            .take(16).enumerate()
+            .map(|(slot, root)| {
+                let _ = writeln!(self.memory.metadata, "queued_global_root slot={slot} guest_base={:#x} declared_extent={} prefix_limit=1024", root.range.address, root.range.size);
+                (slot as u8, root.range.address, root.range.size.min(1024))
+            }).collect();
+        self.memory
+            .resolve(runtime, spans, &targets, "global-root")?;
+        if roots.len() > 16 || targets.is_empty() {
+            self.memory.complete = false;
+            let _ = writeln!(
+                self.memory.metadata,
+                "global_root_prefixes=INCOMPLETE roots={} captured_targets={} max_roots=16",
+                roots.len(),
+                targets.len()
+            );
         }
         Ok(())
     }
@@ -123,16 +159,14 @@ impl Plan {
                 }
                 requests.push((format!("{label}-cbuf{bank}"), request));
             }
-            if compute {
-                requests.extend(
-                    stage
-                        .constants
-                        .memory
-                        .requests
-                        .iter()
-                        .map(|(name, request)| (format!("{label}-{name}"), *request)),
-                );
-            }
+            requests.extend(
+                stage
+                    .constants
+                    .memory
+                    .requests
+                    .iter()
+                    .map(|(name, request)| (format!("{label}-{name}"), *request)),
+            );
         }
         requests
     }
@@ -245,7 +279,9 @@ impl Plan {
         }
         let bytes = Self::byte_size(&requests)?;
         Ok(Some(Self {
-            prefixes_complete: true,
+            prefixes_complete: stages.iter().all(|stage| {
+                stage.constants.memory.metadata.is_empty() || stage.constants.memory.complete
+            }),
             requests,
             bytes,
             pipeline: packet.pipeline,
@@ -263,7 +299,18 @@ impl Plan {
                 packet.first_instance,
                 packet.index.as_ref().map(|i| i.kind),
                 packet.indirect.is_some(),
-                state()
+                format!(
+                    "{}\n{}",
+                    state(),
+                    stages
+                        .iter()
+                        .map(|stage| format!(
+                            "stage={} {}",
+                            stage.stage.nvn_index(),
+                            stage.constants.memory.metadata
+                        ))
+                        .collect::<String>()
+                )
             ),
         }))
     }

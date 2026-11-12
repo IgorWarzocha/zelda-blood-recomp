@@ -29,7 +29,6 @@ impl Executor {
         images: &[vk::graphics::ImageBinding],
         outputs: &[crate::record::AttachedTexture],
     ) {
-        use crate::native::provenance as p;
         self.producer_native_pipeline = None;
         if !runtime
             .frame_dump
@@ -38,6 +37,19 @@ impl Executor {
         {
             return;
         }
+        self.producer_native_pipeline =
+            Some(self.native_pipeline_snapshot(runtime, pipeline, stages, images, outputs));
+    }
+
+    pub(super) fn native_pipeline_snapshot(
+        &self,
+        runtime: &Runtime,
+        pipeline: u64,
+        stages: &[super::native_shader::Prepared],
+        images: &[vk::graphics::ImageBinding],
+        outputs: &[crate::record::AttachedTexture],
+    ) -> Arc<crate::native::provenance::NativePipeline> {
+        use crate::native::provenance as p;
         const INPUTS: usize = 64;
         let mut captured = Vec::new();
         for binding in images.iter().take(INPUTS) {
@@ -108,7 +120,7 @@ impl Executor {
             }
             captured.push(input);
         }
-        self.producer_native_pipeline = Some(Arc::new(p::NativePipeline {
+        Arc::new(p::NativePipeline {
             pipeline,
             stages: stages
                 .iter()
@@ -132,7 +144,7 @@ impl Executor {
                 .collect(),
             images: captured,
             omitted_images: images.len().saturating_sub(INPUTS),
-        }));
+        })
     }
 
     pub(super) fn producer_fact(

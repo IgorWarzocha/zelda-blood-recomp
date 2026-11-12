@@ -41,6 +41,14 @@ impl Default for Images {
     }
 }
 
+impl Images {
+    pub(super) fn capture_sampler_parameters(&self, id: u64) -> Option<&[u8; 44]> {
+        self.sampler_ids
+            .iter()
+            .find_map(|(parameters, &sampler)| (sampler == id).then_some(parameters))
+    }
+}
+
 impl Executor {
     pub(super) fn bind_handles(
         &mut self,

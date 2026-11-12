@@ -1,5 +1,6 @@
-//! Opt-in capture of real GPU present sources, never UI or desktop pixels.
+//! Opt-in real GPU source and operation evidence, never desktop pixels.
 pub(in crate::native) mod input;
+mod operation;
 pub(in crate::native) mod physical;
 mod producer;
 mod target;
@@ -16,6 +17,7 @@ pub(super) struct FrameDump {
     at: u64,
     path: PathBuf,
     written: u64,
+    operation_progress: std::sync::Mutex<operation::Progress>,
     count: u64,
     trigger: Option<PathBuf>,
     stage: Stage,
@@ -32,6 +34,7 @@ pub(super) struct FrameDump {
 enum Stage {
     Presented,
     Source,
+    Operation,
 }
 
 impl Stage {
@@ -39,6 +42,7 @@ impl Stage {
         match self {
             Self::Presented => "presented",
             Self::Source => "source",
+            Self::Operation => "operation",
         }
     }
 }
@@ -54,6 +58,15 @@ pub(super) struct Source {
 
 impl FrameDump {
     pub(in crate::native) fn pending(&self) -> bool {
+        if self.stage == Stage::Operation {
+            return self
+                .operation_progress
+                .lock()
+                .expect("operation capture progress poisoned")
+                .sources
+                .len()
+                < self.count as usize;
+        }
         self.written < self.count
             && self
                 .white_match
@@ -72,6 +85,10 @@ impl FrameDump {
 
     pub(in crate::native) fn capture_producer_source(&self, source: [u8; 32]) -> bool {
         self.capture_producer_inputs_pending() && self.producer == Some(source)
+    }
+
+    pub(in crate::native) fn operation_pending(&self) -> bool {
+        self.stage == Stage::Operation && self.capture_producer_inputs_pending()
     }
 
     pub(super) fn requires_producer(&self) -> bool {
@@ -156,17 +173,18 @@ impl FrameDump {
             Some(stage) => match stage.to_str() {
                 Some("presented") => Stage::Presented,
                 Some("source") => Stage::Source,
+                Some("operation") => Stage::Operation,
                 _ => {
                     return Err(Error::FrameDump(
-                        "ZELDA_FRAME_DUMP_STAGE must be presented or source".into(),
+                        "ZELDA_FRAME_DUMP_STAGE must be presented, source or operation".into(),
                     ));
                 }
             },
         };
         let producer = producer.map(|value| {
             let text = value.to_str().ok_or_else(|| Error::FrameDump("producer source must be UTF-8".into()))?;
-            if !inputs || stage != Stage::Source || text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(Error::FrameDump("ZELDA_FRAME_DUMP_PRODUCER needs one exact 64-digit source, INPUTS=1 and STAGE=source".into()));
+            if !inputs || !matches!(stage, Stage::Source | Stage::Operation) || text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(Error::FrameDump("ZELDA_FRAME_DUMP_PRODUCER needs one exact 64-digit source, INPUTS=1 and STAGE=source or operation".into()));
             }
             let mut identity = [0;32];
             for (index, byte) in identity.iter_mut().enumerate() {
@@ -175,6 +193,11 @@ impl FrameDump {
             Ok(identity)
         }).transpose()?;
         let target = target::Target::from_env(producer.is_some())?;
+        if stage == Stage::Operation && (producer.is_none() || target.is_none() || at != 1) {
+            return Err(Error::FrameDump(
+                "operation capture requires AT=1, PRODUCER, INPUTS=1 and TARGET".into(),
+            ));
+        }
         let path = path
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("build/diagnostics/guest-frame.rgba"));
@@ -207,6 +230,7 @@ impl FrameDump {
             at,
             path,
             written: 0,
+            operation_progress: std::sync::Mutex::new(operation::Progress::default()),
             count,
             trigger,
             stage,
@@ -227,7 +251,7 @@ impl FrameDump {
         physical_ordinal: u64,
         host_displayed: bool,
     ) -> Result<bool, Error> {
-        if !self.pending() {
+        if self.stage == Stage::Operation || !self.pending() {
             return Ok(false);
         }
         self.source_ordinal = self
@@ -245,6 +269,7 @@ impl FrameDump {
         Ok(match self.stage {
             Stage::Presented => host_displayed && physical_ordinal >= self.at,
             Stage::Source => self.source_ordinal >= self.at,
+            Stage::Operation => false,
         })
     }
 

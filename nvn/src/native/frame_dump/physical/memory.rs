@@ -27,6 +27,7 @@ impl Memory {
         runtime: &Runtime,
         spans: &[shader::native::MemorySpan],
         targets: &[(u8, u64, u64)],
+        kind: &str,
     ) -> Result<(), Error> {
         self.complete = true;
         for &(slot, guest, declared) in targets {
@@ -51,7 +52,7 @@ impl Memory {
             }
             let _ = writeln!(
                 self.metadata,
-                "physical_ssbo_prefix slot={slot} guest_base={guest:#x} declared_extent={declared} prefix_limit={limit} admitted_readable_prefix={wanted} unsized={}",
+                "physical_{kind}_prefix slot={slot} guest_base={guest:#x} declared_extent={declared} prefix_limit={limit} admitted_readable_prefix={wanted} unsized={}",
                 declared == 0
             );
             let mut copied = 0;
@@ -88,10 +89,10 @@ impl Memory {
                         .ok_or(Error::Argument)?,
                     size,
                 };
-                let label = format!("ssbo{slot}-part{part}");
+                let label = format!("{kind}{slot}-part{part}");
                 let _ = writeln!(
                     self.metadata,
-                    "physical_ssbo_part label={label} logical_offset={copied} copied_bytes={size} native_span={span:#x?} physical_address={physical:#x} prepared_source={request:?}"
+                    "physical_{kind}_part label={label} logical_offset={copied} copied_bytes={size} native_span={span:#x?} physical_address={physical:#x} prepared_source={request:?}"
                 );
                 self.provenance(runtime, &label, at, size);
                 self.requests.push((label, request));
@@ -105,14 +106,14 @@ impl Memory {
             }
             let _ = writeln!(
                 self.metadata,
-                "physical_ssbo_prefix slot={slot} copied_prefix={copied} STATUS={}",
-                if wanted != 0 && copied == wanted {
+                "physical_{kind}_prefix slot={slot} copied_prefix={copied} STATUS={}",
+                if wanted != 0 && copied == limit {
                     "PREFIX_COMPLETE"
                 } else {
                     "INCOMPLETE_UNMAPPED_PREFIX"
                 }
             );
-            if wanted == 0 || copied != wanted {
+            if wanted == 0 || copied != limit {
                 self.complete = false;
             }
         }
