@@ -57,6 +57,11 @@ serves that goal; local correctness or benchmark wins are not game acceptance.
   dispatch and memory-access overhead; retain useful specialisations and GPU
   residency; replace global waits with real dependencies. Borrow proven upstream
   mechanisms where they fit. AOT and native APIs alone do not guarantee speed.
+- Use just-in-time compilation and runtime specialisation where they improve
+  real-game throughput, startup or responsiveness; combine them with AOT where
+  useful rather than forcing either approach everywhere. Reuse compiled results,
+  invalidate only changed dependencies, and prepare known work during loading or
+  in the background instead of introducing compilation stalls into gameplay.
 - Profile the actual game path. Remove demonstrated serialisation before adding
   workers or tuning affinity. Do not optimise only an unused or narrow fast path.
 - Make evidence-backed trade-offs and state their limits. Conservative fallbacks
