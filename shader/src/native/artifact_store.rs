@@ -5,9 +5,10 @@ use std::{fs, io::Read, path::Path};
 const MAGIC: &[u8; 8] = b"TKNSPV01";
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
-pub(super) fn key(source: &Source, specialization: &Specialization) -> [u8; 32] {
+pub(super) fn key(source: &Source, specialization: &Specialization, optimized: bool) -> [u8; 32] {
     let mut bytes = MAGIC.to_vec();
     bytes.extend_from_slice(env!("ZELDA_DIRECT_COMPILER_ID").as_bytes());
+    bytes.push(u8::from(optimized));
     bytes.extend_from_slice(&ABI_VERSION.to_le_bytes());
     bytes.extend_from_slice(&source.identity());
     specialization.put(&mut bytes);

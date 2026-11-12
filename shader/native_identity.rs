@@ -23,6 +23,7 @@ pub fn identity() -> String {
         [
             "../ampere-spirv/Cargo.toml",
             "native_identity.rs",
+            "build.rs",
             "src/native.rs",
             "src/sha256.rs",
         ]
@@ -39,6 +40,7 @@ pub fn identity() -> String {
             &fs::read(path).expect("read direct compiler input"),
         ));
     }
+    optimizer_inputs(&mut bytes);
     let rustc = Command::new(env::var_os("RUSTC").expect("Rust compiler"))
         .arg("--version")
         .arg("--verbose")
@@ -51,4 +53,40 @@ pub fn identity() -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+fn optimizer_inputs(identity: &mut Vec<u8>) {
+    println!("cargo:rerun-if-env-changed=PATH");
+    let find = |name: &str| {
+        env::split_paths(&env::var_os("PATH").expect("compiler tool PATH"))
+            .map(|dir| dir.join(name))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| panic!("required compiler tool {name} is missing"))
+            .canonicalize()
+            .expect("canonical compiler tool")
+    };
+    let result = Command::new("pkg-config")
+        .args(["--variable=libdir", "SPIRV-Tools"])
+        .output()
+        .expect("locate maintained SPIRV-Tools libraries");
+    assert!(result.status.success(), "SPIRV-Tools pkg-config failed");
+    let libdir = PathBuf::from(
+        String::from_utf8(result.stdout)
+            .expect("SPIRV-Tools libdir UTF-8")
+            .trim(),
+    );
+    for (name, path) in [
+        ("OPT", find("spirv-opt")),
+        ("VAL", find("spirv-val")),
+        ("OPT_LIBRARY", libdir.join("libSPIRV-Tools-opt.so")),
+        ("CORE_LIBRARY", libdir.join("libSPIRV-Tools.so")),
+    ] {
+        println!("cargo:rerun-if-changed={}", path.display());
+        let digest =
+            crate::sha256::sha256(&fs::read(&path).expect("read SPIRV-Tools compiler input"));
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        identity.extend_from_slice(&digest);
+        println!("cargo:rustc-env=ZELDA_SPIRV_{name}_PATH={}", path.display());
+        println!("cargo:rustc-env=ZELDA_SPIRV_{name}_HASH={hex}");
+    }
 }

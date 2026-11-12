@@ -11,9 +11,10 @@ use std::{
 
 pub use ampere_spirv::analyze;
 pub use ampere_spirv::inspect;
-pub use ampere_spirv::{interface::*, Error, Stage};
+pub use ampere_spirv::{Error, Stage, interface::*};
 mod artifact_codec;
 mod artifact_store;
+mod optimizer;
 mod persistence;
 
 #[derive(Clone, Debug)]
@@ -106,6 +107,7 @@ impl Source {
 pub enum CompileFailure {
     Shader(Error),
     SourcePersistence(String),
+    Optimizer(String),
 }
 
 impl std::fmt::Display for CompileFailure {
@@ -113,6 +115,7 @@ impl std::fmt::Display for CompileFailure {
         match self {
             Self::Shader(error) => error.fmt(f),
             Self::SourcePersistence(error) => write!(f, "native source persistence: {error}"),
+            Self::Optimizer(error) => write!(f, "native SPIRV-Tools optimization: {error}"),
         }
     }
 }
@@ -186,13 +189,17 @@ impl Compiler {
         source: &Source,
         specialization: &Specialization,
     ) -> Result<Arc<Artifact>, CompileFailure> {
-        let key = artifact_store::key(source, specialization);
+        let optimize = optimizer::enabled()?;
+        let key = artifact_store::key(source, specialization, optimize);
         if let Some(artifact) = self.artifacts.get(&key) {
             return Ok(Arc::clone(artifact));
         }
         if let Some(root) = &self.directory {
             match artifact_store::load(root, &key, source) {
                 Ok(Some(artifact)) => {
+                    if optimize {
+                        optimizer::cache_hit();
+                    }
                     let artifact = Arc::new(artifact);
                     self.artifacts.insert(key, Arc::clone(&artifact));
                     return Ok(artifact);
@@ -202,7 +209,7 @@ impl Compiler {
             }
         }
         let started = std::time::Instant::now();
-        let artifact = Arc::new(ampere_spirv::compile(
+        let mut artifact = ampere_spirv::compile(
             &source.control,
             &source.code,
             source
@@ -210,10 +217,14 @@ impl Compiler {
                 .as_ref()
                 .map(|task| (&*task.control, &*task.code)),
             specialization,
-        )?);
-        // Persist only compilation work worth recovering next launch. Runtime
-        // programs, descriptor declarations and driver objects remain live-only.
-        if started.elapsed() >= std::time::Duration::from_millis(20) {
+        )?;
+        if optimize {
+            optimizer::optimize(&mut artifact)?;
+        }
+        let artifact = Arc::new(artifact);
+        // Cache every optimized product to avoid repeating external passes.
+        // Ordinary emission retains only expensive artifacts, never live owners.
+        if optimize || started.elapsed() >= std::time::Duration::from_millis(20) {
             if let Some(root) = &self.directory {
                 artifact_store::remember(root, &key, &artifact)
                     .map_err(CompileFailure::SourcePersistence)?;
