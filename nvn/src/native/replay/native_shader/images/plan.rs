@@ -6,6 +6,7 @@ pub(in crate::native::replay::native_shader) struct Plan {
     pub(in crate::native::replay::native_shader) specializations: Vec<n::ImageBinding>,
     pub(in crate::native::replay::native_shader) samplers: Vec<n::SamplerBinding>,
     pub(super) entries: Vec<Vec<(u32, Option<AttachedTexture>)>>,
+    handles: Vec<std::collections::HashSet<u32>>,
     pub(super) sampler_entries: Vec<(u32, Option<[u8; 44]>)>,
 }
 
@@ -40,6 +41,7 @@ impl Plan {
                 + self.specializations.len() as u32;
             self.specializations.push(spec.clone());
             self.entries.push(Vec::new());
+            self.handles.push(Default::default());
             self.specializations.len() - 1
         };
         let group = &mut self.specializations[index];
@@ -49,7 +51,7 @@ impl Plan {
                 group.instructions.push(instruction);
             }
         }
-        if !self.entries[index].iter().any(|entry| entry.0 == handle) {
+        if self.handles[index].insert(handle) {
             self.entries[index].push((handle, attached));
             group.count = u32::try_from(self.entries[index].len()).map_err(|_| Error::Argument)?;
         }
