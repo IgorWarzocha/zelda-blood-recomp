@@ -116,59 +116,6 @@ pub(super) fn setp(word: Word, floating: bool, guard: Guard, mode: Error) -> Res
     })
 }
 
-pub(super) fn i2f(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
-    let signed = word.bits(74, 1) != 0;
-    // I2FP.F32.U32 forwards bits 78-79 as RN/RM/RP/RZ. Bit 74 selects S32.
-    // Byte and half forms (0x306/0xd06) do not use this rounding field.
-    let toward_zero =
-        !signed && matches!(word.opcode(), 0x245 | 0xa45 | 0xc45) && word.bits(78, 2) == 3;
-    Ok(Inst::Alu {
-        dest: Dest::Reg(word.bits(16, 8) as u8),
-        op: Alu::I2F {
-            signed,
-            toward_zero,
-        },
-        a: if word.opcode() == 0xd06 {
-            reg_or_ur(word, 32, true)
-        } else {
-            source(word, 1, false).map_err(|_| mode)?
-        },
-        b: zero_op(),
-        c: zero_op(),
-        scale: 4,
-        sat: false,
-        guard,
-    })
-}
-
-pub(super) fn f2i(word: Word, opcode: u32, guard: Guard, mode: Error) -> Result<Inst, Error> {
-    let val = if opcode == 0x905 {
-        Val::Imm(word.word(1))
-    } else if opcode == 0xb05 {
-        cbuf(word).map_err(|()| mode)?
-    } else if opcode == 0xd05 {
-        Val::Ur(word.bits(32, 8) as u8)
-    } else {
-        Val::Reg(word.bits(32, 8) as u8)
-    };
-    Ok(Inst::Alu {
-        dest: Dest::Reg(word.bits(16, 8) as u8),
-        op: Alu::F2I {
-            signed: word.bits(72, 1) != 0,
-        },
-        a: Operand {
-            val,
-            abs: false,
-            neg: false,
-        },
-        b: zero_op(),
-        c: zero_op(),
-        scale: 4,
-        sat: false,
-        guard,
-    })
-}
-
 pub(super) fn mufu(word: Word, opcode: u32, guard: Guard, mode: Error) -> Result<Inst, Error> {
     let op = word.bits(74, 6);
     if op > 9 || op == 6 || op == 7 {

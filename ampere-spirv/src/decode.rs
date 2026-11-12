@@ -10,6 +10,8 @@ mod control;
 use control::*;
 mod scalar_float;
 use scalar_float::*;
+mod conversions;
+use conversions::*;
 mod scalar_integer;
 use scalar_integer::*;
 mod moves;

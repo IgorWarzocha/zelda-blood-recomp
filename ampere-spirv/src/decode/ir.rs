@@ -44,6 +44,43 @@ pub(crate) enum Dest {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) enum ConversionRound {
+    NearestEven,
+    Floor,
+    Ceil,
+    Trunc,
+}
+
+impl ConversionRound {
+    pub(super) fn decode(bits: u32) -> Self {
+        match bits {
+            0 => Self::NearestEven,
+            1 => Self::Floor,
+            2 => Self::Ceil,
+            _ => Self::Trunc,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FloatToInt {
+    pub signed: bool,
+    pub width: u8,
+    pub half_high: Option<bool>,
+    pub rounding: ConversionRound,
+    pub flush: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IntToFloat {
+    pub signed: bool,
+    pub width: u8,
+    pub shift: u8,
+    pub rounding: ConversionRound,
+    pub half: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Alu {
     FMul,
     FAdd,
@@ -58,13 +95,8 @@ pub(crate) enum Alu {
     Lop3 {
         lut: u8,
     },
-    F2I {
-        signed: bool,
-    },
-    I2F {
-        signed: bool,
-        toward_zero: bool,
-    },
+    F2I(FloatToInt),
+    I2F(IntToFloat),
     IMnmx {
         signed: bool,
         select: Guard,

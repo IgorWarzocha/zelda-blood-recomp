@@ -12,6 +12,7 @@ mod attributes;
 mod collectives;
 mod constants;
 mod control;
+mod conversions;
 mod declarations;
 mod flow;
 mod half;
