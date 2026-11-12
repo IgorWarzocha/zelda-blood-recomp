@@ -1,6 +1,18 @@
 use super::*;
 
 pub(super) fn invoke(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+    let ranges = nvn::native::cpu_operand_ranges(name, cpu);
+    if ranges.is_empty() {
+        return invoke_inner(name, cpu);
+    }
+    // ABI value structs can share a guarded page with a GPU-produced value.
+    // Admit the actual CPU operands before either dispatch path, retaining
+    // their reservation through callbacks and the complete SDK operation.
+    let access = reserve_cpu_access(cpu, &ranges)?;
+    access.run(|| invoke_inner(name, cpu)).map_err(fault)?
+}
+
+fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     if name == "nvnQueuePresentTexture" {
         let size = input::window::GameWindow::attached().client_size();
         let width = u32::try_from(size.width).map_err(fault)?;
