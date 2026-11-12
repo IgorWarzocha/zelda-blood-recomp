@@ -1,8 +1,66 @@
-"""Shader compiler owner: translation, preparation and executed shader faults."""
+"""Current compiler/preparation evidence and exact shader-fault routing."""
+import re
+
 from ._shared import logs
 
 
+FAULT = re.compile(
+    r"(executed native Ampere access has no coherent resource|"
+    r"native Ampere fault verdict allocation cookie mismatch): "
+    r"stage=(\w+) source=([0-9a-f]{64})"
+    r"(?: misses=(\d+) first_address=(0x[0-9a-f]+) "
+    r"native_site=\+(0x[0-9a-f]+) access=(0x[0-9a-f]+) bytes=(\d+))?"
+)
+
+
+def _faults(out):
+    path = out / "game.err"
+    if not path.exists():
+        return ["game.err: unavailable; shader execution evidence unknown."]
+    fault = ledger_line = ledger_status = None
+    with path.open(errors="replace") as source:
+        number = 0
+        while True:
+            raw = source.readline(4096)
+            if not raw:
+                break
+            number += 1
+            carry = ""
+            while raw:
+                # Escaped physical incident lines can exceed 4 MiB. Scan them
+                # without retaining the full context or losing nested source IDs.
+                chunk = carry + raw
+                for found in FAULT.finditer(chunk):
+                    if "cookie mismatch" in found[1] or found[4] is not None:
+                        fault = (number, found.groups())
+                if "immutable_pending_source_ledger" in chunk:
+                    ledger_line = number
+                status = re.search(r"ledger_pending_entries=(\d+) text_truncated=(true|false)", chunk)
+                if status:
+                    ledger_status = status.groups()
+                if raw.endswith("\n"):
+                    break
+                carry = chunk[-512:]
+                raw = source.readline(4096)
+    result = []
+    if fault:
+        line, (kind, stage, digest, misses, address, site, access, size) = fault
+        identity = f"game.err:{line}: stage={stage} source={digest}"
+        if "cookie mismatch" in kind:
+            result.append(f"{identity}: UNTRUSTED verdict; stale cookie bytes are not executed-access evidence and do not identify the hang source.")
+        else:
+            result.append(f"{identity}: executed access site=+{site} guest={address} access={access} bytes={size} misses={misses}; trace source/operands versus admitted map, do not widen guards.")
+        if "cookie mismatch" in kind and not ledger_line:
+            result.append("game.err: pending-source ledger absent; first failed verdict and last CPU-created pipeline cannot identify hung submitted work.")
+    if ledger_line:
+        result.append(f"game.err:{ledger_line}: immutable pending-source ledger entries/truncated={ledger_status or 'unknown/incomplete'}; inspect its actual stage/source and recorded/submitted launch facts (candidate set, NOT hang attribution).")
+    return result
+
+
 def collect(out, phase):
-    return logs(out, phase,
-                ("ampere-spirv/", "shader/", "original Ampere", "compiler", "native Ampere access", "preparation", "spirv"),
-                ("pipeline preparation finished", "preparation joined", "compiler worker"))
+    excerpts = logs(out, phase,
+                    ("ampere-spirv/", "shader/", "compiler", "source compilation", "native Ampere access", "pipeline preparation", "compute preparation", "archive preparation", "spirv"),
+                    ("source compilation joined", "native-compute preparation joined", "pipeline preparation finished"))
+    if phase == "build":
+        return excerpts
+    return _faults(out) + excerpts
