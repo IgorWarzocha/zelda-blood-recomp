@@ -52,12 +52,12 @@ impl GameRenderer {
             .as_ref()
             .ok_or(Error::Phase)?
             .publications
-            .values()
-            .map(|use_| (use_.buffer, use_.size, use_.source.clone()))
+            .iter()
+            .map(|(&id, use_)| (id, use_.buffer, use_.size, use_.source.clone()))
             .collect();
         let mut copies = Vec::new();
         let mut bytes = Vec::new();
-        for (target, size, source) in sources {
+        for (id, target, size, source) in sources {
             for upload in source.prepare(last)? {
                 if upload.bytes.is_empty() {
                     continue;
@@ -70,6 +70,7 @@ impl GameRenderer {
                 {
                     return Err(Error::Memory);
                 }
+                self.ensure_buffer_resident(id, upload.offset, copy_size)?;
                 let offset = bytes.len() as u64;
                 bytes
                     .try_reserve(upload.bytes.len())

@@ -1,5 +1,5 @@
 //! Direct compiler ABI: resident physical resources and per-stage root addresses.
-use super::{BufferBinding, GameRenderer, graphics};
+use super::{BufferBinding, ComputeCaps, GameRenderer, graphics};
 use crate::Error;
 use ash::vk;
 
@@ -383,5 +383,62 @@ impl GameRenderer {
             }
         }
         Ok(())
+    }
+}
+
+impl GameRenderer {
+    pub fn compute_caps(&self) -> ComputeCaps {
+        let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
+        let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
+        unsafe {
+            self.loaded
+                .instance()
+                .get_physical_device_properties2(self.adapter.physical, &mut properties)
+        };
+        let limits = properties.properties.limits;
+        let features = unsafe {
+            self.loaded
+                .instance()
+                .get_physical_device_features(self.adapter.physical)
+        };
+        ComputeCaps {
+            float64: features.shader_float64 != 0,
+            storage_alignment: limits.min_storage_buffer_offset_alignment as u32,
+            subgroup_size: subgroup.subgroup_size,
+            gather_bits: limits.sub_texel_precision_bits,
+            matrix_max_shared_memory: if self.logical.cooperative_matrix {
+                limits.max_compute_shared_memory_size
+            } else {
+                0
+            },
+        }
+    }
+}
+
+impl GameRenderer {
+    pub fn buffer_device_address(&self, id: u64, offset: u64, size: u64) -> Result<u64, Error> {
+        if self.is_faulted() || !self.logical.buffer_device_address {
+            return Err(Error::Unsupported);
+        }
+        let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
+        if size == 0 || offset.checked_add(size).is_none_or(|end| end > buffer.size) {
+            return Err(Error::Memory);
+        }
+        if buffer
+            .sparse
+            .as_ref()
+            .is_some_and(|pages| !pages.covers(offset, size))
+        {
+            eprintln!(
+                "vk sparse BDA rejected unadmitted range buffer={id} offset={offset:#x} size={size:#x}"
+            );
+            return Err(Error::Memory);
+        }
+        let info = vk::BufferDeviceAddressInfo::default().buffer(buffer.buffer);
+        let address = unsafe { self.logical.device.get_buffer_device_address(&info) };
+        if address == 0 {
+            return Err(Error::Memory);
+        }
+        address.checked_add(offset).ok_or(Error::Memory)
     }
 }

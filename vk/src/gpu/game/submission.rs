@@ -17,6 +17,8 @@ pub(super) struct DeviceLifetime {
     pub owner: u64,
     pub idle_proven: AtomicBool,
     pub(super) buffer_pool: Mutex<super::buffer_pool::BufferPool>,
+    pub(super) sparse: Mutex<Option<super::sparse::Queue>>,
+    pub(super) sparse_statistics: Arc<super::super::buffer::sparse::Statistics>,
 }
 impl DeviceLifetime {
     pub(super) fn check_device_faults(&self) -> Result<(), Error> {
@@ -49,6 +51,8 @@ impl DeviceLifetime {
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             idle_proven: AtomicBool::new(false),
             buffer_pool: Mutex::new(Default::default()),
+            sparse: Mutex::new(None),
+            sparse_statistics: Arc::new(Default::default()),
         }
     }
     pub fn destroy_surface(&self) {
@@ -74,6 +78,14 @@ impl Drop for DeviceLifetime {
             .unwrap_or_else(|p| p.into_inner())
             .destroy(&self.logical.device);
         self.timeline.destroy(&self.logical.device);
+        if let Some(sparse) = self
+            .sparse
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            sparse.destroy(&self.logical.device);
+        }
         self.logical.destroy();
         self.destroy_surface();
         unsafe { self.loaded.instance().destroy_instance(None) };
@@ -234,17 +246,15 @@ impl GameRenderer {
         ranges: impl IntoIterator<Item = (u64, u64, u64)>,
     ) -> Result<(), Error> {
         for (id, offset, size) in ranges {
+            let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
+            let remaining = buffer.size.checked_sub(offset).ok_or(Error::Memory)?;
+            let size = if size == vk::WHOLE_SIZE {
+                remaining
+            } else {
+                size
+            };
+            self.ensure_buffer_resident(id, offset, size)?;
             if let Some(source) = self.buffer_publications.get(&id) {
-                let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
-                let remaining = buffer.size.checked_sub(offset).ok_or(Error::Memory)?;
-                let size = if size == vk::WHOLE_SIZE {
-                    remaining
-                } else {
-                    size
-                };
-                if size > remaining {
-                    return Err(Error::Memory);
-                }
                 source.touch(offset, size)?;
             }
             self.note_buffer_uses([id]);
@@ -305,6 +315,7 @@ impl GameRenderer {
                 .store(true, std::sync::atomic::Ordering::Release);
         }
         result?;
+        self.lifetime.poll_sparse_retirement()?;
         Ok((self.submissions.completed != 0).then_some(Completed {
             owner: self.lifetime.owner,
             value: self.submissions.completed,

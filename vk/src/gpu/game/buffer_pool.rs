@@ -58,7 +58,7 @@ impl BufferPool {
     }
 
     fn put(&mut self, device: &ash::Device, kind: Kind, buffer: Buffer) {
-        if buffer.is_imported() || buffer.allocation_size > MAX_BYTES {
+        if buffer.is_imported() || buffer.is_sparse() || buffer.allocation_size > MAX_BYTES {
             buffer.destroy(device);
             return;
         }
@@ -100,6 +100,10 @@ impl DeviceLifetime {
     /// Only call at the existing deferred-release boundary, or after the final
     /// readback Storage Arc dies. A submitted token alone is not sufficient.
     pub(super) fn recycle_buffer(&self, kind: Kind, buffer: Buffer) {
+        if buffer.is_sparse() {
+            self.retire_sparse(buffer);
+            return;
+        }
         self.buffer_pool
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -108,6 +112,23 @@ impl DeviceLifetime {
 }
 
 impl GameRenderer {
+    pub(super) fn native_buffer_usage(&self) -> vk::BufferUsageFlags {
+        vk::BufferUsageFlags::UNIFORM_BUFFER
+            | vk::BufferUsageFlags::UNIFORM_TEXEL_BUFFER
+            | vk::BufferUsageFlags::STORAGE_TEXEL_BUFFER
+            | vk::BufferUsageFlags::STORAGE_BUFFER
+            | vk::BufferUsageFlags::TRANSFER_SRC
+            | vk::BufferUsageFlags::TRANSFER_DST
+            | vk::BufferUsageFlags::INDIRECT_BUFFER
+            | vk::BufferUsageFlags::VERTEX_BUFFER
+            | vk::BufferUsageFlags::INDEX_BUFFER
+            | if self.logical.buffer_device_address {
+                vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
+            } else {
+                vk::BufferUsageFlags::empty()
+            }
+    }
+
     pub(super) fn pooled_buffer(&self, kind: Kind, size: u64) -> Result<Buffer, Error> {
         if size == 0 || self.is_faulted() {
             return Err(if size == 0 {
@@ -141,25 +162,7 @@ impl GameRenderer {
                     } else {
                         Buffer::device_local
                     };
-                    create(
-                        device,
-                        props,
-                        capacity,
-                        vk::BufferUsageFlags::UNIFORM_BUFFER
-                            | vk::BufferUsageFlags::UNIFORM_TEXEL_BUFFER
-                            | vk::BufferUsageFlags::STORAGE_TEXEL_BUFFER
-                            | vk::BufferUsageFlags::STORAGE_BUFFER
-                            | vk::BufferUsageFlags::TRANSFER_SRC
-                            | vk::BufferUsageFlags::TRANSFER_DST
-                            | vk::BufferUsageFlags::INDIRECT_BUFFER
-                            | vk::BufferUsageFlags::VERTEX_BUFFER
-                            | vk::BufferUsageFlags::INDEX_BUFFER
-                            | if self.logical.buffer_device_address {
-                                vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
-                            } else {
-                                vk::BufferUsageFlags::empty()
-                            },
-                    )?
+                    create(device, props, capacity, self.native_buffer_usage())?
                 }
                 Kind::Transfer => Buffer::device_local(
                     device,

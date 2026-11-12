@@ -42,6 +42,7 @@ impl Timeline {
         value: u64,
         wait_acquire: Option<vk::Semaphore>,
         signal_ready: Option<vk::Semaphore>,
+        sparse_wait: Option<(vk::Semaphore, u64)>,
     ) -> Result<(), Error> {
         submit_fence(
             device,
@@ -51,6 +52,7 @@ impl Timeline {
             value,
             wait_acquire,
             signal_ready,
+            sparse_wait,
             vk::Fence::null(),
         )
     }
@@ -83,13 +85,14 @@ fn submit_fence(
     value: u64,
     wait_acquire: Option<vk::Semaphore>,
     signal_ready: Option<vk::Semaphore>,
+    sparse_wait: Option<(vk::Semaphore, u64)>,
     fence: vk::Fence,
 ) -> Result<(), Error> {
     let commands: Vec<_> = commands
         .iter()
         .map(|&command| vk::CommandBufferSubmitInfo::default().command_buffer(command))
         .collect();
-    let waits: Vec<_> = wait_acquire
+    let mut waits: Vec<_> = wait_acquire
         .into_iter()
         .map(|semaphore| {
             vk::SemaphoreSubmitInfo::default()
@@ -97,6 +100,14 @@ fn submit_fence(
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
         })
         .collect();
+    if let Some((semaphore, value)) = sparse_wait {
+        waits.push(
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(semaphore)
+                .value(value)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+        );
+    }
     let mut signals = vec![
         vk::SemaphoreSubmitInfo::default()
             .semaphore(timeline.semaphore)

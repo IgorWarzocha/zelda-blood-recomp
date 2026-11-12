@@ -227,6 +227,7 @@ impl GameRenderer {
             value,
             acquire,
             ready,
+            self.lifetime.sparse_wait()?,
         ) {
             self.lifetime.faulted.store(true, Ordering::Release);
             return Err(error);

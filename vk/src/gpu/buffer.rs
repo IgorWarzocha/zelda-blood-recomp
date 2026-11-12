@@ -4,6 +4,7 @@ use ash::vk;
 
 use super::memory;
 use crate::error::Error;
+pub(super) mod sparse;
 
 pub(super) struct Buffer {
     pub(super) buffer: vk::Buffer,
@@ -18,6 +19,7 @@ pub(super) struct Buffer {
     snapshot: bool,
     // Released only after destroy has freed both Vulkan handles.
     imported: Option<::memory::PinnedHostRange>,
+    pub(super) sparse: Option<sparse::Pages>,
 }
 
 impl Buffer {
@@ -163,6 +165,7 @@ impl Buffer {
             host_mapping: None,
             snapshot: false,
             imported: None,
+            sparse: None,
         })
     }
 
@@ -272,6 +275,7 @@ impl Buffer {
             host_mapping: None,
             snapshot: false,
             imported: Some(range),
+            sparse: None,
         })
     }
 
@@ -411,13 +415,21 @@ impl Buffer {
         self.snapshot
     }
 
-    pub(super) fn destroy(&self, device: &ash::Device) {
+    pub(super) fn is_sparse(&self) -> bool {
+        self.sparse.is_some()
+    }
+
+    pub(super) fn destroy(mut self, device: &ash::Device) {
         unsafe {
             if self.host_mapping.is_some() {
                 device.unmap_memory(self.memory);
             }
             device.destroy_buffer(self.buffer, None);
-            device.free_memory(self.memory, None);
+            if let Some(pages) = self.sparse.take() {
+                pages.destroy(device);
+            } else {
+                device.free_memory(self.memory, None);
+            }
         }
     }
 }

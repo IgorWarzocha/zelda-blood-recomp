@@ -5,8 +5,10 @@ mod buffer_publication;
 mod buffer_readback;
 mod buffer_transfer;
 mod memory_budget;
+mod open;
 mod recording;
 mod snapshot;
+mod sparse;
 mod submission;
 pub use buffer_publication::{BufferPublication, BufferUpload};
 pub use buffer_readback::{
@@ -37,7 +39,6 @@ pub use present::{PresentOutcome, PresentUnavailable};
 use super::{adapter, buffer::Buffer, fence::Timeline, instance::Loaded, logical::Logical};
 use crate::Error;
 use ash::vk;
-use ash::vk::Handle;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -120,99 +121,6 @@ pub struct GameRenderer {
 }
 
 impl GameRenderer {
-    /// Creates only a device. Presentation must consume the host's existing
-    /// SDL window, not launch another event loop or draw an invented frame.
-    pub fn open() -> Result<Self, Error> {
-        Self::open_with_surface(&[], |_| 0)
-    }
-
-    /// The host retains its SDL window until this renderer is dropped. The
-    /// callback creates the surface on SDL's video thread using this instance.
-    pub fn open_with_surface(
-        required_extensions: &[&str],
-        create_surface: impl FnOnce(u64) -> u64,
-    ) -> Result<Self, Error> {
-        Self::open_with_surface_cache(required_extensions, create_surface, None)
-    }
-
-    /// Persist driver pipeline compilation data under the caller's profile.
-    /// This does not recreate pipelines or prewarm unseen graphics state.
-    pub fn open_with_surface_cache(
-        required_extensions: &[&str],
-        create_surface: impl FnOnce(u64) -> u64,
-        cache_directory: Option<&std::path::Path>,
-    ) -> Result<Self, Error> {
-        let loaded = Loaded::open_extensions(required_extensions)?;
-        let surface = vk::SurfaceKHR::from_raw(create_surface(loaded.instance().handle().as_raw()));
-        if surface == vk::SurfaceKHR::null() && !required_extensions.is_empty() {
-            loaded.destroy();
-            return Err(Error::Surface);
-        }
-        let adapter = match adapter::select(&loaded, surface) {
-            Ok(adapter) => adapter,
-            Err(error) => {
-                loaded.destroy_surface(surface);
-                loaded.destroy();
-                return Err(error);
-            }
-        };
-        let operation_profile = match operation_profile::Profile::open(&loaded, &adapter) {
-            Ok(profile) => profile,
-            Err(error) => {
-                loaded.destroy_surface(surface);
-                loaded.destroy();
-                return Err(error);
-            }
-        };
-        let logical = match Logical::open(&loaded, &adapter, cache_directory) {
-            Ok(logical) => logical,
-            Err(error) => {
-                loaded.destroy_surface(surface);
-                loaded.destroy();
-                return Err(error);
-            }
-        };
-        let timeline = match Timeline::create(&logical.device) {
-            Ok(timeline) => timeline,
-            Err(error) => {
-                logical.destroy();
-                loaded.destroy_surface(surface);
-                loaded.destroy();
-                return Err(error);
-            }
-        };
-        let frame_timing = frame_timing::Timer::open(&loaded, &adapter);
-        let loaded = Arc::new(loaded);
-        let logical = Arc::new(logical);
-        let timeline = Arc::new(timeline);
-        let lifetime = Arc::new(submission::DeviceLifetime::new(
-            loaded.clone(),
-            logical.clone(),
-            timeline.clone(),
-            surface,
-        ));
-        Ok(Self {
-            loaded,
-            adapter,
-            logical,
-            timeline,
-            memory_budget: Default::default(),
-            lifetime,
-            buffers: HashMap::new(),
-            buffer_publications: HashMap::new(),
-            programs: HashMap::new(),
-            graphics: graphics::Graphics::default(),
-            surface,
-            counters: Default::default(),
-            counter_actions: Vec::new(),
-            operation_profile,
-            frame_timing,
-            preparation_workers: 12,
-            submissions: Default::default(),
-            dependencies: Default::default(),
-        })
-    }
-
     pub fn device_name(&self) -> &str {
         &self.adapter.name
     }
@@ -248,33 +156,6 @@ impl GameRenderer {
         let command = self.begin_graphics()?;
         graphics::command::memory_barrier(&self.logical.device, command);
         self.finish_graphics()
-    }
-
-    pub fn compute_caps(&self) -> ComputeCaps {
-        let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
-        let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
-        unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_properties2(self.adapter.physical, &mut properties)
-        };
-        let limits = properties.properties.limits;
-        let features = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_features(self.adapter.physical)
-        };
-        ComputeCaps {
-            float64: features.shader_float64 != 0,
-            storage_alignment: limits.min_storage_buffer_offset_alignment as u32,
-            subgroup_size: subgroup.subgroup_size,
-            gather_bits: limits.sub_texel_precision_bits,
-            matrix_max_shared_memory: if self.logical.cooperative_matrix {
-                limits.max_compute_shared_memory_size
-            } else {
-                0
-            },
-        }
     }
 
     pub fn create_buffer(&mut self, id: u64, size: u64) -> Result<(), Error> {
@@ -326,22 +207,6 @@ impl GameRenderer {
         self.logical.null_descriptor
     }
 
-    pub fn buffer_device_address(&self, id: u64, offset: u64, size: u64) -> Result<u64, Error> {
-        if self.is_faulted() || !self.logical.buffer_device_address {
-            return Err(Error::Unsupported);
-        }
-        let buffer = self.buffers.get(&id).ok_or(Error::Missing)?;
-        if size == 0 || offset.checked_add(size).is_none_or(|end| end > buffer.size) {
-            return Err(Error::Memory);
-        }
-        let info = vk::BufferDeviceAddressInfo::default().buffer(buffer.buffer);
-        let address = unsafe { self.logical.device.get_buffer_device_address(&info) };
-        if address == 0 {
-            return Err(Error::Memory);
-        }
-        address.checked_add(offset).ok_or(Error::Memory)
-    }
-
     /// Imports pinned writable host pages without copying or reinitializing them.
     pub fn import_host_buffer(
         &mut self,
@@ -386,6 +251,7 @@ impl GameRenderer {
     }
 
     pub fn upload(&mut self, id: u64, offset: u64, bytes: &[u8]) -> Result<(), Error> {
+        self.ensure_buffer_resident(id, offset, bytes.len() as u64)?;
         if self.is_faulted() {
             return Err(Error::Device);
         }

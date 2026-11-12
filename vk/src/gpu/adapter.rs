@@ -14,6 +14,7 @@ pub(super) struct Adapter {
     pub(super) physical: vk::PhysicalDevice,
     pub(super) name: String,
     pub(super) family: u32,
+    pub(super) sparse_queue: bool,
     pub(super) memory: vk::PhysicalDeviceMemoryProperties,
     pub(super) limits: vk::PhysicalDeviceLimits,
     pub(super) view_2d: bool,
@@ -71,7 +72,7 @@ fn consider(
         vk::api_version_minor(api_version),
         vk::api_version_patch(api_version)
     );
-    let family = present_family(loaded, physical, surface)?;
+    let (family, queue_flags) = present_family(loaded, physical, surface)?;
     let extensions = unsafe {
         loaded
             .instance()
@@ -91,6 +92,7 @@ fn consider(
         physical,
         name,
         family,
+        sparse_queue: queue_flags.contains(vk::QueueFlags::SPARSE_BINDING),
         memory,
         limits,
         view_2d,
@@ -101,7 +103,7 @@ fn present_family(
     loaded: &Loaded,
     physical: vk::PhysicalDevice,
     surface: vk::SurfaceKHR,
-) -> Option<u32> {
+) -> Option<(u32, vk::QueueFlags)> {
     let families = unsafe {
         loaded
             .instance()
@@ -118,7 +120,7 @@ fn present_family(
                     .get_physical_device_surface_support(physical, index as u32, surface)
             }
             .unwrap_or(false);
-        (graphics && present).then_some(index as u32)
+        (graphics && present).then_some((index as u32, family.queue_flags))
     })
 }
 

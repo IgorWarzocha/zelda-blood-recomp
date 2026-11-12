@@ -1,0 +1,2 @@
+- `sparse.rs` commits physical chunks under a stable full buffer VA. Chunk overcoverage is allocation granularity, not guest-access admission; expose only the NVN-authorized span and never rely on unbound reads returning zero.
+- Sparse allocations bypass the reusable dense-buffer pool. Free their backing and decrement accounting only after both actual GPU uses and their last accepted sparse bind complete, or proven device idle.
