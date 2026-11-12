@@ -9,6 +9,7 @@ impl Seed {
             bytes: self.bytes.clone(),
             offset: self.offset + lo - self.range.start,
             input_generation: self.input_generation,
+            write_generation: self.write_generation,
         }
     }
 }
@@ -24,18 +25,29 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        let overlaps = |other: &Range<usize>| other.start < range.end && range.start < other.end;
-        if state.writers.iter().any(|w| overlaps(&w.range))
-            || state.publications.values().any(|p| overlaps(&p.range))
-        {
-            return Ok(false);
+        // An earlier pending writer does not invalidate a copy recorded after
+        // it. A new actual writer or CPU publication prologue does. Track this
+        // independently of writer coalescing and completion retirement.
+        let mut at = range.start;
+        while at < range.end {
+            let next = state
+                .seeded_inputs
+                .iter()
+                .filter(|seed| {
+                    seed.range.start <= at
+                        && at < seed.range.end
+                        && Arc::ptr_eq(&seed.bytes, &part.bytes)
+                        && seed.input_generation == state.input_generation
+                        && seed.write_generation == state.write_generation
+                        && seed.offset.checked_add(at - seed.range.start)
+                            == part.offset.checked_add(at - range.start)
+                })
+                .map(|seed| seed.range.end)
+                .max();
+            let Some(next) = next else { return Ok(false) };
+            at = next.min(range.end);
         }
-        Ok(state.seeded_inputs.iter().any(|seed| {
-            seed.range == range
-                && seed.offset == part.offset
-                && Arc::ptr_eq(&seed.bytes, &part.bytes)
-                && seed.input_generation == state.input_generation
-        }))
+        Ok(true)
     }
 
     pub(in crate::native::replay) fn seed_input(
@@ -60,6 +72,7 @@ impl Shadow {
                 && old.offset == part.offset
                 && Arc::ptr_eq(&old.bytes, &part.bytes)
                 && old.input_generation == state.input_generation
+                && old.write_generation == state.write_generation
         }) {
             return Ok(());
         }
@@ -79,11 +92,13 @@ impl Shadow {
             }
         }
         let input_generation = state.input_generation;
+        let write_generation = state.write_generation;
         retained.push(Seed {
             range,
             bytes: part.bytes,
             offset: part.offset,
             input_generation,
+            write_generation,
         });
         state.seeded_inputs = retained;
         Ok(())

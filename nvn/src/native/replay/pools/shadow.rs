@@ -35,6 +35,7 @@ struct Seed {
     bytes: Arc<Vec<u8>>,
     offset: usize,
     input_generation: u64,
+    write_generation: u64,
 }
 
 struct State {
@@ -42,6 +43,7 @@ struct State {
     touched: Vec<Range<usize>>,
     seeded_inputs: Vec<Seed>,
     input_generation: u64,
+    write_generation: u64,
     writers: Vec<Writer>,
     publications: BTreeMap<u64, Publication>,
     next_publication: u64,
@@ -103,6 +105,7 @@ impl Shadow {
                 touched: Vec::new(),
                 seeded_inputs: Vec::new(),
                 input_generation: 0,
+                write_generation: 0,
                 writers: Vec::new(),
                 publications: BTreeMap::new(),
                 next_publication: 0,
@@ -146,6 +149,10 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
+        state.write_generation = state
+            .write_generation
+            .checked_add(1)
+            .ok_or(Error::Argument)?;
         state.writers.push(Writer {
             range,
             recorded,
