@@ -4,7 +4,7 @@ import re
 import shlex
 import subprocess
 
-from server_preparation_transport import atomic_text, remote_command
+from server_preparation_transport import atomic_text, relative_path, safe_destination, remote_command
 
 
 def capped_command(script, cpu_limit, slice_name):
@@ -58,6 +58,23 @@ def prepare(session, request):
     if identity_path.read_text().strip() != identity:
         raise ValueError("frozen server compiler identity differs from execution device request")
     session._status("mirroring")
+    if request["scope"] == "known":
+        manifest = session.directory / "source-files.tsv"
+        files = manifest.read_text().splitlines()
+        if not files or len(files) != len(set(files)):
+            raise ValueError("known request source manifest is empty or duplicated")
+        for name in files:
+            relative = relative_path(name)
+            if relative.parts[0] not in ("native-direct", "originals"):
+                raise ValueError("unexpected known request input directory")
+            if not safe_destination(session.source_root, relative).is_file():
+                raise ValueError("known request input is not a regular file")
+        mirror(session, ["-rt", "--checksum", "--no-links", "--files-from=" + str(manifest),
+                         str(session.source_root) + "/", session.server + ":" + session.remote_cache + "/native-source/"])
+        mirror(session, [str(manifest), session.server + ":" + session.remote + "/source-files.tsv"])
+        mirror(session, [str(session.directory / "request.tsv"), session.server + ":" + session.remote + "/request.tsv"])
+        session._status("known-requests", meaning="exact request inputs only; no RomFS mirroring or archive discovery")
+        return
     # Excluded products retain successful work across cancellation and retries.
     excludes = ["--exclude=/native-artifacts/", "--exclude=/native-eligibility/",
                 "--exclude=/" + "?" * 64 + "/"]

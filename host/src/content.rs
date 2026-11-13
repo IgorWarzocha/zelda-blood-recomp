@@ -41,5 +41,3 @@ impl Ready {
         self.rom_files
     }
 }
-
-pub use crate::shader_preparation::prepare_shader_sources;

@@ -78,7 +78,6 @@ impl State {
         &mut self,
         translator: &std::path::Path,
         cache: &std::path::Path,
-        romfs: &std::path::Path,
     ) -> Result<(), BootFault> {
         self.runtime
             .set_counter_clock(crate::ticks::now, crate::ticks::HZ)
@@ -108,7 +107,6 @@ impl State {
                     let size = window.client_size();
                     Ok(Some([size.width.max(0) as u32, size.height.max(0) as u32]))
                 },
-                |progress| crate::content::prepare_shader_sources(romfs, cache, progress),
             )
             .map_err(fault)
     }

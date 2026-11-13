@@ -4,14 +4,21 @@ use std::{fs, io::BufRead, path::PathBuf};
 
 pub fn stream_native_cpu(
     root: &Path,
+    scope: NativePreparationScope,
     target: CpuPreparationTarget,
     fault_source: Option<[u8; 32]>,
     claims: &mut dyn BufRead,
     receipts: &mut dyn Write,
 ) -> Result<CpuPreparationReport, Error> {
     let started = Instant::now();
-    let digests = archive_digests(root)?;
-    let recipes = native_shader::recipes::Recipes::open(root)?.take_pending();
+    let digests = scope.digests(root)?;
+    let recipes = match &scope {
+        NativePreparationScope::Archive => native_shader::recipes::Recipes::open(root)?,
+        NativePreparationScope::Known { recipe_files } => {
+            native_shader::recipes::Recipes::open_selected(root, recipe_files)?
+        }
+    }
+    .take_pending();
     let work = work_identity(root, &digests, &recipes)?;
     let optimize = u8::from(n::optimization_enabled().map_err(|e| failure(e.to_string()))?);
     let header = format!(
@@ -22,7 +29,9 @@ pub fn stream_native_cpu(
         digests.len(),
         recipes.len()
     );
-    inventory(root, receipts)?;
+    if matches!(scope, NativePreparationScope::Archive) {
+        inventory(root, receipts)?;
+    }
     write(
         receipts,
         &format!("{{\"kind\":\"inventory\",{header},\"files\":[]}}"),
@@ -99,13 +108,13 @@ pub fn stream_native_cpu(
                     .get(index)
                     .map_or_else(|| digests[index - recipes.len()], |recipe| recipe.identity);
                 let json = format!(
-                "{{\"kind\":\"job\",\"index\":{index},\"source\":{},\"outcome\":{},\"fingerprint\":{},\"detail\":{},\"files\":{}}}",
-                string(&hex(&input)),
-                string(outcome),
-                fingerprint.as_deref().map_or_else(|| "null".into(), string),
-                detail.as_deref().map_or_else(|| "null".into(), string),
-                file_list(&files)?
-            );
+                    "{{\"kind\":\"job\",\"index\":{index},\"source\":{},\"outcome\":{},\"fingerprint\":{},\"detail\":{},\"files\":{}}}",
+                    string(&hex(&input)),
+                    string(outcome),
+                    fingerprint.as_deref().map_or_else(|| "null".into(), string),
+                    detail.as_deref().map_or_else(|| "null".into(), string),
+                    file_list(&files)?
+                );
                 let journal = root
                     .join("native-preparation-outcomes")
                     .join(n::compiler_identity())

@@ -22,8 +22,8 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             .copied()
             .ok_or_else(|| format!("missing preparation request {key}"))
     };
-    if fields.len() != 10
-        || value("version")? != "2"
+    if fields.len() != 11
+        || value("version")? != "3"
         || value("compiler")? != shader::native::compiler_identity()
     {
         return Err("preparation request schema/compiler identity mismatch".into());
@@ -54,16 +54,32 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     };
     let romfs = PathBuf::from(&args[1]);
     let cache = PathBuf::from(&args[2]);
+    let scope = match value("scope")? {
+        "archive" => nvn::native::NativePreparationScope::Archive,
+        "known" => {
+            let manifest = PathBuf::from(&args[0]).with_file_name("source-files.tsv");
+            let files = std::fs::read_to_string(manifest).map_err(|e| e.to_string())?;
+            let recipe_files = files
+                .lines()
+                .map(PathBuf::from)
+                .filter(|path| path.extension().is_some_and(|ext| ext == "compute"))
+                .collect();
+            nvn::native::NativePreparationScope::Known { recipe_files }
+        }
+        _ => return Err("unsupported producer scope".into()),
+    };
     let started = Instant::now();
     let mut pulse = Instant::now();
-    super::shader_preparation::prepare_shader_sources(&romfs, &cache, &mut |done, total| {
-        if pulse.elapsed().as_secs() >= 5 {
-            eprintln!("prepare-shaders: remote normal discovery={done}/{total}");
-            pulse = Instant::now();
-        }
-        Ok(())
-    })
-    .map_err(|e| format!("remote normal discovery: {e:?}"))?;
+    if matches!(scope, nvn::native::NativePreparationScope::Archive) {
+        super::shader_preparation::prepare_shader_sources(&romfs, &cache, &mut |done, total| {
+            if pulse.elapsed().as_secs() >= 5 {
+                eprintln!("prepare-shaders: remote normal discovery={done}/{total}");
+                pulse = Instant::now();
+            }
+            Ok(())
+        })
+        .map_err(|e| format!("remote normal discovery: {e:?}"))?;
+    }
     eprintln!(
         "prepare-shaders: discovery_ms={} execution_target={target:?} compiler={}; CPU-only producer",
         started.elapsed().as_millis(),
@@ -73,6 +89,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let mut claims = std::io::stdin().lock();
     nvn::native::stream_native_cpu(
         &cache.join("native-source"),
+        scope,
         target,
         fault,
         &mut claims,

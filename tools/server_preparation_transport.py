@@ -114,8 +114,9 @@ def parse_request(path, expected):
             raise ValueError("duplicate preparation request key")
         request[key] = value
     required = {"version", "compiler", "source_root", "compute_subgroup_size", "dynamic_offsets",
-                "cooperative_matrix", "fault_source", "optimize", "policy", "chunk_size"}
-    if (set(request) != required or request["version"] != "2" or
+                "cooperative_matrix", "fault_source", "optimize", "policy", "chunk_size", "scope"}
+    if (set(request) != required or request["version"] != "3" or
+            request["scope"] not in ("known", "archive", "warm") or
             request["policy"] != "chunks" or request["chunk_size"] != "5000"):
         raise ValueError("unsupported preparation request")
     if not HEX.fullmatch(request["compiler"]):

@@ -9,10 +9,29 @@ mod install;
 mod isolated;
 pub(super) mod remote;
 mod sources;
+mod startup_plan;
 mod target;
 mod variants;
 mod work;
+pub(super) use startup_plan::Plan;
 use work::work_identity;
+
+#[derive(Debug)]
+pub enum NativePreparationScope {
+    Known {
+        recipe_files: Vec<std::path::PathBuf>,
+    },
+    Archive,
+}
+
+impl NativePreparationScope {
+    fn digests(&self, root: &Path) -> Result<Vec<[u8; 32]>, Error> {
+        match self {
+            Self::Known { .. } => Ok(Vec::new()),
+            Self::Archive => archive_digests(root),
+        }
+    }
+}
 
 pub use cpu::{CpuPreparationReport, prepare_native_cpu, stream_native_cpu};
 pub use isolated::native_preparation_worker;
@@ -25,17 +44,12 @@ struct ComputeVariant {
 }
 
 impl Executor {
-    pub(super) fn prepare_archive_native(
+    pub(super) fn prepare_known_native_compute(
         &mut self,
         root: &Path,
         remote: Option<remote::Session>,
     ) -> Result<(), Error> {
-        let digests = archive_digests(root)?;
-        self.prepare_native_inputs(root, &digests, remote)
-    }
-
-    pub(super) fn prepare_known_native_compute(&mut self, root: &Path) -> Result<(), Error> {
-        self.prepare_native_inputs(root, &[], None)
+        self.prepare_native_inputs(root, &[], remote)
     }
 
     fn prepare_native_inputs(

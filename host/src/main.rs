@@ -47,7 +47,6 @@ mod presentation;
 mod query_svc;
 mod report;
 mod schedule;
-mod shader_preparation;
 #[allow(unsafe_code)]
 mod svc;
 #[allow(unsafe_code)]
@@ -165,7 +164,7 @@ fn run(
     let _window = input::GameWindow::open();
     presentation::bind_system(ready.system.clone()).map_err(Error::Boot)?;
     graphics
-        .open_renderer(translator, &profile.join("shader-cache"), romfs)
+        .open_renderer(translator, &profile.join("shader-cache"))
         .map_err(Error::Boot)?;
     let cpu_access_reservations = graphics.cpu_access_reservations();
     let graphics = Arc::new(Mutex::new(graphics));

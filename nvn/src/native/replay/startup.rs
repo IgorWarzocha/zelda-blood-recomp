@@ -21,13 +21,12 @@ impl Runtime {
             extensions,
             create_surface,
             || Ok(None),
-            |_| Ok(()),
             false,
         )
     }
 
-    /// Prepare real sources and retained native pipelines before guest replay.
-    /// The host supplies its live window size/close state and archive discovery;
+    /// Prepare actual retained native requests before guest replay.
+    /// The host supplies its live window size/close state;
     /// preparation UI frames are explicitly not guest gameplay frames.
     pub fn open_renderer_preparing_on(
         &mut self,
@@ -36,9 +35,6 @@ impl Runtime {
         extensions: &[&str],
         create_surface: impl Fn(u64) -> u64 + Send + 'static,
         window: impl FnMut() -> Result<Option<[u32; 2]>, Error> + Send + 'static,
-        prepare_sources: impl FnOnce(
-            &mut dyn FnMut(usize, usize) -> Result<(), Error>,
-        ) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.open_renderer_configured_on(
             translator,
@@ -46,7 +42,6 @@ impl Runtime {
             extensions,
             create_surface,
             window,
-            prepare_sources,
             true,
         )
     }
@@ -59,10 +54,7 @@ impl Runtime {
         extensions: &[&str],
         create_surface: impl Fn(u64) -> u64 + Send + 'static,
         window: impl FnMut() -> Result<Option<[u32; 2]>, Error> + Send + 'static,
-        prepare_sources: impl FnOnce(
-            &mut dyn FnMut(usize, usize) -> Result<(), Error>,
-        ) -> Result<(), Error>,
-        prepare_archives: bool,
+        native_startup: bool,
     ) -> Result<(), Error> {
         if self.renderer.is_some() {
             return Err(Error::Argument);
@@ -81,8 +73,7 @@ impl Runtime {
             cache,
             self.texture_owners.clone(),
             Box::new(window),
-            prepare_sources,
-            prepare_archives,
+            native_startup,
         )?);
         Ok(())
     }
@@ -95,10 +86,7 @@ impl Executor {
         cache: &Path,
         texture_owners: crate::texture_lifetime::Owners,
         window: preparation::Window,
-        prepare_sources: impl FnOnce(
-            &mut dyn FnMut(usize, usize) -> Result<(), Error>,
-        ) -> Result<(), Error>,
-        prepare_archives: bool,
+        native_startup: bool,
     ) -> Result<Self, Error> {
         let preparation_started = std::time::Instant::now();
         let capture_only = std::env::var("ZELDA_SHADER_CAPTURE_MIGRATION").as_deref() == Ok("1");
@@ -108,28 +96,38 @@ impl Executor {
             );
         } else {
             eprintln!(
-                "nvn: pipeline preparation PREPARING; discovering archive programs and validating static eligibility, known dependencies and graphics recipes"
+                "nvn: pipeline preparation PREPARING; validating actual known compute/graphics requests; unseen requests remain live dependencies"
             );
         }
         let mut screen = preparation::Screen::new(window, capture_only)?;
         if std::env::var_os("ZELDA_NATIVE_PREP_STREAM").is_some() {
             screen.transport_progress(&mut gpu)?;
         } else {
-            screen.show(&mut gpu, "SHADER ARCHIVES", 0, 0)?;
+            screen.show(&mut gpu, "KNOWN SHADER REQUESTS", 0, 0)?;
         }
         let native_fault_source = storage_fault::capture_source_from_env()?;
-        let mut remote = world_preparation::remote::Session::request(
-            &cache.join("native-source"),
-            gpu.native_capabilities(),
-            native_fault_source,
-            prepare_archives,
-        )?;
+        let source_root = cache.join("native-source");
+        let mut native_compiler = shader::native::Compiler::default();
+        native_compiler.set_directory(&source_root);
+        let mut remote = if native_startup {
+            let plan = world_preparation::Plan::inspect(
+                &source_root,
+                gpu.native_capabilities(),
+                native_fault_source,
+                &mut native_compiler,
+                |done, total| screen.show(&mut gpu, "COMPUTE ARTIFACT CHECK", done, total),
+            )?;
+            world_preparation::remote::Session::request(
+                &source_root,
+                gpu.native_capabilities(),
+                native_fault_source,
+                &plan,
+            )?
+        } else {
+            None
+        };
         if let Some(remote) = remote.as_mut() {
             remote.wait_inventory(|| screen.transport_progress(&mut gpu))?;
-        } else {
-            prepare_sources(&mut |done, total| {
-                screen.show(&mut gpu, "SHADER ARCHIVES", done, total)
-            })?;
         }
         let caps = gpu.compute_caps();
         eprintln!(
@@ -166,12 +164,10 @@ impl Executor {
         // Configure before the first lookup: TKHM and the shared-memory limit
         // are part of ShaderService's translation/cache identity.
         shaders.set_matrix_host(caps.matrix_max_shared_memory);
-        // Preparation is a startup boundary, not an opportunistic timeout.
-        // Every known source and captured pipeline recipe must finish before
-        // interactive replay. First-ever state combinations remain discoverable
-        // only when the game actually supplies their render/texture answers.
+        // Actual requests retain their complete specialization. Archive coverage
+        // is an explicit headless job, not a dependency of interactive startup.
         let pipeline_recipes = graphics::Recipes::open(cache)?;
-        let prepared = if !prepare_archives {
+        let prepared = if !native_startup {
             shaders
                 .require_variants(&pipeline_recipes.required_variants())
                 .map_err(Error::Shader)?;
@@ -187,13 +183,9 @@ impl Executor {
                 })
                 .map_err(Error::Shader)?
         } else {
-            // Original sources are discovered once by the host. Native game
-            // startup must not also lower/translate every source through the
-            // portable service before compiling the very same guest program.
+            // Native requests use their persisted original inputs directly.
             Vec::new()
         };
-        let mut native_compiler = shader::native::Compiler::default();
-        native_compiler.set_directory(&cache.join("native-source"));
         let mut executor = Self {
             texture_owners,
             audit: audit::Audit::from_env()?,
@@ -285,15 +277,15 @@ impl Executor {
         executor.preparation_progress("NATIVE HELPERS", 1, 1)?;
         let preparation = (|| {
             executor.prepare_compute(prepared)?;
-            if prepare_archives {
-                executor.prepare_archive_native(&cache.join("native-source"), remote)?;
+            if native_startup {
+                executor.prepare_known_native_compute(&source_root, remote)?;
             } else {
-                executor.prepare_known_native_compute(&cache.join("native-source"))?;
+                executor.prepare_known_native_compute(&source_root, None)?;
                 eprintln!(
                     "nvn: archive native preparation not requested by captured-only renderer entry; whole-world coverage not claimed"
                 );
             }
-            if !prepare_archives {
+            if !native_startup {
                 executor.prepare_graphics_recipes()?;
             }
             Ok(())

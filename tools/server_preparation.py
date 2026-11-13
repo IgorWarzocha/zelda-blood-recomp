@@ -222,6 +222,10 @@ class Session:
                 self._check()
                 self.stop.wait(0.1)
             request, self.source_root = parse_request(self.directory / "request.tsv", self.expected)
+            if request["scope"] == "warm":
+                self._status("warm-cache", meaning="host validated all known compute artifacts; remote CPU work unnecessary")
+                self.completed = True
+                return
             prepare(self, request)
             self._stream(request)
             while not self.broker.exhausted["desktop"]:

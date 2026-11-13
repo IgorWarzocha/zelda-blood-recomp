@@ -18,6 +18,11 @@ pub(in crate::native::replay) struct Recipe {
 }
 
 impl Recipe {
+    pub(in crate::native::replay) fn file(&self) -> Result<PathBuf, Error> {
+        let payload = self.payload()?;
+        Ok(PathBuf::from("native-direct").join(format!("{:016x}.compute", fingerprint(&payload))))
+    }
+
     pub(in crate::native::replay) fn payload(&self) -> Result<Vec<u8>, Error> {
         codec::encode(self.identity, &self.spec)
     }
@@ -38,9 +43,34 @@ impl Recipes {
             .map(|entry| entry.map(|e| e.path()))
             .collect::<Result<Vec<_>, _>>()
             .map_err(io_error)?;
+        Self::open_paths(root, paths)
+    }
+
+    pub(in crate::native::replay) fn open_selected(
+        root: &Path,
+        files: &[PathBuf],
+    ) -> Result<Self, Error> {
+        let mut paths = Vec::new();
+        for file in files {
+            if file.parent() != Some(Path::new("native-direct"))
+                || file.extension().is_none_or(|ext| ext != "compute")
+                || file
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_none_or(|s| s.len() != 16 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return Err(Error::Argument.context("known compute recipe path"));
+            }
+            paths.push(root.join(file));
+        }
+        Self::open_paths(root, paths)
+    }
+
+    fn open_paths(root: &Path, mut paths: Vec<PathBuf>) -> Result<Self, Error> {
         paths.sort();
+        paths.dedup();
         let mut recipes = Self {
-            directory,
+            directory: root.join("native-direct"),
             known: HashSet::new(),
             pending: Vec::new(),
         };

@@ -29,19 +29,20 @@ impl Session {
         root: &Path,
         caps: vk::NativeCapabilities,
         fault_source: Option<[u8; 32]>,
-        prepare_archives: bool,
+        plan: &Plan,
     ) -> Result<Option<Self>, Error> {
         let Some(directory) = std::env::var_os("ZELDA_NATIVE_PREP_STREAM") else {
             return Ok(None);
         };
         let directory = PathBuf::from(directory);
-        if !directory.is_absolute() || !directory.is_dir() || !prepare_archives {
+        if !directory.is_absolute() || !directory.is_dir() {
             return Err(failure(
-                "remote session requires an absolute existing directory and native archive startup",
+                "remote session requires an absolute existing directory",
             ));
         }
         for name in [
             "request.tsv",
+            "source-files.tsv",
             "inventory-ready",
             "ready.tsv",
             "done.tsv",
@@ -65,7 +66,7 @@ impl Session {
         let target = CpuPreparationTarget::from(caps);
         let optimize = n::optimization_enabled().map_err(failure)?;
         let fault = fault_source.map_or_else(|| "-".into(), |value| hex(&value));
-        let session = Self {
+        let mut session = Self {
             directory,
             inventory: None,
             stream: None,
@@ -73,13 +74,28 @@ impl Session {
             optimize,
             completed: false,
         };
+        let scope = if plan.warm { "warm" } else { "known" };
+        let files = plan
+            .files
+            .iter()
+            .map(|path| path.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("\n");
+        session.atomic("source-files.tsv", files.as_bytes())?;
         session.atomic("request.tsv", format!(
-            "version\t2\ncompiler\t{}\nsource_root\t{root}\ncompute_subgroup_size\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\nfault_source\t{fault}\noptimize\t{}\npolicy\tchunks\nchunk_size\t{}\n",
+            "version\t3\nscope\t{scope}\ncompiler\t{}\nsource_root\t{root}\ncompute_subgroup_size\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\nfault_source\t{fault}\noptimize\t{}\npolicy\tchunks\nchunk_size\t{}\n",
             n::compiler_identity(), target.compute_subgroup_size,
             u8::from(target.dynamic_texture_offsets), u8::from(target.cooperative_matrix),
             u8::from(optimize),
             sources::CHUNK_SIZE,
         ).as_bytes())?;
+        if plan.warm {
+            session.completed = true;
+            eprintln!(
+                "nvn: known compute requests are validated cache hits; no remote build, discovery or CPU compilation requested; driver installation remains required"
+            );
+            return Ok(None);
+        }
         eprintln!(
             "nvn: shared CPU preparation requested session={} target={target:?} optimize={optimize} chunk_size={}; next unclaimed chunk per finished node, no remote-miss fallback",
             session.directory.display(),

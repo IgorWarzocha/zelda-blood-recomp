@@ -63,22 +63,8 @@ pub(super) fn remember(root: &Path, source: &Source) -> Result<(), String> {
 
 impl Source {
     pub fn load_native(root: &Path, identity: &[u8; 32]) -> Result<Self, String> {
-        let path = root
-            .join("native-direct")
-            .join(format!("{}.origin", crate::identity::hex_encode(identity)));
-        let bytes = fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
-        if bytes.len() != 136
-            || &bytes[..8] != MAGIC
-            || bytes[8..40] != *identity
-            || crate::sha256::sha256(&bytes[..104]) != bytes[104..]
-        {
-            return Err(format!(
-                "native source link identity/checksum {}",
-                path.display()
-            ));
-        }
-        let mut source = Self::load_original(root, bytes[40..72].try_into().unwrap())?;
-        let task_identity: [u8; 32] = bytes[72..104].try_into().unwrap();
+        let (original, task_identity) = read_link(root, identity)?;
+        let mut source = Self::load_original(root, original)?;
         if task_identity != [0; 32] {
             source.task = Some(std::sync::Arc::new(Self::load_native(
                 root,
@@ -90,4 +76,52 @@ impl Source {
         }
         Ok(source)
     }
+
+    /// Exact immutable inputs needed to rehydrate this source on another CPU.
+    pub fn native_files(
+        root: &Path,
+        identity: &[u8; 32],
+    ) -> Result<Vec<std::path::PathBuf>, String> {
+        Self::load_native(root, identity)?;
+        let mut files = Vec::new();
+        let mut pending = vec![*identity];
+        while let Some(identity) = pending.pop() {
+            let (original, task) = read_link(root, &identity)?;
+            files.push(
+                std::path::PathBuf::from("native-direct")
+                    .join(format!("{}.origin", crate::identity::hex_encode(&identity))),
+            );
+            files.push(
+                std::path::PathBuf::from("originals")
+                    .join(format!("{}.source", crate::identity::hex_encode(&original))),
+            );
+            if task != [0; 32] {
+                pending.push(task);
+            }
+        }
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
+}
+
+fn read_link(root: &Path, identity: &[u8; 32]) -> Result<([u8; 32], [u8; 32]), String> {
+    let path = root
+        .join("native-direct")
+        .join(format!("{}.origin", crate::identity::hex_encode(identity)));
+    let bytes = fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
+    if bytes.len() != 136
+        || &bytes[..8] != MAGIC
+        || bytes[8..40] != *identity
+        || crate::sha256::sha256(&bytes[..104]) != bytes[104..]
+    {
+        return Err(format!(
+            "native source link identity/checksum {}",
+            path.display()
+        ));
+    }
+    Ok((
+        bytes[40..72].try_into().unwrap(),
+        bytes[72..104].try_into().unwrap(),
+    ))
 }
