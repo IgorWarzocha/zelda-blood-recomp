@@ -20,6 +20,7 @@ from run_evidence import binary_identity, environment, finish, verification
 from run_visual import VisualGate
 from diagnostics._amdgpu import Sampler as GpuTelemetry
 from run_gpu_dpm import Comparison as GpuDpmComparison
+from run_retention import prune
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -168,6 +169,7 @@ def main():
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     out = ROOT / "build/diagnostics" / (stamp + "-" + args.mode)
     out.mkdir(parents=True)
+    prune(out.parent)
     print(f"Run artifacts: {out}", flush=True)
     gate = VisualGate(out, frame_trigger=frame_trigger)
     gate.checkpoint("runner-started", 0)
