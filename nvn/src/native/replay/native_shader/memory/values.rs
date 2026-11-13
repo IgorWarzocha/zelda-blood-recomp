@@ -122,7 +122,7 @@ impl<'a> Words<'a> {
         }
     }
 
-    fn pointer(&mut self, proof: &NativeRootProof) -> Result<Option<u64>, Error> {
+    pub(super) fn pointer(&mut self, proof: &NativeRootProof) -> Result<Option<u64>, Error> {
         let origin = &proof.origin;
         let Some(high_byte) = origin.byte.checked_add(4) else {
             return Ok(None);

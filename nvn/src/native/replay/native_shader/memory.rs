@@ -28,7 +28,7 @@ impl Executor {
                 (count + 1, bytes.saturating_add(range.size))
             });
         let cursor = self.command_cursor.map(|(_, _, cursor)| cursor);
-        let roots = runtime.queued_native_roots_at(serial, stage, cursor)?;
+        let mut roots = runtime.queued_native_roots_at(serial, stage, cursor)?;
         let candidates = roots.len() as u64;
         let mut proof_counts = [0u64; 6];
         let mut unresolved = analysis.unresolved_global_access;
@@ -44,11 +44,23 @@ impl Executor {
             roots.first().and_then(|root| root.groups),
             cached_bounds,
         );
-        for root in &roots {
+        for root in &mut roots {
+            if let Some(proof) = &root.proof {
+                let pointer = values.pointer(proof)?;
+                if pointer != Some(proof.pointer) {
+                    proof_counts[if pointer.is_some() { 3 } else { 2 }] += 1;
+                    unresolved |= root.access;
+                    root.range = None;
+                    root.captured_cpu = false;
+                    root.declared = false;
+                    continue;
+                }
+            }
             if root.range.is_none() || !(root.captured_cpu || root.declared) {
                 proof_counts[2] += 1;
                 unresolved |= root.access;
             } else if let Some(proof) = &root.proof
+                && proof.leaf
                 && root.access & !unresolved != 0
             {
                 proof_counts[0] += 1;

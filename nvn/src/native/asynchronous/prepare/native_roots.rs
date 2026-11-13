@@ -203,9 +203,14 @@ impl Runtime {
                         },
                         captured_cpu: cpu,
                         declared,
-                        proof: (hop == depth).then(|| NativeRootProof {
-                            origin: root.clone(),
+                        proof: Some(NativeRootProof {
+                            origin: {
+                                let mut origin = root.clone();
+                                origin.path.depth = hop as u8;
+                                origin
+                            },
                             pointer,
+                            leaf: hop == depth,
                         }),
                     });
                     let Some(&offset) = offsets.get(hop) else {

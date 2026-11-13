@@ -63,6 +63,7 @@ pub(in crate::native) struct NativeRoot {
 pub(in crate::native) struct NativeRootProof {
     pub origin: shader::native::GlobalRoot,
     pub pointer: u64,
+    pub leaf: bool,
 }
 
 impl NativeRoot {
