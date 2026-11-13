@@ -7,6 +7,14 @@ mod process;
 mod remote;
 mod worker;
 
+pub(in crate::native::replay) fn live_compilation_is_local() -> bool {
+    remote_directory().is_none()
+}
+
+fn remote_directory() -> Option<std::path::PathBuf> {
+    std::env::var_os("ZELDA_NATIVE_PREP_STREAM").map(std::path::PathBuf::from)
+}
+
 pub fn native_preparation_worker() -> Option<ExitCode> {
     if std::env::args_os().nth(1)?.to_str()? != "--native-preparation-job" {
         return None;
@@ -45,7 +53,7 @@ pub(in crate::native::replay) fn compile_live(
         cooperative_matrix: spec.cooperative_matrix,
     };
     let weight = n::cold_source_bytes(source);
-    let reply = if let Some(directory) = std::env::var_os("ZELDA_NATIVE_PREP_STREAM") {
+    let reply = if let Some(directory) = remote_directory() {
         remote::run(
             Path::new(&directory),
             &root,
