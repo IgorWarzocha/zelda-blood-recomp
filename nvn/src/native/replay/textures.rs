@@ -14,6 +14,7 @@ pub(super) use resident::{ClearPreparation, observe_command_clear};
 mod source;
 pub(in crate::native) mod traffic;
 mod upload;
+mod view;
 use super::{Error, Executor, Runtime};
 use crate::native::texture_layout as layout;
 use crate::record::{AttachedTexture, TextureView};
@@ -22,13 +23,14 @@ use vk::graphics::{self as g, api as v};
 
 pub(super) struct Texture {
     pub(super) id: u64,
+    pub(super) native_format: v::Format,
     pub(super) allocation_bytes: u64,
     pub(super) canonical_bytes: u64,
     pub(super) used_at: u64,
     shadow: std::sync::Arc<std::sync::Mutex<readback::Canonical>>,
     progress: std::sync::Arc<readback::CanonicalProgress>,
     coverage: HashMap<(u32, u32, u32, u32), std::sync::Arc<[std::ops::Range<usize>]>>,
-    pub(super) views: HashMap<Vec<u8>, u64>,
+    pub(super) views: HashMap<Vec<u8>, view::View>,
     resident: Option<resident::Resident>,
     source: Option<source::Proof>,
     image_generation: u64,
@@ -333,7 +335,6 @@ impl Executor {
                 self.stage_texture_residency(runtime, serial, geometry.size)?;
             }
         }
-        let id = self.textures[&serial].id;
         self.touch_texture(serial, used_at);
         timing.advance("view-resolution");
         let view = attached.view;
@@ -425,34 +426,21 @@ impl Executor {
         let mut key = format!("{format:?}/{view_kind:?}/{base_level}/{levels}/{base_layer}/{layers}/{swizzle:?}/{storage}").into_bytes();
         key.extend_from_slice(&aspect.as_raw().to_le_bytes());
         key.extend_from_slice(&usage.as_raw().to_le_bytes());
-        let view_id = if let Some(&id) = self.textures[&serial].views.get(&key) {
-            id
-        } else {
-            let view_id = self.id()?;
-            self.gpu
-                .create_texture_view(
-                    view_id,
-                    id,
-                    &g::TextureView {
-                        format,
-                        kind: view_kind,
-                        aspect,
-                        base_level,
-                        levels,
-                        base_layer,
-                        layers,
-                        components: swizzle,
-                        usage,
-                    },
-                )
-                .map_err(Error::Renderer)?;
-            self.textures
-                .get_mut(&serial)
-                .unwrap()
-                .views
-                .insert(key, view_id);
-            view_id
-        };
+        let view_id = self.cached_texture_view(
+            serial,
+            key,
+            g::TextureView {
+                format,
+                kind: view_kind,
+                aspect,
+                base_level,
+                levels,
+                base_layer,
+                layers,
+                components: swizzle,
+                usage,
+            },
+        )?;
         self.protect_texture_view(serial);
         self.trim_texture_cache(runtime)?;
         Ok((

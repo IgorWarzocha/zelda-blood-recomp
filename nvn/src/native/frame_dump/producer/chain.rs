@@ -9,17 +9,27 @@ impl CaptureProducer {
     ) -> Result<(), Error> {
         let mut cursor = 0;
         let mut raw_bytes = self.inputs.iter().try_fold(0u64, |sum, input| {
-            sum.checked_add(super::super::input::byte_size(&input.identity)?)
-                .ok_or(Error::Argument)
+            sum.checked_add(input.plane.bytes).ok_or(Error::Argument)
         })?;
         let mut seen: HashSet<_> = self
             .inputs
             .iter()
-            .map(|i| (i.identity.image, i.identity.write_generation))
+            .map(|i| {
+                (
+                    i.identity.image,
+                    i.identity.write_generation,
+                    i.plane.level,
+                    i.plane.layer,
+                )
+            })
             .collect();
-        while cursor < self.inputs.len() && cursor < 8 {
+        let mut traced = HashSet::new();
+        while cursor < self.inputs.len() && traced.len() < super::super::input::IMAGE_LIMIT {
             let identity = self.inputs[cursor].identity.clone();
             cursor += 1;
+            if !traced.insert((identity.image, identity.write_generation)) {
+                continue;
+            }
             let current = renderer.capture_image_generation(identity.image);
             if identity.write_generation.is_none()
                 || current.as_ref().ok().copied() != identity.write_generation

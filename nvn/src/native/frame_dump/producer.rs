@@ -18,7 +18,47 @@ struct CaptureInput {
     identity: crate::native::provenance::ImageIdentity,
     pipeline: u64,
     binding: u32,
+    element: u32,
+    view: Option<u64>,
+    plane: super::input::Plane,
     bytes: Option<Vec<u8>>,
+}
+
+impl CaptureInput {
+    fn suffix(&self) -> String {
+        format!(
+            ".input-image-{}-generation-{}-mip-{}-layer-{}.native-format-{}.raw",
+            self.identity.image,
+            self.identity.write_generation.unwrap(),
+            self.plane.level,
+            self.plane.layer,
+            self.identity.native_format.as_raw()
+        )
+    }
+
+    fn describe_readback(&self, text: &mut String, status: &str) {
+        let _ = writeln!(
+            text,
+            "input_readback={status} pipeline={} binding={} element={} view={:?} gpu_image={} generation={:?} guest_format={:#x} native_format={:?} native_view={:?} absolute_mip={} absolute_layer={} width={} height={} block={:?} encoding={} byte_len={} file_suffix={} raw_native_bytes=true sampled_swizzle_filtering_not_applied=true executed_descriptor_lod_layer_unknown=true",
+            self.pipeline,
+            self.binding,
+            self.element,
+            self.view,
+            self.identity.image,
+            self.identity.write_generation,
+            self.identity.description.format,
+            self.identity.native_format,
+            self.identity.native_view,
+            self.plane.level,
+            self.plane.layer,
+            self.plane.width,
+            self.plane.height,
+            self.plane.block,
+            self.plane.encoding,
+            self.plane.bytes,
+            self.suffix()
+        );
+    }
 }
 
 impl Executor {
@@ -38,7 +78,7 @@ impl Executor {
         let spans = runtime.gpu_spans(texture.storage, size)?;
         let mut result = CaptureProducer {
             text: format!(
-                "schema=1 observation=selected_present_source_not_scanout\nsource_gpu_image={} texture_serial={} guest_storage={:#x} description={:?}\nhistory=latest_overlapping_backing_writers_not_per_texel_final_store_proof\ninput_identities_and_writer_facts=immutable_at_actual_native_pipeline\ninput_contents=optional_selected_producer_chain enabled={inputs} max_inputs=8 max_total_raw_bytes=67108864\nomitted_source_spans={}\n",
+                "schema=2 observation=selected_present_source_not_scanout\nsource_gpu_image={} texture_serial={} guest_storage={:#x} description={:?}\nhistory=latest_overlapping_backing_writers_not_per_texel_final_store_proof\ninput_identities_and_writer_facts=immutable_at_actual_native_pipeline\ninput_contents=optional_selected_producer_chain enabled={inputs} max_image_generations=8 max_planes=256 max_total_raw_bytes=67108864\nomitted_source_spans={}\n",
                 source.image,
                 source.serial,
                 texture.storage,
@@ -56,6 +96,7 @@ impl Executor {
         result.text.push_str(
             "image_bindings=bound_alternatives_not_proof_of_executed_descriptor_selection\n",
         );
+        result.text.push_str(super::CAPTURE_ALIAS_POLICY);
         let mut seen = HashSet::new();
         let mut artifacts = HashSet::new();
         let mut selected_inputs = false;
@@ -95,7 +136,7 @@ impl Executor {
                     selected_inputs = true;
                     result.select_inputs(draw, source.image, &mut HashSet::new(), &mut 0);
                     if result.inputs.is_empty() {
-                        result.text.push_str("input_readback=NOT_CAPTURED latest_matching_writer_has_no_eligible_nonalias_2D_input\n");
+                        result.text.push_str("input_readback=NOT_CAPTURED latest_matching_writer_has_no_eligible_nonalias_native_view_planes\n");
                     }
                 }
                 for (identity, artifact) in &draw.stages {
@@ -158,25 +199,12 @@ impl CaptureProducer {
             let started = Instant::now();
             let _ = writeln!(
                 self.text,
-                "input_readback_begin pipeline={} binding={} identity={:#x?} max_inputs=8 shared_raw_budget=67108864 extra_consumer_waits_at_most=8",
-                input.pipeline, input.binding, input.identity
+                "input_readback_begin pipeline={} binding={} element={} identity={:#x?} plane={:?} max_image_generations=8 max_planes=256 shared_raw_budget=67108864 extra_consumer_waits_at_most=256",
+                input.pipeline, input.binding, input.element, input.identity, input.plane
             );
-            match super::input::read(renderer, &input.identity) {
-                Ok((bytes, block)) => {
-                    let _ = writeln!(
-                        self.text,
-                        "input_readback=CAPTURED gpu_image={} generation={} guest_format={:#x} layout=tightly_packed_storage_blocks block_width={} block_height={} block_bytes={} width={} height={} byte_len={} elapsed_us={}",
-                        input.identity.image,
-                        input.identity.write_generation.unwrap(),
-                        input.identity.description.format,
-                        block.width,
-                        block.height,
-                        block.bytes,
-                        input.identity.description.width,
-                        input.identity.description.height,
-                        bytes.len(),
-                        started.elapsed().as_micros()
-                    );
+            match super::input::read(renderer, &input.identity, input.plane) {
+                Ok(bytes) => {
+                    input.describe_readback(&mut self.text, "CAPTURED_UNCHANGED_GENERATION");
                     input.bytes = Some(bytes);
                 }
                 Err(error) => {
@@ -220,23 +248,7 @@ impl CaptureProducer {
         }
         for input in &self.inputs {
             if let Some(bytes) = &input.bytes {
-                write(
-                    &if input.identity.description.format == 0x3f {
-                        format!(
-                            ".input-image-{}-generation-{}.b10g11r11.raw",
-                            input.identity.image,
-                            input.identity.write_generation.unwrap()
-                        )
-                    } else {
-                        format!(
-                            ".input-image-{}-generation-{}.format-{:x}.raw",
-                            input.identity.image,
-                            input.identity.write_generation.unwrap(),
-                            input.identity.description.format
-                        )
-                    },
-                    bytes,
-                )?;
+                write(&input.suffix(), bytes)?;
             }
         }
         // Compiler Arcs are already retained by real replay. Only selected,

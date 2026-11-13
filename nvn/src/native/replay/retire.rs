@@ -25,9 +25,9 @@ impl Executor {
         let id = texture.id;
         let gpu_bytes = texture.allocation_bytes;
         let canonical_bytes = texture.canonical_bytes;
-        for &view in texture.views.values() {
+        for view in texture.views.values() {
             self.gpu
-                .destroy_texture_view(view)
+                .destroy_texture_view(view.id)
                 .map_err(Error::Renderer)?;
         }
         self.gpu.destroy_texture(id).map_err(Error::Renderer)?;

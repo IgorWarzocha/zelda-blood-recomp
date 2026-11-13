@@ -3,24 +3,45 @@ use super::Error;
 use vk::graphics::api as vk;
 
 #[derive(Debug)]
-pub(super) struct Target {
-    extent: [u32; 2],
-    format: vk::Format,
+pub(super) enum Target {
+    Exact {
+        extent: [u32; 2],
+        format: vk::Format,
+    },
+    FirstOperation,
+}
+
+pub(in crate::native) struct SelectedTarget {
+    pub image: u64,
+    pub view: u64,
+    pub native_format: vk::Format,
+    pub view_format: vk::Format,
+    pub level: u32,
+    pub layer: u32,
+    pub extent: [u32; 2],
+    pub area: vk::Rect2D,
 }
 
 impl Target {
-    pub(super) fn from_env(producer: bool) -> Result<Option<Self>, Error> {
+    pub(super) fn from_env(producer: bool, operation: bool) -> Result<Option<Self>, Error> {
         let Some(value) = std::env::var_os("ZELDA_FRAME_DUMP_TARGET") else {
             return Ok(None);
         };
         let invalid = || {
             Error::FrameDump(
-                "ZELDA_FRAME_DUMP_TARGET requires PRODUCER and WIDTHxHEIGHT:VULKAN_FORMAT_NUMBER"
+                "ZELDA_FRAME_DUMP_TARGET requires PRODUCER and WIDTHxHEIGHT:VULKAN_FORMAT_NUMBER or first-operation with STAGE=operation"
                     .into(),
             )
         };
         if !producer {
             return Err(invalid());
+        }
+        if value == "first-operation" {
+            return if operation {
+                Ok(Some(Self::FirstOperation))
+            } else {
+                Err(invalid())
+            };
         }
         let (extent, format) = value
             .to_str()
@@ -37,14 +58,32 @@ impl Target {
             .ok()
             .filter(|&n| n > 0)
             .ok_or_else(invalid)?;
-        Ok(Some(Self {
+        Ok(Some(Self::Exact {
             extent,
             format: vk::Format::from_raw(format),
         }))
     }
 
     pub(super) fn matches(&self, area: vk::Rect2D, formats: &[vk::Format]) -> bool {
-        self.extent == [area.extent.width, area.extent.height]
-            && formats.first() == Some(&self.format)
+        match self {
+            Self::Exact { extent, format } => {
+                *extent == [area.extent.width, area.extent.height]
+                    && formats.first() == Some(format)
+            }
+            Self::FirstOperation => {
+                area.extent.width != 0
+                    && area.extent.height != 0
+                    && formats
+                        .first()
+                        .is_some_and(|format| *format != vk::Format::UNDEFINED)
+            }
+        }
+    }
+
+    pub(super) fn selection(&self) -> &'static str {
+        match self {
+            Self::Exact { .. } => "exact_extent_format",
+            Self::FirstOperation => "first_matching_producer_operation",
+        }
     }
 }

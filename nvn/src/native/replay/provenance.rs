@@ -13,10 +13,33 @@ impl Executor {
     pub(in crate::native) fn download_capture_input(
         &mut self,
         image: u64,
+        level: u32,
+        layer: u32,
     ) -> Result<Vec<u8>, Error> {
         self.gpu
-            .download_texture(image, 0, 0)
+            .download_texture(image, level, layer)
             .map_err(Error::Renderer)
+    }
+
+    pub(in crate::native::replay) fn capture_view_identity(
+        &self,
+        runtime: &Runtime,
+        view: u64,
+    ) -> Option<crate::native::provenance::ImageIdentity> {
+        self.textures.iter().find_map(|(&serial, gpu)| {
+            let (key, view) = gpu.views.iter().find(|(_, native)| native.id == view)?;
+            let texture = runtime.textures.get(&serial)?;
+            Some(crate::native::provenance::ImageIdentity {
+                serial,
+                image: gpu.id,
+                write_generation: self.gpu.texture_write_generation(gpu.id).ok(),
+                storage: texture.storage,
+                description: texture.desc,
+                native_format: gpu.native_format,
+                native_view: (&view.specification).into(),
+                view_key: key.clone(),
+            })
+        })
     }
 
     /// Armed present capture only. Snapshot input identities at this actual
@@ -53,20 +76,9 @@ impl Executor {
         const INPUTS: usize = 64;
         let mut captured = Vec::new();
         for binding in images.iter().take(INPUTS) {
-            let texture = binding.view.and_then(|view| {
-                self.textures.iter().find_map(|(&serial, gpu)| {
-                    let (key, _) = gpu.views.iter().find(|(_, id)| **id == view)?;
-                    let texture = runtime.textures.get(&serial)?;
-                    Some(p::ImageIdentity {
-                        serial,
-                        image: gpu.id,
-                        write_generation: self.gpu.texture_write_generation(gpu.id).ok(),
-                        storage: texture.storage,
-                        description: texture.desc,
-                        view_key: key.clone(),
-                    })
-                })
-            });
+            let texture = binding
+                .view
+                .and_then(|view| self.capture_view_identity(runtime, view));
             let mut input = p::ImageInput {
                 binding: binding.binding,
                 element: binding.element,

@@ -63,7 +63,7 @@ impl Executor {
         }
         // A proven all-zero whole source needs neither staging nor detiling:
         // issue an ordinary ordered native image clear.
-        if self.clear_zero_texture(serial, id, desc, geometry, info, astc, &bytes)? {
+        if self.clear_zero_texture(serial, desc, geometry, info, astc, &bytes)? {
             let native = self.textures.get_mut(&serial).unwrap();
             self.texture_cache.canonical_bytes -= native.canonical_bytes;
             native.canonical_bytes = bytes.len() as u64;
@@ -172,7 +172,6 @@ impl Executor {
     pub(in crate::native::replay::textures) fn clear_zero_texture(
         &mut self,
         serial: u64,
-        image: u64,
         desc: layout::TexDesc,
         geometry: layout::Layout,
         info: layout::FormatInfo,
@@ -213,38 +212,25 @@ impl Executor {
             v::ImageAspectFlags::COLOR
         };
         let key = b"\0whole-storage-zero-clear".to_vec();
-        let view = if let Some(&view) = self.textures[&serial].views.get(&key) {
-            view
-        } else {
-            let view = self.id()?;
-            self.gpu
-                .create_texture_view(
-                    view,
-                    image,
-                    &g::TextureView {
-                        format: info.format,
-                        kind: shape(desc.target)?.1,
-                        aspect,
-                        base_level: 0,
-                        levels: desc.level_count(),
-                        base_layer: 0,
-                        layers: geometry.layers,
-                        components: v::ComponentMapping::default(),
-                        usage: if info.depth || info.stencil {
-                            v::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
-                        } else {
-                            v::ImageUsageFlags::SAMPLED
-                        },
-                    },
-                )
-                .map_err(Error::Renderer)?;
-            self.textures
-                .get_mut(&serial)
-                .unwrap()
-                .views
-                .insert(key, view);
-            view
-        };
+        let view = self.cached_texture_view(
+            serial,
+            key,
+            g::TextureView {
+                format: info.format,
+                kind: shape(desc.target)?.1,
+                aspect,
+                base_level: 0,
+                levels: desc.level_count(),
+                base_layer: 0,
+                layers: geometry.layers,
+                components: v::ComponentMapping::default(),
+                usage: if info.depth || info.stencil {
+                    v::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+                } else {
+                    v::ImageUsageFlags::SAMPLED
+                },
+            },
+        )?;
         if info.depth || info.stencil {
             self.gpu
                 .clear_depth_stencil(view, info.depth.then_some(0.0), info.stencil.then_some(0))

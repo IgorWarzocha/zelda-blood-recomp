@@ -36,7 +36,7 @@ impl Executor {
         let serial = attached.serial.value();
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let gpu = self.textures.get(&serial).ok_or(Error::Object(serial))?;
-        if !gpu.views.values().any(|&view| Some(view) == binding.view) {
+        if !gpu.views.values().any(|view| Some(view.id) == binding.view) {
             return Err(Error::Unsupported(
                 "GPU audit bound view does not belong to resolved texture".into(),
             ));

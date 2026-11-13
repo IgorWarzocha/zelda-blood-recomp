@@ -5,18 +5,25 @@ use crate::native::provenance::NativePipeline;
 impl CaptureProducer {
     pub(in crate::native) fn from_operation(
         draw: &NativePipeline,
+        target: (u64, u64),
         mut reserved_target_bytes: u64,
     ) -> Result<Self, Error> {
-        let &(image, generation) = draw.output_generations.first().ok_or(Error::Argument)?;
+        let (image, generation) = target;
+        if !draw.output_generations.contains(&target) {
+            return Err(Error::FrameDump(
+                "operation target has no exact pre-operation generation".into(),
+            ));
+        }
         let mut capture = Self {
             text: format!(
-                "schema=1 observation=actual_operation_inputs_not_present\nimage_bindings=bound_alternatives_not_executed_descriptor_selection_proof\npre_operation_bindings={draw:#x?}\n"
+                "schema=2 observation=actual_operation_inputs_not_present\nimage_bindings=bound_alternatives_not_executed_descriptor_selection_proof\npre_operation_bindings={draw:#x?}\n"
             ),
             stages: Vec::new(),
             inputs: Vec::new(),
             physical_inputs: Vec::new(),
             source_generation: (image, Some(generation)),
         };
+        capture.text.push_str(super::super::CAPTURE_ALIAS_POLICY);
         for (identity, artifact) in &draw.stages {
             let hex: String = identity.iter().map(|b| format!("{b:02x}")).collect();
             let name = format!(
@@ -61,8 +68,8 @@ impl CaptureProducer {
                 }
                 Ok(vk::graphics::TextureReadback {
                     image: texture.image,
-                    level: 0,
-                    layer: 0,
+                    level: input.plane.level,
+                    layer: input.plane.layer,
                     aspect: vk::graphics::api::ImageAspectFlags::COLOR,
                 })
             })
@@ -79,28 +86,12 @@ impl CaptureProducer {
             ));
         }
         for (input, bytes) in self.inputs.iter_mut().zip(images) {
-            let texture = &input.identity;
-            if bytes.len() as u64 != super::super::input::byte_size(texture)? {
+            if bytes.len() as u64 != input.plane.bytes {
                 return Err(Error::FrameDump(
                     "operation input ticket size changed".into(),
                 ));
             }
-            let block = crate::native::texture_layout::format_info(texture.description.format)
-                .map_err(|e| Error::FrameDump(format!("operation input block: {e:?}")))?
-                .block;
-            let _ = writeln!(
-                self.text,
-                "input_readback=CAPTURED_PRE_OPERATION_PRIVATE_TICKET gpu_image={} generation={:?} guest_format={:#x} layout=tightly_packed_storage_blocks block_width={} block_height={} block_bytes={} width={} height={} byte_len={}",
-                texture.image,
-                texture.write_generation,
-                texture.description.format,
-                block.width,
-                block.height,
-                block.bytes,
-                texture.description.width,
-                texture.description.height,
-                bytes.len()
-            );
+            input.describe_readback(&mut self.text, "CAPTURED_PRE_OPERATION_PRIVATE_TICKET");
             input.bytes = Some(bytes);
         }
         Ok(())
