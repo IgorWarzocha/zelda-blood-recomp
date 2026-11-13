@@ -1,6 +1,7 @@
 //! Linux file-backed cache snapshots: no second multi-GiB anonymous blob.
-//! Driver serialization is host-only; checksum and durable commit happen after
-//! releasing the cache's Vulkan external-synchronization lock.
+//! Loads map the opened inode read-only and pass that view to
+//! `vkCreatePipelineCache`. Driver serialization is host-only; checksum and
+//! durable commit happen after the live cache's exclusive lease is released.
 use super::{ENVELOPE_BYTES, MAGIC, MAX_BLOB, fingerprint};
 use ash::vk;
 use std::{
@@ -23,6 +24,130 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn munmap(address: *mut c_void, length: usize) -> i32;
     fn msync(address: *mut c_void, length: usize, flags: i32) -> i32;
+}
+
+/// Read-only view of one complete cache file. Unmap after the driver create
+/// returns; the pages are the file, not a cache-sized heap copy.
+///
+/// Cooperating writers publish a replacement inode with atomic rename, which
+/// leaves this opened inode unchanged. An in-place truncate or rewrite of this
+/// inode can SIGBUS or change bytes after the checksum. This load does not
+/// lock the inode against that.
+pub(super) struct Source {
+    mapping: NonNull<u8>,
+    mapped_length: usize,
+    payload_length: usize,
+}
+
+impl Source {
+    pub(super) fn open(path: &Path, properties: &vk::PhysicalDeviceProperties) -> io::Result<Self> {
+        let file = File::open(path)?;
+        let metadata = file.metadata()?;
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "incompatible or corrupt Vulkan cache file",
+            )
+        };
+        let file_length = metadata.len();
+        if !metadata.is_file()
+            || file_length < ENVELOPE_BYTES + 32
+            || file_length > MAX_BLOB + ENVELOPE_BYTES
+        {
+            return Err(invalid());
+        }
+        let mapped_length = usize::try_from(file_length).map_err(|_| invalid())?;
+        // Linux ABI: PROT_READ=1, MAP_PRIVATE=2. Private avoids writing the
+        // file and avoids an anonymous cache-sized buffer. It does not freeze
+        // this inode: cooperating saves must publish with rename.
+        let pointer = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                mapped_length,
+                1,
+                2,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if pointer == (-1isize) as *mut c_void {
+            return Err(io::Error::last_os_error());
+        }
+        let Some(mapping) = NonNull::new(pointer.cast()) else {
+            unsafe { munmap(pointer, mapped_length) };
+            return Err(io::Error::other("null cache mapping"));
+        };
+        let mut source = Self {
+            mapping,
+            mapped_length,
+            payload_length: 0,
+        };
+        // A length that already differs from the mapped span is a damaged
+        // inode. This comparison is not a safeguard for a truncate that
+        // happens after it, including during vkCreatePipelineCache.
+        if file.metadata()?.len() != file_length {
+            return Err(invalid());
+        }
+        source.accept(properties)?;
+        Ok(source)
+    }
+
+    pub(super) fn payload(&self) -> &[u8] {
+        unsafe {
+            std::slice::from_raw_parts(
+                self.mapping.as_ptr().add(ENVELOPE_BYTES as usize),
+                self.payload_length,
+            )
+        }
+    }
+
+    fn accept(&mut self, properties: &vk::PhysicalDeviceProperties) -> io::Result<()> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "incompatible or corrupt Vulkan cache file",
+            )
+        };
+        let mapped =
+            unsafe { std::slice::from_raw_parts(self.mapping.as_ptr(), self.mapped_length) };
+        let envelope = &mapped[..ENVELOPE_BYTES as usize];
+        let length = u64::from_le_bytes(envelope[8..16].try_into().unwrap());
+        let checksum = u64::from_le_bytes(envelope[16..24].try_into().unwrap());
+        if &envelope[..8] != MAGIC || length < 32 || length > MAX_BLOB {
+            return Err(invalid());
+        }
+        if length + ENVELOPE_BYTES != self.mapped_length as u64 {
+            return Err(invalid());
+        }
+        let payload_length = usize::try_from(length).map_err(|_| invalid())?;
+        let payload = &mapped[ENVELOPE_BYTES as usize..ENVELOPE_BYTES as usize + payload_length];
+        if checksum != fingerprint(payload) || !device_header(payload, properties) {
+            return Err(invalid());
+        }
+        self.payload_length = payload_length;
+        Ok(())
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        if unsafe { munmap(self.mapping.as_ptr().cast(), self.mapped_length) } != 0 {
+            eprintln!(
+                "vk.pipeline_cache load unmap failed: {}",
+                io::Error::last_os_error()
+            );
+        }
+    }
+}
+
+fn device_header(payload: &[u8], properties: &vk::PhysicalDeviceProperties) -> bool {
+    let word = |offset: usize| u32::from_le_bytes(payload[offset..offset + 4].try_into().unwrap());
+    word(0) >= 32
+        && word(0) as usize <= payload.len()
+        && word(4) == vk::PipelineCacheHeaderVersion::ONE.as_raw() as u32
+        && word(8) == properties.vendor_id
+        && word(12) == properties.device_id
+        && payload[16..32] == properties.pipeline_cache_uuid
 }
 
 pub(super) struct Snapshot {
