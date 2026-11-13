@@ -6,6 +6,8 @@ mod packet;
 mod pending;
 mod provenance;
 mod renewal;
+mod roots;
+pub(in crate::native) use roots::{NativeRoot, NativeRootProof};
 pub(in crate::native) mod root_receipt;
 mod source;
 pub(super) mod storage;
@@ -42,87 +44,9 @@ pub(super) struct Packet {
     ranges: Vec<Snapshot>,
     index: index::Index,
     missing_storage: Vec<(crate::native::replay::Range, Error)>,
-    pub(super) native_roots: Vec<NativeRoot>,
+    native_roots: roots::Roots,
 }
 
-#[derive(Clone)]
-pub(in crate::native) struct NativeRoot {
-    pub program: u64,
-    pub stage: usize,
-    pub cursor: usize,
-    pub groups: Option<[u32; 3]>,
-    // Missing pointer authority retains this consumer's access class on the
-    // declared alternatives; it is not permission to inspect later CPU bytes.
-    pub range: Option<crate::native::replay::Range>,
-    pub access: u32,
-    pub captured_cpu: bool,
-    pub declared: bool,
-    pub proof: Option<NativeRootProof>,
-    pub receipt: Option<root_receipt::Receipt>,
-}
-
-#[derive(Clone)]
-pub(in crate::native) struct NativeRootProof {
-    pub origin: shader::native::GlobalRoot,
-    pub pointer: u64,
-    pub leaf: bool,
-    pub pool: crate::native::virtual_pool::PoolInfo,
-}
-
-impl NativeRoot {
-    pub(in crate::native) fn unresolved(
-        program: u64,
-        stage: usize,
-        cursor: usize,
-        groups: Option<[u32; 3]>,
-        access: u32,
-    ) -> Self {
-        Self {
-            program,
-            stage,
-            cursor,
-            groups,
-            access,
-            range: None,
-            captured_cpu: false,
-            declared: false,
-            proof: None,
-            receipt: None,
-        }
-    }
-}
-
-impl Runtime {
-    pub(in crate::native) fn queued_native_roots(
-        &self,
-        program: u64,
-        stage: usize,
-    ) -> Result<Vec<NativeRoot>, Error> {
-        self.queued_native_roots_at(program, stage, None)
-    }
-
-    pub(in crate::native) fn queued_native_roots_at(
-        &self,
-        program: u64,
-        stage: usize,
-        cursor: Option<usize>,
-    ) -> Result<Vec<NativeRoot>, Error> {
-        let visibility = self
-            .asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?;
-        Ok(visibility.active.as_ref().map_or_else(Vec::new, |packet| {
-            packet
-                .native_roots
-                .iter()
-                .filter(|root| root.program == program && root.stage == stage)
-                .filter(|root| cursor.is_none_or(|cursor| root.cursor == cursor))
-                .cloned()
-                .collect()
-        }))
-    }
-}
 #[derive(Clone)]
 struct Snapshot {
     serial: u64,

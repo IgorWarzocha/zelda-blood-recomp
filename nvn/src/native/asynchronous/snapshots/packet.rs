@@ -48,6 +48,7 @@ impl Packet {
         sources: &mut std::collections::HashSet<usize>,
     ) -> usize {
         self.index.retained_len()
+            + self.native_roots.retained_len()
             + self
                 .ranges
                 .iter()

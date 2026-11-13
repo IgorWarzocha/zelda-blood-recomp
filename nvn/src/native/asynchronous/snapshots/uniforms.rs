@@ -21,7 +21,7 @@ impl Runtime {
             ranges: Vec::new(),
             index: index::Index::default(),
             missing_storage: Vec::new(),
-            native_roots: Vec::new(),
+            native_roots: roots::Roots::default(),
         };
         drop(visibility);
         let mut intervals = Vec::new();

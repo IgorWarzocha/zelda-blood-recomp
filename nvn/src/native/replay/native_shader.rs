@@ -141,15 +141,17 @@ impl Executor {
         let image_plan = self.native_image_plan(runtime, source, &analysis)?;
         specialization.images = image_plan.specializations.clone();
         specialization.samplers = image_plan.samplers.clone();
-        if info.stage == n::Stage::Compute {
-            self.native_compute_recipes
-                .record(identity, &specialization)?;
-        }
         timing.advance("artifact-lookup-compile");
         if !self
             .native_products
             .contains(identity, &specialization, &image_plan.declarations)
         {
+            // Every installed compute product passed this exact request boundary.
+            // Warm hits need neither re-encoding nor hashing the retained recipe.
+            if info.stage == n::Stage::Compute {
+                self.native_compute_recipes
+                    .record(identity, &specialization)?;
+            }
             self.native_compiler
                 .remember_live_request(source, &specialization)
                 .map_err(|error| {
