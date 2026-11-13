@@ -10,3 +10,4 @@ description = "Discrete RADV replay, command recording, and presentation."
 [dependencies]
 ash = "0.38"
 memory = { path = "../memory" }
+platform = { path = "../platform" }

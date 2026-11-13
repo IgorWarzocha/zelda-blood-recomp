@@ -8,6 +8,7 @@ description = "Narrow shader-service interface for the Zelda recompilation."
 
 [dependencies]
 ampere-spirv = { path = "../ampere-spirv" }
+platform = { path = "../platform" }
 zstd = "0.13"
 
 [build-dependencies]

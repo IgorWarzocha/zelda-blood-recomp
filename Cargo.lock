@@ -623,6 +623,7 @@ name = "shader"
 version = "0.0.0"
 dependencies = [
  "ampere-spirv",
+ "platform",
  "zstd",
 ]
 
@@ -679,6 +680,7 @@ version = "0.0.0"
 dependencies = [
  "ash",
  "memory",
+ "platform",
 ]
 
 [[package]]
