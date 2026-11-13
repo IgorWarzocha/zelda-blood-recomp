@@ -45,9 +45,9 @@ impl Gen {
 
     pub(super) fn native_capture_fault(&mut self, address: u32) {
         let native = self.native.as_ref().unwrap();
-        if !native.fault_capture {
+        let Some(writer) = native.fault_capture else {
             return;
-        }
+        };
         let instruction = native.instruction;
         let mut values = Vec::with_capacity(FAULT_CAPTURE_WORDS - 1);
         for word in 0..4 {
@@ -81,20 +81,10 @@ impl Gen {
             }
         }
         debug_assert_eq!(values.len() + 1, FAULT_CAPTURE_WORDS);
-        // Publish the tail marker last; the immutable physical completion gate
-        // still owns visibility and checks the untouched allocation cookie.
-        for (word, value) in values
-            .into_iter()
-            .enumerate()
-            .map(|(word, value)| (word + 1, value))
-            .chain(std::iter::once((0, self.uconst(FAULT_CAPTURE_MAGIC))))
-        {
-            let offset = self.native_u64((FAULT_WORDS + word) as u64 * 4);
-            let at = self.native_add(address, offset);
-            let pointer = self
-                .module
-                .with_id(120, self.native.as_ref().unwrap().ptr32, &[at]);
-            self.module.store_aligned(pointer, value, 4);
-        }
+        // Snapshot before the call: the helper cannot reference entry SSA or
+        // observe registers after the elected instruction continues.
+        let snapshot = self.module.with_id(80, writer.array, &values);
+        self.module
+            .with_id(57, self.void_ty, &[writer.function, address, snapshot]);
     }
 }

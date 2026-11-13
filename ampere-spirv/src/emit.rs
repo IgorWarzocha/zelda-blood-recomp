@@ -189,6 +189,7 @@ fn module_inner(
     }
     code.module.function_end();
     code.native_outlined_spans_emit();
+    code.native_fault_capture_emit();
     let mut interface = Vec::new();
     interface.extend(code.inputs.values().copied());
     interface.extend(code.builtins.values().copied());

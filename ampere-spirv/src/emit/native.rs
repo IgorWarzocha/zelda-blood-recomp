@@ -7,6 +7,7 @@ use crate::interface::*;
 mod atomic;
 mod constants;
 mod copy;
+mod fault_capture;
 mod faults;
 mod half;
 mod image_access;
@@ -74,7 +75,7 @@ pub(super) struct State {
     pub(super) vertex_stage: Option<vertex_stages::State>,
     images: Vec<images::Declaration>,
     samplers: Vec<images::Sampler>,
-    fault_capture: bool,
+    fault_capture: Option<fault_capture::Writer>,
     dynamic_texture_offsets: bool,
 }
 
@@ -209,7 +210,9 @@ impl State {
             matrix,
             vertex_stage,
             palette,
-            fault_capture: spec.fault_capture,
+            fault_capture: spec
+                .fault_capture
+                .then(|| fault_capture::declare(module, uint, uint64)),
             dynamic_texture_offsets: spec.dynamic_texture_offsets,
         })
     }
