@@ -64,24 +64,47 @@ impl Indices {
     pub fn one(value: Congruence) -> Self {
         Self(vec![value])
     }
+    pub fn shifted(&self, shift: u32, add: u32) -> Self {
+        let mut result = Self(Vec::new());
+        for value in &self.0 {
+            let stride = value
+                .stride
+                .checked_shl(shift)
+                .filter(|&s| s != 0)
+                .unwrap_or(1 << 31);
+            result.merge(&Self::one(Congruence {
+                stride,
+                byte: value.byte.wrapping_shl(shift).wrapping_add(add) % stride,
+            }));
+        }
+        result
+    }
     pub fn merge(&mut self, other: &Self) -> bool {
-        let Some(&b) = other.0.first() else {
-            return false;
+        // CB64 discovery needs aligned may-alternatives even when an unknown
+        // entry also reaches this value. Keep one congruence per byte residue
+        // modulo 8 plus the unresolved class: at most nine monotone buckets.
+        let bucket = |value: &Congruence| {
+            if value.stride < 8 { 8 } else { value.byte % 8 }
         };
-        let Some(a) = self.0.first_mut() else {
-            self.0.push(b);
-            return true;
-        };
-        let stride = a.stride.min(b.stride).min(
-            1u32.checked_shl(a.byte.wrapping_sub(b.byte).trailing_zeros())
-                .unwrap_or(1 << 31),
-        );
-        let merged = Congruence {
-            stride,
-            byte: a.byte % stride,
-        };
-        let changed = *a != merged;
-        *a = merged;
+        let mut changed = false;
+        for &b in &other.0 {
+            let Some(a) = self.0.iter_mut().find(|a| bucket(a) == bucket(&b)) else {
+                self.0.push(b);
+                changed = true;
+                continue;
+            };
+            let stride = a.stride.min(b.stride).min(
+                1u32.checked_shl(a.byte.wrapping_sub(b.byte).trailing_zeros())
+                    .unwrap_or(1 << 31),
+            );
+            let merged = Congruence {
+                stride,
+                byte: a.byte % stride,
+            };
+            changed |= *a != merged;
+            *a = merged;
+        }
+        self.0.sort_by_key(bucket);
         changed
     }
 }

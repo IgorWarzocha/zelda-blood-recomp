@@ -117,17 +117,8 @@ pub(super) fn step(
             } else {
                 word.word(1)
             };
-            let base = indices[source].0.first().copied().unwrap_or(UNKNOWN);
-            let stride = base
-                .stride
-                .checked_shl(shift)
-                .filter(|&s| s != 0)
-                .unwrap_or(1 << 31);
             let add = if op == 0x811 { word.word(1) } else { 0 };
-            indices[destination] = Indices::one(Congruence {
-                stride,
-                byte: base.byte.wrapping_shl(shift).wrapping_add(add) % stride,
-            });
+            indices[destination] = indices[source].shifted(shift, add);
             origins[destination].clear();
         }
         Inst::Native { .. }
