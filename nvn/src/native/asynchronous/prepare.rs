@@ -1,9 +1,11 @@
 //! Guest-thread preparation owns records and deferred bytes before enqueue.
 use super::*;
 use crate::record::Operand;
+mod capture;
 mod indirect;
 mod native_roots;
 mod state;
+pub use capture::{PreparationCompletion, PreparationWork};
 mod storage;
 pub(super) use native_roots::NativeRootInputs;
 mod transfers;
@@ -98,15 +100,10 @@ impl Runtime {
                 access: None,
             },
         );
-        if cpu_waits.is_empty() && self.preparation_replay_barrier(id)?.is_none() {
-            self.finish_preparation(id)?;
-            Ok(super::super::Outcome::Done)
-        } else {
-            Ok(super::super::Outcome::Prepare {
-                id,
-                waits: cpu_waits,
-            })
-        }
+        Ok(super::super::Outcome::Prepare {
+            id,
+            waits: cpu_waits,
+        })
     }
     pub fn preparation_replay_barrier(&mut self, id: u64) -> Result<Option<ReplayEpoch>, Error> {
         let p = self
@@ -130,33 +127,6 @@ impl Runtime {
             .replay_epoch()
             .filter(|&epoch| !self.replay_epoch_done(epoch)))
     }
-    pub fn finish_preparation(&mut self, id: u64) -> Result<(), Error> {
-        if self.preparation_replay_barrier(id)?.is_some() {
-            return Err(Error::Unsupported(
-                "deferred CPU operands require their captured replay epoch".into(),
-            ));
-        }
-        let mut p = self
-            .asynchronous
-            .preparing
-            .remove(&id)
-            .ok_or(Error::Argument)?;
-        let access = p.access.take().ok_or(Error::Argument)?;
-        access.run(|| self.read_prepared_operands(&mut p.commands))??;
-        let packet = self.capture_prepared_inputs(p.queue, &p.commands)?;
-        let sequence = self.recordings.issue_owned();
-        self.issue(
-            p.queue,
-            Kind::Commands {
-                sequence,
-                commands: p.commands,
-                waits: p.waits,
-            },
-            packet,
-        )?;
-        Ok(())
-    }
-
     fn read_prepared_operands(
         &self,
         commands: &mut crate::recording::Commands,

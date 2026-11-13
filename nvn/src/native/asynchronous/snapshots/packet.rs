@@ -72,6 +72,15 @@ impl Packet {
     }
 }
 impl Runtime {
+    pub(in crate::native::asynchronous) fn input_capture_epoch(&self) -> Result<u64, Error> {
+        Ok(self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?
+            .epoch)
+    }
+
     pub(in crate::native) fn acquire_uniforms(&self, epoch: u64) -> Result<(), Error> {
         let mut v = self
             .asynchronous
@@ -139,6 +148,7 @@ impl Runtime {
             .flat_map(|q| q.iter())
             .map(|j| j.packet.epoch)
             .chain(self.asynchronous.recording_packet_epoch)
+            .chain(self.asynchronous.capturing.map(|(_, epoch)| epoch))
             .min();
         let mut v = self
             .asynchronous

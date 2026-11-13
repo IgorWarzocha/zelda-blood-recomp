@@ -5,12 +5,19 @@ use crate::{
     recording::{Commands, PreparationAction as Action},
 };
 
+pub(super) struct Inputs {
+    pub(super) uniforms: Vec<Range>,
+    pub(super) storage: Vec<Range>,
+    pub(super) fixed: Vec<Range>,
+    pub(super) roots: Vec<snapshots::NativeRoot>,
+}
+
 impl Runtime {
-    pub(super) fn capture_prepared_inputs(
+    pub(super) fn prepare_inputs(
         &mut self,
         queue: u64,
         commands: &Commands,
-    ) -> Result<snapshots::Packet, Error> {
+    ) -> Result<Inputs, Error> {
         let mut bindings = self
             .asynchronous
             .bindings
@@ -152,14 +159,17 @@ impl Runtime {
         storage_ranges.dedup_by_key(|r| (r.address, r.size));
         fixed.sort_unstable_by_key(|r| (r.address, r.size));
         fixed.dedup_by_key(|r| (r.address, r.size));
-        let mut packet = self.capture_uniforms(uniforms, storage_ranges, fixed)?;
-        packet.native_roots = roots;
         self.asynchronous.bindings.insert(queue, bindings);
         self.asynchronous.storage_bindings.insert(queue, storage);
         self.asynchronous.program_bindings.insert(queue, programs);
         self.asynchronous.vertex_inputs.insert(queue, vertices);
         self.asynchronous.transfer_inputs.insert(queue, transfers);
         self.asynchronous.native_roots.insert(queue, native);
-        Ok(packet)
+        Ok(Inputs {
+            uniforms,
+            storage: storage_ranges,
+            fixed,
+            roots,
+        })
     }
 }

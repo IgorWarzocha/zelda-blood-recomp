@@ -47,20 +47,6 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     {
         return Ok(());
     }
-    if nvn::native::Runtime::needs_visibility_barrier(name)
-        && let Some(ticket) = state(cpu, |s, cpu| {
-            Ok(s.runtime.visibility_barrier(name, cpu.x[0]))
-        })?
-    {
-        let queue_only = matches!(name, "nvnQueueFinalize" | "nvnQueueInitialize");
-        wait_until(cpu, |s| {
-            Ok(if queue_only {
-                s.runtime.ticket_done(ticket)
-            } else {
-                s.runtime.order_done(ticket)
-            })
-        })?;
-    }
     let mut outcome = frontend_state(cpu, name, &call_error, |state, cpu| {
         state.runtime.invoke(name, cpu).map_err(&call_error)
     })?;
@@ -104,7 +90,7 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
                 resume,
             } => {
                 crate::enter::call_guest(cpu, address, &args)?;
-                outcome = state(cpu, |state, cpu| {
+                outcome = frontend_state(cpu, "", &call_error, |state, cpu| {
                     state.runtime.resume(resume, cpu).map_err(&call_error)
                 })?;
             }
@@ -117,9 +103,7 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
                         .take_preparation_visibility_work(id)
                         .map_err(&call_error)
                 })?;
-                state(cpu, |s, _| {
-                    s.runtime.finish_preparation(id).map_err(&call_error)
-                })?;
+                super::preparation::drive(cpu, id)?;
                 outcome = nvn::native::Outcome::Done;
             }
             nvn::native::Outcome::Wait {
@@ -205,13 +189,32 @@ fn frontend_state<T>(
     body: impl FnOnce(&mut State, &mut cpu::Cpu) -> Result<T, BootFault>,
 ) -> Result<T, BootFault> {
     enum Admission<T> {
+        Capturing,
+        Ticket(u64, bool),
         Wait(nvn::ReplayEpoch),
         Visibility(nvn::native::VisibilityWork),
         Ready(T),
     }
     let mut body = Some(body);
+    let mut visibility_ticket = None;
     loop {
         let admission = state(cpu, |s, cpu| {
+            if s.runtime.preparation_in_flight() {
+                return Ok(Admission::Capturing);
+            }
+            if let Some(ticket) = *visibility_ticket
+                .get_or_insert_with(|| s.runtime.visibility_barrier(name, cpu.x[0]))
+            {
+                let queue_only = matches!(name, "nvnQueueFinalize" | "nvnQueueInitialize");
+                let done = if queue_only {
+                    s.runtime.ticket_done(ticket)
+                } else {
+                    s.runtime.order_done(ticket)
+                };
+                if !done {
+                    return Ok(Admission::Ticket(ticket, queue_only));
+                }
+            }
             if let Some(epoch) = s
                 .runtime
                 .frontend_replay_barrier(name, cpu)
@@ -229,6 +232,18 @@ fn frontend_state<T>(
             body.take().expect("frontend body executes once")(s, cpu).map(Admission::Ready)
         })?;
         match admission {
+            Admission::Capturing => {
+                wait_until(cpu, |s| Ok(!s.runtime.preparation_in_flight()))?;
+            }
+            Admission::Ticket(ticket, queue_only) => {
+                wait_until(cpu, |s| {
+                    Ok(if queue_only {
+                        s.runtime.ticket_done(ticket)
+                    } else {
+                        s.runtime.order_done(ticket)
+                    })
+                })?;
+            }
             Admission::Ready(value) => return Ok(value),
             Admission::Wait(epoch) => {
                 wait_until(cpu, |s| Ok(s.runtime.replay_epoch_done(epoch)))?;

@@ -12,6 +12,7 @@ mod writers;
 use super::{Error, Runtime};
 use crate::record::Body;
 pub use completion::{CompletionResult, CompletionWork};
+pub use prepare::{PreparationCompletion, PreparationWork};
 pub use shutdown::{ShutdownCompletion, ShutdownWork};
 pub(in crate::native) use snapshots::{CapturedInputPart, NativeRootProof};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -50,6 +51,7 @@ pub(super) struct Scheduler {
     last: HashMap<u64, u64>,
     preparing: HashMap<u64, prepare::Preparation>,
     next_prepare: u64,
+    capturing: Option<(u64, u64)>,
     bindings: HashMap<u64, [[super::replay::Range; 18]; 8]>,
     storage_bindings: HashMap<u64, [[super::replay::Range; 16]; 8]>,
     program_bindings: HashMap<u64, [Option<u64>; 8]>,
