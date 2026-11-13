@@ -106,9 +106,7 @@ def main():
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--shader-server", metavar="HOST",
-                        help="offload CPU shader preparation over SSH and stream completed artifacts; default: local preparation")
-    parser.add_argument("--shader-server-share", type=int, default=60, metavar="PERCENT",
-                        help="CPU preparation jobs assigned to the server; remainder runs locally (default: 60)")
+                        help="share CPU shader preparation in 5000-job chunks over SSH; default: local preparation")
     parser.add_argument("--cpu-limit", type=int, default=75, metavar="PERCENT",
                         help="aggregate workload CPU budget on each machine (1-75 percent; default: 75)")
     parser.add_argument("--host-bda-ledger", action="store_true",
@@ -143,8 +141,6 @@ def main():
                         help="load mode: interrupt the real game at this second for all-thread GDB stacks")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
     args = parser.parse_args()
-    if not 0 <= args.shader_server_share <= 100:
-        parser.error("--shader-server-share must be between 0 and 100")
     if args.expected_compiler_id and not re.fullmatch("[0-9a-f]{64}", args.expected_compiler_id):
         parser.error("--expected-compiler-id must be a lowercase SHA256 identity")
     if args.native_fault_source and not re.fullmatch("[0-9a-f]{64}", args.native_fault_source):
@@ -212,13 +208,15 @@ def main():
                       args.gpu_telemetry_after, capture is not None,
                       native_fault_source=args.native_fault_source)
     env.pop("ZELDA_NATIVE_PREP_STREAM", None)
+    env.pop("ZELDA_NATIVE_PREP_SERVER_SHARE", None)
     env.pop("ZELDA_HOST_BDA_LEDGER", None)
     if args.host_bda_ledger:
         env["ZELDA_HOST_BDA_LEDGER"] = str(out / "host-bda-ledger.txt")
     env["ZELDA_NATIVE_PREP_CPU_LIMIT"] = f"{args.cpu_limit:g}"
     manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build,
                     shader_server=args.shader_server,
-                    shader_server_share=args.shader_server_share if args.shader_server else 0,
+                    shader_preparation=(dict(policy="claimed-chunks", chunk_jobs=5000)
+                                        if args.shader_server else dict(policy="local")),
                     cpu_budget=run_resources.settings(args.cpu_limit),
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
@@ -311,8 +309,7 @@ def main():
             try:
                 shader_server = cleanup.enter_context(Session(
                     ROOT, out, args.shader_server, args.expected_compiler_id,
-                    game_root=args.game_root.resolve(), cpu_limit=args.cpu_limit,
-                    server_share=args.shader_server_share))
+                    game_root=args.game_root.resolve(), cpu_limit=args.cpu_limit))
                 env = shader_server.environment(env)
             except (OSError, RuntimeError, ValueError) as error:
                 return server_failure(out, args, error)
