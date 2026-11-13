@@ -1,0 +1,145 @@
+"""Checked, atomic publication of the native preparation producer's files."""
+import hashlib
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shlex
+import tempfile
+
+
+HEX = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def atomic_text(path, value):
+    fd, temporary = tempfile.mkstemp(prefix="." + path.name + "-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as output:
+            output.write(value)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def publish_header(path, event, keys):
+    atomic_text(path, "".join(f"{key}\t{event[key]}\n" for key in keys))
+
+
+def relative_path(value):
+    if not isinstance(value, str) or not value or "\\" in value:
+        raise ValueError("invalid producer file path")
+    path = PurePosixPath(value)
+    if path.is_absolute() or any(part in (".", "..") for part in value.split("/")):
+        raise ValueError(f"unsafe producer file path: {value!r}")
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError("control character in producer path")
+    return path
+
+
+def safe_destination(root, relative):
+    target = root.joinpath(*relative.parts)
+    for parent in (target, *target.parents):
+        if parent == root.parent:
+            break
+        if parent.is_symlink():
+            raise ValueError(f"symlink in native cache destination: {parent}")
+    if not target.is_relative_to(root):
+        raise ValueError("producer destination escaped cache")
+    return target
+
+
+def publish_files(session, records):
+    if not isinstance(records, list):
+        raise ValueError("producer files must be a checksum manifest")
+    checked = []
+    seen = set()
+    for record in records:
+        session._check()
+        relative = relative_path(record["path"])
+        digest = record["sha256"]
+        if not isinstance(digest, str) or not HEX.fullmatch(digest):
+            raise ValueError("invalid producer SHA256")
+        if str(relative) in seen:
+            raise ValueError("duplicate producer file")
+        seen.add(str(relative))
+        target = safe_destination(session.source_root, relative)
+        if target.is_file():
+            with target.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() == digest:
+                    continue
+        checked.append((relative, digest))
+    if not checked:
+        return
+    with tempfile.TemporaryDirectory(prefix="transport-", dir=session.directory) as temporary:
+        stage = Path(temporary) / "payload"
+        stage.mkdir()
+        manifest = Path(temporary) / "files.list"
+        manifest.write_text("".join(f"{path}\n" for path, _ in checked))
+        session.run([
+            "rsync", "-r", "--protect-args", "--no-links", "--files-from=" + str(manifest),
+            session.server + ":" + session.remote_cache + "/native-source/", str(stage) + "/",
+        ])
+        for relative, expected in checked:
+            session._check()
+            source = stage.joinpath(*relative.parts)
+            if not source.is_file() or source.is_symlink():
+                raise ValueError(f"producer file absent or not regular: {relative}")
+            with source.open("rb") as stream:
+                actual = hashlib.file_digest(stream, "sha256").hexdigest()
+            if actual != expected:
+                raise ValueError(f"producer file checksum mismatch: {relative}")
+        for relative, _ in checked:
+            session._check()
+            target = safe_destination(session.source_root, relative)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Cache and session may be on different filesystems. The replacement
+            # file must live beside its final destination for atomic visibility.
+            fd, temporary = tempfile.mkstemp(prefix=".transport-", dir=target.parent)
+            try:
+                with os.fdopen(fd, "wb") as output, stage.joinpath(*relative.parts).open("rb") as source:
+                    while chunk := source.read(1024 * 1024):
+                        session._check()
+                        output.write(chunk)
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.replace(temporary, target)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+
+
+def parse_request(path, expected):
+    request = {}
+    for line in path.read_text().splitlines():
+        key, value = line.split("\t", 1)
+        if key in request:
+            raise ValueError("duplicate preparation request key")
+        request[key] = value
+    required = {"version", "compiler", "source_root", "compute_subgroup_size", "dynamic_offsets",
+                "cooperative_matrix", "fault_source"}
+    if set(request) != required or request["version"] != "1":
+        raise ValueError("unsupported preparation request")
+    if not HEX.fullmatch(request["compiler"]):
+        raise ValueError("invalid requested compiler identity")
+    if expected is not None and request["compiler"] != expected:
+        raise ValueError("host preparation request differs from expected compiler identity")
+    subgroup = int(request["compute_subgroup_size"])
+    if subgroup < 1 or subgroup > 128 or subgroup & (subgroup - 1):
+        raise ValueError("invalid requested subgroup")
+    for key in ("dynamic_offsets", "cooperative_matrix"):
+        if request[key] not in ("0", "1"):
+            raise ValueError("invalid requested device capability")
+    if request["fault_source"] != "-" and not HEX.fullmatch(request["fault_source"]):
+        raise ValueError("invalid requested fault source")
+    root = Path(request["source_root"])
+    if not root.is_absolute() or root.name != "native-source" or root.resolve() != root:
+        raise ValueError("native source root must be absolute, canonical native-source directory")
+    if not root.is_dir():
+        raise ValueError("native source root does not exist")
+    return request, root
+
+
+def remote_command(arguments):
+    return shlex.join(str(argument) for argument in arguments)
