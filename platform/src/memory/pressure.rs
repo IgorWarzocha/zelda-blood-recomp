@@ -9,7 +9,7 @@ pub struct HeapUsage {
 
 #[derive(Clone, Copy, Debug)]
 pub struct MemoryPressure {
-    /// Minimum of host MemAvailable and every readable cgroup memory.max gap.
+    /// Minimum of host MemAvailable and every finite cgroup high/max gap.
     pub available_bytes: u64,
     pub host_available_bytes: u64,
     pub cgroup_limit: Option<u64>,
@@ -54,9 +54,18 @@ pub fn memory_pressure() -> Option<MemoryPressure> {
             // Parent limits include sibling charges. Observe the actual
             // hierarchy, not only a possibly-unlimited leaf scope.
             for group in path.ancestors().take_while(|group| group.starts_with(root)) {
-                let limit = std::fs::read_to_string(group.join("memory.max"))
-                    .ok()
-                    .and_then(|v| v.trim().parse::<u64>().ok());
+                // Admission must stop before the runner's pressure boundary,
+                // not spend the emergency gap between memory.high and max.
+                let limit = ["memory.high", "memory.max"]
+                    .into_iter()
+                    .filter_map(|name| {
+                        std::fs::read_to_string(group.join(name))
+                            .ok()?
+                            .trim()
+                            .parse::<u64>()
+                            .ok()
+                    })
+                    .min();
                 let charge = std::fs::read_to_string(group.join("memory.current"))
                     .ok()
                     .and_then(|v| v.trim().parse::<u64>().ok());

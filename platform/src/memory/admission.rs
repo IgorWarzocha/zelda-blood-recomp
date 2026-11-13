@@ -35,7 +35,30 @@ pub struct CompilationPermit {
 
 impl CompilationPermit {
     pub fn acquire(estimate: u64, exclusive: bool, cancel: &AtomicBool) -> io::Result<Self> {
-        Self::admit(estimate, exclusive, false, cancel)
+        Self::admit(estimate, exclusive, false, true, cancel)
+    }
+
+    /// Driver IR estimate shared by preparation and live creation, not a hard
+    /// bound on opaque driver allocations. The runner owns process containment.
+    pub fn driver_estimate(words: usize) -> u64 {
+        (64u64 << 20).saturating_add((words as u64).saturating_mul(256))
+    }
+
+    /// Includes desktop/system reserve, but never treats swap as available RAM.
+    pub fn driver_headroom(words: usize) -> u64 {
+        Self::driver_estimate(words).saturating_add(system_reserve())
+    }
+
+    /// Replay can hold unsubmitted work and resources needed by that work.
+    /// Fail visibly rather than waiting for its own retirement to free memory.
+    pub fn try_acquire_driver(words: usize) -> io::Result<Self> {
+        Self::admit(
+            Self::driver_estimate(words),
+            false,
+            false,
+            false,
+            &AtomicBool::new(false),
+        )
     }
 
     pub fn acquire_isolated(
@@ -43,13 +66,14 @@ impl CompilationPermit {
         exclusive: bool,
         cancel: &AtomicBool,
     ) -> io::Result<Self> {
-        Self::admit(estimate, exclusive, true, cancel)
+        Self::admit(estimate, exclusive, true, true, cancel)
     }
 
     fn admit(
         estimate: u64,
         exclusive: bool,
         bounded: bool,
+        wait: bool,
         cancel: &AtomicBool,
     ) -> io::Result<Self> {
         let mut state = STATE
@@ -127,6 +151,7 @@ impl CompilationPermit {
             }
             if cancelled
                 || pressure.is_none()
+                || !wait
                 || (state.active == 0 && started.elapsed() > Duration::from_secs(60))
             {
                 if exclusive {
@@ -134,7 +159,7 @@ impl CompilationPermit {
                     CHANGED.notify_all();
                 }
                 return Err(io::Error::other(format!(
-                    "compiler admission unavailable cancelled={cancelled} available={available} reserved={} requested={estimate} active={} exclusive={exclusive}",
+                    "compiler admission unavailable cancelled={cancelled} available={available} reserved={} requested={estimate} active={} exclusive={exclusive} ordered={ordered} wait={wait}",
                     state.reserved, state.active,
                 )));
             }
