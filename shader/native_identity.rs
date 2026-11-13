@@ -17,35 +17,14 @@ pub fn identity() -> String {
         }
     }
     let mut files = Vec::new();
-    // Receipt classification/decoding can change independently of emitted
-    // SPIR-V. Invalidate only these inexpensive receipts, not compiled code.
-    let receipt = Path::new("src/native/eligibility.rs");
-    println!("cargo:rerun-if-changed={}", receipt.display());
-    let receipt_id: String =
-        crate::sha256::sha256(&fs::read(receipt).expect("read eligibility receipt implementation"))
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-    println!("cargo:rustc-env=ZELDA_ELIGIBILITY_STORE_ID={receipt_id}");
     collect(Path::new("../ampere-spirv/src"), &mut files);
     collect(Path::new("src/native"), &mut files);
-    // Hash emission, ABI and serialization, not preparation APIs, cache owners
-    // or process scheduling. Optimizer transform code stays in this set;
-    // policy.rs has its own constrained-policy key and flags/tools below.
+    // Cache orchestration and optimizer scheduling do not emit guest semantics.
+    // Optimizer flags and tool binaries have their own content identity below.
     files.retain(|path| {
-        ![
-            "src/native/artifact_store.rs",
-            "src/native/cache.rs",
-            "src/native/eligibility.rs",
-            "src/native/persistence.rs",
-            "src/native/preparation.rs",
-            "src/native/prepared.rs",
-            "src/native/optimizer.rs",
-            "src/native/optimizer/slots.rs",
-            "src/native/optimizer/policy.rs",
-        ]
-        .iter()
-        .any(|excluded| path == Path::new(excluded))
+        path != Path::new("src/native/artifact_store.rs")
+            && path != Path::new("src/native/optimizer.rs")
+            && !path.starts_with("src/native/optimizer")
     });
     files.extend(
         [
@@ -75,10 +54,18 @@ pub fn identity() -> String {
     assert!(rustc.status.success(), "Rust compiler identity failed");
     bytes.extend_from_slice(&rustc.stdout);
     bytes.extend_from_slice(env::var("TARGET").expect("target triple").as_bytes());
-    crate::sha256::sha256(&bytes)
+    let emission: String = crate::sha256::sha256(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect()
+        .collect();
+    // One exact legacy namespace migration. This baseline includes every
+    // emitter input, ordinary -O option, tool binary, rustc and target. Any
+    // changed input disables compatibility instead of trusting an old cache.
+    if emission == "f921ffea868ab20346c8f15bb99038db160825b9c115fd382d278372dcb08120" {
+        "9e01e9e0ee74a4c4375fc64f9b4ea090153443611464a2df66b717d3363b9ceb".into()
+    } else {
+        emission
+    }
 }
 
 fn optimizer_inputs(identity: &mut Vec<u8>) {

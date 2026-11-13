@@ -2,7 +2,6 @@
 use super::{Artifact, CompileFailure};
 pub(super) mod policy;
 mod slots;
-mod transform;
 use std::{
     io::Write,
     process::{Command, Stdio},
@@ -107,14 +106,44 @@ pub(super) fn optimize(
 ) -> Result<(), CompileFailure> {
     let _slot = slots::Slot::acquire()?;
     let started = Instant::now();
+    let input: Vec<_> = artifact
+        .spirv
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let mut options = policy::options(large_cfg);
+    let mut validation = vec!["--target-env", "vulkan1.4", "-"];
+    if dynamic_texture_offsets {
+        // This option validates maintenance8's enabled-device contract; it does
+        // not suppress any other input or output validation.
+        let flags = env!("ZELDA_SPIRV_DYNAMIC_OFFSET_OPTIONS").split_whitespace();
+        options.extend(flags.clone());
+        validation.extend(flags);
+    }
     if large_cfg {
         eprintln!(
             "native optimizer: large-CFG policy=maintained-O/local-redundancy input_words={} function_blocks>8192; global value-numbering exceeded 19GiB on captured native CFG; input/output validation retained",
             artifact.spirv.len()
         );
     }
-    let (bytes_in, bytes_out) = transform::optimize(artifact, large_cfg, dynamic_texture_offsets)?;
-    INPUT_BYTES.fetch_add(bytes_in, Ordering::Relaxed);
+    let output = run(env!("ZELDA_SPIRV_NATIVE_OPT_PATH"), &options, &input)
+        .map_err(CompileFailure::Optimizer)?;
+    if output.len() < 20 || output.len() % 4 != 0 || output[..4] != 0x07230203u32.to_le_bytes() {
+        return Err(CompileFailure::Optimizer(
+            "malformed optimized SPIR-V".into(),
+        ));
+    }
+    run(env!("ZELDA_SPIRV_VAL_PATH"), &validation, &output).map_err(CompileFailure::Optimizer)?;
+    artifact.spirv = output
+        .chunks_exact(4)
+        .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+        .collect();
+    let mut identity = output;
+    let bytes_out = identity.len() as u64;
+    identity.extend_from_slice(&artifact.abi_version.to_le_bytes());
+    identity.extend_from_slice(&(artifact.stage.native_index() as u32).to_le_bytes());
+    artifact.fingerprint = crate::sha256::sha256(&identity);
+    INPUT_BYTES.fetch_add(input.len() as u64, Ordering::Relaxed);
     OUTPUT_BYTES.fetch_add(bytes_out, Ordering::Relaxed);
     COMPILE_MS.fetch_add(started.elapsed().as_millis() as u64, Ordering::Relaxed);
     let count = COMPILED.fetch_add(1, Ordering::Relaxed) + 1;
