@@ -33,6 +33,9 @@ serves that goal; local correctness or benchmark wins are not game acceptance.
   trying an explicitly labelled, reversible experiment.
 - Finish performance work across the whole scope. Smaller gains add up; don't
   dismiss them just because a larger bottleneck exists.
+- Retain aggressive cuts to identified overhead when they preserve correctness.
+  No observed FPS gain is not grounds for reverting: another bottleneck can mask
+  the benefit. Revert for breakage or demonstrated regression, not absent gains.
 - Use one combined movie/menu/forest-load run, not routine paired benchmarks.
   At 60 seconds inspect progress, crashes and responsiveness; decide whether to
   continue or stop. This is a checkpoint, not a kill deadline. Attempt actual forest
