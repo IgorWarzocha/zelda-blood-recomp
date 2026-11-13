@@ -1,0 +1,135 @@
+//! Cold emission/optimization runs in owned, memory-bounded processes. Warm
+//! products and inexpensive source classification stay on the normal workers.
+use super::*;
+use std::{process::ExitCode, sync::atomic::AtomicBool};
+
+mod process;
+mod worker;
+
+pub fn native_preparation_worker() -> Option<ExitCode> {
+    if std::env::args_os().nth(1)?.to_str()? != "--native-preparation-job" {
+        return None;
+    }
+    Some(match worker::run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("native preparation job failed: {error}");
+            println!("failed\t{}", hex(bounded_detail(&error).as_bytes()));
+            ExitCode::FAILURE
+        }
+    })
+}
+
+pub(super) fn original(
+    root: &Path,
+    digest: &[u8; 32],
+    target: CpuPreparationTarget,
+    compiler: &mut n::Compiler,
+    cancel: &AtomicBool,
+) -> Result<sources::Outcome, String> {
+    let source = n::Source::load_original(root, digest)?;
+    match compiler.archive_eligibility(&source) {
+        Ok(n::ArchiveEligibility::Typed) => return Ok(sources::Outcome::Typed),
+        Ok(n::ArchiveEligibility::Compute) => (),
+        Err(n::CompileFailure::Shader(error)) => {
+            return Ok(sources::Outcome::Unavailable(error.to_string()));
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    let spec = target.source_specialization();
+    if let Some(artifact) = compiler
+        .load_prepared(&source, &spec)
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(sources::Outcome::Compute(variants::product(
+            &source, &spec, artifact,
+        )));
+    }
+    let weight = source.code().len();
+    // The parent's analysis is not needed while a child owns its IR heap.
+    drop(source);
+    let reply = process::run(root, "original", &hex(digest), target, None, weight, cancel)?;
+    if let Some(detail) = reply.strip_prefix("unavailable\t") {
+        return Ok(sources::Outcome::Unavailable(decode(detail.trim())?));
+    }
+    let source = n::Source::load_original(root, digest)?;
+    product(compiler, &source, &spec, &reply).map(sources::Outcome::Compute)
+}
+
+pub(super) fn recipe(
+    root: &Path,
+    index: usize,
+    recipe: &native_shader::recipes::Recipe,
+    target: CpuPreparationTarget,
+    fault: Option<[u8; 32]>,
+    compiler: &mut n::Compiler,
+    cancel: &AtomicBool,
+) -> Result<ComputeVariant, String> {
+    let (source, spec) = variants::inputs(root, recipe, target, fault)?;
+    if let Some(artifact) = compiler
+        .load_prepared(&source, &spec)
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(variants::product(&source, &spec, artifact));
+    }
+    let weight = source.code().len();
+    drop(source);
+    let reply = process::run(
+        root,
+        "recipe",
+        &index.to_string(),
+        target,
+        fault,
+        weight,
+        cancel,
+    )?;
+    let (source, spec) = variants::inputs(root, recipe, target, fault)?;
+    product(compiler, &source, &spec, &reply)
+}
+
+fn product(
+    compiler: &mut n::Compiler,
+    source: &n::Source,
+    spec: &n::Specialization,
+    reply: &str,
+) -> Result<ComputeVariant, String> {
+    let expected = reply
+        .strip_prefix("compute\t")
+        .ok_or("invalid compiler job response")?
+        .trim();
+    let artifact = compiler
+        .load_prepared(source, spec)
+        .map_err(|e| e.to_string())?
+        .ok_or("compiler job returned without complete persisted artifact")?;
+    if hex(&artifact.fingerprint) != expected {
+        return Err("compiler job artifact fingerprint mismatch".into());
+    }
+    Ok(variants::product(source, spec, artifact))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn bounded_detail(text: &str) -> String {
+    let mut detail: String = text.chars().take(4096).collect();
+    if detail.len() < text.len() {
+        detail.push_str(" [diagnostic truncated; full stderr retained]");
+    }
+    detail
+}
+
+fn decode(text: &str) -> Result<String, String> {
+    String::from_utf8(decode_bytes(text)?).map_err(|e| e.to_string())
+}
+
+fn decode_bytes(text: &str) -> Result<Vec<u8>, String> {
+    if text.len() % 2 != 0 || !text.is_ascii() {
+        return Err("invalid compiler job diagnostic".into());
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}

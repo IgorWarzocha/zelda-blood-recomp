@@ -55,7 +55,10 @@ pub use cpu_calls::{cpu_operand_ranges, invoke_cpu};
 pub use present::{AfterPresent, BeforePresent, PresentOverlay, PresentTimings};
 pub use replay::phase_profile::first_displayed_present_time;
 pub use replay::{CapturedPreparation, ReplayProgress, prepare_captured_pipelines};
-pub use replay::{CpuPreparationReport, CpuPreparationTarget, prepare_native_cpu};
+pub use replay::{
+    CpuPreparationReport, CpuPreparationTarget, native_preparation_worker, prepare_native_cpu,
+    stream_native_cpu,
+};
 pub mod astc;
 pub mod texture_layout;
 

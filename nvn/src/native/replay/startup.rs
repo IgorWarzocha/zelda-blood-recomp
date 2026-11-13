@@ -113,7 +113,20 @@ impl Executor {
         }
         let mut screen = preparation::Screen::new(window, capture_only);
         screen.show(&mut gpu, "SHADER ARCHIVES", 0, 0)?;
-        prepare_sources(&mut |done, total| screen.show(&mut gpu, "SHADER ARCHIVES", done, total))?;
+        let native_fault_source = storage_fault::capture_source_from_env()?;
+        let mut remote = world_preparation::remote::Session::request(
+            &cache.join("native-source"),
+            gpu.native_capabilities(),
+            native_fault_source,
+            prepare_archives,
+        )?;
+        if let Some(remote) = remote.as_mut() {
+            remote.wait_inventory(|| screen.show(&mut gpu, "SERVER SHADER DISCOVERY", 0, 0))?;
+        } else {
+            prepare_sources(&mut |done, total| {
+                screen.show(&mut gpu, "SHADER ARCHIVES", done, total)
+            })?;
+        }
         let caps = gpu.compute_caps();
         eprintln!(
             "nvn: bounded physical storage loads {} (BDA + shaderInt64); subword/write/atomic operations use SSBOs",
@@ -186,7 +199,7 @@ impl Executor {
             native_compute_recipes: native_shader::recipes::Recipes::open(
                 &cache.join("native-source"),
             )?,
-            native_fault_source: storage_fault::capture_source_from_env()?,
+            native_fault_source,
             native_pipelines: Default::default(),
             native_products: Default::default(),
             native_scalar_bounds: Default::default(),
@@ -269,7 +282,7 @@ impl Executor {
         let preparation = (|| {
             executor.prepare_compute(prepared)?;
             if prepare_archives {
-                executor.prepare_archive_native(&cache.join("native-source"))?;
+                executor.prepare_archive_native(&cache.join("native-source"), remote)?;
             } else {
                 executor.prepare_known_native_compute(&cache.join("native-source"))?;
                 eprintln!(

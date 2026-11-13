@@ -13,11 +13,23 @@ pub(super) struct Sources {
 }
 
 pub(super) enum Event {
-    Variant(ComputeVariant),
+    Variant {
+        index: usize,
+        variant: ComputeVariant,
+    },
+    Typed {
+        index: usize,
+        source: [u8; 32],
+    },
+    Unavailable {
+        index: usize,
+        source: [u8; 32],
+        detail: String,
+    },
     Progress(super::super::preparation::SourceProgress),
 }
 
-enum Outcome {
+pub(super) enum Outcome {
     Compute(ComputeVariant),
     Typed,
     Unavailable(String),
@@ -81,12 +93,12 @@ pub(super) fn compile(
                     let (digest, result) = if let Some(recipe) = recipes.get(index) {
                         let begin = Instant::now();
                         eprintln!("nvn: known native compute begin worker={worker} recipe={index} source={:02x?}", recipe.identity);
-                        let result = variants::compile(root, recipe, target, fault_source, &mut compiler).map(Outcome::Compute);
+                        let result = isolated::recipe(root, index, recipe, target, fault_source, &mut compiler, cancel).map(Outcome::Compute);
                         eprintln!("nvn: known native compute end worker={worker} recipe={index} source={:02x?} success={} elapsed_ms={}", recipe.identity, result.is_ok(), begin.elapsed().as_millis());
                         (recipe.identity, result)
                     } else {
                         let digest = digests[index - recipes.len()];
-                        (digest, compile_one(root, &digest, target, &mut compiler))
+                        (digest, isolated::original(root, &digest, target, &mut compiler, cancel))
                     };
                     active.fetch_sub(1, Ordering::AcqRel);
                     jobs += 1;
@@ -121,15 +133,18 @@ pub(super) fn compile(
                     match result {
                         Ok(Outcome::Compute(variant)) => {
                             emitted += 1;
-                            consume(Event::Variant(variant))
+                            consume(Event::Variant { index, variant })
                         }
-                        Ok(Outcome::Typed) => { sources.typed += 1; Ok(()) }
+                        Ok(Outcome::Typed) => {
+                            sources.typed += 1;
+                            consume(Event::Typed { index, source: digest })
+                        }
                         Ok(Outcome::Unavailable(error)) => {
                             sources.unavailable += 1;
                             if sources.unavailable <= 8 {
                                 eprintln!("nvn: native archive compiler coverage missing digest={digest:02x?}: {error}; live use remains an explicit error");
                             }
-                            Ok(())
+                            consume(Event::Unavailable { index, source: digest, detail: error })
                         }
                         Err(error) => Err(Error::Unsupported(error)),
                     }.and_then(|()| {
@@ -195,7 +210,7 @@ pub(super) fn compile(
     })
 }
 
-fn compile_one(
+pub(super) fn compile_one_direct(
     root: &Path,
     digest: &[u8; 32],
     target: CpuPreparationTarget,
@@ -211,12 +226,7 @@ fn compile_one(
         }
         Err(error) => return Err(format!("native original eligibility: {error}")),
     }
-    let spec = n::Specialization {
-        dynamic_texture_offsets: target.dynamic_texture_offsets,
-        cooperative_matrix: target.cooperative_matrix,
-        subgroup_size: target.compute_subgroup_size,
-        ..Default::default()
-    };
+    let spec = target.source_specialization();
     match compiler.compile(&source, &spec) {
         Ok(artifact) => Ok(Outcome::Compute(ComputeVariant {
             source: source.identity(),

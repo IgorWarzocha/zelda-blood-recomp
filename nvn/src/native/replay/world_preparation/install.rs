@@ -24,6 +24,10 @@ impl vk::NativeComputeJob for Job {
     fn options(&self) -> vk::NativePipelineOptions {
         self.options.clone()
     }
+
+    fn artifact_fingerprint(&self) -> Option<[u8; 32]> {
+        Some(self.variant.artifact.fingerprint)
+    }
 }
 
 struct Pending {

@@ -5,11 +5,16 @@ use std::{collections::HashSet, path::Path};
 
 mod cpu;
 mod install;
+mod isolated;
+pub(super) mod remote;
 mod sources;
 mod target;
 mod variants;
+mod work;
+pub(super) use work::work_identity;
 
-pub use cpu::{CpuPreparationReport, prepare_native_cpu};
+pub use cpu::{CpuPreparationReport, prepare_native_cpu, stream_native_cpu};
+pub use isolated::native_preparation_worker;
 pub use target::CpuPreparationTarget;
 
 struct ComputeVariant {
@@ -19,17 +24,29 @@ struct ComputeVariant {
 }
 
 impl Executor {
-    pub(super) fn prepare_archive_native(&mut self, root: &Path) -> Result<(), Error> {
+    pub(super) fn prepare_archive_native(
+        &mut self,
+        root: &Path,
+        remote: Option<remote::Session>,
+    ) -> Result<(), Error> {
         let digests = archive_digests(root)?;
-        self.prepare_native_inputs(root, &digests)
+        self.prepare_native_inputs(root, &digests, remote)
     }
 
     pub(super) fn prepare_known_native_compute(&mut self, root: &Path) -> Result<(), Error> {
-        self.prepare_native_inputs(root, &[])
+        self.prepare_native_inputs(root, &[], None)
     }
 
-    fn prepare_native_inputs(&mut self, root: &Path, digests: &[[u8; 32]]) -> Result<(), Error> {
+    fn prepare_native_inputs(
+        &mut self,
+        root: &Path,
+        digests: &[[u8; 32]],
+        remote: Option<remote::Session>,
+    ) -> Result<(), Error> {
         let recipes = self.native_compute_recipes.take_pending();
+        if let Some(remote) = remote {
+            return remote.consume(self, root, digests, &recipes);
+        }
         let target = CpuPreparationTarget::from(self.gpu.native_capabilities());
         let compiler = self.native_compiler.fork_worker();
         let fault_source = self.native_fault_source;
@@ -42,7 +59,8 @@ impl Executor {
             fault_source,
             compiler,
             |event| match event {
-                sources::Event::Variant(variant) => driver.submit(self, variant),
+                sources::Event::Variant { variant, .. } => driver.submit(self, variant),
+                sources::Event::Typed { .. } | sources::Event::Unavailable { .. } => Ok(()),
                 sources::Event::Progress(snapshot) => {
                     driver.poll(self)?;
                     self.source_preparation_progress(snapshot)

@@ -1,0 +1,72 @@
+//! One actual cold compiler job, before host/SDL/Vulkan initialization.
+use super::*;
+
+pub(super) fn run() -> Result<(), String> {
+    let args: Vec<_> = std::env::args_os().skip(2).collect();
+    if args.len() != 7 {
+        return Err("invalid native preparation job arguments".into());
+    }
+    let root = Path::new(&args[0]);
+    let kind = args[1].to_str().ok_or("invalid job kind")?;
+    let token = args[2].to_str().ok_or("invalid job token")?;
+    let target = CpuPreparationTarget {
+        compute_subgroup_size: args[3]
+            .to_str()
+            .ok_or("invalid subgroup")?
+            .parse()
+            .map_err(|_| "invalid subgroup")?,
+        dynamic_texture_offsets: args[4].to_str() == Some("1"),
+        cooperative_matrix: args[5].to_str() == Some("1"),
+    };
+    if !target.compute_subgroup_size.is_power_of_two()
+        || target.compute_subgroup_size > 128
+        || !["0", "1"].contains(&args[4].to_str().unwrap_or(""))
+        || !["0", "1"].contains(&args[5].to_str().unwrap_or(""))
+    {
+        return Err("invalid native compiler target".into());
+    }
+    let fault = args[6].to_str().ok_or("invalid fault selector")?;
+    let fault = if fault == "-" {
+        None
+    } else {
+        Some(digest(fault)?)
+    };
+    let mut owner = n::Compiler::default();
+    owner.set_directory(root);
+    let mut compiler = owner.fork_worker();
+    match kind {
+        "original" => {
+            match sources::compile_one_direct(root, &digest(token)?, target, &mut compiler)? {
+                sources::Outcome::Compute(variant) => {
+                    println!("compute\t{}", hex(&variant.artifact.fingerprint))
+                }
+                sources::Outcome::Unavailable(detail) => {
+                    println!("unavailable\t{}", hex(bounded_detail(&detail).as_bytes()))
+                }
+                sources::Outcome::Typed => {
+                    return Err("compute job became a typed-only source".into());
+                }
+            }
+        }
+        "recipe" => {
+            let index = token
+                .parse::<usize>()
+                .map_err(|_| "invalid native recipe index")?;
+            let recipes = native_shader::recipes::Recipes::open(root)
+                .map_err(|e| format!("{e:?}"))?
+                .take_pending();
+            let recipe = recipes.get(index).ok_or("native recipe index missing")?;
+            let variant = variants::compile(root, recipe, target, fault, &mut compiler)?;
+            println!("compute\t{}", hex(&variant.artifact.fingerprint));
+        }
+        _ => return Err("unknown native preparation job kind".into()),
+    }
+    Ok(())
+}
+
+fn digest(text: &str) -> Result<[u8; 32], String> {
+    let bytes = decode_bytes(text)?;
+    bytes
+        .try_into()
+        .map_err(|_| "native preparation identity width".into())
+}

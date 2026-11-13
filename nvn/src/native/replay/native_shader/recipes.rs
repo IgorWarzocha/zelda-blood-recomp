@@ -17,6 +17,12 @@ pub(in crate::native::replay) struct Recipe {
     pub spec: n::Specialization,
 }
 
+impl Recipe {
+    pub(in crate::native::replay) fn payload(&self) -> Result<Vec<u8>, Error> {
+        codec::encode(self.identity, &self.spec)
+    }
+}
+
 pub(in crate::native::replay) struct Recipes {
     directory: PathBuf,
     known: HashSet<Vec<u8>>,

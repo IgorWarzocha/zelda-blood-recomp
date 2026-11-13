@@ -7,6 +7,17 @@ pub struct CpuPreparationTarget {
     pub compute_subgroup_size: u32,
 }
 
+impl CpuPreparationTarget {
+    pub(super) fn source_specialization(self) -> shader::native::Specialization {
+        shader::native::Specialization {
+            dynamic_texture_offsets: self.dynamic_texture_offsets,
+            cooperative_matrix: self.cooperative_matrix,
+            subgroup_size: self.compute_subgroup_size,
+            ..Default::default()
+        }
+    }
+}
+
 impl From<vk::NativeCapabilities> for CpuPreparationTarget {
     fn from(caps: vk::NativeCapabilities) -> Self {
         let subgroup32 = caps

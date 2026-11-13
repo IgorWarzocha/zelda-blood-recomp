@@ -1,6 +1,8 @@
 //! Headless consumer of the normal CPU workers and immutable artifact store.
 use super::*;
 use std::{io::Write, time::Instant};
+mod stream;
+pub use stream::stream_native_cpu;
 
 #[derive(Debug)]
 pub struct CpuPreparationReport {
@@ -39,7 +41,7 @@ pub fn prepare_native_cpu(
         fault_source,
         compiler.fork_worker(),
         |event| {
-            if let sources::Event::Variant(variant) = event {
+            if let sources::Event::Variant { variant, .. } = event {
                 writeln!(
                     receipts,
                     "artifact\t{}\t{}\t{}",
