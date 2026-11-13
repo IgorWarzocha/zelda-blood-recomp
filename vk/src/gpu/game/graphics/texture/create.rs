@@ -154,25 +154,15 @@ impl GameRenderer {
         {
             usage |= vk::ImageUsageFlags::ATTACHMENT_FEEDBACK_LOOP_EXT;
         }
-        let supported = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_image_format_properties(
-                    self.adapter.physical,
-                    spec.format,
-                    spec.kind,
-                    vk::ImageTiling::OPTIMAL,
-                    usage,
-                    flags,
-                )
-        }
-        .map_err(|error| {
-            texture_failure(id, spec, "get_physical_device_image_format_properties", &[]);
-            eprintln!(
-                "vk.texture_failure result={error:?} effective_usage={usage:?} flags={flags:?}"
-            );
-            Error::Unsupported
-        })?;
+        let (supported, raw_color) = self.image_format_limits(spec, flags, usage).map_err(
+            |error| {
+                texture_failure(id, spec, "get_physical_device_image_format_properties", &[]);
+                eprintln!(
+                    "vk.texture_failure result={error:?} effective_usage={usage:?} flags={flags:?}"
+                );
+                Error::Unsupported
+            },
+        )?;
         if !supported.sample_counts.contains(samples)
             || e.width > supported.max_extent.width
             || e.height > supported.max_extent.height
@@ -197,7 +187,7 @@ impl GameRenderer {
         if !formats.contains(&spec.format) {
             formats.push(spec.format);
         }
-        let pool_key = pool::Key {
+        let mut pool_key = pool::Key {
             format: spec.format,
             extent: (e.width, e.height, e.depth),
             levels: spec.levels,
@@ -236,7 +226,27 @@ impl GameRenderer {
             info = info.push_next(&mut list);
         }
         let device = &self.logical.device;
-        let handle = unsafe { device.create_image(&info, None) }.map_err(|error| {
+        let mut created = unsafe { device.create_image(&info, None) };
+        if matches!(created, Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED)) && raw_color {
+            usage &= !vk::ImageUsageFlags::COLOR_ATTACHMENT;
+            pool_key.usage = usage;
+            info.usage = usage;
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| eprintln!("vk: BC colour attachment image unsupported; retaining sampled image, attachment use remains unsupported"));
+            let pooled = self
+                .lifetime
+                .image_pool
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .acquire(&pool_key);
+            if let Some(mut image) = pooled {
+                image.initialized.fill(vk::ImageAspectFlags::empty());
+                image.generation = 0;
+                return self.install_texture(id, spec, image);
+            }
+            created = unsafe { device.create_image(&info, None) };
+        }
+        let handle = created.map_err(|error| {
             texture_failure(id, spec, "create_image", &[]);
             eprintln!(
                 "vk.texture_failure result={error:?} effective_usage={usage:?} flags={flags:?}"

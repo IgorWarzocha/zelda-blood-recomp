@@ -1,5 +1,6 @@
 mod copy;
 mod create;
+mod format_support;
 mod lifetime;
 pub(in crate::gpu::game) mod pool;
 pub(super) mod sampler;
