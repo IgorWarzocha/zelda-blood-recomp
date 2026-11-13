@@ -56,6 +56,11 @@ pub fn first_displayed_present_time() -> Option<Instant> {
     CAPTURE.get()?.first_present.get().copied()
 }
 
+pub(in crate::native) fn event_diagnostic_elapsed() -> Option<Duration> {
+    let capture = CAPTURE.get().filter(|capture| capture.active())?;
+    capture.elapsed()
+}
+
 impl Capture {
     fn elapsed(&self) -> Option<Duration> {
         Some(if self.after_present {

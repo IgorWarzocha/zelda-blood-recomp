@@ -1,6 +1,7 @@
 //! Issued tickets are distinct from physical completion and recording retirement.
 mod completion;
 mod epochs;
+mod event_diagnostics;
 mod prepare;
 mod pump;
 mod shutdown;
@@ -67,6 +68,7 @@ pub(super) struct Scheduler {
     recording_packet_epoch: Option<u64>,
     submitted: VecDeque<completion::SubmittedReplay>,
     submitted_bytes: u64,
+    event_diagnostics: Mutex<event_diagnostics::State>,
     completion_in_flight: Option<ReplayEpoch>,
     completion_present: bool,
     writers: std::sync::Arc<writers::Coordinator>,

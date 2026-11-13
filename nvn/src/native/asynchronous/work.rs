@@ -334,6 +334,7 @@ impl Runtime {
             &events,
             present_window,
         )?;
+        self.observe_submitted_events(queue, &job, epoch, token, &events);
         let source_ticket = job.ticket;
         let job = if complete {
             Some(job)

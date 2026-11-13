@@ -77,6 +77,17 @@ impl Executor {
         let Some(pending) = self.pending.get(&queue) else {
             return Ok(true);
         };
+        if let Some(Body::WaitEvent(wait)) = pending.commands.get(pending.cursor) {
+            runtime.observe_pending_event(
+                queue,
+                pending.cursor,
+                &pending.commands,
+                *wait,
+                self.queues
+                    .get(&queue)
+                    .and_then(|state| state.release_epoch),
+            );
+        }
         if let Some(epoch) = pending.blocked {
             if !runtime.canonical_epoch_done(epoch)? {
                 return Ok(false);

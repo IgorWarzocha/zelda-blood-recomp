@@ -1,6 +1,20 @@
 //! Canonical GPU destinations and their exact dependency/admission boundaries.
 use super::*;
 
+fn aliases_overlap(a: &Span, b: &Span) -> bool {
+    (a.serial == b.serial
+        && overlaps(
+            (a.offset, a.offset.saturating_add(a.size)),
+            (b.offset, b.offset.saturating_add(b.size)),
+        ))
+        || a.cpu_address.zip(b.cpu_address).is_some_and(|(a0, b0)| {
+            overlaps(
+                (a0, a0.saturating_add(a.size)),
+                (b0, b0.saturating_add(b.size)),
+            )
+        })
+}
+
 impl Runtime {
     pub(in crate::native) fn record_counter_producer(&self, address: u64) -> Result<(), Error> {
         let spans = self.gpu_spans(address, 16)?;
@@ -31,25 +45,40 @@ impl Runtime {
         let writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;
         for (epoch, producers) in writers.counter_producers.iter().rev() {
-            if spans.iter().any(|a| {
-                producers.iter().any(|b| {
-                    (a.serial == b.serial
-                        && overlaps(
-                            (a.offset, a.offset.saturating_add(a.size)),
-                            (b.offset, b.offset.saturating_add(b.size)),
-                        ))
-                        || a.cpu_address.zip(b.cpu_address).is_some_and(|(a0, b0)| {
-                            overlaps(
-                                (a0, a0.saturating_add(a.size)),
-                                (b0, b0.saturating_add(b.size)),
-                            )
-                        })
-                })
-            }) {
+            if spans
+                .iter()
+                .any(|a| producers.iter().any(|b| aliases_overlap(a, b)))
+            {
                 return Ok(Some(*epoch));
             }
         }
         Ok(None)
+    }
+
+    pub(in crate::native::asynchronous) fn pending_counter_diagnostic(
+        &self,
+        spans: &[Span],
+    ) -> Result<(usize, Vec<(ReplayEpoch, usize, Vec<Span>)>), Error> {
+        let writers = self.asynchronous.writers.lock()?;
+        let mut count = 0;
+        let mut receipts = Vec::new();
+        for (epoch, producers) in writers.counter_producers.iter().rev() {
+            if !spans
+                .iter()
+                .any(|a| producers.iter().any(|b| aliases_overlap(a, b)))
+            {
+                continue;
+            }
+            count += 1;
+            if receipts.len() < 4 {
+                receipts.push((
+                    *epoch,
+                    producers.len(),
+                    producers.iter().take(4).copied().collect(),
+                ));
+            }
+        }
+        Ok((count, receipts))
     }
 
     pub(in crate::native) fn counter_address_dependency(
