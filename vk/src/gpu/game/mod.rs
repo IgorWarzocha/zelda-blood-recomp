@@ -335,6 +335,7 @@ impl GameRenderer {
             return Err(Error::Phase);
         }
         let buffer = self.buffers.remove(&id).ok_or(Error::Missing)?;
+        super::buffer::address_ledger::state(buffer.identity, "retirement-requested");
         self.dependencies
             .forget(dependencies::Resource::Buffer(buffer.buffer));
         let kind = if buffer.is_snapshot() {

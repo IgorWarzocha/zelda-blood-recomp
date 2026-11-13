@@ -68,11 +68,21 @@ impl Buffer {
                 last_bind: 0,
             }),
             accounting: accounting::Allocation::new(accounting::Role::Sparse, 0),
-        })
+        }
+        .track_address(device, usage))
     }
 }
 
 impl Pages {
+    pub(in crate::gpu) fn address_ranges(&self) -> Vec<(u64, u64, u64)> {
+        use ash::vk::Handle;
+        self.allocations
+            .iter()
+            .take(4096)
+            .map(|(&page, &(memory, bytes))| (page * self.chunk, bytes, memory.as_raw()))
+            .collect()
+    }
+
     pub(in crate::gpu) fn physical_bytes(&self) -> u64 {
         self.physical
     }

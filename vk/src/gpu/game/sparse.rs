@@ -196,6 +196,7 @@ impl GameRenderer {
                 .fetch_add(1, Ordering::Relaxed)
                 + 1;
             drop(state);
+            super::super::buffer::address_ledger::refresh(buffer, Some(id), "sparse-bind-accepted");
             if number.is_power_of_two() {
                 let statistics = &self.lifetime.sparse_statistics;
                 let dense_active: u64 = self

@@ -429,6 +429,7 @@ impl GameRenderer {
         if address == 0 {
             return Err(Error::Memory);
         }
+        super::super::buffer::address_ledger::refresh(buffer, Some(id), "address-exposed");
         address.checked_add(offset).ok_or(Error::Memory)
     }
 }

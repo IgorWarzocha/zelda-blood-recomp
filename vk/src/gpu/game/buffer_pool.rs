@@ -108,6 +108,14 @@ impl DeviceLifetime {
     /// Only call at the existing deferred-release boundary, or after the final
     /// readback Storage Arc dies. A submitted token alone is not sufficient.
     pub(super) fn recycle_buffer(&self, kind: Kind, buffer: Buffer) {
+        super::super::buffer::address_ledger::state(
+            buffer.identity,
+            if buffer.is_sparse() {
+                "main-use-completed-await-sparse-bind"
+            } else {
+                "physically-completed-recycle"
+            },
+        );
         if buffer.is_sparse() {
             self.retire_sparse(buffer);
             return;
@@ -204,6 +212,7 @@ impl GameRenderer {
             }
         };
         buffer.size = size;
+        super::super::buffer::address_ledger::refresh(&buffer, None, "active");
         Ok(buffer)
     }
 

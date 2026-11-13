@@ -64,6 +64,7 @@ impl Buffer {
             imported: None,
             sparse: None,
             accounting: accounting::Allocation::new(accounting::Role::Snapshot, 0),
-        })
+        }
+        .track_address(device, usage))
     }
 }

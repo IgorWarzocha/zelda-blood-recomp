@@ -247,6 +247,14 @@ impl GameRenderer {
     pub(super) fn note_buffer_uses(&mut self, buffers: impl IntoIterator<Item = u64>) {
         if let Some(batch) = self.submissions.recording.as_mut() {
             for id in buffers {
+                if let Some(buffer) = self.buffers.get(&id) {
+                    super::super::buffer::address_ledger::used(
+                        buffer,
+                        id,
+                        self.lifetime.owner,
+                        batch.generation,
+                    );
+                }
                 batch.buffers.insert(id);
                 if let Some(source) = self.buffer_publications.get(&id) {
                     if let Some(buffer) = self.buffers.get(&id) {
@@ -445,6 +453,10 @@ impl GameRenderer {
             self.submissions.free_commands.push(slot.command);
         }
         self.submissions.completed = value.min(self.submissions.accepted);
+        super::super::buffer::address_ledger::completed(
+            self.lifetime.owner,
+            self.submissions.completed,
+        );
         while self
             .submissions
             .releases

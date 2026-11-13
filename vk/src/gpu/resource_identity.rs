@@ -5,6 +5,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub(super) struct Identity(u64);
 
 impl Identity {
+    pub(super) fn value(self) -> u64 {
+        self.0
+    }
+
     pub(super) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(

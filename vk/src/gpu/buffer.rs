@@ -5,6 +5,7 @@ use ash::vk;
 use super::memory;
 use crate::error::Error;
 pub(super) mod accounting;
+pub(super) mod address_ledger;
 mod mapping;
 pub(super) mod snapshot_arena;
 mod snapshot_slice;
@@ -189,7 +190,8 @@ impl Buffer {
                 accounting::role(usage, flags),
                 requirements.size,
             ),
-        })
+        }
+        .track_address(device, usage))
     }
 
     pub(super) fn import_host(
@@ -302,7 +304,8 @@ impl Buffer {
             imported: Some(range),
             sparse: None,
             accounting: accounting::Allocation::new(accounting::Role::Imported, size),
-        })
+        }
+        .track_address(device, usage))
     }
 
     pub(super) fn is_imported(&self) -> bool {
@@ -318,6 +321,7 @@ impl Buffer {
     }
 
     pub(super) fn destroy(mut self, device: &ash::Device) {
+        address_ledger::state(self.identity, "destroyed");
         if self.shared_snapshot.is_some() {
             unsafe {
                 device.destroy_buffer(self.buffer, None);

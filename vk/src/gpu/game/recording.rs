@@ -271,6 +271,11 @@ impl GameRenderer {
         }
         let batch = self.submissions.recording.take().ok_or(Error::Phase)?;
         let submitted = self.accept_submission(value);
+        super::super::buffer::address_ledger::submitted(
+            self.lifetime.owner,
+            batch.generation,
+            value,
+        );
         let result = SubmittedBatch {
             submitted,
             last: recorded,
