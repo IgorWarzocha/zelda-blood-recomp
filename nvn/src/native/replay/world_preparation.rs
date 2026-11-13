@@ -11,7 +11,7 @@ mod sources;
 mod target;
 mod variants;
 mod work;
-pub(super) use work::work_identity;
+use work::work_identity;
 
 pub use cpu::{CpuPreparationReport, prepare_native_cpu, stream_native_cpu};
 pub use isolated::native_preparation_worker;
