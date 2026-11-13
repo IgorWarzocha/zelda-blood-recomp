@@ -261,9 +261,11 @@ class Session:
             self.stop.wait(0.05)
 
     def _header(self, event, request, inventory=None):
-        keys = ("version", "compiler", "work", "sources", "recipes")
+        keys = ("version", "compiler", "work", "sources", "recipes", "optimize")
         if event.get("version") != 1 or event.get("compiler") != request["compiler"]:
             raise ValueError("producer version/compiler mismatch")
+        if type(event.get("optimize")) is not int or event["optimize"] != int(request["optimize"]):
+            raise ValueError("producer optimization mode differs from execution request")
         if not isinstance(event.get("work"), str) or not HEX.fullmatch(event["work"]):
             raise ValueError("invalid producer work identity")
         for key in ("sources", "recipes"):
@@ -297,7 +299,8 @@ class Session:
                     raise ValueError("oversize producer event")
 
     def _stream(self, request):
-        command = remote_command([self.remote + "/prepare-shaders", "--stream", self.remote + "/request.tsv",
+        command = remote_command(["env", "ZELDA_NATIVE_SPIRV_OPTIMIZE=" + request["optimize"],
+                                  self.remote + "/prepare-shaders", "--stream", self.remote + "/request.tsv",
                                   self.remote_romfs,
                                   self.remote_cache])
         inventory = None
