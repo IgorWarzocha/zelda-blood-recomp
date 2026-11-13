@@ -40,6 +40,10 @@ impl SourceInventory {
     fn load_path(path: &Path) -> Result<Self, Error> {
         let data =
             fs::read(&path).map_err(|err| Error(format!("read {}: {err}", path.display())))?;
+        Self::decode(&data)
+    }
+
+    pub(super) fn decode(data: &[u8]) -> Result<Self, Error> {
         if data.len() < 44 || data.get(..8) != Some(MAGIC) {
             return Err(Error("static inventory header".into()));
         }
@@ -112,14 +116,13 @@ impl SourceInventory {
     }
 
     fn save_path(&self, path: &Path) -> Result<(), Error> {
-        let directory = path
-            .parent()
-            .ok_or_else(|| Error("inventory parent".into()))?;
-        fs::create_dir_all(&directory)
-            .map_err(|err| Error(format!("create static inventory: {err}")))?;
+        ampere::provenance::atomic(path, &Self::encode(&self.programs)).map_err(Error)
+    }
+
+    pub(super) fn encode(programs: &[SourceProgram]) -> Vec<u8> {
         let mut data = MAGIC.to_vec();
-        data.extend_from_slice(&(self.programs.len() as u32).to_le_bytes());
-        for program in &self.programs {
+        data.extend_from_slice(&(programs.len() as u32).to_le_bytes());
+        for program in programs {
             data.extend_from_slice(&(program.name.len() as u32).to_le_bytes());
             data.extend_from_slice(program.name.as_bytes());
             data.extend_from_slice(&(program.stages.len() as u32).to_le_bytes());
@@ -130,9 +133,6 @@ impl SourceInventory {
         }
         let checksum = crate::sha256::sha256(&data);
         data.extend_from_slice(&checksum);
-        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-        fs::write(&tmp, data)
-            .and_then(|_| fs::rename(&tmp, &path))
-            .map_err(|err| Error(format!("persist {}: {err}", path.display())))
+        data
     }
 }

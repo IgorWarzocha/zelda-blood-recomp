@@ -62,7 +62,7 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn original_path(root: &Path, source: &[u8; 32]) -> std::path::PathBuf {
+pub(crate) fn original_path(root: &Path, source: &[u8; 32]) -> std::path::PathBuf {
     root.join("originals")
         .join(format!("{}.source", crate::identity::hex_encode(source)))
 }

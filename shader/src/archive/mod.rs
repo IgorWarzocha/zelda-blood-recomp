@@ -10,6 +10,7 @@ mod bnsh;
 mod container;
 mod inventory;
 mod lowering;
+mod receipt;
 pub use inventory::{SourceInventory, SourceProgram, SourceStage};
 
 use std::collections::{HashMap, HashSet};
@@ -42,6 +43,7 @@ pub struct Discovery {
     started: Instant,
     root: PathBuf,
     inventory: SourceInventory,
+    archive_cache: Option<receipt::Cache>,
 }
 
 impl Discovery {
@@ -55,6 +57,7 @@ impl Discovery {
             started: Instant::now(),
             root: native_source_directory.to_path_buf(),
             inventory: SourceInventory::default(),
+            archive_cache: None,
         }
     }
 
@@ -69,6 +72,7 @@ impl Discovery {
             started: Instant::now(),
             root: native_source_directory.to_path_buf(),
             inventory: SourceInventory::default(),
+            archive_cache: Some(receipt::Cache::default()),
         }
     }
 
@@ -82,6 +86,9 @@ impl Discovery {
             }
         }
         eprintln!("shader: discovery dictionaries={}", self.dictionaries.len());
+        if let Some(cache) = &mut self.archive_cache {
+            cache.dictionary(bytes);
+        }
         Ok(())
     }
 
@@ -97,7 +104,7 @@ impl Discovery {
         bytes: &[u8],
         pulse: &mut dyn FnMut() -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let result = self.scan(name, bytes, 0, pulse);
+        let result = self.ingest_archive(name, bytes, pulse);
         if let Err(err) = result {
             return Err(Error(format!("{name}: {}", err.0)));
         }
@@ -132,6 +139,9 @@ impl Discovery {
             self.inventory.save(&self.root)?;
         } else {
             self.inventory.save_native(&self.root)?;
+        }
+        if let Some(cache) = &self.archive_cache {
+            cache.report();
         }
         eprintln!(
             "shader: static sources prepared archives={} programs={} unique_stages={} compute={} graphics={} elapsed_ms={}; runtime specialization still requires {RUNTIME_SPECIALIZATION}",
