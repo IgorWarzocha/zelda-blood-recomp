@@ -22,15 +22,22 @@ pub(super) fn run<J: NativeComputeJob>(
     if let Some(recipe) = job.graphics() {
         return graphics_compile(recipe, job.options()).map(Compiled::Graphics);
     }
-    let shard = job
-        .artifact_fingerprint()
-        .map(|key| logical.pipeline_cache.artifact(&logical.device, &key))
-        .transpose()?;
-    let cache = shard
-        .as_ref()
-        .map_or(&logical.pipeline_cache, |shard| shard.cache());
-    let result = create_program(logical, cache, job.spirv(), job.bindings(), job.options())
-        .map(Compiled::Compute);
+    let shard = if let Some(key) = job.artifact_fingerprint() {
+        logical.pipeline_cache.artifact(&logical.device, &key)?
+    } else {
+        logical.pipeline_cache.shader_artifact(
+            &logical.device,
+            [(ash::vk::ShaderStageFlags::COMPUTE, job.spirv())],
+        )?
+    };
+    let result = create_program(
+        logical,
+        shard.cache(),
+        job.spirv(),
+        job.bindings(),
+        job.options(),
+    )
+    .map(Compiled::Compute);
     // Save/destroy this one cache only after native creation returned. The
     // resulting Program owns the executable independently of its cache.
     drop(shard);

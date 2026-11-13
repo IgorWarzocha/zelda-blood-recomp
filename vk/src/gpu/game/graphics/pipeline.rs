@@ -1,5 +1,6 @@
 mod create;
 mod features;
+mod installation;
 mod libraries;
 mod validate;
 use super::{super::GameRenderer, DescriptorBinding, GraphicsPipeline};
@@ -59,89 +60,6 @@ pub(super) fn supported_descriptor(kind: vk::DescriptorType) -> bool {
             | vk::DescriptorType::STORAGE_TEXEL_BUFFER
     )
 }
-impl GameRenderer {
-    pub(in crate::gpu::game) fn install_graphics_native_inner(
-        &mut self,
-        id: u64,
-        spec: &GraphicsPipeline<'_>,
-        options: super::super::native::NativePipelineOptions,
-    ) -> Result<(), Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
-        if self.graphics.pipelines.contains_key(&id) {
-            return Err(Error::Phase);
-        }
-        let _permit = if options.cache_only {
-            None
-        } else {
-            let words = spec
-                .stages
-                .iter()
-                .fold(0usize, |sum, stage| sum.saturating_add(stage.spirv.len()));
-            Some(
-                platform::memory::CompilationPermit::try_acquire_driver(words).map_err(
-                    |error| {
-                        eprintln!("vk: live graphics admission failed id={id}: {error}");
-                        Error::Memory
-                    },
-                )?,
-            )
-        };
-        let pipeline = self.compiler().build_graphics_native(
-            spec,
-            &self.logical.pipeline_cache,
-            Some(id),
-            options,
-        )?;
-        self.graphics.pipelines.insert(id, pipeline);
-        Ok(())
-    }
-
-    pub fn install_graphics(&mut self, id: u64, spec: &GraphicsPipeline<'_>) -> Result<(), Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
-        if self.graphics.pipelines.contains_key(&id) {
-            return Err(Error::Phase);
-        }
-        let pipeline = self
-            .compiler()
-            .build_graphics(spec, &self.logical.pipeline_cache, Some(id))
-            .map_err(|error| {
-                eprintln!("vk.pipeline_failure install_id={id} error={error:?}");
-                error
-            })?;
-        self.graphics.pipelines.insert(id, pipeline);
-        Ok(())
-    }
-
-    pub(super) fn compiler(&self) -> GraphicsCompiler {
-        GraphicsCompiler {
-            loaded: self.loaded.clone(),
-            logical: self.logical.clone(),
-            physical: self.adapter.physical,
-            lifetime: self.lifetime.clone(),
-        }
-    }
-
-    pub(super) fn build_overlay_pipeline(
-        &self,
-        spec: &GraphicsPipeline<'_>,
-    ) -> Result<Pipeline, Error> {
-        let cache = self.logical.pipeline_cache.utility(&self.logical.device);
-        self.compiler().build_graphics(spec, cache, None)
-    }
-    pub fn destroy_graphics(&mut self, id: u64) -> Result<(), Error> {
-        if self.is_faulted() {
-            return Err(Error::Device);
-        }
-        let pipeline = self.graphics.pipelines.remove(&id).ok_or(Error::Missing)?;
-        self.defer_release(move |device| pipeline.destroy(device));
-        Ok(())
-    }
-}
-
 /// Immutable device/compiler ownership, with no queue or renderer maps shared
 /// across compiler threads. All installed objects remain owned by GameRenderer.
 pub(super) struct GraphicsCompiler {
@@ -186,6 +104,15 @@ impl GraphicsCompiler {
         id: Option<u64>,
         native: Option<super::super::native::NativePipelineOptions>,
     ) -> Result<Pipeline, Error> {
+        let shard = id
+            .map(|_| {
+                cache.shader_artifact(
+                    &self.logical.device,
+                    spec.stages.iter().map(|stage| (stage.stage, stage.spirv)),
+                )
+            })
+            .transpose()?;
+        let cache = shard.as_ref().map_or(cache, |shard| shard.cache());
         let capture = id.and_then(|id| {
             self.logical
                 .pipeline_capture

@@ -133,13 +133,12 @@ impl GameRenderer {
                 )?,
             )
         };
-        let program = create_program(
-            &self.logical,
-            &self.logical.pipeline_cache,
-            words,
-            bindings,
-            options,
+        let shard = self.logical.pipeline_cache.shader_artifact(
+            &self.logical.device,
+            [(vk::ShaderStageFlags::COMPUTE, words)],
         )?;
+        let program = create_program(&self.logical, shard.cache(), words, bindings, options)?;
+        drop(shard);
         self.programs.insert(id, program);
         Ok(())
     }

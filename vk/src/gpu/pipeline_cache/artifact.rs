@@ -6,9 +6,32 @@ pub(in crate::gpu) struct ArtifactCache<'a> {
     cache: PipelineCache,
     device: &'a ash::Device,
     path: Option<std::path::PathBuf>,
+    seeded_bytes: usize,
 }
 
 impl PipelineCache {
+    /// A bucket for driver data, never an executable identity. Vulkan checks
+    /// the complete create info even when different states share this cache.
+    pub(in crate::gpu) fn shader_artifact<'a, 's>(
+        &self,
+        device: &'a ash::Device,
+        stages: impl IntoIterator<Item = (vk::ShaderStageFlags, &'s [u32])>,
+    ) -> Result<ArtifactCache<'a>, crate::Error> {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        let mut words = 0u64;
+        for (stage, spirv) in stages {
+            stage.hash(&mut hash);
+            spirv.hash(&mut hash);
+            words = words.saturating_add(spirv.len() as u64);
+        }
+        let mut key = [0; 32];
+        key[..8].copy_from_slice(b"shader01");
+        key[8..16].copy_from_slice(&hash.finish().to_le_bytes());
+        key[16..24].copy_from_slice(&words.to_le_bytes());
+        self.artifact(device, &key)
+    }
+
     pub(in crate::gpu) fn artifact<'a>(
         &self,
         device: &'a ash::Device,
@@ -28,6 +51,7 @@ impl PipelineCache {
                 }
             });
         let initial = source.as_ref().map(mapped::Source::payload).unwrap_or(&[]);
+        let seeded_bytes = initial.len();
         let handle = unsafe {
             device.create_pipeline_cache(
                 &vk::PipelineCacheCreateInfo::default().initial_data(initial),
@@ -52,6 +76,7 @@ impl PipelineCache {
             },
             device,
             path,
+            seeded_bytes,
         })
     }
 }
@@ -66,19 +91,33 @@ impl Drop for ArtifactCache<'_> {
     fn drop(&mut self) {
         // Every create has returned. No live-cache merge or global stop-the-
         // world snapshot is needed; only this job can mutate its cache.
+        let mut saved_bytes = None;
         if let Some(path) = self.path.as_ref() {
             let state = self.cache.state.read().unwrap_or_else(|e| e.into_inner());
             if state.generation.load(Ordering::Relaxed) != 0 {
                 let result = mapped::Snapshot::capture(self.device, state.handle, path)
                     .and_then(mapped::Snapshot::persist);
-                if let Err(error) = result {
-                    eprintln!(
+                match result {
+                    Ok(bytes) => saved_bytes = Some(bytes),
+                    Err(error) => eprintln!(
                         "vk.pipeline_cache artifact save failed path={} error={error}; installed pipeline retained, previous complete cache unchanged",
                         path.display()
-                    );
+                    ),
                 }
             }
         }
+        static RETIRED: AtomicU64 = AtomicU64::new(0);
+        let count = RETIRED.fetch_add(1, Ordering::Relaxed) + 1;
+        let sample = count <= 8 || count.is_power_of_two();
+        let before = sample.then(platform::memory::memory_pressure).flatten();
         self.cache.destroy(self.device);
+        if sample {
+            eprintln!(
+                "vk.pipeline_cache artifact_retired jobs={count} seeded_bytes={} saved_bytes={saved_bytes:?} rss_before={:?} rss_after={:?}; driver cache destroyed, executable lifetime independent",
+                self.seeded_bytes,
+                before.and_then(|p| p.rss_bytes),
+                platform::memory::memory_pressure().and_then(|p| p.rss_bytes),
+            );
+        }
     }
 }
