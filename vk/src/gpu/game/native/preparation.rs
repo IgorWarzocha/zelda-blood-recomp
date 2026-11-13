@@ -1,4 +1,5 @@
 //! Owned streaming driver work. Only the renderer owner installs ready programs.
+mod compilation;
 mod queue;
 
 use super::{GameRenderer, NativePipelineOptions, compute::create_program, graphics};
@@ -21,6 +22,9 @@ pub trait NativeComputeJob: Send + 'static {
     fn spirv(&self) -> &[u32];
     fn bindings(&self) -> &[graphics::DescriptorBinding];
     fn options(&self) -> NativePipelineOptions;
+    fn artifact_fingerprint(&self) -> Option<[u8; 32]> {
+        None
+    }
     fn graphics(&self) -> Option<&graphics::GraphicsPipelinePreparation> {
         None
     }
@@ -131,12 +135,7 @@ impl GameRenderer {
                         let item = Instant::now();
                         let logical = &lifetime.logical;
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            if let Some(recipe) = work.job.graphics() {
-                                graphics_compile(recipe, work.job.options()).map(Compiled::Graphics)
-                            } else {
-                                create_program(logical, &logical.pipeline_cache, work.job.spirv(),
-                                    work.job.bindings(), work.job.options()).map(Compiled::Compute)
-                            }
+                            compilation::run(logical, &work.job, queue.cancellation(), &graphics_compile)
                         })).unwrap_or(Err(Error::CompilerPanic));
                         if let Err(error) = &result {
                             if !work.job.options().cache_only || !error.optional_pipeline_rejection() { queue.fail(*error); }

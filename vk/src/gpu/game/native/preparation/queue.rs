@@ -1,5 +1,8 @@
 use super::NativeComputeJob;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{
+    Arc, Condvar, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub(super) struct Work<J> {
     pub id: u64,
@@ -21,6 +24,7 @@ pub(super) struct Queue<J> {
     state: Mutex<State<J>>,
     changed: Condvar,
     capacity: usize,
+    cancellation: AtomicBool,
 }
 
 pub(super) struct Permit<J> {
@@ -72,6 +76,7 @@ impl<J: NativeComputeJob> Queue<J> {
             }),
             changed: Condvar::new(),
             capacity,
+            cancellation: AtomicBool::new(false),
         }
     }
 
@@ -140,6 +145,7 @@ impl<J: NativeComputeJob> Queue<J> {
     }
 
     pub fn cancel(&self) {
+        self.cancellation.store(true, Ordering::Release);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.cancelled = true;
         state.pending.clear();
@@ -147,10 +153,15 @@ impl<J: NativeComputeJob> Queue<J> {
     }
 
     pub fn fail(&self, error: crate::Error) {
+        self.cancellation.store(true, Ordering::Release);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.failure.get_or_insert(error);
         state.cancelled = true;
         state.pending.clear();
         self.changed.notify_all();
+    }
+
+    pub(super) fn cancellation(&self) -> &AtomicBool {
+        &self.cancellation
     }
 }

@@ -1,5 +1,6 @@
 //! Driver compilation data, not pipeline recipes: this speeds later creation,
 //! but cannot make unseen graphics state ready before its first use.
+mod artifact;
 mod mapped;
 mod mirror;
 mod progress;
@@ -36,6 +37,7 @@ pub(super) struct PipelineCache {
     state: Arc<RwLock<State>>,
     progress: progress::Progress,
     worker: Mutex<Option<(mpsc::Sender<()>, JoinHandle<()>)>>,
+    artifact_location: Option<(std::path::PathBuf, vk::PhysicalDeviceProperties)>,
 }
 
 impl PipelineCache {
@@ -123,6 +125,9 @@ impl PipelineCache {
             generation: AtomicU64::new(0),
         }));
         let progress = progress::Progress::default();
+        let artifact_location = path
+            .as_ref()
+            .map(|path| (path.with_extension("artifacts"), p));
         let worker = {
             let path = path.filter(|_| handle != vk::PipelineCache::null());
             let (tx, rx) = mpsc::channel();
@@ -185,6 +190,7 @@ impl PipelineCache {
             state,
             progress,
             worker: Mutex::new(worker),
+            artifact_location,
         }
     }
 

@@ -1,3 +1,5 @@
 - Streaming jobs own immutable artifact references, not copied SPIR-V. Only the renderer owner installs returned programs; progress counts admitted jobs, not a guessed archive total.
 - A full input queue requires draining results before retrying. Keep cancellation draining bounded results while joining, destroying every uninstalled Vulkan object exactly once.
 - Retain `DeviceLifetime` through every worker and result. A logical-device handle alone does not prevent renderer teardown; a session may install only into its original renderer.
+- Native create calls share actual host/cgroup memory admission with CPU preparation. Thread count is a ceiling, not permission to start every large heap simultaneously; cancellation must wake admission waits. Device calls cannot be recovered by pretending a failed driver thread was an isolated process.
+- Archive jobs name their complete artifact fingerprint for per-artifact driver-cache persistence. Destroy that cache only after creation returns; installed Programs own executable lifetime independently. Do not merge each job into the historical global cache or retain every job's driver IR for the entire archive.
