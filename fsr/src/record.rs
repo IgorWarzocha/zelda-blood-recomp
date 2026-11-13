@@ -90,7 +90,7 @@ impl Upscaler {
                 continue;
             }
             dispatch_pass(device, push, built, frame, name, slot, align)?;
-            memory_barrier(device, frame.command);
+            compute_barrier(device, frame.command);
         }
         built.frame_index = built.frame_index.saturating_add(1);
         built.previous_render = (frame.render_width, frame.render_height);
@@ -206,7 +206,15 @@ fn upload(
 }
 
 fn clear_history(device: &ash::Device, built: &Built, command: vk::CommandBuffer) {
-    memory_barrier(device, command);
+    // Clears overwrite earlier shader reads and writes, not another dispatch.
+    dependency_barrier(
+        device,
+        command,
+        vk::PipelineStageFlags2::TRANSFER | vk::PipelineStageFlags2::COMPUTE_SHADER,
+        vk::AccessFlags2::TRANSFER_WRITE | vk::AccessFlags2::SHADER_WRITE,
+        vk::PipelineStageFlags2::TRANSFER,
+        vk::AccessFlags2::TRANSFER_WRITE,
+    );
     let range = color_range();
     let zero = vk::ClearColorValue {
         float32: [0.0, 0.0, 0.0, 0.0],
@@ -427,11 +435,40 @@ fn image_barrier(
 }
 
 fn memory_barrier(device: &ash::Device, command: vk::CommandBuffer) {
+    dependency_barrier(
+        device,
+        command,
+        vk::PipelineStageFlags2::TRANSFER | vk::PipelineStageFlags2::COMPUTE_SHADER,
+        vk::AccessFlags2::TRANSFER_WRITE | vk::AccessFlags2::SHADER_WRITE,
+        vk::PipelineStageFlags2::COMPUTE_SHADER,
+        vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE,
+    );
+}
+
+fn compute_barrier(device: &ash::Device, command: vk::CommandBuffer) {
+    dependency_barrier(
+        device,
+        command,
+        vk::PipelineStageFlags2::COMPUTE_SHADER,
+        vk::AccessFlags2::SHADER_WRITE,
+        vk::PipelineStageFlags2::COMPUTE_SHADER,
+        vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE,
+    );
+}
+
+fn dependency_barrier(
+    device: &ash::Device,
+    command: vk::CommandBuffer,
+    source: vk::PipelineStageFlags2,
+    source_access: vk::AccessFlags2,
+    destination: vk::PipelineStageFlags2,
+    destination_access: vk::AccessFlags2,
+) {
     let barrier = vk::MemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::TRANSFER | vk::PipelineStageFlags2::COMPUTE_SHADER)
-        .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE | vk::AccessFlags2::SHADER_WRITE)
-        .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
+        .src_stage_mask(source)
+        .dst_stage_mask(destination)
+        .src_access_mask(source_access)
+        .dst_access_mask(destination_access);
     let info = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&barrier));
     unsafe { device.cmd_pipeline_barrier2(command, &info) };
 }
