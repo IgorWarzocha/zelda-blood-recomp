@@ -4,7 +4,7 @@ use progress::{Kind, Node, Work};
 
 pub(super) fn decode(
     line: &str,
-    work: &Work<'_>,
+    work: &mut Work<'_>,
     compiler: &mut n::Compiler,
     root: &Path,
     target: CpuPreparationTarget,

@@ -1,6 +1,7 @@
 //! Fairly drain both CPU nodes into one bounded desktop driver admission stream.
 use super::*;
 use progress::{Node, Work};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 enum Local {
@@ -25,29 +26,34 @@ impl Session {
             digests.len(),
             recipes.len(),
         )?;
-        let mut work = Work::new(digests, recipes, self.server_share)?;
-        let assigned = work.local_indices.clone();
+        let mut work = Work::new(digests, recipes, self.directory.clone())?;
+        let directory = self.directory.clone();
+        let local_work_id = work_id.clone();
+        let total = digests
+            .len()
+            .checked_add(recipes.len())
+            .ok_or(Error::Argument)?;
         let target = CpuPreparationTarget::from(executor.gpu.native_capabilities());
         let template = executor.native_compiler.fork_worker();
         let fault_source = executor.native_fault_source;
         eprintln!(
-            "nvn: hybrid CPU work local={} server={} server_share={} global={} ownership=disjoint-exact-cover driver=one-bounded-stream",
-            assigned.len(),
-            work.remote_indices.len(),
-            self.server_share,
-            digests.len() + recipes.len()
+            "nvn: hybrid CPU work chunk_size={} global={total} ownership=immutable-claims driver=one-bounded-stream",
+            sources::CHUNK_SIZE,
         );
+        let cancel = AtomicBool::new(false);
         let installed = std::thread::scope(|scope| {
             let (tx, rx) = mpsc::sync_channel(16);
+            let cancelled = &cancel;
             let producer = scope.spawn(move || {
-                let result = sources::compile_filtered(
+                let mut client = claims::Client::new(directory, local_work_id, total, cancelled);
+                let result = compile_claims(
+                    &mut client,
                     root,
                     digests,
                     recipes,
                     target,
                     fault_source,
                     template,
-                    &assigned,
                     |event| {
                         tx.send(Local::Event(event))
                             .map_err(|_| failure("hybrid owner stopped local admission"))
@@ -58,6 +64,7 @@ impl Session {
             let result = self.run(executor, root, &work_id, &mut work, &rx);
             // A failed owner must unblock every sender before joining. The normal
             // source consumer then cancels, drains and joins its supervised jobs.
+            cancel.store(true, Ordering::Release);
             drop(rx);
             let joined = producer.join();
             match (result, joined) {
@@ -94,6 +101,7 @@ impl Session {
         self.acknowledge(0)?;
         while !local_finished || !remote_finished {
             self.check_failure()?;
+            work.refresh(false)?;
             let mut received = false;
             if !local_finished {
                 match local.try_recv() {
@@ -162,7 +170,7 @@ impl Session {
         sources: usize,
         recipes: usize,
     ) -> Result<(), Error> {
-        check_identity(header, self.optimize, self.server_share)?;
+        check_identity(header, self.optimize)?;
         if field(header, "work")? != work
             || number(header, "sources")? != sources
             || number(header, "recipes")? != recipes
@@ -177,4 +185,40 @@ impl Session {
     fn acknowledge(&self, processed: usize) -> Result<(), Error> {
         self.atomic("ack", format!("{processed}\n").as_bytes())
     }
+}
+
+fn compile_claims(
+    client: &mut claims::Client<'_>,
+    root: &Path,
+    digests: &[[u8; 32]],
+    recipes: &[native_shader::recipes::Recipe],
+    target: CpuPreparationTarget,
+    fault_source: Option<[u8; 32]>,
+    mut compiler: n::Compiler,
+    mut consume: impl FnMut(sources::Event) -> Result<(), Error>,
+) -> Result<sources::Sources, Error> {
+    let (mut typed, mut unavailable) = (0, 0);
+    while let Some(chunk) = client.next()? {
+        let assigned: Vec<_> = (chunk.start..chunk.end).collect();
+        let sources = sources::compile_filtered(
+            root,
+            digests,
+            recipes,
+            target,
+            fault_source,
+            compiler.fork_worker(),
+            &assigned,
+            &mut consume,
+        )?;
+        typed += sources.typed;
+        unavailable += sources.unavailable;
+        for worker in sources.compilers {
+            compiler.merge_prepared(worker).map_err(failure)?;
+        }
+    }
+    Ok(sources::Sources {
+        compilers: vec![compiler],
+        typed,
+        unavailable,
+    })
 }

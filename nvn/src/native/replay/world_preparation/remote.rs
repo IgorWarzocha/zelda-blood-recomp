@@ -9,6 +9,7 @@ use std::{
 };
 
 mod arrivals;
+mod claims;
 mod consume;
 mod progress;
 
@@ -20,7 +21,6 @@ pub(in crate::native::replay) struct Session {
     stream: Option<File>,
     pending: Vec<u8>,
     optimize: bool,
-    server_share: u8,
     completed: bool,
 }
 
@@ -48,6 +48,9 @@ impl Session {
             "failed.txt",
             "cancelled",
             "ack",
+            "claims.tsv",
+            "localclaim-request.tsv",
+            "localclaim-response.tsv",
         ] {
             if directory.join(name).exists() {
                 return Err(failure(format!("stale remote session entry {name}")));
@@ -61,20 +64,6 @@ impl Session {
             .ok_or_else(|| failure("source root must be a UTF-8 TSV path"))?;
         let target = CpuPreparationTarget::from(caps);
         let optimize = n::optimization_enabled().map_err(failure)?;
-        let server_share = std::env::var("ZELDA_NATIVE_PREP_SERVER_SHARE").map_or_else(
-            |error| match error {
-                std::env::VarError::NotPresent => Ok(60),
-                _ => Err(failure("server share must be UTF-8")),
-            },
-            |value| {
-                value
-                    .parse::<u8>()
-                    .map_err(|_| failure("invalid server share"))
-            },
-        )?;
-        if server_share > 100 {
-            return Err(failure("server share must be in 0..=100"));
-        }
         let fault = fault_source.map_or_else(|| "-".into(), |value| hex(&value));
         let session = Self {
             directory,
@@ -82,18 +71,19 @@ impl Session {
             stream: None,
             pending: Vec::new(),
             optimize,
-            server_share,
             completed: false,
         };
         session.atomic("request.tsv", format!(
-            "version\t1\ncompiler\t{}\nsource_root\t{root}\ncompute_subgroup_size\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\nfault_source\t{fault}\noptimize\t{}\nserver_share\t{server_share}\n",
+            "version\t2\ncompiler\t{}\nsource_root\t{root}\ncompute_subgroup_size\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\nfault_source\t{fault}\noptimize\t{}\npolicy\tchunks\nchunk_size\t{}\n",
             n::compiler_identity(), target.compute_subgroup_size,
             u8::from(target.dynamic_texture_offsets), u8::from(target.cooperative_matrix),
             u8::from(optimize),
+            sources::CHUNK_SIZE,
         ).as_bytes())?;
         eprintln!(
-            "nvn: shared CPU preparation requested session={} target={target:?} optimize={optimize} server_share={server_share}; disjoint local/server work, no remote-miss fallback",
-            session.directory.display()
+            "nvn: shared CPU preparation requested session={} target={target:?} optimize={optimize} chunk_size={}; next unclaimed chunk per finished node, no remote-miss fallback",
+            session.directory.display(),
+            sources::CHUNK_SIZE,
         );
         Ok(Some(session))
     }
@@ -105,7 +95,7 @@ impl Session {
         loop {
             self.check_failure()?;
             if let Some(header) = self.header("inventory-ready")? {
-                check_identity(&header, self.optimize, self.server_share)?;
+                check_identity(&header, self.optimize)?;
                 number(&header, "sources")?;
                 number(&header, "recipes")?;
                 self.inventory = Some(header);
@@ -117,46 +107,15 @@ impl Session {
     }
 
     fn atomic(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
-        let temporary = self
-            .directory
-            .join(format!(".{name}.{}.tmp", std::process::id()));
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temporary)
-            .map_err(io_error)?;
-        file.write_all(bytes).map_err(io_error)?;
-        file.sync_all().map_err(io_error)?;
-        fs::rename(&temporary, self.directory.join(name)).map_err(io_error)?;
-        File::open(&self.directory)
-            .and_then(|file| file.sync_all())
-            .map_err(io_error)
+        atomic_at(&self.directory, name, bytes)
     }
 
     fn check_failure(&self) -> Result<(), Error> {
-        if let Some(detail) = read_optional(&self.directory.join("failed.txt"), 65536)? {
-            return Err(failure(format!("server/transport failed: {detail}")));
-        }
-        if self.directory.join("cancelled").exists() {
-            return Err(failure("server session cancelled"));
-        }
-        Ok(())
+        check_failure_at(&self.directory)
     }
 
     fn header(&self, name: &str) -> Result<Option<Header>, Error> {
-        let Some(bytes) = read_optional(&self.directory.join(name), 65536)? else {
-            return Ok(None);
-        };
-        let mut header = Header::new();
-        for line in bytes.lines() {
-            let (key, value) = line
-                .split_once('\t')
-                .ok_or_else(|| failure("invalid header TSV"))?;
-            if value.contains('\t') || header.insert(key.into(), value.into()).is_some() {
-                return Err(failure("duplicate or invalid header key"));
-            }
-        }
-        Ok(Some(header))
+        header_at(&self.directory, name)
     }
 
     fn next_line(&mut self) -> Result<Option<String>, Error> {
@@ -237,15 +196,16 @@ fn number(header: &Header, key: &str) -> Result<usize, Error> {
         .map_err(|_| failure(format!("invalid {key}")))
 }
 
-fn check_identity(header: &Header, optimize: bool, server_share: u8) -> Result<(), Error> {
-    if field(header, "version")? != "1" || field(header, "compiler")? != n::compiler_identity() {
+fn check_identity(header: &Header, optimize: bool) -> Result<(), Error> {
+    if field(header, "version")? != "2" || field(header, "compiler")? != n::compiler_identity() {
         return Err(failure("server compiler/protocol mismatch"));
     }
     if field(header, "optimize")? != if optimize { "1" } else { "0" } {
         return Err(failure("server optimizer policy mismatch"));
     }
-    if number(header, "server_share")? != usize::from(server_share) {
-        return Err(failure("server work partition mismatch"));
+    if field(header, "policy")? != "chunks" || number(header, "chunk_size")? != sources::CHUNK_SIZE
+    {
+        return Err(failure("server work chunk policy mismatch"));
     }
     Ok(())
 }
@@ -260,4 +220,45 @@ fn failure(detail: impl std::fmt::Display) -> Error {
 
 fn io_error(error: std::io::Error) -> Error {
     failure(error)
+}
+
+fn atomic_at(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
+    let temporary = directory.join(format!(".{name}.{}.tmp", std::process::id()));
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temporary)
+        .map_err(io_error)?;
+    file.write_all(bytes).map_err(io_error)?;
+    file.sync_all().map_err(io_error)?;
+    fs::rename(&temporary, directory.join(name)).map_err(io_error)?;
+    File::open(directory)
+        .and_then(|file| file.sync_all())
+        .map_err(io_error)
+}
+
+fn check_failure_at(directory: &Path) -> Result<(), Error> {
+    if let Some(detail) = read_optional(&directory.join("failed.txt"), 65536)? {
+        return Err(failure(format!("server/transport failed: {detail}")));
+    }
+    if directory.join("cancelled").exists() {
+        return Err(failure("server session cancelled"));
+    }
+    Ok(())
+}
+
+fn header_at(directory: &Path, name: &str) -> Result<Option<Header>, Error> {
+    let Some(bytes) = read_optional(&directory.join(name), 65536)? else {
+        return Ok(None);
+    };
+    let mut header = Header::new();
+    for line in bytes.lines() {
+        let (key, value) = line
+            .split_once('\t')
+            .ok_or_else(|| failure("invalid header TSV"))?;
+        if value.contains('\t') || header.insert(key.into(), value.into()).is_some() {
+            return Err(failure("duplicate or invalid header key"));
+        }
+    }
+    Ok(Some(header))
 }
