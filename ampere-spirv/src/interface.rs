@@ -308,35 +308,10 @@ pub struct RequiredFeatures {
     pub storage_image_write_without_format: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GlobalRoot {
-    /// Native byte offset of the global consumer, excluding SPH.
-    pub instruction: u32,
-    /// A statically addressed 64-bit guest pointer in this constant bank.
-    pub bank: u8,
-    pub byte: u32,
-    pub access: u32,
-    pub path: PointerPath,
-}
-
-pub const MAX_POINTER_DEPTH: usize = 4;
-
-/// Exact signed offsets of source-proven 64-bit guest pointer loads. Runtime
-/// follows only authoritative queued bytes/owners, never later CPU contents.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
-pub struct PointerPath {
-    pub offsets: [i32; MAX_POINTER_DEPTH],
-    pub depth: u8,
-}
-
-impl PointerPath {
-    pub fn pushed(mut self, offset: i32) -> Option<Self> {
-        let slot = self.offsets.get_mut(usize::from(self.depth))?;
-        *slot = offset;
-        self.depth += 1;
-        Some(self)
-    }
-}
+mod global;
+pub use global::*;
+mod offset;
+pub use offset::*;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Analysis {
@@ -350,25 +325,12 @@ pub struct Analysis {
     /// Source-proven indexed CB64 pointer-table candidates. Runtime expansion
     /// is bounded by the actual queued bank's logical byte extent, not RAM.
     pub indexed_global_roots: Vec<IndexedGlobalRoot>,
-    /// At least one global address cannot yet be expressed as a static CB64
-    /// origin. Bound resources remain valid; this is not permission to map RAM.
+    /// At least one consumer lacks exhaustive source address coverage.
+    /// Bound resources remain valid; this is not permission to map RAM.
     pub unresolved_global: bool,
-    /// Access classes without exact, undisplaced static CB64 address provenance.
-    /// Indexed candidates do not remove fallback: joins can include unknowns.
-    /// Runtime failures or accesses outside the admitted root extent add fallback.
+    /// Access classes with unknown alternatives after final CFG convergence.
+    /// Runtime expression, authority or allocation-bound failures add fallback.
     pub unresolved_global_access: u32,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct IndexedGlobalRoot {
-    pub instruction: u32,
-    pub bank: u8,
-    /// First candidate byte (residue), strictly less than stride.
-    pub byte: u32,
-    /// Proven index congruence, not a guessed record layout.
-    pub stride: u32,
-    pub access: u32,
-    pub path: PointerPath,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

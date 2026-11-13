@@ -79,6 +79,10 @@ pub(super) fn roots(words: &[Word], instructions: &[Inst]) -> (Vec<GlobalRoot>, 
                 byte,
                 access,
                 path: PointerPath::default(),
+                extent: indexed::consumer::extent(
+                    raw,
+                    exact_address.then(|| GlobalDisplacement::constant(0)),
+                ),
             }));
         }
         let mut unguarded = instruction;

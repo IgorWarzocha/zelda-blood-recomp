@@ -1,8 +1,14 @@
 //! Affine pointer provenance. Unknown offsets identify candidate leaf allocations,
 //! but never supply an address for a subsequent CPU pointer-table read.
 use super::*;
+mod add;
 
-pub(super) fn address(w: Word, g: &[Origins; 256], u: &[Origins; 256]) -> Origins {
+pub(super) fn address(
+    w: Word,
+    g: &[Origins; 256],
+    u: &[Origins; 256],
+    scalars: &scalars::State,
+) -> Origins {
     let op = w.opcode();
     let reg = w.bits(24, 8) as usize;
     match op {
@@ -14,8 +20,17 @@ pub(super) fn address(w: Word, g: &[Origins; 256], u: &[Origins; 256]) -> Origin
         0x981 | 0x986 if w.bits(76, 1) == 0 && w.bits(72, 1) != 0 => {
             let mut result = pair(u, w.bits(if op == 0x986 { 64 } else { 32 }, 6) as usize);
             if reg != 255 {
+                if w.bits(90, 1) != 0 {
+                    for origin in &mut result.0 {
+                        origin.delta = None;
+                    }
+                    return result;
+                }
                 for origin in &mut result.0 {
-                    origin.delta = None;
+                    origin.delta = origin
+                        .delta
+                        .clone()
+                        .and_then(|d| d.with_term(scalars.register(reg)?));
                 }
             }
             result
@@ -24,7 +39,16 @@ pub(super) fn address(w: Word, g: &[Origins; 256], u: &[Origins; 256]) -> Origin
             let mut result = pair(g, reg);
             if w.bits(76, 1) == 0 && w.bits(if op == 0x986 { 64 } else { 32 }, 6) != 63 {
                 for origin in &mut result.0 {
-                    origin.delta = None;
+                    origin.delta =
+                        if w.bits(72, 1) == 0 {
+                            origin.delta.clone().and_then(|d| {
+                                d.with_term(scalars.uniform(
+                                    w.bits(if op == 0x986 { 64 } else { 32 }, 6) as usize,
+                                )?)
+                            })
+                        } else {
+                            None
+                        };
                 }
             }
             result
@@ -42,6 +66,7 @@ pub(super) fn transfer(
     g: &mut [Origins; 256],
     u: &mut [Origins; 256],
     carries: &mut [[Origins; 7]; 2],
+    scalars: &scalars::State,
 ) -> bool {
     let op = w.opcode();
     let dst = w.bits(16, 8) as usize;
@@ -58,7 +83,7 @@ pub(super) fn transfer(
                             producer: index * 4,
                             part: part as u8,
                             path: PointerPath::default(),
-                            delta: Some(0),
+                            delta: Some(GlobalDisplacement::constant(0)),
                         })
                     } else {
                         Origins::default()
@@ -89,7 +114,7 @@ pub(super) fn transfer(
                 producer: index * 4,
                 part: 0,
                 path: PointerPath::default(),
-                delta: if w.bits(24, 8) == 255 { Some(0) } else { None },
+                delta: add::offset(scalars.register(w.bits(24, 8) as usize), w.bits(75, 5)),
             });
             g[dst] = value.clone();
             let target = w.bits(81, 3) as usize;
@@ -104,10 +129,23 @@ pub(super) fn transfer(
             } else {
                 g[w.bits(32, 8) as usize].clone()
             };
+            value.1 |= value.0.iter().any(|o| o.part != 0);
             value.0.retain(|o| o.part == 0);
             if w.bits(24, 8) != if uniform { 63 } else { 255 } {
                 for origin in &mut value.0 {
-                    origin.delta = None;
+                    origin.delta = origin.delta.clone().and_then(|d| {
+                        let a = if uniform {
+                            scalars.uniform(w.bits(24, 8) as usize)
+                        } else {
+                            scalars.register(w.bits(24, 8) as usize)
+                        }?;
+                        let shifted = ScalarExpr::binary(
+                            ScalarOp::Shl,
+                            a,
+                            ScalarExpr::constant(w.bits(75, 5)),
+                        )?;
+                        d.with_term(shifted)
+                    });
                 }
             }
             if uniform {
@@ -127,18 +165,7 @@ pub(super) fn transfer(
                 && w.bits(75, 1) == 0 =>
         {
             // IMAD.X RZ*RZ + CB64.high + the low LEA's carry.
-            let mut value = Origins::default();
-            let pred = w.bits(87, 3) as usize;
-            if pred < 7 && w.bits(90, 1) == 0 {
-                for low in &carries[0][pred].0 {
-                    if low.part == 0
-                        && low.bank == w.bits(54, 5) as u8
-                        && low.byte.checked_add(4) == Some(w.bits(38, 16))
-                    {
-                        value.insert(Origin { part: 1, ..*low });
-                    }
-                }
-            }
+            let value = add::cb_high(w, &carries[0]);
             g[dst] = value;
             let target = w.bits(81, 3) as usize;
             if target < 7 {
@@ -146,107 +173,7 @@ pub(super) fn transfer(
             }
         }
         0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 => {
-            let uniform = matches!(op, 0x290 | 0x890);
-            let uniform_b = u[w.bits(32, 6) as usize].clone();
-            let regs = if uniform { u } else { g };
-            let bank = &mut carries[usize::from(uniform)];
-            let immediate = matches!(op, 0x810 | 0x890);
-            let a = w.bits(24, 8) as usize;
-            let b = w.bits(32, 8) as usize;
-            let c = w.bits(64, 8) as usize;
-            let zero = if uniform { 63 } else { 255 };
-            let sources = [
-                regs[a].clone(),
-                if immediate || op == 0xa10 {
-                    Origins::default()
-                } else if op == 0xc10 {
-                    uniform_b
-                } else {
-                    regs[b].clone()
-                },
-                regs[c].clone(),
-            ];
-            let extended = w.bits(74, 1) != 0;
-            let mut result = Origins::default();
-            if op == 0xa10
-                && extended
-                && a == zero
-                && c == zero
-                && w.bits(63, 1) == 0
-                && w.bits(72, 1) == 0
-                && w.bits(75, 1) == 0
-            {
-                for low in carry_inputs(w, bank) {
-                    if low.bank == w.bits(54, 5) as u8
-                        && low.byte.checked_add(4) == Some(w.bits(38, 16))
-                    {
-                        result.insert(Origin { part: 1, ..low });
-                    }
-                }
-            }
-            for (slot, origins) in sources.iter().enumerate() {
-                let negative = [
-                    w.bits(72, 1) != 0,
-                    !immediate && w.bits(63, 1) != 0,
-                    w.bits(75, 1) != 0,
-                ][slot];
-                if negative {
-                    continue;
-                }
-                for &origin in &origins.0 {
-                    if !extended && origin.part <= 1 {
-                        let exact = slot == 0 && c == zero && w.bits(75, 1) == 0 && immediate;
-                        result.insert(Origin {
-                            delta: if exact && origin.part == 0 {
-                                origin
-                                    .delta
-                                    .and_then(|v| v.checked_add(i64::from(w.word(1))))
-                            } else {
-                                None
-                            },
-                            ..origin
-                        });
-                    } else if extended && origin.part == 1 {
-                        let others_zero = (slot == 0 || a == zero)
-                            && (slot == 1
-                                || immediate && w.word(1) == 0
-                                || !immediate && b == zero)
-                            && (slot == 2 || c == zero)
-                            && w.bits(72, 1) == 0
-                            && w.bits(75, 1) == 0
-                            && (immediate || w.bits(63, 1) == 0);
-                        if others_zero {
-                            for low in carry_inputs(w, bank) {
-                                if low.producer == origin.producer
-                                    && low.path == origin.path
-                                    && low.bank == origin.bank
-                                    && low.byte == origin.byte
-                                    && low.stride == origin.stride
-                                {
-                                    result.insert(Origin { part: 1, ..low });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            regs[dst] = result.clone();
-            for bit in [81, 84] {
-                let pred = w.bits(bit, 3) as usize;
-                if pred < 7 {
-                    let mut value = if !extended {
-                        result.clone()
-                    } else {
-                        Origins::default()
-                    };
-                    if bit == 84 {
-                        for origin in &mut value.0 {
-                            origin.part = 2;
-                        }
-                    }
-                    bank[pred] = value;
-                }
-            }
+            add::transfer(w, g, u, carries, scalars);
         }
         0x225 | 0x825 | 0x2a5 | 0x8a5 => {
             let regs = if matches!(op, 0x2a5 | 0x8a5) { u } else { g };
@@ -265,43 +192,4 @@ pub(super) fn transfer(
         _ => return false,
     }
     true
-}
-
-fn carry_inputs(w: Word, bank: &[Origins; 7]) -> Vec<Origin> {
-    let mut result = Vec::new();
-    for (bit, other) in [(87, 77), (77, 87)] {
-        let pred = w.bits(bit, 3) as usize;
-        if pred < 7 && w.bits(bit + 3, 1) == 0 {
-            for &first in bank[pred].0.iter().filter(|o| o.part == 0) {
-                if w.bits(other, 4) == 15 {
-                    result.push(first);
-                    continue;
-                }
-                let second = w.bits(other, 3) as usize;
-                if second < 7 && w.bits(other + 3, 1) == 0 {
-                    for &last in bank[second].0.iter().filter(|o| o.part == 2) {
-                        if (Origin {
-                            part: 0,
-                            delta: None,
-                            ..first
-                        }) == (Origin {
-                            part: 0,
-                            delta: None,
-                            ..last
-                        }) {
-                            result.push(Origin {
-                                delta: if first.delta == last.delta {
-                                    first.delta
-                                } else {
-                                    None
-                                },
-                                ..first
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-    result
 }

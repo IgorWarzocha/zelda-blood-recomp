@@ -3,8 +3,10 @@
 use super::*;
 use crate::instruction::Word;
 mod arithmetic;
+pub(super) mod consumer;
 mod facts;
 mod flow;
+mod scalars;
 mod transfer;
 use facts::{Indices, Origins};
 
@@ -14,7 +16,7 @@ struct Congruence {
     byte: u32,
 }
 const UNKNOWN: Congruence = Congruence { stride: 1, byte: 0 };
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Origin {
     bank: u8,
     stride: u32,
@@ -22,32 +24,41 @@ struct Origin {
     producer: usize,
     part: u8,
     path: PointerPath,
-    delta: Option<i64>,
+    delta: Option<GlobalDisplacement>,
 }
 
-pub(super) fn roots(words: &[Word], instructions: &[Inst]) -> Vec<IndexedGlobalRoot> {
-    if !words.iter().any(|word| {
-        matches!(
-            word.opcode(),
-            0x381 | 0x386 | 0x981 | 0x986 | 0x3a8 | 0x3a9 | 0x9a8 | 0x98e | 0xfae
-        )
-    }) {
-        return Vec::new();
+pub(super) fn roots(
+    words: &[Word],
+    instructions: &[Inst],
+) -> (Vec<IndexedGlobalRoot>, u32, Vec<u32>) {
+    if !instructions
+        .iter()
+        .any(|inst| matches!(inst, Inst::Mem { .. } | Inst::Atom { .. }))
+        && !words.iter().any(|word| {
+            matches!(
+                word.opcode(),
+                0x381 | 0x386 | 0x981 | 0x986 | 0x3a8 | 0x3a9 | 0x9a8 | 0x98e | 0xfae
+            )
+        })
+    {
+        return (Vec::new(), 0, Vec::new());
     }
     let mut roots = Vec::new();
-    flow::analyze(words, instructions, &mut roots);
+    let (unresolved, covered) = flow::analyze(words, instructions, &mut roots);
     roots.sort_by_key(|r| (r.instruction, r.bank, r.byte, r.stride, r.access, r.path));
     roots.dedup();
-    roots
+    (roots, unresolved, covered)
 }
 
 fn pair(origins: &[Origins; 256], register: usize) -> Origins {
-    let mut result = Origins::default();
+    let mut result = Origins::empty();
     let (Some(lows), Some(highs)) = (origins.get(register), origins.get(register + 1)) else {
-        return result;
+        return Origins::default();
     };
-    for &low in &lows.0 {
-        for &high in &highs.0 {
+    // Multiple independently joined halves do not prove their correlation.
+    result.1 = lows.1 || highs.1 || lows.0.len() != 1 || highs.0.len() != 1;
+    for low in &lows.0 {
+        for high in &highs.0 {
             if low.part == 0
                 && high.part == 1
                 && low.bank == high.bank
@@ -58,14 +69,15 @@ fn pair(origins: &[Origins; 256], register: usize) -> Origins {
             {
                 result.insert(Origin {
                     delta: if low.delta == high.delta {
-                        low.delta
+                        low.delta.clone()
                     } else {
                         None
                     },
-                    ..low
+                    ..low.clone()
                 });
             }
         }
     }
+    result.1 |= result.0.is_empty();
     result
 }

@@ -1,0 +1,439 @@
+//! Bounded U32 displacement expressions over authoritative queued scalar inputs.
+use std::sync::Arc;
+mod evaluate;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScalarOp {
+    Add,
+    Sub,
+    Mul,
+    MulHi,
+    Div,
+    Rem,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    Sar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScalarBuiltin {
+    Lane,
+    Local(u8),
+    Group(u8),
+    Global(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScalarCmp {
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Node {
+    Constant(u32),
+    Cbuf {
+        bank: u8,
+        byte: u32,
+    },
+    Builtin(ScalarBuiltin),
+    Binary(ScalarOp, ScalarExpr, ScalarExpr),
+    Float(FloatOp, ScalarExpr),
+    FirstActive {
+        site: u32,
+        source: ScalarExpr,
+    },
+    Select {
+        site: u32,
+        yes: ScalarExpr,
+        no: ScalarExpr,
+    },
+    Compare {
+        cmp: ScalarCmp,
+        signed: bool,
+        a: ScalarExpr,
+        b: ScalarExpr,
+    },
+    Conditional {
+        condition: ScalarExpr,
+        yes: ScalarExpr,
+        no: ScalarExpr,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum FloatOp {
+    SignedAbs,
+    IntToFloatRz { signed: bool },
+    Multiply { factor: u32 },
+    FloatToIntRz { signed: bool, flush: bool },
+}
+
+/// Add/subtract/multiply wrap at 32 bits. Shifts clamp at 32 (logical zero,
+/// arithmetic sign-fill); a wrapping guest shift explicitly masks its amount.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ScalarExpr {
+    node: Arc<Node>,
+    depth: u8,
+    nodes: u16,
+}
+
+impl ScalarExpr {
+    fn leaf(node: Node) -> Self {
+        Self {
+            node: Arc::new(node),
+            depth: 1,
+            nodes: 1,
+        }
+    }
+    pub fn constant(value: u32) -> Self {
+        Self::leaf(Node::Constant(value))
+    }
+    pub fn cbuf(bank: u8, byte: u32) -> Option<Self> {
+        (bank < super::CBUF_COUNT as u8 && byte.is_multiple_of(4))
+            .then(|| Self::leaf(Node::Cbuf { bank, byte }))
+    }
+    pub fn builtin(value: ScalarBuiltin) -> Self {
+        Self::leaf(Node::Builtin(value))
+    }
+    pub fn as_constant(&self) -> Option<u32> {
+        if let Node::Constant(value) = *self.node {
+            Some(value)
+        } else {
+            None
+        }
+    }
+    pub fn invocation_invariant(&self) -> bool {
+        match &*self.node {
+            Node::Constant(_) | Node::Cbuf { .. } | Node::Builtin(ScalarBuiltin::Group(_)) => true,
+            Node::Builtin(_) => false,
+            Node::Binary(_, a, b) => a.invocation_invariant() && b.invocation_invariant(),
+            Node::Float(_, source) => source.invocation_invariant(),
+            Node::FirstActive { .. } | Node::Select { .. } => false,
+            Node::Compare { a, b, .. } => a.invocation_invariant() && b.invocation_invariant(),
+            Node::Conditional { condition, yes, no } => {
+                condition.invocation_invariant()
+                    && yes.invocation_invariant()
+                    && no.invocation_invariant()
+            }
+        }
+    }
+    fn correlated(&self) -> bool {
+        match &*self.node {
+            Node::FirstActive { .. } | Node::Select { .. } => false,
+            Node::Binary(_, a, b) => a.correlated() && b.correlated(),
+            Node::Float(_, source) => source.correlated(),
+            Node::Compare { a, b, .. } => a.correlated() && b.correlated(),
+            Node::Conditional { condition, yes, no } => {
+                condition.correlated() && yes.correlated() && no.correlated()
+            }
+            _ => true,
+        }
+    }
+    fn unary(op: FloatOp, source: Self) -> Option<Self> {
+        if let Some(value) = source.as_constant() {
+            return Some(Self::constant(evaluate::unary(op, value)?));
+        }
+        let depth = source.depth + 1;
+        let nodes = source.nodes + 1;
+        if depth > 24 || nodes > 128 {
+            return None;
+        }
+        Some(Self {
+            node: Arc::new(Node::Float(op, source)),
+            depth,
+            nodes,
+        })
+    }
+    pub fn signed_abs(source: Self) -> Option<Self> {
+        Self::unary(FloatOp::SignedAbs, source)
+    }
+    pub fn int_to_float_rz(source: Self, signed: bool) -> Option<Self> {
+        Self::unary(FloatOp::IntToFloatRz { signed }, source)
+    }
+    pub fn multiply_positive_float(source: Self, factor: u32) -> Option<Self> {
+        let value = f32::from_bits(factor);
+        if !value.is_normal() || value <= 0.0 {
+            return None;
+        }
+        Self::unary(FloatOp::Multiply { factor }, source)
+    }
+    pub fn float_to_int_rz(source: Self, signed: bool, flush: bool) -> Option<Self> {
+        Self::unary(FloatOp::FloatToIntRz { signed, flush }, source)
+    }
+    pub fn first_active(site: u32, source: Self) -> Option<Self> {
+        if source.invocation_invariant() {
+            return Some(source);
+        }
+        let depth = source.depth + 1;
+        let nodes = source.nodes + 1;
+        if depth > 24 || nodes > 128 {
+            return None;
+        }
+        Some(Self {
+            node: Arc::new(Node::FirstActive { site, source }),
+            depth,
+            nodes,
+        })
+    }
+    pub fn select(site: u32, yes: Self, no: Self) -> Option<Self> {
+        if yes == no {
+            return Some(yes);
+        }
+        let depth = yes.depth.max(no.depth) + 1;
+        let nodes = yes.nodes.checked_add(no.nodes)?.checked_add(1)?;
+        if depth > 24 || nodes > 128 {
+            return None;
+        }
+        Some(Self {
+            node: Arc::new(Node::Select { site, yes, no }),
+            depth,
+            nodes,
+        })
+    }
+    pub fn compare(cmp: ScalarCmp, signed: bool, a: Self, b: Self) -> Option<Self> {
+        if let (Some(a), Some(b)) = (a.as_constant(), b.as_constant()) {
+            return Some(Self::constant(comparison(cmp, signed, a, b)));
+        }
+        let depth = a.depth.max(b.depth) + 1;
+        let nodes = a.nodes.checked_add(b.nodes)?.checked_add(1)?;
+        if depth > 24 || nodes > 128 {
+            return None;
+        }
+        Some(Self {
+            node: Arc::new(Node::Compare { cmp, signed, a, b }),
+            depth,
+            nodes,
+        })
+    }
+    pub fn conditional(condition: Self, yes: Self, no: Self) -> Option<Self> {
+        if let Some(condition) = condition.as_constant() {
+            return Some(if condition != 0 { yes } else { no });
+        }
+        if yes == no {
+            return Some(yes);
+        }
+        let depth = condition.depth.max(yes.depth).max(no.depth) + 1;
+        let nodes = condition
+            .nodes
+            .checked_add(yes.nodes)?
+            .checked_add(no.nodes)?
+            .checked_add(1)?;
+        if depth > 24 || nodes > 128 {
+            return None;
+        }
+        Some(Self {
+            node: Arc::new(Node::Conditional { condition, yes, no }),
+            depth,
+            nodes,
+        })
+    }
+    pub fn binary(op: ScalarOp, a: Self, b: Self) -> Option<Self> {
+        use ScalarOp::*;
+        let (left, right) = (a.as_constant(), b.as_constant());
+        if matches!(op, Div | Rem) && right.is_none_or(|divisor| divisor == 0) {
+            return None;
+        }
+        if let (Some(a), Some(b)) = (left, right) {
+            return Some(Self::constant(exact(op, a, b)));
+        }
+        if op == Shr
+            && let Some(shift) = right
+        {
+            if let Some(divided) = a.magic_division(shift) {
+                return Some(divided);
+            }
+        }
+        if op == Add {
+            if let Some(remainder) = a.remainder(&b).or_else(|| b.remainder(&a)) {
+                return Some(remainder);
+            }
+        }
+        if right == Some(0) && matches!(op, Add | Sub | Or | Xor | Shl | Shr | Sar)
+            || right == Some(1) && op == Mul
+            || right == Some(u32::MAX) && op == And
+        {
+            return Some(a);
+        }
+        if left == Some(0) && matches!(op, Add | Or | Xor)
+            || left == Some(1) && op == Mul
+            || left == Some(u32::MAX) && op == And
+        {
+            return Some(b);
+        }
+        if (left == Some(0) || right == Some(0)) && matches!(op, Mul | And) {
+            return Some(Self::constant(0));
+        }
+        if a == b && a.correlated() && matches!(op, Sub | Xor) {
+            return Some(Self::constant(0));
+        }
+        if a == b && a.correlated() && matches!(op, And | Or) {
+            return Some(a);
+        }
+        let depth = a.depth.max(b.depth) + 1;
+        let nodes = a.nodes.checked_add(b.nodes)?.checked_add(1)?;
+        if depth > 24 || nodes > 128 {
+            return None;
+        }
+        Some(Self {
+            node: Arc::new(Node::Binary(op, a, b)),
+            depth,
+            nodes,
+        })
+    }
+
+    fn magic_division(&self, shift: u32) -> Option<Self> {
+        if shift >= 32 {
+            return None;
+        }
+        let Node::Binary(ScalarOp::MulHi, a, b) = &*self.node else {
+            return None;
+        };
+        let (numerator, multiplier) = if let Some(m) = b.as_constant() {
+            (a, m)
+        } else {
+            (b, a.as_constant()?)
+        };
+        if multiplier == 0 {
+            return None;
+        }
+        let scale = 1u128 << (32 + shift);
+        let divisor = scale.div_ceil(u128::from(multiplier));
+        let divisor = u32::try_from(divisor).ok()?;
+        if divisor == 0 || scale.div_ceil(u128::from(divisor)) != u128::from(multiplier) {
+            return None;
+        }
+        let error = u128::from(multiplier) * u128::from(divisor) - scale;
+        // For n=q*d+r, the extra fractional term E*n/(d*scale) cannot
+        // carry r/d across one. This proves the quotient for every U32 n.
+        if error * u128::from(u32::MAX) >= scale {
+            return None;
+        }
+        Self::binary(ScalarOp::Div, numerator.clone(), Self::constant(divisor))
+    }
+
+    fn remainder(&self, product: &Self) -> Option<Self> {
+        if !self.correlated() {
+            return None;
+        }
+        let Node::Binary(ScalarOp::Mul, a, b) = &*product.node else {
+            return None;
+        };
+        let (quotient, multiplier) = if let Some(k) = b.as_constant() {
+            (a, k)
+        } else {
+            (b, a.as_constant()?)
+        };
+        let Node::Binary(ScalarOp::Div, numerator, divisor) = &*quotient.node else {
+            return None;
+        };
+        if numerator != self || multiplier != divisor.as_constant()?.wrapping_neg() {
+            return None;
+        }
+        Self::binary(ScalarOp::Rem, self.clone(), divisor.clone())
+    }
+
+    /// Inclusive bounds from at most 4096 independent domain combinations;
+    /// larger domains retain conservative interval bounds. CB words are read
+    /// once per evaluation. Unknown inputs/geometry never establish coverage.
+    pub fn eval(
+        &self,
+        read: &mut impl FnMut(u8, u32) -> Option<u32>,
+        groups: [u32; 3],
+        local: [u32; 3],
+    ) -> Option<(u32, u32)> {
+        evaluate::eval(self, read, groups, local)
+    }
+}
+
+fn comparison(cmp: ScalarCmp, signed: bool, a: u32, b: u32) -> u32 {
+    let order = if signed {
+        (a as i32).cmp(&(b as i32))
+    } else {
+        a.cmp(&b)
+    };
+    u32::from(match cmp {
+        ScalarCmp::Equal => order.is_eq(),
+        ScalarCmp::NotEqual => !order.is_eq(),
+        ScalarCmp::Less => order.is_lt(),
+        ScalarCmp::LessEqual => !order.is_gt(),
+        ScalarCmp::Greater => order.is_gt(),
+        ScalarCmp::GreaterEqual => !order.is_lt(),
+    })
+}
+
+fn exact(op: ScalarOp, a: u32, b: u32) -> u32 {
+    use ScalarOp::*;
+    match op {
+        Add => a.wrapping_add(b),
+        Sub => a.wrapping_sub(b),
+        Mul => a.wrapping_mul(b),
+        MulHi => ((u64::from(a) * u64::from(b)) >> 32) as u32,
+        Div => a / b,
+        Rem => a % b,
+        And => a & b,
+        Or => a | b,
+        Xor => a ^ b,
+        Shl => a.checked_shl(b).unwrap_or(0),
+        Shr => a.checked_shr(b).unwrap_or(0),
+        Sar => ((a as i32) >> b.min(31)) as u32,
+    }
+}
+
+fn possible_bits((low, high): (u32, u32)) -> u32 {
+    let varying = low ^ high;
+    let mask = if varying == 0 {
+        0
+    } else {
+        u32::MAX >> varying.leading_zeros()
+    };
+    high | mask
+}
+
+fn bounds(op: ScalarOp, a: (u32, u32), b: (u32, u32)) -> (u32, u32) {
+    use ScalarOp::*;
+    let full = (0, u32::MAX);
+    if a.0 == a.1 && b.0 == b.1 {
+        let value = exact(op, a.0, b.0);
+        return (value, value);
+    }
+    match op {
+        Add => {
+            a.1.checked_add(b.1)
+                .map(|max| (a.0 + b.0, max))
+                .unwrap_or(full)
+        }
+        Sub => {
+            a.0.checked_sub(b.1)
+                .map(|min| (min, a.1 - b.0))
+                .unwrap_or(full)
+        }
+        Mul => {
+            a.1.checked_mul(b.1)
+                .map(|max| (a.0 * b.0, max))
+                .unwrap_or(full)
+        }
+        MulHi => (
+            ((u64::from(a.0) * u64::from(b.0)) >> 32) as u32,
+            ((u64::from(a.1) * u64::from(b.1)) >> 32) as u32,
+        ),
+        Div => (a.0 / b.0, a.1 / b.0),
+        Rem if a.0 / b.0 == a.1 / b.0 => (a.0 % b.0, a.1 % b.0),
+        Rem => (0, (b.0 - 1).min(a.1)),
+        And => (0, possible_bits(a) & possible_bits(b)),
+        Or | Xor => (0, possible_bits(a) | possible_bits(b)),
+        Shl if b.1 < 32 && u64::from(a.1) << b.1 <= u64::from(u32::MAX) => (a.0 << b.0, a.1 << b.1),
+        Shl if b.0 >= 32 => (0, 0),
+        Shr => (exact(Shr, a.0, b.1), exact(Shr, a.1, b.0)),
+        Sar if a.1 <= i32::MAX as u32 => (exact(Sar, a.0, b.1), exact(Sar, a.1, b.0)),
+        Sar if a.0 > i32::MAX as u32 => (exact(Sar, a.0, b.0), exact(Sar, a.1, b.1)),
+        _ => full,
+    }
+}

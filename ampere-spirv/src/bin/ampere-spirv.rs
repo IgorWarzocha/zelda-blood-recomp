@@ -1,3 +1,4 @@
+mod inspect;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -23,17 +24,7 @@ fn run() -> Result<(), String> {
         );
     };
     if first == "inspect" {
-        let (Some(control), Some(code)) = (args.next(), args.next()) else {
-            return Err("usage: ampere-spirv inspect <control> <code>".into());
-        };
-        if args.next().is_some() {
-            return Err("unexpected inspect argument".into());
-        }
-        let control = fs::read(control).map_err(|e| e.to_string())?;
-        let code = fs::read(code).map_err(|e| e.to_string())?;
-        let analysis = ampere_spirv::analyze(&control, &code).map_err(|e| e.to_string())?;
-        println!("{analysis:#?}");
-        return Ok(());
+        return inspect::run(args);
     }
     if first == "native" {
         let mut control = args.next();

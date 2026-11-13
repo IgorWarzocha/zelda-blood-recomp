@@ -2,21 +2,31 @@
 //! no unknown delta is ever used to chase a CPU-visible nested pointer.
 use super::*;
 
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(super) struct Origins(pub Vec<Origin>);
+#[derive(Clone, PartialEq, Eq)]
+/// Candidates plus a reachable unknown alternative; empty-known is not unknown.
+pub(super) struct Origins(pub Vec<Origin>, pub bool);
+
+impl Default for Origins {
+    fn default() -> Self {
+        Self(Vec::new(), true)
+    }
+}
 
 impl Origins {
     pub fn one(origin: Origin) -> Self {
-        Self(vec![origin])
+        Self(vec![origin], false)
+    }
+    pub fn empty() -> Self {
+        Self(Vec::new(), false)
     }
     pub fn insert(&mut self, origin: Origin) -> bool {
         if let Some(old) = self.0.iter_mut().find(|old| {
             Origin {
                 delta: None,
-                ..**old
+                ..(*old).clone()
             } == Origin {
                 delta: None,
-                ..origin
+                ..origin.clone()
             }
         }) {
             if old.delta != origin.delta && old.delta.is_some() {
@@ -30,14 +40,16 @@ impl Origins {
         }
     }
     pub fn merge(&mut self, other: &Self) -> bool {
-        let mut changed = false;
-        for &origin in &other.0 {
-            changed |= self.insert(origin);
+        let mut changed = !self.1 && other.1;
+        self.1 |= other.1;
+        for origin in &other.0 {
+            changed |= self.insert(origin.clone());
         }
         changed
     }
     pub fn clear(&mut self) {
         self.0.clear();
+        self.1 = true;
     }
 }
 
@@ -45,7 +57,7 @@ impl Origins {
 pub(super) struct Indices(pub Vec<Congruence>);
 impl Default for Indices {
     fn default() -> Self {
-        Self(Vec::new())
+        Self(vec![UNKNOWN])
     }
 }
 impl Indices {

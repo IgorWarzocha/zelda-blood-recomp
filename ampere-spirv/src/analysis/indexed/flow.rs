@@ -10,6 +10,7 @@ pub(super) struct State {
     pub origins: [Origins; 256],
     pub uniform: [Origins; 256],
     pub carries: [[Origins; 7]; 2],
+    pub scalars: scalars::State,
 }
 
 impl Default for State {
@@ -19,6 +20,7 @@ impl Default for State {
             origins: std::array::from_fn(|_| Origins::default()),
             uniform: std::array::from_fn(|_| Origins::default()),
             carries: std::array::from_fn(|_| std::array::from_fn(|_| Origins::default())),
+            scalars: scalars::State::default(),
         }
     }
 }
@@ -26,6 +28,7 @@ impl Default for State {
 impl State {
     fn merge(&mut self, other: &Self) -> bool {
         let mut changed = false;
+        changed |= self.scalars.merge(&other.scalars);
         for (a, b) in self.indices.iter_mut().zip(&other.indices) {
             changed |= a.merge(b);
         }
@@ -47,11 +50,21 @@ impl State {
     }
 }
 
-pub(super) fn analyze(words: &[Word], instructions: &[Inst], roots: &mut Vec<IndexedGlobalRoot>) {
+pub(super) fn analyze(
+    words: &[Word],
+    instructions: &[Inst],
+    roots: &mut Vec<IndexedGlobalRoot>,
+) -> (u32, Vec<u32>) {
     if instructions.is_empty() {
-        return;
+        return (0, Vec::new());
     }
     let mut leaders = BTreeSet::from([0, instructions.len()]);
+    let indirect = instructions
+        .iter()
+        .any(|i| matches!(i, Inst::Indirect { .. }));
+    if indirect {
+        leaders.extend(0..instructions.len());
+    }
     for (index, instruction) in instructions.iter().enumerate() {
         match instruction {
             Inst::Branch { target, .. } => {
@@ -73,6 +86,15 @@ pub(super) fn analyze(words: &[Word], instructions: &[Inst], roots: &mut Vec<Ind
     let mut incoming: Vec<Option<Box<State>>> = vec![None; count];
     let mut pending = VecDeque::new();
     let mut queued = vec![false; count];
+    // An unmodelled indirect target may enter any instruction with unknown
+    // producers, including a block also reached by an ordinary known edge.
+    if indirect {
+        for block in 0..count {
+            incoming[block] = Some(Box::default());
+            pending.push_back(block);
+            queued[block] = true;
+        }
+    }
     // Disconnected source regions (including unresolved indirect entries) get
     // unknown entry facts, rather than inheriting a textual predecessor's state.
     loop {
@@ -87,19 +109,17 @@ pub(super) fn analyze(words: &[Word], instructions: &[Inst], roots: &mut Vec<Ind
         while let Some(block) = pending.pop_front() {
             queued[block] = false;
             let mut state = incoming[block].as_ref().unwrap().as_ref().clone();
-            for index in starts[block]..starts[block + 1] {
-                let predicated = words[index].predicate() != 7 || words[index].bits(15, 1) != 0;
-                let before = predicated.then(|| state.clone());
-                transfer::step(index, words, instructions, &mut state, roots);
-                // Architectural zero registers cannot acquire provenance even
-                // when an instruction encodes them as discarded destinations.
-                state.origins[255].clear();
-                state.indices[255] = Indices::default();
-                state.uniform[63].clear();
-                if let Some(before) = before {
-                    state.merge(&before);
-                }
-            }
+            // Transient iterations are not coverage evidence. Collect only
+            // after incoming facts from every predecessor have converged.
+            run(
+                words,
+                instructions,
+                &mut state,
+                starts[block]..starts[block + 1],
+                &mut Vec::new(),
+                &mut 0,
+                &mut Vec::new(),
+            );
             let end = starts[block + 1] - 1;
             let mut successors = Vec::with_capacity(2);
             match instructions[end] {
@@ -127,6 +147,57 @@ pub(super) fn analyze(words: &[Word], instructions: &[Inst], roots: &mut Vec<Ind
                     queued[successor] = true;
                 }
             }
+        }
+    }
+    let mut unresolved = 0;
+    let mut covered = Vec::new();
+    for block in 0..count {
+        let mut state = incoming[block].as_ref().unwrap().as_ref().clone();
+        run(
+            words,
+            instructions,
+            &mut state,
+            starts[block]..starts[block + 1],
+            roots,
+            &mut unresolved,
+            &mut covered,
+        );
+    }
+    (unresolved, covered)
+}
+
+fn run(
+    words: &[Word],
+    instructions: &[Inst],
+    state: &mut State,
+    range: std::ops::Range<usize>,
+    roots: &mut Vec<IndexedGlobalRoot>,
+    unresolved: &mut u32,
+    covered: &mut Vec<u32>,
+) {
+    for index in range {
+        let predicated = words[index].predicate() != 7 || words[index].bits(15, 1) != 0;
+        let before = predicated.then(|| state.clone());
+        transfer::step(
+            index,
+            words,
+            instructions,
+            state,
+            roots,
+            unresolved,
+            covered,
+        );
+        state
+            .scalars
+            .step(index, words[index], &instructions[index]);
+        state.origins[255].clear();
+        state.indices[255] = Indices::one(Congruence {
+            stride: 1 << 31,
+            byte: 0,
+        });
+        state.uniform[63].clear();
+        if let Some(before) = before {
+            state.merge(&before);
         }
     }
 }

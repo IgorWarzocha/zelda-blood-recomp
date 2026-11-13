@@ -7,6 +7,8 @@ pub(super) fn step(
     instructions: &[Inst],
     state: &mut flow::State,
     roots: &mut Vec<IndexedGlobalRoot>,
+    unresolved: &mut u32,
+    covered: &mut Vec<u32>,
 ) {
     let instruction = &instructions[index];
     let flow::State {
@@ -14,9 +16,15 @@ pub(super) fn step(
         origins,
         uniform,
         carries,
+        scalars,
     } = state;
     let word = words[index];
     let op = word.opcode();
+    match instruction {
+        Inst::Mem { store, .. } => *unresolved |= if *store { ACCESS_WRITE } else { ACCESS_READ },
+        Inst::Atom { .. } => *unresolved |= ACCESS_READ | ACCESS_WRITE,
+        _ => {}
+    }
     if super::image_use(word, index as u32 * 16).is_some() {
         let count = word.bits(72, 4).count_ones() as usize;
         match op {
@@ -31,27 +39,9 @@ pub(super) fn step(
         }
         return;
     }
-    let input = arithmetic::address(word, origins, uniform);
-    if matches!(
-        op,
-        0x381 | 0x386 | 0x981 | 0x986 | 0x3a8 | 0x3a9 | 0x9a8 | 0x98e | 0xfae
-    ) {
-        for low in &input.0 {
-            roots.push(IndexedGlobalRoot {
-                instruction: index as u32 * 16,
-                bank: low.bank,
-                byte: low.byte,
-                stride: low.stride,
-                path: low.path,
-                access: match op {
-                    0x381 | 0x981 | 0xfae => ACCESS_READ,
-                    0x386 | 0x986 => ACCESS_WRITE,
-                    _ => ACCESS_READ | ACCESS_WRITE,
-                },
-            });
-        }
-    }
-    if arithmetic::transfer(word, index, origins, uniform, carries) {
+    let input = arithmetic::address(word, origins, uniform, scalars);
+    consumer::record(index, word, &input, roots, unresolved, covered);
+    if arithmetic::transfer(word, index, origins, uniform, carries, scalars) {
         if !matches!(
             op,
             0xab9 | 0xabb | 0x290 | 0x890 | 0x3c2 | 0xc82 | 0x2a5 | 0x8a5
@@ -161,6 +151,7 @@ pub(super) fn step(
                 if destination + part < 255 {
                     indices[destination + part] = Indices::default();
                     origins[destination + part].clear();
+                    origins[destination + part].1 = index_value.0.iter().any(|c| c.stride < 8);
                     for candidate in &index_value.0 {
                         if candidate.stride >= 8 {
                             origins[destination + part].insert(Origin {
@@ -170,7 +161,7 @@ pub(super) fn step(
                                 producer: index * 4,
                                 part: part as u8,
                                 path: PointerPath::default(),
-                                delta: Some(0),
+                                delta: Some(GlobalDisplacement::constant(0)),
                             });
                         }
                     }
@@ -178,33 +169,7 @@ pub(super) fn step(
             }
         }
         Inst::Native { .. } if matches!(op, 0x381 | 0x981) => {
-            let kind = word.bits(73, 3);
-            let count = if kind < 4 { 1 } else { 1 << (kind - 4) };
-            let destination = word.bits(16, 8) as usize;
-            clear(indices, origins, destination, count as usize);
-            for origin in input.0.into_iter().filter(|_| matches!(kind, 5 | 6)) {
-                for pair_index in 0..count / 2 {
-                    let offset = ((word.word(1) as i32) >> 8).checked_add(pair_index as i32 * 8);
-                    let path = offset
-                        .and_then(|offset| origin.delta?.checked_add(i64::from(offset)))
-                        .and_then(|offset| i32::try_from(offset).ok())
-                        .and_then(|offset| origin.path.pushed(offset));
-                    if let Some(path) = path {
-                        for part in 0..2 {
-                            let register = destination + pair_index as usize * 2 + part;
-                            if register < 255 {
-                                origins[register].insert(Origin {
-                                    path,
-                                    part: part as u8,
-                                    producer: index * 4 + pair_index as usize,
-                                    delta: Some(0),
-                                    ..origin
-                                });
-                            }
-                        }
-                    }
-                }
-            }
+            consumer::load(index, word, input, indices, origins);
         }
         Inst::Native { .. } if op == 0xb82 => clear(
             indices,
@@ -225,7 +190,15 @@ pub(super) fn step(
                 },
             );
         }
-        Inst::Native { .. } if op == 0x98e => {}
+        Inst::Native { .. } if matches!(op, 0x98e | 0x3a1) => {}
+        Inst::Native { .. }
+            if matches!(
+                op,
+                0x230 | 0x430 | 0x630 | 0x231 | 0x431 | 0x631 | 0x831 | 0xa31 | 0x240 | 0x840
+            ) =>
+        {
+            clear(indices, origins, word.bits(16, 8) as usize, 1);
+        }
         Inst::Native { .. } if matches!(op, 0x983 | 0x984) => {
             let kind = word.bits(73, 3);
             clear(
