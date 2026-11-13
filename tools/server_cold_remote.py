@@ -20,10 +20,15 @@ def available_bytes():
     if not current.is_relative_to(base) or ".." in current.parts:
         raise ValueError("invalid compiler cgroup")
     while True:
-        used = int((current / "memory.current").read_text())
         for name in ("memory.max", "memory.high"):
-            limit = (current / name).read_text().strip()
+            try:
+                limit = (current / name).read_text().strip()
+            except FileNotFoundError:
+                # The root cgroup has no memory limit, and controllers can be
+                # absent below a non-delegating ancestor. Still walk upward.
+                continue
             if limit != "max":
+                used = int((current / "memory.current").read_text())
                 available = min(available, max(0, int(limit) - used))
         if current == base:
             break

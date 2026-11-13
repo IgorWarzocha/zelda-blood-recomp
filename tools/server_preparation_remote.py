@@ -37,8 +37,17 @@ def cancel_owned(run):
     if identity is None or identity[2] != record["start"]:
         return  # Exited or PID reused: never signal the replacement process.
     command = Path(f"/proc/{pid}/cmdline").read_bytes()
-    expected = b"\x00" + str(run / "helper.py").encode() + b"\x00run\x00"
-    if identity[:2] != (pid, pid) or expected not in command:
+    mode = record.get("mode", "run")
+    expected = [str(run / "helper.py"), mode, str(run.parents[2]), str(run)]
+    if mode == "run-cold":
+        token = record.get("cold_token", "")
+        if not re.fullmatch(r"[0-9a-f]{64}", token):
+            raise ValueError("invalid remote cold-process receipt")
+        expected.append(token)
+    elif mode != "run":
+        raise ValueError("invalid remote owned-process mode")
+    argv = command.rstrip(b"\x00").split(b"\x00")
+    if identity[:2] != (pid, pid) or argv[1:-1] != [value.encode() for value in expected]:
         raise ValueError("remote owned-process identity verification failed")
     try:
         pidfd = os.pidfd_open(pid)
@@ -93,7 +102,8 @@ def run_owned(root, run, command, cold_token=None):
                     pass
                 else:
                     raise RuntimeError("producer transport lease is no longer alive")
-            write_json(metadata, {"pid": pid, "start": process_identity(pid)[2], "run": str(run)})
+            write_json(metadata, {"pid": pid, "start": process_identity(pid)[2], "run": str(run),
+                                  "mode": "run-cold" if cold_token else "run", "cold_token": cold_token})
             registered = True
             # Stream producers receive chunk claims on this SSH stdin. Build
             # commands still inherit their caller's DEVNULL.
