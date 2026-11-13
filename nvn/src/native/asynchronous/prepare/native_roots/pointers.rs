@@ -31,10 +31,15 @@ impl Runtime {
                         let index = (byte - start) / 16;
                         if index < usize::from(count) && index < ranges.len() {
                             let range = ranges[index];
+                            let pointer = (range.address != 0 && range.size != 0)
+                                .then_some((range.address, Some(range)));
                             return Ok((
-                                (range.address != 0 && range.size != 0)
-                                    .then_some((range.address, Some(range))),
-                                "declared-binding",
+                                pointer,
+                                if pointer.is_some() {
+                                    "declared-binding"
+                                } else {
+                                    "declared-binding-empty"
+                                },
                             ));
                         }
                     }
@@ -68,18 +73,30 @@ impl Runtime {
                     return Ok((None, "constant-out-of-bounds"));
                 }
                 let start = info.constants_offset as usize + byte;
+                let pointer = source
+                    .code()
+                    .get(start..start + 8)
+                    .map(|bytes| (u64::from_le_bytes(bytes.try_into().unwrap()), None));
                 Ok((
-                    source
-                        .code()
-                        .get(start..start + 8)
-                        .map(|bytes| (u64::from_le_bytes(bytes.try_into().unwrap()), None)),
-                    "constant-bank",
+                    pointer,
+                    if pointer.is_some() {
+                        "constant-bank"
+                    } else {
+                        "constant-bytes-unavailable"
+                    },
                 ))
             }
-            17 if stage != 2 => Ok((
-                pair(&inputs.roots[stage][0]).map(|pointer| (pointer, None)),
-                "root-bank",
-            )),
+            17 if stage != 2 => {
+                let pointer = pair(&inputs.roots[stage][0]).map(|pointer| (pointer, None));
+                Ok((
+                    pointer,
+                    if pointer.is_some() {
+                        "root-bank"
+                    } else {
+                        "root-bank-unavailable"
+                    },
+                ))
+            }
             3..=17 => {
                 let range = uniforms[usize::from(root.bank) - 3];
                 let pointer_address = range
