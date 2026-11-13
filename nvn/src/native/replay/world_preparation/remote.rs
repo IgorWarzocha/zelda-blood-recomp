@@ -17,6 +17,7 @@ pub(in crate::native::replay) struct Session {
     inventory: Option<Header>,
     stream: Option<File>,
     pending: Vec<u8>,
+    optimize: bool,
     completed: bool,
 }
 
@@ -56,21 +57,24 @@ impl Session {
             .filter(|path| !path.contains(['\n', '\r', '\t']))
             .ok_or_else(|| failure("source root must be a UTF-8 TSV path"))?;
         let target = CpuPreparationTarget::from(caps);
+        let optimize = n::optimization_enabled().map_err(failure)?;
         let fault = fault_source.map_or_else(|| "-".into(), |value| hex(&value));
         let session = Self {
             directory,
             inventory: None,
             stream: None,
             pending: Vec::new(),
+            optimize,
             completed: false,
         };
         session.atomic("request.tsv", format!(
-            "version\t1\ncompiler\t{}\nsource_root\t{root}\ncompute_subgroup_size\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\nfault_source\t{fault}\n",
+            "version\t1\ncompiler\t{}\nsource_root\t{root}\ncompute_subgroup_size\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\nfault_source\t{fault}\noptimize\t{}\n",
             n::compiler_identity(), target.compute_subgroup_size,
             u8::from(target.dynamic_texture_offsets), u8::from(target.cooperative_matrix),
+            u8::from(optimize),
         ).as_bytes())?;
         eprintln!(
-            "nvn: server CPU preparation requested session={} target={target:?}; no local discovery or CPU compilation fallback",
+            "nvn: server CPU preparation requested session={} target={target:?} optimize={optimize}; no local discovery or CPU compilation fallback",
             session.directory.display()
         );
         Ok(Some(session))
@@ -83,7 +87,7 @@ impl Session {
         loop {
             self.check_failure()?;
             if let Some(header) = self.header("inventory-ready")? {
-                check_identity(&header)?;
+                check_identity(&header, self.optimize)?;
                 number(&header, "sources")?;
                 number(&header, "recipes")?;
                 self.inventory = Some(header);
@@ -215,9 +219,12 @@ fn number(header: &Header, key: &str) -> Result<usize, Error> {
         .map_err(|_| failure(format!("invalid {key}")))
 }
 
-fn check_identity(header: &Header) -> Result<(), Error> {
+fn check_identity(header: &Header, optimize: bool) -> Result<(), Error> {
     if field(header, "version")? != "1" || field(header, "compiler")? != n::compiler_identity() {
         return Err(failure("server compiler/protocol mismatch"));
+    }
+    if field(header, "optimize")? != if optimize { "1" } else { "0" } {
+        return Err(failure("server optimizer policy mismatch"));
     }
     Ok(())
 }

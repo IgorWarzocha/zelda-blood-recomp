@@ -15,7 +15,13 @@ impl Session {
             .as_ref()
             .ok_or_else(|| failure("inventory not received"))?;
         let work = work_identity(root, digests, recipes)?;
-        check_work(inventory, &work, digests.len(), recipes.len())?;
+        check_work(
+            inventory,
+            &work,
+            digests.len(),
+            recipes.len(),
+            self.optimize,
+        )?;
         let total = digests
             .len()
             .checked_add(recipes.len())
@@ -57,7 +63,13 @@ impl Session {
                             recipe,
                             &digest,
                             target,
-                        )?;
+                        )
+                        .map_err(|error| {
+                            error.context(format!(
+                                "remote preparation sequence={} job={} source={} fingerprint={}",
+                                event.sequence, event.index, event.source, event.fingerprint
+                            ))
+                        })?;
                         if event.fingerprint != hex(&variant.artifact.fingerprint)
                             || event.detail != "-"
                         {
@@ -96,7 +108,7 @@ impl Session {
             driver.poll(executor)?;
             executor.source_preparation_progress(progress)?;
             if let Some(done) = self.header("done.tsv")? {
-                check_work(&done, &work, digests.len(), recipes.len())?;
+                check_work(&done, &work, digests.len(), recipes.len(), self.optimize)?;
                 if processed != total
                     || !self.pending.is_empty()
                     || number(&done, "events")? != processed
@@ -155,8 +167,14 @@ impl<'a> Event<'a> {
     }
 }
 
-fn check_work(header: &Header, work: &str, sources: usize, recipes: usize) -> Result<(), Error> {
-    check_identity(header)?;
+fn check_work(
+    header: &Header,
+    work: &str,
+    sources: usize,
+    recipes: usize,
+    optimize: bool,
+) -> Result<(), Error> {
+    check_identity(header, optimize)?;
     if field(header, "work")? != work
         || number(header, "sources")? != sources
         || number(header, "recipes")? != recipes
