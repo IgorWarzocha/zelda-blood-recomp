@@ -14,8 +14,11 @@ pub use ampere_spirv::inspect;
 pub use ampere_spirv::{Error, Stage, interface::*};
 mod artifact_codec;
 mod artifact_store;
+mod eligibility;
 mod optimizer;
 mod persistence;
+
+pub use eligibility::{ArchiveEligibility, ArchiveProgress};
 
 #[derive(Clone, Copy, Debug)]
 pub struct OptimizerProgress {
@@ -142,6 +145,7 @@ pub struct Compiler {
     artifacts: HashMap<[u8; 32], Arc<Artifact>>,
     directory: Option<PathBuf>,
     persisted: HashSet<[u8; 32]>,
+    archive_progress: ArchiveProgress,
 }
 
 impl Compiler {
@@ -165,6 +169,8 @@ impl Compiler {
         }
         self.artifacts.extend(worker.artifacts);
         self.persisted.extend(worker.persisted);
+        self.archive_progress.cache_hits += worker.archive_progress.cache_hits;
+        self.archive_progress.analyzed += worker.archive_progress.analyzed;
         Ok(())
     }
 

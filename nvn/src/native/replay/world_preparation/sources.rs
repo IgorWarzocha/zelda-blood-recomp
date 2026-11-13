@@ -93,7 +93,8 @@ pub(super) fn compile(
                     emitted += usize::from(matches!(&result, Ok(Outcome::Compute(_))));
                     if tx.send((index, digest, result)).is_err() { break; }
                 }
-                eprintln!("nvn: original Ampere source compiler worker={worker} jobs={jobs} compute_artifacts={emitted} elapsed_ms={}", started.elapsed().as_millis());
+                let eligibility = compiler.archive_progress();
+                eprintln!("nvn: original Ampere source compiler worker={worker} jobs={jobs} compute_artifacts={emitted} eligibility_hits={} analyzed={} elapsed_ms={}", eligibility.cache_hits, eligibility.analyzed, started.elapsed().as_millis());
                 compiler
             }));
         }
@@ -202,12 +203,13 @@ fn compile_one(
 ) -> Result<Outcome, String> {
     let source = n::Source::load_original(root, digest)
         .map_err(|error| format!("native original source: {error}"))?;
-    let analysis = match source.analysis() {
-        Ok(analysis) => analysis,
-        Err(error) => return Ok(Outcome::Unavailable(format!("{error:?}"))),
-    };
-    if analysis.program.stage != n::Stage::Compute || !analysis.images.is_empty() {
-        return Ok(Outcome::Typed);
+    match compiler.archive_eligibility(&source) {
+        Ok(n::ArchiveEligibility::Typed) => return Ok(Outcome::Typed),
+        Ok(n::ArchiveEligibility::Compute) => (),
+        Err(n::CompileFailure::Shader(error)) => {
+            return Ok(Outcome::Unavailable(format!("{error:?}")));
+        }
+        Err(error) => return Err(format!("native original eligibility: {error}")),
     }
     let subgroup32 = caps
         .subgroup32_stages
