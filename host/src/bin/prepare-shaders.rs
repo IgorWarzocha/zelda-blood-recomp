@@ -3,10 +3,15 @@
 
 #[path = "../shader_preparation.rs"]
 mod shader_preparation;
+#[path = "../shader_stream.rs"]
+mod shader_stream;
 
 use std::{io::Write, path::PathBuf, time::Instant};
 
 fn main() -> std::process::ExitCode {
+    if let Some(status) = nvn::native::native_preparation_worker() {
+        return status;
+    }
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
@@ -18,8 +23,19 @@ fn main() -> std::process::ExitCode {
 
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
+    let first = args.next().ok_or("missing preparation arguments")?;
+    if first == "--compiler-id" {
+        if args.next().is_some() {
+            return Err("--compiler-id takes no arguments".into());
+        }
+        println!("{}", shader::native::compiler_identity());
+        return Ok(());
+    }
+    if first == "--stream" {
+        return shader_stream::run(args.collect());
+    }
     let usage = "usage: prepare-shaders ROMFS CACHE COMPUTE_SUBGROUP DYNAMIC_OFFSETS COOPERATIVE_MATRIX [FAULT_SOURCE_SHA256]; target facts must come from the execution device; booleans are true/false";
-    let romfs = PathBuf::from(args.next().ok_or(usage)?);
+    let romfs = PathBuf::from(first);
     let cache = PathBuf::from(args.next().ok_or(usage)?);
     let subgroup = args
         .next()
