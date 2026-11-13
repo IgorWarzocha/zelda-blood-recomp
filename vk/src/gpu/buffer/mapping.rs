@@ -2,10 +2,6 @@
 use super::*;
 
 impl Buffer {
-    pub(in crate::gpu) fn bytes(&self, device: &ash::Device) -> Result<Vec<u8>, Error> {
-        self.bytes_range(device, 0, self.size)
-    }
-
     pub(in crate::gpu) fn bytes_range(
         &self,
         device: &ash::Device,

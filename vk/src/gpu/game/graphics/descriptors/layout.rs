@@ -51,7 +51,7 @@ impl GameRenderer {
                         ),
                     );
                     validation.require(count <= 1, Error::Pipeline, format_args!("descriptor binding={} element={element} duplicate_buffers count={count}", binding.binding));
-                    for &(bound, _) in matches {
+                    if let Some(&(bound, _)) = matches {
                         if let Some(info) = self.validate_buffer_descriptor(
                             Some(binding.kind),
                             bound,
@@ -75,7 +75,7 @@ impl GameRenderer {
                         ),
                     );
                     validation.require(count <= 1, Error::Pipeline, format_args!("descriptor binding={} element={element} duplicate_images count={count}", binding.binding));
-                    for &(bound, _) in matches {
+                    if let Some(&(bound, _)) = matches {
                         if super::super::texel::is_texel(binding.kind) {
                             texels.push(self.validate_texel_descriptor(
                                 binding.kind,

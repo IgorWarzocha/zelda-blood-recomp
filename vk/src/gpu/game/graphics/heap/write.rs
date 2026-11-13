@@ -69,7 +69,7 @@ impl GameRenderer {
         self.heap_descriptors(pipeline_id, plan, resolved)
     }
 
-    pub(in crate::gpu::game) fn heap_descriptors(
+    pub(in crate::gpu::game::graphics) fn heap_descriptors(
         &self,
         pipeline_id: u64,
         plan: &Plan,

@@ -20,7 +20,7 @@ pub(super) struct Binding {
 pub(in crate::gpu::game) struct Stage {
     pub stage: vk::ShaderStageFlags,
     pub words: Arc<[u32]>,
-    pub bindings: Vec<Binding>,
+    pub(super) bindings: Vec<Binding>,
     pub push_offset: u32,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -30,7 +30,7 @@ pub(super) struct StagePlan {
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
 pub(in crate::gpu::game) struct Plan {
-    pub stages: Vec<StagePlan>,
+    pub(super) stages: Vec<StagePlan>,
     pub push_base: u32,
 }
 

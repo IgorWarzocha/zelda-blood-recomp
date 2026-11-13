@@ -288,20 +288,6 @@ impl GameRenderer {
         }
         Ok(())
     }
-    pub(super) fn wait_buffer(&mut self, id: u64) -> Result<(), Error> {
-        if self
-            .submissions
-            .recording
-            .as_ref()
-            .is_some_and(|batch| batch.buffers.contains(&id))
-        {
-            self.flush_recorded()?;
-        }
-        if let Some(submitted) = self.submissions.buffer_uses.get(&id) {
-            self.completion_waiter().wait(*submitted)?;
-        }
-        Ok(())
-    }
     pub(super) fn forget_buffer_use(&mut self, id: u64) {
         self.submissions.buffer_uses.remove(&id);
     }

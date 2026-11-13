@@ -14,14 +14,9 @@ pub(super) struct Loaded {
     entry: ash::Entry,
     instance: ash::Instance,
     pub(super) surface: ash::khr::surface::Instance,
-    headless: ash::ext::headless_surface::Instance,
 }
 
 impl Loaded {
-    pub(super) fn open() -> Result<Self, Error> {
-        Self::open_extensions(&[])
-    }
-
     pub(super) fn open_extensions(required: &[&str]) -> Result<Self, Error> {
         let entry = unsafe { ash::Entry::load() }.map_err(|_| Error::Device)?;
         let version = unsafe { entry.try_enumerate_instance_version() }
@@ -37,9 +32,6 @@ impl Loaded {
             return Err(Error::Surface);
         }
         let mut names = vec![ash::khr::surface::NAME.as_ptr()];
-        if has(&supported, ash::ext::headless_surface::NAME) {
-            names.push(ash::ext::headless_surface::NAME.as_ptr());
-        }
         if has(&supported, ash::khr::wayland_surface::NAME) {
             names.push(ash::khr::wayland_surface::NAME.as_ptr());
         }
@@ -67,12 +59,10 @@ impl Loaded {
             .enabled_extension_names(&names);
         let instance = unsafe { entry.create_instance(&info, None) }.map_err(fail)?;
         let surface = ash::khr::surface::Instance::new(&entry, &instance);
-        let headless = ash::ext::headless_surface::Instance::new(&entry, &instance);
         Ok(Self {
             entry,
             instance,
             surface,
-            headless,
         })
     }
 
@@ -82,11 +72,6 @@ impl Loaded {
 
     pub(super) fn instance(&self) -> &ash::Instance {
         &self.instance
-    }
-
-    pub(super) fn headless_surface(&self) -> Result<vk::SurfaceKHR, Error> {
-        let info = vk::HeadlessSurfaceCreateInfoEXT::default();
-        unsafe { self.headless.create_headless_surface(&info, None) }.map_err(|_| Error::Surface)
     }
 
     pub(super) fn destroy_surface(&self, surface: vk::SurfaceKHR) {

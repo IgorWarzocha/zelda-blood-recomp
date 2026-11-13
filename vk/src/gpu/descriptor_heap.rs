@@ -8,7 +8,6 @@ use std::ffi::c_void;
 pub(super) const NAME: &std::ffi::CStr = c"VK_EXT_descriptor_heap";
 pub(super) const PIPELINE_FLAG: u64 = 1 << 36;
 pub(super) const BUFFER_USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(1 << 28);
-pub(super) const HEAP_READ: vk::AccessFlags2 = vk::AccessFlags2::from_raw((1 << 57) | (1 << 58));
 
 /// Negotiated descriptor alignment is at most eight bytes. Typed storage keeps
 /// every host descriptor destination aligned, including null-resource writes.
