@@ -4,7 +4,6 @@
 //! retains the original immutable source, including its paired task producer.
 
 use std::{
-    collections::HashSet,
     path::PathBuf,
     sync::{Arc, OnceLock},
 };
@@ -18,36 +17,12 @@ mod cache;
 mod eligibility;
 mod optimizer;
 mod persistence;
+mod preparation;
 mod prepared;
 
+pub use cache::Compiler;
 pub use eligibility::{ArchiveEligibility, ArchiveProgress};
-
-pub fn compiler_identity() -> &'static str {
-    env!("ZELDA_DIRECT_COMPILER_ID")
-}
-
-pub fn preparation_digest(bytes: &[u8]) -> [u8; 32] {
-    crate::sha256::sha256(bytes)
-}
-
-pub fn publish_preparation_record(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    crate::ampere::provenance::atomic(path, bytes)
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct OptimizerProgress {
-    pub active: usize,
-    pub completed: u64,
-    pub cache_hits: u64,
-}
-
-pub fn optimizer_progress() -> OptimizerProgress {
-    optimizer::progress()
-}
-
-pub fn optimization_enabled() -> Result<bool, CompileFailure> {
-    optimizer::enabled()
-}
+pub use preparation::*;
 
 #[derive(Clone, Debug)]
 pub struct Source {
@@ -158,136 +133,27 @@ impl From<Error> for CompileFailure {
     }
 }
 
-#[derive(Default)]
-pub struct Compiler {
-    artifacts: cache::Artifacts,
-    directory: Option<PathBuf>,
-    persisted: HashSet<[u8; 32]>,
-    archive_progress: ArchiveProgress,
-}
-
-impl Compiler {
-    /// Independent CPU compiler for a bounded preparation worker. Immutable
-    /// Sources/Artifacts may be shared, but compilation never holds an owner
-    /// mutex and does not clone another worker's growing artifact cache.
-    pub fn fork_worker(&self) -> Self {
-        Self {
-            directory: self.directory.clone(),
-            artifacts: cache::Artifacts::preparation(),
-            ..Default::default()
-        }
-    }
-
-    /// Join a completed preparation worker without repeating its first live
-    /// CPU compilation. Reject cross-root merges instead of mixing producers.
-    pub fn merge_prepared(&mut self, worker: Self) -> Result<(), CompileFailure> {
-        if self.directory != worker.directory {
-            return Err(CompileFailure::SourcePersistence(
-                "native preparation worker source directory mismatch".into(),
-            ));
-        }
-        self.artifacts.extend(worker.artifacts);
-        self.persisted.extend(worker.persisted);
-        self.archive_progress.cache_hits += worker.archive_progress.cache_hits;
-        self.archive_progress.analyzed += worker.archive_progress.analyzed;
-        Ok(())
-    }
-
-    pub fn set_directory(&mut self, directory: &std::path::Path) {
-        if self.directory.as_deref() != Some(directory) {
-            self.directory = Some(directory.to_path_buf());
-            self.persisted.clear();
-        }
-    }
-
-    pub fn compile(
-        &mut self,
-        source: &Source,
-        specialization: &Specialization,
-    ) -> Result<Arc<Artifact>, CompileFailure> {
-        self.remember(source)?;
-        self.compile_remembered(source, specialization)
-    }
-
-    /// Retain the immutable producer before analysis can reject a new opcode.
-    pub fn remember(&mut self, source: &Source) -> Result<(), CompileFailure> {
-        if let Some(root) = &self.directory {
-            if !self.persisted.contains(&source.identity()) {
-                persistence::remember(root, source).map_err(CompileFailure::SourcePersistence)?;
-                self.persisted.insert(source.identity());
-            }
-        }
-        Ok(())
-    }
-
-    fn compile_remembered(
-        &mut self,
-        source: &Source,
-        specialization: &Specialization,
-    ) -> Result<Arc<Artifact>, CompileFailure> {
-        let optimize = optimizer::enabled()?;
-        let normal_key = artifact_store::key(source, specialization, optimize);
-        let large_key = optimizer::policy::cache_key(&normal_key);
-        let keys = if optimize {
-            vec![large_key, normal_key]
-        } else {
-            vec![normal_key]
-        };
-        for key in keys {
-            if let Some(artifact) = self.artifacts.get(&key) {
-                return Ok(artifact);
-            }
-            let Some(root) = &self.directory else {
-                continue;
-            };
-            match artifact_store::load(root, &key, source) {
-                Ok(Some(artifact)) => {
-                    if optimize && key == normal_key && optimizer::policy::large_cfg(&artifact) {
-                        continue;
-                    }
-                    if optimize {
-                        optimizer::cache_hit();
-                    }
-                    let artifact = Arc::new(artifact);
-                    self.artifacts.insert(key, Arc::clone(&artifact));
-                    return Ok(artifact);
-                }
-                Ok(None) => {}
-                Err(error) => eprintln!("native artifact rejected, recompiling: {error}"),
-            }
-        }
-        let started = std::time::Instant::now();
-        let mut artifact = ampere_spirv::compile(
-            &source.control,
-            &source.code,
-            source
-                .task
-                .as_ref()
-                .map(|task| (&*task.control, &*task.code)),
-            specialization,
+fn emit(
+    source: &Source,
+    specialization: &Specialization,
+    optimize: bool,
+) -> Result<(Artifact, bool), CompileFailure> {
+    let mut artifact = ampere_spirv::compile(
+        &source.control,
+        &source.code,
+        source
+            .task
+            .as_ref()
+            .map(|task| (&*task.control, &*task.code)),
+        specialization,
+    )?;
+    let large_cfg = optimize && optimizer::policy::large_cfg(&artifact);
+    if optimize {
+        optimizer::optimize(
+            &mut artifact,
+            large_cfg,
+            specialization.dynamic_texture_offsets,
         )?;
-        let large_cfg = optimize && optimizer::policy::large_cfg(&artifact);
-        let key = if large_cfg { large_key } else { normal_key };
-        if optimize {
-            optimizer::optimize(
-                &mut artifact,
-                large_cfg,
-                specialization.dynamic_texture_offsets,
-            )?;
-        }
-        let artifact = Arc::new(artifact);
-        // Cache every optimized product to avoid repeating external passes.
-        // Ordinary emission retains only expensive artifacts, never live owners.
-        if self.artifacts.transient()
-            || optimize
-            || started.elapsed() >= std::time::Duration::from_millis(20)
-        {
-            if let Some(root) = &self.directory {
-                artifact_store::remember(root, &key, &artifact)
-                    .map_err(CompileFailure::SourcePersistence)?;
-            }
-        }
-        self.artifacts.insert(key, Arc::clone(&artifact));
-        Ok(artifact)
     }
+    Ok((artifact, large_cfg))
 }

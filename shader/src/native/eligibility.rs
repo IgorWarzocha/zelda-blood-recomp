@@ -8,6 +8,7 @@ const MAX_BYTES: u64 = 4096;
 pub(super) fn key(source: &Source) -> [u8; 32] {
     let mut identity = MAGIC.to_vec();
     identity.extend_from_slice(env!("ZELDA_DIRECT_COMPILER_ID").as_bytes());
+    identity.extend_from_slice(env!("ZELDA_ELIGIBILITY_STORE_ID").as_bytes());
     identity.extend_from_slice(&ABI_VERSION.to_le_bytes());
     identity.extend_from_slice(&source.identity());
     crate::sha256::sha256(&identity)
