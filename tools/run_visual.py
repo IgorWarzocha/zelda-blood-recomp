@@ -53,6 +53,7 @@ class VisualGate:
         self.live_sample_at = -2.0
         self.required_compiles = {}
         self.artifact_compiles = {}
+        self.remote_compiles = {}
         self.compile_completed_at = None
 
     def checkpoint(self, stage, elapsed, **evidence):
@@ -96,6 +97,17 @@ class VisualGate:
             elif artifact_finished:
                 tracked = self.artifact_compiles.pop(artifact_finished[1], None)
                 if tracked is not None and artifact_finished[2] == "true":
+                    self.compile_completed_at = elapsed
+            remote_started = re.search(
+                r"nvn: native CPU remote begin kind=exact token=([0-9a-f]{64}) "
+                r"code_bytes=(\d+)(?:;| |$)", line)
+            remote_finished = re.search(
+                r"nvn: native CPU remote end kind=exact token=([0-9a-f]{64}) ", line)
+            if remote_started:
+                self.remote_compiles.setdefault(remote_started[1], dict(
+                    started=elapsed, code_bytes=int(remote_started[2])))
+            elif remote_finished:
+                if self.remote_compiles.pop(remote_finished[1], None) is not None:
                     self.compile_completed_at = elapsed
         for match in re.finditer(r"^hud.live: unix_ms=(\d+) (.*)$", text, re.MULTILINE):
             self.live_progress = (int(match[1]) / 1000, match[2])
@@ -200,7 +212,8 @@ class VisualGate:
             compile_budget = 180.0
             transition_budget = 240.0
             compile_starts = [*self.required_compiles.values(),
-                              *(job["started"] for job in self.artifact_compiles.values())]
+                              *(job["started"] for job in self.artifact_compiles.values()),
+                              *(job["started"] for job in self.remote_compiles.values())]
             preparing = any(elapsed - started < compile_budget for started in compile_starts)
             settling = (self.compile_completed_at is not None and
                         self.compile_completed_at >= self.blank_since and
@@ -209,6 +222,7 @@ class VisualGate:
                 self.checkpoint("unverified-required-shader-preparation", elapsed,
                                 image=path.name, pipeline_ids=list(self.required_compiles),
                                 artifact_jobs=self.artifact_compiles.copy(),
+                                remote_jobs=self.remote_compiles.copy(),
                                 compile_budget_seconds=compile_budget,
                                 transition_budget_seconds=transition_budget,
                                 meaning="required shader or driver compilation; rendering and gameplay unverified")
