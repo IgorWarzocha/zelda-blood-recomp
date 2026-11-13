@@ -6,6 +6,7 @@ use super::{
 };
 use std::{
     collections::{HashMap, HashSet},
+    io::Write,
     path::PathBuf,
     sync::{
         atomic::{AtomicU32, Ordering},
@@ -46,25 +47,31 @@ impl ColdCompilation {
             started: std::time::Instant::now(),
             success: false,
         };
-        eprintln!(
-            "native.artifact_compile begin job={} source={} key={} stage={stage:?}",
+        publish_compilation(format!(
+            "native.artifact_compile begin job={} source={} key={} stage={stage:?}\n",
             receipt.job,
             crate::identity::hex_encode(&source.identity()),
             crate::identity::hex_encode(key),
-        );
+        ));
         receipt
     }
 }
 
 impl Drop for ColdCompilation {
     fn drop(&mut self) {
-        eprintln!(
-            "native.artifact_compile end job={} success={} elapsed_ms={}",
+        publish_compilation(format!(
+            "native.artifact_compile end job={} success={} elapsed_ms={}\n",
             self.job,
             self.success,
             self.started.elapsed().as_millis()
-        );
+        ));
     }
+}
+
+fn publish_compilation(line: String) {
+    // Formatting directly to shared stderr can interleave fields from separate
+    // compiler processes. One short write keeps the lifecycle record intact.
+    let _ = std::io::stderr().lock().write_all(line.as_bytes());
 }
 
 impl Entry {
