@@ -64,7 +64,7 @@ pub(super) fn remember(root: &Path, source: &Source) -> Result<(), String> {
 impl Source {
     pub fn load_native(root: &Path, identity: &[u8; 32]) -> Result<Self, String> {
         let (original, task_identity) = read_link(root, identity)?;
-        let mut source = Self::load_original(root, original)?;
+        let mut source = Self::load_original(root, &original)?;
         if task_identity != [0; 32] {
             source.task = Some(std::sync::Arc::new(Self::load_native(
                 root,
