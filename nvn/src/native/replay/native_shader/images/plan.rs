@@ -1,13 +1,21 @@
 //! Typed groups own descriptor cardinality and exact handle membership.
 use super::*;
+use std::collections::{HashMap, hash_map};
+
+pub(super) struct Entry {
+    pub handle: u32,
+    pub attached: Option<AttachedTexture>,
+    /// Union of the instructions admitting this handle, not its entire type group.
+    pub access: u32,
+}
 
 #[derive(Default)]
 pub(in crate::native::replay::native_shader) struct Plan {
     pub(in crate::native::replay::native_shader) specializations: Vec<n::ImageBinding>,
     pub(in crate::native::replay::native_shader) samplers: Vec<n::SamplerBinding>,
     pub(in crate::native::replay::native_shader) declarations: Arc<[g::DescriptorBinding]>,
-    pub(super) entries: Vec<Vec<(u32, Option<AttachedTexture>)>>,
-    handles: Vec<std::collections::HashSet<u32>>,
+    pub(super) entries: Vec<Vec<Entry>>,
+    handles: Vec<HashMap<u32, usize>>,
     pub(super) sampler_entries: Vec<(u32, Option<[u8; 44]>)>,
     pub(super) dependencies: dependencies::Dependencies,
 }
@@ -17,8 +25,8 @@ impl Plan {
         self.dependencies.finish(runtime)?;
         self.declarations =
             resources::declarations(stage, &self.specializations, &self.samplers).into();
-        // Membership is a construction concern. Immutable readers retain the
-        // exact ordered entries and counts, not another copy of every handle.
+        // Construction indexes are not retained. Immutable readers keep the
+        // ordered handles and their own access unions alongside the typed ABI.
         self.handles = Vec::new();
         Ok(())
     }
@@ -63,9 +71,20 @@ impl Plan {
                 group.instructions.push(instruction);
             }
         }
-        if self.handles[index].insert(handle) {
-            self.entries[index].push((handle, attached));
-            group.count = u32::try_from(self.entries[index].len()).map_err(|_| Error::Argument)?;
+        let entries = &mut self.entries[index];
+        match self.handles[index].entry(handle) {
+            hash_map::Entry::Occupied(entry) => {
+                entries[*entry.get()].access |= spec.access;
+            }
+            hash_map::Entry::Vacant(entry) => {
+                entry.insert(entries.len());
+                entries.push(Entry {
+                    handle,
+                    attached,
+                    access: spec.access,
+                });
+                group.count = u32::try_from(entries.len()).map_err(|_| Error::Argument)?;
+            }
         }
         Ok(())
     }
