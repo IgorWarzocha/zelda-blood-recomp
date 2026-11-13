@@ -14,6 +14,7 @@ import uuid
 from server_preparation_transport import (
     HEX, atomic_text, parse_request, publish_files, publish_header, remote_command,
 )
+from server_preparation_setup import capped_command, prepare
 
 
 class Cancelled(Exception):
@@ -21,7 +22,8 @@ class Cancelled(Exception):
 
 
 class Session:
-    def __init__(self, root, out, server, expected_compiler_id, *, game_root=None):
+    def __init__(self, root, out, server, expected_compiler_id, *, game_root=None,
+                 cpu_limit=75, server_share=60):
         self.root = Path(root).resolve()
         self.directory = Path(out).resolve() / "shader-server"
         self.server = server
@@ -30,6 +32,16 @@ class Session:
         if expected_compiler_id is not None and not HEX.fullmatch(expected_compiler_id):
             raise ValueError("invalid expected compiler identity")
         self.expected = expected_compiler_id
+        if type(cpu_limit) not in (int, float) or not 1 <= cpu_limit <= 75 or cpu_limit != int(cpu_limit):
+            raise ValueError("CPU limit must be an integer percentage from 1 to 75")
+        cpu_limit = int(cpu_limit)
+        if type(server_share) is not int or not 0 <= server_share <= 100:
+            raise ValueError("server share must be an integer percentage from 0 to 100")
+        self.cpu_limit, self.server_share = cpu_limit, server_share
+        self.token = uuid.uuid4().hex
+        self.remote_slice = "zelda_shader_" + self.token + ".slice"
+        self.progress = dict(version=1, server=server, cpu_limit=cpu_limit, server_share=server_share)
+        self.progress_at = 0
         self.game_root = Path(game_root or self.root.parent / "zelda_pc/build").resolve()
         self.remote_romfs = "/home/igorw/Work/zelda-rust/build/native-preparation-assets/oot-update/romfs"
         self.stop = threading.Event()
@@ -51,6 +63,7 @@ class Session:
     def __enter__(self):
         try:
             self.directory.mkdir(parents=True, exist_ok=False)
+            self._status("connecting")
             self.thread = threading.Thread(target=self._worker, name="shader-server-transport")
             self.thread.start()
             return self
@@ -64,7 +77,14 @@ class Session:
     def environment(self, env):
         result = dict(env)
         result["ZELDA_NATIVE_PREP_STREAM"] = str(self.directory)
+        result["ZELDA_NATIVE_PREP_SERVER_SHARE"] = str(self.server_share)
+        result["ZELDA_NATIVE_PREP_CPU_LIMIT"] = str(self.cpu_limit)
         return result
+
+    def _status(self, phase, **facts):
+        self.progress.update(phase=phase, **facts)
+        publish_header(self.directory / "progress.tsv", self.progress, self.progress.keys())
+        self.progress_at = time.monotonic()
 
     def poll(self):
         if self.error is not None:
@@ -115,73 +135,34 @@ class Session:
             self.processes.discard(process)
 
     def ssh(self, script):
-        self.run(["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", self.server, script])
-
-    def _setup(self, request):
-        identity = request["compiler"]
-        base = self.remote_root + "/" + identity
-        self.remote = base + "/runs/" + uuid.uuid4().hex
-        self.remote_cache = "/home/igorw/Work/zelda-rust/build/native-preparation-assets/warm-cache"
-        revision = subprocess.check_output(["git", "-C", str(self.root), "rev-parse", "HEAD"], text=True).strip()
-        if not re.fullmatch(r"[0-9a-f]{40,64}", revision):
-            raise ValueError("invalid canonical source revision")
-        source = base + "/source-" + revision
-        atomic_text(self.directory / "source-revision", revision + "\n")
-        self.ssh("mkdir -p " + remote_command([self.remote, source, self.remote_cache + "/native-source"]))
-        helper = Path(__file__).with_name("server_preparation_remote.py")
-        self.run(["rsync", "--protect-args", str(helper), self.server + ":" + self.remote + "/helper.py"])
-        self._acquire_lease()
-        archive = self.directory / "source.tar"
-        with archive.open("xb") as output:
-            self.run(["git", "-C", str(self.root), "archive", "--format=tar", revision], stdout=output)
-        self.run(["rsync", "--protect-args", str(archive), self.server + ":" + self.remote + "/source.tar"])
-        self.ssh("tar -xf " + shlex.quote(self.remote + "/source.tar") + " -C " + shlex.quote(source) +
-                 " && rm " + shlex.quote(self.remote + "/source.tar"))
-        archive.unlink()
-        target = "/home/igorw/Work/zelda-rust/build/native-cpu-preparation-target"
-        build = ("cd " + shlex.quote(source) + " && env -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH "
-                 "CARGO_PROFILE_RELEASE_DEBUG=2 CARGO_TARGET_DIR=" + shlex.quote(target) +
-                 " cargo build --release --offline --locked -p host --bin prepare-shaders && "
-                 "cp " + shlex.quote(target + "/release/prepare-shaders") + " " +
-                 shlex.quote(self.remote + "/prepare-shaders"))
-        # The wrapper owns a process group even during setup; cancellation can
-        # kill Cargo, its compiler children, and the producer without broad kills.
-        self._owned(build)
-        identity_path = self.directory / "remote-compiler-id"
-        with identity_path.open("xb") as output:
-            self.run(["ssh", "-oBatchMode=yes", self.server,
-                      remote_command([self.remote + "/prepare-shaders", "--compiler-id"])], stdout=output)
-        if identity_path.read_text().strip() != identity:
-            raise ValueError("frozen server compiler identity differs from execution device request")
-        # Mirror only inputs. Completed products remain in their normal immutable
-        # namespace across cancellation and bounded producer retry/resumption.
-        excludes = ["--exclude=/native-artifacts/", "--exclude=/native-eligibility/",
-                    "--exclude=/" + "?" * 64 + "/"]
-        self.run(["rsync", "-rt", "--checksum", "--protect-args", "--no-links", "--delete", *excludes,
-                  str(self.source_root) + "/", self.server + ":" + self.remote_cache + "/native-source/"])
-        romfs = self.game_root / "oot-update/romfs"
-        if not (romfs / "index.json").is_file() or not (romfs / "romfs.bin").is_file():
-            raise ValueError("selected game root lacks actual RomFS index/blob")
-        # --checksum verifies the selected host assets against the private server
-        # copy, including when a custom --game-root reuses equal-size filenames.
-        self.run(["rsync", "-rL", "--checksum", "--protect-args", "--delete",
-                  str(romfs) + "/", self.server + ":" + self.remote_romfs + "/"])
-        self.run(["rsync", "--protect-args", str(self.directory / "request.tsv"),
-                  self.server + ":" + self.remote + "/request.tsv"])
+        self.run(["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", self.server,
+                  capped_command("sh -c " + shlex.quote(script), self.cpu_limit, self.remote_slice)])
 
     def _owned_command(self, command):
+        script = remote_command(["setsid", "python3", self.remote + "/helper.py", "run",
+                                 self.remote_root, self.remote, command])
         return ["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", self.server,
-                "exec " + remote_command(["setsid", "python3", self.remote + "/helper.py", "run",
-                                           self.remote_root, self.remote, command])]
+                capped_command(script, self.cpu_limit, self.remote_slice)]
 
     def _acquire_lease(self):
-        command = ["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", self.server,
-                   "exec " + remote_command(["python3", self.remote + "/helper.py", "control",
-                                              self.remote_root, self.remote, self.remote_cache + "/native-source"])]
+        script = remote_command(["python3", self.remote + "/helper.py", "control", self.remote_root,
+                                 self.remote, self.remote_cache + "/native-source", str(self.cpu_limit), self.remote_slice])
+        cleanup = ("rc=$?; trap - EXIT; systemctl --user stop " + shlex.quote(self.remote_slice) +
+                   " || rc=1; systemctl --user revert " + shlex.quote(self.remote_slice) + " || rc=1; exit $rc")
+        # The SSH-side shell remains outside its owned slice solely to stop it
+        # and remove its runtime override after the lease process has exited.
+        wrapper = ("trap " + shlex.quote(cleanup) + " EXIT; trap 'exit 129' HUP; trap 'exit 143' TERM; (" +
+                   capped_command(script, self.cpu_limit, self.remote_slice) + ")")
+        command = ["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", self.server, wrapper]
         with (self.directory / "lease.err").open("ab", buffering=0) as errors:
             self.lease = self._spawn(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
-        if self._lease_header() != {"kind": "lease", "version": 1}:
+        header = self._lease_header()
+        if header.get("kind") != "lease" or header.get("version") != 1 or header.get("cpu_limit") != self.cpu_limit:
             raise ValueError("invalid remote lease handshake")
+        if (type(header.get("cpus")) is not int or header["cpus"] < 1 or
+                header.get("quota_percent") != self.cpu_limit * header["cpus"] or header.get("slice") != self.remote_slice):
+            raise ValueError("server quota does not match available machine CPU count")
+        publish_header(self.directory / "quota.tsv", header, ("cpu_limit", "cpus", "quota_percent", "slice"))
 
     def _lease_read(self):
         with selectors.DefaultSelector() as selector:
@@ -230,17 +211,19 @@ class Session:
             while not (self.directory / "request.tsv").exists():
                 self._check()
                 self.stop.wait(0.1)
-            request, self.source_root = parse_request(self.directory / "request.tsv", self.expected)
-            self._setup(request)
+            request, self.source_root = parse_request(self.directory / "request.tsv", self.expected, self.server_share)
+            prepare(self, request)
             self._stream(request)
         except Cancelled:
             self.stop.set()
+            self._status("cancelled")
             self._cancel_remote()
         except Exception as error:
             if self.stop.is_set() or (self.directory / "cancelled").exists():
                 self._cancel_remote()
                 return
             self.error = error
+            self._status("failed")
             atomic_text(self.directory / "failed.txt", str(error) + "\n")
             self._cancel_remote()
 
@@ -261,11 +244,13 @@ class Session:
             self.stop.wait(0.05)
 
     def _header(self, event, request, inventory=None):
-        keys = ("version", "compiler", "work", "sources", "recipes", "optimize")
+        keys = ("version", "compiler", "work", "sources", "recipes", "optimize", "server_share")
         if event.get("version") != 1 or event.get("compiler") != request["compiler"]:
             raise ValueError("producer version/compiler mismatch")
         if type(event.get("optimize")) is not int or event["optimize"] != int(request["optimize"]):
             raise ValueError("producer optimization mode differs from execution request")
+        if type(event.get("server_share")) is not int or event["server_share"] != self.server_share:
+            raise ValueError("producer job partition differs from execution request")
         if not isinstance(event.get("work"), str) or not HEX.fullmatch(event["work"]):
             raise ValueError("invalid producer work identity")
         for key in ("sources", "recipes"):
@@ -327,9 +312,12 @@ class Session:
                         publish_files(self, files)
                     elif kind == "inventory" and inventory is None:
                         keys = self._header(event, request)
+                        total = event["sources"] + event["recipes"]
+                        remote_total = sum(index % 100 * 73 % 100 < self.server_share for index in range(total))
                         publish_files(self, event["files"])
                         publish_header(self.directory / "inventory-ready", event, keys)
                         inventory = event
+                        self._status("preparing", completed_jobs=0, total_jobs=remote_total)
                     elif kind == "job" and inventory is not None:
                         self._credit(sequence)
                         index = event["index"]
@@ -338,6 +326,8 @@ class Session:
                         fingerprint = event.get("fingerprint") or "-"
                         if type(index) is not int or index < 0 or index >= inventory["sources"] + inventory["recipes"] or index in indices:
                             raise ValueError("invalid or duplicate producer job index")
+                        if index % 100 * 73 % 100 >= self.server_share:
+                            raise ValueError("remote producer emitted a desktop-owned job index")
                         if not isinstance(source, str) or not HEX.fullmatch(source):
                             raise ValueError("invalid producer source identity")
                         if outcome not in ("compute", "typed", "unavailable"):
@@ -351,12 +341,14 @@ class Session:
                         os.fsync(ready.fileno())
                         indices.add(index)
                         sequence += 1
+                        if time.monotonic() - self.progress_at >= 1:
+                            self._status("preparing", completed_jobs=sequence)
                     elif kind == "done" and inventory is not None:
                         keys = self._header(event, request, inventory)
                         for key in ("artifacts", "typed", "unavailable", "events"):
                             if type(event.get(key)) is not int or event[key] < 0:
                                 raise ValueError("invalid producer terminal count")
-                        if event["events"] != sequence or sequence != inventory["sources"] + inventory["recipes"]:
+                        if event["events"] != sequence or sequence != remote_total:
                             raise ValueError("producer completed with missing job outcomes")
                         if event["artifacts"] + event["typed"] + event["unavailable"] != sequence:
                             raise ValueError("producer terminal outcome counts differ")
@@ -368,6 +360,7 @@ class Session:
                     raise RuntimeError(f"remote producer exited {code}; jobs={sequence}; completion={done is not None}; see producer.err")
                 publish_header(self.directory / "done.tsv", *done)
                 self.completed = True
+                self._status("complete", completed_jobs=sequence)
             finally:
                 process.stdout.close()
                 self._reap(process)

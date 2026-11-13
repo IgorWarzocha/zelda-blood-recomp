@@ -8,3 +8,4 @@
 - Do not use `hc run --rm` for notification-driven reports: observed auto-removal lost worker notifications. Recipients read the saved report, act only within ownership, then remove their finished reporting terminal with `hc rm`.
 - A report is evidence, not permission to edit moving dependencies or launch another GPU run. Parent owns combined game acceptance and build freeze; owners coordinate scoped checks and read the linked raw evidence when summaries omit needed context.
 - Server preparation archives committed canonical source, not working-tree edits; freeze and commit the producer/compiler batch before its first offloaded run. Its cache contains durable completed work: never clear it to recover a cancelled transport.
+- Route remote CPU work through `server_preparation_setup.capped_command` and the session's common slice. Separate per-worker quotas do not enforce the aggregate workload limit.

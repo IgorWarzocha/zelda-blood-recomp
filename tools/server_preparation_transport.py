@@ -106,7 +106,7 @@ def publish_files(session, records):
                     os.unlink(temporary)
 
 
-def parse_request(path, expected):
+def parse_request(path, expected, server_share):
     request = {}
     for line in path.read_text().splitlines():
         key, value = line.split("\t", 1)
@@ -114,13 +114,15 @@ def parse_request(path, expected):
             raise ValueError("duplicate preparation request key")
         request[key] = value
     required = {"version", "compiler", "source_root", "compute_subgroup_size", "dynamic_offsets",
-                "cooperative_matrix", "fault_source", "optimize"}
+                "cooperative_matrix", "fault_source", "optimize", "server_share"}
     if set(request) != required or request["version"] != "1":
         raise ValueError("unsupported preparation request")
     if not HEX.fullmatch(request["compiler"]):
         raise ValueError("invalid requested compiler identity")
     if expected is not None and request["compiler"] != expected:
         raise ValueError("host preparation request differs from expected compiler identity")
+    if request["server_share"] != str(server_share):
+        raise ValueError("host preparation partition differs from configured server share")
     subgroup = int(request["compute_subgroup_size"])
     if subgroup < 1 or subgroup > 128 or subgroup & (subgroup - 1):
         raise ValueError("invalid requested subgroup")
