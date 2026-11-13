@@ -1,0 +1,196 @@
+"""SSH pipe lease, verified process ownership, and progressive file reads."""
+import fcntl
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import select
+import signal
+import subprocess
+import sys
+import time
+
+
+def write_json(path, value):
+    temporary = path.with_suffix(".partial")
+    temporary.write_text(json.dumps(value))
+    temporary.replace(path)
+
+
+def process_identity(pid):
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return int(fields[2]), int(fields[3]), fields[19]
+    except FileNotFoundError:
+        return None
+
+
+def cancel_owned(run):
+    metadata = run / "process.json"
+    if not metadata.exists():
+        return
+    record = json.loads(metadata.read_text())
+    pid = record["pid"]
+    if type(pid) is not int or pid <= 1 or record["run"] != str(run):
+        raise ValueError("invalid remote owned-process receipt")
+    identity = process_identity(pid)
+    if identity is None or identity[2] != record["start"]:
+        return  # Exited or PID reused: never signal the replacement process.
+    command = Path(f"/proc/{pid}/cmdline").read_bytes()
+    expected = b"\x00" + str(run / "helper.py").encode() + b"\x00run\x00"
+    if identity[:2] != (pid, pid) or expected not in command:
+        raise ValueError("remote owned-process identity verification failed")
+    try:
+        pidfd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return
+    try:
+        if process_identity(pid) != identity:
+            return
+        os.killpg(pid, signal.SIGTERM)
+        if select.select([pidfd], [], [], 1.5)[0]:
+            return
+        if process_identity(pid) == identity:
+            os.killpg(pid, signal.SIGKILL)
+        if not select.select([pidfd], [], [], 2)[0]:
+            raise RuntimeError("owned remote group leader did not exit after KILL")
+    finally:
+        os.close(pidfd)
+
+
+def run_owned(root, run, command):
+    if os.getsid(0) != os.getpid() or os.getpgrp() != os.getpid():
+        os.setsid()
+    # The lease supervisor performs TERM then KILL. Keeping the group leader
+    # alive until its child exits makes start-time verification authoritative.
+    cancelled = False
+
+    def terminating(_signal, _frame):
+        nonlocal cancelled
+        cancelled = True
+
+    signal.signal(signal.SIGTERM, terminating)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    pid = os.getpid()
+    metadata = run / "process.json"
+    try:
+        def child_signals():
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            signal.signal(signal.SIGHUP, signal.SIG_DFL)
+
+        with (root / "registration.lock").open("a+") as registration:
+            fcntl.flock(registration, fcntl.LOCK_EX)
+            owner = json.loads((root / "active-owner.json").read_text())
+            if owner["run"] != str(run):
+                raise RuntimeError("producer no longer owns the server lease")
+            with (root / "active.lock").open("a+") as lease:
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    raise RuntimeError("producer transport lease is no longer alive")
+            write_json(metadata, {"pid": pid, "start": process_identity(pid)[2], "run": str(run)})
+            child = subprocess.Popen(["sh", "-c", command], stdin=subprocess.DEVNULL,
+                                     preexec_fn=child_signals)
+        code = child.wait()
+        # Do not release the group leader's PID while its cancelled descendants
+        # may still exist. The lease supervisor sends verified group KILL next.
+        while cancelled:
+            time.sleep(0.05)
+        return code
+    finally:
+        metadata.unlink(missing_ok=True)
+
+
+def safe_source(cache, value):
+    if not isinstance(value, str) or "\\" in value or not value:
+        raise ValueError("invalid fetch path")
+    relative = PurePosixPath(value)
+    if relative.is_absolute() or any(part in ("", ".", "..") for part in value.split("/")):
+        raise ValueError("fetch path escaped native cache")
+    target = cache.joinpath(*relative.parts)
+    for parent in (target, *target.parents):
+        if parent == cache.parent:
+            break
+        if parent.is_symlink():
+            raise ValueError("symlink in fetch path")
+    return target
+
+
+def control(root, run, cache):
+    # flock is a kernel lease, not a mkdir tombstone. A dead supervisor releases
+    # it automatically; the next holder verifies and reaps its recorded group.
+    with (root / "active.lock").open("a+") as lease:
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("another live native preparation lease owns the server")
+                time.sleep(0.1)
+        if (root / "active").exists():
+            raise RuntimeError("legacy native preparation lock lacks verifiable process identity")
+        owner = root / "active-owner.json"
+        with (root / "registration.lock").open("a+") as registration:
+            fcntl.flock(registration, fcntl.LOCK_EX)
+            if owner.exists():
+                previous = Path(json.loads(owner.read_text())["run"])
+                relative = str(previous.relative_to(root)) if previous.is_relative_to(root) else ""
+                if not re.fullmatch(r"[0-9a-f]{64}/runs/[0-9a-f]{32}", relative) or previous.resolve() != previous:
+                    raise ValueError("invalid previous native preparation owner")
+                cancel_owned(previous)
+            write_json(owner, {"run": str(run)})
+        try:
+            output = sys.stdout.buffer
+            output.write(b'{"kind":"lease","version":1}\n')
+            output.flush()
+            for line in sys.stdin.buffer:
+                if len(line) > 4096:
+                    raise ValueError("oversize fetch request")
+                request = json.loads(line)
+                if request.get("kind") != "fetch":
+                    raise ValueError("unsupported transport request")
+                source = safe_source(cache, request["path"])
+                with source.open("rb") as content:
+                    size = os.fstat(content.fileno()).st_size
+                    output.write((json.dumps({"size": size}) + "\n").encode())
+                    remaining = size
+                    while remaining:
+                        chunk = content.read(min(remaining, 1024 * 1024))
+                        if not chunk:
+                            raise ValueError("remote immutable file changed during transport")
+                        output.write(chunk)
+                        remaining -= len(chunk)
+                    output.flush()
+        finally:
+            with (root / "registration.lock").open("a+") as registration:
+                fcntl.flock(registration, fcntl.LOCK_EX)
+                cancel_owned(run)
+                owner.unlink(missing_ok=True)
+
+
+def interrupted(_signal, _frame):
+    raise SystemExit("remote transport interrupted")
+
+
+def main():
+    mode = sys.argv[1]
+    if mode == "run":
+        return run_owned(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
+    if mode == "control":
+        signal.signal(signal.SIGHUP, interrupted)
+        signal.signal(signal.SIGTERM, interrupted)
+        control(*(Path(value) for value in sys.argv[2:5]))
+        return 0
+    raise ValueError("unsupported preparation helper mode")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"remote preparation transport: {error}", file=sys.stderr)
+        sys.exit(1)

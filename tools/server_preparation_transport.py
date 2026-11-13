@@ -75,15 +75,11 @@ def publish_files(session, records):
     with tempfile.TemporaryDirectory(prefix="transport-", dir=session.directory) as temporary:
         stage = Path(temporary) / "payload"
         stage.mkdir()
-        manifest = Path(temporary) / "files.list"
-        manifest.write_text("".join(f"{path}\n" for path, _ in checked))
-        session.run([
-            "rsync", "-r", "--protect-args", "--no-links", "--files-from=" + str(manifest),
-            session.server + ":" + session.remote_cache + "/native-source/", str(stage) + "/",
-        ])
         for relative, expected in checked:
             session._check()
             source = stage.joinpath(*relative.parts)
+            source.parent.mkdir(parents=True, exist_ok=True)
+            session.fetch_file(relative, source)
             if not source.is_file() or source.is_symlink():
                 raise ValueError(f"producer file absent or not regular: {relative}")
             with source.open("rb") as stream:

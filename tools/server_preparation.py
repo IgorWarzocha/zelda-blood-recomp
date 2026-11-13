@@ -8,6 +8,7 @@ import shlex
 import signal
 import subprocess
 import threading
+import time
 import uuid
 
 from server_preparation_transport import (
@@ -40,9 +41,10 @@ class Session:
         self.thread = None
         self.remote = None
         self.remote_cache = None
-        self.remote_lock = "/home/igorw/Work/zelda-rust/build/native-server-preparation/active"
+        self.remote_root = "/home/igorw/Work/zelda-rust/build/native-server-preparation"
+        self.lease = None
+        self.lease_buffer = bytearray()
         self.source_root = None
-        self.remote_locked = False
         self.completed = False
         self.closed = False
 
@@ -71,6 +73,8 @@ class Session:
     def _check(self):
         if self.stop.is_set() or (self.directory / "cancelled").exists():
             raise Cancelled()
+        if self.lease is not None and self.lease.poll() is not None:
+            raise RuntimeError(f"remote transport lease exited {self.lease.returncode}; see lease.err")
 
     def _spawn(self, command, **kwargs):
         with self.lock:
@@ -115,7 +119,7 @@ class Session:
 
     def _setup(self, request):
         identity = request["compiler"]
-        base = "/home/igorw/Work/zelda-rust/build/native-server-preparation/" + identity
+        base = self.remote_root + "/" + identity
         self.remote = base + "/runs/" + uuid.uuid4().hex
         self.remote_cache = "/home/igorw/Work/zelda-rust/build/native-preparation-assets/warm-cache"
         revision = subprocess.check_output(["git", "-C", str(self.root), "rev-parse", "HEAD"], text=True).strip()
@@ -123,10 +127,10 @@ class Session:
             raise ValueError("invalid canonical source revision")
         source = base + "/source-" + revision
         atomic_text(self.directory / "source-revision", revision + "\n")
-        self.remote_locked = True
-        self.ssh("mkdir -p " + shlex.quote(base) + " && mkdir " + shlex.quote(self.remote_lock) +
-                 " && printf '%s\\n' " + shlex.quote(self.remote) + " > " + shlex.quote(self.remote_lock + "/owner"))
         self.ssh("mkdir -p " + remote_command([self.remote, source, self.remote_cache + "/native-source"]))
+        helper = Path(__file__).with_name("server_preparation_remote.py")
+        self.run(["rsync", "--protect-args", str(helper), self.server + ":" + self.remote + "/helper.py"])
+        self._acquire_lease()
         archive = self.directory / "source.tar"
         with archive.open("xb") as output:
             self.run(["git", "-C", str(self.root), "archive", "--format=tar", revision], stdout=output)
@@ -166,11 +170,57 @@ class Session:
                   self.server + ":" + self.remote + "/request.tsv"])
 
     def _owned_command(self, command):
-        pid = shlex.quote(self.remote + "/pid")
-        wrapper = ("echo $$ > " + pid + "; trap " + shlex.quote("rm -f " + pid) +
-                   " EXIT; sh -c " + shlex.quote(command))
         return ["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", self.server,
-                "exec setsid sh -c " + shlex.quote(wrapper)]
+                "exec " + remote_command(["setsid", "python3", self.remote + "/helper.py", "run",
+                                           self.remote_root, self.remote, command])]
+
+    def _acquire_lease(self):
+        command = ["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", self.server,
+                   "exec " + remote_command(["python3", self.remote + "/helper.py", "control",
+                                              self.remote_root, self.remote, self.remote_cache + "/native-source"])]
+        with (self.directory / "lease.err").open("ab", buffering=0) as errors:
+            self.lease = self._spawn(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+        if self._lease_header() != {"kind": "lease", "version": 1}:
+            raise ValueError("invalid remote lease handshake")
+
+    def _lease_read(self):
+        with selectors.DefaultSelector() as selector:
+            selector.register(self.lease.stdout, selectors.EVENT_READ)
+            while True:
+                self._check()
+                if selector.select(timeout=0.1):
+                    chunk = os.read(self.lease.stdout.fileno(), 65536)
+                    if not chunk:
+                        raise RuntimeError("remote file transport disconnected; see lease.err")
+                    self.lease_buffer.extend(chunk)
+                    return
+
+    def _lease_header(self):
+        while (end := self.lease_buffer.find(b"\n")) < 0:
+            if len(self.lease_buffer) > 4096:
+                raise ValueError("oversize remote transport header")
+            self._lease_read()
+        header = bytes(self.lease_buffer[:end])
+        del self.lease_buffer[:end + 1]
+        return json.loads(header)
+
+    def fetch_file(self, relative, target):
+        self._check()
+        request = json.dumps({"kind": "fetch", "path": str(relative)}) + "\n"
+        self.lease.stdin.write(request.encode())
+        self.lease.stdin.flush()
+        size = self._lease_header().get("size")
+        if type(size) is not int or not 0 <= size <= 256 * 1024 * 1024:
+            raise ValueError("invalid remote file extent")
+        with target.open("xb") as output:
+            while size:
+                self._check()
+                if not self.lease_buffer:
+                    self._lease_read()
+                count = min(size, len(self.lease_buffer))
+                output.write(self.lease_buffer[:count])
+                del self.lease_buffer[:count]
+                size -= count
 
     def _owned(self, command):
         self.run(self._owned_command(command))
@@ -187,6 +237,9 @@ class Session:
             self.stop.set()
             self._cancel_remote()
         except Exception as error:
+            if self.stop.is_set() or (self.directory / "cancelled").exists():
+                self._cancel_remote()
+                return
             self.error = error
             atomic_text(self.directory / "failed.txt", str(error) + "\n")
             self._cancel_remote()
@@ -318,19 +371,28 @@ class Session:
 
     def _cancel_remote(self):
         with self.cancel_lock:
-            if not self.remote_locked or self.remote_cancelled:
+            if self.lease is None or self.remote_cancelled:
                 return
             self.remote_cancelled = True
-            # Only this session's recorded group is targeted; never kill by name.
-            script = ("if test -f " + shlex.quote(self.remote + "/pid") + "; then p=$(cat " +
-                      shlex.quote(self.remote + "/pid") + "); kill -TERM -- -\"$p\" 2>/dev/null || :; "
-                      "sleep 1; kill -KILL -- -\"$p\" 2>/dev/null || :; fi")
             try:
-                subprocess.run(["ssh", "-oBatchMode=yes", "-oConnectTimeout=5", self.server, script],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=8, check=False)
+                self.lease.stdin.close()
+                # A fetch can be in flight when the consumer closes. Drain it
+                # without publication so the remote finally block can run, not
+                # block forever writing to an abandoned stdout pipe.
+                deadline = time.monotonic() + 8
+                with selectors.DefaultSelector() as selector:
+                    selector.register(self.lease.stdout, selectors.EVENT_READ)
+                    while self.lease.poll() is None and time.monotonic() < deadline:
+                        if selector.select(timeout=0.1):
+                            os.read(self.lease.stdout.fileno(), 65536)
+                code = self.lease.wait(timeout=max(0.01, deadline - time.monotonic()))
+                if code:
+                    self.error = self.error or RuntimeError(f"remote lease cleanup exited {code}; see lease.err")
             except (OSError, subprocess.TimeoutExpired) as error:
                 self.error = self.error or RuntimeError(f"remote cancellation failed: {error}")
+            finally:
+                self._reap(self.lease)
+                self.lease.stdout.close()
 
     def close(self):
         if self.closed:
@@ -342,6 +404,8 @@ class Session:
         with self.lock:
             processes = list(self.processes)
         for process in processes:
+            if process is self.lease:
+                continue
             try:
                 os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
@@ -351,16 +415,6 @@ class Session:
             self.thread.join(timeout=12)
             if self.thread.is_alive():
                 self.error = self.error or RuntimeError("shader transport did not join after cancellation")
-        if self.remote_locked and (self.thread is None or not self.thread.is_alive()):
-            try:
-                subprocess.run(["ssh", "-oBatchMode=yes", "-oConnectTimeout=5", self.server,
-                                "if test \"$(cat " + shlex.quote(self.remote_lock + "/owner") +
-                                " 2>/dev/null)\" = " + shlex.quote(self.remote) + "; then rm " +
-                                shlex.quote(self.remote_lock + "/owner") + " && rmdir " + shlex.quote(self.remote_lock) + "; fi"],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=8, check=False)
-            except (OSError, subprocess.TimeoutExpired) as error:
-                self.error = self.error or error
         if self.error is not None and self.directory.exists():
             try:
                 atomic_text(self.directory / "failed.txt", str(self.error) + "\n")
