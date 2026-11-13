@@ -40,7 +40,7 @@ pub(super) fn step(
         return;
     }
     let input = arithmetic::address(word, origins, uniform, scalars);
-    consumer::record(index, word, &input, roots, unresolved, covered);
+    consumer::record(index, word, &input, scalars, roots, unresolved, covered);
     if arithmetic::transfer(word, index, origins, uniform, carries, scalars) {
         if !matches!(
             op,

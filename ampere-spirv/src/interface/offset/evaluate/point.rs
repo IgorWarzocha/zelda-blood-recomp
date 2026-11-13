@@ -29,7 +29,7 @@ impl ScalarEvaluator {
             index = index.checked_add(usize::try_from(offset).ok()?.checked_mul(count)?)?;
             count =
                 count.checked_mul(usize::try_from(u64::from(max) - u64::from(min) + 1).ok()?)?;
-            if count > 4096 {
+            if count > MAX_POINTS {
                 return None;
             }
         }

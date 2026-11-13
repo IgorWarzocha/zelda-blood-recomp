@@ -34,6 +34,7 @@ pub(super) fn record(
     index: usize,
     word: Word,
     input: &Origins,
+    scalars: &scalars::State,
     roots: &mut Vec<IndexedGlobalRoot>,
     unresolved: &mut u32,
     covered: &mut Vec<u32>,
@@ -62,6 +63,19 @@ pub(super) fn record(
         covered.push(index as u32 * 16);
     }
     for low in &input.0 {
+        let mut extent = extent(word, low.delta.clone());
+        if let Some(displacement) = &mut extent.displacement {
+            for term in &mut displacement.terms {
+                *term = scalars.consumer_term(
+                    term.clone(),
+                    crate::decode::Guard {
+                        slot: word.bits(12, 3) as u8,
+                        negate: word.bits(15, 1) != 0,
+                        uniform: false,
+                    },
+                );
+            }
+        }
         roots.push(IndexedGlobalRoot {
             instruction: index as u32 * 16,
             bank: low.bank,
@@ -69,7 +83,7 @@ pub(super) fn record(
             stride: low.stride,
             path: low.path,
             access,
-            extent: extent(word, low.delta.clone()),
+            extent,
         });
     }
 }

@@ -24,6 +24,7 @@ pub(super) fn join(left: &Value, right: &Value) -> Value {
 
 impl State {
     pub(in super::super) fn pin_bounds(&mut self, bounds: &Self) {
+        let old_values = self.current_values();
         for (value, bound) in self
             .registers
             .iter_mut()
@@ -37,9 +38,11 @@ impl State {
                 *value = Some(ScalarExpr::bounded(min, max));
             }
         }
+        self.rebind_reached(&old_values);
     }
 
     pub(super) fn forget_modified_ranges(&mut self, before: &Self) {
+        let old_values = self.current_values();
         for (value, old) in self
             .registers
             .iter_mut()
@@ -60,16 +63,23 @@ impl State {
                 *value = None;
             }
         }
+        self.rebind_reached(&old_values);
     }
 
     pub(in super::super) fn enter_block(&mut self) {
-        self.forget_ranges(true);
+        for value in self.registers.iter_mut().chain(self.uniforms.iter_mut()) {
+            if value.is_none() {
+                *value = Some(ScalarExpr::bounded(0, u32::MAX));
+            }
+        }
     }
 
     pub(in super::super) fn edge(&mut self, branch: Option<(Guard, bool)>) {
+        let old_values = self.current_values();
         if let Some((guard, truth)) = branch
             && let Some(condition) = self.predicate(guard)
         {
+            self.assume_reached(condition.clone(), truth);
             for value in self.registers.iter_mut().chain(self.uniforms.iter_mut()) {
                 if let Some(range) = value
                     .as_ref()
@@ -79,24 +89,7 @@ impl State {
                 }
             }
         }
-        self.forget_ranges(false);
-    }
-
-    pub(super) fn forget_ranges(&mut self, seed_unknown: bool) {
-        for value in self.registers.iter_mut().chain(self.uniforms.iter_mut()) {
-            if value.as_ref().is_some_and(ScalarExpr::contains_range) {
-                // A fresh identity per register prevents a previous iteration's
-                // value from aliasing a current phi or another independent phi.
-                *value = independent(value);
-            } else if seed_unknown && value.is_none() {
-                *value = Some(ScalarExpr::bounded(0, u32::MAX));
-            }
-        }
-        for value in self.predicates.iter_mut().flatten() {
-            if value.as_ref().is_some_and(ScalarExpr::contains_range) {
-                *value = None;
-            }
-        }
+        self.rebind_reached(&old_values);
     }
 }
 

@@ -3,6 +3,7 @@
 //! remain candidates, not proof of executed accesses or complete coverage.
 use super::*;
 use std::collections::{BTreeSet, VecDeque};
+mod values;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct State {
@@ -28,7 +29,12 @@ impl Default for State {
 impl State {
     fn merge(&mut self, other: &Self) -> bool {
         let mut changed = false;
+        let before = self.scalars.current_values();
         changed |= self.scalars.merge(&other.scalars);
+        let replacements = self.scalars.value_rebindings(&before);
+        self.rebind_origins(&replacements);
+        let incoming_values = other.scalars.current_values();
+        let incoming_replacements = self.scalars.value_rebindings(&incoming_values);
         for (a, b) in self.indices.iter_mut().zip(&other.indices) {
             changed |= a.merge(b);
         }
@@ -44,7 +50,9 @@ impl State {
                     .zip(other.carries.iter().flatten()),
             )
         {
-            changed |= a.merge(b);
+            let mut incoming = b.clone();
+            values::rebind(&mut incoming, &incoming_replacements);
+            changed |= a.merge(&incoming);
         }
         changed
     }
@@ -105,7 +113,9 @@ pub(super) fn analyze(
     for block in 0..count {
         let mut state = incoming[block].as_ref().unwrap().as_ref().clone();
         if let Some(bound) = &bounds[block] {
+            let before = state.scalars.current_values();
             state.scalars.pin_bounds(bound);
+            state.rebind_origins(&state.scalars.value_rebindings(&before));
         }
         run(
             words,
@@ -156,7 +166,9 @@ fn propagate(
             queued[block] = false;
             let mut state = incoming[block].as_ref().unwrap().as_ref().clone();
             if let Some(Some(bound)) = bounds.get(block) {
+                let before = state.scalars.current_values();
                 state.scalars.pin_bounds(bound);
+                state.rebind_origins(&state.scalars.value_rebindings(&before));
             }
             // Transient iterations are not coverage evidence. Collect only
             // after incoming facts from every predecessor have converged.
@@ -178,7 +190,11 @@ fn propagate(
                         successors.push((block + 1, Some((guard, false))));
                     }
                 }
-                Inst::Exit { guard } | Inst::Kill { guard } if guard.is_always() => {}
+                Inst::Exit { guard } | Inst::Kill { guard } => {
+                    if !guard.is_always() && block + 1 < count {
+                        successors.push((block + 1, Some((guard, false))));
+                    }
+                }
                 // Unknown indirect targets cannot establish provenance there.
                 Inst::Indirect { guard, .. } if guard.is_always() => {}
                 _ if block + 1 < count => successors.push((block + 1, None)),
@@ -186,7 +202,9 @@ fn propagate(
             }
             for (successor, branch) in successors {
                 let mut edge = state.clone();
+                let before = edge.scalars.current_values();
                 edge.scalars.edge(branch);
+                edge.rebind_origins(&edge.scalars.value_rebindings(&before));
                 let changed = if let Some(old) = incoming[successor].as_mut() {
                     old.merge(&edge)
                 } else {
@@ -212,7 +230,9 @@ fn run(
     unresolved: &mut u32,
     covered: &mut Vec<u32>,
 ) {
+    let before = state.scalars.current_values();
     state.scalars.enter_block();
+    state.rebind_origins(&state.scalars.value_rebindings(&before));
     for index in range {
         let predicated = words[index].predicate() != 7 || words[index].bits(15, 1) != 0;
         let before = predicated.then(|| state.clone());

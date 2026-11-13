@@ -20,7 +20,7 @@ impl ScalarEvaluator {
             let count = u64::from(max) - u64::from(min) + 1;
             combinations = combinations
                 .and_then(|n| n.checked_mul(count))
-                .filter(|&n| n <= 4096);
+                .filter(|&n| n <= MAX_POINTS as u64);
             domains.push((variable, min, count));
         }
         let Some(combinations) = combinations else {

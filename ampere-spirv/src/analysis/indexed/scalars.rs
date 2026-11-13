@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 mod native;
 mod predicates;
 mod ranges;
+mod reached;
 
 type Value = Option<ScalarExpr>;
 
@@ -17,6 +18,7 @@ pub(super) struct State {
     uniforms: [Value; 64],
     sampled: BTreeSet<usize>,
     predicates: [[Value; 7]; 2],
+    reached: Vec<ScalarExpr>,
 }
 
 impl Default for State {
@@ -26,6 +28,7 @@ impl Default for State {
             uniforms: std::array::from_fn(|_| None),
             sampled: BTreeSet::new(),
             predicates: std::array::from_fn(|_| std::array::from_fn(|_| None)),
+            reached: Vec::new(),
         }
     }
 }
@@ -60,6 +63,12 @@ impl State {
         }
     }
     pub(super) fn merge(&mut self, other: &Self) -> bool {
+        let old_values = if self.reached.is_empty() || other.reached.is_empty() {
+            Vec::new()
+        } else {
+            self.current_values()
+        };
+        let old_reached = self.reached.clone();
         let before = self.sampled.len();
         self.sampled.extend(other.sampled.iter().copied());
         let mut changed = self.sampled.len() != before;
@@ -94,7 +103,8 @@ impl State {
                 }
             }
         }
-        changed
+        self.merge_reached(&old_values, other);
+        changed | (old_reached != self.reached)
     }
     fn read(&self, register: u32, uniform: bool) -> Value {
         if uniform {

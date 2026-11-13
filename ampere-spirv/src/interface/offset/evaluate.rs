@@ -6,6 +6,9 @@ mod point;
 use plan::{Operation, Plan, Variable};
 
 type Bounds = (u32, u32);
+// Captured reached-consumer domains combine tile geometry with loop counters.
+// Larger domains retain conservative interval evaluation, never clipping points.
+const MAX_POINTS: usize = 65_536;
 
 /// Reuse only within one operation's immutable queued inputs and geometry.
 /// Subdomains and DAG plans are shared across terms, never guest commands.
