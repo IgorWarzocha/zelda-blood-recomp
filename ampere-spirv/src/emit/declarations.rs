@@ -123,9 +123,23 @@ pub(super) fn declare_slot(
         (Slot::VertexIndex, true, _) => builtin_var(
             module, inputs, "vertex", uint_ty, bool_ty, vec2, vec4, 42, 1,
         ),
-        (Slot::InstanceIndex, true, _) => builtin_var(
-            module, inputs, "instance", uint_ty, bool_ty, vec2, vec4, 43, 1,
-        ),
+        (Slot::InstanceIndex, true, _) => {
+            module.capability_raw(4427); // DrawParameters
+            builtin_var(
+                module, inputs, "instance", uint_ty, bool_ty, vec2, vec4, 43, 1,
+            );
+            builtin_var(
+                module,
+                inputs,
+                "base_instance",
+                uint_ty,
+                bool_ty,
+                vec2,
+                vec4,
+                4425,
+                1,
+            );
+        }
         (Slot::FrontFacing, true, _) => {
             builtin_var(module, inputs, "front", uint_ty, bool_ty, vec2, vec4, 17, 0)
         }
@@ -176,6 +190,7 @@ pub(super) fn builtin_var(
     let key = match name {
         "vertex" => Slot::VertexIndex,
         "instance" => Slot::InstanceIndex,
+        "base_instance" => Slot::BaseInstance,
         "front" => Slot::FrontFacing,
         "prim" => Slot::PrimitiveId,
         "point" => Slot::PointCoord(0),

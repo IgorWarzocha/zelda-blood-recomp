@@ -5,6 +5,7 @@ pub(crate) enum Slot {
     User { location: u8, component: u8 },
     VertexIndex,
     InstanceIndex,
+    BaseInstance,
     FragCoord(u8),
     FrontFacing,
     PrimitiveId,

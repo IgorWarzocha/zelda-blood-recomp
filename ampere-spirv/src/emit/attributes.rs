@@ -52,7 +52,22 @@ impl Gen {
                     index: 0,
                     address: address as u16,
                 })?;
-                return Ok(self.module.load(self.uint_ty, var));
+                let value = self.module.load(self.uint_ty, var);
+                return Ok(if slot == Slot::InstanceIndex {
+                    // Guest InstanceId starts at zero; Vulkan InstanceIndex
+                    // includes the draw's firstInstance, also used by fetch.
+                    let base = *self
+                        .inputs
+                        .get(&Slot::BaseInstance)
+                        .ok_or(Error::Attribute {
+                            index: 0,
+                            address: address as u16,
+                        })?;
+                    let base = self.module.load(self.uint_ty, base);
+                    self.module.with_id(130, self.uint_ty, &[value, base])
+                } else {
+                    value
+                });
             }
             (Slot::FrontFacing, _) => {
                 let var = *self.inputs.get(&slot).ok_or(Error::Attribute {
