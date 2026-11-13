@@ -82,6 +82,8 @@ def main():
                         help='experimental Rust native-object compiler; no C intermediate for selected entries')
     parser.add_argument('--native-functions', type=int, default=4096,
                         help='native compilation budget per module (default: 4096)')
+    parser.add_argument('--native-retain-entries', type=Path,
+                        help='prior native-*.entries inventory to retain within the native budget')
     parser.add_argument('--jobs', type=int, default=1,
                         help='maximum concurrent generated C compilations (default: 1)')
     parser.add_argument('--tick-hz', type=int, required=True,
@@ -89,6 +91,8 @@ def main():
     args = parser.parse_args()
     if args.reuse_execution_objects and (args.native_compiler or args.objects):
         parser.error('execution reuse cannot be combined with --objects or --native-compiler')
+    if args.native_retain_entries and not args.native_compiler:
+        parser.error('native entry retention requires --native-compiler')
     if args.jobs < 1:
         parser.error('--jobs must be positive')
     if args.native_functions < 1:
@@ -124,7 +128,8 @@ def main():
         manifests.append(manifest)
     table_source = '// ' + GENERATED_MARKER + '\n' + glue(layout, manifests, hashes, args.tick_hz)
     native = build_native(args.native_compiler.resolve(), generated, args.exefs.resolve(),
-                          layout, work, args.native_functions) if args.native_compiler else None
+                          layout, work, args.native_functions,
+                          args.native_retain_entries) if args.native_compiler else None
     if args.reuse_execution_objects:
         objects = reuse(args.reuse_execution_objects.resolve(), args.execution_revision,
                         root, table_source, work)

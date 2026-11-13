@@ -48,7 +48,7 @@ def instruction_image(path, text_end):
     return image
 
 
-def build_native(compiler, generated, exefs, layout, work, cap):
+def build_native(compiler, generated, exefs, layout, work, cap, retain_directory=None):
     """Return strong native entries and baseline definitions to recompile.
 
     Only declaration attributes are emitted for the baseline C boundary.
@@ -60,6 +60,13 @@ def build_native(compiler, generated, exefs, layout, work, cap):
                          r'(0x[0-9a-f]+)u\)', patch_header)
     for module in layout:
         name = module['name']
+        retained = set()
+        if retain_directory is not None:
+            retained = set((retain_directory / ('native-' + name + '.entries'))
+                           .read_text().splitlines())
+            if len(retained) > cap or any(not re.fullmatch(r'f_[0-9a-f]+', entry)
+                                          for entry in retained):
+                raise ValueError('invalid retained native entry inventory or budget')
         manifest = json.loads((generated / name / 'manifest.json').read_text())
         base = int(manifest['base'], 0)
         text_end = int(manifest['text'][1], 0)
@@ -96,6 +103,10 @@ def build_native(compiler, generated, exefs, layout, work, cap):
                 spans.append(f'{entry:x} {end:x}\n')
             if len(spans) >= cap * 4:
                 break
+        available_spans = {'f_' + span.split()[0] for span in spans}
+        if not retained <= available_spans:
+            raise ValueError('retained native entries excluded by current region boundaries')
+        spans.sort(key=lambda span: 'f_' + span.split()[0] not in retained)
         prefix = work / ('native-' + name)
         image_path = prefix.with_suffix('.image')
         span_path = prefix.with_suffix('.spans')
@@ -109,13 +120,16 @@ def build_native(compiler, generated, exefs, layout, work, cap):
         selected = set(entries_path.read_text().splitlines())
         if not selected or any(not re.fullmatch(r'f_[0-9a-f]+', symbol) for symbol in selected):
             raise ValueError('invalid native entry inventory')
+        if not retained <= selected:
+            raise ValueError('retained native entries rejected by current compiler')
         available = set().union(*chunks.values())
         if not selected <= available or selected & all_entries:
             raise ValueError('native definitions missing or duplicated across modules')
         all_entries.update(selected)
         definitions.update(source for source, names in chunks.items() if names & selected)
         print(f'{name}: native candidates={len(spans)} '
-              f'baseline size/continuation exclusions={excluded}', flush=True)
+              f'baseline size/continuation exclusions={excluded} '
+              f'retained={len(retained)}', flush=True)
         outputs.append(obj)
     header = work / 'native-routing.h'
     marker = 'TOTK_RECOMP_' + 'GENERATED_FROM_GAME_CODE'
