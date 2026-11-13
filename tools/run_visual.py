@@ -52,6 +52,7 @@ class VisualGate:
         self.live_progress = None
         self.live_sample_at = -2.0
         self.required_compiles = {}
+        self.artifact_compiles = {}
         self.compile_completed_at = None
 
     def checkpoint(self, stage, elapsed, **evidence):
@@ -83,6 +84,19 @@ class VisualGate:
                 self.required_compiles.setdefault(started[1], elapsed)
             elif finished and self.required_compiles.pop(finished[1], None) is not None:
                 self.compile_completed_at = elapsed
+            artifact_started = re.match(
+                r"native\.artifact_compile begin job=(\d+) source=([0-9a-f]{64}) "
+                r"key=([0-9a-f]{64}) stage=(\w+)(?: |$)", line)
+            artifact_finished = re.match(
+                r"native\.artifact_compile end job=(\d+) success=(true|false)(?: |$)", line)
+            if artifact_started:
+                self.artifact_compiles.setdefault(artifact_started[1], dict(
+                    started=elapsed, source=artifact_started[2], key=artifact_started[3],
+                    stage=artifact_started[4]))
+            elif artifact_finished:
+                tracked = self.artifact_compiles.pop(artifact_finished[1], None)
+                if tracked is not None and artifact_finished[2] == "true":
+                    self.compile_completed_at = elapsed
         for match in re.finditer(r"^hud.live: unix_ms=(\d+) (.*)$", text, re.MULTILINE):
             self.live_progress = (int(match[1]) / 1000, match[2])
         if elapsed - self.live_sample_at >= 2 and self.live_progress is not None:
@@ -181,21 +195,24 @@ class VisualGate:
                                   self.blank_since >= self.interactive_at and not source_expected)
         if interactive_transition:
             blank_budget = self.startup_seconds
-            # Required driver compilation is preparation, not rendered output.
+            # Required CPU shader and driver compilation are preparation, not pixels.
             # Bound both a stuck compiler and a chain of new compile requests.
             compile_budget = 180.0
             transition_budget = 240.0
-            preparing = (self.required_compiles and
-                         elapsed - min(self.required_compiles.values()) < compile_budget)
+            compile_starts = [*self.required_compiles.values(),
+                              *(job["started"] for job in self.artifact_compiles.values())]
+            preparing = (bool(compile_starts) and
+                         elapsed - min(compile_starts) < compile_budget)
             settling = (self.compile_completed_at is not None and
                         self.compile_completed_at >= self.blank_since and
                         elapsed - self.compile_completed_at < self.grace)
             if (preparing or settling) and elapsed - self.blank_since < transition_budget:
-                self.checkpoint("unverified-required-pipeline-preparation", elapsed,
+                self.checkpoint("unverified-required-shader-preparation", elapsed,
                                 image=path.name, pipeline_ids=list(self.required_compiles),
+                                artifact_jobs=self.artifact_compiles.copy(),
                                 compile_budget_seconds=compile_budget,
                                 transition_budget_seconds=transition_budget,
-                                meaning="required driver compilation; rendering and gameplay unverified")
+                                meaning="required shader or driver compilation; rendering and gameplay unverified")
                 return
             if elapsed - self.blank_since >= self.grace:
                 self.checkpoint("unverified-interactive-transition", elapsed,
