@@ -9,9 +9,7 @@ use crate::{
 };
 
 pub fn analyze(control: &[u8], code: &[u8]) -> Result<Analysis, Error> {
-    let guest = program::decode(control, code)?;
-    let instructions = crate::decode::decode(&guest.words)?;
-    Ok(analyze_program(&guest, &instructions))
+    Ok(crate::source::prepare(control, code)?.analysis.clone())
 }
 
 pub(crate) fn analyze_program(guest: &program::Guest, instructions: &[Inst]) -> Analysis {

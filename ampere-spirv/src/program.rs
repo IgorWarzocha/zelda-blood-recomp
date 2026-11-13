@@ -14,6 +14,7 @@ pub enum Stage {
     Mesh,
 }
 
+#[derive(Clone)]
 pub(crate) struct Guest {
     pub stage: Stage,
     pub words: Vec<Word>,
