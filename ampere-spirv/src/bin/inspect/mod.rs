@@ -33,9 +33,11 @@ pub(super) fn run(mut args: std::iter::Skip<ArgsOs>) -> Result<(), String> {
             "dispatch-offset-bounds groups={groups:?} local={:?}; no queued CB scalar bytes supplied, allocation authority not evaluated",
             analysis.program.local_size
         );
+        let mut evaluator =
+            ampere_spirv::interface::ScalarEvaluator::new(groups, analysis.program.local_size);
         for root in &analysis.indexed_global_roots {
             let bounds = root.extent.displacement.as_ref().and_then(|offset| {
-                offset.evaluate(&mut |_, _| None, groups, analysis.program.local_size)
+                offset.evaluate_with(|term| evaluator.evaluate(term, &mut |_, _| None))
             });
             println!(
                 "consumer=0x{:x} bank={} byte=0x{:x} access={} bytes={} offset={bounds:?}",

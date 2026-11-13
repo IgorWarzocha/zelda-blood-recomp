@@ -2,6 +2,7 @@
 use std::sync::Arc;
 mod domain;
 mod evaluate;
+pub use evaluate::ScalarEvaluator;
 mod range;
 
 // Shared expression DAGs retain complete address chains; evaluation memoizes
@@ -117,6 +118,11 @@ impl ScalarExpr {
         } else {
             None
         }
+    }
+    /// Process-local immutable node identity. Retain this expression while
+    /// using the token; dropping its Arc witness permits address reuse.
+    pub fn runtime_identity(&self) -> usize {
+        Arc::as_ptr(&self.node) as usize
     }
     pub fn invocation_invariant(&self) -> bool {
         match &*self.node {

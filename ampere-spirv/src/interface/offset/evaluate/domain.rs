@@ -1,0 +1,90 @@
+//! Correlated bounded domains, memoized across every term of one command.
+use super::*;
+
+impl ScalarEvaluator {
+    pub(super) fn domain(&mut self, id: usize) -> Option<Bounds> {
+        if let Some(bounds) = self.ranges[id] {
+            return bounds;
+        }
+        let bounds = self.enumerate(id);
+        self.ranges[id] = Some(bounds);
+        bounds
+    }
+
+    fn enumerate(&mut self, id: usize) -> Option<Bounds> {
+        let variables = self.plan.nodes[id].variables.clone();
+        let mut domains = Vec::with_capacity(variables.len());
+        let mut combinations = Some(1u64);
+        for variable in variables {
+            let (min, max) = self.variable_bounds(variable)?;
+            let count = u64::from(max) - u64::from(min) + 1;
+            combinations = combinations
+                .and_then(|n| n.checked_mul(count))
+                .filter(|&n| n <= 4096);
+            domains.push((variable, min, count));
+        }
+        let Some(combinations) = combinations else {
+            return self.interval(id);
+        };
+        let mut result = (u32::MAX, 0);
+        for mut ordinal in 0..combinations {
+            for &(variable, min, count) in &domains {
+                self.variable_values[variable] = min + (ordinal % count) as u32;
+                ordinal /= count;
+            }
+            self.next_point();
+            let value = self.point(id)?;
+            result.0 = result.0.min(value);
+            result.1 = result.1.max(value);
+        }
+        Some(result)
+    }
+
+    fn interval(&mut self, id: usize) -> Option<Bounds> {
+        match self.plan.nodes[id].operation {
+            Operation::Constant(value) => Some((value, value)),
+            Operation::Cbuf(slot) => self.words[slot]?.map(|value| (value, value)),
+            Operation::Variable(variable) => self.variable_bounds(variable),
+            Operation::Binary(op, a, b) => Some(bounds(op, self.domain(a)?, self.domain(b)?)),
+            Operation::Float(FloatOp::SignedAbs, source) => {
+                let (low, high) = self.domain(source)?;
+                Some(if high <= i32::MAX as u32 {
+                    (low, high)
+                } else if low > i32::MAX as u32 {
+                    (high.wrapping_neg(), low.wrapping_neg())
+                } else {
+                    (0, 0x80000000)
+                })
+            }
+            Operation::Float(op, source) => {
+                let (low, high) = self.domain(source)?;
+                let result = (unary(op, low)?, unary(op, high)?);
+                (result.0 <= result.1).then_some(result)
+            }
+            Operation::Compare(cmp, signed, a, b) => {
+                let (a, b) = (self.domain(a)?, self.domain(b)?);
+                if a.0 == a.1 && b.0 == b.1 {
+                    let value = comparison(cmp, signed, a.0, b.0);
+                    Some((value, value))
+                } else {
+                    Some((0, 1))
+                }
+            }
+            Operation::Select { yes, no, .. } => {
+                let (yes, no) = (self.domain(yes)?, self.domain(no)?);
+                Some((yes.0.min(no.0), yes.1.max(no.1)))
+            }
+            Operation::Conditional { condition, yes, no } => {
+                let condition = self.domain(condition)?;
+                if condition.1 == 0 {
+                    self.domain(no)
+                } else if condition.0 > 0 {
+                    self.domain(yes)
+                } else {
+                    let (yes, no) = (self.domain(yes)?, self.domain(no)?);
+                    Some((yes.0.min(no.0), yes.1.max(no.1)))
+                }
+            }
+        }
+    }
+}
