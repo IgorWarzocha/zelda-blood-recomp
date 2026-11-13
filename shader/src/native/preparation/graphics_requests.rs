@@ -1,0 +1,142 @@
+//! Successful address-free graphics requests, independent of compiled products.
+use super::*;
+use crate::native::artifact_codec::Codec;
+use std::{fs, io::Read, path::Path};
+
+const MAGIC: &[u8; 8] = b"TKNGFX01";
+const MAX_BYTES: u64 = 1024 * 1024;
+
+pub struct GraphicsRequest {
+    pub identity: [u8; 32],
+    pub source: [u8; 32],
+    pub specialization: Specialization,
+}
+
+impl GraphicsRequest {
+    pub fn for_device(
+        &self,
+        subgroup_size: u32,
+        dynamic_texture_offsets: bool,
+        cooperative_matrix: bool,
+    ) -> Specialization {
+        let mut spec = self.specialization.clone();
+        spec.subgroup_size = subgroup_size;
+        spec.dynamic_texture_offsets = dynamic_texture_offsets;
+        spec.cooperative_matrix = cooperative_matrix;
+        spec.fault_capture = false;
+        spec
+    }
+
+    pub fn inventory(root: &Path) -> Result<Vec<[u8; 32]>, String> {
+        let directory = root.join("native-graphics-requests");
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(format!("graphics request inventory: {error}")),
+        };
+        let mut keys = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.extension().is_none_or(|ext| ext != "request") {
+                continue;
+            }
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or("graphics request name")?;
+            if name.len() != 64 || !name.is_ascii() {
+                return Err("graphics request identity width".into());
+            }
+            let mut key = [0; 32];
+            for (index, byte) in key.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&name[index * 2..index * 2 + 2], 16)
+                    .map_err(|_| "graphics request identity encoding")?;
+            }
+            keys.push(key);
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        Ok(keys)
+    }
+
+    pub fn load(root: &Path, identity: [u8; 32]) -> Result<Self, String> {
+        let path = path(root, &identity);
+        let file = fs::File::open(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() < 44
+            || bytes.len() as u64 > MAX_BYTES
+            || &bytes[..8] != MAGIC
+            || crate::sha256::sha256(&bytes) != identity
+        {
+            return Err(format!(
+                "graphics request header/checksum: {}",
+                path.display()
+            ));
+        }
+        let mut input = &bytes[8..];
+        if u32::get(&mut input).map_err(str::to_owned)? != ABI_VERSION {
+            return Err("graphics request ABI mismatch".into());
+        }
+        let source = <[u8; 32]>::get(&mut input).map_err(str::to_owned)?;
+        let specialization = Specialization::get(&mut input).map_err(str::to_owned)?;
+        if !input.is_empty() || specialization.fault_capture {
+            return Err("graphics request trailing bytes or diagnostic capture".into());
+        }
+        Ok(Self {
+            identity,
+            source,
+            specialization,
+        })
+    }
+}
+
+impl Compiler {
+    pub(super) fn remember_graphics_request(
+        &mut self,
+        source: &Source,
+        specialization: &Specialization,
+    ) -> Result<(), CompileFailure> {
+        let Some(root) = self.directory.as_ref() else {
+            return Ok(());
+        };
+        if specialization.fault_capture {
+            return Ok(());
+        }
+        let mut bytes = MAGIC.to_vec();
+        ABI_VERSION.put(&mut bytes);
+        source.identity().put(&mut bytes);
+        specialization.put(&mut bytes);
+        let identity = crate::sha256::sha256(&bytes);
+        if self.graphics_requests.contains(&identity) {
+            return Ok(());
+        }
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(CompileFailure::SourcePersistence(
+                "graphics request size".into(),
+            ));
+        }
+        let path = path(root, &identity);
+        if path.exists() {
+            GraphicsRequest::load(root, identity).map_err(CompileFailure::SourcePersistence)?;
+        } else {
+            crate::ampere::provenance::atomic(&path, &bytes)
+                .map_err(CompileFailure::SourcePersistence)?;
+        }
+        self.graphics_requests.insert(identity);
+        if self.graphics_requests.len().is_power_of_two() {
+            eprintln!(
+                "native: successful graphics requests retained={} full_specialization=true runtime_resources=false",
+                self.graphics_requests.len()
+            );
+        }
+        Ok(())
+    }
+}
+
+fn path(root: &Path, identity: &[u8; 32]) -> PathBuf {
+    root.join("native-graphics-requests")
+        .join(format!("{}.request", crate::identity::hex_encode(identity)))
+}

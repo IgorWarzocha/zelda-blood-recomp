@@ -39,6 +39,7 @@ pub fn identity() -> String {
             "src/native/eligibility.rs",
             "src/native/persistence.rs",
             "src/native/preparation.rs",
+            "src/native/preparation/graphics_requests.rs",
             "src/native/prepared.rs",
             "src/native/optimizer.rs",
             "src/native/optimizer/slots.rs",

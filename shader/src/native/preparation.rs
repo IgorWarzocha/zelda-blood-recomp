@@ -1,6 +1,9 @@
 //! Preparation API and worker ownership; no guest emission or optimizer policy.
 use super::*;
 
+mod graphics_requests;
+pub use graphics_requests::GraphicsRequest;
+
 pub fn compiler_identity() -> &'static str {
     env!("ZELDA_DIRECT_COMPILER_ID")
 }
@@ -56,6 +59,7 @@ impl Compiler {
         if self.directory.as_deref() != Some(directory) {
             self.directory = Some(directory.to_path_buf());
             self.persisted.clear();
+            self.graphics_requests.clear();
         }
     }
 
@@ -65,7 +69,11 @@ impl Compiler {
         specialization: &Specialization,
     ) -> Result<Arc<Artifact>, CompileFailure> {
         self.remember(source)?;
-        self.compile_remembered(source, specialization)
+        let artifact = self.compile_remembered(source, specialization)?;
+        if !self.artifacts.transient() && artifact.stage != Stage::Compute {
+            self.remember_graphics_request(source, specialization)?;
+        }
+        Ok(artifact)
     }
 
     /// Retain the immutable producer even when analysis rejects an opcode.

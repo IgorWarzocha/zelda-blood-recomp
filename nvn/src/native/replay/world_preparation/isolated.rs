@@ -93,8 +93,19 @@ fn product(
     spec: &n::Specialization,
     reply: &str,
 ) -> Result<ComputeVariant, String> {
+    let artifact = checked_artifact(compiler, source, spec, reply, "compute\t")?;
+    Ok(variants::product(source, spec, artifact))
+}
+
+fn checked_artifact(
+    compiler: &mut n::Compiler,
+    source: &n::Source,
+    spec: &n::Specialization,
+    reply: &str,
+    prefix: &str,
+) -> Result<std::sync::Arc<n::Artifact>, String> {
     let expected = reply
-        .strip_prefix("compute\t")
+        .strip_prefix(prefix)
         .ok_or("invalid compiler job response")?
         .trim();
     let artifact = compiler
@@ -104,7 +115,40 @@ fn product(
     if hex(&artifact.fingerprint) != expected {
         return Err("compiler job artifact fingerprint mismatch".into());
     }
-    Ok(variants::product(source, spec, artifact))
+    Ok(artifact)
+}
+
+pub(super) fn graphics(
+    root: &Path,
+    request: &n::GraphicsRequest,
+    target: CpuPreparationTarget,
+    subgroup_size: u32,
+    compiler: &mut n::Compiler,
+    cancel: &AtomicBool,
+) -> Result<bool, String> {
+    let source = n::Source::load_original(root, &request.source)?;
+    if source.info().map_err(|e| e.to_string())?.stage == n::Stage::Compute {
+        return Err("compute source in native graphics request".into());
+    }
+    let spec = request.for_device(
+        subgroup_size,
+        target.dynamic_texture_offsets,
+        target.cooperative_matrix,
+    );
+    if compiler
+        .load_prepared(&source, &spec)
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Ok(false);
+    }
+    let weight = source.code().len();
+    drop(source);
+    let token = format!("{}:{subgroup_size}", hex(&request.identity));
+    let reply = process::run(root, "graphics", &token, target, None, weight, cancel)?;
+    let source = n::Source::load_original(root, &request.source)?;
+    checked_artifact(compiler, &source, &spec, &reply, "artifact\t")?;
+    Ok(true)
 }
 
 fn hex(bytes: &[u8]) -> String {

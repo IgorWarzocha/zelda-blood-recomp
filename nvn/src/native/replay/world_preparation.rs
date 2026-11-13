@@ -4,6 +4,7 @@ use shader::native as n;
 use std::{collections::HashSet, path::Path};
 
 mod cpu;
+mod graphics;
 mod install;
 mod isolated;
 pub(super) mod remote;
@@ -38,6 +39,17 @@ impl Executor {
     }
 
     fn prepare_native_inputs(
+        &mut self,
+        root: &Path,
+        digests: &[[u8; 32]],
+        remote: Option<remote::Session>,
+    ) -> Result<(), Error> {
+        let graphics = graphics::Session::begin(self, root)?;
+        self.prepare_native_compute_inputs(root, digests, remote)?;
+        graphics.finish(self)
+    }
+
+    fn prepare_native_compute_inputs(
         &mut self,
         root: &Path,
         digests: &[[u8; 32]],

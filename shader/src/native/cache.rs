@@ -14,6 +14,7 @@ pub struct Compiler {
     pub(super) artifacts: Artifacts,
     pub(super) directory: Option<PathBuf>,
     pub(super) persisted: HashSet<[u8; 32]>,
+    pub(super) graphics_requests: HashSet<[u8; 32]>,
     pub(super) archive_progress: ArchiveProgress,
 }
 

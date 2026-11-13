@@ -48,6 +48,27 @@ pub(super) fn run() -> Result<(), String> {
                 }
             }
         }
+        "graphics" => {
+            let (key, subgroup) = token.split_once(':').ok_or("graphics job token")?;
+            let subgroup_size: u32 = subgroup.parse().map_err(|_| "graphics subgroup size")?;
+            if !subgroup_size.is_power_of_two() || subgroup_size > 128 {
+                return Err("graphics subgroup size range".into());
+            }
+            let request = n::GraphicsRequest::load(root, digest(key)?)?;
+            let source = n::Source::load_original(root, &request.source)?;
+            if source.info().map_err(|e| e.to_string())?.stage == n::Stage::Compute {
+                return Err("compute source in graphics job".into());
+            }
+            let spec = request.for_device(
+                subgroup_size,
+                target.dynamic_texture_offsets,
+                target.cooperative_matrix,
+            );
+            let artifact = compiler
+                .compile(&source, &spec)
+                .map_err(|e| e.to_string())?;
+            println!("artifact\t{}", hex(&artifact.fingerprint));
+        }
         "recipe" => {
             let index = token
                 .parse::<usize>()
