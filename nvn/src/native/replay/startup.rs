@@ -192,6 +192,7 @@ impl Executor {
             gpu,
             shaders,
             native_compiler,
+            native_cold_compiler: Default::default(),
             native_compute_recipes: native_shader::recipes::Recipes::open(
                 &cache.join("native-source"),
             )?,

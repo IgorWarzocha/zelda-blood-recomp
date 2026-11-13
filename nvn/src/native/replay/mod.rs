@@ -65,6 +65,7 @@ pub(super) struct Executor {
     gpu: vk::GameRenderer,
     shaders: shader::ShaderService,
     native_compiler: shader::native::Compiler,
+    native_cold_compiler: world_preparation::LiveCompiler,
     native_compute_recipes: native_shader::recipes::Recipes,
     native_fault_source: Option<[u8; 32]>,
     native_products: native_shader::metadata::Products,

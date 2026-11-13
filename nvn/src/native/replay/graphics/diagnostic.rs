@@ -42,7 +42,7 @@ impl Executor {
         stage: Option<usize>,
         error: &Error,
     ) {
-        if error.replay_dependency().is_some() {
+        if error.replay_dependency().is_some() || error.native_compilation_pending().is_some() {
             return;
         }
         eprintln!(

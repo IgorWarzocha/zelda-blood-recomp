@@ -19,6 +19,7 @@ pub(super) struct Pending {
     cursor: usize,
     reported_wait: bool,
     blocked: Option<crate::native::ReplayEpoch>,
+    compilation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Runtime {
@@ -77,6 +78,13 @@ impl Executor {
         let Some(pending) = self.pending.get(&queue) else {
             return Ok(true);
         };
+        if pending
+            .compilation
+            .as_ref()
+            .is_some_and(|ready| !ready.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return Ok(false);
+        }
         if let Some(Body::WaitEvent(wait)) = pending.commands.get(pending.cursor) {
             runtime.observe_pending_event(
                 queue,
@@ -133,11 +141,13 @@ impl Executor {
                 cursor: 0,
                 reported_wait: false,
                 blocked: None,
+                compilation: None,
             },
         };
         let mut state = self.queues.remove(&queue).unwrap_or_default();
         state.swap(self);
         pending.blocked = None;
+        pending.compilation = None;
         let result = (|| {
             self.poll_image_consumers(runtime)?;
             self.retire_pools(runtime)?;
@@ -255,6 +265,18 @@ impl Executor {
             Ok(ReplayProgress::Complete)
         })();
         let result = match result {
+            Err(error) if error.native_compilation_pending().is_some() => {
+                pending.compilation = error.native_compilation_pending().cloned();
+                eprintln!(
+                    "nvn: native compilation suspended queue={queue:#x} submit={sequence} command={} operation={:?}; consuming operation not issued, seal real prefix and return renderer for CPU visibility",
+                    pending.cursor,
+                    pending
+                        .commands
+                        .get(pending.cursor)
+                        .map(|command| command.op().name()),
+                );
+                Ok(ReplayProgress::Yielded)
+            }
             Err(error) if error.replay_dependency().is_some() => {
                 let epoch = error.replay_dependency().unwrap();
                 if std::mem::take(&mut self.recording_budget_yield) {

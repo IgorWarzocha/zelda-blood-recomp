@@ -177,6 +177,7 @@ impl Executor {
             }
         }
         let compiler = &mut self.native_compiler;
+        let cold_compiler = &mut self.native_cold_compiler;
         let product = self.native_products.get(
             identity,
             &analysis,
@@ -185,6 +186,7 @@ impl Executor {
             caps,
             |specialization| {
                 super::world_preparation::compile_live(
+                    cold_compiler,
                     compiler,
                     source,
                     specialization,
@@ -194,6 +196,12 @@ impl Executor {
                     Error::Unsupported(format!("native Ampere compilation: {error}"))
                         .context(images::compile_failure_facts(specialization))
                         .context(format!("original native source={identity:02x?}"))
+                })
+                .and_then(|product| match product {
+                    super::world_preparation::LiveProduct::Ready(artifact) => Ok(artifact),
+                    super::world_preparation::LiveProduct::Pending(ready) => {
+                        Err(Error::NativeCompilationPending(ready))
+                    }
                 })
             },
         )?;

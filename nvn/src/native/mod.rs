@@ -85,6 +85,8 @@ pub enum Error {
     },
     /// Internal replay cut, never a failed GPU command or a CPU wait.
     ReplayDependency(ReplayEpoch),
+    /// Code preparation owns no guest command or renderer loan while pending.
+    NativeCompilationPending(std::sync::Arc<std::sync::atomic::AtomicBool>),
     Object(u64),
     Argument,
     Recording(crate::RecordError),
@@ -96,6 +98,16 @@ pub enum Error {
 }
 
 impl Error {
+    pub(super) fn native_compilation_pending(
+        &self,
+    ) -> Option<&std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        match self {
+            Self::NativeCompilationPending(ready) => Some(ready),
+            Self::Context { source, .. } => source.native_compilation_pending(),
+            _ => None,
+        }
+    }
+
     pub(super) fn replay_dependency(&self) -> Option<ReplayEpoch> {
         match self {
             Self::ReplayDependency(epoch) => Some(*epoch),
