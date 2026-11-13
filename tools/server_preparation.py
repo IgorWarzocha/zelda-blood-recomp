@@ -370,8 +370,6 @@ class Session:
                         if event["artifacts"] + event["typed"] + event["unavailable"] != sequence:
                             raise ValueError("producer terminal outcome counts differ")
                         done = (event, (*keys, "artifacts", "typed", "unavailable", "events"))
-                        publish_header(self.directory / "done.tsv", *done)
-                        self._status("complete", completed_jobs=sequence, total_jobs=sequence)
                     else:
                         raise ValueError(f"unexpected producer event: {kind}")
                 while process.poll() is None:
@@ -380,6 +378,8 @@ class Session:
                 code = process.returncode
                 if code or done is None:
                     raise RuntimeError(f"remote producer exited {code}; jobs={sequence}; completion={done is not None}; see producer.err")
+                publish_header(self.directory / "done.tsv", *done)
+                self._status("complete", completed_jobs=sequence, total_jobs=sequence)
             finally:
                 process.stdout.close()
                 try:
