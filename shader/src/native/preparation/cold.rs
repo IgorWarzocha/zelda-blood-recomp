@@ -12,6 +12,17 @@ pub struct ColdRequest {
 }
 
 impl ColdRequest {
+    /// Complete immutable inputs for the existing exact-request worker.
+    pub fn native_files(root: &Path, identity: &[u8; 32]) -> Result<Vec<PathBuf>, String> {
+        let request = Self::load(root, identity)?;
+        let mut files = Source::native_files(root, &request.source)?;
+        files.push(
+            PathBuf::from("native-cold-requests")
+                .join(format!("{}.request", crate::identity::hex_encode(identity))),
+        );
+        Ok(files)
+    }
+
     pub(super) fn current_inventory(root: &Path) -> Result<Vec<[u8; 32]>, String> {
         let entries = match fs::read_dir(root.join("native-cold-requests")) {
             Ok(entries) => entries,

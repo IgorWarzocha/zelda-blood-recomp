@@ -43,6 +43,23 @@ impl Compiler {
             .map(|(_, artifact)| artifact))
     }
 
+    /// Name the validated ordinary store record, including its effective policy.
+    pub fn prepared_record(
+        &mut self,
+        source: &Source,
+        specialization: &Specialization,
+    ) -> Result<(PathBuf, [u8; 32]), CompileFailure> {
+        let Some((key, _artifact)) = self.prepared(source, specialization)? else {
+            return Err(CompileFailure::SourcePersistence(
+                "complete prepared artifact record is absent".into(),
+            ));
+        };
+        let root = self.directory.clone().ok_or_else(|| {
+            CompileFailure::SourcePersistence("preparation source directory missing".into())
+        })?;
+        Ok((root, key))
+    }
+
     /// Complete store files, relative to this compiler's native-source root.
     pub fn prepared_files(
         &mut self,
