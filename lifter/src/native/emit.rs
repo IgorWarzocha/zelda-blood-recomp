@@ -107,7 +107,7 @@ pub(super) fn function(
                     e.tail_exit(target);
                 }
                 Stmt::Return(target) => {
-                    if insn.word == 0xd65f03c0 {
+                    if matches!(insn.word, 0xd65f_03c0 | 0xd65f_0bff | 0xd65f_0fff) {
                         e.registers.flush(e.b, e.cpu);
                         let normal = e.b.ins().iconst(types::I32, 0);
                         e.b.ins().return_(&[normal]);

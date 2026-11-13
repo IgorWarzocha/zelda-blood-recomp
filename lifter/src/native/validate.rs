@@ -9,7 +9,10 @@ pub fn instruction(insn: &Insn) -> Result<(), String> {
     if (insn.word >> 24) & 0x3f == 0b001000 || insn.word & 0xffff_f01f == 0xd503_301f {
         return Err("ordered or exclusive memory instruction".into());
     }
-    if insn.word & 0xffff_f01f == 0xd503_201f && insn.word != 0xd503_201f {
+    if insn.word & 0xffff_f01f == 0xd503_201f
+        && insn.word != 0xd503_201f
+        && !super::a64::pointer_auth::hint(insn.word)
+    {
         return Err("non-NOP system hint".into());
     }
     if insn.word & 0xfff8_0000 == 0xd508_0000 {

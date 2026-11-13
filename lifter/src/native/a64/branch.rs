@@ -87,6 +87,9 @@ pub(super) fn branch_sys(pc: u64, w: u32) -> Option<Vec<Stmt>> {
         }
         _ => {}
     }
+    if let Some(branch) = super::pointer_auth::branch(pc, w) {
+        return Some(branch);
+    }
     if w & 0xFFFF_F01F == 0xD503_201F {
         return Some(out);
     }

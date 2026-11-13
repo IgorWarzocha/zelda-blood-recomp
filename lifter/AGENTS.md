@@ -3,4 +3,5 @@
 - Reject the whole entry when a reachable operation exceeds the native tier. In particular, Kirikae may represent LDAR as plain Load and barriers as empty IR. Keep raw encoding checks until the owning memory protocol is implemented.
 - Continuation, patch and spin exclusions come from `compiled-guest/tools/native_regions.py`. Never bypass them by accepting an isolated instruction.
 - Indirect branches whose baseline function uses internal computed-label dispatch stay excluded until native discovery models those targets. A plain native tail dispatch cannot substitute for an internal jump table.
+- Native and baseline continuation pointers use the same unsigned guest representation: PAC/AUT/XPAC preserve pointer bits, authenticated calls/tails use ordinary dispatch, and RETAA/RETAB return through the native entry trampoline. This does not apply to PACGA or wait/event hints.
 - Native SSA registers are private host state, never a guest memory alias. Flush at every call, SVC, tail and return, then reload all used fields after calls without AAPCS trust. Keep guest memory alias optimisation disabled so cross-core polling loads cannot be folded or promoted out of loops.
