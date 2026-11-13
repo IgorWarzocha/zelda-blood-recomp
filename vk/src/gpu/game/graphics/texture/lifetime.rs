@@ -32,14 +32,7 @@ impl GameRenderer {
             .forget(super::super::super::dependencies::Resource::Image(
                 image.handle,
             ));
-        let lifetime = self.lifetime.clone();
-        self.defer_release(move |device| {
-            lifetime
-                .image_pool
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .put(device, image);
-        });
+        self.defer_release(move |device| image.destroy(device));
         Ok(())
     }
 }

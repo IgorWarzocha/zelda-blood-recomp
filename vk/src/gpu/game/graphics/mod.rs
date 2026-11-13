@@ -26,7 +26,7 @@ mod preparation;
 pub(in crate::gpu::game) use preparation::PreparedNative;
 mod shading_rate;
 mod texel;
-pub(in crate::gpu::game) mod texture;
+mod texture;
 pub use texture::compatible_texture_view_formats;
 mod upload;
 mod vertex;
