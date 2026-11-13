@@ -427,7 +427,10 @@ pub struct Specialization {
 /// cookie. The compiler preserves word 7; completion validates its immutable
 /// per-allocation cookie without a second readback.
 pub const FAULT_WORDS: usize = 8;
-/// Optional same-first-fault tail: magic, raw instruction[4], GPR[64], UR[16],
-/// P[7], UP[7], LocalInvocationId[3], WorkgroupId[3]. Header/cookie stay intact.
-pub const FAULT_CAPTURE_WORDS: usize = 105;
-pub const FAULT_CAPTURE_MAGIC: u32 = 0x4e565331;
+pub const FAULT_CAPTURE_GPRS: usize = 255;
+pub const FAULT_CAPTURE_URS: usize = 63;
+/// Optional same-first-fault tail: magic, instruction[4], all architectural
+/// GPR/UR words, P[7], UP[7], LocalInvocationId[3], WorkgroupId[3]. Zero-register
+/// sentinels are implicit. The ordinary eight-word header/cookie is unchanged.
+pub const FAULT_CAPTURE_WORDS: usize = 1 + 4 + FAULT_CAPTURE_GPRS + FAULT_CAPTURE_URS + 14 + 6;
+pub const FAULT_CAPTURE_MAGIC: u32 = 0x4e565332;

@@ -53,11 +53,11 @@ impl Gen {
         for word in 0..4 {
             values.push(self.uconst(instruction.map_or(0, |raw| raw.word(word))));
         }
-        for register in 0..64 {
-            values.push(self.reg(register));
+        for register in 0..FAULT_CAPTURE_GPRS {
+            values.push(self.reg(register as u8));
         }
-        for register in 0..16 {
-            values.push(self.native_uniform(register));
+        for register in 0..FAULT_CAPTURE_URS {
+            values.push(self.native_uniform(register as u32));
         }
         for uniform in [false, true] {
             for predicate in 0..7 {

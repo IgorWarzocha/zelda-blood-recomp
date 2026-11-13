@@ -31,8 +31,8 @@ pub(in crate::native::replay) fn capture_source_from_env() -> Result<Option<[u8;
 #[derive(Debug)]
 pub(super) struct Scalars {
     instruction_words: [u32; 4],
-    gpr_0_63: [u32; 64],
-    ur_0_15: [u32; 16],
+    gpr_0_254: [u32; n::FAULT_CAPTURE_GPRS],
+    ur_0_62: [u32; n::FAULT_CAPTURE_URS],
     p_0_6: [u32; 7],
     up_0_6: [u32; 7],
     local_id_xyz: [u32; 3],
@@ -40,7 +40,7 @@ pub(super) struct Scalars {
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Scalars, String> {
-    if bytes.len() != n::FAULT_CAPTURE_WORDS * 4 || bytes.len() != 105 * 4 {
+    if bytes.len() != n::FAULT_CAPTURE_WORDS * 4 {
         return Err(format!("incomplete scalar tail: {} bytes", bytes.len()));
     }
     let words: Vec<_> = bytes
@@ -54,13 +54,24 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Scalars, String> {
             words[0]
         ));
     }
-    Ok(Scalars {
-        instruction_words: words[1..5].try_into().unwrap(),
-        gpr_0_63: words[5..69].try_into().unwrap(),
-        ur_0_15: words[69..85].try_into().unwrap(),
-        p_0_6: words[85..92].try_into().unwrap(),
-        up_0_6: words[92..99].try_into().unwrap(),
-        local_id_xyz: words[99..102].try_into().unwrap(),
-        workgroup_id_xyz: words[102..105].try_into().unwrap(),
-    })
+    let mut input = &words[1..];
+    let result = Scalars {
+        instruction_words: take(&mut input)?,
+        gpr_0_254: take(&mut input)?,
+        ur_0_62: take(&mut input)?,
+        p_0_6: take(&mut input)?,
+        up_0_6: take(&mut input)?,
+        local_id_xyz: take(&mut input)?,
+        workgroup_id_xyz: take(&mut input)?,
+    };
+    if !input.is_empty() {
+        return Err("scalar tail has trailing words".into());
+    }
+    Ok(result)
+}
+
+fn take<const N: usize>(input: &mut &[u32]) -> Result<[u32; N], String> {
+    let (values, rest) = input.split_at_checked(N).ok_or("truncated scalar bank")?;
+    *input = rest;
+    Ok(values.try_into().unwrap())
 }
