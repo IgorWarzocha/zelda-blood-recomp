@@ -91,6 +91,9 @@ fn optimizer_inputs(identity: &mut Vec<u8>) {
     const NORMAL: &str = "--target-env=vulkan1.4 --preserve-bindings --preserve-interface --preserve-spec-constants -O";
     identity.extend_from_slice(NORMAL.as_bytes());
     println!("cargo:rustc-env=ZELDA_SPIRV_NORMAL_OPTIONS={NORMAL}");
+    const DYNAMIC_OFFSETS: &str = "--allow-offset-texture-operand";
+    identity.extend_from_slice(DYNAMIC_OFFSETS.as_bytes());
+    println!("cargo:rustc-env=ZELDA_SPIRV_DYNAMIC_OFFSET_OPTIONS={DYNAMIC_OFFSETS}");
     let help = Command::new(find("spirv-opt"))
         .arg("--help")
         .output()
@@ -131,8 +134,32 @@ fn optimizer_inputs(identity: &mut Vec<u8>) {
         .map(|b| format!("{b:02x}"))
         .collect();
     println!("cargo:rustc-env=ZELDA_SPIRV_LARGE_CFG_POLICY={policy}");
+    // The installed CLI does not forward maintenance8's validator option.
+    // Use the maintained public API in an owned, process-isolated executable.
+    let source = Path::new("native/optimizer.cpp");
+    println!("cargo:rerun-if-changed={}", source.display());
+    println!("cargo:rerun-if-env-changed=CXX");
+    let native_optimizer =
+        PathBuf::from(env::var_os("OUT_DIR").expect("build output")).join("native-spirv-opt");
+    let built = Command::new(env::var_os("CXX").unwrap_or("clang++".into()))
+        .args(["-std=c++20", "-O2"])
+        .arg(source)
+        .args(["-lSPIRV-Tools-opt", "-lSPIRV-Tools", "-o"])
+        .arg(&native_optimizer)
+        .status()
+        .expect("build native optimizer");
+    assert!(built.success(), "native optimizer build failed");
+    identity.extend_from_slice(&crate::sha256::sha256(
+        &fs::read(source).expect("native optimizer source"),
+    ));
     for (name, path) in [
         ("OPT", find("spirv-opt")),
+        (
+            "NATIVE_OPT",
+            native_optimizer
+                .canonicalize()
+                .expect("native optimizer path"),
+        ),
         ("VAL", find("spirv-val")),
         ("OPT_LIBRARY", libdir.join("libSPIRV-Tools-opt.so")),
         ("CORE_LIBRARY", libdir.join("libSPIRV-Tools.so")),

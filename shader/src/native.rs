@@ -250,7 +250,11 @@ impl Compiler {
         let large_cfg = optimize && optimizer::policy::large_cfg(&artifact);
         let key = if large_cfg { large_key } else { normal_key };
         if optimize {
-            optimizer::optimize(&mut artifact, large_cfg)?;
+            optimizer::optimize(
+                &mut artifact,
+                large_cfg,
+                specialization.dynamic_texture_offsets,
+            )?;
         }
         let artifact = Arc::new(artifact);
         // Cache every optimized product to avoid repeating external passes.

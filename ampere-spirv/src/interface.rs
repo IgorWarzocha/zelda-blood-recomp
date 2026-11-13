@@ -396,6 +396,8 @@ pub struct Specialization {
     /// Host-qualified F16 16x16x16 cooperative matrix, complete compute wave32.
     /// Also qualifies denorm-preserving, nearest-even packed F16 arithmetic.
     pub cooperative_matrix: bool,
+    /// Vulkan maintenance8 enabled on the consuming device, not just advertised.
+    pub dynamic_texture_offsets: bool,
     pub images: Vec<ImageBinding>,
     pub samplers: Vec<SamplerBinding>,
     pub inputs: Vec<Io>,

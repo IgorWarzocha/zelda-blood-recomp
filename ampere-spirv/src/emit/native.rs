@@ -74,6 +74,7 @@ pub(super) struct State {
     images: Vec<images::Declaration>,
     samplers: Vec<images::Sampler>,
     fault_capture: bool,
+    dynamic_texture_offsets: bool,
 }
 
 impl State {
@@ -208,6 +209,7 @@ impl State {
             vertex_stage,
             palette,
             fault_capture: spec.fault_capture,
+            dynamic_texture_offsets: spec.dynamic_texture_offsets,
         })
     }
 

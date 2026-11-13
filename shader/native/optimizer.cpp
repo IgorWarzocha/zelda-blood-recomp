@@ -1,0 +1,75 @@
+// Process-isolated maintained optimizer with the enabled-device validator options.
+#include <spirv-tools/libspirv.h>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+static void message(spv_message_level_t, const char *,
+                    const spv_position_t *position, const char *text) {
+  std::fprintf(stderr, "line %zu: %s\n", position ? position->index : 0, text);
+}
+
+int main(int argc, char **argv) {
+  bool offsets = false;
+  std::vector<const char *> passes;
+  for (int i = 1; i < argc; ++i) {
+    const char *arg = argv[i];
+    if (!std::strcmp(arg, "--allow-offset-texture-operand")) {
+      offsets = true;
+    } else if (!std::strcmp(arg, "--target-env=vulkan1.4") ||
+               !std::strcmp(arg, "--preserve-bindings") ||
+               !std::strcmp(arg, "--preserve-interface") ||
+               !std::strcmp(arg, "--preserve-spec-constants") ||
+               !std::strcmp(arg, "-")) {
+    } else if (!std::strcmp(arg, "-o") && i + 1 < argc &&
+               !std::strcmp(argv[i + 1], "-")) {
+      ++i;
+    } else {
+      passes.push_back(arg);
+    }
+  }
+  auto optimizer = spvOptimizerCreate(SPV_ENV_VULKAN_1_4);
+  spvOptimizerSetMessageConsumer(optimizer, message);
+  if (passes.empty() ||
+      !spvOptimizerRegisterPassesFromFlagsWhilePreservingTheInterface(
+          optimizer, passes.data(), passes.size())) {
+    spvOptimizerDestroy(optimizer);
+    return 1;
+  }
+  std::vector<uint32_t> input;
+  uint32_t buffer[4096];
+  size_t bytes;
+  while ((bytes = std::fread(buffer, 1, sizeof(buffer), stdin)) != 0) {
+    if (bytes % sizeof(uint32_t)) {
+      std::fputs("unaligned SPIR-V input\n", stderr);
+      spvOptimizerDestroy(optimizer);
+      return 1;
+    }
+    input.insert(input.end(), buffer, buffer + bytes / sizeof(uint32_t));
+  }
+  if (std::ferror(stdin)) {
+    spvOptimizerDestroy(optimizer);
+    return 1;
+  }
+  auto validator = spvValidatorOptionsCreate();
+  spvValidatorOptionsSetAllowOffsetTextureOperand(validator, offsets);
+  auto options = spvOptimizerOptionsCreate();
+  spvOptimizerOptionsSetRunValidator(options, true);
+  spvOptimizerOptionsSetValidatorOptions(options, validator);
+  spvOptimizerOptionsSetPreserveBindings(options, true);
+  spvOptimizerOptionsSetPreserveSpecConstants(options, true);
+  spv_binary output = nullptr;
+  const auto result = spvOptimizerRun(optimizer, input.data(), input.size(),
+                                     &output, options);
+  bool written = false;
+  if (result == SPV_SUCCESS && output) {
+    written = std::fwrite(output->code, sizeof(uint32_t), output->wordCount,
+                          stdout) == output->wordCount &&
+              std::fflush(stdout) == 0;
+  }
+  spvBinaryDestroy(output);
+  spvOptimizerOptionsDestroy(options);
+  spvValidatorOptionsDestroy(validator);
+  spvOptimizerDestroy(optimizer);
+  return written ? 0 : 1;
+}

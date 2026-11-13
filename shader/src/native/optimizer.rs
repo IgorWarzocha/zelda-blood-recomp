@@ -38,6 +38,7 @@ pub(super) fn enabled() -> Result<bool, CompileFailure> {
         if enabled {
             for (path, expected) in [
                 (env!("ZELDA_SPIRV_OPT_PATH"), env!("ZELDA_SPIRV_OPT_HASH")),
+                (env!("ZELDA_SPIRV_NATIVE_OPT_PATH"), env!("ZELDA_SPIRV_NATIVE_OPT_HASH")),
                 (env!("ZELDA_SPIRV_VAL_PATH"), env!("ZELDA_SPIRV_VAL_HASH")),
                 (env!("ZELDA_SPIRV_OPT_LIBRARY_PATH"), env!("ZELDA_SPIRV_OPT_LIBRARY_HASH")),
                 (env!("ZELDA_SPIRV_CORE_LIBRARY_PATH"), env!("ZELDA_SPIRV_CORE_LIBRARY_HASH")),
@@ -95,7 +96,11 @@ fn run(path: &str, options: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-pub(super) fn optimize(artifact: &mut Artifact, large_cfg: bool) -> Result<(), CompileFailure> {
+pub(super) fn optimize(
+    artifact: &mut Artifact,
+    large_cfg: bool,
+    dynamic_texture_offsets: bool,
+) -> Result<(), CompileFailure> {
     let _slot = slots::Slot::acquire()?;
     let started = Instant::now();
     let input: Vec<_> = artifact
@@ -103,26 +108,29 @@ pub(super) fn optimize(artifact: &mut Artifact, large_cfg: bool) -> Result<(), C
         .iter()
         .flat_map(|word| word.to_le_bytes())
         .collect();
-    let options = policy::options(large_cfg);
+    let mut options = policy::options(large_cfg);
+    let mut validation = vec!["--target-env", "vulkan1.4", "-"];
+    if dynamic_texture_offsets {
+        // This option validates maintenance8's enabled-device contract; it does
+        // not suppress any other input or output validation.
+        let flags = env!("ZELDA_SPIRV_DYNAMIC_OFFSET_OPTIONS").split_whitespace();
+        options.extend(flags.clone());
+        validation.extend(flags);
+    }
     if large_cfg {
         eprintln!(
             "native optimizer: large-CFG policy=maintained-O/local-redundancy input_words={} function_blocks>8192; global value-numbering exceeded 19GiB on captured native CFG; input/output validation retained",
             artifact.spirv.len()
         );
     }
-    let output =
-        run(env!("ZELDA_SPIRV_OPT_PATH"), &options, &input).map_err(CompileFailure::Optimizer)?;
+    let output = run(env!("ZELDA_SPIRV_NATIVE_OPT_PATH"), &options, &input)
+        .map_err(CompileFailure::Optimizer)?;
     if output.len() < 20 || output.len() % 4 != 0 || output[..4] != 0x07230203u32.to_le_bytes() {
         return Err(CompileFailure::Optimizer(
             "malformed optimized SPIR-V".into(),
         ));
     }
-    run(
-        env!("ZELDA_SPIRV_VAL_PATH"),
-        &["--target-env", "vulkan1.4", "-"],
-        &output,
-    )
-    .map_err(CompileFailure::Optimizer)?;
+    run(env!("ZELDA_SPIRV_VAL_PATH"), &validation, &output).map_err(CompileFailure::Optimizer)?;
     artifact.spirv = output
         .chunks_exact(4)
         .map(|word| u32::from_le_bytes(word.try_into().unwrap()))

@@ -272,6 +272,7 @@ record!(TessEval {
 record!(Specialization {
     fault_capture,
     cooperative_matrix,
+    dynamic_texture_offsets,
     images,
     samplers,
     inputs,

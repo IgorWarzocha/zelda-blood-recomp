@@ -11,6 +11,8 @@ pub enum Error {
     NotVertex,
     /// Sampler wrap metadata must describe every descriptor element.
     Sampler { binding: u32 },
+    /// Dynamic TEX offsets require the consuming device's maintenance8 feature.
+    DynamicTextureOffset { index: usize },
     /// Opcode `opcode` at captured instruction `index` is outside this slice.
     Opcode { index: usize, opcode: u32 },
     /// A supported opcode uses a mode this translator does not emit.
@@ -30,6 +32,10 @@ impl fmt::Display for Error {
             Self::Sampler { binding } => {
                 write!(f, "invalid sampler wrap metadata for binding {binding}")
             }
+            Self::DynamicTextureOffset { index } => write!(
+                f,
+                "dynamic texture offset at instruction {index} requires enabled Vulkan maintenance8"
+            ),
             Self::Opcode { index, opcode } => {
                 write!(f, "unsupported opcode {opcode:#05x} at instruction {index}")
             }
