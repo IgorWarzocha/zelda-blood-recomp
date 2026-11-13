@@ -112,13 +112,6 @@ impl PipelineCache {
             match std::thread::Builder::new()
                 .name("vk-pipeline-cache".into())
                 .spawn(move || {
-                    let mut mirror = path.as_ref().and_then(|_| match mirror::Mirror::open(&device) {
-                        Ok(mirror) => Some(mirror),
-                        Err(error) => {
-                            eprintln!("vk.pipeline_cache persistence mirror unavailable={error:?}; live creation retained, previous saved data unchanged");
-                            None
-                        }
-                    });
                     let mut saved = 0;
                     loop {
                         let stopping = !matches!(
@@ -126,8 +119,8 @@ impl PipelineCache {
                             Err(mpsc::RecvTimeoutError::Timeout)
                         );
                         progress.report();
-                        let snapshot = path.as_ref().zip(mirror.as_mut()).and_then(|(path, mirror)| {
-                            match mirror.capture(&state, saved, path) {
+                        let snapshot = path.as_ref().and_then(|path| {
+                            match mirror::Mirror::capture(&device, &state, saved, path) {
                                 Ok(snapshot) => snapshot,
                                 Err(error) => {
                                     eprintln!("vk.pipeline_cache snapshot failed={error:?}");
