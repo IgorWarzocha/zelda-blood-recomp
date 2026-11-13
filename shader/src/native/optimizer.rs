@@ -1,11 +1,11 @@
 //! Maintained SPIRV-Tools performance pipeline with complete artifact reuse.
 use super::{Artifact, CompileFailure};
 pub(super) mod policy;
+mod process;
 mod slots;
 mod transform;
+use process::run;
 use std::{
-    io::Write,
-    process::{Command, Stdio},
     sync::{
         OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -61,43 +61,6 @@ pub(super) fn cache_hit() {
     if count.is_power_of_two() {
         eprintln!("native optimizer: optimized typed disk-cache hits={count}");
     }
-}
-
-fn run(path: &str, options: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
-    let mut command = Command::new(path);
-    command
-        .args(options)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    platform::host::configure_compiler(&mut command, None, false);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("start {path}: {error}"))?;
-    let mut stdin = child.stdin.take().ok_or("compiler tool stdin missing")?;
-    let (written, output) = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || stdin.write_all(input));
-        let output = child.wait_with_output();
-        (writer.join(), output)
-    });
-    let output = output.map_err(|error| format!("wait {path}: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "{path} exited {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    written
-        .map_err(|_| "compiler input writer panicked".to_owned())?
-        .map_err(|error| format!("write {path}: {error}"))?;
-    if !output.stderr.is_empty() {
-        eprintln!(
-            "native optimizer diagnostics: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    Ok(output.stdout)
 }
 
 pub(super) fn optimize(

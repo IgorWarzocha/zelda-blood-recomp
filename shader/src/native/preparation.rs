@@ -1,7 +1,9 @@
 //! Preparation API and worker ownership; no guest emission or optimizer policy.
 use super::*;
 
+mod cold;
 mod graphics_requests;
+pub use cold::ColdRequest;
 pub use graphics_requests::GraphicsRequest;
 
 pub fn compiler_identity() -> &'static str {
@@ -70,10 +72,21 @@ impl Compiler {
     ) -> Result<Arc<Artifact>, CompileFailure> {
         self.remember(source)?;
         let artifact = self.compile_remembered(source, specialization)?;
-        if !self.artifacts.transient() && artifact.stage != Stage::Compute {
+        self.remember_live_request(source, specialization)?;
+        Ok(artifact)
+    }
+
+    /// Record only after a complete artifact has been compiled or validated.
+    /// Isolated workers stay transient; the live consumer owns this receipt.
+    pub fn remember_live_request(
+        &mut self,
+        source: &Source,
+        specialization: &Specialization,
+    ) -> Result<(), CompileFailure> {
+        if !self.artifacts.transient() && source.info()?.stage != Stage::Compute {
             self.remember_graphics_request(source, specialization)?;
         }
-        Ok(artifact)
+        Ok(())
     }
 
     /// Retain the immutable producer even when analysis rejects an opcode.
