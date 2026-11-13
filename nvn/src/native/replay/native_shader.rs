@@ -259,6 +259,7 @@ impl Executor {
             &mut spans,
             &mut diagnostic_constants,
             transients,
+            &mut fault_context,
         )?;
         timing.advance("image-resources");
         let (images, image_writes, map) = self

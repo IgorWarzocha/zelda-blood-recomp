@@ -8,6 +8,18 @@ use crate::native::{
 use shader::native as n;
 mod pointers;
 
+fn receipt(
+    value: &Option<crate::native::asynchronous::root_receipt::Receipt>,
+    count: &mut usize,
+) -> Option<crate::native::asynchronous::root_receipt::Receipt> {
+    if value.is_some() && *count < crate::native::asynchronous::root_receipt::LIMIT {
+        *count += 1;
+        value.clone()
+    } else {
+        None
+    }
+}
+
 #[derive(Clone)]
 pub(in crate::native::asynchronous) struct NativeRootInputs {
     roots: [[[u32; 64]; 8]; 8],
@@ -70,6 +82,7 @@ impl Runtime {
         captured: &mut Vec<NativeRoot>,
         ranges: &mut Vec<Range>,
     ) -> Result<(), Error> {
+        let mut receipt_count = 0;
         for &stage in stages {
             let Some(serial) = programs[stage] else {
                 continue;
@@ -77,6 +90,7 @@ impl Runtime {
             let Some(source) = self.native_preparation_source(serial, stage)? else {
                 continue;
             };
+            let selected = crate::native::asynchronous::root_receipt::selected(source.identity());
             // Unsupported source decoding is reported by the native compiler
             // after remembering the exact original, not by queue preparation.
             let Ok(analysis) = source.analysis() else {
@@ -112,13 +126,23 @@ impl Runtime {
                         .ok_or(Error::Argument)?;
                 }
                 if !expanded {
-                    captured.push(NativeRoot::unresolved(
-                        serial,
-                        stage,
-                        cursor,
-                        groups,
-                        indexed.access,
-                    ));
+                    let mut missing =
+                        NativeRoot::unresolved(serial, stage, cursor, groups, indexed.access);
+                    if selected {
+                        let mut evidence = crate::native::asynchronous::root_receipt::Receipt::new(
+                            &n::GlobalRoot {
+                                instruction: indexed.instruction,
+                                bank: indexed.bank,
+                                byte: indexed.byte,
+                                access: indexed.access,
+                                path: indexed.path,
+                                extent: indexed.extent.clone(),
+                            },
+                        );
+                        evidence.capture = "indexed-bank-has-no-complete-candidate";
+                        missing.receipt = receipt(&Some(evidence), &mut receipt_count);
+                    }
+                    captured.push(missing);
                 }
             }
             roots.sort_unstable_by_key(|root| {
@@ -133,27 +157,51 @@ impl Runtime {
             });
             roots.dedup();
             for root in &roots {
+                let mut evidence =
+                    selected.then(|| crate::native::asynchronous::root_receipt::Receipt::new(root));
                 let unresolved =
                     || NativeRoot::unresolved(serial, stage, cursor, groups, root.access);
                 let depth = usize::from(root.path.depth);
                 let Some(offsets) = root.path.offsets.get(..depth) else {
                     return Err(Error::Argument.context("native pointer path depth"));
                 };
-                let Some((mut pointer, mut declared)) = self.native_root_pointer(
+                let (pointer, reason) = self.native_root_pointer(
                     &source,
                     analysis.program,
                     root,
                     inputs,
                     &uniforms[stage],
                     &storage[stage],
-                )?
-                else {
-                    captured.push(unresolved());
+                )?;
+                let Some((mut pointer, mut declared)) = pointer else {
+                    if let Some(evidence) = &mut evidence {
+                        evidence.capture = reason;
+                    }
+                    let mut missing = unresolved();
+                    missing.receipt = receipt(&evidence, &mut receipt_count);
+                    captured.push(missing);
                     continue;
                 };
                 let mut complete = false;
                 for hop in 0..=depth {
+                    if let Some(evidence) = &mut evidence {
+                        evidence.hop = hop as u8;
+                        evidence.access = if hop == depth {
+                            root.access
+                        } else {
+                            n::ACCESS_READ
+                        };
+                        evidence.width = if hop == depth { root.extent.bytes } else { 8 };
+                        evidence.pointer = Some(pointer);
+                        evidence.range = None;
+                        evidence.pool = None;
+                        evidence.declared = false;
+                        evidence.captured_cpu = false;
+                    }
                     if pointer == 0 {
+                        if let Some(evidence) = &mut evidence {
+                            evidence.capture = "null-pointer";
+                        }
                         break;
                     }
                     let known = declared.take().or_else(|| {
@@ -173,6 +221,9 @@ impl Runtime {
                         (range, true)
                     } else {
                         let Ok(span) = self.gpu_contiguous(pointer) else {
+                            if let Some(evidence) = &mut evidence {
+                                evidence.capture = "no-contiguous-mapping";
+                            }
                             break;
                         };
                         (
@@ -184,9 +235,19 @@ impl Runtime {
                         )
                     };
                     let Ok(pool) = self.gpu_pool(range.address) else {
+                        if let Some(evidence) = &mut evidence {
+                            evidence.capture = "pool-unavailable";
+                        }
                         break;
                     };
                     let cpu = pool.cpu_base.is_some() && pool.flags & 0x309 == 0;
+                    if let Some(evidence) = &mut evidence {
+                        evidence.range = Some((range.address, range.size));
+                        evidence.pool = Some(pool);
+                        evidence.declared = declared;
+                        evidence.captured_cpu = cpu;
+                        evidence.capture = "mapped";
+                    }
                     if cpu {
                         ranges.push(range);
                     }
@@ -212,21 +273,36 @@ impl Runtime {
                             pointer,
                             leaf: hop == depth,
                         }),
+                        receipt: receipt(&evidence, &mut receipt_count),
                     });
                     let Some(&offset) = offsets.get(hop) else {
                         complete = declared;
+                        if !complete {
+                            if let Some(evidence) = &mut evidence {
+                                evidence.capture = "mapped-undeclared-leaf";
+                            }
+                        }
                         break;
                     };
                     let Some(address) = pointer.checked_add_signed(i64::from(offset)) else {
+                        if let Some(evidence) = &mut evidence {
+                            evidence.capture = "pointer-overflow";
+                        }
                         break;
                     };
-                    let Some(next) = self.native_pointer_word(range, address)? else {
+                    let (next, reason) = self.native_pointer_word(range, address)?;
+                    let Some(next) = next else {
+                        if let Some(evidence) = &mut evidence {
+                            evidence.capture = reason;
+                        }
                         break;
                     };
                     pointer = next;
                 }
                 if !complete {
-                    captured.push(unresolved());
+                    let mut missing = unresolved();
+                    missing.receipt = receipt(&evidence, &mut receipt_count);
+                    captured.push(missing);
                 }
             }
         }

@@ -16,6 +16,7 @@ impl Executor {
         spans: &mut Vec<n::MemorySpan>,
         diagnostic_constants: &mut crate::native::frame_dump::physical::Constants,
         transients: &mut Vec<u64>,
+        fault_context: &mut storage_fault::NativeContext,
     ) -> Result<u32, Error> {
         let info = analysis.program;
         let stage = info.stage.nvn_index();
@@ -47,13 +48,26 @@ impl Executor {
         for root in &mut roots {
             if let Some(proof) = &root.proof {
                 let pointer = values.pointer(proof)?;
+                if let Some(receipt) = &mut root.receipt {
+                    receipt.replay_pointer = pointer;
+                }
                 if pointer != Some(proof.pointer) {
+                    if let Some(receipt) = &mut root.receipt {
+                        receipt.replay = if pointer.is_some() {
+                            "pointer-changed"
+                        } else {
+                            "pointer-unavailable"
+                        };
+                    }
                     proof_counts[if pointer.is_some() { 3 } else { 2 }] += 1;
                     unresolved |= root.access;
                     root.range = None;
                     root.captured_cpu = false;
                     root.declared = false;
                     continue;
+                }
+                if let Some(receipt) = &mut root.receipt {
+                    receipt.replay = "pointer-matched";
                 }
             }
             if root.range.is_none() || !(root.captured_cpu || root.declared) {
@@ -69,6 +83,15 @@ impl Executor {
                 } else {
                     values::Proof::OutsideAllocation
                 };
+                if let Some(receipt) = &mut root.receipt {
+                    receipt.replay = match verdict {
+                        values::Proof::Covered => "extent-covered",
+                        values::Proof::MissingInputs => "extent-inputs-missing",
+                        values::Proof::PointerChanged => "pointer-changed",
+                        values::Proof::UnboundedOffset => "extent-unbounded",
+                        values::Proof::OutsideAllocation => "outside-allocation",
+                    };
+                }
                 let counter = match verdict {
                     values::Proof::Covered => 1,
                     values::Proof::MissingInputs => 2,
@@ -82,6 +105,7 @@ impl Executor {
                 }
             }
         }
+        fault_context.root_receipts(&roots);
         self.native_scalar_bounds = values.into_bounds();
         if roots.is_empty()
             && (!analysis.global_roots.is_empty() || !analysis.indexed_global_roots.is_empty())

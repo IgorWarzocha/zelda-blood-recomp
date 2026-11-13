@@ -18,6 +18,8 @@ pub(in crate::native::replay) struct NativeContext {
     state: Option<State>,
     admitted_spans: Vec<(n::MemorySpan, Option<u64>)>,
     omitted_spans: usize,
+    root_receipts: Vec<crate::native::asynchronous::root_receipt::Receipt>,
+    untraced_roots: usize,
     physical_uses: Vec<(u64, u64, u64, bool)>,
     omitted_uses: usize,
     local_size: [u32; 3],
@@ -239,6 +241,8 @@ impl NativeContext {
             state: None,
             admitted_spans: Vec::new(),
             omitted_spans: 0,
+            root_receipts: Vec::new(),
+            untraced_roots: 0,
             physical_uses: Vec::new(),
             omitted_uses: 0,
             local_size: info.local_size,
@@ -256,6 +260,20 @@ impl NativeContext {
             .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
             .collect();
         self.omitted_driver_bytes = bytes.len().saturating_sub(0x1000);
+    }
+
+    pub(in crate::native::replay) fn root_receipts(
+        &mut self,
+        roots: &[crate::native::asynchronous::NativeRoot],
+    ) {
+        if !roots.iter().any(|root| root.receipt.is_some()) {
+            return;
+        }
+        self.untraced_roots = roots.iter().filter(|root| root.receipt.is_none()).count();
+        self.root_receipts = roots
+            .iter()
+            .filter_map(|root| root.receipt.clone())
+            .collect();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -284,6 +302,28 @@ impl NativeContext {
             .map(|span| (*span, span.guest.checked_add(span.bytes)))
             .collect();
         self.omitted_spans = spans.len().saturating_sub(128);
+        for receipt in &mut self.root_receipts {
+            receipt.admitted = if let Some(pointer) = receipt.pointer {
+                if receipt.width == 0 {
+                    "unknown-width"
+                } else if let Some(span) = spans.iter().find(|span| {
+                    pointer >= span.guest
+                        && pointer
+                            .checked_add(u64::from(receipt.width))
+                            .zip(span.guest.checked_add(span.bytes))
+                            .is_some_and(|(end, span_end)| end <= span_end)
+                        && span.access & receipt.access == receipt.access
+                }) {
+                    receipt.admitted_span =
+                        Some((span.guest, span.physical, span.bytes, span.access));
+                    "covered-by-final-span"
+                } else {
+                    "not-covered-by-final-span"
+                }
+            } else {
+                "pointer-unavailable"
+            };
+        }
         self.physical_uses = uses
             .iter()
             .take(128)

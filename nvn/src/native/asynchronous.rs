@@ -16,7 +16,8 @@ pub use prepare::{
     PreparationAnalysis, PreparationAnalyzed, PreparationCompletion, PreparationWork,
 };
 pub use shutdown::{ShutdownCompletion, ShutdownWork};
-pub(in crate::native) use snapshots::{CapturedInputPart, NativeRootProof};
+pub(in crate::native) use snapshots::root_receipt;
+pub(in crate::native) use snapshots::{CapturedInputPart, NativeRoot, NativeRootProof};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 pub use visibility::{CpuVisibilityAdmission, VisibilityCompletion, VisibilityWork};

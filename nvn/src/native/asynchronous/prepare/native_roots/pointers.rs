@@ -11,7 +11,7 @@ impl Runtime {
         inputs: &NativeRootInputs,
         uniforms: &[Range; 18],
         storage: &[Range; 16],
-    ) -> Result<Option<(u64, Option<Range>)>, Error> {
+    ) -> Result<(Option<(u64, Option<Range>)>, &'static str), Error> {
         let stage = info.stage.nvn_index();
         let byte = root.byte as usize;
         let pair = |words: &[u32]| {
@@ -31,8 +31,11 @@ impl Runtime {
                         let index = (byte - start) / 16;
                         if index < usize::from(count) && index < ranges.len() {
                             let range = ranges[index];
-                            return Ok((range.address != 0 && range.size != 0)
-                                .then_some((range.address, Some(range))));
+                            return Ok((
+                                (range.address != 0 && range.size != 0)
+                                    .then_some((range.address, Some(range))),
+                                "declared-binding",
+                            ));
                         }
                     }
                 }
@@ -43,15 +46,18 @@ impl Runtime {
                         if byte >= at && byte + 8 <= end {
                             let index = (byte - at) / 4;
                             let words = &inputs.roots[stage][table];
-                            return Ok(Some((
-                                u64::from(words[index]) | (u64::from(words[index + 1]) << 32),
-                                None,
-                            )));
+                            return Ok((
+                                Some((
+                                    u64::from(words[index]) | (u64::from(words[index + 1]) << 32),
+                                    None,
+                                )),
+                                "driver-root",
+                            ));
                         }
                         at = end.div_ceil(16) * 16;
                     }
                 }
-                Ok(None)
+                Ok((None, "driver-root-unavailable"))
             }
             1 => {
                 if root
@@ -59,26 +65,31 @@ impl Runtime {
                     .checked_add(8)
                     .is_none_or(|end| end > info.constants_bytes)
                 {
-                    return Ok(None);
+                    return Ok((None, "constant-out-of-bounds"));
                 }
                 let start = info.constants_offset as usize + byte;
-                Ok(source
-                    .code()
-                    .get(start..start + 8)
-                    .map(|bytes| (u64::from_le_bytes(bytes.try_into().unwrap()), None)))
+                Ok((
+                    source
+                        .code()
+                        .get(start..start + 8)
+                        .map(|bytes| (u64::from_le_bytes(bytes.try_into().unwrap()), None)),
+                    "constant-bank",
+                ))
             }
-            17 if stage != 2 => Ok(pair(&inputs.roots[stage][0]).map(|pointer| (pointer, None))),
+            17 if stage != 2 => Ok((
+                pair(&inputs.roots[stage][0]).map(|pointer| (pointer, None)),
+                "root-bank",
+            )),
             3..=17 => {
                 let range = uniforms[usize::from(root.bank) - 3];
                 let pointer_address = range
                     .address
                     .checked_add(u64::from(root.byte))
                     .ok_or(Error::Argument)?;
-                Ok(self
-                    .native_pointer_word(range, pointer_address)?
-                    .map(|pointer| (pointer, None)))
+                let (pointer, reason) = self.native_pointer_word(range, pointer_address)?;
+                Ok((pointer.map(|pointer| (pointer, None)), reason))
             }
-            _ => Ok(None),
+            _ => Ok((None, "bank-unavailable")),
         }
     }
 
@@ -86,7 +97,7 @@ impl Runtime {
         &self,
         range: Range,
         address: u64,
-    ) -> Result<Option<u64>, Error> {
+    ) -> Result<(Option<u64>, &'static str), Error> {
         if range.address == 0
             || address < range.address
             || address
@@ -94,34 +105,37 @@ impl Runtime {
                 .and_then(|offset| offset.checked_add(8))
                 .is_none_or(|end| end > range.size)
         {
-            return Ok(None);
+            return Ok((None, "pointer-outside-bound-range"));
         }
         let Ok(pool) = self.gpu_pool(address) else {
-            return Ok(None);
+            return Ok((None, "pointer-pool-unavailable"));
         };
         let Some(base) = pool.cpu_base.filter(|_| pool.flags & 0x309 == 0) else {
-            return Ok(None);
+            return Ok((None, "pointer-pool-not-cpu-authoritative"));
         };
         let Ok(spans) = self.gpu_spans(address, 8) else {
-            return Ok(None);
+            return Ok((None, "pointer-span-unavailable"));
         };
         if self.previous_span_epoch(&spans)?.is_some() {
             static REPORTED: std::sync::Once = std::sync::Once::new();
             REPORTED.call_once(|| eprintln!("nvn: native pointer-table candidate has unpublished GPU ownership; CPU bytes cannot identify its device pointer, unresolved executed accesses retain the native fault guard"));
-            return Ok(None);
+            return Ok((None, "pointer-unpublished-gpu-writer"));
         }
         let cpu_address = base
             .checked_add(address - pool.base)
             .ok_or(Error::Argument)?;
         let bytes = match self.read(cpu_address, 8) {
             Ok(bytes) => bytes,
-            Err(_) => return Ok(None),
+            Err(_) => return Ok((None, "pointer-cpu-read-failed")),
         };
         if !self.gpu_pool(address).is_ok_and(|current| {
             current.serial == pool.serial && current.generation == pool.generation
         }) {
-            return Ok(None);
+            return Ok((None, "pointer-pool-generation-changed"));
         }
-        Ok(Some(u64::from_le_bytes(bytes.try_into().unwrap())))
+        Ok((
+            Some(u64::from_le_bytes(bytes.try_into().unwrap())),
+            "pointer-read",
+        ))
     }
 }

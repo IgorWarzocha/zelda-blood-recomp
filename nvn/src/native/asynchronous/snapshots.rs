@@ -6,6 +6,7 @@ mod packet;
 mod pending;
 mod provenance;
 mod renewal;
+pub(in crate::native) mod root_receipt;
 mod source;
 pub(super) mod storage;
 mod uniforms;
@@ -57,6 +58,7 @@ pub(in crate::native) struct NativeRoot {
     pub captured_cpu: bool,
     pub declared: bool,
     pub proof: Option<NativeRootProof>,
+    pub receipt: Option<root_receipt::Receipt>,
 }
 
 #[derive(Clone)]
@@ -84,6 +86,7 @@ impl NativeRoot {
             captured_cpu: false,
             declared: false,
             proof: None,
+            receipt: None,
         }
     }
 }
