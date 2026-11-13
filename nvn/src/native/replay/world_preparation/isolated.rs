@@ -126,7 +126,7 @@ pub(super) fn graphics(
     compiler: &mut n::Compiler,
     cancel: &AtomicBool,
 ) -> Result<bool, String> {
-    let source = n::Source::load_original(root, &request.source)?;
+    let source = request.load_source(root)?;
     if source.info().map_err(|e| e.to_string())?.stage == n::Stage::Compute {
         return Err("compute source in native graphics request".into());
     }
@@ -146,7 +146,7 @@ pub(super) fn graphics(
     drop(source);
     let token = format!("{}:{subgroup_size}", hex(&request.identity));
     let reply = process::run(root, "graphics", &token, target, None, weight, cancel)?;
-    let source = n::Source::load_original(root, &request.source)?;
+    let source = request.load_source(root)?;
     checked_artifact(compiler, &source, &spec, &reply, "artifact\t")?;
     Ok(true)
 }

@@ -55,7 +55,7 @@ pub(super) fn run() -> Result<(), String> {
                 return Err("graphics subgroup size range".into());
             }
             let request = n::GraphicsRequest::load(root, digest(key)?)?;
-            let source = n::Source::load_original(root, &request.source)?;
+            let source = request.load_source(root)?;
             if source.info().map_err(|e| e.to_string())?.stage == n::Stage::Compute {
                 return Err("compute source in graphics job".into());
             }

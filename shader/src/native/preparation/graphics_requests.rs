@@ -8,11 +8,15 @@ const MAX_BYTES: u64 = 1024 * 1024;
 
 pub struct GraphicsRequest {
     pub identity: [u8; 32],
-    pub source: [u8; 32],
+    source: [u8; 32],
     pub specialization: Specialization,
 }
 
 impl GraphicsRequest {
+    pub fn load_source(&self, root: &Path) -> Result<Source, String> {
+        Source::load_native(root, &self.source)
+    }
+
     pub fn for_device(
         &self,
         subgroup_size: u32,

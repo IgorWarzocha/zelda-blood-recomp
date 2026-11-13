@@ -55,7 +55,7 @@ impl Session {
                             };
                             let result = (|| {
                                 let request = n::GraphicsRequest::load(root, key)?;
-                                let source = n::Source::load_original(root, &request.source)?;
+                                let source = request.load_source(root)?;
                                 let stage = source.info().map_err(|e| e.to_string())?.stage;
                                 let flags = native_shader::flags(stage);
                                 if stage == n::Stage::Compute || !caps.shader_stages.contains(flags)
