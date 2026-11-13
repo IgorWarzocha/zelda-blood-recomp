@@ -4,6 +4,7 @@ pub(super) mod constants;
 mod driver;
 pub(super) mod images;
 mod memory;
+pub(super) use memory::Bounds as ScalarBounds;
 pub(super) mod metadata;
 pub(super) mod pipeline;
 pub(super) mod recipes;

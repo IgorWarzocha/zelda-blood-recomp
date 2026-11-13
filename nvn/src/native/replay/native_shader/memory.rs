@@ -1,5 +1,7 @@
 //! Source-proven global consumers and exact per-interval native permissions.
 use super::*;
+mod bounds;
+pub(in crate::native::replay) use bounds::Bounds;
 mod values;
 
 impl Executor {
@@ -33,12 +35,14 @@ impl Executor {
         if cursor.is_none() {
             unresolved |= analysis.global_access;
         }
+        let cached_bounds = std::mem::take(&mut self.native_scalar_bounds);
         let mut values = values::Words::new(
             self,
             runtime,
             source,
             info,
             roots.first().and_then(|root| root.groups),
+            cached_bounds,
         );
         for root in &roots {
             if root.range.is_none() || !(root.captured_cpu || root.declared) {
@@ -66,7 +70,7 @@ impl Executor {
                 }
             }
         }
-        drop(values);
+        self.native_scalar_bounds = values.into_bounds();
         if roots.is_empty()
             && (!analysis.global_roots.is_empty() || !analysis.indexed_global_roots.is_empty())
         {

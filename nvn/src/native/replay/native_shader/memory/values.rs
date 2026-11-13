@@ -1,7 +1,7 @@
 //! Scalar proofs consume immutable queued bytes, never a later CPU arena.
 use super::*;
 use crate::native::asynchronous::NativeRootProof;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Proof {
@@ -20,7 +20,9 @@ pub(super) struct Words<'a> {
     groups: Option<[u32; 3]>,
     driver: Option<Vec<u8>>,
     cached: HashMap<(u8, u32), Option<u32>>,
-    ranges: BTreeMap<n::ScalarExpr, Option<(u32, u32)>>,
+    ranges: HashMap<usize, Option<(u32, u32)>>,
+    bounds: bounds::Bounds,
+    evaluator: n::ScalarEvaluator,
 }
 
 impl<'a> Words<'a> {
@@ -30,6 +32,7 @@ impl<'a> Words<'a> {
         source: &'a n::Source,
         info: n::ProgramInfo,
         groups: Option<[u32; 3]>,
+        bounds: bounds::Bounds,
     ) -> Self {
         Self {
             executor,
@@ -39,8 +42,14 @@ impl<'a> Words<'a> {
             groups,
             driver: None,
             cached: HashMap::new(),
-            ranges: BTreeMap::new(),
+            ranges: HashMap::new(),
+            bounds,
+            evaluator: n::ScalarEvaluator::new(groups.unwrap_or([0; 3]), info.local_size),
         }
+    }
+
+    pub(super) fn into_bounds(self) -> bounds::Bounds {
+        self.bounds
     }
 
     fn word(&mut self, bank: u8, byte: u32) -> Result<Option<u32>, Error> {
@@ -147,27 +156,65 @@ impl<'a> Words<'a> {
     }
 
     fn bounds(&mut self, expression: &n::ScalarExpr) -> Result<Option<(u32, u32)>, Error> {
-        if let Some(bounds) = self.ranges.get(expression) {
+        let identity = expression.runtime_identity();
+        if let Some(bounds) = self.ranges.get(&identity) {
             return Ok(*bounds);
         }
+        let key = bounds::Key {
+            source: self.source.identity(),
+            expression: identity,
+            groups: self.groups,
+            local: self.info.local_size,
+        };
+        if let Some(fact) = self.bounds.get(&key) {
+            let mut unchanged = true;
+            for &(bank, byte, previous) in &fact.inputs {
+                if self.word(bank, byte)? != previous {
+                    unchanged = false;
+                    break;
+                }
+            }
+            if unchanged {
+                self.ranges.insert(identity, fact.bounds);
+                self.bounds.record(true);
+                return Ok(fact.bounds);
+            }
+        }
         let mut failure = None;
+        let mut inputs = Vec::new();
         let groups = self.groups.unwrap_or([0; 3]);
         let local = self.info.local_size;
-        let bounds = expression.eval(
-            &mut |bank, byte| match self.word(bank, byte) {
-                Ok(value) => value,
+        let mut evaluator =
+            std::mem::replace(&mut self.evaluator, n::ScalarEvaluator::new(groups, local));
+        let bounds =
+            evaluator.evaluate(expression, &mut |bank, byte| match self.word(bank, byte) {
+                Ok(value) => {
+                    inputs.push((bank, byte, value));
+                    value
+                }
                 Err(error) => {
                     failure = Some(error);
                     None
                 }
-            },
-            groups,
-            local,
-        );
+            });
+        self.evaluator = evaluator;
         if let Some(error) = failure {
             return Err(error);
         }
-        self.ranges.insert(expression.clone(), bounds);
+        // Deterministic evaluation with unchanged observed inputs follows the
+        // same branches. Missing words are dependencies too, not assumed zero.
+        inputs.sort_unstable();
+        inputs.dedup();
+        self.bounds.insert(
+            key,
+            bounds::Fact {
+                _expression: expression.clone(),
+                inputs,
+                bounds,
+            },
+        );
+        self.bounds.record(false);
+        self.ranges.insert(identity, bounds);
         Ok(bounds)
     }
 
@@ -208,6 +255,16 @@ impl<'a> Words<'a> {
                 .zip(end)
                 .zip(range.address.checked_add(range.size))
                 .is_some_and(|((start, end), limit)| start >= range.address && end <= limit);
+        if !covered {
+            self.bounds.reject(
+                self.source.identity(),
+                proof,
+                range,
+                offsets,
+                self.groups,
+                self.executor.command_cursor,
+            );
+        }
         Ok(if covered {
             Proof::Covered
         } else {

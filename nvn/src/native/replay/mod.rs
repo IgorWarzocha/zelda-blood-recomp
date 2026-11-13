@@ -64,6 +64,7 @@ pub(super) struct Executor {
     native_compute_recipes: native_shader::recipes::Recipes,
     native_fault_source: Option<[u8; 32]>,
     native_products: native_shader::metadata::Products,
+    native_scalar_bounds: native_shader::ScalarBounds,
     native_draw_recipes: graphics::NativeRecipes,
     native_pipeline_counts: [u64; 2],
     native_directories: native_shader::images::Directories,

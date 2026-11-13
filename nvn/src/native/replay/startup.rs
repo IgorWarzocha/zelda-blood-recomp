@@ -189,6 +189,7 @@ impl Executor {
             native_fault_source: storage_fault::capture_source_from_env()?,
             native_pipelines: Default::default(),
             native_products: Default::default(),
+            native_scalar_bounds: Default::default(),
             native_draw_recipes: Default::default(),
             native_pipeline_counts: [0; 2],
             native_directories: Default::default(),
