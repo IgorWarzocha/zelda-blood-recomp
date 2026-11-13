@@ -34,8 +34,8 @@ impl Executor {
         attached: &AttachedTexture,
         overwrite: bool,
     ) -> Result<super::super::graphics::Attachment, Error> {
-        let attached = attachment_write(*attached);
-        let view = attached.view.ok_or(Error::Argument)?;
+        let mut attached = attachment_write(*attached);
+        let mut view = attached.view.ok_or(Error::Argument)?;
         let texture = runtime
             .textures
             .get(&attached.serial.value())
@@ -46,6 +46,10 @@ impl Executor {
             texture.desc.format
         })
         .map_err(texture_error)?;
+        // Hookshot c044631be570: a BC attachment renders the compressed block
+        // bits through the raw integer view, not the block-compressed format.
+        raw_block_color_attachment(&mut view, texture.desc)?;
+        attached.view = Some(view);
         let aspect = if format.depth {
             v::ImageAspectFlags::DEPTH
                 | if format.stencil {
@@ -73,6 +77,37 @@ impl Executor {
             aspect,
         })
     }
+}
+
+/// Non-3D 4x4 BC attachments use the integer block view already on the image.
+/// An uncompressed guest view is left alone. 3D and ASTC stay unchanged.
+fn raw_block_color_attachment(
+    view: &mut crate::record::TextureView,
+    desc: layout::TexDesc,
+) -> Result<(), Error> {
+    if desc.target == 2 || (0x79..=0x94).contains(&desc.format) {
+        return Ok(());
+    }
+    let storage = layout::format_info(desc.format).map_err(texture_error)?;
+    if storage.block.width != 4 || storage.block.height != 4 {
+        return Ok(());
+    }
+    let selected = if view.set_format {
+        u32::from(view.format)
+    } else {
+        desc.format
+    };
+    let selected = layout::format_info(selected).map_err(texture_error)?;
+    if selected.block.width == 1 && selected.block.height == 1 {
+        return Ok(());
+    }
+    view.format = match storage.block.bytes {
+        8 => 0x20,
+        16 => 0x23,
+        _ => return Err(Error::Unsupported("compressed block byte size".into())),
+    };
+    view.set_format = true;
+    Ok(())
 }
 
 /// Bookkeeping uses exactly the mip/layer selection submitted by attachment().

@@ -154,25 +154,7 @@ impl GameRenderer {
         {
             usage |= vk::ImageUsageFlags::ATTACHMENT_FEEDBACK_LOOP_EXT;
         }
-        let supported = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_image_format_properties(
-                    self.adapter.physical,
-                    spec.format,
-                    spec.kind,
-                    vk::ImageTiling::OPTIMAL,
-                    usage,
-                    flags,
-                )
-        }
-        .map_err(|error| {
-            texture_failure(id, spec, "get_physical_device_image_format_properties", &[]);
-            eprintln!(
-                "vk.texture_failure result={error:?} effective_usage={usage:?} flags={flags:?}"
-            );
-            Error::Unsupported
-        })?;
+        let (supported, raw_color) = self.image_format_limits(id, spec, flags, usage)?;
         if !supported.sample_counts.contains(samples)
             || e.width > supported.max_extent.width
             || e.height > supported.max_extent.height
@@ -197,7 +179,7 @@ impl GameRenderer {
         if !formats.contains(&spec.format) {
             formats.push(spec.format);
         }
-        let pool_key = pool::Key {
+        let mut pool_key = pool::Key {
             format: spec.format,
             extent: (e.width, e.height, e.depth),
             levels: spec.levels,
@@ -236,7 +218,24 @@ impl GameRenderer {
             info = info.push_next(&mut list);
         }
         let device = &self.logical.device;
-        let handle = unsafe { device.create_image(&info, None) }.map_err(|error| {
+        let mut created = unsafe { device.create_image(&info, None) };
+        if created.is_err() && raw_color {
+            usage = vk::ImageUsageFlags::from_raw(
+                usage.as_raw() & !vk::ImageUsageFlags::COLOR_ATTACHMENT.as_raw(),
+            );
+            pool_key.usage = usage;
+            info.usage = usage;
+            static REFUSED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !REFUSED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!(
+                    "vk: driver refused BC colour-attachment image format={:?} extent={e:?}; sampled image only (Hookshot c044631be570)",
+                    spec.format
+                );
+            }
+            created = unsafe { device.create_image(&info, None) };
+        }
+        let handle = created.map_err(|error| {
             texture_failure(id, spec, "create_image", &[]);
             eprintln!(
                 "vk.texture_failure result={error:?} effective_usage={usage:?} flags={flags:?}"
@@ -311,6 +310,105 @@ impl GameRenderer {
             .texture_allocated
             .fetch_add(requirements.size, std::sync::atomic::Ordering::AcqRel);
         self.install_texture(id, spec, image)
+    }
+
+    /// Hookshot c044631be570. AMD (vendor 0x1002, including this renderer's
+    /// discrete RADV) can reject a block-compressed format combined with
+    /// COLOR_ATTACHMENT. The raw integer block view still supports that usage
+    /// when the image is created with EXTENDED_USAGE and BLOCK_TEXEL_VIEW_COMPATIBLE.
+    /// Limits come from the query without the colour-attachment bit.
+    fn image_format_limits(
+        &self,
+        id: u64,
+        spec: &TextureSpec<'_>,
+        flags: vk::ImageCreateFlags,
+        usage: vk::ImageUsageFlags,
+    ) -> Result<(vk::ImageFormatProperties, bool), Error> {
+        match self.query_image_format(spec, flags, usage) {
+            Ok(supported) => Ok((supported, false)),
+            Err(error) if self.raw_bc_color_attachment(spec, flags, usage) => {
+                let sampled = vk::ImageUsageFlags::from_raw(
+                    usage.as_raw() & !vk::ImageUsageFlags::COLOR_ATTACHMENT.as_raw(),
+                );
+                match self.query_image_format(spec, flags, sampled) {
+                    Ok(supported) => {
+                        static TAKEN: std::sync::atomic::AtomicBool =
+                            std::sync::atomic::AtomicBool::new(false);
+                        if !TAKEN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                            eprintln!(
+                                "vk: BC image format={:?} extent={:?} as a raw colour attachment: properties query returned {error:?} (Hookshot c044631be570)",
+                                spec.format, spec.extent
+                            );
+                        }
+                        Ok((supported, true))
+                    }
+                    Err(_) => {
+                        texture_failure(
+                            id,
+                            spec,
+                            "get_physical_device_image_format_properties",
+                            &[],
+                        );
+                        eprintln!(
+                            "vk.texture_failure result={error:?} effective_usage={usage:?} flags={flags:?}"
+                        );
+                        Err(Error::Unsupported)
+                    }
+                }
+            }
+            Err(error) => {
+                texture_failure(id, spec, "get_physical_device_image_format_properties", &[]);
+                eprintln!(
+                    "vk.texture_failure result={error:?} effective_usage={usage:?} flags={flags:?}"
+                );
+                Err(Error::Unsupported)
+            }
+        }
+    }
+
+    fn query_image_format(
+        &self,
+        spec: &TextureSpec<'_>,
+        flags: vk::ImageCreateFlags,
+        usage: vk::ImageUsageFlags,
+    ) -> Result<vk::ImageFormatProperties, vk::Result> {
+        unsafe {
+            self.loaded
+                .instance()
+                .get_physical_device_image_format_properties(
+                    self.adapter.physical,
+                    spec.format,
+                    spec.kind,
+                    vk::ImageTiling::OPTIMAL,
+                    usage,
+                    flags,
+                )
+        }
+    }
+
+    fn raw_bc_color_attachment(
+        &self,
+        spec: &TextureSpec<'_>,
+        flags: vk::ImageCreateFlags,
+        usage: vk::ImageUsageFlags,
+    ) -> bool {
+        if spec.kind == vk::ImageType::TYPE_3D
+            || !usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            || !flags.contains(vk::ImageCreateFlags::EXTENDED_USAGE)
+            || !flags.contains(vk::ImageCreateFlags::BLOCK_TEXEL_VIEW_COMPATIBLE)
+        {
+            return false;
+        }
+        spec.view_formats.iter().any(|&format| {
+            block_view_compatible(spec.format, format)
+                && unsafe {
+                    self.loaded
+                        .instance()
+                        .get_physical_device_format_properties(self.adapter.physical, format)
+                        .optimal_tiling_features
+                        .contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT)
+                }
+        })
     }
 
     fn install_texture(
