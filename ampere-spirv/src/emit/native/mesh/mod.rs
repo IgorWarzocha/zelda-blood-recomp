@@ -186,6 +186,8 @@ impl Gen {
     }
     fn mesh_barrier(&mut self) {
         let workgroup = self.uconst(2);
+        // AcquireRelease | WorkgroupMemory. WorkgroupMemory orders Workgroup
+        // and TaskPayloadWorkgroupEXT, so one payload store reaches every lane.
         let semantics = self.uconst(0x108);
         self.module.code(224, &[workgroup, workgroup, semantics]);
     }
@@ -221,26 +223,25 @@ impl Gen {
             .function(function, self.void_ty, self.function_ty);
         self.module.label();
         let local = self.module.load(self.uint_ty, mesh.local);
-        if mesh.info.task {
-            // Word 1 is the mesh workgroup count. A task that culls every thread
-            // never writes it, and EmitMeshTasksEXT would launch that undefined
-            // count. Every invocation stores zero before the guest runs.
-            let pointer = self.mesh_pointer(mesh.payload, self.one, 5402);
-            self.module.store(pointer, self.zero);
-            self.mesh_barrier();
+        // A culled task never stores payload word 1, which is the mesh launch
+        // count. Only local invocation 0 writes the zero; every lane then
+        // reaches the barrier before the guest runs.
+        let (variable, index, storage) = if mesh.info.task {
+            (mesh.payload, self.one, 5402)
         } else {
-            let first = self.module.with_id(170, self.bool_ty, &[local, self.zero]);
-            let init = self.module.id();
-            let merged = self.module.id();
-            self.module.selection_merge(merged);
-            self.module.branch_cond(first, init, merged);
-            self.module.label_id(init);
-            let pointer = self.mesh_pointer(mesh.count, self.zero, 4);
-            self.module.store(pointer, self.zero);
-            self.module.branch(merged);
-            self.module.label_id(merged);
-            self.mesh_barrier();
-        }
+            (mesh.count, self.zero, 4)
+        };
+        let first = self.module.with_id(170, self.bool_ty, &[local, self.zero]);
+        let init = self.module.id();
+        let merged = self.module.id();
+        self.module.selection_merge(merged);
+        self.module.branch_cond(first, init, merged);
+        self.module.label_id(init);
+        let pointer = self.mesh_pointer(variable, index, storage);
+        self.module.store(pointer, self.zero);
+        self.module.branch(merged);
+        self.module.label_id(merged);
+        self.mesh_barrier();
         self.module.with_id(57, self.void_ty, &[guest]);
         self.mesh_barrier();
         if mesh.info.task {
