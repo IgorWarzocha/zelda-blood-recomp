@@ -216,7 +216,8 @@ def main():
         build_start = time.monotonic()
         gate.checkpoint("build-started", 0)
         with (out / "build.log").open("x") as log:
-            built = subprocess.run(["cargo", "build", "--release", "--offline", "--locked", "-p", "host"],
+            built = subprocess.run(["cargo", "build", "--release", "--offline", "--locked", "-p", "host",
+                                    "--bin", "host", "--bin", "prepare-shaders"],
                                    env=build_env, stdout=log, stderr=subprocess.STDOUT)
         (out / "build-result.json").write_text(json.dumps(dict(
             exit_code=built.returncode, elapsed_seconds=time.monotonic() - build_start)))
@@ -288,7 +289,8 @@ def main():
             from server_preparation import Session
             try:
                 shader_server = cleanup.enter_context(Session(
-                    ROOT, out, args.shader_server, args.expected_compiler_id))
+                    ROOT, out, args.shader_server, args.expected_compiler_id,
+                    game_root=args.game_root.resolve()))
                 env = shader_server.environment(env)
             except (OSError, RuntimeError, ValueError) as error:
                 return server_failure(out, args, error)
@@ -437,11 +439,11 @@ def main():
                     os.killpg(proc.pid, signal.SIGKILL)
                     proc.wait()
         (out / "exit.txt").write_text(str(proc.returncode) + "\n")
-        if shader_server and remote_error is None:
-            try:
-                shader_server.poll()
-            except (OSError, RuntimeError, ValueError) as error:
-                remote_error = str(error)
+    if shader_server and remote_error is None:
+        try:
+            shader_server.poll()
+        except (OSError, RuntimeError, ValueError) as error:
+            remote_error = str(error)
     if remote_error is not None:
         return server_failure(out, args, remote_error)
     result, exit_code = finish(out, gate, args.mode, proc.returncode, timed_out,
