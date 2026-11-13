@@ -45,10 +45,10 @@ fn same_layout(a: &layout::TexDesc, b: &layout::TexDesc) -> Result<bool, Error> 
 }
 
 impl Executor {
-    /// Share only within the current command; the established resident remains
-    /// the sole native/canonical owner and retains all of its physical users.
+    /// The backing index only locates candidates; current source proofs and
+    /// resident ownership still decide whether their contents may be shared.
     pub(in crate::native::replay::textures) fn shared_texture_owner(
-        &self,
+        &mut self,
         runtime: &Runtime,
         serial: u64,
     ) -> Result<Option<u64>, Error> {
@@ -58,42 +58,97 @@ impl Executor {
         }
         if self.audit.enabled()
             || runtime.frame_dump.is_some()
-            || self.textures.contains_key(&serial)
+            || self.operation_textures.view_prepared(serial)
+            || self.image_consumers.pinned(serial)
+            || self.textures.get(&serial).is_some_and(|t| {
+                t.progress.pending() || t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty())
+            })
         {
             return Ok(None);
         }
         let target = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let size = layout::layout(&target.desc).map_err(texture_error)?.size;
+        let desc = target.desc;
+        let swizzle = target.swizzle;
         let spans = runtime.gpu_spans(target.storage, size)?;
         runtime.counter_span_dependency(&spans)?;
         let [backing] = spans.as_slice() else {
             return Ok(None);
         };
-        for owner in self.texture_residents.overlapping(&spans) {
-            if owner == serial
-                || !self.operation_textures.view_prepared(owner)
-                || self.image_consumers.pinned(owner)
+        let mut candidates = self.texture_residents.overlapping(&spans);
+        candidates.extend(self.texture_cache.source_backings.overlapping(&spans));
+        candidates.sort_unstable();
+        candidates.dedup();
+        for owner in candidates {
+            if owner == serial || self.image_consumers.pinned(owner) {
+                continue;
+            }
+            let Some(texture) = self.textures.get(&owner) else {
+                continue;
+            };
+            if texture.progress.pending() {
+                continue;
+            }
+            let Some(source) = runtime.textures.get(&owner) else {
+                continue;
+            };
+            if desc.format != source.desc.format
+                || swizzle != source.swizzle
+                || !same_layout(&desc, &source.desc)?
             {
                 continue;
             }
-            let texture = &self.textures[&owner];
-            let Some(resident) = &texture.resident else {
+            let owner_backing = match &texture.resident {
+                Some(resident) if resident.overwritten.is_empty() => Some(resident.backing),
+                Some(_) => None,
+                None => texture.source.as_ref().map(|proof| proof.backing()),
+            };
+            let Some(owner_backing) = owner_backing else {
                 continue;
             };
-            let source = runtime.textures.get(&owner).ok_or(Error::Object(owner))?;
-            if !texture.progress.pending()
-                && resident.overwritten.is_empty()
-                && backing.serial == resident.backing.serial
-                && backing.offset == resident.backing.offset
-                && backing.size == resident.backing.size
-                && target.desc.format == source.desc.format
-                && target.swizzle == source.swizzle
-                && same_layout(&target.desc, &source.desc)?
+            if backing.serial != owner_backing.serial
+                || backing.offset != owner_backing.offset
+                || backing.size != owner_backing.size
             {
+                continue;
+            }
+            let resident = texture.resident.is_some();
+            if resident || self.reuse_sampled_source(runtime, owner, size)? {
                 return Ok(Some(owner));
             }
         }
         Ok(None)
+    }
+
+    pub(in crate::native::replay::textures) fn activate_shared_texture_owner(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+        owner: u64,
+    ) -> Result<(), Error> {
+        if self.operation_textures.owner(serial) == owner {
+            return Ok(());
+        }
+        self.protect_texture(owner);
+        let replaced = self.textures.contains_key(&serial);
+        if replaced {
+            runtime.track_resident_texture(serial, None)?;
+            self.retire_texture(serial)?;
+        }
+        self.operation_textures.share(serial, owner);
+        static SHARES: AtomicU64 = AtomicU64::new(0);
+        static REPLACED: AtomicU64 = AtomicU64::new(0);
+        let count = SHARES.fetch_add(1, Ordering::Relaxed) + 1;
+        if replaced {
+            REPLACED.fetch_add(1, Ordering::Relaxed);
+        }
+        if count.is_power_of_two() {
+            eprintln!(
+                "nvn: persistent exact image owner reuse={count} replaced_allocations={}; canonical owner and physical lifetime retained",
+                REPLACED.load(Ordering::Relaxed)
+            );
+        }
+        Ok(())
     }
 
     pub(super) fn adopt_texture_alias(
@@ -166,6 +221,7 @@ impl Executor {
         self.textures.insert(serial, texture);
         self.touch_texture(serial, used_at);
         self.texture_residents.remove(&owner);
+        self.texture_cache.source_backings.remove(&owner);
         self.texture_residents.insert(serial, *backing);
         static ADOPTIONS: AtomicU64 = AtomicU64::new(0);
         let count = ADOPTIONS.fetch_add(1, Ordering::Relaxed) + 1;

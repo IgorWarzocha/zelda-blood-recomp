@@ -85,7 +85,7 @@ impl Executor {
             && (!attachment || self.operation_textures.owner(guest_serial) != guest_serial)
         {
             if let Some(owner) = self.shared_texture_owner(runtime, guest_serial)? {
-                self.operation_textures.share(guest_serial, owner);
+                self.activate_shared_texture_owner(runtime, guest_serial, owner)?;
                 self.protect_texture_view(guest_serial);
                 attached.serial = crate::record::TextureSerial::new(owner);
             }
@@ -320,6 +320,13 @@ impl Executor {
             // the unchanged proof that justified reusing that exact image).
             if !overwrite {
                 self.textures.get_mut(&serial).unwrap().source = source.proof;
+                if let Some(proof) = &self.textures[&serial].source {
+                    self.texture_cache
+                        .source_backings
+                        .insert(serial, proof.backing());
+                } else {
+                    self.texture_cache.source_backings.remove(&serial);
+                }
             }
             timing.advance("stage-residency");
             if !overwrite && (storage || attachment) {

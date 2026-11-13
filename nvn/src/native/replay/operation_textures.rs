@@ -33,7 +33,7 @@ impl OperationTextures {
             let count = SHARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if count.is_power_of_two() {
                 eprintln!(
-                    "nvn: exact same-command image aliases shared={count}; one resident owner retains physical and canonical generations"
+                    "nvn: exact command image aliases shared={count}; one owner retains physical and canonical generations"
                 );
             }
         }

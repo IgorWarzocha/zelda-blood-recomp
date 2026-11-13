@@ -11,6 +11,8 @@ const RESIDENT_GROWTH: u64 = 256 * 1024 * 1024;
 #[derive(Default)]
 pub(in crate::native::replay) struct TextureCache {
     pub(in crate::native::replay::textures) captures: source::Captures,
+    pub(in crate::native::replay) source_backings:
+        crate::native::replay::backing_index::BackingIndex,
     pub(in crate::native::replay) inactive: index::Index,
     pub(in crate::native::replay::textures) upload: super::upload::workspace::Workspace,
     pub(in crate::native::replay) clock: u64,

@@ -292,6 +292,13 @@ impl Executor {
             let texture = self.textures.get_mut(&serial).unwrap();
             texture.resident = None;
             texture.source = proof;
+            if let Some(proof) = &texture.source {
+                self.texture_cache
+                    .source_backings
+                    .insert(serial, proof.backing());
+            } else {
+                self.texture_cache.source_backings.remove(&serial);
+            }
             self.texture_residents.remove(&serial);
         }
         Ok(true)
@@ -332,7 +339,10 @@ impl Executor {
         // A previously prepared overlapping texture makes ownership ambiguous
         // within a single draw/dispatch (before either writer is reported).
         for other in self.operation_textures.snapshot() {
-            if other == serial || !self.operation_textures.view_prepared(other) {
+            if other == serial
+                || self.operation_textures.owner(other) == serial
+                || !self.operation_textures.view_prepared(other)
+            {
                 continue;
             }
             let Some(other_texture) = runtime.textures.get(&other) else {

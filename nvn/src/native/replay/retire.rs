@@ -2,6 +2,7 @@
 use super::{Error, Executor};
 impl Executor {
     pub(in crate::native) fn retire_texture(&mut self, serial: u64) -> Result<(), Error> {
+        self.texture_cache.source_backings.remove(&serial);
         let texels: Vec<_> = self
             .native_texel_views
             .keys()

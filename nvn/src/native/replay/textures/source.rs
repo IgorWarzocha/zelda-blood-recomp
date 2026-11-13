@@ -16,6 +16,10 @@ pub(super) struct Proof {
 }
 
 impl Proof {
+    pub(super) fn backing(&self) -> Span {
+        self.backing
+    }
+
     pub(super) fn traffic_key(&self) -> Option<super::traffic::Content> {
         self.backing
             .cpu_address
