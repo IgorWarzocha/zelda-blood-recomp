@@ -4,7 +4,7 @@ use super::*;
 pub(super) fn compile(
     root: &Path,
     recipe: &native_shader::recipes::Recipe,
-    caps: vk::NativeCapabilities,
+    target: CpuPreparationTarget,
     fault_source: Option<[u8; 32]>,
     compiler: &mut n::Compiler,
 ) -> Result<ComputeVariant, String> {
@@ -19,16 +19,9 @@ pub(super) fn compile(
         return Err("native compute recipe names another stage".into());
     }
     let mut spec = recipe.spec.clone();
-    spec.subgroup_size = if caps
-        .subgroup32_stages
-        .contains(vk::graphics::api::ShaderStageFlags::COMPUTE)
-    {
-        32
-    } else {
-        caps.subgroup_size
-    };
-    spec.cooperative_matrix = caps.cooperative_matrix;
-    spec.dynamic_texture_offsets = caps.dynamic_texture_offsets;
+    spec.subgroup_size = target.compute_subgroup_size;
+    spec.cooperative_matrix = target.cooperative_matrix;
+    spec.dynamic_texture_offsets = target.dynamic_texture_offsets;
     spec.fault_capture = fault_source == Some(recipe.identity);
     let artifact = compiler.compile(&source, &spec).map_err(|error| {
         format!(

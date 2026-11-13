@@ -3,9 +3,14 @@ use super::{Error, Executor, native_shader};
 use shader::native as n;
 use std::{collections::HashSet, path::Path};
 
+mod cpu;
 mod install;
 mod sources;
+mod target;
 mod variants;
+
+pub use cpu::{CpuPreparationReport, prepare_native_cpu};
+pub use target::CpuPreparationTarget;
 
 struct ComputeVariant {
     source: [u8; 32],
@@ -15,15 +20,7 @@ struct ComputeVariant {
 
 impl Executor {
     pub(super) fn prepare_archive_native(&mut self, root: &Path) -> Result<(), Error> {
-        let inventory = shader::archive::SourceInventory::load_native(root)
-            .map_err(|error| Error::Unsupported(format!("native source inventory: {error:?}")))?;
-        let unique: HashSet<_> = inventory
-            .programs
-            .iter()
-            .flat_map(|program| program.stages.iter().map(|stage| stage.source))
-            .collect();
-        let mut digests: Vec<_> = unique.into_iter().collect();
-        digests.sort_unstable();
+        let digests = archive_digests(root)?;
         self.prepare_native_inputs(root, &digests)
     }
 
@@ -33,7 +30,7 @@ impl Executor {
 
     fn prepare_native_inputs(&mut self, root: &Path, digests: &[[u8; 32]]) -> Result<(), Error> {
         let recipes = self.native_compute_recipes.take_pending();
-        let caps = self.gpu.native_capabilities();
+        let target = CpuPreparationTarget::from(self.gpu.native_capabilities());
         let compiler = self.native_compiler.fork_worker();
         let fault_source = self.native_fault_source;
         let mut driver = install::Session::begin(self)?;
@@ -41,7 +38,7 @@ impl Executor {
             root,
             digests,
             &recipes,
-            caps,
+            target,
             fault_source,
             compiler,
             |event| match event {
@@ -69,4 +66,17 @@ impl Executor {
         );
         Ok(())
     }
+}
+
+fn archive_digests(root: &Path) -> Result<Vec<[u8; 32]>, Error> {
+    let inventory = shader::archive::SourceInventory::load_native(root)
+        .map_err(|error| Error::Unsupported(format!("native source inventory: {error:?}")))?;
+    let unique: HashSet<_> = inventory
+        .programs
+        .iter()
+        .flat_map(|program| program.stages.iter().map(|stage| stage.source))
+        .collect();
+    let mut digests: Vec<_> = unique.into_iter().collect();
+    digests.sort_unstable();
+    Ok(digests)
 }

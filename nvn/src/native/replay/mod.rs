@@ -42,6 +42,7 @@ mod workload;
 mod world_preparation;
 pub use benchmark::{CapturedPreparation, prepare_captured_pipelines};
 pub use progress::ReplayProgress;
+pub use world_preparation::{CpuPreparationReport, CpuPreparationTarget, prepare_native_cpu};
 
 use super::{Error, Runtime};
 use crate::record::Body;

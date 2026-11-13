@@ -27,7 +27,7 @@ pub(super) fn compile(
     root: &Path,
     digests: &[[u8; 32]],
     recipes: &[native_shader::recipes::Recipe],
-    caps: vk::NativeCapabilities,
+    target: CpuPreparationTarget,
     fault_source: Option<[u8; 32]>,
     template: n::Compiler,
     mut consume: impl FnMut(Event) -> Result<(), Error>,
@@ -81,12 +81,12 @@ pub(super) fn compile(
                     let (digest, result) = if let Some(recipe) = recipes.get(index) {
                         let begin = Instant::now();
                         eprintln!("nvn: known native compute begin worker={worker} recipe={index} source={:02x?}", recipe.identity);
-                        let result = variants::compile(root, recipe, caps, fault_source, &mut compiler).map(Outcome::Compute);
+                        let result = variants::compile(root, recipe, target, fault_source, &mut compiler).map(Outcome::Compute);
                         eprintln!("nvn: known native compute end worker={worker} recipe={index} source={:02x?} success={} elapsed_ms={}", recipe.identity, result.is_ok(), begin.elapsed().as_millis());
                         (recipe.identity, result)
                     } else {
                         let digest = digests[index - recipes.len()];
-                        (digest, compile_one(root, &digest, caps, &mut compiler))
+                        (digest, compile_one(root, &digest, target, &mut compiler))
                     };
                     active.fetch_sub(1, Ordering::AcqRel);
                     jobs += 1;
@@ -198,7 +198,7 @@ pub(super) fn compile(
 fn compile_one(
     root: &Path,
     digest: &[u8; 32],
-    caps: vk::NativeCapabilities,
+    target: CpuPreparationTarget,
     compiler: &mut n::Compiler,
 ) -> Result<Outcome, String> {
     let source = n::Source::load_original(root, digest)
@@ -211,13 +211,10 @@ fn compile_one(
         }
         Err(error) => return Err(format!("native original eligibility: {error}")),
     }
-    let subgroup32 = caps
-        .subgroup32_stages
-        .contains(vk::graphics::api::ShaderStageFlags::COMPUTE);
     let spec = n::Specialization {
-        dynamic_texture_offsets: caps.dynamic_texture_offsets,
-        cooperative_matrix: caps.cooperative_matrix,
-        subgroup_size: if subgroup32 { 32 } else { caps.subgroup_size },
+        dynamic_texture_offsets: target.dynamic_texture_offsets,
+        cooperative_matrix: target.cooperative_matrix,
+        subgroup_size: target.compute_subgroup_size,
         ..Default::default()
     };
     match compiler.compile(&source, &spec) {
