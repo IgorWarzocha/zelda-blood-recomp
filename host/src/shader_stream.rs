@@ -22,13 +22,19 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             .copied()
             .ok_or_else(|| format!("missing preparation request {key}"))
     };
-    if fields.len() != 8
+    if fields.len() != 9
         || value("version")? != "1"
         || value("compiler")? != shader::native::compiler_identity()
     {
         return Err("preparation request schema/compiler identity mismatch".into());
     }
     let _source = value("source_root")?;
+    let server_share: u8 = value("server_share")?
+        .parse()
+        .map_err(|_| "invalid preparation server share")?;
+    if server_share > 100 {
+        return Err("preparation server share must be 0 through 100".into());
+    }
     let optimize = boolean(value("optimize")?)?;
     if shader::native::optimization_enabled().map_err(|e| e.to_string())? != optimize {
         return Err("preparation optimizer mode differs from execution request".into());
@@ -67,8 +73,14 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         shader::native::compiler_identity()
     );
     let mut output = std::io::BufWriter::new(std::io::stdout().lock());
-    nvn::native::stream_native_cpu(&cache.join("native-source"), target, fault, &mut output)
-        .map_err(|e| format!("remote production CPU preparation: {e:?}"))?;
+    nvn::native::stream_native_cpu(
+        &cache.join("native-source"),
+        target,
+        fault,
+        server_share,
+        &mut output,
+    )
+    .map_err(|e| format!("remote production CPU preparation: {e:?}"))?;
     Ok(())
 }
 

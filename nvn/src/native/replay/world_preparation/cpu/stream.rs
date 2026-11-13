@@ -6,15 +6,21 @@ pub fn stream_native_cpu(
     root: &Path,
     target: CpuPreparationTarget,
     fault_source: Option<[u8; 32]>,
+    server_share: u8,
     receipts: &mut dyn Write,
 ) -> Result<CpuPreparationReport, Error> {
+    if server_share > 100 {
+        return Err(failure(
+            "CPU preparation server share must be 0 through 100",
+        ));
+    }
     let started = Instant::now();
     let digests = archive_digests(root)?;
     let recipes = native_shader::recipes::Recipes::open(root)?.take_pending();
     let work = work_identity(root, &digests, &recipes)?;
     let optimize = u8::from(n::optimization_enabled().map_err(|e| failure(e.to_string()))?);
     let header = format!(
-        "\"version\":1,\"compiler\":{},\"work\":{},\"optimize\":{optimize},\"sources\":{},\"recipes\":{}",
+        "\"version\":1,\"compiler\":{},\"work\":{},\"optimize\":{optimize},\"server_share\":{server_share},\"sources\":{},\"recipes\":{}",
         string(n::compiler_identity()),
         string(&work),
         digests.len(),
@@ -30,13 +36,15 @@ pub fn stream_native_cpu(
     let mut lookup = compiler.fork_worker();
     let mut artifacts = 0;
     let mut events = 0;
-    let sources = sources::compile(
+    let assigned = sources::assigned_indices(digests.len() + recipes.len(), server_share, true);
+    let sources = sources::compile_filtered(
         root,
         &digests,
         &recipes,
         target,
         fault_source,
         compiler.fork_worker(),
+        &assigned,
         |event| {
             let (index, outcome, fingerprint, detail, files) = match event {
                 sources::Event::Variant { index, variant } => {
@@ -125,7 +133,7 @@ pub fn stream_native_cpu(
         analyzed: eligibility.analyzed,
         elapsed_ms: started.elapsed().as_millis(),
     };
-    if events != digests.len() + recipes.len() {
+    if events != assigned.len() {
         return Err(failure("CPU preparation outcomes incomplete"));
     }
     write(

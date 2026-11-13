@@ -5,6 +5,8 @@ use std::sync::{
     mpsc,
 };
 use std::time::{Duration, Instant};
+mod partition;
+pub(super) use partition::assigned_indices;
 
 pub(super) struct Sources {
     pub compilers: Vec<n::Compiler>,
@@ -42,6 +44,29 @@ pub(super) fn compile(
     target: CpuPreparationTarget,
     fault_source: Option<[u8; 32]>,
     template: n::Compiler,
+    consume: impl FnMut(Event) -> Result<(), Error>,
+) -> Result<Sources, Error> {
+    let assigned: Vec<_> = (0..digests.len() + recipes.len()).collect();
+    compile_filtered(
+        root,
+        digests,
+        recipes,
+        target,
+        fault_source,
+        template,
+        &assigned,
+        consume,
+    )
+}
+
+pub(super) fn compile_filtered(
+    root: &Path,
+    digests: &[[u8; 32]],
+    recipes: &[native_shader::recipes::Recipe],
+    target: CpuPreparationTarget,
+    fault_source: Option<[u8; 32]>,
+    template: n::Compiler,
+    assigned: &[usize],
     mut consume: impl FnMut(Event) -> Result<(), Error>,
 ) -> Result<Sources, Error> {
     let mut sources = Sources {
@@ -50,10 +75,18 @@ pub(super) fn compile(
         unavailable: 0,
     };
     let total = digests.len() + recipes.len();
+    if assigned.iter().any(|&index| index >= total)
+        || assigned.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+        return Err(Error::Argument
+            .context("native preparation assignment is not unique ordered global indices"));
+    }
+    let typed_total = assigned.partition_point(|&index| index < recipes.len());
+    let source_total = assigned.len() - typed_total;
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(12)
-        .min(total);
+        .min(assigned.len());
     if workers == 0 {
         return Ok(sources);
     }
@@ -63,15 +96,14 @@ pub(super) fn compile(
     let (tx, rx) = mpsc::sync_channel(workers * 2);
     let started = Instant::now();
     eprintln!(
-        "nvn: original Ampere source compilation workers={workers} sources={} typed_recipes={} compiler=independent driver=streamed",
-        digests.len(),
-        recipes.len()
+        "nvn: original Ampere source compilation workers={workers} sources={source_total} typed_recipes={typed_total} global_jobs={total} assigned={} compiler=independent driver=streamed",
+        assigned.len()
     );
     consume(Event::Progress(super::super::preparation::SourceProgress {
         examined: 0,
-        total: digests.len(),
+        total: source_total,
         typed_done: 0,
-        typed_total: recipes.len(),
+        typed_total,
         active: 0,
     }))?;
     std::thread::scope(|scope| {
@@ -86,8 +118,8 @@ pub(super) fn compile(
                 let mut jobs = 0;
                 let mut emitted = 0;
                 while !cancel.load(Ordering::Acquire) {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    if index >= total { break; }
+                    let slot = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&index) = assigned.get(slot) else { break; };
                     active.fetch_add(1, Ordering::AcqRel);
                     // Actual typed requests enter first, not after every archive source joins.
                     let (digest, result) = if let Some(recipe) = recipes.get(index) {
@@ -148,10 +180,10 @@ pub(super) fn compile(
                         }
                         Err(error) => Err(Error::Unsupported(error)),
                     }.and_then(|()| {
-                        if known || ready % 128 == 0 || ready == digests.len() {
+                        if known || ready % 128 == 0 || ready == source_total {
                             consume(Event::Progress(super::super::preparation::SourceProgress {
-                                examined: ready, total: digests.len(), typed_done: known_ready,
-                                typed_total: recipes.len(), active: active.load(Ordering::Acquire),
+                                examined: ready, total: source_total, typed_done: known_ready,
+                                typed_total, active: active.load(Ordering::Acquire),
                             }))
                         } else { Ok(()) }
                     })
@@ -159,9 +191,9 @@ pub(super) fn compile(
                 Err(mpsc::RecvTimeoutError::Timeout) if failure.is_none() => {
                     consume(Event::Progress(super::super::preparation::SourceProgress {
                         examined: ready,
-                        total: digests.len(),
+                        total: source_total,
                         typed_done: known_ready,
-                        typed_total: recipes.len(),
+                        typed_total,
                         active: active.load(Ordering::Acquire),
                     }))
                 }
@@ -175,8 +207,8 @@ pub(super) fn compile(
             if heartbeat.elapsed() >= Duration::from_secs(5) {
                 eprintln!(
                     "nvn: native preparation CPU heartbeat sources={ready}/{} typed_recipes={known_ready}/{} compute_artifacts={emitted} elapsed_ms={}",
-                    digests.len(),
-                    recipes.len(),
+                    source_total,
+                    typed_total,
                     started.elapsed().as_millis()
                 );
                 heartbeat = Instant::now();
@@ -196,7 +228,7 @@ pub(super) fn compile(
         if let Some(error) = failure {
             return Err(error);
         }
-        if ready + known_ready != total {
+        if ready + known_ready != assigned.len() {
             return Err(Error::Argument.context("native source workers joined before completion"));
         }
         eprintln!(
