@@ -92,8 +92,9 @@ impl State {
         if guard.negate { invert(value) } else { value }
     }
 
-    fn pred_write(&mut self, uniform: bool, target: u32, value: Value) {
+    fn pred_write(&mut self, written: &mut [u8; 2], uniform: bool, target: u32, value: Value) {
         if target < 7 {
+            written[usize::from(uniform)] |= 1 << target;
             self.predicates[usize::from(uniform)][target as usize] = value;
         }
     }
@@ -106,7 +107,8 @@ impl State {
         })
     }
 
-    pub(super) fn predicate_step(&mut self, w: Word, instruction: &Inst) {
+    pub(super) fn predicate_step(&mut self, w: Word, instruction: &Inst) -> [u8; 2] {
+        let mut written = [0; 2];
         match *instruction {
             Inst::SetPred {
                 dest,
@@ -152,12 +154,12 @@ impl State {
                 };
                 let first = boolean(op, value.clone(), input.clone());
                 let second_value = boolean(op, invert(value), input);
-                self.pred_write(uniform, dest.into(), first);
-                self.pred_write(uniform, second.into(), second_value);
+                self.pred_write(&mut written, uniform, dest.into(), first);
+                self.pred_write(&mut written, uniform, second.into(), second_value);
             }
             // Native PLOP3 has two outputs and can source C from UP while
             // writing P. The single-output decoded form omits that boundary.
-            Inst::Plop { .. } => self.native_predicates(w),
+            Inst::Plop { .. } => self.native_predicates(w, &mut written),
             Inst::R2p {
                 src, mask, byte, ..
             } => {
@@ -170,6 +172,7 @@ impl State {
                             Some(ScalarExpr::constant(byte * 8 + bit)),
                         );
                         self.pred_write(
+                            &mut written,
                             false,
                             bit,
                             binary(ScalarOp::And, shifted, Some(ScalarExpr::constant(1))),
@@ -177,13 +180,15 @@ impl State {
                     }
                 }
             }
-            Inst::Match { pred, .. } => self.pred_write(false, pred.into(), None),
-            Inst::Native { .. } => self.native_predicates(w),
+            Inst::Match { pred, .. } => self.pred_write(&mut written, false, pred.into(), None),
+            Inst::Shuffle { .. } | Inst::Vote { .. } => self.native_predicates(w, &mut written),
+            Inst::Native { .. } => self.native_predicates(w, &mut written),
             _ => {}
         }
+        written
     }
 
-    fn native_predicates(&mut self, w: Word) {
+    fn native_predicates(&mut self, w: Word, written: &mut [u8; 2]) {
         let op = w.opcode();
         let uniform = matches!(
             op,
@@ -207,7 +212,7 @@ impl State {
                 let value = super::native::logic(w.bits(72, 8) as u8, a, b, c).and_then(|value| {
                     ScalarExpr::compare(ScalarCmp::NotEqual, false, value, ScalarExpr::constant(0))
                 });
-                self.pred_write(uniform, w.bits(81, 3), value);
+                self.pred_write(written, uniform, w.bits(81, 3), value);
             }
             0x81c | 0x89c => {
                 let a = self.predicate_field(w, 87, uniform);
@@ -220,21 +225,21 @@ impl State {
                     c.clone(),
                 );
                 let second = lut(w.bits(16, 8) as u8, a, b, c);
-                self.pred_write(uniform, w.bits(81, 3), first);
-                self.pred_write(uniform, w.bits(84, 3), second);
+                self.pred_write(written, uniform, w.bits(81, 3), first);
+                self.pred_write(written, uniform, w.bits(84, 3), second);
             }
             0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 => {
-                self.pred_write(uniform, w.bits(81, 3), None);
-                self.pred_write(uniform, w.bits(84, 3), None);
+                self.pred_write(written, uniform, w.bits(81, 3), None);
+                self.pred_write(written, uniform, w.bits(84, 3), None);
             }
             0x234 | 0x434 | 0x634 => {
-                self.pred_write(false, w.bits(81, 3), None);
-                self.pred_write(false, w.bits(84, 3), None);
+                self.pred_write(written, false, w.bits(81, 3), None);
+                self.pred_write(written, false, w.bits(84, 3), None);
             }
             0x211 | 0x811 | 0xa11 | 0xc11 | 0x291 | 0x891 | 0x224 | 0x424 | 0x624 | 0x824
             | 0xa24 | 0xc24 | 0xe24 | 0x225 | 0x625 | 0x825 | 0x227 | 0x827 | 0xa27 | 0x2a4
             | 0x4a4 | 0x8a4 | 0x2a5 | 0x8a5 | 0x806 | 0x886 | 0x589 | 0x989 | 0xf89 | 0x3a1 => {
-                self.pred_write(uniform, w.bits(81, 3), None)
+                self.pred_write(written, uniform, w.bits(81, 3), None)
             }
             0x219 | 0x419 | 0x819 | 0xa19 | 0xc19 | 0x299 | 0x499 | 0x899 | 0xb82 | 0xab9
             | 0xabb | 0x381 | 0x981 | 0x386 | 0x986 | 0xfae | 0x98e | 0x9a8 | 0x3a8 | 0x3a9
@@ -244,7 +249,10 @@ impl State {
             | 0xa31 | 0x232 | 0x832 | 0xa32 | 0x23c | 0x240 | 0x840 | 0x3c2 | 0x3c4 | 0x23a
             | 0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63 | 0xb69 | 0xf69 | 0x36a | 0xb6c | 0xf6c
             | 0xb66 | 0xf66 | 0x367 | 0xb6f | 0x370 | 0xb97 | 0xb9b | 0x593 | 0x59f => {}
-            _ => self.predicates.iter_mut().for_each(|bank| bank.fill(None)),
+            _ => {
+                *written = [0x7f; 2];
+                self.predicates.iter_mut().for_each(|bank| bank.fill(None));
+            }
         }
     }
 }

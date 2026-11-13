@@ -41,7 +41,7 @@ impl State {
         self.rebind_reached(&old_values);
     }
 
-    pub(super) fn forget_modified_ranges(&mut self, before: &Self) {
+    pub(in super::super) fn forget_modified_ranges(&mut self, before: &Self) {
         let old_values = self.current_values();
         for (value, old) in self
             .registers

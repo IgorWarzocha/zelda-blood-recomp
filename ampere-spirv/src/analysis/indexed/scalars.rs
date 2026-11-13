@@ -179,16 +179,10 @@ impl State {
     }
 
     /// Pointer transfer consumes pre-step scalar facts; call this afterwards.
-    pub(super) fn step(&mut self, index: usize, word: Word, instruction: &Inst) {
-        let before = (word.predicate() != 7).then(|| self.clone());
-        self.predicate_step(word, instruction);
+    pub(super) fn execute(&mut self, index: usize, word: Word, instruction: &Inst) -> [u8; 2] {
+        let written = self.predicate_step(word, instruction);
         self.transfer(index, word, instruction);
-        if let Some(before) = before {
-            self.merge(&before);
-            // Equal interval envelopes do not prove that a skipped assignment
-            // selected the same value as its source register.
-            self.forget_modified_ranges(&before);
-        }
+        written
     }
 
     fn transfer(&mut self, index: usize, word: Word, instruction: &Inst) {

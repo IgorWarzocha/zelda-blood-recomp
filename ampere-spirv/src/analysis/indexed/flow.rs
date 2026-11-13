@@ -237,29 +237,56 @@ fn run(
     let before = state.scalars.current_values();
     state.scalars.enter_block();
     state.rebind_origins(&state.scalars.value_rebindings(&before));
-    for index in range {
-        let predicated = words[index].predicate() != 7 || words[index].bits(15, 1) != 0;
-        let before = predicated.then(|| state.clone());
-        transfer::step(
-            index,
-            words,
-            instructions,
-            state,
-            roots,
-            unresolved,
-            covered,
-        );
-        state
-            .scalars
-            .step(index, words[index], &instructions[index]);
-        state.origins[255].clear();
-        state.indices[255] = Indices::one(Congruence {
-            stride: 1 << 31,
-            byte: 0,
-        });
-        state.uniform[63].clear();
+    let mut index = range.start;
+    while index < range.end {
+        let mut instruction = instructions[index];
+        let guard = instruction.take_guard();
+        let before = (!guard.is_always()).then(|| state.clone());
+        if before.is_some() {
+            let values = state.scalars.current_values();
+            state.scalars.edge(Some((guard, true)));
+            state.rebind_origins(&state.scalars.value_rebindings(&values));
+        }
+        loop {
+            transfer::step(
+                index,
+                words,
+                instructions,
+                state,
+                roots,
+                unresolved,
+                covered,
+            );
+            let written = state
+                .scalars
+                .execute(index, words[index], &instructions[index]);
+            state.origins[255].clear();
+            state.indices[255] = Indices::one(Congruence {
+                stride: 1 << 31,
+                byte: 0,
+            });
+            state.uniform[63].clear();
+            index += 1;
+            if before.is_none()
+                || index == range.end
+                || written[usize::from(guard.uniform)] & (1 << guard.slot) != 0
+            {
+                break;
+            }
+            let mut instruction = instructions[index];
+            let next = instruction.take_guard();
+            if (next.slot, next.negate, next.uniform) != (guard.slot, guard.negate, guard.uniform) {
+                break;
+            }
+        }
         if let Some(before) = before {
+            // One unchanged guard selects the whole producer/consumer region.
+            // Joining its skipped path after each instruction destroys the
+            // correlation between an indexed CB64 load and its guarded use.
             state.merge(&before);
+            let values = state.scalars.current_values();
+            state.scalars.forget_modified_ranges(&before.scalars);
+            state.rebind_origins(&state.scalars.value_rebindings(&values));
         }
     }
 }
