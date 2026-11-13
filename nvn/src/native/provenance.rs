@@ -71,7 +71,38 @@ pub(in crate::native) struct ImageIdentity {
     pub write_generation: Option<u64>,
     pub storage: u64,
     pub description: super::texture_layout::TexDesc,
+    pub native_format: vk::graphics::api::Format,
+    pub native_view: ImageView,
     pub view_key: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::native) struct ImageView {
+    pub format: vk::graphics::api::Format,
+    pub kind: vk::graphics::api::ImageViewType,
+    pub aspect: vk::graphics::api::ImageAspectFlags,
+    pub base_level: u32,
+    pub levels: u32,
+    pub base_layer: u32,
+    pub layers: u32,
+    pub components: vk::graphics::api::ComponentMapping,
+    pub usage: vk::graphics::api::ImageUsageFlags,
+}
+
+impl From<&vk::graphics::TextureView> for ImageView {
+    fn from(view: &vk::graphics::TextureView) -> Self {
+        Self {
+            format: view.format,
+            kind: view.kind,
+            aspect: view.aspect,
+            base_level: view.base_level,
+            levels: view.levels,
+            base_layer: view.base_layer,
+            layers: view.layers,
+            components: view.components,
+            usage: view.usage,
+        }
+    }
 }
 
 #[derive(Debug)]

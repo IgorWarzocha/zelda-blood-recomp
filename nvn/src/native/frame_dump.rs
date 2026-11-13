@@ -12,6 +12,9 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::Instant;
+pub(in crate::native) use target::SelectedTarget;
+
+const CAPTURE_ALIAS_POLICY: &str = "capture_execution_policy=persistent_exact_owner_image_sharing_disabled_while_frame_dump_configured_from_startup normal_alias_and_performance_reproduction_not_established\n";
 
 pub(super) struct FrameDump {
     at: u64,
@@ -203,7 +206,12 @@ impl FrameDump {
                 .filter(|n| (1..=64).contains(n))
                 .ok_or_else(|| Error::FrameDump("ZELDA_FRAME_DUMP_MIN_INSTANCES must be 1..=64; GPU-indirect launch counts are not selected".into()))
         }).transpose()?;
-        let target = target::Target::from_env(producer.is_some())?;
+        let target = target::Target::from_env(producer.is_some(), stage == Stage::Operation)?;
+        if matches!(&target, Some(target::Target::FirstOperation)) && count != 1 {
+            return Err(Error::FrameDump(
+                "TARGET=first-operation requires COUNT=1".into(),
+            ));
+        }
         if stage == Stage::Operation && (producer.is_none() || target.is_none() || at != 1) {
             return Err(Error::FrameDump(
                 "operation capture requires AT=1, PRODUCER, INPUTS=1 and TARGET".into(),

@@ -1,0 +1,75 @@
+"""Explicit frame capture plans for the ordinary real-game runner."""
+from dataclasses import dataclass
+from pathlib import Path
+import shlex
+
+
+GLYPH_FRAGMENT = "647bbb74b5ac33ea8444ae17d34c25bf2608be57c91069db1523a684d3c6d52f"
+
+
+def arguments(parser):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--frame-trigger-on-video", action="store_true",
+                       help="retain frame capture settings and trigger after nonblank movie delivery")
+    group.add_argument("--frame-trigger-manual", action="store_true",
+                       help="retain frame capture settings without automatically creating the trigger")
+    group.add_argument("--capture-glyph", action="store_true",
+                       help="prepare one manually triggered glyph operation capture with its actual first matching target")
+
+
+@dataclass(frozen=True)
+class Plan:
+    settings: dict
+    trigger: Path
+    path: Path
+    on_video: bool
+    preset: str | None
+
+    def inherited(self, inherited):
+        result = {key: value for key, value in inherited.items()
+                  if not key.startswith("ZELDA_FRAME_DUMP_")}
+        result.update(self.settings)
+        return result
+
+    def metadata(self):
+        return dict(preset=self.preset, trigger=str(self.trigger), path=str(self.path),
+                    trigger_mode="video" if self.on_video else "manual",
+                    settings=self.settings, visibility_verified=False,
+                    timing_acceptance=False)
+
+    def announce(self):
+        if not self.on_video:
+            print("At the intended scene, arm capture from another terminal:", flush=True)
+            print("touch -- " + shlex.quote(str(self.trigger)), flush=True)
+        print(f"Frame capture prefix: {self.path}; diagnostic run, not timing acceptance", flush=True)
+
+
+def prepare(args, inherited, root, out):
+    if not (args.frame_trigger_on_video or args.frame_trigger_manual or args.capture_glyph):
+        return None
+    if args.capture_glyph:
+        settings = dict(ZELDA_FRAME_DUMP_AT="1", ZELDA_FRAME_DUMP_STAGE="operation",
+                        ZELDA_FRAME_DUMP_INPUTS="1", ZELDA_FRAME_DUMP_COUNT="1",
+                        ZELDA_FRAME_DUMP_PRODUCER=GLYPH_FRAGMENT,
+                        ZELDA_FRAME_DUMP_TARGET="first-operation",
+                        ZELDA_FRAME_DUMP_TRIGGER=str(out / "capture-now"),
+                        ZELDA_FRAME_DUMP_PATH=str(out / "glyph"))
+    else:
+        settings = {key: value for key, value in inherited.items()
+                    if key.startswith("ZELDA_FRAME_DUMP_")}
+    trigger = settings.get("ZELDA_FRAME_DUMP_TRIGGER")
+    if not trigger:
+        raise ValueError("explicit frame capture requires ZELDA_FRAME_DUMP_TRIGGER")
+    if not settings.get("ZELDA_FRAME_DUMP_AT"):
+        raise ValueError("explicit frame capture requires ZELDA_FRAME_DUMP_AT")
+    trigger = Path(trigger)
+    if not trigger.is_absolute():
+        trigger = root / trigger
+    if trigger.exists():
+        raise ValueError("frame trigger must be a fresh nonexistent path")
+    path = Path(settings.get("ZELDA_FRAME_DUMP_PATH", "build/diagnostics/guest-frame.rgba"))
+    if not path.is_absolute():
+        path = root / path
+    settings.update(ZELDA_FRAME_DUMP_TRIGGER=str(trigger), ZELDA_FRAME_DUMP_PATH=str(path))
+    return Plan(settings, trigger, path, args.frame_trigger_on_video,
+                "glyph-first-operation" if args.capture_glyph else None)

@@ -196,15 +196,7 @@ impl Executor {
         }
         let mut transients = Vec::new();
         let result = (|| {
-            if !self.clear_zero_texture(
-                serial,
-                image,
-                description,
-                allocation,
-                info,
-                false,
-                &source,
-            )? {
+            if !self.clear_zero_texture(serial, description, allocation, info, false, &source)? {
                 for layer in 0..allocation.layers {
                     let geometry =
                         layout::level_geometry(&description, 0, layer).map_err(texture_error)?;

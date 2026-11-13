@@ -7,6 +7,12 @@ pub(super) struct Progress {
 }
 
 impl FrameDump {
+    pub(in crate::native) fn operation_target_selection(&self) -> &'static str {
+        self.target
+            .as_ref()
+            .map_or("unspecified", |target| target.selection())
+    }
+
     pub(in crate::native) fn operation_accepts_launch(
         &self,
         instances: u32,
@@ -46,6 +52,7 @@ impl FrameDump {
         &self,
         producer: &CaptureProducer,
         sources: Vec<[u8; 32]>,
+        target: &SelectedTarget,
     ) -> Result<(), Error> {
         if !self.operation_pending() {
             return Err(Error::FrameDump("operation capture is not armed".into()));
@@ -74,11 +81,24 @@ impl FrameDump {
                 .open(PathBuf::from(manifest))?;
             writeln!(
                 file,
-                "{{\"schema_version\":1,\"selection_basis\":\"actual_operation\",\"min_direct_instances\":{},\"capture_index\":{},\"capture_elapsed_ms\":{},\"physical_and_fault_validation\":true,\"present_observation\":false,\"pixel_contribution_proven\":false}}",
+                "{{\"schema_version\":2,\"selection_basis\":\"actual_operation\",\"target_selection\":\"{}\",\"producer_selection\":\"exact_source_identity_not_proven_glyph_or_frame_contribution\",\"min_direct_instances\":{},\"capture_index\":{},\"capture_elapsed_ms\":{},\"target_image\":{},\"target_view\":{},\"native_format\":{},\"view_format\":{},\"mip_level\":{},\"array_layer\":{},\"native_plane_extent\":[{},{}],\"render_area\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}},\"persistent_exact_owner_image_sharing_disabled_from_startup\":true,\"normal_alias_or_performance_reproduction_proven\":false,\"physical_and_fault_validation\":true,\"present_observation\":false,\"pixel_contribution_proven\":false}}",
+                self.operation_target_selection(),
                 self.min_instances
                     .map_or_else(|| "null".to_owned(), |n| n.to_string()),
                 written + 1,
-                self.started.elapsed().as_millis()
+                self.started.elapsed().as_millis(),
+                target.image,
+                target.view,
+                target.native_format.as_raw(),
+                target.view_format.as_raw(),
+                target.level,
+                target.layer,
+                target.extent[0],
+                target.extent[1],
+                target.area.offset.x,
+                target.area.offset.y,
+                target.area.extent.width,
+                target.area.extent.height
             )?;
             file.sync_all()
         })();

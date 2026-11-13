@@ -1,6 +1,6 @@
 //! Explicit operation evidence, independent of unchanged present ancestry.
 use super::*;
-use crate::native::frame_dump::CaptureProducer;
+use crate::native::frame_dump::{CaptureProducer, SelectedTarget, input};
 use vk::graphics::{RecordedTextureReadback, TextureReadback, api as v};
 
 pub(super) struct Operation {
@@ -8,6 +8,7 @@ pub(super) struct Operation {
     before: RecordedTextureReadback,
     target: TextureReadback,
     target_bytes: u64,
+    selected_target: SelectedTarget,
     sources: Vec<[u8; 32]>,
 }
 
@@ -26,52 +27,50 @@ impl Executor {
         {
             return Ok(None);
         }
-        let output = outputs.first().ok_or(Error::Argument)?;
-        let serial = output.serial.value();
-        let image = self.textures.get(&serial).ok_or(Error::Object(serial))?.id;
-        let desc = &runtime
-            .textures
-            .get(&serial)
-            .ok_or(Error::Object(serial))?
-            .desc;
-        // This selected boundary is one native single-sample color plane.
-        // Reject other layouts rather than labelling a resolve as prior contents.
-        if desc.target != 1 || desc.samples > 1 || desc.depth != 1 || desc.levels != 1 {
+        let view = packet
+            .colors
+            .first()
+            .and_then(|target| target.view)
+            .ok_or_else(|| {
+                Error::FrameDump("operation color attachment zero has no native view".into())
+            })?;
+        let identity = self.capture_view_identity(runtime, view).ok_or_else(|| {
+            Error::FrameDump("operation target native view identity unavailable".into())
+        })?;
+        let image = identity.image;
+        let native_view = identity.native_view;
+        // One selected native attachment plane is copied before and after the
+        // operation. A mip or array layer is not substituted with base storage.
+        if native_view.levels != 1 || native_view.layers != 1 {
             return Err(Error::FrameDump(
-                "operation target needs one native single-sample mip".into(),
+                "operation target needs one native attachment mip/layer plane".into(),
             ));
         }
-        let format = crate::native::texture_layout::format_info(desc.format)
-            .map_err(|error| Error::FrameDump(format!("operation target format: {error:?}")))?;
-        if format.expand_rgb
-            || format.depth
-            || format.stencil
-            || format.conversion != crate::native::texture_layout::Conversion::None
-        {
-            return Err(Error::FrameDump(
-                "operation target needs unconverted native color storage".into(),
-            ));
-        }
-        let target_bytes = u64::from(desc.width.div_ceil(format.block.width))
-            .checked_mul(u64::from(desc.height.div_ceil(format.block.height)))
-            .and_then(|n| n.checked_mul(u64::from(format.block.bytes)))
-            .ok_or(Error::Argument)?;
+        let plane =
+            input::view(&identity)?.plane(native_view.base_level, native_view.base_layer)?;
+        let target_bytes = plane.bytes;
+        let generation = self.capture_image_generation(image)?;
         let snapshot =
             self.native_pipeline_snapshot(runtime, packet.pipeline, stages, packet.images, outputs);
         let mut producer = CaptureProducer::from_operation(
             &snapshot,
+            (image, generation),
             target_bytes.checked_mul(2).ok_or(Error::Argument)?,
         )?;
         let mut metadata = format!(
-            "operation_target serial={serial} image={image} description={desc:#x?} attachment={output:#x?} pre_generation={} layout=tightly_packed_native_storage_blocks block={:?} target_bytes={target_bytes}\n",
-            self.capture_image_generation(image)?,
-            format.block
+            "operation_target_selection={} producer_selection=exact_source_identity_not_proven_glyph_or_frame_contribution\noperation_target view={view} identity={identity:#x?} attachments={outputs:#x?} render_area={:?} native_plane={plane:?} pre_generation={generation} raw_native_bytes=true sampled_swizzle_filtering_not_applied=true\n",
+            runtime
+                .frame_dump
+                .as_ref()
+                .ok_or(Error::Argument)?
+                .operation_target_selection(),
+            packet.area
         );
         for binding in packet.images {
             if let Some(sampler) = binding.sampler {
                 let _ = writeln!(
                     metadata,
-                    "bound_sampler binding={} element={} gpu_sampler={sampler} guest_parameters={:x?}",
+                    "bound_sampler binding={} element={} gpu_sampler={sampler} host_parameters={:x?} guest_GL_wrap_modes_may_be_lowered_in_shader=true",
                     binding.binding,
                     binding.element,
                     self.images.capture_sampler_parameters(sampler)
@@ -82,8 +81,8 @@ impl Executor {
         let mut requests = producer.operation_input_requests(self)?;
         let target = TextureReadback {
             image,
-            level: 0,
-            layer: 0,
+            level: plane.level,
+            layer: plane.layer,
             aspect: v::ImageAspectFlags::COLOR,
         };
         requests.push(target);
@@ -96,6 +95,16 @@ impl Executor {
             before,
             target,
             target_bytes,
+            selected_target: SelectedTarget {
+                image,
+                view,
+                native_format: identity.native_format,
+                view_format: native_view.format,
+                level: plane.level,
+                layer: plane.layer,
+                extent: [plane.width, plane.height],
+                area: packet.area,
+            },
             sources: stages.iter().map(|stage| stage.identity).collect(),
         }))
     }
@@ -215,6 +224,10 @@ impl Executor {
             .frame_dump
             .as_ref()
             .ok_or(Error::Argument)?
-            .write_operation(&operation.producer, operation.sources)
+            .write_operation(
+                &operation.producer,
+                operation.sources,
+                &operation.selected_target,
+            )
     }
 }

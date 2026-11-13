@@ -128,7 +128,7 @@ impl Executor {
         let (&serial, texture) = self
             .textures
             .iter()
-            .find(|(_, t)| t.views.values().any(|&v| v == view))
+            .find(|(_, t)| t.views.values().any(|v| v.id == view))
             .ok_or_else(|| {
                 Error::Unsupported("world boundary target has no registered image owner".into())
             })?;
@@ -229,14 +229,14 @@ impl Executor {
         };
         if let Some((_, texture)) = self.textures.iter().find(|(serial, t)| {
             (**serial == pair.color.serial || t.id == pair.color.gpu)
-                && t.views.values().any(|&v| Some(v) == color)
+                && t.views.values().any(|v| Some(v.id) == color)
         }) {
             pair.color.gpu = texture.id;
             pair.last_writer = pipeline;
         }
         if let Some((_, texture)) = self.textures.iter().find(|(serial, t)| {
             (**serial == pair.depth.serial || t.id == pair.depth.gpu)
-                && t.views.values().any(|&v| Some(v) == depth)
+                && t.views.values().any(|v| Some(v.id) == depth)
         }) {
             pair.depth.gpu = texture.id;
         }
@@ -258,7 +258,7 @@ impl Executor {
         let owns = |view| {
             self.textures.iter().any(|(serial, t)| {
                 (*serial == pair.color.serial || t.id == pair.color.gpu)
-                    && t.views.values().any(|&v| v == view)
+                    && t.views.values().any(|v| v.id == view)
             })
         };
         let sampled_owner = sampled.filter_map(|b| b.view).find_map(|view| {
@@ -266,7 +266,7 @@ impl Executor {
                 .iter()
                 .find(|(serial, t)| {
                     (**serial == pair.color.serial || t.id == pair.color.gpu)
-                        && t.views.values().any(|&v| v == view)
+                        && t.views.values().any(|v| v.id == view)
                 })
                 .map(|(&serial, t)| (serial, t.id))
         });
