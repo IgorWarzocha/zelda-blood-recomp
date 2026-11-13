@@ -1,7 +1,7 @@
 //! Scalar proofs consume immutable queued bytes, never a later CPU arena.
 use super::*;
 use crate::native::asynchronous::NativeRootProof;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Proof {
@@ -20,6 +20,7 @@ pub(super) struct Words<'a> {
     groups: Option<[u32; 3]>,
     driver: Option<Vec<u8>>,
     cached: HashMap<(u8, u32), Option<u32>>,
+    ranges: BTreeMap<n::ScalarExpr, Option<(u32, u32)>>,
 }
 
 impl<'a> Words<'a> {
@@ -38,6 +39,7 @@ impl<'a> Words<'a> {
             groups,
             driver: None,
             cached: HashMap::new(),
+            ranges: BTreeMap::new(),
         }
     }
 
@@ -144,6 +146,31 @@ impl<'a> Words<'a> {
         Ok(Some(pointer))
     }
 
+    fn bounds(&mut self, expression: &n::ScalarExpr) -> Result<Option<(u32, u32)>, Error> {
+        if let Some(bounds) = self.ranges.get(expression) {
+            return Ok(*bounds);
+        }
+        let mut failure = None;
+        let groups = self.groups.unwrap_or([0; 3]);
+        let local = self.info.local_size;
+        let bounds = expression.eval(
+            &mut |bank, byte| match self.word(bank, byte) {
+                Ok(value) => value,
+                Err(error) => {
+                    failure = Some(error);
+                    None
+                }
+            },
+            groups,
+            local,
+        );
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        self.ranges.insert(expression.clone(), bounds);
+        Ok(bounds)
+    }
+
     pub(super) fn check(&mut self, proof: &NativeRootProof, range: Range) -> Result<Proof, Error> {
         let extent = &proof.origin.extent;
         let Some(displacement) = &extent.displacement else {
@@ -158,19 +185,13 @@ impl<'a> Words<'a> {
             Some(_) => {}
         }
         let mut failure = None;
-        let groups = self.groups.unwrap_or([0; 3]);
-        let local = self.info.local_size;
-        let offsets = displacement.evaluate(
-            &mut |bank, byte| match self.word(bank, byte) {
-                Ok(value) => value,
-                Err(error) => {
-                    failure = Some(error);
-                    None
-                }
-            },
-            groups,
-            local,
-        );
+        let offsets = displacement.evaluate_with(|expression| match self.bounds(expression) {
+            Ok(value) => value,
+            Err(error) => {
+                failure = Some(error);
+                None
+            }
+        });
         if let Some(error) = failure {
             return Err(error);
         }
