@@ -20,10 +20,10 @@ impl Hints {
     pub(in crate::emit) fn plan(analysis: &Analysis) -> Self {
         let keys = analysis.global_hint_keys();
         let mut sites = BTreeMap::new();
-        for root in &analysis.global_roots {
-            let slot = keys.binary_search(&GlobalHintKey::from_root(root)).unwrap();
+        for (instruction, key) in analysis.global_hint_candidates() {
+            let slot = keys.binary_search(&key).unwrap();
             // One candidate suffices: a mismatch retains the authoritative search.
-            sites.entry(root.instruction).or_insert(slot);
+            sites.entry(instruction).or_insert(slot);
         }
         Self {
             sites,

@@ -16,14 +16,35 @@ impl GlobalHintKey {
             path: root.path,
         }
     }
+
+    /// Only the first congruence candidate is hinted. Other table entries keep
+    /// ordinary directory lookup; this does not assert a singleton table.
+    pub fn from_indexed_root(root: &IndexedGlobalRoot) -> Self {
+        Self {
+            bank: root.bank,
+            byte: root.byte,
+            path: root.path,
+        }
+    }
 }
 
 impl super::Analysis {
-    /// Runtime and compiler must use exactly this slot order.
-    pub fn global_hint_keys(&self) -> Vec<GlobalHintKey> {
+    /// Source candidates only, not execution, singleton or admission proofs.
+    pub fn global_hint_candidates(&self) -> impl Iterator<Item = (u32, GlobalHintKey)> + '_ {
         self.global_roots
             .iter()
-            .map(GlobalHintKey::from_root)
+            .map(|root| (root.instruction, GlobalHintKey::from_root(root)))
+            .chain(
+                self.indexed_global_roots
+                    .iter()
+                    .map(|root| (root.instruction, GlobalHintKey::from_indexed_root(root))),
+            )
+    }
+
+    /// Runtime and compiler must use exactly this slot order.
+    pub fn global_hint_keys(&self) -> Vec<GlobalHintKey> {
+        self.global_hint_candidates()
+            .map(|(_, key)| key)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect()
