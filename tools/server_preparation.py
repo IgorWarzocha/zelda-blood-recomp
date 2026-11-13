@@ -16,6 +16,7 @@ from server_preparation_transport import (
 )
 from server_preparation_setup import capped_command, prepare
 from server_preparation_broker import Broker, CHUNK_SIZE
+from server_cold import serve
 
 
 class Cancelled(Exception):
@@ -146,11 +147,14 @@ class Session:
         self.run(["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", self.server,
                   capped_command("sh -c " + shlex.quote(script), self.cpu_limit, self.remote_slice)])
 
-    def _owned_command(self, command):
+    def _owned_command(self, command, *, cold_token=None):
         # setsid can fork when SSH's command is already a process-group leader.
         # Wait for that child or SSH closes stdin before its first chunk claim.
-        script = remote_command(["setsid", "--wait", "python3", self.remote + "/helper.py", "run",
-                                 self.remote_root, self.remote, command])
+        args = ["setsid", "--wait", "python3", self.remote + "/helper.py",
+                "run-cold" if cold_token else "run", self.remote_root, self.remote]
+        if cold_token:
+            args.append(cold_token)
+        script = remote_command([*args, command])
         return ["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", self.server,
                 capped_command(script, self.cpu_limit, self.remote_slice)]
 
@@ -195,13 +199,13 @@ class Session:
         del self.lease_buffer[:end + 1]
         return json.loads(header)
 
-    def fetch_file(self, relative, target):
+    def fetch_file(self, relative, target, *, max_bytes=256 * 1024 * 1024):
         self._check()
         request = json.dumps({"kind": "fetch", "path": str(relative)}) + "\n"
         self.lease.stdin.write(request.encode())
         self.lease.stdin.flush()
         size = self._lease_header().get("size")
-        if type(size) is not int or not 0 <= size <= 256 * 1024 * 1024:
+        if type(size) is not int or not 0 <= size <= max_bytes:
             raise ValueError("invalid remote file extent")
         with target.open("xb") as output:
             while size:
@@ -225,13 +229,14 @@ class Session:
             if request["scope"] == "warm":
                 self._status("warm-cache", meaning="host validated all known compute artifacts; remote CPU work unnecessary")
                 self.completed = True
-                return
-            prepare(self, request)
-            self._stream(request)
-            while not self.broker.exhausted["desktop"]:
-                self._check()
-                self.stop.wait(0.05)
-            self.completed = True
+            else:
+                prepare(self, request)
+                self._stream(request)
+                while not self.broker.exhausted["desktop"]:
+                    self._check()
+                    self.stop.wait(0.05)
+                self.completed = True
+            serve(self, request)
         except Cancelled:
             self.stop.set()
             self._status("cancelled")

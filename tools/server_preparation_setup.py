@@ -21,7 +21,7 @@ def mirror(session, arguments):
     session.run(["rsync", "--rsync-path=" + path, "--protect-args", *arguments])
 
 
-def prepare(session, request):
+def prepare(session, request, *, live_only=False):
     identity = request["compiler"]
     base = session.remote_root + "/" + identity
     session.remote = base + "/runs/" + session.token
@@ -34,6 +34,8 @@ def prepare(session, request):
     session.ssh("mkdir -p " + remote_command([session.remote, source, session.remote_cache + "/native-source"]))
     helper = Path(__file__).with_name("server_preparation_remote.py")
     mirror(session, [str(helper), session.server + ":" + session.remote + "/helper.py"])
+    mirror(session, [str(helper.with_name("server_cold_remote.py")),
+                     session.server + ":" + session.remote + "/cold.py"])
     session._acquire_lease()
     session._status("building")
     archive = session.directory / "source.tar"
@@ -57,6 +59,9 @@ def prepare(session, request):
                                     session.cpu_limit, session.remote_slice)], stdout=output)
     if identity_path.read_text().strip() != identity:
         raise ValueError("frozen server compiler identity differs from execution device request")
+    if live_only:
+        session._status("live-ready", meaning="exact cold inputs mirrored on demand; no archive discovery")
+        return
     session._status("mirroring")
     if request["scope"] == "known":
         manifest = session.directory / "source-files.tsv"

@@ -58,7 +58,7 @@ def cancel_owned(run):
         os.close(pidfd)
 
 
-def run_owned(root, run, command):
+def run_owned(root, run, command, cold_token=None):
     if os.getsid(0) != os.getpid() or os.getpgrp() != os.getpid():
         os.setsid()
     # The lease supervisor performs TERM then KILL. Keeping the group leader
@@ -73,6 +73,7 @@ def run_owned(root, run, command):
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     pid = os.getpid()
     metadata = run / "process.json"
+    registered = False
     try:
         def child_signals():
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
@@ -80,6 +81,8 @@ def run_owned(root, run, command):
 
         with (root / "registration.lock").open("a+") as registration:
             fcntl.flock(registration, fcntl.LOCK_EX)
+            if cold_token is not None and (run / (cold_token + ".cancelled")).exists():
+                return 0
             owner = json.loads((root / "active-owner.json").read_text())
             if owner["run"] != str(run):
                 raise RuntimeError("producer no longer owns the server lease")
@@ -91,6 +94,7 @@ def run_owned(root, run, command):
                 else:
                     raise RuntimeError("producer transport lease is no longer alive")
             write_json(metadata, {"pid": pid, "start": process_identity(pid)[2], "run": str(run)})
+            registered = True
             # Stream producers receive chunk claims on this SSH stdin. Build
             # commands still inherit their caller's DEVNULL.
             child = subprocess.Popen(["sh", "-c", command],
@@ -102,7 +106,8 @@ def run_owned(root, run, command):
             time.sleep(0.05)
         return code
     finally:
-        metadata.unlink(missing_ok=True)
+        if registered:
+            metadata.unlink(missing_ok=True)
 
 
 def safe_source(cache, value):
@@ -199,10 +204,25 @@ def main():
     mode = sys.argv[1]
     if mode == "run":
         return run_owned(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
+    if mode == "run-cold":
+        token = sys.argv[4]
+        if not re.fullmatch(r"[0-9a-f]{64}", token):
+            raise ValueError("invalid cold job token")
+        return run_owned(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[5], token)
     if mode == "control":
         signal.signal(signal.SIGHUP, interrupted)
         signal.signal(signal.SIGTERM, interrupted)
         control(*(Path(value) for value in sys.argv[2:5]), int(sys.argv[5]), sys.argv[6])
+        return 0
+    if mode == "cancel-job":
+        root, run = (Path(value) for value in sys.argv[2:4])
+        token = sys.argv[4]
+        if not re.fullmatch(r"[0-9a-f]{64}", token):
+            raise ValueError("invalid cancelled cold job token")
+        with (root / "registration.lock").open("a+") as registration:
+            fcntl.flock(registration, fcntl.LOCK_EX)
+            (run / (token + ".cancelled")).touch()
+            cancel_owned(run)
         return 0
     raise ValueError("unsupported preparation helper mode")
 
