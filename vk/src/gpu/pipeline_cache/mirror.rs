@@ -37,7 +37,7 @@ impl Mirror {
             Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
         };
         let generation = state.generation.load(Ordering::Relaxed);
-        if generation == saved {
+        if generation == saved || state.handle == vk::PipelineCache::null() {
             return Ok(None);
         }
         let started = Instant::now();

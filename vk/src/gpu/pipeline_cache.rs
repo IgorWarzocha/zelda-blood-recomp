@@ -1,13 +1,14 @@
 //! Driver compilation data, not pipeline recipes: this speeds later creation,
 //! but cannot make unseen graphics state ready before its first use.
 mod artifact;
+mod initialization;
 mod mapped;
 mod mirror;
 mod progress;
 use std::{
     path::Path,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -28,6 +29,7 @@ const MAGIC: &[u8; 8] = b"ZVKPC001";
 struct State {
     handle: vk::PipelineCache,
     generation: AtomicU64,
+    initial: Option<initialization::Seed>,
 }
 
 // Default VkPipelineCache flags give creation internal driver synchronization.
@@ -38,6 +40,7 @@ pub(super) struct PipelineCache {
     progress: progress::Progress,
     worker: Mutex<Option<(mpsc::Sender<()>, JoinHandle<()>)>>,
     artifact_location: Option<(std::path::PathBuf, vk::PhysicalDeviceProperties)>,
+    utility: OnceLock<Box<PipelineCache>>,
 }
 
 impl PipelineCache {
@@ -70,66 +73,38 @@ impl PipelineCache {
                 hex(&p.pipeline_cache_uuid),
             ))
         });
-        let source = path
-            .as_ref()
-            .and_then(|path| match mapped::Source::open(path, &p) {
-                Ok(source) => Some(source),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => {
-                    eprintln!(
-                        "vk.pipeline_cache rejected path={} error={error}",
-                        path.display()
-                    );
-                    None
-                }
-            });
-        let (handle, seeded) = {
-            // The mapping stays alive until vkCreatePipelineCache returns. The
-            // driver copies what it keeps; this view is not an anonymous blob.
-            let initial = source.as_ref().map(mapped::Source::payload).unwrap_or(&[]);
-            let info = vk::PipelineCacheCreateInfo::default().initial_data(initial);
-            let seeded = initial.len();
-            let result = unsafe { device.create_pipeline_cache(&info, None) };
-            match result {
-                Ok(handle) => (handle, seeded),
-                Err(error) => {
-                    eprintln!("vk.pipeline_cache create failed={error:?}; retrying empty");
-                    (
-                        unsafe {
-                            device.create_pipeline_cache(
-                                &vk::PipelineCacheCreateInfo::default(),
-                                None,
-                            )
-                        }
-                        .unwrap_or_else(|error| {
-                            eprintln!(
-                                "vk.pipeline_cache unavailable={error:?}; uncached compilation"
-                            );
-                            vk::PipelineCache::null()
-                        }),
-                        0,
-                    )
-                }
-            }
-        };
-        drop(source);
+        Self::open_path(device, path, Some(p), true)
+    }
+
+    fn open_path(
+        device: &ash::Device,
+        path: Option<std::path::PathBuf>,
+        properties: Option<vk::PhysicalDeviceProperties>,
+        artifacts: bool,
+    ) -> Self {
         eprintln!(
-            "vk.pipeline_cache loaded_bytes={seeded} path={} storage={} anonymous_snapshot_bytes=0 (driver data, not preloaded pipelines)",
+            "vk.pipeline_cache seed=deferred path={}; driver cache created only at its first pipeline consumer",
             path.as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "memory-only".into()),
-            if seeded == 0 { "empty" } else { "file-mapped" },
         );
         let state = Arc::new(RwLock::new(State {
-            handle,
+            handle: vk::PipelineCache::null(),
             generation: AtomicU64::new(0),
+            initial: Some(initialization::Seed {
+                path: path.clone(),
+                properties,
+            }),
         }));
         let progress = progress::Progress::default();
-        let artifact_location = path
-            .as_ref()
-            .map(|path| (path.with_extension("artifacts"), p));
+        let artifact_location = artifacts
+            .then(|| {
+                path.as_ref()
+                    .zip(properties)
+                    .map(|(path, p)| (path.with_extension("artifacts"), p))
+            })
+            .flatten();
         let worker = {
-            let path = path.filter(|_| handle != vk::PipelineCache::null());
             let (tx, rx) = mpsc::channel();
             let state = state.clone();
             let progress = progress.clone();
@@ -191,6 +166,7 @@ impl PipelineCache {
             progress,
             worker: Mutex::new(worker),
             artifact_location,
+            utility: OnceLock::new(),
         }
     }
 
@@ -199,7 +175,6 @@ impl PipelineCache {
         device: &ash::Device,
         infos: &[vk::GraphicsPipelineCreateInfo<'_>],
     ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
-        let call = self.progress.begin("graphics", infos.len());
         let mut feedback = vec![vk::PipelineCreationFeedback::default(); infos.len()];
         let mut feedback_infos: Vec<_> = feedback
             .iter_mut()
@@ -214,7 +189,8 @@ impl PipelineCache {
             .zip(&mut feedback_infos)
             .map(|(info, feedback)| info.push_next(feedback))
             .collect();
-        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let state = self.creation_state(device);
+        let call = self.progress.begin("graphics", infos.len());
         let result = unsafe { device.create_graphics_pipelines(state.handle, &instrumented, None) };
         if result.is_ok() {
             state.generation.fetch_add(
@@ -231,7 +207,6 @@ impl PipelineCache {
         device: &ash::Device,
         infos: &[vk::ComputePipelineCreateInfo<'_>],
     ) -> Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)> {
-        let call = self.progress.begin("compute", infos.len());
         let mut feedback = vec![vk::PipelineCreationFeedback::default(); infos.len()];
         let mut feedback_infos: Vec<_> = feedback
             .iter_mut()
@@ -246,7 +221,8 @@ impl PipelineCache {
             .zip(&mut feedback_infos)
             .map(|(info, feedback)| info.push_next(feedback))
             .collect();
-        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let state = self.creation_state(device);
+        let call = self.progress.begin("compute", infos.len());
         let result = unsafe { device.create_compute_pipelines(state.handle, &instrumented, None) };
         if result.is_ok() {
             state.generation.fetch_add(
@@ -261,6 +237,9 @@ impl PipelineCache {
     // Logical owns the physical device; stop/join before destroying it. This
     // also covers initialization failure after Logical has been constructed.
     pub(super) fn destroy(&self, device: &ash::Device) {
+        if let Some(utility) = self.utility.get() {
+            utility.destroy(device);
+        }
         if let Some((tx, worker)) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = tx.send(());
             if worker.join().is_err() {

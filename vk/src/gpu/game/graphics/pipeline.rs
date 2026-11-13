@@ -125,9 +125,12 @@ impl GameRenderer {
         }
     }
 
-    pub(super) fn build_graphics(&self, spec: &GraphicsPipeline<'_>) -> Result<Pipeline, Error> {
-        self.compiler()
-            .build_graphics(spec, &self.logical.pipeline_cache, None)
+    pub(super) fn build_overlay_pipeline(
+        &self,
+        spec: &GraphicsPipeline<'_>,
+    ) -> Result<Pipeline, Error> {
+        let cache = self.logical.pipeline_cache.utility(&self.logical.device);
+        self.compiler().build_graphics(spec, cache, None)
     }
     pub fn destroy_graphics(&mut self, id: u64) -> Result<(), Error> {
         if self.is_faulted() {

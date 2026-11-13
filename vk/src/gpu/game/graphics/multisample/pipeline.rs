@@ -180,7 +180,7 @@ impl Pipelines {
                 .dynamic_state(&dynamic)
                 .layout(pipeline.layout)
                 .push_next(&mut rendering);
-            pipeline.pipeline = match cache.create_graphics(device, &[info]) {
+            pipeline.pipeline = match cache.utility(device).create_graphics(device, &[info]) {
                 Ok(p) => p[0],
                 Err((handles, _)) => {
                     for h in handles {

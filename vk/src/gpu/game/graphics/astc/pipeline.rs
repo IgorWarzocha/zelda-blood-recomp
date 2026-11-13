@@ -56,7 +56,7 @@ impl Decoder {
                         .module(module)
                         .name(c"main"),
                 );
-            let pipelines = cache.create_compute(device, &[info]);
+            let pipelines = cache.utility(device).create_compute(device, &[info]);
             unsafe { device.destroy_shader_module(module, None) };
             self.pipeline = match pipelines {
                 Ok(pipelines) => pipelines[0],

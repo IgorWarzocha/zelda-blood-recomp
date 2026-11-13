@@ -43,10 +43,12 @@ impl PipelineCache {
                 state: Arc::new(RwLock::new(State {
                     handle,
                     generation: AtomicU64::new(0),
+                    initial: None,
                 })),
                 progress: self.progress.clone(),
                 worker: Mutex::new(None),
                 artifact_location: None,
+                utility: OnceLock::new(),
             },
             device,
             path,

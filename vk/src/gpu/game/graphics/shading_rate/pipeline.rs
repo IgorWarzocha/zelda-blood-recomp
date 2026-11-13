@@ -61,7 +61,7 @@ impl Converter {
                         .module(module)
                         .name(c"main"),
                 );
-            let result = cache.create_compute(device, &[info]);
+            let result = cache.utility(device).create_compute(device, &[info]);
             unsafe { device.destroy_shader_module(module, None) };
             self.pipeline = match result {
                 Ok(pipelines) => pipelines[0],
