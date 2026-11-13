@@ -81,14 +81,16 @@ impl GameRenderer {
                 );
                 if let (Some(buffer), Some(start), Some(end)) = (buffer, start, end) {
                     validation.require(
-                        end <= buffer.size
+                        start >= index.offset
+                            && start <= end
+                            && end <= buffer.size
                             && index
                                 .offset
                                 .checked_add(index.size)
                                 .is_some_and(|limit| end <= limit && limit <= buffer.size),
                         Error::Memory,
                         format_args!(
-                            "index range_outside_buffer end={end} buffer_size={}",
+                            "index range_outside_buffer start={start} end={end} buffer_size={}",
                             buffer.size
                         ),
                     );

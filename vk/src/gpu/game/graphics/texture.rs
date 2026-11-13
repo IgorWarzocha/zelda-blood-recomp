@@ -29,7 +29,7 @@ pub(in super::super) struct Texture {
     pub kind: vk::ImageType,
     pub cube: bool,
     pub attachment_slices: bool,
-    pub(super) pool_key: pool::Key,
+    pool_key: pool::Key,
 }
 impl Texture {
     pub(super) fn view_extent(&self, view: &View) -> vk::Extent3D {
