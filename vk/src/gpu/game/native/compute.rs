@@ -199,7 +199,6 @@ impl GameRenderer {
         let result = (|| {
             accesses.extend(self.descriptor_accesses(&declared, buffers, images));
             let command = self.begin_graphics()?;
-            self.counter_prepare(command)?;
             self.order_accesses(command, accesses);
             if let Some(heap) = &heap {
                 let native = self.logical.native_graphics.as_ref().ok_or(Error::Phase)?;
@@ -207,7 +206,6 @@ impl GameRenderer {
                     heap.bind(&native.heap, command);
                 }
             }
-            self.counter_begin(command, false, false)?;
             let profile = self.profile_prepare(command, || {
                 format!(
                     "kind=native-dispatch program={id:#x} groups={groups:?} indirect={indirect:?}"
@@ -252,9 +250,7 @@ impl GameRenderer {
                 }
             }
             self.profile_end(command, profile);
-            self.counter_end(command, false, false)?;
-            self.finish_graphics()?;
-            self.retain_counter_segment()
+            self.finish_graphics()
         })();
         if let Some(heap) = heap {
             self.defer_release(move |_| drop(heap));

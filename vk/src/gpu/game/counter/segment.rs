@@ -36,31 +36,25 @@ impl GameRenderer {
         Ok(())
     }
 
-    /// Graphics begin/end must be within the SAME rendering instance. Dispatch
-    /// uses graphics=false and never starts an occlusion query outside rendering.
+    /// Begin/end must be within the SAME rendering instance. Only draws
+    /// contribute to the supported guest statistics and occlusion selectors.
     pub(in super::super) fn counter_begin(
         &mut self,
         command: vk::CommandBuffer,
-        graphics: bool,
         mesh: bool,
     ) -> Result<(), Error> {
-        if (mesh && !graphics)
-            || self.counters.active_graphics.is_some()
-            || self.counters.pending_graphics.is_some()
-        {
+        if self.counters.active_graphics.is_some() || self.counters.pending_graphics.is_some() {
             return Err(Error::Phase);
         }
-        if graphics {
-            if let Some(pool) = self.counters.occlusion {
-                unsafe {
-                    self.logical.device.cmd_begin_query(
-                        command,
-                        pool,
-                        0,
-                        vk::QueryControlFlags::PRECISE,
-                    )
-                };
-            }
+        if let Some(pool) = self.counters.occlusion {
+            unsafe {
+                self.logical.device.cmd_begin_query(
+                    command,
+                    pool,
+                    0,
+                    vk::QueryControlFlags::PRECISE,
+                )
+            };
         }
         let pool = if mesh {
             self.counters.mesh_statistics
@@ -77,23 +71,20 @@ impl GameRenderer {
                 )
             };
         }
-        self.counters.active_graphics = Some((graphics, mesh));
+        self.counters.active_graphics = Some(mesh);
         Ok(())
     }
 
     pub(in super::super) fn counter_end(
         &mut self,
         command: vk::CommandBuffer,
-        graphics: bool,
         mesh: bool,
     ) -> Result<(), Error> {
-        if self.counters.active_graphics != Some((graphics, mesh)) {
+        if self.counters.active_graphics != Some(mesh) {
             return Err(Error::Phase);
         }
-        if graphics {
-            if let Some(pool) = self.counters.occlusion {
-                unsafe { self.logical.device.cmd_end_query(command, pool, 0) };
-            }
+        if let Some(pool) = self.counters.occlusion {
+            unsafe { self.logical.device.cmd_end_query(command, pool, 0) };
         }
         let pool = if mesh {
             self.counters.mesh_statistics
@@ -104,7 +95,7 @@ impl GameRenderer {
             unsafe { self.logical.device.cmd_end_query(command, pool, 0) };
         }
         self.counters.active_graphics = None;
-        self.counters.pending_graphics = Some((graphics, mesh));
+        self.counters.pending_graphics = Some(mesh);
         Ok(())
     }
 }
@@ -118,17 +109,15 @@ pub(super) struct Delta {
 impl Counters {
     /// Read only after actual hardware proof, without a Vulkan WAIT flag.
     pub(super) fn collect(&self, device: &ash::Device) -> Result<Delta, Error> {
-        let (graphics, mesh) = self.pending_graphics.ok_or(Error::Phase)?;
+        let mesh = self.pending_graphics.ok_or(Error::Phase)?;
         let flags = vk::QueryResultFlags::TYPE_64;
         let mut segment = [0u64; 17];
         let mut unavailable = 0u32;
-        if graphics {
-            if let Some(pool) = self.occlusion {
-                let mut result = [0u64];
-                unsafe { device.get_query_pool_results(pool, 0, &mut result, flags) }
-                    .map_err(|_| Error::Fence)?;
-                segment[1] = result[0];
-            }
+        if let Some(pool) = self.occlusion {
+            let mut result = [0u64];
+            unsafe { device.get_query_pool_results(pool, 0, &mut result, flags) }
+                .map_err(|_| Error::Fence)?;
+            segment[1] = result[0];
         }
         let pool = if mesh {
             self.mesh_statistics

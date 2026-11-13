@@ -12,6 +12,9 @@ use super::GameRenderer;
 use crate::Error;
 use ash::vk;
 
+// These guest selectors observe graphics only. Compute dispatches cannot change
+// them and must not allocate query segments. Timestamp reports remain explicit
+// command-position queries, independent of graphics statistics.
 // Vulkan returns pipeline statistics in increasing flag-bit order.
 const STATISTICS: [(u64, vk::QueryPipelineStatisticFlags); 9] = [
     (2, vk::QueryPipelineStatisticFlags::INPUT_ASSEMBLY_VERTICES),
@@ -50,8 +53,8 @@ pub(super) struct Counters {
     statistics: Option<vk::QueryPool>,
     mesh_statistics: Option<vk::QueryPool>,
     statistics_mask: vk::QueryPipelineStatisticFlags,
-    active_graphics: Option<(bool, bool)>,
-    pending_graphics: Option<(bool, bool)>,
+    active_graphics: Option<bool>,
+    pending_graphics: Option<bool>,
     clock: Option<timestamp::Clock>,
 }
 
