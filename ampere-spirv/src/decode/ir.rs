@@ -153,6 +153,7 @@ pub(crate) enum Inst {
     },
     Exit {
         guard: Guard,
+        condition: Guard,
     },
     Kill {
         guard: Guard,

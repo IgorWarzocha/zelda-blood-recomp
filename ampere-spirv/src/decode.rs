@@ -188,7 +188,15 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
             if word.bits(84, 2) != 0 {
                 return Err(mode);
             }
-            Ok(Inst::Exit { guard })
+            let condition = word.bits(87, 4);
+            Ok(Inst::Exit {
+                guard,
+                condition: Guard {
+                    slot: (condition & 7) as u8,
+                    negate: condition & 8 != 0,
+                    uniform: false,
+                },
+            })
         }
         0x95b => {
             if word.word(1) != 0 || word.word(2) != 0x0380_0000 {

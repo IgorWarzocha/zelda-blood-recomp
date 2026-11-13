@@ -41,9 +41,8 @@ pub(crate) fn targets(words: &[Word], insts: &[Inst]) -> Option<BTreeSet<usize>>
             return None;
         }
         let closed_entry = match insts[target - 1] {
-            Inst::Exit { guard } | Inst::Kill { guard } | Inst::Indirect { guard, .. } => {
-                guard.is_always()
-            }
+            Inst::Exit { guard, condition } => guard.is_always() && condition.is_always(),
+            Inst::Kill { guard } | Inst::Indirect { guard, .. } => guard.is_always(),
             Inst::Branch { guard, .. } => guard.is_always() && words[target - 1].opcode() != 0x944,
             _ => false,
         };

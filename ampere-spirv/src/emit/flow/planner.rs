@@ -31,7 +31,8 @@ fn successors(instructions: &[Inst], index: usize) -> Option<Vec<usize>> {
                 vec![target, next]
             }
         }
-        Inst::Exit { guard } | Inst::Kill { guard } => {
+        Inst::Exit { condition, .. } if !condition.is_always() => return None,
+        Inst::Exit { guard, .. } | Inst::Kill { guard } => {
             if guard.is_always() {
                 Vec::new()
             } else {
@@ -159,7 +160,7 @@ fn region(
                 at = target;
             }
             Inst::Indirect { .. } => return None,
-            Inst::Exit { guard } | Inst::Kill { guard } => {
+            Inst::Exit { guard, .. } | Inst::Kill { guard } => {
                 nodes.push(if matches!(instructions[at], Inst::Exit { .. }) {
                     Node::Exit { index: at, guard }
                 } else {

@@ -4,11 +4,17 @@ use super::*;
 impl Gen {
     pub(super) fn term(&mut self, term: &Term, exit: u32, cont: u32) -> Result<(), Error> {
         match *term {
-            Term::Exit { guard, fall } => {
-                if guard.is_always() {
+            Term::Exit {
+                guard,
+                condition,
+                fall,
+            } => {
+                if guard.is_always() && condition.is_always() {
                     self.native_return();
                 } else {
-                    let condition = self.guard(guard);
+                    let outer = self.guard(guard);
+                    let inner = self.guard(condition);
+                    let condition = self.module.with_id(167, self.bool_ty, &[outer, inner]);
                     let returned = self.module.id();
                     let merge = self.module.id();
                     self.module.selection_merge(merge);

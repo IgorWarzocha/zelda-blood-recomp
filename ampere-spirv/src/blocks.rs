@@ -8,6 +8,7 @@ pub(crate) enum Term {
     Fall(usize),
     Exit {
         guard: Guard,
+        condition: Guard,
         fall: usize,
     },
     Kill {
@@ -69,10 +70,11 @@ pub(crate) fn plan(words: &[crate::instruction::Word], insts: &[Inst]) -> Plan {
             let end = range[1];
             let index = end - 1;
             let (term, body_end) = match insts[index] {
-                Inst::Exit { guard } => Step {
+                Inst::Exit { guard, condition } => Step {
                     index,
                     term: Term::Exit {
                         guard,
+                        condition,
                         fall: index + 1,
                     },
                     body_end: index,

@@ -194,7 +194,19 @@ fn propagate(
                         successors.push((block + 1, Some((guard, false))));
                     }
                 }
-                Inst::Exit { guard } | Inst::Kill { guard } => {
+                Inst::Exit { guard, condition } if !condition.is_always() => {
+                    if block + 1 < count {
+                        successors.push((
+                            block + 1,
+                            if guard.is_always() {
+                                Some((condition, false))
+                            } else {
+                                None
+                            },
+                        ));
+                    }
+                }
+                Inst::Exit { guard, .. } | Inst::Kill { guard } => {
                     if !guard.is_always() && block + 1 < count {
                         successors.push((block + 1, Some((guard, false))));
                     }

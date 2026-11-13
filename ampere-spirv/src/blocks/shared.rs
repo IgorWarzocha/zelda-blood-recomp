@@ -208,9 +208,10 @@ fn splits_lanes(term: Term, edges: &Edges) -> bool {
     };
     match term {
         Term::Fall(_) => false,
-        Term::Jump { guard, .. } | Term::Exit { guard, .. } | Term::Kill { guard, .. } => {
-            !guard.is_always()
-        }
+        Term::Exit {
+            guard, condition, ..
+        } => !guard.is_always() || !condition.is_always(),
+        Term::Jump { guard, .. } | Term::Kill { guard, .. } => !guard.is_always(),
         Term::Indirect { guard, .. } => many || !guard.is_always(),
     }
 }
@@ -245,13 +246,20 @@ fn edges_from(
     let at = |pc: usize| leaders.get(&pc).copied();
     match term {
         Term::Fall(next) => Edges::Some(at(next).into_iter().collect()),
-        Term::Exit { guard, fall } | Term::Kill { guard, fall } => {
-            Edges::Some(if guard.is_always() {
-                Vec::new()
-            } else {
-                at(fall).into_iter().collect()
-            })
-        }
+        Term::Exit {
+            guard,
+            condition,
+            fall,
+        } => Edges::Some(if guard.is_always() && condition.is_always() {
+            Vec::new()
+        } else {
+            at(fall).into_iter().collect()
+        }),
+        Term::Kill { guard, fall } => Edges::Some(if guard.is_always() {
+            Vec::new()
+        } else {
+            at(fall).into_iter().collect()
+        }),
         Term::Jump {
             target,
             fall,
