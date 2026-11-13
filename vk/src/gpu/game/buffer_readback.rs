@@ -325,16 +325,7 @@ impl GameRenderer {
                 })
                 .collect();
             self.order_accesses(command, accesses);
-            for (source, region) in &copies {
-                unsafe {
-                    self.logical.device.cmd_copy_buffer(
-                        command,
-                        *source,
-                        staging.buffer,
-                        std::slice::from_ref(region),
-                    );
-                }
-            }
+            copy_source_pieces(&self.logical.device, command, staging.buffer, &copies);
             if let Some(marker) = marker {
                 unsafe {
                     self.logical.device.cmd_update_buffer(
@@ -404,5 +395,56 @@ impl GameRenderer {
             ranges,
             evidence,
         })
+    }
+}
+
+/// Destinations are disjoint slices of private staging. Source reads may be
+/// reordered after their shared producer barrier, but Vulkan forbids overlapping
+/// source regions within one copy command, even when destinations are disjoint.
+pub(super) fn copy_source_pieces(
+    device: &ash::Device,
+    command: vk::CommandBuffer,
+    destination: vk::Buffer,
+    copies: &[(vk::Buffer, vk::BufferCopy)],
+) {
+    if copies.len() <= 1 {
+        if let Some((source, region)) = copies.first() {
+            unsafe {
+                device.cmd_copy_buffer(command, *source, destination, std::slice::from_ref(region));
+            }
+        }
+        return;
+    }
+    let mut order: Vec<usize> = (0..copies.len()).collect();
+    order.sort_unstable_by_key(|&index| {
+        let (source, region) = copies[index];
+        (source.as_raw(), region.src_offset)
+    });
+    let mut batch = Vec::new();
+    let mut source = vk::Buffer::null();
+    let mut covered = 0u64;
+    for index in order {
+        let (next, region) = copies[index];
+        if next != source || region.src_offset < covered {
+            record_copy(device, command, source, destination, &batch);
+            batch.clear();
+            source = next;
+            covered = 0;
+        }
+        covered = covered.max(region.src_offset.saturating_add(region.size));
+        batch.push(region);
+    }
+    record_copy(device, command, source, destination, &batch);
+}
+
+fn record_copy(
+    device: &ash::Device,
+    command: vk::CommandBuffer,
+    source: vk::Buffer,
+    destination: vk::Buffer,
+    regions: &[vk::BufferCopy],
+) {
+    if !regions.is_empty() {
+        unsafe { device.cmd_copy_buffer(command, source, destination, regions) };
     }
 }

@@ -187,17 +187,8 @@ impl GameRenderer {
         let mut host = Vec::with_capacity(pending.pages.len());
         let mut copies = 0;
         for page in &pending.pages {
-            for (source, region) in &page.copies {
-                unsafe {
-                    device.cmd_copy_buffer(
-                        command,
-                        *source,
-                        page.buffer,
-                        std::slice::from_ref(region),
-                    );
-                }
-                copies += 1;
-            }
+            super::copy_source_pieces(device, command, page.buffer, &page.copies);
+            copies += page.copies.len();
             host.push(
                 vk::BufferMemoryBarrier2::default()
                     .src_stage_mask(vk::PipelineStageFlags2::COPY)
