@@ -36,7 +36,9 @@ impl EventNotifier {
 impl Workers {
     /// Recheck after all notifier producers have joined, not just guest workers.
     pub(crate) fn event_result(&self) -> Result<(), BootFault> {
-        match self.event_failure.lock()
+        match self
+            .event_failure
+            .lock()
             .map_err(|_| fault("guest event failure lock poisoned"))?
             .clone()
         {
@@ -86,7 +88,10 @@ impl Workers {
         let (wakes, exited) = if kernel_poisoned {
             (Vec::new(), false)
         } else {
-            (kernel.take_native_wakes(), kernel.process_exit_code().is_some())
+            (
+                kernel.take_native_wakes(),
+                kernel.process_exit_code().is_some(),
+            )
         };
         drop(kernel);
         drop(pending);
@@ -106,7 +111,10 @@ impl Workers {
     }
 
     fn try_post_event(&self, event: EventWork) -> Result<(), BootFault> {
-        let mut pending = self.events.lock().map_err(|_| fault("guest event queue poisoned"))?;
+        let mut pending = self
+            .events
+            .lock()
+            .map_err(|_| fault("guest event queue poisoned"))?;
         pending.push_back(event);
         let Some(shared) = self.kernel.get() else {
             // No services can start before the first native kernel operation.
