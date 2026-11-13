@@ -91,25 +91,63 @@ impl Shadow {
         state: &mut State,
         seeds: &[Seed],
     ) -> Result<(), Error> {
+        let mut reused = (0u64, 0u64);
         for seed in seeds {
-            let bytes = seed
-                .bytes
-                .get(seed.offset..seed.offset + seed.range.len())
+            let end = seed
+                .offset
+                .checked_add(seed.range.len())
                 .ok_or(Error::Argument)?;
+            let bytes = seed.bytes.get(seed.offset..end).ok_or(Error::Argument)?;
             let mut copied = 0;
             while copied < bytes.len() {
                 let at = seed.range.start + copied;
                 let page = self.page_start(at);
                 let baseline = state.pages.get_mut(&page).ok_or(Error::Argument)?;
                 let lo = at - page;
-                let size = (baseline.gpu.len() - lo).min(bytes.len() - copied);
-                baseline.gpu[lo..lo + size].copy_from_slice(&bytes[copied..copied + size]);
+                let remaining = baseline
+                    .gpu
+                    .len()
+                    .checked_sub(lo)
+                    .filter(|remaining| *remaining != 0)
+                    .ok_or_else(|| {
+                        Error::Argument
+                            .context("queued input exceeds its initialized GPU baseline page")
+                    })?;
+                let size = remaining.min(bytes.len() - copied);
+                if baseline
+                    .gpu
+                    .copy_seed(lo, &seed.bytes, seed.offset + copied, size)?
+                {
+                    reused.0 += 1;
+                    reused.1 += size as u64;
+                }
                 copied += size;
             }
         }
         // Canonical bytes/proofs remain real CPU state. Seeding queued input
         // was not a guest GPU store. Apply only at this physical publication:
         // earlier tickets must compare against their own previous GPU baseline.
+        report_seed_reuse(reused);
         Ok(())
+    }
+}
+
+fn report_seed_reuse((pieces, bytes): (u64, u64)) {
+    if pieces == 0 {
+        return;
+    }
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    static PIECES: AtomicU64 = AtomicU64::new(0);
+    static BYTES: AtomicU64 = AtomicU64::new(0);
+    PIECES.fetch_add(pieces, Relaxed);
+    BYTES.fetch_add(bytes, Relaxed);
+    let calls = CALLS.fetch_add(1, Relaxed) + 1;
+    if calls.is_power_of_two() {
+        eprintln!(
+            "nvn: GPU comparison seed copy reuse calls={calls} pieces={} bytes={}; exact live immutable payload/range, weak witnesses, no CPU/GPU ownership or capture reuse",
+            PIECES.load(Relaxed),
+            BYTES.load(Relaxed),
+        );
     }
 }

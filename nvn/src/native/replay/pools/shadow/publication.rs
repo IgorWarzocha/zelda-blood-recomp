@@ -119,7 +119,7 @@ impl Shadow {
                         range.start,
                         Baseline {
                             canonical: current.to_vec(),
-                            gpu: current.to_vec(),
+                            gpu: current.to_vec().into(),
                             proof: next_proof,
                             ownership_proof: None,
                         },
@@ -135,7 +135,7 @@ impl Shadow {
                 };
                 baseline.proof = next_proof;
                 for part in uncovered(range.clone(), &blocked) {
-                    copy_changed(baseline, current, range.start, part, &mut uploads);
+                    copy_changed(baseline, current, range.start, part, &mut uploads)?;
                 }
             }
         }
@@ -234,7 +234,7 @@ fn copy_changed(
     base: usize,
     range: Range<usize>,
     uploads: &mut Vec<vk::BufferUpload>,
-) {
+) -> Result<(), Error> {
     let part = range.start - base..range.end - base;
     let bytes = &current[part.clone()];
     if bytes != &baseline.canonical[part.clone()] {
@@ -242,8 +242,9 @@ fn copy_changed(
         // producers were subtracted before this, including partial words.
         append_upload(uploads, range.start as u64, bytes);
         baseline.canonical[part.clone()].copy_from_slice(bytes);
-        baseline.gpu[part].copy_from_slice(bytes);
+        baseline.gpu.write(part, bytes)?;
     }
+    Ok(())
 }
 
 fn append_upload(uploads: &mut Vec<vk::BufferUpload>, offset: u64, bytes: &[u8]) {

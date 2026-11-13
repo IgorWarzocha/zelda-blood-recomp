@@ -130,7 +130,7 @@ impl Shadow {
                 &baseline.gpu[lo - page..hi - page],
                 gpu,
             )?;
-            baseline.gpu[lo - page..hi - page].copy_from_slice(gpu);
+            baseline.gpu.write(lo - page..hi - page, gpu)?;
             if let Some(proof) = applied.proof {
                 baseline.ownership_proof = Some(proof);
             }

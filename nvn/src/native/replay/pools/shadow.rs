@@ -1,5 +1,6 @@
 //! Separate coherent GPU storage, canonical ownership, and CPU publication.
 //! Imported canonical host buffers bypass shadow byte storage only.
+mod baseline;
 mod batch;
 mod completion;
 mod inputs;
@@ -13,6 +14,7 @@ use crate::native::{
     ReplayEpoch,
     virtual_pool::{BackingLease, Span},
 };
+use baseline::GpuBaseline;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
@@ -58,7 +60,7 @@ struct State {
 
 struct Baseline {
     canonical: Vec<u8>,
-    gpu: Vec<u8>,
+    gpu: GpuBaseline,
     proof: Option<::memory::CpuWriteStamp>,
     // Frozen across queued writers. A later input scan must not acknowledge
     // CPU same-value/ABA stores made while this page is GPU-owned.
