@@ -73,6 +73,7 @@ impl GameRenderer {
         self.submissions.progress_values().1
     }
 
+    /// Fresh or physically retired-and-reset; never reset an acquired live body.
     pub(super) fn acquire_command_buffer(&mut self) -> Result<vk::CommandBuffer, Error> {
         let command = if let Some(command) = self.submissions.free_commands.pop() {
             command
@@ -100,7 +101,7 @@ impl GameRenderer {
             || self.submissions.free_commands.contains(&command)
         {
             eprintln!(
-                "vk: command buffer ownership collision before reset: command={command:?} recording={:?} submitted_slots={} free_slots={}",
+                "vk: command buffer ownership collision before recording: command={command:?} recording={:?} submitted_slots={} free_slots={}",
                 self.submissions
                     .recording
                     .as_ref()
@@ -164,16 +165,11 @@ impl GameRenderer {
             readbacks: Default::default(),
         });
         let result = unsafe {
-            self.logical
-                .device
-                .reset_command_buffer(command, vk::CommandBufferResetFlags::empty())
-                .and_then(|_| {
-                    self.logical.device.begin_command_buffer(
-                        command,
-                        &vk::CommandBufferBeginInfo::default()
-                            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-                    )
-                })
+            self.logical.device.begin_command_buffer(
+                command,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )
         };
         if result.is_err() {
             self.lifetime.faulted.store(true, Ordering::Release);

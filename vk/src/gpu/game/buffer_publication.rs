@@ -95,14 +95,11 @@ impl GameRenderer {
             unsafe {
                 self.logical
                     .device
-                    .reset_command_buffer(command, vk::CommandBufferResetFlags::empty())
-                    .and_then(|_| {
-                        self.logical.device.begin_command_buffer(
-                            command,
-                            &vk::CommandBufferBeginInfo::default()
-                                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-                        )
-                    })
+                    .begin_command_buffer(
+                        command,
+                        &vk::CommandBufferBeginInfo::default()
+                            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                    )
                     .map_err(|_| Error::Submit)?;
             }
             super::graphics::command::memory_barrier(&self.logical.device, command);

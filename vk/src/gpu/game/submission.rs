@@ -1,4 +1,5 @@
 //! Queue submission and hardware completion are deliberately separate states.
+mod retirement;
 use super::super::{fence::Timeline, instance::Loaded, logical::Logical};
 use super::GameRenderer;
 use crate::Error;
@@ -426,68 +427,6 @@ impl GameRenderer {
         Submitted {
             owner: self.lifetime.owner,
             value,
-        }
-    }
-
-    fn retire_submissions(&mut self, value: u64) -> Result<(), Error> {
-        while self
-            .submissions
-            .slots
-            .front()
-            .is_some_and(|slot| slot.value <= value)
-        {
-            // Capture each raw result once before recycling its Vulkan pool.
-            // Exported completion actions retain the cache, not a reused slot.
-            for query in &self.submissions.slots.front().unwrap().queries {
-                match query.recycle()? {
-                    Some(super::counter::query::Pools::Segment(pools)) => {
-                        self.submissions.free_queries.push(pools)
-                    }
-                    Some(super::counter::query::Pools::Timestamp(pool)) => {
-                        self.submissions.free_timestamps.push(pool)
-                    }
-                    None => {}
-                }
-            }
-            let slot = self.submissions.slots.pop_front().unwrap();
-            self.submissions.free_commands.push(slot.command);
-        }
-        self.submissions.completed = value.min(self.submissions.accepted);
-        super::super::buffer::address_ledger::completed(
-            self.lifetime.owner,
-            self.submissions.completed,
-        );
-        while self
-            .submissions
-            .releases
-            .front()
-            .is_some_and(|(value, _)| *value <= self.submissions.completed)
-        {
-            let (_, release) = self.submissions.releases.pop_front().unwrap();
-            release(&self.logical.device);
-        }
-        Ok(())
-    }
-
-    pub(super) fn destroy_submissions(&mut self) {
-        for queries in &mut self.submissions.free_queries {
-            queries.destroy(&self.logical.device);
-        }
-        if let Some(batch) = self.submissions.recording.take() {
-            for page in batch.upload_pages {
-                self.lifetime
-                    .recycle_buffer(super::buffer_pool::Kind::Upload, page.buffer);
-            }
-            for release in batch.releases {
-                release(&self.logical.device);
-            }
-        }
-        self.submissions.slots.clear();
-        for pool in self.submissions.free_timestamps.drain(..) {
-            unsafe { self.logical.device.destroy_query_pool(pool, None) };
-        }
-        for (_, release) in self.submissions.releases.drain(..) {
-            release(&self.logical.device);
         }
     }
 }

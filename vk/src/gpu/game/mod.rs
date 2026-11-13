@@ -460,15 +460,16 @@ impl Drop for GameRenderer {
         if unsafe { self.logical.device.device_wait_idle() }.is_err() {
             // In particular, imported host pages cannot be unpinned on a
             // failed idle. Leak their owning resources rather than free DMA.
-            std::mem::forget(std::mem::take(&mut self.buffers));
-            std::mem::forget(std::mem::take(&mut self.buffer_publications));
-            std::mem::forget(std::mem::take(&mut self.submissions));
+            self.retain_failed_teardown();
             return;
         }
         self.lifetime
             .idle_proven
             .store(true, std::sync::atomic::Ordering::Release);
-        self.destroy_submissions();
+        if self.destroy_submissions().is_err() {
+            self.retain_failed_teardown();
+            return;
+        }
         self.frame_timing.destroy(&self.logical.device);
         self.counters.destroy(&self.logical.device);
         self.graphics.destroy(&self.logical.device);
