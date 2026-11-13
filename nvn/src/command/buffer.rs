@@ -21,7 +21,11 @@ pub struct CommandBuffer {
     pub(super) buffer_open: bool,
     pub(super) records: Vec<Body>,
     pub(super) buffer_bytes: u64,
+    /// Command memory used in the current pool. Replaced pools restart this.
     pub(super) hw_used: u64,
+    /// Guest hardware command memory for the open recording. Pool replacement
+    /// does not clear it, and it is not the host record length.
+    pub(super) hw_recorded: u64,
     pub(super) command_size: u64,
     pub(super) control: Option<GuestAddr>,
     pub(super) control_size: u64,
@@ -51,6 +55,7 @@ impl CommandBuffer {
             records: Vec::new(),
             buffer_bytes: 0,
             hw_used: 0,
+            hw_recorded: 0,
             command_size: 0,
             control: None,
             control_size: 0,
@@ -113,9 +118,8 @@ impl CommandBuffer {
         self.records.clear();
         self.texture_leases = Default::default();
         self.buffer_bytes = 0;
-        let begin = encoded_len(&Body::Begin);
-        self.push_record(Body::Begin, None);
-        self.hw_used -= begin;
+        self.hw_recorded = 0;
+        self.push_record(Body::Begin, Some(0));
         self.capture_recording_mode();
         if self.command_size == 0 {
             self.memory_event(MemoryKind::Command, MIN_COMMAND_MEMORY, &mut on_memory);
@@ -135,12 +139,16 @@ impl CommandBuffer {
         if self.control_size == 0 {
             self.memory_event(MemoryKind::Control, MIN_CONTROL_MEMORY, &mut on_memory);
         }
-        let end = encoded_len(&Body::End);
-        self.push_record(Body::End, None);
-        self.hw_used -= end;
+        self.push_record(Body::End, Some(0));
         self.recording = false;
         let (lo, hi) = self.control_span();
-        let handle = recordings.publish_copy(lo, hi, self.records.clone(), self.buffer_bytes)?;
+        let handle = recordings.publish_copy(
+            lo,
+            hi,
+            self.records.clone(),
+            self.buffer_bytes,
+            self.hw_recorded,
+        )?;
         self.control_used = self.control_used.wrapping_add(CONTROL_PER_RECORDING);
         Ok(handle)
     }
@@ -188,11 +196,7 @@ impl CommandBuffer {
             .extend_records(&self.texture_owners, std::slice::from_ref(&body));
         self.records.push(body);
         self.buffer_bytes += size;
-        self.hw_used += size;
+        self.charge_hardware(hardware.unwrap_or(size));
         self.buffer_open = true;
-        if let Some(hardware) = hardware {
-            self.hw_used -= size;
-            self.hw_used += hardware;
-        }
     }
 }

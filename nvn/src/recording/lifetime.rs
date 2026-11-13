@@ -90,6 +90,7 @@ impl Inner {
                 block,
                 records,
                 bytes,
+                hw_bytes: 0,
                 used_at,
                 deferred,
                 live: false,

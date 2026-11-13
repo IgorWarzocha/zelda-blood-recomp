@@ -126,11 +126,13 @@ impl Runtime {
                     .chunks_exact(8)
                     .map(|b| crate::CommandHandle::new(u64::from_le_bytes(b.try_into().unwrap())))
                     .collect();
-                self.commands
-                    .get_mut(&address)
-                    .unwrap()
-                    .call_commands(&self.recordings, &handles)
-                    .map_err(Error::Recording)?;
+                let command = self.commands.get_mut(&address).unwrap();
+                let recorded = if name == "nvnCommandBufferCallCommands" {
+                    command.call_commands(&self.recordings, &handles)
+                } else {
+                    command.copy_commands(&self.recordings, &handles)
+                };
+                recorded.map_err(Error::Recording)?;
             }
             _ => return Err(Error::Unsupported(name.into())),
         }
