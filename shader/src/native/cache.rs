@@ -1,12 +1,16 @@
 //! Preparation lends artifacts to its bounded pipeline instead of pinning the
 //! entire archive. Live compilation keeps its ordinary strong memoization.
 use super::{
-    ArchiveProgress, Artifact, CompileFailure, Source, Specialization, artifact_store, optimizer,
+    artifact_store, optimizer, ArchiveProgress, Artifact, CompileFailure, Source, Specialization,
+    Stage,
 };
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{Arc, Weak},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc, Weak,
+    },
 };
 
 #[derive(Default)]
@@ -21,6 +25,46 @@ pub struct Compiler {
 enum Entry {
     Live(Arc<Artifact>),
     Lent(Weak<Artifact>),
+}
+
+struct ColdCompilation {
+    job: u64,
+    started: std::time::Instant,
+    success: bool,
+}
+
+impl ColdCompilation {
+    fn begin(source: &Source, key: &[u8; 32], stage: Stage) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let sequence = NEXT
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                value.checked_add(1)
+            })
+            .expect("native compiler job identity exhausted");
+        let receipt = Self {
+            job: (u64::from(std::process::id()) << 32) | u64::from(sequence),
+            started: std::time::Instant::now(),
+            success: false,
+        };
+        eprintln!(
+            "native.artifact_compile begin job={} source={} key={} stage={stage:?}",
+            receipt.job,
+            crate::identity::hex_encode(&source.identity()),
+            crate::identity::hex_encode(key),
+        );
+        receipt
+    }
+}
+
+impl Drop for ColdCompilation {
+    fn drop(&mut self) {
+        eprintln!(
+            "native.artifact_compile end job={} success={} elapsed_ms={}",
+            self.job,
+            self.success,
+            self.started.elapsed().as_millis()
+        );
+    }
 }
 
 impl Entry {
@@ -118,6 +162,7 @@ impl Compiler {
             }
         }
         let started = std::time::Instant::now();
+        let mut receipt = ColdCompilation::begin(source, &normal_key, source.info()?.stage);
         let (artifact, large_cfg) = super::emit(source, specialization, optimize)?;
         let key = if large_cfg { large_key } else { normal_key };
         let artifact = Arc::new(artifact);
@@ -133,6 +178,7 @@ impl Compiler {
             }
         }
         self.artifacts.insert(key, Arc::clone(&artifact));
+        receipt.success = true;
         Ok(artifact)
     }
 }
