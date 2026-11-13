@@ -3,15 +3,6 @@ use super::*;
 use crate::instruction::Word;
 
 impl Gen {
-    fn native_global_add_pair(&mut self, a: [u32; 2], b: [u32; 2]) -> [u32; 2] {
-        let sum = self.module.with_id(149, self.pair_ty, &[a[0], b[0]]);
-        let low = self.module.with_id(81, self.uint_ty, &[sum, 0]);
-        let carry = self.module.with_id(81, self.uint_ty, &[sum, 1]);
-        let high = self.module.with_id(128, self.uint_ty, &[a[1], b[1]]);
-        let high = self.module.with_id(128, self.uint_ty, &[high, carry]);
-        [low, high]
-    }
-
     fn native_global_address(&mut self, word: Word, store: bool) -> Result<u32, Error> {
         let uniform = matches!(word.opcode(), 0x981 | 0x986);
         let descriptor = uniform && word.bits(76, 1) != 0;
@@ -42,19 +33,11 @@ impl Gen {
             let sum = self.module.with_id(128, self.uint_ty, &[sum, offset]);
             Ok(self.native_widen(sum))
         } else {
-            // Keep the guest's low-word carry explicit across both additions;
-            // only the completed address crosses into the native 64-bit ABI.
-            let address = if ur == 63 {
-                [low, high]
-            } else {
-                self.native_global_add_pair([low, high], [ur_low, ur_high])
-            };
-            let offset_low = self.uconst(offset as u32);
-            let offset_high = self.uconst((offset >> 31) as u32);
-            let [low, high] = self.native_global_add_pair(address, [offset_low, offset_high]);
-            let pair = self.module.with_id(80, self.vec2u, &[low, high]);
-            let ty = self.native.as_ref().unwrap().uint64;
-            Ok(self.bitcast(ty, pair))
+            let reg = self.native_pair(low, high);
+            let ur = self.native_pair(ur_low, ur_high);
+            let address = self.native_add(reg, ur);
+            let offset = self.native_u64(offset as i64 as u64);
+            Ok(self.native_add(address, offset))
         }
     }
 

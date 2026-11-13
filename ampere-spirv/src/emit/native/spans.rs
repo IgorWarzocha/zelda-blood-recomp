@@ -41,8 +41,6 @@ impl Gen {
     pub(super) fn native_generic_span(&mut self, guest: u32, bytes: u32, access: u32) -> u32 {
         if self.native.as_ref().unwrap().outlined_spans.is_some() {
             self.native_outlined_span(guest, bytes, access)
-        } else if self.native.as_ref().unwrap().span_cache.is_some() {
-            self.native_cached_span(guest, bytes, access)
         } else {
             self.native_search_span(guest, bytes, access)
         }
@@ -116,7 +114,6 @@ impl Gen {
         let eight = self.native_u64(8);
         let physical_address = self.native_add(span, eight);
         let physical = self.native_read64(physical_address);
-        self.native_span_cache_fill(base, physical, size, flags);
         let physical = self.native_add(physical, delta);
         let physical = self.module.with_id(169, ty, &[valid, physical, zero64]);
         self.store(result_var, physical);

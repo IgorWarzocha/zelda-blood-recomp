@@ -4,7 +4,6 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Strategy {
     Inline,
-    Cached,
     Outlined,
 }
 
@@ -32,11 +31,10 @@ pub(super) fn select(guest: &Guest) -> Strategy {
             _ => 0,
         })
         .sum();
-    // Keep the existing inline CFG budget, but charge each emitted search,
-    // not each guest instruction. Cache and helper state are exclusive.
+    // Repeated searches share their loop and invocation-local cache in a
+    // helper, keeping directory-search SSA out of the guest dispatch loop.
     match lookups {
         0..48 => Strategy::Inline,
-        48..=256 => Strategy::Cached,
         _ => Strategy::Outlined,
     }
 }

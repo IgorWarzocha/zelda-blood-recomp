@@ -21,7 +21,6 @@ mod outlined_spans;
 mod packed_half;
 pub(super) mod root_hints;
 mod root_snapshot;
-mod span_cache;
 mod span_policy;
 mod spans;
 mod stages;
@@ -52,7 +51,6 @@ pub(super) struct State {
     pub hi: u32,
     pub resolved: u32,
     pub cb_result: u32,
-    span_cache: Option<span_cache::Cache>,
     outlined_spans: Option<outlined_spans::Lookup>,
     pub stage: usize,
     pub site: u32,
@@ -189,8 +187,6 @@ impl State {
             hi: 0,
             resolved: 0,
             cb_result: 0,
-            span_cache: (span_strategy == span_policy::Strategy::Cached)
-                .then(span_cache::Cache::default),
             outlined_spans: (span_strategy == span_policy::Strategy::Outlined)
                 .then(|| outlined_spans::declare(module, uint, uint64)),
             stage: guest.stage.native_index(),
@@ -256,9 +252,6 @@ impl State {
         self.cb_result = module.fn_var(p32);
         self.cas_seen = module.fn_var(p32);
         self.cas_seen64 = module.fn_var(p64);
-        if let Some(cache) = &mut self.span_cache {
-            cache.function_variables(module, p32, p64);
-        }
         if let Some(lookup) = &mut self.outlined_spans {
             lookup.function_variables(module);
         }
@@ -335,7 +328,6 @@ impl Gen {
         self.native.as_mut().unwrap().root = root;
         self.native_root_snapshot_open();
         self.native_root_hints_open();
-        self.native_span_cache_open();
         self.native_outlined_cache_open();
     }
 
