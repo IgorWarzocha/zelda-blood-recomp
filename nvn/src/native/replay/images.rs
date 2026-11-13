@@ -209,6 +209,7 @@ impl Executor {
                             element: u32::from(element),
                             view: None,
                             sampler,
+                            storage_write: None,
                         });
                         static REPORTED: std::sync::Once = std::sync::Once::new();
                         REPORTED.call_once(|| eprintln!("nvn: explicit zero sampled-texture handles use native Vulkan null descriptors; nonzero unregistered handles remain errors"));
@@ -240,6 +241,7 @@ impl Executor {
                         element: u32::from(element),
                         view: Some(view),
                         sampler,
+                        storage_write: None,
                     });
                 }
             }

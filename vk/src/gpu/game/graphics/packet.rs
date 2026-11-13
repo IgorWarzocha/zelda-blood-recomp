@@ -226,6 +226,18 @@ pub struct ImageBinding {
     /// None is an explicit native null image, not a missing registered ID.
     pub view: Option<u64>,
     pub sampler: Option<u64>,
+    /// Source-proven permission for this entry. None conservatively treats
+    /// storage descriptors as writers. Callers must union every admitting use,
+    /// including opaque candidates and unresolved texel-buffer global access.
+    pub storage_write: Option<bool>,
+}
+impl ImageBinding {
+    pub(in crate::gpu::game) fn writes_storage(&self, kind: vk::DescriptorType) -> bool {
+        matches!(
+            kind,
+            vk::DescriptorType::STORAGE_IMAGE | vk::DescriptorType::STORAGE_TEXEL_BUFFER
+        ) && self.storage_write.unwrap_or(true)
+    }
 }
 pub struct VertexBuffer {
     pub binding: u32,

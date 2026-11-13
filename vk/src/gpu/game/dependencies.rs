@@ -292,14 +292,14 @@ impl GameRenderer {
                         offset,
                         size,
                         shader_stages(decl.stages),
-                        decl.kind == vk::DescriptorType::STORAGE_TEXEL_BUFFER,
+                        binding.writes_storage(decl.kind),
                     ));
                     continue;
                 }
                 accesses.push(self.image_access(
                     view,
                     shader_stages(decl.stages),
-                    decl.kind == vk::DescriptorType::STORAGE_IMAGE,
+                    binding.writes_storage(decl.kind),
                 ));
             }
         }

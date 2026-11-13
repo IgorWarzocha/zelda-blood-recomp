@@ -56,6 +56,18 @@ impl Executor {
         self.resolve_texture_view(runtime, attached, storage, false)
     }
 
+    /// Storage selects the view type. Only source-proven writers acquire CPU
+    /// reservations, guards and a canonical conflict baseline.
+    pub(super) fn native_texture_view(
+        &mut self,
+        runtime: &Runtime,
+        attached: AttachedTexture,
+        storage: bool,
+        write: bool,
+    ) -> Result<(u64, v::Format, v::Extent3D), Error> {
+        self.resolve_texture_view_inner(runtime, attached, storage, false, false, write)
+    }
+
     pub(super) fn resolve_texture_view(
         &mut self,
         runtime: &Runtime,
@@ -63,7 +75,14 @@ impl Executor {
         storage: bool,
         attachment: bool,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
-        self.resolve_texture_view_inner(runtime, attached, storage, attachment, false)
+        self.resolve_texture_view_inner(
+            runtime,
+            attached,
+            storage,
+            attachment,
+            false,
+            storage || attachment,
+        )
     }
 
     pub(in crate::native::replay) fn clear_texture_view(
@@ -71,7 +90,7 @@ impl Executor {
         runtime: &Runtime,
         attached: AttachedTexture,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
-        self.resolve_texture_view_inner(runtime, attached, false, true, true)
+        self.resolve_texture_view_inner(runtime, attached, false, true, true, true)
     }
 
     fn resolve_texture_view_inner(
@@ -81,6 +100,7 @@ impl Executor {
         storage: bool,
         attachment: bool,
         overwrite: bool,
+        write: bool,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
         let guest_serial = attached.serial.value();
         if !overwrite
@@ -96,8 +116,9 @@ impl Executor {
         // resources and native image transfers. Never extend this scope over
         // the draw/copy/clear itself or its post-operation writeback hooks.
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
-        let result =
-            self.resolve_texture_view_prepared(runtime, attached, storage, attachment, overwrite);
+        let result = self.resolve_texture_view_prepared(
+            runtime, attached, storage, attachment, overwrite, write,
+        );
         self.preparing_image_consumer = previous;
         result
     }
@@ -109,6 +130,7 @@ impl Executor {
         storage: bool,
         attachment: bool,
         overwrite: bool,
+        write: bool,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
         let mut timing = super::phase_profile::Span::begin("texture-view", "description");
         let serial = attached.serial.value();
@@ -137,7 +159,7 @@ impl Executor {
             info.format
         };
         let geometry = layout::layout(&desc).map_err(texture_error)?;
-        if storage || attachment {
+        if write {
             for span in runtime.gpu_spans(texture.storage, geometry.size)? {
                 runtime.arm_native_gpu_span(span)?;
             }
@@ -193,13 +215,11 @@ impl Executor {
             usage |= v::ImageUsageFlags::COLOR_ATTACHMENT;
         }
         timing.advance("source-reuse-validation");
-        let reuse = !storage
-            && !attachment
-            && !overwrite
-            && self.reuse_sampled_source(runtime, serial, geometry.size)?;
+        let reuse =
+            !write && !overwrite && self.reuse_sampled_source(runtime, serial, geometry.size)?;
         if !reuse {
             let baseline_needed = !overwrite
-                && (storage || attachment)
+                && write
                 && self
                     .textures
                     .get(&serial)
@@ -279,8 +299,7 @@ impl Executor {
                     source.proof.as_ref().and_then(source::Proof::traffic_key),
                 )?;
             }
-            if !overwrite && (storage || attachment) && self.textures[&serial].canonical_bytes == 0
-            {
+            if !overwrite && write && self.textures[&serial].canonical_bytes == 0 {
                 let bytes = self
                     .capture_texture_source(
                         runtime,
@@ -331,7 +350,7 @@ impl Executor {
                 }
             }
             timing.advance("stage-residency");
-            if !overwrite && (storage || attachment) {
+            if !overwrite && write {
                 self.stage_texture_residency(runtime, serial, geometry.size)?;
             }
         }
