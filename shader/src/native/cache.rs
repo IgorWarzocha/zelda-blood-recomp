@@ -1,16 +1,16 @@
-//! Preparation lends artifacts to its bounded pipeline instead of pinning the
-//! entire archive. Live compilation keeps its ordinary strong memoization.
+//! Bounded compiler retention, with weak reuse of artifacts owned by consumers.
 use super::{
-    artifact_store, optimizer, ArchiveProgress, Artifact, CompileFailure, Source, Specialization,
-    Stage,
+    ArchiveProgress, Artifact, CompileFailure, Source, Specialization, Stage, artifact_store,
+    optimizer,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     io::Write,
+    mem::size_of,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU32, Ordering},
         Arc, Weak,
+        atomic::{AtomicU32, Ordering},
     },
 };
 
@@ -23,9 +23,14 @@ pub struct Compiler {
     pub(super) archive_progress: ArchiveProgress,
 }
 
-enum Entry {
-    Live(Arc<Artifact>),
-    Lent(Weak<Artifact>),
+const MAX_RETAINED: usize = 256;
+const MAX_RETAINED_BYTES: usize = 256 * 1024 * 1024;
+
+struct Entry {
+    artifact: Weak<Artifact>,
+    retained: Option<Arc<Artifact>>,
+    bytes: usize,
+    referenced: bool,
 }
 
 struct ColdCompilation {
@@ -74,17 +79,12 @@ fn publish_compilation(line: String) {
     let _ = std::io::stderr().lock().write_all(line.as_bytes());
 }
 
-impl Entry {
-    fn get(&self) -> Option<Arc<Artifact>> {
-        match self {
-            Self::Live(artifact) => Some(Arc::clone(artifact)),
-            Self::Lent(artifact) => artifact.upgrade(),
-        }
-    }
-}
-
 pub(super) struct Artifacts {
     entries: HashMap<[u8; 32], Entry>,
+    order: VecDeque<[u8; 32]>,
+    retained_bytes: usize,
+    inserted_since_prune: usize,
+    evicted: u64,
     transient: bool,
 }
 
@@ -92,6 +92,10 @@ impl Default for Artifacts {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
+            order: VecDeque::new(),
+            retained_bytes: 0,
+            inserted_since_prune: 0,
+            evicted: 0,
             transient: false,
         }
     }
@@ -109,26 +113,134 @@ impl Artifacts {
         self.transient
     }
 
-    pub fn get(&self, key: &[u8; 32]) -> Option<Arc<Artifact>> {
-        self.entries.get(key)?.get()
+    pub fn get(&mut self, key: &[u8; 32]) -> Option<Arc<Artifact>> {
+        let artifact = self.entries.get(key)?.artifact.upgrade();
+        if let Some(artifact) = &artifact {
+            self.retain(*key, artifact);
+        } else {
+            self.entries.remove(key);
+        }
+        artifact
     }
 
     pub fn insert(&mut self, key: [u8; 32], artifact: Arc<Artifact>) {
-        let entry = if self.transient {
-            Entry::Lent(Arc::downgrade(&artifact))
-        } else {
-            Entry::Live(artifact)
-        };
-        self.entries.insert(key, entry);
+        self.prune();
+        if let Some(old) = self.entries.remove(&key)
+            && old.retained.is_some()
+        {
+            self.retained_bytes -= old.bytes;
+            self.order.retain(|old| *old != key);
+        }
+        self.entries.insert(
+            key,
+            Entry {
+                artifact: Arc::downgrade(&artifact),
+                retained: None,
+                bytes: artifact_bytes(&artifact),
+                referenced: false,
+            },
+        );
+        self.retain(key, &artifact);
     }
 
     pub fn extend(&mut self, worker: Self) {
-        for (key, entry) in worker.entries {
-            if let Some(artifact) = entry.get() {
-                self.insert(key, artifact);
+        for (key, mut entry) in worker.entries {
+            // Handoff never promotes a worker's temporary consumer into a
+            // permanent owner. The first actual live use may retain it.
+            drop(entry.retained.take());
+            if entry.artifact.strong_count() == 0
+                || self
+                    .entries
+                    .get(&key)
+                    .is_some_and(|old| old.artifact.strong_count() != 0)
+            {
+                continue;
             }
+            self.prune();
+            entry.referenced = false;
+            self.entries.insert(key, entry);
         }
     }
+
+    fn prune(&mut self) {
+        self.inserted_since_prune += 1;
+        if self.inserted_since_prune >= MAX_RETAINED {
+            self.entries
+                .retain(|_, entry| entry.artifact.strong_count() != 0);
+            self.inserted_since_prune = 0;
+        }
+    }
+
+    fn retain(&mut self, key: [u8; 32], artifact: &Arc<Artifact>) {
+        if self.transient {
+            return;
+        }
+        let entry = self.entries.get_mut(&key).expect("indexed artifact");
+        if entry.retained.is_some() {
+            // Second-chance replacement makes a hot hit O(1), without a
+            // recency-list search or allocating another queue entry.
+            entry.referenced = true;
+            return;
+        }
+        if entry.bytes > MAX_RETAINED_BYTES {
+            return;
+        }
+        entry.retained = Some(Arc::clone(artifact));
+        entry.referenced = true;
+        self.retained_bytes += entry.bytes;
+        self.order.push_back(key);
+        let mut report = false;
+        while self.order.len() > MAX_RETAINED || self.retained_bytes > MAX_RETAINED_BYTES {
+            let key = self.order.pop_front().expect("retained artifact order");
+            let entry = self.entries.get_mut(&key).expect("retained artifact index");
+            if entry.referenced {
+                entry.referenced = false;
+                self.order.push_back(key);
+                continue;
+            }
+            // Real products and queued consumers keep their own Arc, including
+            // pointer identities. Eviction removes only this compiler's owner.
+            drop(entry.retained.take());
+            self.retained_bytes -= entry.bytes;
+            self.evicted += 1;
+            report |= self.evicted.is_power_of_two();
+        }
+        if report {
+            eprintln!(
+                "native.artifact_cache retained={} retained_bytes={} indexed={} evicted={}; budget is compiler ownership, external product/queue owners remain live",
+                self.order.len(),
+                self.retained_bytes,
+                self.entries.len(),
+                self.evicted,
+            );
+        }
+    }
+}
+
+fn artifact_bytes(artifact: &Artifact) -> usize {
+    fn vector<T>(items: &Vec<T>) -> usize {
+        items.capacity().saturating_mul(size_of::<T>())
+    }
+    let interface = &artifact.interface;
+    let mut bytes = size_of::<Artifact>() + 2 * size_of::<usize>();
+    for size in [
+        vector(&artifact.spirv),
+        vector(&interface.constants),
+        vector(&interface.images),
+        vector(&interface.samplers),
+        vector(&interface.image_uses),
+        vector(&interface.inputs),
+        vector(&interface.outputs),
+    ] {
+        bytes = bytes.saturating_add(size);
+    }
+    for image in &interface.images {
+        bytes = bytes.saturating_add(vector(&image.instructions));
+    }
+    for sampler in &interface.samplers {
+        bytes = bytes.saturating_add(vector(&sampler.address_modes));
+    }
+    bytes
 }
 
 impl Compiler {
