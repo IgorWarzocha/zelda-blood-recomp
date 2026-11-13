@@ -12,8 +12,9 @@ pub fn stream_native_cpu(
     let digests = archive_digests(root)?;
     let recipes = native_shader::recipes::Recipes::open(root)?.take_pending();
     let work = work_identity(root, &digests, &recipes)?;
+    let optimize = u8::from(n::optimization_enabled().map_err(|e| failure(e.to_string()))?);
     let header = format!(
-        "\"version\":1,\"compiler\":{},\"work\":{},\"sources\":{},\"recipes\":{}",
+        "\"version\":1,\"compiler\":{},\"work\":{},\"optimize\":{optimize},\"sources\":{},\"recipes\":{}",
         string(n::compiler_identity()),
         string(&work),
         digests.len(),
@@ -61,6 +62,7 @@ pub fn stream_native_cpu(
                     )
                 }
                 sources::Event::Typed { index, source } => {
+                    check_input(index, &source, &digests, &recipes)?;
                     let source = n::Source::load_original(root, &source).map_err(failure)?;
                     let files = lookup
                         .prepared_eligibility_files(&source)
@@ -70,7 +72,12 @@ pub fn stream_native_cpu(
                     }
                     (index, "typed", None, None, files)
                 }
-                sources::Event::Unavailable { index, detail, .. } => {
+                sources::Event::Unavailable {
+                    index,
+                    source,
+                    detail,
+                } => {
+                    check_input(index, &source, &digests, &recipes)?;
                     (index, "unavailable", None, Some(detail), Vec::new())
                 }
                 sources::Event::Progress(_) => return Ok(()),
@@ -88,7 +95,13 @@ pub fn stream_native_cpu(
             );
             let journal = root
                 .join("native-preparation-outcomes")
-                .join(&work)
+                .join(n::compiler_identity())
+                .join(format!(
+                    "{work}-{optimize}-{}-{}-{}",
+                    target.compute_subgroup_size,
+                    u8::from(target.dynamic_texture_offsets),
+                    u8::from(target.cooperative_matrix)
+                ))
                 .join(format!("{index}.json"));
             n::publish_preparation_record(&journal, json.as_bytes()).map_err(failure)?;
             write(receipts, &json)?;
@@ -158,6 +171,28 @@ fn inventory(root: &Path, receipts: &mut dyn Write) -> Result<(), Error> {
         }
     }
     flush(&mut batch, receipts)
+}
+
+fn check_input(
+    index: usize,
+    source: &[u8; 32],
+    digests: &[[u8; 32]],
+    recipes: &[native_shader::recipes::Recipe],
+) -> Result<(), Error> {
+    let expected = recipes
+        .get(index)
+        .map(|recipe| &recipe.identity)
+        .or_else(|| {
+            index
+                .checked_sub(recipes.len())
+                .and_then(|i| digests.get(i))
+        });
+    if expected != Some(source) {
+        return Err(failure(
+            "CPU outcome input identity differs from its work index",
+        ));
+    }
+    Ok(())
 }
 
 fn add(
