@@ -156,14 +156,15 @@ impl Executor {
                     Error::Unsupported(format!("native request persistence: {error}"))
                         .context(format!("original native source={identity:02x?}"))
                 })?;
-            if self
-                .native_compiler
-                .load_prepared(source, &specialization)
-                .map_err(|error| {
-                    Error::Unsupported(format!("native prepared artifact: {error}"))
-                        .context(format!("original native source={identity:02x?}"))
-                })?
-                .is_none()
+            if super::world_preparation::live_compilation_is_local()
+                && self
+                    .native_compiler
+                    .load_prepared(source, &specialization)
+                    .map_err(|error| {
+                        Error::Unsupported(format!("native prepared artifact: {error}"))
+                            .context(format!("original native source={identity:02x?}"))
+                    })?
+                    .is_none()
             {
                 self.reclaim_cold_headroom(
                     runtime,
