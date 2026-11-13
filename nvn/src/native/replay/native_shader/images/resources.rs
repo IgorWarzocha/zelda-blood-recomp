@@ -93,12 +93,13 @@ impl Executor {
                 .zip(&plan.entries)
                 .filter(|(spec, _)| spec.shape != n::ImageShape::Buffer)
                 .flat_map(|(_, entries)| entries.iter())
-                .filter_map(|(_, attached)| attached.map(|attached| attached.serial.value())),
+                .filter_map(|entry| entry.attached.map(|attached| attached.serial.value())),
         )?;
         for (spec, entries) in plan.specializations.iter().zip(&plan.entries) {
             let storage = spec.kind == n::ImageKind::Storage;
             let texel = spec.shape == n::ImageShape::Buffer;
-            for (element, &(handle, attached)) in entries.iter().enumerate() {
+            for (element, entry) in entries.iter().enumerate() {
+                let (handle, attached) = (entry.handle, entry.attached);
                 let resource_error = |error: Error| {
                     error.context(format!(
                     "native typed image candidate stage={stage:?} binding={} element={element} handle={handle:#x} texture={attached:?} kind={:?} shape={:?} storage={storage}",
@@ -112,6 +113,7 @@ impl Executor {
                                 runtime,
                                 attached,
                                 spec,
+                                entry.access,
                                 stage,
                                 uses,
                                 buffer_writes,
@@ -122,7 +124,7 @@ impl Executor {
                             .map_err(resource_error)?,
                         )
                     } else {
-                        if storage && spec.access & n::ACCESS_WRITE != 0 {
+                        if storage && entry.access & n::ACCESS_WRITE != 0 {
                             runtime.pending_texture_write(attached.serial.value())?;
                             self.bindless_image_write(runtime, attached)?;
                             written.push(attached);
@@ -181,6 +183,7 @@ impl Executor {
         runtime: &Runtime,
         attached: AttachedTexture,
         spec: &n::ImageBinding,
+        entry_access: u32,
         stage: n::Stage,
         uses: &mut Vec<vk::NativeBufferUse>,
         written: &mut Vec<(u64, u64, u64)>,
@@ -216,7 +219,7 @@ impl Executor {
             },
             transients,
         )?;
-        let access = spec.access | global_access;
+        let access = entry_access | global_access;
         let write = access & n::ACCESS_WRITE != 0;
         let physical = self.native_use(binding, write, stage, uses)?;
         if global_access != 0 {

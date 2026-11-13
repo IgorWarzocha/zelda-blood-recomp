@@ -209,8 +209,8 @@ impl Executor {
     fn protect_image_plan(&mut self, plan: &Plan) {
         // Retain whole-stage protection on both hits and misses, before the
         // first view can perform residency/eviction or ownership transitions.
-        for (_, attached) in plan.entries.iter().flatten() {
-            if let Some(attached) = attached {
+        for entry in plan.entries.iter().flatten() {
+            if let Some(attached) = entry.attached {
                 self.protect_texture(attached.serial.value());
             }
         }
