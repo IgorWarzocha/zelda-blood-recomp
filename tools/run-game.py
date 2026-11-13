@@ -17,6 +17,7 @@ import time
 
 from run_reports import destination, publish
 from run_evidence import binary_identity, environment, finish, verification
+import run_capture
 from run_visual import VisualGate
 from diagnostics._amdgpu import Sampler as GpuTelemetry
 from run_gpu_dpm import Comparison as GpuDpmComparison
@@ -101,8 +102,7 @@ def main():
     parser.add_argument("--native-code", type=Path,
                         default=ROOT / "build/compiled-guest/oot-update.so",
                         help="compiled guest library passed to host; default: baseline oot-update.so")
-    parser.add_argument("--frame-trigger-on-video", action="store_true",
-                        help="create ZELDA_FRAME_DUMP_TRIGGER after actual nonblank picture delivery")
+    run_capture.arguments(parser)
     parser.add_argument("--report-to", action="append", type=destination, default=[],
                         metavar="SCOPE=TERMINAL", help="deliver one area-specific hc report after run exit (or build failure); repeat per owner")
     parser.add_argument("--checkpoint-to", type=destination, metavar="SCOPE=TERMINAL",
@@ -127,16 +127,6 @@ def main():
         parser.error("--gpu-telemetry-after must be finite and between 0 and 3600 seconds")
     if args.gpu_dpm_compare and not args.gpu_telemetry_pci:
         parser.error("--gpu-dpm-compare requires --gpu-telemetry-pci")
-    frame_trigger = None
-    if args.frame_trigger_on_video:
-        trigger = os.environ.get("ZELDA_FRAME_DUMP_TRIGGER")
-        if not trigger:
-            parser.error("--frame-trigger-on-video requires ZELDA_FRAME_DUMP_TRIGGER")
-        frame_trigger = Path(trigger)
-        if not frame_trigger.is_absolute():
-            frame_trigger = ROOT / frame_trigger
-        if frame_trigger.exists():
-            parser.error("frame trigger must be a fresh nonexistent path")
     seconds = args.seconds if args.seconds is not None else (60 if args.mode == "performance" else 180)
     if seconds < 1:
         parser.error("--seconds must be positive")
@@ -168,12 +158,21 @@ def main():
             parser.error(f"required tool unavailable: {tool}")
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     out = ROOT / "build/diagnostics" / (stamp + "-" + args.mode)
+    try:
+        capture = run_capture.prepare(args, os.environ, ROOT, out)
+    except ValueError as error:
+        parser.error(str(error))
+    frame_trigger = capture.trigger if capture and capture.on_video else None
     out.mkdir(parents=True)
     prune(out.parent)
     print(f"Run artifacts: {out}", flush=True)
-    gate = VisualGate(out, frame_trigger=frame_trigger)
+    if capture:
+        capture.announce()
+    gate = VisualGate(out, frame_trigger=frame_trigger,
+                      capture_path=str(capture.path) if capture else None)
     gate.checkpoint("runner-started", 0)
-    env = environment(os.environ, args.gpu_telemetry_after, bool(frame_trigger))
+    env = environment(capture.inherited(os.environ) if capture else os.environ,
+                      args.gpu_telemetry_after, capture is not None)
     manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build,
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
@@ -242,6 +241,7 @@ def main():
                     "info proc mappings"]
         command = ["gdb", "-q", "-batch", *sum((["-ex", c] for c in commands), []), command[0]]
     manifest.update(preparation_seconds=args.preparation_seconds,
+                    frame_capture=capture.metadata() if capture else None,
                     visual_gate=dict(movie_fade_seconds=gate.grace, blank_seconds=gate.blank_seconds,
                                      startup_wall_seconds=gate.startup_seconds,
                                      frame_trigger=str(frame_trigger) if frame_trigger else None),

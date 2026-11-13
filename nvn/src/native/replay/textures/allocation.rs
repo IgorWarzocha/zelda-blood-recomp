@@ -73,6 +73,7 @@ impl Executor {
                 serial,
                 Texture {
                     id,
+                    native_format: backend_format,
                     allocation_bytes,
                     canonical_bytes: 0,
                     used_at,

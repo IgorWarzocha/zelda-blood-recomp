@@ -1,6 +1,5 @@
 """Fail-fast visual evidence from the actual game window, excluding its HUD."""
 import json
-import os
 import re
 import time
 from pathlib import Path
@@ -28,7 +27,8 @@ def pixels(path):
 
 
 class VisualGate:
-    def __init__(self, out, grace=10.0, blank_seconds=5.0, frame_trigger=None):
+    def __init__(self, out, grace=10.0, blank_seconds=5.0, frame_trigger=None,
+                 capture_path=None):
         self.out = out
         self.grace = grace
         self.blank_seconds = blank_seconds
@@ -40,6 +40,7 @@ class VisualGate:
         self.startup_seconds = 60.0
         self.interactive_at = None
         self.frame_trigger = frame_trigger
+        self.capture_path = capture_path
         self.blank_since = None
         self.blank_kind = None
         self.last_sample = None
@@ -127,7 +128,7 @@ class VisualGate:
     def fail(self, elapsed, reason, **evidence):
         if self.failure is None:
             self.failure = dict(reason=reason, elapsed=elapsed, **evidence)
-            capture = os.environ.get("ZELDA_FRAME_DUMP_PATH")
+            capture = self.capture_path
             if capture:
                 path = Path(capture)
                 files = sorted(path.parent.glob(path.name + "*"))

@@ -20,7 +20,7 @@ impl Executor {
                 continue;
             }
             for (&serial, gpu) in &self.textures {
-                if let Some((key, _)) = gpu.views.iter().find(|(_, id)| **id == view_id) {
+                if let Some((key, _)) = gpu.views.iter().find(|(_, view)| view.id == view_id) {
                     if let Some(texture) = runtime.textures.get(&serial) {
                         let text_end = key.len().saturating_sub(8);
                         self.audit.line(format!("image-view view={view_id} serial={serial} gpu={} guest_storage={:#x} desc={:?} view_format_kind_level_count_layer_count_swizzle_storage={:?} aspect_usage_hex={}", gpu.id, texture.storage, texture.desc, String::from_utf8_lossy(&key[..text_end]), hex(&key[text_end..])));
