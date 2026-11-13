@@ -1,11 +1,9 @@
 """Frozen producer builds and exact selected game-input mirroring."""
 from pathlib import Path
 import re
-import shlex
 import subprocess
-import time
 
-from server_preparation_transport import atomic_text, publish_header, relative_path, safe_destination, remote_command
+from server_preparation_transport import atomic_text, relative_path, safe_destination, remote_command
 
 
 def capped_command(script, cpu_limit, slice_name):
@@ -23,6 +21,8 @@ def mirror(session, arguments):
 
 
 def prepare(session, request, *, live_only=False):
+    from server_producer import ensure
+
     identity = request["compiler"]
     base = session.remote_root + "/" + identity
     session.remote = base + "/runs/" + session.token
@@ -38,33 +38,7 @@ def prepare(session, request, *, live_only=False):
     mirror(session, [str(helper.with_name("server_cold_remote.py")),
                      session.server + ":" + session.remote + "/cold.py"])
     session._acquire_lease()
-    session._status("building", meaning="frozen producer build; exact worker not started")
-    started = time.monotonic()
-    receipt = dict(version=1, revision=revision, compiler=identity, status="building", elapsed_ms=0)
-    publish_header(session.directory / "build.tsv", receipt, receipt.keys())
-    archive = session.directory / "source.tar"
-    with archive.open("xb") as output:
-        session.run(["git", "-C", str(session.root), "archive", "--format=tar", revision], stdout=output)
-    mirror(session, [str(archive), session.server + ":" + session.remote + "/source.tar"])
-    session.ssh("tar -xf " + shlex.quote(session.remote + "/source.tar") + " -C " + shlex.quote(source) +
-                " && rm " + shlex.quote(session.remote + "/source.tar"))
-    archive.unlink()
-    target = "/home/igorw/Work/zelda-rust/build/native-cpu-preparation-target"
-    build = ("cd " + shlex.quote(source) + " && env -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH "
-             "CARGO_PROFILE_RELEASE_DEBUG=2 CARGO_TARGET_DIR=" + shlex.quote(target) +
-             " cargo build --release --offline --locked -p host --bin prepare-shaders && "
-             "cp " + shlex.quote(target + "/release/prepare-shaders") + " " +
-             shlex.quote(session.remote + "/prepare-shaders"))
-    session._owned(build)
-    identity_path = session.directory / "remote-compiler-id"
-    with identity_path.open("xb") as output:
-        session.run(["ssh", "-oBatchMode=yes", session.server,
-                     capped_command(remote_command([session.remote + "/prepare-shaders", "--compiler-id"]),
-                                    session.cpu_limit, session.remote_slice)], stdout=output)
-    if identity_path.read_text().strip() != identity:
-        raise ValueError("frozen server compiler identity differs from execution device request")
-    receipt.update(status="verified", elapsed_ms=int((time.monotonic() - started) * 1000))
-    publish_header(session.directory / "build.tsv", receipt, receipt.keys())
+    ensure(session, identity, revision, source, base)
     if live_only:
         session._status("live-ready", meaning="exact cold inputs mirrored on demand; no archive discovery")
         return

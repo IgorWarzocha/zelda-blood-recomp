@@ -5,7 +5,7 @@ import selectors
 import subprocess
 import tempfile
 
-from server_preparation_setup import mirror, prepare
+from server_preparation_setup import mirror
 from server_preparation_transport import HEX, atomic_text, relative_path, remote_command, safe_destination
 
 
@@ -130,6 +130,8 @@ def install(session, key):
 
 
 def serve(session, request):
+    if session.remote is None or session.lease is None:
+        raise RuntimeError("exact cold service requires the prepared session lease")
     directory = session.directory / "live-cold"
     directory.mkdir(exist_ok=True)
     seen = set()
@@ -150,11 +152,9 @@ def serve(session, request):
             outcome = directory / (token + ".outcome")
             try:
                 args, size, files = parse(path, session.source_root)
-                session._status("live-bootstrap" if session.remote is None else "live-mirroring",
+                session._status("live-mirroring",
                                 live_token=token, live_started=started, live_completed=completed,
                                 live_failed=failed, meaning="preparing exact inputs; worker not started")
-                if session.remote is None:
-                    prepare(session, request, live_only=True)
                 if cancelled.exists():
                     continue
                 manifest = directory / (token + ".files")

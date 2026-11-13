@@ -227,8 +227,9 @@ class Session:
                 self.stop.wait(0.1)
             request, self.source_root = parse_request(self.directory / "request.tsv", self.expected)
             if request["scope"] == "warm":
-                self._status("warm-cache", meaning="host validated all known compute artifacts; remote CPU work unnecessary")
+                self._status("warm-cache", meaning="host validated known artifacts; producer bootstrap is asynchronous")
                 self.completed = True
+                prepare(self, request, live_only=True)
             else:
                 prepare(self, request)
                 self._stream(request)
