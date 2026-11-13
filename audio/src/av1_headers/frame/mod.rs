@@ -36,7 +36,6 @@ const GM_TRANS_ONLY_PREC_BITS: u32 = 3;
 const RESTORATION_TILESIZE_MAX: u16 = 256;
 
 /// Reference names (section 6.10.24's ref_frame values).
-pub const INTRA_FRAME: usize = 0;
 pub const LAST_FRAME: usize = 1;
 pub const LAST2_FRAME: usize = 2;
 pub const LAST3_FRAME: usize = 3;
@@ -57,12 +56,6 @@ impl FrameHeader {
     /// FrameIsIntra.
     pub fn frame_is_intra(&self) -> bool {
         self.frame_type.is_intra()
-    }
-
-    /// get_qidx(1, segment): the segment's quantizer index without
-    /// block-level deltas.
-    pub fn qindex(&self, segment: usize) -> u8 {
-        qidx(&self.quantization, &self.segmentation, segment)
     }
 
     fn empty(frame_type: FrameType) -> Self {

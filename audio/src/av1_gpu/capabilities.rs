@@ -9,7 +9,6 @@ pub struct Av1Capabilities {
     pub max_extent: vk::Extent2D,
     pub max_dpb_slots: u32,
     pub max_active_references: u32,
-    pub bitstream_offset_alignment: u64,
     pub bitstream_size_alignment: u64,
     pub picture_access_granularity: vk::Extent2D,
     /// Decoded pictures may be written straight into the DPB image
@@ -77,7 +76,6 @@ pub fn av1_capabilities(video: &VideoDevice) -> Result<Av1Capabilities, String> 
             max_extent: capabilities.max_coded_extent,
             max_dpb_slots: capabilities.max_dpb_slots,
             max_active_references: capabilities.max_active_reference_pictures,
-            bitstream_offset_alignment: capabilities.min_bitstream_buffer_offset_alignment,
             bitstream_size_alignment: capabilities.min_bitstream_buffer_size_alignment,
             picture_access_granularity: capabilities.picture_access_granularity,
             coincide: false,

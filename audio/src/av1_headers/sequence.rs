@@ -285,12 +285,6 @@ impl SequenceHeader {
         let m = 1i32 << (bits - 1);
         (diff & (m - 1)) - (diff & m)
     }
-
-    /// The sequence header semantics allow a repeated header only when it
-    /// is identical; a different one starts a new coded video sequence.
-    pub fn same_sequence(&self, other: &Self) -> bool {
-        self == other
-    }
 }
 
 fn read_color_config(r: &mut BitReader<'_>, seq_profile: u8) -> Result<ColorConfig, Error> {

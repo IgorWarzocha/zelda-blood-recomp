@@ -36,7 +36,10 @@ impl Av1Decoder {
             | vk::ImageUsageFlags::TRANSFER_SRC;
         let format = *picture_formats(&video, usage)?
             .iter()
-            .find(|format| format.format == vk::Format::G8_B8R8_2PLANE_420_UNORM)
+            .find(|format| {
+                format.format == vk::Format::G8_B8R8_2PLANE_420_UNORM
+                    && format.usage.contains(usage)
+            })
             .ok_or("no NV12 picture format decodes AV1 into a readable DPB")?;
         let mut decoder = Self {
             extent,
@@ -170,11 +173,7 @@ impl Av1Decoder {
                     .array_layers(1)
                     .samples(vk::SampleCountFlags::TYPE_1)
                     .tiling(format.tiling)
-                    .usage(
-                        vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR
-                            | vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR
-                            | vk::ImageUsageFlags::TRANSFER_SRC,
-                    )
+                    .usage(format.usage)
                     .initial_layout(vk::ImageLayout::UNDEFINED)
                     .push_next(&mut list);
                 if concurrent {

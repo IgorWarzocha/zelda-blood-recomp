@@ -138,6 +138,9 @@ impl Av1Decoder {
             .tile_sizes(frame.tile_sizes);
         let decode = vk::VideoDecodeInfoKHR::default()
             .src_buffer(self.decode_work[work].bitstream.buffer)
+            // Each ring entry owns a whole buffer; zero satisfies every
+            // minBitstreamBufferOffsetAlignment without suballocation padding.
+            .src_buffer_offset(0)
             .src_buffer_range(range)
             .dst_picture_resource(target)
             .setup_reference_slot(&setup)

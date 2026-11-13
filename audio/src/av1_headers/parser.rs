@@ -9,7 +9,7 @@ use crate::av1_headers::Error;
 use crate::av1_headers::bits::BitReader;
 use crate::av1_headers::frame::{FrameHeader, FrameType, NUM_REF_FRAMES, REFS_PER_FRAME};
 use crate::av1_headers::metadata::Metadata;
-use crate::av1_headers::obu::{Obu, ObuIter, ObuType, annexb_temporal_unit};
+use crate::av1_headers::obu::{Obu, ObuIter, ObuType};
 use crate::av1_headers::refs::{PictureId, RefState};
 use crate::av1_headers::sequence::SequenceHeader;
 use crate::av1_headers::video;
@@ -21,8 +21,6 @@ pub enum Output {
     Decode(Box<DecodePicture>),
     /// Show a picture decoded earlier, without decoding anything.
     ShowExisting(ShowExisting),
-    /// A metadata OBU.
-    Metadata(Metadata),
 }
 
 /// One coded tile inside the submitted buffer.
@@ -40,9 +38,7 @@ pub struct DecodePicture {
     /// Bumped whenever a sequence header different from the previous one
     /// arrives; recreate session parameters when it changes.
     pub sequence_generation: u64,
-    pub sequence: Arc<SequenceHeader>,
     pub std_sequence: Arc<video::SequenceHeader>,
-    pub header: Arc<FrameHeader>,
     pub std_picture: video::PictureInfo,
     /// FrameWidth: the coded width (before the superres upscale).
     pub frame_width: u32,
@@ -52,30 +48,20 @@ pub struct DecodePicture {
     /// `frame_width` unless `use_superres`.
     pub upscaled_width: u32,
     pub use_superres: bool,
-    pub render_width: u32,
-    pub render_height: u32,
     /// The reference slot (0..8) each of LAST..ALTREF reads; -1 on intra
     /// frames (Vulkan's referenceNameSlotIndices, in AV1 slot numbers).
     pub reference_name_slot_indices: [i32; REFS_PER_FRAME],
-    /// The picture each of LAST..ALTREF reads.
-    pub reference_pictures: [Option<PictureId>; REFS_PER_FRAME],
     /// The reference information of every valid slot before this picture.
     pub reference_infos: [Option<video::ReferenceInfo>; NUM_REF_FRAMES],
     /// The pictures the slots hold before this picture.
     pub slot_pictures: [Option<PictureId>; NUM_REF_FRAMES],
     /// The reference information of this picture once decoded.
     pub setup_reference_info: video::ReferenceInfo,
-    /// Slots that hold this picture afterwards.
-    pub refresh_frame_flags: u8,
     pub show_frame: bool,
-    pub showable_frame: bool,
     /// Byte offset of the OBU holding the frame header.
     pub frame_header_offset: u32,
     /// The tiles in tile order (row by row).
     pub tiles: Vec<Tile>,
-    /// OBU extension ids of the frame header.
-    pub temporal_id: u8,
-    pub spatial_id: u8,
 }
 
 impl DecodePicture {
@@ -94,15 +80,8 @@ impl DecodePicture {
 #[derive(Clone, Debug)]
 pub struct ShowExisting {
     pub id: PictureId,
-    /// frame_to_show_map_idx.
-    pub slot: u8,
-    pub frame_type: FrameType,
-    /// 0, or 0xff when a key frame is shown again: every slot then holds
-    /// `id`.
-    pub refresh_frame_flags: u8,
     /// The grain to apply to this showing, if any.
     pub film_grain: Option<video::FilmGrain>,
-    pub header: Arc<FrameHeader>,
 }
 
 /// A frame whose header has been seen but not all of its tiles.
@@ -116,8 +95,6 @@ struct PendingFrame {
     before: RefState,
     tiles: Vec<Tile>,
     frame_header_offset: u32,
-    temporal_id: u8,
-    spatial_id: u8,
 }
 
 /// The AV1 header parser and reference tracker.
@@ -159,29 +136,6 @@ impl Parser {
         }
     }
 
-    /// The current sequence header.
-    pub fn sequence(&self) -> Option<&Arc<SequenceHeader>> {
-        self.sequence.as_ref()
-    }
-
-    /// The reference slots.
-    pub fn refs(&self) -> &RefState {
-        &self.refs
-    }
-
-    /// The pictures the eight slots hold. A picture no slot holds (and that
-    /// is not waiting to be shown) can be released.
-    pub fn slot_pictures(&self) -> [Option<PictureId>; NUM_REF_FRAMES] {
-        self.refs.pictures()
-    }
-
-    /// Forgets every reference, as after a seek; the next frame must be a
-    /// key frame. The sequence header is kept.
-    pub fn reset(&mut self) {
-        self.refs = RefState::default();
-        self.pending = None;
-    }
-
     /// Parses one temporal unit (or any run of whole OBUs) in the
     /// low-overhead format, where every OBU has obu_size. Offsets in the
     /// output are into `data`.
@@ -189,15 +143,6 @@ impl Parser {
         let mut out = Vec::new();
         for obu in ObuIter::new(data) {
             self.parse_obu(&obu?, &mut out)?;
-        }
-        Ok(out)
-    }
-
-    /// Parses one Annex B temporal_unit() (without its temporal_unit_size).
-    pub fn parse_annexb_temporal_unit(&mut self, data: &[u8]) -> Result<Vec<Output>, Error> {
-        let mut out = Vec::new();
-        for obu in annexb_temporal_unit(data)? {
-            self.parse_obu(&obu, &mut out)?;
         }
         Ok(out)
     }
@@ -247,7 +192,11 @@ impl Parser {
                     self.finish_frame(out);
                 }
             }
-            ObuType::Metadata => out.push(Output::Metadata(Metadata::parse(obu.payload)?)),
+            ObuType::Metadata => {
+                // Guest output is raw NV12, with no metadata side channel or
+                // host tone mapping. Still validate metadata before decoding.
+                Metadata::parse(obu.payload)?;
+            }
             ObuType::TileList => {
                 return Err(Error::Unsupported("large scale tile (tile list OBU)"));
             }
@@ -292,11 +241,7 @@ impl Parser {
             }
             out.push(Output::ShowExisting(ShowExisting {
                 id,
-                slot: slot as u8,
-                frame_type: header.frame_type,
-                refresh_frame_flags: header.refresh_frame_flags,
                 film_grain: video::FilmGrain::new(&header.film_grain),
-                header: Arc::new(header),
             }));
             return Ok(());
         }
@@ -306,8 +251,6 @@ impl Parser {
             before: self.refs.clone(),
             tiles: Vec::new(),
             frame_header_offset: obu.offset as u32,
-            temporal_id,
-            spatial_id,
         };
         if is_frame {
             r.byte_alignment();
@@ -346,13 +289,6 @@ impl Parser {
                 i32::from(h.ref_frame_idx[i])
             }
         });
-        let reference_pictures = std::array::from_fn(|i| {
-            if intra {
-                None
-            } else {
-                p.state.slots[usize::from(h.ref_frame_idx[i])].picture
-            }
-        });
         let reference_infos = std::array::from_fn(|i| {
             let slot = &p.state.slots[i];
             slot.valid.then(|| video::ReferenceInfo::from_slot(slot))
@@ -365,28 +301,19 @@ impl Parser {
         out.push(Output::Decode(Box::new(DecodePicture {
             id,
             sequence_generation: self.sequence_generation,
-            sequence: seq.clone(),
             std_sequence,
             std_picture: video::PictureInfo::new(h),
             frame_width: h.size.frame_width,
             frame_height: h.size.frame_height,
             upscaled_width: h.size.upscaled_width,
             use_superres: h.size.use_superres,
-            render_width: h.size.render_width,
-            render_height: h.size.render_height,
             reference_name_slot_indices,
-            reference_pictures,
             reference_infos,
             slot_pictures,
             setup_reference_info: video::ReferenceInfo::from_header(h),
-            refresh_frame_flags: h.refresh_frame_flags,
             show_frame: h.show_frame,
-            showable_frame: h.showable_frame,
             frame_header_offset: p.frame_header_offset,
             tiles: p.tiles,
-            temporal_id: p.temporal_id,
-            spatial_id: p.spatial_id,
-            header: p.header,
         })));
     }
 }

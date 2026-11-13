@@ -2,7 +2,7 @@
 // Derived from Mars7x/echora 16a34a6ecc027faafc7b653a3ab115e437d0ec5a.
 // See audio/vendor/echora/NOTICE and LICENSE.
 //! The bit reader of AV1 spec section 4.10 and 8.1: most significant bit
-//! first, with the descriptors f(n), su(n), ns(n), le(n), leb128() and
+//! first, with the descriptors f(n), su(n), ns(n), leb128() and
 //! uvlc().
 
 use crate::av1_headers::Error;
@@ -28,11 +28,6 @@ impl<'a> BitReader<'a> {
     /// Bits left in the slice.
     pub fn remaining(&self) -> usize {
         self.data.len() * 8 - self.pos
-    }
-
-    /// Bytes consumed, counting a partly read byte as consumed.
-    pub fn byte_position(&self) -> usize {
-        self.pos.div_ceil(8)
     }
 
     pub fn bit(&mut self) -> Result<bool, Error> {
@@ -84,15 +79,6 @@ impl<'a> BitReader<'a> {
         }
         let extra_bit = self.f(1)?;
         Ok((v << 1) - m + extra_bit)
-    }
-
-    /// le(n): n little-endian bytes. Byte aligned by definition.
-    pub fn le(&mut self, n: u32) -> Result<u32, Error> {
-        let mut t = 0u32;
-        for i in 0..n {
-            t |= self.f(8)? << (i * 8);
-        }
-        Ok(t)
     }
 
     /// leb128(): up to eight bytes, each carrying seven bits.

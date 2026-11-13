@@ -34,14 +34,12 @@ pub(crate) fn check_capabilities(video: &VideoDevice) -> Result<(), String> {
     {
         return Err("AV1 device requires coincident output, separate DPB images, nine slots and seven active references".into());
     }
-    if !picture_formats(
-        video,
-        vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR
-            | vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR
-            | vk::ImageUsageFlags::TRANSFER_SRC,
-    )?
-    .iter()
-    .any(|f| f.format == vk::Format::G8_B8R8_2PLANE_420_UNORM)
+    let usage = vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR
+        | vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR
+        | vk::ImageUsageFlags::TRANSFER_SRC;
+    if !picture_formats(video, usage)?
+        .iter()
+        .any(|f| f.format == vk::Format::G8_B8R8_2PLANE_420_UNORM && f.usage.contains(usage))
     {
         return Err("AV1 device has no NV12 decode/DPB format".into());
     }
