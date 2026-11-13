@@ -55,9 +55,11 @@ impl GameRenderer {
             .iter()
             .map(|(&id, use_)| (id, use_.buffer, use_.size, use_.source.clone()))
             .collect();
-        let mut copies = Vec::new();
-        let mut bytes = Vec::new();
+        let mut batches = Vec::new();
+        let mut bytes = 0u64;
         for (id, target, size, source) in sources {
+            let mut regions = Vec::new();
+            let mut payloads = Vec::new();
             for upload in source.prepare(last)? {
                 if upload.bytes.is_empty() {
                     continue;
@@ -71,26 +73,33 @@ impl GameRenderer {
                     return Err(Error::Memory);
                 }
                 self.ensure_buffer_resident(id, upload.offset, copy_size)?;
-                let offset = bytes.len() as u64;
-                bytes
-                    .try_reserve(upload.bytes.len())
-                    .map_err(|_| Error::Memory)?;
-                bytes.extend_from_slice(&upload.bytes);
-                copies.push((
-                    target,
+                let offset = bytes;
+                bytes = bytes.checked_add(copy_size).ok_or(Error::Memory)?;
+                regions.push(
                     vk::BufferCopy::default()
                         .src_offset(offset)
                         .dst_offset(upload.offset)
                         .size(copy_size),
-                ));
+                );
+                payloads.push(upload.bytes);
+            }
+            if !regions.is_empty() {
+                batches.push((target, regions, payloads));
             }
         }
-        if copies.is_empty() {
+        if bytes == 0 {
             return Ok(None);
         }
-        let staging = self.pooled_buffer(Kind::Upload, bytes.len() as u64)?;
+        let staging = self.pooled_buffer(Kind::Upload, bytes)?;
         let result = (|| {
-            staging.upload(&self.logical.device, 0, &bytes)?;
+            // Publication sources already own their immutable snapshots. Copy
+            // directly into disjoint mapped slices, not another full-size Vec.
+            for (_, regions, payloads) in &mut batches {
+                for (region, payload) in regions.iter().zip(payloads.iter()) {
+                    staging.upload(&self.logical.device, region.src_offset, payload)?;
+                }
+                payloads.clear();
+            }
             let command = self.acquire_command_buffer()?;
             unsafe {
                 self.logical
@@ -103,11 +112,33 @@ impl GameRenderer {
                     .map_err(|_| Error::Submit)?;
             }
             super::graphics::command::memory_barrier(&self.logical.device, command);
-            for (target, region) in copies {
-                unsafe {
-                    self.logical
-                        .device
-                        .cmd_copy_buffer(command, staging.buffer, target, &[region]);
+            for (target, regions, _) in &batches {
+                // One copy command requires nonoverlapping destination ranges.
+                // Unordered/overlapping third-party publications keep their
+                // original separate command order rather than being regrouped.
+                let disjoint = regions
+                    .windows(2)
+                    .all(|pair| pair[0].dst_offset + pair[0].size <= pair[1].dst_offset);
+                if disjoint {
+                    unsafe {
+                        self.logical.device.cmd_copy_buffer(
+                            command,
+                            staging.buffer,
+                            *target,
+                            regions,
+                        );
+                    }
+                } else {
+                    for region in regions {
+                        unsafe {
+                            self.logical.device.cmd_copy_buffer(
+                                command,
+                                staging.buffer,
+                                *target,
+                                std::slice::from_ref(region),
+                            );
+                        }
+                    }
                 }
             }
             super::graphics::command::memory_barrier(&self.logical.device, command);
