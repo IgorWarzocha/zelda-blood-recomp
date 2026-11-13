@@ -89,10 +89,23 @@ def resident_vram_kib(snapshot):
     return sum(int(value[1]) for value in values)
 
 
+def server_failure(out, args, error):
+    result = dict(status="server-preparation-failure", outcome=str(error),
+                  intentional_interrupt=False, gameplay_verified=False,
+                  forest_verified=False)
+    (out / "result.json").write_text(json.dumps(result, indent=2))
+    verification(out)
+    publish(out, args.report_to, "exit")
+    print(f"Server preparation failed: {error}; artifacts: {out}", flush=True)
+    return 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--shader-server", metavar="HOST",
+                        help="offload CPU shader preparation over SSH and stream completed artifacts; default: local preparation")
     parser.add_argument("--expected-compiler-id", help="require this exact native compiler identity in the release executable before launch")
     parser.add_argument("--native-fault-source", metavar="SHA256",
                         help="retain fault scalars and pointer admission evidence for one exact native source; diagnostic, not timing acceptance")
@@ -183,7 +196,9 @@ def main():
     env = environment(capture.inherited(os.environ) if capture else os.environ,
                       args.gpu_telemetry_after, capture is not None,
                       native_fault_source=args.native_fault_source)
+    env.pop("ZELDA_NATIVE_PREP_STREAM", None)
     manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build,
+                    shader_server=args.shader_server,
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
                     native_code=dict(path=str(native_code), sha256=native_sha256),
@@ -268,6 +283,19 @@ def main():
     scoped += command
     with ExitStack() as cleanup, (out / ("gdb.txt" if args.mode == "load" else "game.out")).open("x") as stdout, \
          (out / ("runner.err" if args.mode == "load" else "game.err")).open("x") as stderr, (out / "input.log").open("x") as inputs:
+        shader_server = None
+        if args.shader_server:
+            from server_preparation import Session
+            try:
+                shader_server = cleanup.enter_context(Session(
+                    ROOT, out, args.shader_server, args.expected_compiler_id))
+                env = shader_server.environment(env)
+            except (OSError, RuntimeError, ValueError) as error:
+                return server_failure(out, args, error)
+            manifest["flags"] = {k: v for k, v in env.items() if k.startswith("ZELDA_")}
+            (out / "run.json").write_text(json.dumps(manifest, indent=2))
+            gate.checkpoint("server-preparation-enabled", 0, server=args.shader_server,
+                            meaning="CPU offload requested; artifacts and GPU pipelines not yet ready")
         gpu_telemetry = GpuTelemetry(out, args.gpu_telemetry_pci, args.gpu_telemetry_after) if args.gpu_telemetry_pci else None
         gpu_dpm = cleanup.enter_context(GpuDpmComparison(gpu_telemetry)) if args.gpu_dpm_compare else None
         proc = subprocess.Popen(scoped, env=env, stdout=stdout,
@@ -284,10 +312,18 @@ def main():
         checkpoint_reported = False
         scene_reported = False
         ready_at = None
+        remote_error = None
         reported_events = len(gate.events)
         try:
             while proc.poll() is None:
                 elapsed = time.monotonic() - start
+                if shader_server:
+                    try:
+                        shader_server.poll()
+                    except (OSError, RuntimeError, ValueError) as error:
+                        remote_error = str(error)
+                        gate.checkpoint("server-preparation-failed", elapsed, reason=remote_error)
+                        break
                 pid = pid or game_pid(proc.pid)
                 previous_ready = ready_at
                 gate.observe_log(elapsed)
@@ -401,6 +437,13 @@ def main():
                     os.killpg(proc.pid, signal.SIGKILL)
                     proc.wait()
         (out / "exit.txt").write_text(str(proc.returncode) + "\n")
+        if shader_server and remote_error is None:
+            try:
+                shader_server.poll()
+            except (OSError, RuntimeError, ValueError) as error:
+                remote_error = str(error)
+    if remote_error is not None:
+        return server_failure(out, args, remote_error)
     result, exit_code = finish(out, gate, args.mode, proc.returncode, timed_out,
                                interrupted, budget_stopped)
     publish(out, args.report_to, "exit")
