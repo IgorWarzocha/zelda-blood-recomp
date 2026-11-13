@@ -48,9 +48,10 @@ impl FileUsage {
     }
 
     fn clean_inactive(&self) -> u64 {
+        // shmem is included in the type-based file counter, but lives on the
+        // anonymous LRU. Do not subtract it a second time from inactive_file.
         self.inactive_file
-            .min(self.file)
-            .saturating_sub(self.shmem)
+            .min(self.file.saturating_sub(self.shmem))
             .saturating_sub(self.dirty)
             .saturating_sub(self.writeback)
     }

@@ -51,6 +51,16 @@ impl CompilationPermit {
         Self::driver_estimate(words).saturating_add(system_reserve())
     }
 
+    pub fn cold_estimate(code_bytes: usize) -> u64 {
+        (512u64 << 20)
+            .saturating_add((code_bytes as u64).saturating_mul(131072))
+            .max(2u64 << 30)
+    }
+
+    pub fn cold_headroom(code_bytes: usize) -> u64 {
+        Self::cold_estimate(code_bytes).saturating_add(system_reserve())
+    }
+
     /// Replay can hold unsubmitted work and resources needed by that work.
     /// Fail visibly rather than waiting for its own retirement to free memory.
     pub fn try_acquire_driver(words: usize) -> io::Result<Self> {
