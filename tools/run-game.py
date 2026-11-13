@@ -364,9 +364,6 @@ def main():
                                           f"{memory.get('process', {}).get('VmRSS', 'unavailable')} "
                                           "(allocation change, not GPU utilisation)", flush=True)
                             previous_memory = (elapsed, resident) if resident is not None else None
-                            print(f"{elapsed:.0f}s: captured game window; " +
-                                  (("pressing A" if input_active else "automatic input inactive")
-                                   if args.mode == "load" else "measuring movie cadence"), flush=True)
                 gate.deadline(elapsed)
                 if len(gate.events) > reported_events:
                     reported_events = len(gate.events)

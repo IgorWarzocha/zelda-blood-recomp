@@ -49,7 +49,7 @@ class VisualGate:
         self.offset = 0
         self.tail = ""
         self.live_progress = None
-        self.live_print_at = -2.0
+        self.live_sample_at = -2.0
 
     def checkpoint(self, stage, elapsed, **evidence):
         if stage in self.seen:
@@ -75,13 +75,12 @@ class VisualGate:
             text, self.tail = "", chunk[-4096:]
         for match in re.finditer(r"^hud.live: unix_ms=(\d+) (.*)$", text, re.MULTILINE):
             self.live_progress = (int(match[1]) / 1000, match[2])
-        if elapsed - self.live_print_at >= 2 and self.live_progress is not None:
-            self.live_print_at = elapsed
+        if elapsed - self.live_sample_at >= 2 and self.live_progress is not None:
+            self.live_sample_at = elapsed
             emitted, status = self.live_progress
             age = max(0.0, time.time() - emitted)
             if age >= 2.5:
                 status = f"Host progress heartbeat stale ({age:.1f}s old), current rates unknown"
-            print(f"{elapsed:.1f}s: LIVE {status}; guest delivery is not visible-scene acceptance", flush=True)
             (self.out / "hud-progress.json").write_text(json.dumps(dict(
                 elapsed=elapsed, heartbeat_age_seconds=age, status=status,
                 boundary="Host progress, not rendered-image cadence. In-game HUD updates only on guest presents.")))
