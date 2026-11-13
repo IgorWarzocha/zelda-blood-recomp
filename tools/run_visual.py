@@ -51,6 +51,8 @@ class VisualGate:
         self.tail = ""
         self.live_progress = None
         self.live_sample_at = -2.0
+        self.required_compiles = {}
+        self.compile_completed_at = None
 
     def checkpoint(self, stage, elapsed, **evidence):
         if stage in self.seen:
@@ -74,6 +76,13 @@ class VisualGate:
             text, self.tail = chunk.rsplit("\n", 1)
         else:
             text, self.tail = "", chunk[-4096:]
+        for line in text.splitlines():
+            started = re.match(r"nvn: REQUIRED exact generic compute pipeline create id=(\d+) ", line)
+            finished = re.match(r"nvn: direct Ampere compute pipeline ready id=(\d+) ", line)
+            if started:
+                self.required_compiles.setdefault(started[1], elapsed)
+            elif finished and self.required_compiles.pop(finished[1], None) is not None:
+                self.compile_completed_at = elapsed
         for match in re.finditer(r"^hud.live: unix_ms=(\d+) (.*)$", text, re.MULTILINE):
             self.live_progress = (int(match[1]) / 1000, match[2])
         if elapsed - self.live_sample_at >= 2 and self.live_progress is not None:
@@ -172,6 +181,22 @@ class VisualGate:
                                   self.blank_since >= self.interactive_at and not source_expected)
         if interactive_transition:
             blank_budget = self.startup_seconds
+            # Required driver compilation is preparation, not rendered output.
+            # Bound both a stuck compiler and a chain of new compile requests.
+            compile_budget = 180.0
+            transition_budget = 240.0
+            preparing = (self.required_compiles and
+                         elapsed - min(self.required_compiles.values()) < compile_budget)
+            settling = (self.compile_completed_at is not None and
+                        self.compile_completed_at >= self.blank_since and
+                        elapsed - self.compile_completed_at < self.grace)
+            if (preparing or settling) and elapsed - self.blank_since < transition_budget:
+                self.checkpoint("unverified-required-pipeline-preparation", elapsed,
+                                image=path.name, pipeline_ids=list(self.required_compiles),
+                                compile_budget_seconds=compile_budget,
+                                transition_budget_seconds=transition_budget,
+                                meaning="required driver compilation; rendering and gameplay unverified")
+                return
             if elapsed - self.blank_since >= self.grace:
                 self.checkpoint("unverified-interactive-transition", elapsed,
                                 image=path.name, blank_budget_seconds=blank_budget,
