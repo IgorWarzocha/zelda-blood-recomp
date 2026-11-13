@@ -6,7 +6,8 @@ use vk::graphics::{self as g, api as v};
 mod font;
 mod model;
 mod render;
-pub(super) use model::SourceProgress;
+mod transport;
+pub(super) use model::{HybridProgress, RemoteProgress, SourceProgress};
 
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 540;
@@ -24,13 +25,16 @@ pub(super) struct Screen {
 }
 
 impl Screen {
-    pub(super) fn new(window: Window, capture_only: bool) -> Self {
-        Self {
+    pub(super) fn new(window: Window, capture_only: bool) -> Result<Self, Error> {
+        let mut model = model::Model::new(capture_only);
+        model.cpu_limit = transport::configured_percent("ZELDA_NATIVE_PREP_CPU_LIMIT", 1)?;
+        model.server_share = transport::configured_percent("ZELDA_NATIVE_PREP_SERVER_SHARE", 0)?;
+        Ok(Self {
             window,
             created: false,
-            model: model::Model::new(capture_only),
+            model,
             last: None,
-        }
+        })
     }
 
     pub(super) fn show(
@@ -122,8 +126,8 @@ impl Screen {
             }],
         )
         .map_err(Error::Renderer)?;
-        // A zero-time WSI acquire can precede the compositor mapping the first
-        // window. Give that initial loading screen a bounded chance to display.
+        // WSI can return NOT_READY until the compositor maps the first window.
+        // Retry that initial acquire while retaining bounded window cancellation.
         let attempts = if first { 30 } else { 1 };
         for attempt in 0..attempts {
             let outcome = gpu
@@ -163,6 +167,17 @@ impl Screen {
 }
 
 impl Executor {
+    pub(super) fn hybrid_preparation_progress(
+        &mut self,
+        progress: HybridProgress,
+    ) -> Result<(), Error> {
+        if let Some(screen) = self.preparation.as_mut() {
+            screen.model.hybrid_progress(progress);
+            screen.transport_progress(&mut self.gpu)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn source_preparation_progress(
         &mut self,
         progress: SourceProgress,

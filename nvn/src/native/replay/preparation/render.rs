@@ -21,19 +21,101 @@ pub(super) fn pixels(model: &Model) -> Vec<u8> {
     };
     text(&mut pixels, title, 48, 38, 4, INK);
     let seconds = model.started.elapsed().as_secs();
+    let elapsed = format!("ELAPSED {}M {:02}S", seconds / 60, seconds % 60);
+    let limit = model
+        .cpu_limit
+        .map_or_else(|| "UNKNOWN".into(), |value| format!("{value} PCT"));
+    let mut status = format!("{elapsed}   CPU LIMIT {limit}");
+    if model.remote_requested {
+        let share = model
+            .server_share
+            .map_or_else(|| "UNKNOWN".into(), |value| format!("{value} PCT"));
+        status.push_str(&format!("   SERVER SHARE {share}"));
+    }
+    text(&mut pixels, &status, 48, 82, 2, MUTED);
+    rect(&mut pixels, 48, 116, 864, 1, TRACK);
+
+    text(&mut pixels, "VULKAN PIPELINES", 48, 354, 3, INK);
+    if model.remote_requested || model.hybrid.is_some() {
+        hybrid_lanes(&mut pixels, model);
+    } else {
+        source_lanes(&mut pixels, model);
+    }
+    driver_lane(&mut pixels, model);
+    rect(&mut pixels, 48, 468, 864, 1, TRACK);
+    let footer = if model.capture_only {
+        "CAPTURE MODE. NOT A GAME READINESS CHECK."
+    } else if model.remote_requested {
+        model
+            .remote
+            .map_or("WAITING FOR SERVER SESSION", |remote| remote.phase)
+    } else if model.sources.is_none() && model.hybrid.is_none() {
+        model.startup.0
+    } else {
+        "NEW RENDER STATES CAN STILL BE DISCOVERED IN GAME."
+    };
+    text(&mut pixels, footer, 48, 490, 2, MUTED);
+    pixels
+}
+
+fn hybrid_lanes(pixels: &mut [u8], model: &Model) {
+    text(pixels, "DESKTOP COMPILATION", 48, 142, 3, INK);
+    text(pixels, "SERVER COMPILATION", 48, 248, 3, INK);
+    let Some(hybrid) = model.hybrid else {
+        for y in [174, 280] {
+            text(pixels, "ASSIGNMENT UNKNOWN", 48, y, 2, MUTED);
+            text(pixels, "WAITING FOR INVENTORY", 48, y + 24, 2, MUTED);
+        }
+        return;
+    };
+    let local = hybrid.local;
+    let done = local.examined + local.typed_done;
+    let total = local.total + local.typed_total;
+    text(pixels, &format!("{done} / {total} DONE"), 48, 174, 2, GREEN);
     text(
-        &mut pixels,
-        &format!("ELAPSED {}M {:02}S", seconds / 60, seconds % 60),
+        pixels,
+        &format!("{} COMPILER JOBS ACTIVE", local.active),
         48,
-        82,
+        198,
         2,
         MUTED,
     );
-    rect(&mut pixels, 48, 116, 864, 1, TRACK);
+    let optimizer = shader::native::optimizer_progress();
+    text(
+        pixels,
+        &format!("LOCAL OPTIMIZER {} ACTIVE", optimizer.active),
+        500,
+        174,
+        2,
+        MUTED,
+    );
+    text(
+        pixels,
+        &format!(
+            "{} DONE  {} CACHE HITS",
+            optimizer.completed, optimizer.cache_hits
+        ),
+        500,
+        198,
+        2,
+        MUTED,
+    );
+    bar(pixels, 222, done, total);
+    text(
+        pixels,
+        &format!("{} / {} RECEIVED", hybrid.remote_done, hybrid.remote_total),
+        48,
+        280,
+        2,
+        GREEN,
+    );
+    text(pixels, "ACTIVE / QUEUED UNKNOWN", 48, 304, 2, MUTED);
+    bar(pixels, 328, hybrid.remote_done, hybrid.remote_total);
+}
 
-    text(&mut pixels, "ARCHIVE SOURCES", 48, 142, 3, INK);
-    text(&mut pixels, "KNOWN COMPUTE VARIANTS", 48, 248, 3, INK);
-    text(&mut pixels, "VULKAN PIPELINES", 48, 354, 3, INK);
+fn source_lanes(mut pixels: &mut [u8], model: &Model) {
+    text(pixels, "ARCHIVE SOURCES", 48, 142, 3, INK);
+    text(pixels, "KNOWN COMPUTE VARIANTS", 48, 248, 3, INK);
     let optimizer = shader::native::optimizer_progress();
     text(
         &mut pixels,
@@ -96,6 +178,9 @@ pub(super) fn pixels(model: &Model) -> Vec<u8> {
             MUTED,
         );
     }
+}
+
+fn driver_lane(mut pixels: &mut [u8], model: &Model) {
     if let Some(driver) = model.driver {
         text(
             &mut pixels,
@@ -129,16 +214,6 @@ pub(super) fn pixels(model: &Model) -> Vec<u8> {
             MUTED,
         );
     }
-    rect(&mut pixels, 48, 468, 864, 1, TRACK);
-    let footer = if model.capture_only {
-        "CAPTURE MODE. NOT A GAME READINESS CHECK."
-    } else if model.sources.is_none() {
-        model.startup.0
-    } else {
-        "NEW RENDER STATES CAN STILL BE DISCOVERED IN GAME."
-    };
-    text(&mut pixels, footer, 48, 490, 2, MUTED);
-    pixels
 }
 
 fn bar(pixels: &mut [u8], y: u32, done: usize, total: usize) {

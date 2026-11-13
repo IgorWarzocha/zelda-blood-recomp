@@ -111,8 +111,12 @@ impl Executor {
                 "nvn: pipeline preparation PREPARING; discovering archive programs and validating static eligibility, known dependencies and graphics recipes"
             );
         }
-        let mut screen = preparation::Screen::new(window, capture_only);
-        screen.show(&mut gpu, "SHADER ARCHIVES", 0, 0)?;
+        let mut screen = preparation::Screen::new(window, capture_only)?;
+        if std::env::var_os("ZELDA_NATIVE_PREP_STREAM").is_some() {
+            screen.transport_progress(&mut gpu)?;
+        } else {
+            screen.show(&mut gpu, "SHADER ARCHIVES", 0, 0)?;
+        }
         let native_fault_source = storage_fault::capture_source_from_env()?;
         let mut remote = world_preparation::remote::Session::request(
             &cache.join("native-source"),
@@ -121,7 +125,7 @@ impl Executor {
             prepare_archives,
         )?;
         if let Some(remote) = remote.as_mut() {
-            remote.wait_inventory(|| screen.show(&mut gpu, "SERVER SHADER DISCOVERY", 0, 0))?;
+            remote.wait_inventory(|| screen.transport_progress(&mut gpu))?;
         } else {
             prepare_sources(&mut |done, total| {
                 screen.show(&mut gpu, "SHADER ARCHIVES", done, total)

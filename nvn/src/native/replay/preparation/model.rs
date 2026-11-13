@@ -11,6 +11,20 @@ pub(in crate::native::replay) struct SourceProgress {
 }
 
 #[derive(Clone, Copy, Default)]
+pub(in crate::native::replay) struct HybridProgress {
+    pub local: SourceProgress,
+    pub remote_done: usize,
+    pub remote_total: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::native::replay) struct RemoteProgress {
+    pub phase: &'static str,
+    pub cpu_limit: u8,
+    pub server_share: u8,
+}
+
+#[derive(Clone, Copy, Default)]
 pub(super) struct DriverProgress {
     pub ready: usize,
     pub accepted: usize,
@@ -21,6 +35,11 @@ pub(super) struct DriverProgress {
 pub(super) struct Model {
     pub started: Instant,
     pub sources: Option<SourceProgress>,
+    pub hybrid: Option<HybridProgress>,
+    pub remote_requested: bool,
+    pub remote: Option<RemoteProgress>,
+    pub cpu_limit: Option<u8>,
+    pub server_share: Option<u8>,
     pub driver: Option<DriverProgress>,
     pub startup: (&'static str, usize, usize),
     pub ready: bool,
@@ -32,6 +51,11 @@ impl Model {
         Self {
             started: Instant::now(),
             sources: None,
+            hybrid: None,
+            remote_requested: false,
+            remote: None,
+            cpu_limit: None,
+            server_share: None,
             driver: None,
             startup: ("OPENING ARCHIVE", 0, 0),
             ready: false,
@@ -41,6 +65,10 @@ impl Model {
 
     pub fn source_progress(&mut self, next: SourceProgress) {
         self.sources = Some(next);
+    }
+
+    pub fn hybrid_progress(&mut self, next: HybridProgress) {
+        self.hybrid = Some(next);
     }
 
     pub fn driver_progress(
