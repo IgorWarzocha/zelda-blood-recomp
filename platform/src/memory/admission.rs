@@ -15,7 +15,6 @@ struct State {
     exclusive: bool,
     exclusive_waiters: usize,
     last_reclaim: Option<Instant>,
-    last_file_reclaim: Option<Instant>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -24,7 +23,6 @@ static STATE: Mutex<State> = Mutex::new(State {
     exclusive: false,
     exclusive_waiters: 0,
     last_reclaim: None,
-    last_file_reclaim: None,
 });
 static CHANGED: Condvar = Condvar::new();
 
@@ -102,6 +100,7 @@ impl CompilationPermit {
         }
         let started = Instant::now();
         let mut reported = false;
+        let mut file_reclaimed = false;
         loop {
             let pressure = super::memory_pressure();
             let available = pressure.map_or(0, |p| p.available_bytes);
@@ -151,11 +150,11 @@ impl CompilationPermit {
                 && ordered
                 && state.active == 0
                 && headroom < estimate
-                && state
-                    .last_file_reclaim
-                    .is_none_or(|last| last.elapsed() >= Duration::from_secs(30))
+                && !file_reclaimed
             {
-                state.last_file_reclaim = Some(Instant::now());
+                // Each consumer gets one measured reclaim attempt. A previous
+                // job's small deficit must not suppress a later larger one.
+                file_reclaimed = true;
                 let required = reserve
                     .saturating_add(state.reserved)
                     .saturating_add(estimate);

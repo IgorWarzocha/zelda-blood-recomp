@@ -4,6 +4,7 @@ use super::*;
 use std::{process::ExitCode, sync::atomic::AtomicBool};
 
 mod process;
+mod remote;
 mod worker;
 
 pub fn native_preparation_worker() -> Option<ExitCode> {
@@ -44,7 +45,21 @@ pub(in crate::native::replay) fn compile_live(
         cooperative_matrix: spec.cooperative_matrix,
     };
     let weight = n::cold_source_bytes(source);
-    let reply = process::run_live(&root, &hex(&request), target, weight, cancel)?;
+    let reply = if let Some(directory) = std::env::var_os("ZELDA_NATIVE_PREP_STREAM") {
+        remote::run(
+            Path::new(&directory),
+            &root,
+            &request,
+            target,
+            weight,
+            cancel,
+        )?
+    } else {
+        eprintln!(
+            "nvn: native cold CPU locality=desktop reason=no-server-session; immediate bounded admission, no replay retirement wait"
+        );
+        process::run_live(&root, &hex(&request), target, weight, cancel)?
+    };
     checked_artifact(compiler, source, spec, &reply, "artifact\t")
 }
 
