@@ -17,6 +17,7 @@ pub(super) struct Coordinator {
     state: Mutex<Writers>,
     released: Condvar,
     cpu_publication: std::sync::atomic::AtomicU64,
+    compiler_cancel: std::sync::atomic::AtomicBool,
 }
 
 struct Access {
@@ -178,6 +179,15 @@ impl Runtime {
         self.asynchronous.writers.lock()?.healthy()
     }
 
+    pub(in crate::native) fn compiler_cancellation(&self) -> &std::sync::atomic::AtomicBool {
+        &self.asynchronous.writers.compiler_cancel
+    }
+
+    pub(super) fn cancel_compilation(&self) {
+        self.compiler_cancellation()
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     pub(super) fn begin_pending_writes(
         &self,
         epoch: ReplayEpoch,
@@ -262,6 +272,7 @@ impl Runtime {
             // A later observer must not relabel a guest guard miss as device loss.
             writers.failure.get_or_insert(error);
         }
+        self.cancel_compilation();
         self.asynchronous.writers.released.notify_all();
     }
 }

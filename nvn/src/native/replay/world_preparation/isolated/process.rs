@@ -32,6 +32,29 @@ pub(super) fn run(
     code_bytes: usize,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
+    run_admitted(root, kind, token, target, fault, code_bytes, cancel, false)
+}
+
+pub(super) fn run_live(
+    root: &Path,
+    token: &str,
+    target: CpuPreparationTarget,
+    code_bytes: usize,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    run_admitted(root, "exact", token, target, None, code_bytes, cancel, true)
+}
+
+fn run_admitted(
+    root: &Path,
+    kind: &str,
+    token: &str,
+    target: CpuPreparationTarget,
+    fault: Option<[u8; 32]>,
+    code_bytes: usize,
+    cancel: &AtomicBool,
+    live: bool,
+) -> Result<String, String> {
     // Guest bytes expand into SPIR-V and the optimizer's pass IR. Actual cold
     // jobs exceeded the former 300–700 MiB ceilings despite ample host RAM.
     // Credits cover both the worker and its optimizer, not just guest decoding.
@@ -58,10 +81,14 @@ pub(super) fn run(
         .join(format!("{}.outcome", hex(&n::preparation_digest(&key))));
     for attempt in 0..2 {
         let requested = estimate.saturating_mul(if attempt == 0 { 1 } else { 4 });
-        let permit = CompilationPermit::acquire_isolated(requested, false, cancel)
-            .map_err(|e| e.to_string())?;
-        // The supervisor retains source/pipe buffers while the optimizer owns
-        // its pass IR. Do not spend that allowance in both child images.
+        let permit = if live {
+            CompilationPermit::try_acquire_isolated(requested, cancel)
+        } else {
+            CompilationPermit::acquire_isolated(requested, false, cancel)
+        }
+        .map_err(|e| e.to_string())?;
+        // Keep supervisor reply space outside the worker tree. The worker
+        // splits its remaining ceiling with each optimizer before spawning it.
         let supervisor = (permit.bytes() / 8).min(256u64 << 20);
         let address_limit = permit.bytes() - supervisor;
         let started = Instant::now();
@@ -73,12 +100,14 @@ pub(super) fn run(
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
+            .env("ZELDA_NATIVE_COMPILER_BUDGET", address_limit.to_string())
             .env_remove("ZELDA_NATIVE_PREP_STREAM");
         platform::host::configure_compiler(&mut command, Some(address_limit), true);
         eprintln!(
-            "nvn: native CPU isolated begin kind={kind} token={token} attempt={attempt} credits={} address_limit={} parent_cache=weak",
+            "nvn: native CPU isolated begin kind={kind} token={token} attempt={attempt} credits={} address_limit={} live={live} parent_cache={}",
             permit.bytes(),
-            address_limit
+            address_limit,
+            if live { "bounded-live" } else { "weak" },
         );
         let child = command
             .spawn()

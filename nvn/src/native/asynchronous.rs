@@ -271,6 +271,7 @@ impl Runtime {
     /// Stop new recording admission and release deferred operand reservations.
     /// Already submitted writers still belong to the completion worker.
     pub fn stop_replay(&mut self) {
+        self.cancel_compilation();
         self.asynchronous.stopped = true;
         self.asynchronous.preparing.clear();
     }

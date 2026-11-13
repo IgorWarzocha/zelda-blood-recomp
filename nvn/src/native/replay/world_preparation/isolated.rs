@@ -20,6 +20,41 @@ pub fn native_preparation_worker() -> Option<ExitCode> {
     })
 }
 
+pub(in crate::native::replay) fn compile_live(
+    compiler: &mut n::Compiler,
+    source: &n::Source,
+    spec: &n::Specialization,
+    cancel: &AtomicBool,
+) -> Result<std::sync::Arc<n::Artifact>, String> {
+    if let Some(artifact) = compiler
+        .load_prepared(source, spec)
+        .map_err(|e| e.to_string())?
+    {
+        compiler
+            .remember_live_request(source, spec)
+            .map_err(|e| e.to_string())?;
+        return Ok(artifact);
+    }
+    let (root, request) = compiler
+        .persist_cold_request(source, spec)
+        .map_err(|e| e.to_string())?;
+    let target = CpuPreparationTarget {
+        compute_subgroup_size: spec.subgroup_size,
+        dynamic_texture_offsets: spec.dynamic_texture_offsets,
+        cooperative_matrix: spec.cooperative_matrix,
+    };
+    let weight = source
+        .code()
+        .len()
+        .saturating_add(source.task().map_or(0, |task| task.code().len()));
+    let reply = process::run_live(&root, &hex(&request), target, weight, cancel)?;
+    let artifact = checked_artifact(compiler, source, spec, &reply, "artifact\t")?;
+    compiler
+        .remember_live_request(source, spec)
+        .map_err(|e| e.to_string())?;
+    Ok(artifact)
+}
+
 pub(super) fn original(
     root: &Path,
     digest: &[u8; 32],

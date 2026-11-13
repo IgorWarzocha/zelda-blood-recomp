@@ -154,7 +154,13 @@ impl Executor {
             image_plan.declarations.clone(),
             caps,
             |specialization| {
-                compiler.compile(source, specialization).map_err(|error| {
+                super::world_preparation::compile_live(
+                    compiler,
+                    source,
+                    specialization,
+                    runtime.compiler_cancellation(),
+                )
+                .map_err(|error| {
                     Error::Unsupported(format!("native Ampere compilation: {error}"))
                         .context(images::compile_failure_facts(specialization))
                         .context(format!("original native source={identity:02x?}"))

@@ -35,6 +35,14 @@ pub(super) fn run() -> Result<(), String> {
     owner.set_directory(root);
     let mut compiler = owner.fork_worker();
     match kind {
+        "exact" => {
+            let request = n::ColdRequest::load(root, &digest(token)?)?;
+            let source = request.load_source(root)?;
+            let artifact = compiler
+                .compile(&source, &request.specialization)
+                .map_err(|e| e.to_string())?;
+            println!("artifact\t{}", hex(&artifact.fingerprint));
+        }
         "original" => {
             match sources::compile_one_direct(root, &digest(token)?, target, &mut compiler)? {
                 sources::Outcome::Compute(variant) => {
