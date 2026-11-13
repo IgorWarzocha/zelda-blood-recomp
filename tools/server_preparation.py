@@ -264,7 +264,12 @@ class Session:
                     if done is not None:
                         raise ValueError("producer event after completion")
                     kind = event.get("kind")
-                    if kind == "inventory" and inventory is None:
+                    if kind == "inventory-files" and inventory is None:
+                        files = event["files"]
+                        if not isinstance(files, list) or not 1 <= len(files) <= 256:
+                            raise ValueError("invalid producer inventory chunk")
+                        publish_files(self, files)
+                    elif kind == "inventory" and inventory is None:
                         keys = self._header(event, request)
                         publish_files(self, event["files"])
                         publish_header(self.directory / "inventory-ready", event, keys)
