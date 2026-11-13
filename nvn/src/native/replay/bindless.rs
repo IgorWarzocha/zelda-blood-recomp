@@ -360,6 +360,7 @@ impl Executor {
                 element: element as u32,
                 view,
                 sampler: entry.sampler,
+                storage_write: None,
             });
         }
         self.bindless.active.push(table);

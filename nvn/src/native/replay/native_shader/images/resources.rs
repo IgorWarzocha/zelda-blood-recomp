@@ -100,6 +100,8 @@ impl Executor {
             let texel = spec.shape == n::ImageShape::Buffer;
             for (element, entry) in entries.iter().enumerate() {
                 let (handle, attached) = (entry.handle, entry.attached);
+                let write =
+                    (entry.access | if texel { global_access } else { 0 }) & n::ACCESS_WRITE != 0;
                 let resource_error = |error: Error| {
                     error.context(format!(
                     "native typed image candidate stage={stage:?} binding={} element={element} handle={handle:#x} texture={attached:?} kind={:?} shape={:?} storage={storage}",
@@ -124,13 +126,13 @@ impl Executor {
                             .map_err(resource_error)?,
                         )
                     } else {
-                        if storage && entry.access & n::ACCESS_WRITE != 0 {
+                        if storage && write {
                             runtime.pending_texture_write(attached.serial.value())?;
                             self.bindless_image_write(runtime, attached)?;
                             written.push(attached);
                         }
                         Some(
-                            self.texture_view(runtime, attached, storage)
+                            self.native_texture_view(runtime, attached, storage, write)
                                 .map_err(resource_error)?
                                 .0,
                         )
@@ -143,6 +145,7 @@ impl Executor {
                     element: element as u32,
                     view,
                     sampler: None,
+                    storage_write: Some(write),
                 });
                 map.push(n::ImageMapEntry {
                     guest_handle: handle,
@@ -165,6 +168,7 @@ impl Executor {
                     element: element as u32,
                     view: None,
                     sampler: Some(sampler),
+                    storage_write: Some(false),
                 });
                 map.push(n::ImageMapEntry {
                     guest_handle: id,

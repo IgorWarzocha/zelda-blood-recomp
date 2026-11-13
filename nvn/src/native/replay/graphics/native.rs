@@ -229,6 +229,7 @@ impl Executor {
                     element: image.element,
                     view: image.view,
                     sampler: image.sampler,
+                    storage_write: image.storage_write,
                 }));
                 written.extend_from_slice(&stage.written);
                 if let (Some(args), Some((buffer, offset, _))) = (indirect, stage.driver) {

@@ -133,7 +133,7 @@ pub(super) struct Prepared {
 }
 
 impl Executor {
-    /// A native sampled image with no image-owner transition can reuse its
+    /// A read-only native image with no image-owner transition can reuse its
     /// source before canonical preparation, but only after every live writer
     /// domain and the original physical/CPU proof have been checked.
     pub(super) fn reuse_sampled_source(
