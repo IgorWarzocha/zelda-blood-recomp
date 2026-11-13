@@ -312,6 +312,7 @@ def main():
         interrupted = False
         budget_stopped = False
         checkpoint_reported = False
+        preparation_reported = False
         scene_reported = False
         ready_at = None
         remote_error = None
@@ -421,6 +422,12 @@ def main():
                             "video-nonblank-observed" in gate.seen and not scene_reported):
                         publish(out, [args.checkpoint_to], "checkpoint")
                         scene_reported = True
+                if gate.present_at is None and elapsed >= 60 and not preparation_reported:
+                    preparation_reported = True
+                    gate.checkpoint("preparation-progress-check", elapsed,
+                                    meaning="inspect preparation progress and resources; no guest frame yet")
+                    if args.checkpoint_to:
+                        publish(out, [args.checkpoint_to], "checkpoint")
                 if gate.present_at is not None and elapsed - gate.present_at >= 60 and not checkpoint_reported:
                     checkpoint_reported = True
                     if args.checkpoint_to:
