@@ -22,13 +22,17 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             .copied()
             .ok_or_else(|| format!("missing preparation request {key}"))
     };
-    if fields.len() != 7
+    if fields.len() != 8
         || value("version")? != "1"
         || value("compiler")? != shader::native::compiler_identity()
     {
         return Err("preparation request schema/compiler identity mismatch".into());
     }
     let _source = value("source_root")?;
+    let optimize = boolean(value("optimize")?)?;
+    if shader::native::optimization_enabled().map_err(|e| e.to_string())? != optimize {
+        return Err("preparation optimizer mode differs from execution request".into());
+    }
     let target = nvn::native::CpuPreparationTarget {
         compute_subgroup_size: value("compute_subgroup_size")?
             .parse()
