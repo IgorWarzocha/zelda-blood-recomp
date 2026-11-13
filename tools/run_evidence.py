@@ -2,8 +2,24 @@
 import json
 import re
 import hashlib
+import subprocess
 
 from diagnostics._shared import read_json
+
+
+def validate_fault_source(root, source):
+    validator = root / "target/release/native-originals"
+    if not validator.is_file():
+        raise ValueError("native source validator unavailable; build with cargo build --release --offline --locked -p shader --bin native-originals")
+    try:
+        checked = subprocess.run(
+            [str(validator), str(root / "build/profile-rust/shader-cache/native-source"),
+             "--source", source], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ValueError(f"native source validation failed: {error}") from error
+    if checked.returncode:
+        raise ValueError(f"native source validation failed: {checked.stderr.strip()}")
+    return checked.stdout.strip()
 
 
 def binary_identity(binary, expected):

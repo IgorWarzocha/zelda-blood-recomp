@@ -16,7 +16,7 @@ import sys
 import time
 
 from run_reports import destination, publish
-from run_evidence import binary_identity, environment, finish, verification
+from run_evidence import binary_identity, environment, finish, validate_fault_source, verification
 import run_capture
 from run_visual import VisualGate
 from diagnostics._amdgpu import Sampler as GpuTelemetry
@@ -160,6 +160,11 @@ def main():
     for tool in ("hyprctl", "grim", "pgrep", "systemd-run", *( ["gdb"] if args.mode == "load" else [])):
         if not shutil.which(tool):
             parser.error(f"required tool unavailable: {tool}")
+    if args.native_fault_source:
+        try:
+            print(validate_fault_source(ROOT, args.native_fault_source), flush=True)
+        except ValueError as error:
+            parser.error(str(error))
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     out = ROOT / "build/diagnostics" / (stamp + "-" + args.mode)
     try:
