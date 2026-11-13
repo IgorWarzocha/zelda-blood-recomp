@@ -121,7 +121,7 @@ impl Shadow {
             .storage_span(span.serial, 0, span.storage_size)?;
         let backing = runtime.lease_pool_storage(span)?;
         usize::try_from(span.size).map_err(|_| Error::Argument)?;
-        Ok(Arc::new(Self {
+        let shadow = Arc::new(Self {
             span,
             canonical,
             backing,
@@ -139,7 +139,9 @@ impl Shadow {
                 next_publication: 0,
                 faulted: false,
             }),
-        }))
+        });
+        runtime.register_buffer_owner(super::BufferOwner::new(&shadow))?;
+        Ok(shadow)
     }
 
     pub(super) fn touch(&self, offset: u64, size: u64) -> Result<(), Error> {

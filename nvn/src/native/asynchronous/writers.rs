@@ -1,6 +1,7 @@
 //! Pending canonical writers are not completed write/version history. Each
 //! recording loan publishes destinations before GPU use; independent physical
 //! and canonical completion releases only that epoch's ownership.
+mod capture;
 mod cpu;
 mod intervals;
 mod publication;
@@ -15,6 +16,7 @@ pub(super) use visibility::CpuPublication;
 #[derive(Default)]
 pub(super) struct Coordinator {
     state: Mutex<Writers>,
+    buffer_owners: Mutex<Vec<crate::native::replay::pools::BufferOwner>>,
     released: Condvar,
     cpu_publication: std::sync::atomic::AtomicU64,
     compiler_cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -54,7 +56,7 @@ pub(super) struct Writers {
     intervals: intervals::Intervals,
     publications: intervals::Intervals,
     accesses: HashMap<u64, Access>,
-    // Survives renderer loans and released epochs in the texture experiment.
+    // Resident ownership survives renderer loans and released epochs.
     resident_textures: HashMap<u64, (u64, u64)>,
     next_access: u64,
 }

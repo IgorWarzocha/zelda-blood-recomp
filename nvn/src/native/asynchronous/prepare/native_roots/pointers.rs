@@ -133,7 +133,7 @@ impl Runtime {
         let Ok(spans) = self.gpu_spans(address, 8) else {
             return Ok((None, "pointer-span-unavailable"));
         };
-        if self.previous_span_epoch(&spans)?.is_some() {
+        if !self.pointer_capture_cpu_owned(&spans)? {
             static REPORTED: std::sync::Once = std::sync::Once::new();
             REPORTED.call_once(|| eprintln!("nvn: native pointer-table candidate has unpublished GPU ownership; CPU bytes cannot identify its device pointer, unresolved executed accesses retain the native fault guard"));
             return Ok((None, "pointer-unpublished-gpu-writer"));
@@ -141,18 +141,47 @@ impl Runtime {
         let cpu_address = base
             .checked_add(address - pool.base)
             .ok_or(Error::Argument)?;
-        let bytes = match self.read(cpu_address, 8) {
-            Ok(bytes) => bytes,
-            Err(_) => return Ok((None, "pointer-cpu-read-failed")),
-        };
+        let versions = spans
+            .iter()
+            .map(|span| self.canonical_source_version(span.serial, span.offset, span.size))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut bytes = [0; 8];
+        {
+            let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
+            let address = ::memory::GuestAddr::new(cpu_address);
+            let stamp = match memory.cpu_write_stamp(address, 8) {
+                Ok(stamp) => stamp,
+                Err(_) => return Ok((None, "pointer-cpu-proof-failed")),
+            };
+            if let Some(stamp) = stamp {
+                // GPU guards are page-scoped; this exact word can remain CPU
+                // authoritative beside unrelated owned bytes. Read only the
+                // internal canonical alias, with fresh pre/post CPU proof.
+                if memory.canonical_read(address, &mut bytes).is_err() {
+                    return Ok((None, "pointer-canonical-read-failed"));
+                }
+                if !memory.cpu_write_unchanged(&stamp).unwrap_or(false) {
+                    return Ok((None, "pointer-cpu-generation-changed"));
+                }
+            } else if memory.read(address, &mut bytes).is_err() {
+                // Untracked memory retains ordinary guest admission; missing
+                // proof never grants permission to bypass a native guard.
+                return Ok((None, "pointer-cpu-read-failed"));
+            }
+        }
+        if !self.pointer_capture_cpu_owned(&spans)? {
+            return Ok((None, "pointer-gpu-ownership-changed"));
+        }
+        for (span, version) in spans.iter().zip(versions) {
+            if self.canonical_source_version(span.serial, span.offset, span.size)? != version {
+                return Ok((None, "pointer-canonical-generation-changed"));
+            }
+        }
         if !self.gpu_pool(address).is_ok_and(|current| {
             current.serial == pool.serial && current.generation == pool.generation
         }) {
             return Ok((None, "pointer-pool-generation-changed"));
         }
-        Ok((
-            Some(u64::from_le_bytes(bytes.try_into().unwrap())),
-            "pointer-read",
-        ))
+        Ok((Some(u64::from_le_bytes(bytes)), "pointer-read"))
     }
 }

@@ -2,6 +2,8 @@
 use super::{Error, Executor, Range, Runtime};
 use std::sync::Arc;
 mod inputs;
+mod ownership;
+pub(in crate::native) use ownership::BufferOwner;
 mod registry;
 pub(super) use registry::Registry;
 mod shadow;
