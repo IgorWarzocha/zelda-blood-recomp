@@ -1,4 +1,4 @@
-"""One run's aggregate CPU budget, including nested build and game scopes."""
+"""One run's aggregate CPU and memory budgets, including nested scopes."""
 import os
 from pathlib import Path
 import re
@@ -30,8 +30,15 @@ def control(*arguments):
 
 def settings(percent):
     cpus = len(os.sched_getaffinity(0))
+    info = {line.split(':', 1)[0]: int(line.split()[1]) * 1024
+            for line in Path('/proc/meminfo').read_text().splitlines()
+            if line.startswith(('MemTotal:', 'SwapTotal:'))}
+    page = os.sysconf('SC_PAGE_SIZE')
+    maximum = (info['MemTotal'] * 3 // 4) // page * page
     return dict(percent=percent, available_cpus=cpus,
                 cpu_equivalents=cpus * percent / 100, slice=current_slice(),
+                memory_max_bytes=maximum, memory_high_bytes=(maximum * 9 // 10) // page * page,
+                memory_swap_max_bytes=min(info['SwapTotal'], 2 * 1024**3),
                 scope="aggregate build, preparation, transport and game")
 
 
@@ -46,14 +53,28 @@ def enter(percent):
     # The outer scope has already caused systemd to create this private slice.
     # Set its quota before any source hashing, build or server setup starts.
     control("set-property", "--runtime", name,
-            f"CPUQuota={percent * budget['available_cpus']:g}%")
+            f"CPUQuota={percent * budget['available_cpus']:g}%",
+            f"MemoryHigh={budget['memory_high_bytes']}",
+            f"MemoryMax={budget['memory_max_bytes']}",
+            f"MemorySwapMax={budget['memory_swap_max_bytes']}")
     group = control("show", name, "--property=ControlGroup", "--value")
-    quota, period = (Path("/sys/fs/cgroup") / group.lstrip("/") / "cpu.max").read_text().split()
+    directory = Path("/sys/fs/cgroup") / group.lstrip("/")
+    quota, period = (directory / "cpu.max").read_text().split()
     if quota == "max" or abs(int(quota) / int(period) - budget["cpu_equivalents"]) > 1 / int(period):
         raise RuntimeError("run-owned CPU quota was not applied to the kernel cgroup")
+    for filename, key in (("memory.high", "memory_high_bytes"),
+                          ("memory.max", "memory_max_bytes"),
+                          ("memory.swap.max", "memory_swap_max_bytes")):
+        actual = (directory / filename).read_text().strip()
+        expected = budget[key]
+        if actual == 'max' or int(actual) != expected:
+            raise RuntimeError(f"run-owned {filename} was not applied: {actual}")
     print(f"CPU budget: {percent:g}% of {budget['available_cpus']} available CPUs "
           f"({budget['cpu_equivalents']:g} CPU equivalents), shared across the entire run",
           flush=True)
+    print(f"Memory budget: high={budget['memory_high_bytes']} "
+          f"max={budget['memory_max_bytes']} swap_max={budget['memory_swap_max_bytes']} bytes; "
+          "run-local containment, not a compilation success guarantee", flush=True)
     return None
 
 
