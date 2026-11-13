@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real-game runner: --build, performance (60s), or load (spam A under GDB)."""
 import argparse
+from contextlib import ExitStack
 import datetime
 import hashlib
 import json
@@ -17,6 +18,7 @@ import time
 from run_reports import destination, publish
 from run_visual import VisualGate
 from diagnostics._amdgpu import Sampler as GpuTelemetry
+from run_gpu_dpm import Comparison as GpuDpmComparison
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -89,6 +91,10 @@ def main():
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--gpu-telemetry-pci", help="read-only AMD telemetry for this PCI device over the first guest-present 60-second window")
+    parser.add_argument("--gpu-telemetry-after", type=float, default=0,
+                        help="delay the 60-second telemetry window after first guest present")
+    parser.add_argument("--gpu-dpm-compare", action="store_true",
+                        help="explicitly activate one auto/profile_peak stock DPM comparison; requires AMD telemetry, restores original auto on exit")
     parser.add_argument("--native-code", type=Path,
                         default=ROOT / "build/compiled-guest/oot-update.so",
                         help="compiled guest library passed to host; default: baseline oot-update.so")
@@ -112,6 +118,10 @@ def main():
                         help="load mode: interrupt the real game at this second for all-thread GDB stacks")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
     args = parser.parse_args()
+    if not 0 <= args.gpu_telemetry_after < 3600:
+        parser.error("--gpu-telemetry-after must be finite and between 0 and 3600 seconds")
+    if args.gpu_dpm_compare and not args.gpu_telemetry_pci:
+        parser.error("--gpu-dpm-compare requires --gpu-telemetry-pci")
     frame_trigger = None
     if args.frame_trigger_on_video:
         trigger = os.environ.get("ZELDA_FRAME_DUMP_TRIGGER")
@@ -190,6 +200,10 @@ def main():
     # Load-mode deadlines are owned here: archive preparation is not gameplay.
     # A host wall-clock budget would expire during a legitimate cold compile.
     env.pop("ZELDA_RUN_LIMIT_MS", None)
+    if args.gpu_dpm_compare:
+        env.update(ZELDA_GPU_OPERATION_PROFILE="1", ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT="1",
+                   ZELDA_GPU_OPERATION_PROFILE_AFTER_MS=str(int(args.gpu_telemetry_after * 1000)),
+                   ZELDA_GPU_OPERATION_PROFILE_DURATION_MS="60000")
     if args.mode == "performance":
         env["ZELDA_RUN_LIMIT_MS"] = str(seconds * 1000)
         env.update(ZELDA_GPU_OPERATION_PROFILE="1", ZELDA_GPU_MEMORY_AUDIT="1",
@@ -245,9 +259,10 @@ def main():
     if args.memory_gib is not None:
         scoped += ["-p", f"MemoryMax={args.memory_gib}G", "-p", "MemorySwapMax=0"]
     scoped += command
-    with (out / ("gdb.txt" if args.mode == "load" else "game.out")).open("x") as stdout, \
+    with ExitStack() as cleanup, (out / ("gdb.txt" if args.mode == "load" else "game.out")).open("x") as stdout, \
          (out / ("runner.err" if args.mode == "load" else "game.err")).open("x") as stderr, (out / "input.log").open("x") as inputs:
-        gpu_telemetry = GpuTelemetry(out, args.gpu_telemetry_pci) if args.gpu_telemetry_pci else None
+        gpu_telemetry = GpuTelemetry(out, args.gpu_telemetry_pci, args.gpu_telemetry_after) if args.gpu_telemetry_pci else None
+        gpu_dpm = cleanup.enter_context(GpuDpmComparison(gpu_telemetry)) if args.gpu_dpm_compare else None
         proc = subprocess.Popen(scoped, env=env, stdout=stdout,
                                 stderr=subprocess.STDOUT if args.mode == "load" else stderr,
                                 start_new_session=True)
@@ -269,6 +284,8 @@ def main():
                 gate.observe_log(elapsed)
                 if gpu_telemetry:
                     gpu_telemetry.observe(elapsed, gate.present_at)
+                if gpu_dpm:
+                    gpu_dpm.observe()
                 ready_at = gate.ready_at
                 if previous_ready is None and ready_at is not None:
                     inputs.write(f"{elapsed:.3f}s: ready; input starts after {args.input_delay:g}s of video\n")

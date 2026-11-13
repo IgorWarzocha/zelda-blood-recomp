@@ -64,7 +64,7 @@ def metrics(path):
 
 
 class Sampler:
-    def __init__(self, out, pci):
+    def __init__(self, out, pci, after_seconds=0):
         if not re.fullmatch(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]", pci):
             raise ValueError("GPU telemetry requires a full PCI address")
         self.root = Path("/sys/bus/pci/devices") / pci
@@ -76,10 +76,11 @@ class Sampler:
         self.out = out
         self.count = 0
         self.anchor = None
+        self.delay = after_seconds
         self.closed = False
         self.metadata = dict(pci=pci, device=read(self.root / "device", errors),
                              hwmon=str(self.hwmon) if self.hwmon else None,
-                             duration_seconds=DURATION, state="armed", errors=errors,
+                             duration_seconds=DURATION, after_present_delay_seconds=after_seconds, state="armed", errors=errors,
                              units="hwmon freq Hz, power uW, temperatures mC; metrics fields carry units",
                              boundary="first displayed guest-present marker observed by runner; host wall timestamps align native logs; device-wide samples, not game-exclusive GPU busy time; no writes")
         if self.hwmon:
@@ -93,9 +94,11 @@ class Sampler:
     def observe(self, elapsed, present_at):
         if self.closed or present_at is None:
             return
+        if elapsed < present_at + self.delay:
+            return
         if self.anchor is None:
-            self.anchor = present_at
-            self.metadata.update(state="capturing", anchor_run_elapsed=present_at,
+            self.anchor = present_at + self.delay
+            self.metadata.update(state="capturing", anchor_run_elapsed=self.anchor,
                                  anchor_observed_wall_ns=time.time_ns())
             self.save()
         if elapsed - self.anchor >= DURATION:
@@ -104,7 +107,8 @@ class Sampler:
         started = time.monotonic_ns()
         errors = {}
         sample = dict(wall_ns=time.time_ns(), monotonic_ns=started,
-                      run_elapsed=elapsed, after_present_seconds=elapsed - self.anchor,
+                      run_elapsed=elapsed, after_present_seconds=elapsed - present_at,
+                      capture_elapsed_seconds=elapsed - self.anchor,
                       gpu_busy_percent=integer(self.root / "gpu_busy_percent", errors),
                       mem_busy_percent=integer(self.root / "mem_busy_percent", errors),
                       performance_level=read(self.root / "power_dpm_force_performance_level", errors),
@@ -147,7 +151,7 @@ def summary(out):
     throttles = sorted({row["gpu_metrics"].get("indep_throttle_status") for row in rows
                         if row["gpu_metrics"].get("indep_throttle_status") is not None})
     gaps = [b["monotonic_ns"] - a["monotonic_ns"] for a, b in zip(rows, rows[1:])]
-    span = rows[-1]["after_present_seconds"] if rows else None
+    span = rows[-1].get("capture_elapsed_seconds", rows[-1]["after_present_seconds"]) if rows else None
     errors = sum(bool(row["errors"]) or "unavailable" in row["gpu_metrics"] for row in rows)
     return [f"GPU telemetry pci={meta['pci']} state={meta['state']} samples={len(rows)} span_seconds={span} unavailable_samples={errors} max_sample_gap_ms={max(gaps, default=0)/1e6:.1f}; {meta['boundary']}",
             f"GPU nonzero-busy observations={len(active)} gfx_clock_mhz_range={min(clocks) if clocks else None}..{max(clocks) if clocks else None} power_w_range={min(power) if power else None}..{max(power) if power else None} cap/default_uW={caps} independent_throttle_masks={throttles}; sparse clock/busy pairs do not by themselves prove governor underboost or starvation; raw gpu-telemetry.jsonl"]
