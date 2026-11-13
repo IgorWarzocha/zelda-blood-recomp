@@ -18,6 +18,7 @@ import time
 from run_reports import destination, publish
 from run_evidence import binary_identity, environment, finish, validate_fault_source, verification
 import run_capture
+import run_resources
 from run_visual import VisualGate
 from diagnostics._amdgpu import Sampler as GpuTelemetry
 from run_gpu_dpm import Comparison as GpuDpmComparison
@@ -106,6 +107,12 @@ def main():
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--shader-server", metavar="HOST",
                         help="offload CPU shader preparation over SSH and stream completed artifacts; default: local preparation")
+    parser.add_argument("--shader-server-share", type=int, default=60, metavar="PERCENT",
+                        help="CPU preparation jobs assigned to the server; remainder runs locally (default: 60)")
+    parser.add_argument("--cpu-limit", type=float, default=75, metavar="PERCENT",
+                        help="aggregate workload CPU budget on each machine (default: 75 percent of available CPUs)")
+    parser.add_argument("--host-bda-ledger", action="store_true",
+                        help="retain a bounded host buffer-address ledger for GPU fault diagnosis")
     parser.add_argument("--expected-compiler-id", help="require this exact native compiler identity in the release executable before launch")
     parser.add_argument("--native-fault-source", metavar="SHA256",
                         help="retain fault scalars and pointer admission evidence for one exact native source; diagnostic, not timing acceptance")
@@ -136,6 +143,8 @@ def main():
                         help="load mode: interrupt the real game at this second for all-thread GDB stacks")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
     args = parser.parse_args()
+    if not 0 <= args.shader_server_share <= 100:
+        parser.error("--shader-server-share must be between 0 and 100")
     if args.expected_compiler_id and not re.fullmatch("[0-9a-f]{64}", args.expected_compiler_id):
         parser.error("--expected-compiler-id must be a lowercase SHA256 identity")
     if args.native_fault_source and not re.fullmatch("[0-9a-f]{64}", args.native_fault_source):
@@ -160,6 +169,12 @@ def main():
     if args.interrupt_at is not None and (args.mode != "load" or not 0 < args.interrupt_at <= seconds):
         parser.error("--interrupt-at requires load mode and 0 < time <= --seconds")
     os.chdir(ROOT)
+    try:
+        scoped_status = run_resources.enter(args.cpu_limit)
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+        parser.error(str(error))
+    if scoped_status is not None:
+        return scoped_status
     native_code = args.native_code.resolve()
     if not native_code.is_file():
         parser.error(f"compiled guest library unavailable: {native_code}")
@@ -197,8 +212,14 @@ def main():
                       args.gpu_telemetry_after, capture is not None,
                       native_fault_source=args.native_fault_source)
     env.pop("ZELDA_NATIVE_PREP_STREAM", None)
+    env.pop("ZELDA_HOST_BDA_LEDGER", None)
+    if args.host_bda_ledger:
+        env["ZELDA_HOST_BDA_LEDGER"] = str(out / "host-bda-ledger.txt")
+    env["ZELDA_NATIVE_PREP_CPU_LIMIT"] = f"{args.cpu_limit:g}"
     manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build,
                     shader_server=args.shader_server,
+                    shader_server_share=args.shader_server_share if args.shader_server else 0,
+                    cpu_budget=run_resources.settings(args.cpu_limit),
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
                     native_code=dict(path=str(native_code), sha256=native_sha256),
@@ -278,7 +299,7 @@ def main():
                     live_input=str(live_input) if live_input is not None else None,
                     flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
-    scoped = ["systemd-run", "--user", "--scope"]
+    scoped = ["systemd-run", "--user", "--scope", "--slice=" + run_resources.current_slice()]
     if args.memory_gib is not None:
         scoped += ["-p", f"MemoryMax={args.memory_gib}G", "-p", "MemorySwapMax=0"]
     scoped += command
@@ -290,7 +311,8 @@ def main():
             try:
                 shader_server = cleanup.enter_context(Session(
                     ROOT, out, args.shader_server, args.expected_compiler_id,
-                    game_root=args.game_root.resolve()))
+                    game_root=args.game_root.resolve(), cpu_limit=args.cpu_limit,
+                    server_share=args.shader_server_share))
                 env = shader_server.environment(env)
             except (OSError, RuntimeError, ValueError) as error:
                 return server_failure(out, args, error)
