@@ -6,8 +6,16 @@ impl Shadow {
         &self,
         offset: u64,
         size: u64,
+        texels: &[Range<usize>],
     ) -> Result<bool, Error> {
         let range = self.range(offset, size)?;
+        if texels
+            .iter()
+            .any(|r| r.start < range.start || r.end > range.end || r.start >= r.end)
+            || texels.windows(2).any(|r| r[0].end > r[1].start)
+        {
+            return Err(Error::Argument);
+        }
         let state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
@@ -24,6 +32,24 @@ impl Shadow {
             .iter()
             .any(|w| w.range.start < range.end && range.start < w.range.end)
         {
+            return Ok(false);
+        }
+        // An allocation may retain GPU writers in padding after every texel
+        // was transferred. Importing on those writers would dirty the image
+        // again on each replay without consuming any new image bytes.
+        if !state.writers.iter().any(|w| {
+            let first = texels.partition_point(|r| r.end <= w.range.start);
+            texels.get(first).is_some_and(|r| r.start < w.range.end)
+        }) {
+            static PADDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let count = PADDING.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if count.is_power_of_two() {
+                eprintln!(
+                    "nvn: buffer-to-image padding-only writers skipped={count} pool={} offset={offset} bytes={size} texel_ranges={}; original buffer writers retained, no image generation created",
+                    self.span.serial,
+                    texels.len()
+                );
+            }
             return Ok(false);
         }
         if let BackingLease::Guest { memory, .. } = &self.backing {

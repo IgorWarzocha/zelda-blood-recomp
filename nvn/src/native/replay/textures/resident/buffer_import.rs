@@ -32,13 +32,32 @@ impl Executor {
             return Ok(false);
         };
         let shadow = pool.shadow.clone();
-        if !shadow.transferable(backing.offset, backing.size)? {
+        let pool_id = pool.id;
+        let desc = texture.desc;
+        let mut coverage = Vec::new();
+        for layer in 0..geometry.layers {
+            for level in 0..desc.level_count() {
+                let shape = layout::level_geometry(&desc, level, layer).map_err(texture_error)?;
+                coverage.extend_from_slice(&self.texture_coverage(
+                    serial,
+                    desc,
+                    layer,
+                    level,
+                    0..shape.slices,
+                )?);
+            }
+        }
+        coverage = overwrite::merge(coverage);
+        let projected: Vec<_> = coverage
+            .iter()
+            .map(|r| backing.offset as usize + r.start..backing.offset as usize + r.end)
+            .collect();
+        if !shadow.transferable(backing.offset, backing.size, &projected)? {
             return Ok(false);
         }
         runtime.counter_span_dependency(&spans)?;
         runtime.pending_gpu_spans(&spans)?;
         self.buffer_alias_dependency(runtime, &spans, Some(backing.serial))?;
-        let pool_id = pool.id;
         // Original CPU stores must already be accounted for before replacing
         // the owner's conflict witness. Continuously guarded pages cannot
         // acquire new native stores while the copy is recorded.
@@ -67,7 +86,6 @@ impl Executor {
         {
             return Ok(false);
         }
-        let desc = texture.desc;
         let writes = (0..desc.level_count())
             .map(|level| AttachedTexture {
                 serial: crate::record::TextureSerial::new(serial),
@@ -89,24 +107,6 @@ impl Executor {
                 }),
             })
             .collect::<Vec<_>>();
-        let mut coverage = Vec::new();
-        for layer in 0..geometry.layers {
-            for level in 0..desc.level_count() {
-                let shape = layout::level_geometry(&desc, level, layer).map_err(texture_error)?;
-                coverage.extend_from_slice(&self.texture_coverage(
-                    serial,
-                    desc,
-                    layer,
-                    level,
-                    0..shape.slices,
-                )?);
-            }
-        }
-        coverage = overwrite::merge(coverage);
-        let projected: Vec<_> = coverage
-            .iter()
-            .map(|r| backing.offset as usize + r.start..backing.offset as usize + r.end)
-            .collect();
         let id = self.textures[&serial].id;
         self.upload_gpu_texture_storage(
             serial,
@@ -155,7 +155,7 @@ impl Executor {
         let count = IMPORTS.fetch_add(1, Ordering::Relaxed) + 1;
         if count.is_power_of_two() {
             eprintln!(
-                "nvn: EXPERIMENT resident buffer-to-image edges={count} texture={serial} bytes={}; actual GPU detile, exact texel authority transfer, canonical baseline retained",
+                "nvn: resident buffer-to-image edges={count} texture={serial} bytes={}; actual GPU detile, exact texel authority transfer, canonical baseline retained",
                 backing.size
             );
         }

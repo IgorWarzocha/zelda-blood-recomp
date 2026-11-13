@@ -38,6 +38,8 @@ pub(super) struct Consumers {
     submitted: u64,
     resumed: u64,
     other_queue_commands: u64,
+    last_command: Option<CommandKey>,
+    same_command_attempts: u64,
 }
 
 impl Consumers {
@@ -112,13 +114,24 @@ impl Executor {
             },
         );
         self.image_consumers.submitted += 1;
+        if self.image_consumers.last_command == Some(key) {
+            self.image_consumers.same_command_attempts += 1;
+        } else {
+            self.image_consumers.last_command = Some(key);
+            self.image_consumers.same_command_attempts = 1;
+        }
         let count = self.image_consumers.submitted;
         if count.is_power_of_two() {
+            let owner = self.image_consumers.commands[&key].owners[0];
             eprintln!(
-                "nvn: resumable image consumers submitted={count} resumed={} images={} reused_tickets={reused} new_snapshot_epoch={}; renderer returned through checked canonical prefix, consuming guest operation not issued",
+                "nvn: resumable image consumers submitted={count} resumed={} images={} reused_tickets={reused} new_snapshot_epoch={} command={key:?} consecutive_same_command={} first_owner={} image_generation={} canonical_generation={}; renderer returned through checked canonical prefix, consuming guest operation not issued",
                 self.image_consumers.resumed,
                 serials.len(),
-                epoch.0
+                epoch.0,
+                self.image_consumers.same_command_attempts,
+                owner.serial,
+                owner.image_generation,
+                owner.canonical_generation,
             );
         }
         let consumer = &self.image_consumers.commands[&key];
