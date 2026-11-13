@@ -38,6 +38,28 @@ unsafe impl vk::TaggedStructure for Features {
 unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for Features {}
 unsafe impl vk::ExtendsDeviceCreateInfo for Features {}
 
+pub(super) fn query(
+    loaded: &super::instance::Loaded,
+    physical: vk::PhysicalDevice,
+    available: bool,
+) -> (Features, bool, bool, bool) {
+    let mut features = Features::default();
+    if available {
+        unsafe {
+            loaded.instance().get_physical_device_features2(
+                physical,
+                &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut features),
+            );
+        }
+    }
+    let reporting = features.device_fault != 0;
+    let masked = reporting && features.report_masked != 0;
+    let lost = reporting && features.lost_on_masked != 0;
+    features.vendor_binary = 0;
+    features.p_next = std::ptr::null_mut();
+    (features, reporting, masked, lost)
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 struct Address {

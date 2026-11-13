@@ -1,6 +1,7 @@
 //! Logical device, queue, and command pool.
 
 mod device;
+mod maintenance8;
 mod policy;
 use ash::vk;
 pub(super) use device::Logical;
@@ -25,20 +26,8 @@ impl Logical {
         let has = |name: &std::ffi::CStr| {
             available.iter().any(|extension| unsafe { std::ffi::CStr::from_ptr(extension.extension_name.as_ptr()) } == name)
         };
-        let mut fault_features = super::device_fault::Features::default();
-        if has(super::device_fault::NAME) {
-            unsafe {
-                loaded.instance().get_physical_device_features2(
-                    adapter.physical,
-                    &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut fault_features),
-                );
-            }
-        }
-        let fault_reporting = fault_features.device_fault != 0;
-        let masked_fault_reporting = fault_reporting && fault_features.report_masked != 0;
-        let lost_on_masked = fault_reporting && fault_features.lost_on_masked != 0;
-        fault_features.vendor_binary = 0;
-        fault_features.p_next = std::ptr::null_mut();
+        let (mut fault_features, fault_reporting, masked_fault_reporting, lost_on_masked) =
+            super::device_fault::query(loaded, adapter.physical, has(super::device_fault::NAME));
         if !masked_fault_reporting {
             eprintln!(
                 "vk: masked KHR device fault reports unavailable; native reset-observer capability is checked separately"
@@ -77,6 +66,9 @@ impl Logical {
         let mut supported13 = vk::PhysicalDeviceVulkan13Features::default();
         let has_maintenance5 = has(ash::khr::maintenance5::NAME);
         let mut maintenance5_query = vk::PhysicalDeviceMaintenance5FeaturesKHR::default();
+        let mut maintenance8 =
+            maintenance8::query(loaded, adapter.physical, has(maintenance8::NAME));
+        let dynamic_texture_offsets = maintenance8.enabled != 0;
         let mut matrix = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
         let has_matrix = has(ash::khr::cooperative_matrix::NAME);
         let mut query = vk::PhysicalDeviceFeatures2::default()
@@ -233,6 +225,7 @@ impl Logical {
         }
         let extensions: Vec<_> = [
             (true, ash::khr::swapchain::NAME),
+            (dynamic_texture_offsets, maintenance8::NAME),
             (fault_reporting, super::device_fault::NAME),
             (
                 maintenance5_enabled && !native_graphics,
@@ -308,6 +301,9 @@ impl Logical {
             .push_next(&mut draw_parameters)
             .push_next(&mut rendering)
             .push_next(&mut timeline);
+        if dynamic_texture_offsets {
+            features = features.push_next(&mut maintenance8);
+        }
         if fault_reporting {
             features = features.push_next(&mut fault_features);
         }
@@ -436,6 +432,7 @@ impl Logical {
             storage_buffer16: supported11.storage_buffer16_bit_access != 0,
             shader_stencil_export,
             maintenance5: maintenance5_enabled,
+            dynamic_texture_offsets,
             pipeline_cache_control: supported13.pipeline_creation_cache_control != 0,
             host_query_reset: supported12.host_query_reset != 0,
             texel_alignment: [

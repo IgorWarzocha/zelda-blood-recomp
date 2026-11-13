@@ -54,6 +54,7 @@ pub struct NativeComputePreparation<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub struct NativeCapabilities {
+    pub dynamic_texture_offsets: bool,
     pub sampler_mirror_clamp_to_edge: bool,
     pub buffer_device_address: bool,
     pub descriptor_heap: bool,
@@ -190,6 +191,7 @@ impl GameRenderer {
 
     pub fn native_capabilities(&self) -> NativeCapabilities {
         NativeCapabilities {
+            dynamic_texture_offsets: self.logical.dynamic_texture_offsets,
             sampler_mirror_clamp_to_edge: self.logical.sampler_mirror_clamp_to_edge,
             buffer_device_address: self.logical.buffer_device_address,
             descriptor_heap: self
