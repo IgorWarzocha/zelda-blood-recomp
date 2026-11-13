@@ -149,6 +149,7 @@ impl Executor {
         let compiler = &mut self.native_compiler;
         let product = self.native_products.get(
             identity,
+            &analysis,
             specialization,
             image_plan.declarations.clone(),
             caps,
@@ -257,7 +258,7 @@ impl Executor {
             runtime,
             serial,
             source,
-            &analysis,
+            &product.source_plan,
             &mut uses,
             &mut written,
             &mut spans,

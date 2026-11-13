@@ -9,14 +9,13 @@ enum Candidate {
     Conflict,
 }
 
-pub(in crate::native::replay::native_shader) struct Hints {
-    keys: Vec<n::GlobalHintKey>,
+pub(in crate::native::replay::native_shader) struct Hints<'a> {
+    keys: &'a [n::GlobalHintKey],
     candidates: Vec<Candidate>,
 }
 
-impl Hints {
-    pub(super) fn new(analysis: &n::Analysis) -> Self {
-        let keys = analysis.global_hint_keys();
+impl<'a> Hints<'a> {
+    pub(super) fn new(keys: &'a [n::GlobalHintKey]) -> Self {
         Self {
             candidates: vec![Candidate::Unknown; keys.len()],
             keys,
