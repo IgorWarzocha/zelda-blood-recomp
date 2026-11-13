@@ -58,9 +58,7 @@ fn run_admitted(
     // Guest bytes expand into SPIR-V and the optimizer's pass IR. Actual cold
     // jobs exceeded the former 300–700 MiB ceilings despite ample host RAM.
     // Credits cover both the worker and its optimizer, not just guest decoding.
-    let estimate = (512u64 << 20)
-        .saturating_add((code_bytes as u64).saturating_mul(131072))
-        .max(2u64 << 30);
+    let estimate = CompilationPermit::cold_estimate(code_bytes);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let args = [
         kind.to_owned(),
