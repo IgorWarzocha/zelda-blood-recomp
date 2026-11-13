@@ -3,6 +3,7 @@ use super::{BufferBinding, ComputeCaps, GameRenderer, graphics};
 use crate::Error;
 use ash::vk;
 
+mod accesses;
 mod compute;
 mod mesh_arguments;
 mod preparation;
@@ -339,44 +340,6 @@ impl GameRenderer {
                 state,
             }),
         )
-    }
-
-    pub(super) fn native_accesses(
-        &self,
-        roots: &NativeRoots,
-        uses: &[NativeBufferUse],
-        stages: vk::ShaderStageFlags,
-    ) -> Result<Vec<super::dependencies::Access>, Error> {
-        if !self.logical.buffer_device_address {
-            return Err(Error::Unsupported);
-        }
-        for bit in 0..8 {
-            if stages.as_raw() & (1 << bit) != 0
-                && (roots[bit] == 0 || !uses.iter().any(|u| u.stages.as_raw() & (1 << bit) != 0))
-            {
-                return Err(Error::Memory);
-            }
-        }
-        uses.iter()
-            .map(|usage| {
-                let buffer = self.buffers.get(&usage.buffer).ok_or(Error::Missing)?;
-                if usage.size == 0
-                    || usage.stages.is_empty()
-                    || !stages.contains(usage.stages)
-                    || usage
-                        .offset
-                        .checked_add(usage.size)
-                        .is_none_or(|end| end > buffer.size)
-                {
-                    return Err(Error::Memory);
-                }
-                Ok(self.buffer_access(
-                    usage.buffer,
-                    super::dependencies::shader_stages(usage.stages),
-                    usage.write,
-                ))
-            })
-            .collect()
     }
 
     pub(super) fn push_native_roots(

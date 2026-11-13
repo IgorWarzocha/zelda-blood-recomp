@@ -121,7 +121,15 @@ impl GameRenderer {
         // remove its ledger entry before the suffix is physically recorded.
         let accesses = requests
             .iter()
-            .map(|r| self.buffer_access(r.buffer, vk::PipelineStageFlags2::COPY, false))
+            .map(|r| {
+                self.buffer_range_access(
+                    r.buffer,
+                    r.offset,
+                    r.size,
+                    vk::PipelineStageFlags2::COPY,
+                    false,
+                )
+            })
             .collect();
         let barriers = self.dependencies.record(accesses, &[]);
         let pending = &mut self

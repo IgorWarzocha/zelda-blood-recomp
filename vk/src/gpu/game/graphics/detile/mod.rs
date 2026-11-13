@@ -214,8 +214,20 @@ impl GameRenderer {
             self.order_accesses(
                 command,
                 vec![
-                    self.buffer_access(source, vk::PipelineStageFlags2::COMPUTE_SHADER, false),
-                    self.buffer_access(target, vk::PipelineStageFlags2::COMPUTE_SHADER, true),
+                    self.buffer_range_access(
+                        source,
+                        aligned,
+                        range,
+                        vk::PipelineStageFlags2::COMPUTE_SHADER,
+                        false,
+                    ),
+                    self.buffer_range_access(
+                        target,
+                        0,
+                        target_range,
+                        vk::PipelineStageFlags2::COMPUTE_SHADER,
+                        true,
+                    ),
                 ],
             );
             unsafe {

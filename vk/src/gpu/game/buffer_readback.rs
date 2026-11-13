@@ -315,7 +315,13 @@ impl GameRenderer {
             let accesses = requests
                 .iter()
                 .map(|request| {
-                    self.buffer_access(request.buffer, vk::PipelineStageFlags2::COPY, false)
+                    self.buffer_range_access(
+                        request.buffer,
+                        request.offset,
+                        request.size,
+                        vk::PipelineStageFlags2::COPY,
+                        false,
+                    )
                 })
                 .collect();
             self.order_accesses(command, accesses);

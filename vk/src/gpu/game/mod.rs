@@ -285,7 +285,13 @@ impl GameRenderer {
             let command = self.begin_graphics()?;
             self.order_accesses(
                 command,
-                vec![self.buffer_access(id, vk::PipelineStageFlags2::COPY, true)],
+                vec![self.buffer_range_access(
+                    id,
+                    offset,
+                    bytes.len() as u64,
+                    vk::PipelineStageFlags2::COPY,
+                    true,
+                )],
             );
             unsafe {
                 self.logical.device.cmd_copy_buffer(
