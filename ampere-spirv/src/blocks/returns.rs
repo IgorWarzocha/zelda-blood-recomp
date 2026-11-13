@@ -5,6 +5,7 @@ use crate::{
     instruction::Word,
 };
 use std::collections::BTreeSet;
+mod caller;
 
 pub(crate) fn targets(words: &[Word], insts: &[Inst]) -> Option<BTreeSet<usize>> {
     if !insts
@@ -27,16 +28,7 @@ pub(crate) fn targets(words: &[Word], insts: &[Inst]) -> Option<BTreeSet<usize>>
         if !guard.is_always() || call == 0 {
             return None;
         }
-        let previous = words[call - 1];
-        let link = previous.bits(16, 8) as u8;
-        if previous.opcode() != 0x802
-            || previous.predicate() != 7
-            || previous.bits(72, 4) != 15
-            || link == 255
-            || previous.word(1) as usize != (call + 1) * 16
-        {
-            return None;
-        }
+        let link = caller::link(words, insts, call)?;
         if target == 0 {
             return None;
         }
