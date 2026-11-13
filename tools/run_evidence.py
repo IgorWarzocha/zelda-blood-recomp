@@ -69,7 +69,9 @@ def finish(out, gate, mode, returncode, timed_out, interrupted, budget_stopped=F
                 if found:
                     fault = found[1]
                 exited |= bool(re.search(r"\[Inferior .* exited", line))
-    intentional = interrupted and fault == "SIGINT"
+    manual = read_json(out / "manual-interrupt.json")
+    intentional = fault == "SIGINT" and (interrupted or bool(
+        manual.get("pid") and manual.get("reason")))
     incomplete = mode == "load" and not fault and not exited
     status = ("visual-failure" if gate.failure else "timeout" if timed_out else
               "captured-interrupt" if intentional else "crash" if fault else
