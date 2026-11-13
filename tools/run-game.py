@@ -127,7 +127,7 @@ def main():
                         metavar="SCOPE=TERMINAL", help="deliver one area-specific hc report after run exit (or build failure); repeat per owner")
     parser.add_argument("--checkpoint-to", type=destination, metavar="SCOPE=TERMINAL",
                         help="stage and 60-second reports to the integrating agent, not the workers")
-    parser.add_argument("--memory-gib", type=int, help="optional tighter game RAM limit in GiB; aggregate run capped at 75% of physical RAM")
+    parser.add_argument("--memory-gib", type=int, help="optional tighter game RAM limit in GiB; aggregate run capped at 75 percent of physical RAM")
     parser.add_argument("--watch-address", type=lambda value: int(value, 0),
                         help="load mode: log hardware write-watchpoint hits at this guest address")
     parser.add_argument("--seconds", type=int, help="runtime budget from first guest present (default: performance 60, load 180)")
