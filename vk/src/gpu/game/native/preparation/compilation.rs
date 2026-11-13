@@ -13,7 +13,7 @@ pub(super) fn run<J: NativeComputeJob>(
 ) -> Result<Compiled, Error> {
     // SPIR-V words expand into driver IR; reserve transient compilation, not
     // installed GPU memory. Shared headroom also covers cold CPU compilation.
-    let estimate = (64u64 << 20).saturating_add((job.spirv_words() as u64).saturating_mul(256));
+    let estimate = platform::memory::CompilationPermit::driver_estimate(job.spirv_words());
     let _permit =
         platform::memory::CompilationPermit::acquire(estimate, false, cancel).map_err(|error| {
             eprintln!("vk: native compilation memory admission failed: {error}");

@@ -121,6 +121,18 @@ impl GameRenderer {
         if self.programs.contains_key(&id) {
             return Err(Error::Phase);
         }
+        let _permit = if options.cache_only {
+            None
+        } else {
+            Some(
+                platform::memory::CompilationPermit::try_acquire_driver(words.len()).map_err(
+                    |error| {
+                        eprintln!("vk: live compute admission failed id={id}: {error}");
+                        Error::Memory
+                    },
+                )?,
+            )
+        };
         let program = create_program(
             &self.logical,
             &self.logical.pipeline_cache,

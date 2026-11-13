@@ -72,6 +72,22 @@ impl GameRenderer {
         if self.graphics.pipelines.contains_key(&id) {
             return Err(Error::Phase);
         }
+        let _permit = if options.cache_only {
+            None
+        } else {
+            let words = spec
+                .stages
+                .iter()
+                .fold(0usize, |sum, stage| sum.saturating_add(stage.spirv.len()));
+            Some(
+                platform::memory::CompilationPermit::try_acquire_driver(words).map_err(
+                    |error| {
+                        eprintln!("vk: live graphics admission failed id={id}: {error}");
+                        Error::Memory
+                    },
+                )?,
+            )
+        };
         let pipeline = self.compiler().build_graphics_native(
             spec,
             &self.logical.pipeline_cache,
