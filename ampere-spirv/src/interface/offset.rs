@@ -5,6 +5,7 @@ mod evaluate;
 pub use evaluate::ScalarEvaluator;
 mod range;
 mod rebind;
+mod retained;
 
 // Shared expression DAGs retain complete address chains; evaluation memoizes
 // nodes and bounds its Cartesian domains independently of this source budget.

@@ -1,0 +1,149 @@
+//! Process-local reuse of immutable source decoding and resource analysis.
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    mem::size_of,
+    sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
+};
+
+use crate::{Error, analysis, decode, interface::Analysis, program, sha256};
+
+const MAX_RECENT_SOURCES: usize = 128;
+const MAX_RECENT_BYTES: usize = 256 * 1024 * 1024;
+type Key = ([u8; 32], [u8; 32]);
+type Result = std::result::Result<Arc<Prepared>, Error>;
+
+pub(crate) struct Prepared {
+    pub guest: program::Guest,
+    pub instructions: Vec<decode::Inst>,
+    pub analysis: Analysis,
+    retained_bytes: usize,
+}
+
+impl Prepared {
+    fn decode(control: &[u8], code: &[u8]) -> std::result::Result<Self, Error> {
+        let guest = program::decode(control, code)?;
+        let instructions = decode::decode(&guest.words)?;
+        let analysis = analysis::analyze_program(&guest, &instructions);
+        let mut prepared = Self {
+            guest,
+            instructions,
+            analysis,
+            retained_bytes: 0,
+        };
+        prepared.retained_bytes = prepared.retained_bytes();
+        Ok(prepared)
+    }
+
+    fn retained_bytes(&self) -> usize {
+        let mut bytes = size_of::<Self>() + 2 * size_of::<usize>();
+        bytes = bytes.saturating_add(vector_bytes(&self.guest.words));
+        bytes = bytes.saturating_add(vector_bytes(&self.instructions));
+        bytes = bytes.saturating_add(vector_bytes(&self.analysis.constants));
+        bytes = bytes.saturating_add(vector_bytes(&self.analysis.images));
+        bytes = bytes.saturating_add(vector_bytes(&self.analysis.global_roots));
+        bytes = bytes.saturating_add(vector_bytes(&self.analysis.indexed_global_roots));
+        let mut nodes = HashSet::new();
+        for extent in self
+            .analysis
+            .global_roots
+            .iter()
+            .map(|root| &root.extent)
+            .chain(
+                self.analysis
+                    .indexed_global_roots
+                    .iter()
+                    .map(|root| &root.extent),
+            )
+        {
+            if let Some(displacement) = &extent.displacement {
+                bytes = bytes.saturating_add(vector_bytes(&displacement.terms));
+                for term in &displacement.terms {
+                    bytes = bytes.saturating_add(term.retained_bytes(&mut nodes));
+                }
+            }
+        }
+        bytes
+    }
+}
+
+fn vector_bytes<T>(items: &Vec<T>) -> usize {
+    items.capacity().saturating_mul(size_of::<T>())
+}
+
+#[derive(Default)]
+struct Entry {
+    prepared: OnceLock<Result>,
+}
+
+impl Entry {
+    fn retained_bytes(&self) -> usize {
+        (size_of::<Self>() + 2 * size_of::<usize>()).saturating_add(
+            self.prepared
+                .get()
+                .and_then(|result| result.as_ref().ok())
+                .map_or(0, |prepared| prepared.retained_bytes),
+        )
+    }
+}
+
+#[derive(Default)]
+struct Cache {
+    entries: HashMap<Key, Weak<Entry>>,
+    recent: VecDeque<Arc<Entry>>,
+    retained_bytes: usize,
+}
+
+impl Cache {
+    fn entry(&mut self, key: Key) -> Arc<Entry> {
+        if let Some(entry) = self.entries.get(&key).and_then(Weak::upgrade) {
+            return entry;
+        }
+        // The weak index must not grow with every source visited in an archive.
+        // Running callers keep their entry alive even when it is not retained.
+        if self.entries.len() >= MAX_RECENT_SOURCES * 2 {
+            self.entries.retain(|_, entry| entry.strong_count() != 0);
+        }
+        let entry = Arc::new(Entry::default());
+        self.entries.insert(key, Arc::downgrade(&entry));
+        entry
+    }
+
+    fn remember(&mut self, entry: &Arc<Entry>) -> Vec<Arc<Entry>> {
+        if let Some(index) = self.recent.iter().position(|old| Arc::ptr_eq(old, entry)) {
+            let old = self.recent.remove(index).unwrap();
+            self.recent.push_back(old);
+            return Vec::new();
+        }
+        let mut retired = Vec::new();
+        let bytes = entry.retained_bytes();
+        if bytes <= MAX_RECENT_BYTES {
+            self.retained_bytes += bytes;
+            self.recent.push_back(Arc::clone(entry));
+        }
+        while self.recent.len() > MAX_RECENT_SOURCES || self.retained_bytes > MAX_RECENT_BYTES {
+            let old = self.recent.pop_front().unwrap();
+            self.retained_bytes -= old.retained_bytes();
+            retired.push(old);
+        }
+        retired
+    }
+}
+
+static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::default()));
+
+pub(crate) fn prepare(control: &[u8], code: &[u8]) -> Result {
+    // Hash the two complete immutable inputs separately, preserving their
+    // boundaries without retaining the source archive or a caller's owner.
+    let key = (sha256(control), sha256(code));
+    let entry = CACHE.lock().unwrap().entry(key);
+    // Only callers for the same source wait here. Decoding, scalar/CFG work,
+    // memory accounting and later emission never hold the process-wide lock.
+    let result = entry
+        .prepared
+        .get_or_init(|| Prepared::decode(control, code).map(Arc::new))
+        .clone();
+    let retired = CACHE.lock().unwrap().remember(&entry);
+    // Releasing a large scalar DAG can be expensive too.
+    drop(retired);
+    result
+}

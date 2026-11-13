@@ -17,6 +17,7 @@ mod interface_reflect;
 mod mesh_info;
 mod program;
 mod sha256;
+mod source;
 mod spirv;
 mod texture;
 pub use sha256::sha256;
@@ -44,14 +45,22 @@ pub fn compile(
             });
         }
     }
-    let mut guest = program::decode(control, code)?;
-    if matches!(guest.stage, Stage::Task | Stage::Mesh) {
-        guest.mesh = Some(mesh_info::Info::parse(control, code, task, guest.stage)?);
+    let stage = program::inspect(control, code)?.stage;
+    let mesh = if matches!(stage, Stage::Task | Stage::Mesh) {
+        Some(mesh_info::Info::parse(control, code, task, stage)?)
+    } else {
+        None
+    };
+    let prepared = source::prepare(control, code)?;
+    let mut guest = std::borrow::Cow::Borrowed(&prepared.guest);
+    // Source analysis is task-independent. Paired payload/output layout belongs
+    // to this compile call and must never decorate the shared source snapshot.
+    if let Some(mesh) = mesh {
+        guest.to_mut().mesh = Some(mesh);
     }
-    let instructions = decode::decode(&guest.words)?;
-    let analysis = analysis::analyze_program(&guest, &instructions);
+    let analysis = &prepared.analysis;
     let (bytes, control_flow) =
-        emit::native_module(&guest, &instructions, specialization, &analysis)?;
+        emit::native_module(&guest, &prepared.instructions, specialization, analysis)?;
     let mut identity = bytes.clone();
     identity.extend_from_slice(&ABI_VERSION.to_le_bytes());
     identity.extend_from_slice(&(guest.stage.native_index() as u32).to_le_bytes());
@@ -88,10 +97,10 @@ pub fn compile(
         program: guest.info,
         interface: Interface {
             control_flow,
-            constants: analysis.constants,
+            constants: analysis.constants.clone(),
             images: specialization.images.clone(),
             samplers: specialization.samplers.clone(),
-            image_uses: analysis.images,
+            image_uses: analysis.images.clone(),
             inputs,
             outputs,
             global_access: analysis.global_access,
@@ -136,7 +145,7 @@ pub fn translate(control: &[u8], code: &[u8]) -> Result<Vec<u8>, Error> {
 /// Vertex entry kept for callers that already ask for that stage.
 pub fn translate_vertex(control: &[u8], code: &[u8]) -> Result<Vec<u8>, Error> {
     let module = translate(control, code)?;
-    if !matches!(program::decode(control, code)?.stage, Stage::Vertex) {
+    if !matches!(program::inspect(control, code)?.stage, Stage::Vertex) {
         return Err(Error::NotVertex);
     }
     Ok(module)
