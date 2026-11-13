@@ -7,19 +7,20 @@ pub(super) use hints::Hints;
 mod values;
 
 impl Executor {
-    pub(super) fn native_global_spans(
+    pub(super) fn native_global_spans<'a>(
         &mut self,
         runtime: &Runtime,
         serial: u64,
         source: &n::Source,
-        analysis: &n::Analysis,
+        source_plan: &'a metadata::SourcePlan,
         uses: &mut Vec<vk::NativeBufferUse>,
         written: &mut Vec<(u64, u64, u64)>,
         spans: &mut Vec<n::MemorySpan>,
         diagnostic_constants: &mut crate::native::frame_dump::physical::Constants,
         transients: &mut Vec<u64>,
         fault_context: &mut storage_fault::NativeContext,
-    ) -> Result<(u32, Hints), Error> {
+    ) -> Result<(u32, Hints<'a>), Error> {
+        let analysis = &source_plan.analysis;
         let info = analysis.program;
         let stage = info.stage.nvn_index();
         let bound = self.ssbos[stage][..usize::from(info.driver.storage_buffers)]
@@ -33,7 +34,7 @@ impl Executor {
         let cursor = self.command_cursor.map(|(_, _, cursor)| cursor);
         let mut roots = runtime.queued_native_roots_at(serial, stage, cursor)?;
         let candidates = roots.len() as u64;
-        let mut hints = Hints::new(analysis);
+        let mut hints = Hints::new(&source_plan.hint_keys);
         let mut proof_counts = [0u64; 6];
         let mut unresolved = analysis.unresolved_global_access;
         if cursor.is_none() {

@@ -13,11 +13,27 @@ pub(in crate::native::replay) struct Identity {
 
 pub(in crate::native::replay) struct Product {
     key: Identity,
+    pub(super) source_plan: Arc<SourcePlan>,
     pub artifact: Arc<n::Artifact>,
     pub identity: [u8; 32],
     pub specialization: n::Specialization,
     pub declarations: Arc<[g::DescriptorBinding]>,
     pub compute_key: Option<pipeline::Key>,
+}
+
+pub(super) struct SourcePlan {
+    pub analysis: Arc<n::Analysis>,
+    pub hint_keys: Vec<n::GlobalHintKey>,
+}
+
+impl SourcePlan {
+    fn new(analysis: Arc<n::Analysis>) -> Self {
+        let hint_keys = analysis.global_hint_keys();
+        Self {
+            analysis,
+            hint_keys,
+        }
+    }
 }
 
 impl Product {
@@ -39,6 +55,7 @@ impl Products {
     pub fn get(
         &mut self,
         identity: [u8; 32],
+        analysis: &Arc<n::Analysis>,
         specialization: n::Specialization,
         declarations: Arc<[g::DescriptorBinding]>,
         caps: vk::NativeCapabilities,
@@ -55,6 +72,14 @@ impl Products {
         } else {
             let artifact = compile(&specialization)?;
             validate(&artifact, caps)?;
+            // Share source-only layout across typed variants. Its retained
+            // analysis owns source facts for exactly the existing product lifetime.
+            let source_plan = self
+                .entries
+                .get(&identity)
+                .and_then(|products| products.first())
+                .map(|product| product.source_plan.clone())
+                .unwrap_or_else(|| Arc::new(SourcePlan::new(analysis.clone())));
             // Keep the compiler-owned artifact alive through every retained
             // product identity; the pre-compile key compares ALL static facts.
             let key = Identity {
@@ -66,6 +91,7 @@ impl Products {
                 .then(|| pipeline::compute_key(&artifact, declarations.clone(), caps));
             let product = Arc::new(Product {
                 key: key.clone(),
+                source_plan,
                 artifact,
                 identity,
                 specialization,
