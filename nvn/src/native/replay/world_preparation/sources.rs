@@ -5,8 +5,8 @@ use std::sync::{
     mpsc,
 };
 use std::time::{Duration, Instant};
-mod partition;
-pub(super) use partition::assigned_indices;
+
+pub(in crate::native::replay) const CHUNK_SIZE: usize = 5000;
 
 pub(super) struct Sources {
     pub compilers: Vec<n::Compiler>,

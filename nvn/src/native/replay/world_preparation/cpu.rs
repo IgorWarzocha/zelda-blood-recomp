@@ -1,6 +1,7 @@
 //! Headless consumer of the normal CPU workers and immutable artifact store.
 use super::*;
 use std::{io::Write, time::Instant};
+mod claims;
 mod stream;
 pub use stream::stream_native_cpu;
 

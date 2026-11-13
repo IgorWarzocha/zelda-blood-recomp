@@ -1,28 +1,24 @@
 //! Per-product publication from the normal complete production work list.
 use super::*;
-use std::{fs, path::PathBuf};
+use std::{fs, io::BufRead, path::PathBuf};
 
 pub fn stream_native_cpu(
     root: &Path,
     target: CpuPreparationTarget,
     fault_source: Option<[u8; 32]>,
-    server_share: u8,
+    claims: &mut dyn BufRead,
     receipts: &mut dyn Write,
 ) -> Result<CpuPreparationReport, Error> {
-    if server_share > 100 {
-        return Err(failure(
-            "CPU preparation server share must be 0 through 100",
-        ));
-    }
     let started = Instant::now();
     let digests = archive_digests(root)?;
     let recipes = native_shader::recipes::Recipes::open(root)?.take_pending();
     let work = work_identity(root, &digests, &recipes)?;
     let optimize = u8::from(n::optimization_enabled().map_err(|e| failure(e.to_string()))?);
     let header = format!(
-        "\"version\":1,\"compiler\":{},\"work\":{},\"optimize\":{optimize},\"server_share\":{server_share},\"sources\":{},\"recipes\":{}",
+        "\"version\":2,\"compiler\":{},\"work\":{},\"optimize\":{optimize},\"policy\":\"chunks\",\"chunk_size\":{},\"sources\":{},\"recipes\":{}",
         string(n::compiler_identity()),
         string(&work),
+        sources::CHUNK_SIZE,
         digests.len(),
         recipes.len()
     );
@@ -36,64 +32,73 @@ pub fn stream_native_cpu(
     let mut lookup = compiler.fork_worker();
     let mut artifacts = 0;
     let mut events = 0;
-    let assigned = sources::assigned_indices(digests.len() + recipes.len(), server_share, true);
-    let sources = sources::compile_filtered(
-        root,
-        &digests,
-        &recipes,
-        target,
-        fault_source,
-        compiler.fork_worker(),
-        &assigned,
-        |event| {
-            let (index, outcome, fingerprint, detail, files) = match event {
-                sources::Event::Variant { index, variant } => {
-                    let (source, spec) = if let Some(recipe) = recipes.get(index) {
-                        variants::inputs(root, recipe, target, fault_source).map_err(failure)?
-                    } else {
+    let mut typed = 0;
+    let mut unavailable = 0;
+    let mut ownership = claims::Claims::new();
+    while let Some(range) =
+        ownership.next(claims, receipts, &work, digests.len() + recipes.len())?
+    {
+        let before = events;
+        let assigned: Vec<_> = range.collect();
+        let sources = sources::compile_filtered(
+            root,
+            &digests,
+            &recipes,
+            target,
+            fault_source,
+            compiler.fork_worker(),
+            &assigned,
+            |event| {
+                let (index, outcome, fingerprint, detail, files) = match event {
+                    sources::Event::Variant { index, variant } => {
+                        let (source, spec) = if let Some(recipe) = recipes.get(index) {
+                            variants::inputs(root, recipe, target, fault_source).map_err(failure)?
+                        } else {
+                            (
+                                n::Source::load_original(root, &digests[index - recipes.len()])
+                                    .map_err(failure)?,
+                                target.source_specialization(),
+                            )
+                        };
+                        let files = lookup
+                            .prepared_files(&source, &spec)
+                            .map_err(|e| failure(e.to_string()))?;
+                        artifacts += 1;
                         (
-                            n::Source::load_original(root, &digests[index - recipes.len()])
-                                .map_err(failure)?,
-                            target.source_specialization(),
+                            index,
+                            "compute",
+                            Some(hex(&variant.artifact.fingerprint)),
+                            None,
+                            files,
                         )
-                    };
-                    let files = lookup
-                        .prepared_files(&source, &spec)
-                        .map_err(|e| failure(e.to_string()))?;
-                    artifacts += 1;
-                    (
-                        index,
-                        "compute",
-                        Some(hex(&variant.artifact.fingerprint)),
-                        None,
-                        files,
-                    )
-                }
-                sources::Event::Typed { index, source } => {
-                    check_input(index, &source, &digests, &recipes)?;
-                    let source = n::Source::load_original(root, &source).map_err(failure)?;
-                    let files = lookup
-                        .prepared_eligibility_files(&source)
-                        .map_err(|e| failure(e.to_string()))?;
-                    if files.is_empty() {
-                        return Err(failure("typed source has no complete eligibility receipt"));
                     }
-                    (index, "typed", None, None, files)
-                }
-                sources::Event::Unavailable {
-                    index,
-                    source,
-                    detail,
-                } => {
-                    check_input(index, &source, &digests, &recipes)?;
-                    (index, "unavailable", None, Some(detail), Vec::new())
-                }
-                sources::Event::Progress(_) => return Ok(()),
-            };
-            let input = recipes
-                .get(index)
-                .map_or_else(|| digests[index - recipes.len()], |recipe| recipe.identity);
-            let json = format!(
+                    sources::Event::Typed { index, source } => {
+                        check_input(index, &source, &digests, &recipes)?;
+                        let source = n::Source::load_original(root, &source).map_err(failure)?;
+                        let files = lookup
+                            .prepared_eligibility_files(&source)
+                            .map_err(|e| failure(e.to_string()))?;
+                        if files.is_empty() {
+                            return Err(failure(
+                                "typed source has no complete eligibility receipt",
+                            ));
+                        }
+                        (index, "typed", None, None, files)
+                    }
+                    sources::Event::Unavailable {
+                        index,
+                        source,
+                        detail,
+                    } => {
+                        check_input(index, &source, &digests, &recipes)?;
+                        (index, "unavailable", None, Some(detail), Vec::new())
+                    }
+                    sources::Event::Progress(_) => return Ok(()),
+                };
+                let input = recipes
+                    .get(index)
+                    .map_or_else(|| digests[index - recipes.len()], |recipe| recipe.identity);
+                let json = format!(
                 "{{\"kind\":\"job\",\"index\":{index},\"source\":{},\"outcome\":{},\"fingerprint\":{},\"detail\":{},\"files\":{}}}",
                 string(&hex(&input)),
                 string(outcome),
@@ -101,46 +106,53 @@ pub fn stream_native_cpu(
                 detail.as_deref().map_or_else(|| "null".into(), string),
                 file_list(&files)?
             );
-            let journal = root
-                .join("native-preparation-outcomes")
-                .join(n::compiler_identity())
-                .join(format!(
-                    "{work}-{optimize}-{}-{}-{}",
-                    target.compute_subgroup_size,
-                    u8::from(target.dynamic_texture_offsets),
-                    u8::from(target.cooperative_matrix)
-                ))
-                .join(format!("{index}.json"));
-            n::publish_preparation_record(&journal, json.as_bytes()).map_err(failure)?;
-            write(receipts, &json)?;
-            events += 1;
-            Ok(())
-        },
-    )?;
-    for worker in sources.compilers {
-        compiler
-            .merge_prepared(worker)
-            .map_err(|e| failure(e.to_string()))?;
+                let journal = root
+                    .join("native-preparation-outcomes")
+                    .join(n::compiler_identity())
+                    .join(format!(
+                        "{work}-{optimize}-{}-{}-{}",
+                        target.compute_subgroup_size,
+                        u8::from(target.dynamic_texture_offsets),
+                        u8::from(target.cooperative_matrix)
+                    ))
+                    .join(format!("{index}.json"));
+                n::publish_preparation_record(&journal, json.as_bytes()).map_err(failure)?;
+                write(receipts, &json)?;
+                events += 1;
+                Ok(())
+            },
+        )?;
+        typed += sources.typed;
+        unavailable += sources.unavailable;
+        for worker in sources.compilers {
+            compiler
+                .merge_prepared(worker)
+                .map_err(|e| failure(e.to_string()))?;
+        }
+        if events - before != assigned.len() {
+            return Err(failure(
+                "CPU work chunk finished without its exact outcomes",
+            ));
+        }
     }
     let eligibility = compiler.archive_progress();
     let report = CpuPreparationReport {
         sources: digests.len(),
         typed_recipes: recipes.len(),
         compute_artifacts: artifacts,
-        live_typed_specializations: sources.typed,
-        unavailable: sources.unavailable,
+        live_typed_specializations: typed,
+        unavailable,
         eligibility_hits: eligibility.cache_hits,
         analyzed: eligibility.analyzed,
         elapsed_ms: started.elapsed().as_millis(),
     };
-    if events != assigned.len() {
+    if events != ownership.assigned {
         return Err(failure("CPU preparation outcomes incomplete"));
     }
     write(
         receipts,
         &format!(
-            "{{\"kind\":\"done\",{header},\"artifacts\":{artifacts},\"typed\":{},\"unavailable\":{},\"events\":{events}}}",
-            sources.typed, sources.unavailable
+            "{{\"kind\":\"done\",{header},\"artifacts\":{artifacts},\"typed\":{typed},\"unavailable\":{unavailable},\"events\":{events}}}"
         ),
     )?;
     eprintln!(
