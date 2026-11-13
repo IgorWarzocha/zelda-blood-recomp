@@ -28,6 +28,11 @@ unsafe extern "C" {
 
 /// Read-only view of one complete cache file. Unmap after the driver create
 /// returns; the pages are the file, not a cache-sized heap copy.
+///
+/// Cooperating writers publish a replacement inode with atomic rename, which
+/// leaves this opened inode unchanged. An in-place truncate or rewrite of this
+/// inode can SIGBUS or change bytes after the checksum. This load does not
+/// lock the inode against that.
 pub(super) struct Source {
     mapping: NonNull<u8>,
     mapped_length: usize,
@@ -52,8 +57,9 @@ impl Source {
             return Err(invalid());
         }
         let mapped_length = usize::try_from(file_length).map_err(|_| invalid())?;
-        // Linux ABI: PROT_READ=1, MAP_PRIVATE=2. A later atomic rename leaves
-        // this inode's bytes unchanged. No anonymous cache-sized buffer.
+        // Linux ABI: PROT_READ=1, MAP_PRIVATE=2. Private avoids writing the
+        // file and avoids an anonymous cache-sized buffer. It does not freeze
+        // this inode: cooperating saves must publish with rename.
         let pointer = unsafe {
             mmap(
                 std::ptr::null_mut(),
@@ -76,8 +82,9 @@ impl Source {
             mapped_length,
             payload_length: 0,
         };
-        // The opened inode is replaced by rename, not extended. A size change
-        // before the pages are read is a corrupt file, not a second copy.
+        // A length that already differs from the mapped span is a damaged
+        // inode. This comparison is not a safeguard for a truncate that
+        // happens after it, including during vkCreatePipelineCache.
         if file.metadata()?.len() != file_length {
             return Err(invalid());
         }
