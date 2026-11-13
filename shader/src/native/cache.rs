@@ -37,7 +37,7 @@ impl ColdCompilation {
     fn begin(source: &Source, key: &[u8; 32], stage: Stage) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let sequence = NEXT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 value.checked_add(1)
             })
             .expect("native compiler job identity exhausted");
