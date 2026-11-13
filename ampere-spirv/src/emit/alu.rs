@@ -84,7 +84,6 @@ impl Gen {
             Alu::I2F(conversion) => self.int_to_float(a, conversion)?,
             Alu::IMnmx { signed, select } => self.imnmx(a, b, signed, select)?,
             Alu::Mufu { op } => self.mufu(op, a)?,
-            Alu::HMul2 => self.hmul(a, b)?,
             Alu::Popc => {
                 let value = self.operand(a, false)?;
                 self.module.with_id(205, self.uint_ty, &[value])

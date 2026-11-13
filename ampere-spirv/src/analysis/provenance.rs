@@ -183,7 +183,7 @@ pub(super) fn roots(words: &[Word], instructions: &[Inst]) -> (Vec<GlobalRoot>, 
                     }
                 }
             }
-            Inst::Native { .. } if op == 0x923 => {
+            Inst::Native { .. } if matches!(op, 0x923 | 0x232 | 0x832 | 0xa32) => {
                 registers[raw.bits(16, 8) as usize] = None;
             }
             Inst::Native { .. }

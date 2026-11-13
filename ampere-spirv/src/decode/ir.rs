@@ -122,7 +122,6 @@ pub(crate) enum Alu {
     PackF16 {
         merge: bool,
     },
-    HMul2,
     F2ip,
     Redux,
 }

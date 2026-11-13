@@ -1,6 +1,7 @@
 //! Native packed-half ALU formats, fused arithmetic and activation semantics.
 use super::*;
 use crate::instruction::Word;
+mod multiply;
 
 impl Gen {
     pub(super) fn native_half_add(&mut self, word: Word, guard: Guard) -> Result<(), Error> {
@@ -315,7 +316,11 @@ impl Gen {
         if !ftz {
             return value;
         }
-        if source.swizzle == 1 {
+        self.native_half_flush(value, source.swizzle == 1)
+    }
+
+    fn native_half_flush(&mut self, value: u32, scalar_f32: bool) -> u32 {
+        if scalar_f32 {
             let bits = self.bitcast(self.uint_ty, value);
             let flushed = self.native_flush_float(bits);
             return self.bitcast(self.float_ty, flushed);

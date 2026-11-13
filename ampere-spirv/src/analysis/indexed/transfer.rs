@@ -194,7 +194,19 @@ pub(super) fn step(
         Inst::Native { .. }
             if matches!(
                 op,
-                0x230 | 0x430 | 0x630 | 0x231 | 0x431 | 0x631 | 0x831 | 0xa31 | 0x240 | 0x840
+                0x230
+                    | 0x430
+                    | 0x630
+                    | 0x231
+                    | 0x431
+                    | 0x631
+                    | 0x831
+                    | 0xa31
+                    | 0x232
+                    | 0x832
+                    | 0xa32
+                    | 0x240
+                    | 0x840
             ) =>
         {
             clear(indices, origins, word.bits(16, 8) as usize, 1);
