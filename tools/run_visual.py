@@ -84,10 +84,10 @@ class VisualGate:
                 self.required_compiles.setdefault(started[1], elapsed)
             elif finished and self.required_compiles.pop(finished[1], None) is not None:
                 self.compile_completed_at = elapsed
-            artifact_started = re.match(
+            artifact_started = re.search(
                 r"native\.artifact_compile begin job=(\d+) source=([0-9a-f]{64}) "
                 r"key=([0-9a-f]{64}) stage=(\w+)(?: |$)", line)
-            artifact_finished = re.match(
+            artifact_finished = re.search(
                 r"native\.artifact_compile end job=(\d+) success=(true|false)(?: |$)", line)
             if artifact_started:
                 self.artifact_compiles.setdefault(artifact_started[1], dict(
