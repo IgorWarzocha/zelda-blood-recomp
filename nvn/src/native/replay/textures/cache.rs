@@ -67,19 +67,19 @@ impl Executor {
         }
     }
 
-    fn update_texture_memory_budget(&mut self) {
+    fn update_texture_memory_budget(&mut self) -> Result<(), Error> {
         if self
             .texture_cache
             .last_pressure
             .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500))
         {
-            return;
+            return Ok(());
         }
         self.texture_cache.last_pressure = Some(std::time::Instant::now());
         let Some(mut pressure) = platform::memory::memory_pressure() else {
             static UNAVAILABLE: std::sync::Once = std::sync::Once::new();
             UNAVAILABLE.call_once(|| eprintln!("nvn: host memory pressure sampling unavailable; retaining the last bounded canonical cache budget"));
-            return;
+            return Ok(());
         };
         // Free arena bytes include decommitted pages, while RSS also includes
         // non-libc mappings. Growth of their measured gap is a reclaim attempt
@@ -115,6 +115,19 @@ impl Executor {
             });
             pressure = platform::memory::memory_pressure().unwrap_or(pressure);
         }
+        let released = self
+            .reclaim_buffer_baselines(PROCESS_HEADROOM.saturating_sub(pressure.available_bytes))?;
+        if released != 0 {
+            if released >= CANONICAL_HYSTERESIS
+                && self
+                    .texture_cache
+                    .last_heap_release
+                    .is_none_or(|at| at.elapsed() >= self.texture_cache.heap_release_interval)
+            {
+                self.release_texture_heap("unowned-buffer-baseline-release");
+            }
+            pressure = platform::memory::memory_pressure().unwrap_or(pressure);
+        }
         let budget = self
             .texture_cache
             .canonical_bytes
@@ -136,6 +149,7 @@ impl Executor {
             );
         }
         self.texture_cache.canonical_budget = budget;
+        Ok(())
     }
 
     pub(in crate::native::replay::textures) fn trim_texture_cache(
@@ -155,7 +169,7 @@ impl Executor {
             // arenas left by translation/native compilation to the OS.
             self.release_texture_heap("first-live-resource-after-preparation");
         }
-        self.update_texture_memory_budget();
+        self.update_texture_memory_budget()?;
         let budget = self.gpu.texture_cache_budget_bytes();
         if self.texture_cache.gpu_budget.abs_diff(budget) >= 64 * 1024 * 1024 {
             eprintln!(

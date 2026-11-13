@@ -4,6 +4,7 @@ mod batch;
 mod completion;
 mod inputs;
 mod publication;
+mod reclaim;
 mod seed_batch;
 mod transfer;
 mod writers;

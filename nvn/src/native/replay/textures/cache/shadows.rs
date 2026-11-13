@@ -38,11 +38,16 @@ impl Executor {
         let target = canonical_before.saturating_sub(required - before.available_bytes);
         self.reclaim_canonical_shadows(runtime, target)?;
         let reclaimed = canonical_before.saturating_sub(self.texture_cache.canonical_bytes);
-        if reclaimed != 0 {
+        let buffer_reclaimed = self.reclaim_buffer_baselines(
+            required
+                .saturating_sub(before.available_bytes)
+                .saturating_sub(reclaimed),
+        )?;
+        if reclaimed != 0 || buffer_reclaimed != 0 {
             self.release_texture_heap("before-required-compute-driver");
         }
         eprintln!(
-            "nvn: required compute host headroom required_bytes={required} available_before={} available_after={:?} canonical_released_bytes={reclaimed} canonical_retained_bytes={}; published inactive CPU shadows only, native images and dirty/pending/current baselines retained",
+            "nvn: required compute host headroom required_bytes={required} available_before={} available_after={:?} canonical_released_bytes={reclaimed} buffer_baseline_released_bytes={buffer_reclaimed} canonical_retained_bytes={}; published inactive CPU shadows and unowned buffer baselines only, native images and dirty/pending/current baselines retained",
             before.available_bytes,
             platform::memory::memory_pressure().map(|p| p.available_bytes),
             self.texture_cache.canonical_bytes
