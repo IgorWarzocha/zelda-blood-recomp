@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shlex
 import signal
 import subprocess
@@ -32,6 +33,8 @@ class Session:
         self.remote_romfs = "/home/igorw/Work/zelda-rust/build/native-preparation-assets/oot-update/romfs"
         self.stop = threading.Event()
         self.lock = threading.Lock()
+        self.cancel_lock = threading.Lock()
+        self.remote_cancelled = False
         self.processes = set()
         self.error = None
         self.thread = None
@@ -66,7 +69,7 @@ class Session:
             raise RuntimeError(f"server shader preparation failed: {self.error}") from self.error
 
     def _check(self):
-        if self.stop.is_set():
+        if self.stop.is_set() or (self.directory / "cancelled").exists():
             raise Cancelled()
 
     def _spawn(self, command, **kwargs):
@@ -181,10 +184,12 @@ class Session:
             self._setup(request)
             self._stream(request)
         except Cancelled:
-            pass
+            self.stop.set()
+            self._cancel_remote()
         except Exception as error:
             self.error = error
             atomic_text(self.directory / "failed.txt", str(error) + "\n")
+            self._cancel_remote()
 
     def _credit(self, sequence):
         while True:
@@ -215,6 +220,29 @@ class Session:
             raise ValueError("producer terminal inventory changed")
         return keys
 
+    def _lines(self, stream):
+        pending = bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(stream, selectors.EVENT_READ)
+            while True:
+                self._check()
+                if not selector.select(timeout=0.1):
+                    continue
+                chunk = os.read(stream.fileno(), 65536)
+                if not chunk:
+                    if pending:
+                        raise ValueError("truncated producer event")
+                    return
+                pending.extend(chunk)
+                while (end := pending.find(b"\n")) >= 0:
+                    if end > 128 * 1024 * 1024:
+                        raise ValueError("oversize producer event")
+                    line = bytes(pending[:end + 1])
+                    del pending[:end + 1]
+                    yield line
+                if len(pending) > 128 * 1024 * 1024:
+                    raise ValueError("oversize producer event")
+
     def _stream(self, request):
         command = remote_command([self.remote + "/prepare-shaders", "--stream", self.remote + "/request.tsv",
                                   self.remote_romfs,
@@ -229,10 +257,8 @@ class Session:
             process = self._spawn(self._owned_command(command), stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=errors)
             try:
-                while line := process.stdout.readline(128 * 1024 * 1024 + 1):
+                for line in self._lines(process.stdout):
                     self._check()
-                    if len(line) > 128 * 1024 * 1024 or not line.endswith(b"\n"):
-                        raise ValueError("oversize or truncated producer event")
                     raw.write(line)
                     event = json.loads(line)
                     if done is not None:
@@ -285,6 +311,22 @@ class Session:
                 process.stdout.close()
                 self._reap(process)
 
+    def _cancel_remote(self):
+        with self.cancel_lock:
+            if not self.remote_locked or self.remote_cancelled:
+                return
+            self.remote_cancelled = True
+            # Only this session's recorded group is targeted; never kill by name.
+            script = ("if test -f " + shlex.quote(self.remote + "/pid") + "; then p=$(cat " +
+                      shlex.quote(self.remote + "/pid") + "); kill -TERM -- -\"$p\" 2>/dev/null || :; "
+                      "sleep 1; kill -KILL -- -\"$p\" 2>/dev/null || :; fi")
+            try:
+                subprocess.run(["ssh", "-oBatchMode=yes", "-oConnectTimeout=5", self.server, script],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=8, check=False)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                self.error = self.error or RuntimeError(f"remote cancellation failed: {error}")
+
     def close(self):
         if self.closed:
             return
@@ -299,17 +341,7 @@ class Session:
                 os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-        if self.remote_locked:
-            # Only this session's recorded group is targeted; never kill by name.
-            script = ("if test -f " + shlex.quote(self.remote + "/pid") + "; then p=$(cat " +
-                      shlex.quote(self.remote + "/pid") + "); kill -TERM -- -\"$p\" 2>/dev/null || :; "
-                      "sleep 1; kill -KILL -- -\"$p\" 2>/dev/null || :; fi")
-            try:
-                subprocess.run(["ssh", "-oBatchMode=yes", "-oConnectTimeout=5", self.server, script],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=8, check=False)
-            except (OSError, subprocess.TimeoutExpired) as error:
-                self.error = self.error or RuntimeError(f"remote cancellation failed: {error}")
+        self._cancel_remote()
         if self.thread is not None:
             self.thread.join(timeout=12)
             if self.thread.is_alive():
