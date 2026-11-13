@@ -1,10 +1,11 @@
 //! Correlated evaluation of bounded real dispatch domains, with interval widening.
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Variable {
     Builtin(ScalarBuiltin),
+    Range(usize),
     FirstActive(ScalarExpr),
     Select(ScalarExpr),
 }
@@ -14,6 +15,12 @@ struct Environment<'a, F> {
     cbuf: BTreeMap<(u8, u32), Option<u32>>,
     groups: [u32; 3],
     local: [u32; 3],
+    points: HashMap<usize, u32>,
+    ranges: HashMap<usize, Option<(u32, u32)>>,
+}
+
+fn identity(expr: &ScalarExpr) -> usize {
+    Arc::as_ptr(&expr.node) as usize
 }
 
 pub(super) fn unary(op: FloatOp, bits: u32) -> Option<u32> {
@@ -93,6 +100,13 @@ impl<F: FnMut(u8, u32) -> Option<u32>> Environment<'_, F> {
     fn interval(&mut self, expr: &ScalarExpr) -> Option<(u32, u32)> {
         match &*expr.node {
             Node::Constant(v) => Some((*v, *v)),
+            Node::Range(range) => {
+                if let Some(source) = &range.source {
+                    self.domain(source)
+                } else {
+                    Some((range.min, range.max))
+                }
+            }
             Node::Cbuf { bank, byte } => self.read(*bank, *byte).map(|v| (v, v)),
             Node::Builtin(builtin) => self.builtin(*builtin),
             Node::FirstActive { source, .. } => self.interval(source),
@@ -123,7 +137,7 @@ impl<F: FnMut(u8, u32) -> Option<u32>> Environment<'_, F> {
                     Some((yes.0.min(no.0), yes.1.max(no.1)))
                 }
             }
-            Node::Binary(op, a, b) => Some(bounds(*op, self.interval(a)?, self.interval(b)?)),
+            Node::Binary(op, a, b) => Some(bounds(*op, self.domain(a)?, self.domain(b)?)),
             Node::Float(FloatOp::SignedAbs, source) => {
                 let (low, high) = self.interval(source)?;
                 Some(if high <= i32::MAX as u32 {
@@ -148,9 +162,21 @@ impl<F: FnMut(u8, u32) -> Option<u32>> Environment<'_, F> {
         &mut self,
         expr: &ScalarExpr,
         result: &mut BTreeMap<Variable, (u32, u32)>,
+        visited: &mut BTreeSet<usize>,
     ) -> Option<()> {
+        if !visited.insert(identity(expr)) {
+            return Some(());
+        }
         match &*expr.node {
             Node::Constant(_) => {}
+            Node::Range(range) => {
+                let bounds = if let Some(source) = &range.source {
+                    self.domain(source)?
+                } else {
+                    (range.min, range.max)
+                };
+                result.insert(Variable::Range(identity(expr)), bounds);
+            }
             Node::Cbuf { bank, byte } => {
                 self.read(*bank, *byte)?;
             }
@@ -162,30 +188,34 @@ impl<F: FnMut(u8, u32) -> Option<u32>> Environment<'_, F> {
             }
             Node::Select { yes, no, .. } => {
                 result.insert(Variable::Select(expr.clone()), (0, 1));
-                self.variables(yes, result)?;
-                self.variables(no, result)?;
+                self.variables(yes, result, visited)?;
+                self.variables(no, result, visited)?;
             }
             Node::Compare { a, b, .. } => {
-                self.variables(a, result)?;
-                self.variables(b, result)?;
+                self.variables(a, result, visited)?;
+                self.variables(b, result, visited)?;
             }
             Node::Conditional { condition, yes, no } => {
-                self.variables(condition, result)?;
-                self.variables(yes, result)?;
-                self.variables(no, result)?;
+                self.variables(condition, result, visited)?;
+                self.variables(yes, result, visited)?;
+                self.variables(no, result, visited)?;
             }
             Node::Binary(_, a, b) => {
-                self.variables(a, result)?;
-                self.variables(b, result)?;
+                self.variables(a, result, visited)?;
+                self.variables(b, result, visited)?;
             }
-            Node::Float(_, source) => self.variables(source, result)?,
+            Node::Float(_, source) => self.variables(source, result, visited)?,
         }
         Some(())
     }
 
     fn point(&mut self, expr: &ScalarExpr, values: &BTreeMap<Variable, u32>) -> Option<u32> {
-        match &*expr.node {
+        if let Some(value) = self.points.get(&identity(expr)) {
+            return Some(*value);
+        }
+        let value = match &*expr.node {
             Node::Constant(v) => Some(*v),
+            Node::Range(_) => values.get(&Variable::Range(identity(expr))).copied(),
             Node::Cbuf { bank, byte } => self.read(*bank, *byte),
             Node::Builtin(builtin) => values.get(&Variable::Builtin(*builtin)).copied(),
             Node::FirstActive { .. } => values.get(&Variable::FirstActive(expr.clone())).copied(),
@@ -207,7 +237,47 @@ impl<F: FnMut(u8, u32) -> Option<u32>> Environment<'_, F> {
                 Some(exact(*op, self.point(a, values)?, self.point(b, values)?))
             }
             Node::Float(op, source) => unary(*op, self.point(source, values)?),
+        }?;
+        self.points.insert(identity(expr), value);
+        Some(value)
+    }
+
+    fn domain(&mut self, expr: &ScalarExpr) -> Option<(u32, u32)> {
+        if let Some(range) = self.ranges.get(&identity(expr)) {
+            return *range;
         }
+        let range = self.enumerate(expr);
+        self.ranges.insert(identity(expr), range);
+        range
+    }
+
+    fn enumerate(&mut self, expr: &ScalarExpr) -> Option<(u32, u32)> {
+        let mut variables = BTreeMap::new();
+        self.variables(expr, &mut variables, &mut BTreeSet::new())?;
+        let combinations = variables.values().try_fold(1u64, |count, &(low, high)| {
+            count
+                .checked_mul(u64::from(high) - u64::from(low) + 1)
+                .filter(|&n| n <= 4096)
+        });
+        let Some(combinations) = combinations else {
+            // Widen only after resolving bounded child domains: a large lane
+            // product must not destroy a correlated group-derived mask chain.
+            return self.interval(expr);
+        };
+        let mut result = (u32::MAX, 0);
+        for mut ordinal in 0..combinations {
+            let mut values = BTreeMap::new();
+            for (variable, &(low, high)) in &variables {
+                let count = u64::from(high) - u64::from(low) + 1;
+                values.insert(variable.clone(), low + (ordinal % count) as u32);
+                ordinal /= count;
+            }
+            self.points.clear();
+            let value = self.point(expr, &values)?;
+            result.0 = result.0.min(value);
+            result.1 = result.1.max(value);
+        }
+        Some(result)
     }
 }
 
@@ -217,33 +287,13 @@ pub(super) fn eval(
     groups: [u32; 3],
     local: [u32; 3],
 ) -> Option<(u32, u32)> {
-    let mut env = Environment {
+    Environment {
         read,
         cbuf: BTreeMap::new(),
         groups,
         local,
-    };
-    let mut variables = BTreeMap::new();
-    env.variables(expr, &mut variables)?;
-    let combinations = variables.values().try_fold(1u64, |count, &(low, high)| {
-        count
-            .checked_mul(u64::from(high) - u64::from(low) + 1)
-            .filter(|&n| n <= 4096)
-    });
-    let Some(combinations) = combinations else {
-        return env.interval(expr);
-    };
-    let mut result = (u32::MAX, 0);
-    for mut ordinal in 0..combinations {
-        let mut values = BTreeMap::new();
-        for (variable, &(low, high)) in &variables {
-            let count = u64::from(high) - u64::from(low) + 1;
-            values.insert(variable.clone(), low + (ordinal % count) as u32);
-            ordinal /= count;
-        }
-        let value = env.point(expr, &values)?;
-        result.0 = result.0.min(value);
-        result.1 = result.1.max(value);
+        points: HashMap::new(),
+        ranges: HashMap::new(),
     }
-    Some(result)
+    .domain(expr)
 }

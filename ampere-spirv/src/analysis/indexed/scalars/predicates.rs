@@ -27,6 +27,32 @@ fn invert(value: Value) -> Value {
 }
 
 fn lut(table: u8, a: Value, b: Value, c: Value) -> Value {
+    let inputs = [a.clone(), b.clone(), c.clone()];
+    let constants = inputs
+        .each_ref()
+        .map(|v| v.as_ref().and_then(ScalarExpr::as_constant));
+    let dynamic: Vec<_> = constants
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.is_none())
+        .map(|(i, _)| i)
+        .collect();
+    if dynamic.len() <= 1 {
+        let base = constants
+            .iter()
+            .enumerate()
+            .fold(0, |index, (i, v)| index | ((v.unwrap_or(0) & 1) << (2 - i)));
+        let low = (table >> base) & 1;
+        if let Some(&slot) = dynamic.first() {
+            let high = (table >> (base | (1 << (2 - slot)))) & 1;
+            return match (low, high) {
+                (0, 1) => inputs[slot].clone(),
+                (1, 0) => invert(inputs[slot].clone()),
+                _ => Some(ScalarExpr::constant(u32::from(low))),
+            };
+        }
+        return Some(ScalarExpr::constant(u32::from(low)));
+    }
     match table {
         0 => Some(ScalarExpr::constant(0)),
         255 => Some(ScalarExpr::constant(1)),
@@ -129,16 +155,9 @@ impl State {
                 self.pred_write(uniform, dest.into(), first);
                 self.pred_write(uniform, second.into(), second_value);
             }
-            Inst::Plop {
-                dest,
-                lut: table,
-                sources,
-                ..
-            } => {
-                let [a, b, c] = sources.map(|guard| self.predicate(guard));
-                let value = lut(table, a, b, c);
-                self.pred_write(false, dest.into(), value);
-            }
+            // Native PLOP3 has two outputs and can source C from UP while
+            // writing P. The single-output decoded form omits that boundary.
+            Inst::Plop { .. } => self.native_predicates(w),
             Inst::R2p {
                 src, mask, byte, ..
             } => {

@@ -1,6 +1,13 @@
 //! Bounded U32 displacement expressions over authoritative queued scalar inputs.
 use std::sync::Arc;
+mod domain;
 mod evaluate;
+mod range;
+
+// Shared expression DAGs retain complete address chains; evaluation memoizes
+// nodes and bounds its Cartesian domains independently of this source budget.
+const MAX_DEPTH: u8 = 64;
+const MAX_NODES: u16 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScalarOp {
@@ -39,6 +46,7 @@ pub enum ScalarCmp {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Node {
     Constant(u32),
+    Range(range::RangeValue),
     Cbuf {
         bank: u8,
         byte: u32,
@@ -113,7 +121,7 @@ impl ScalarExpr {
     pub fn invocation_invariant(&self) -> bool {
         match &*self.node {
             Node::Constant(_) | Node::Cbuf { .. } | Node::Builtin(ScalarBuiltin::Group(_)) => true,
-            Node::Builtin(_) => false,
+            Node::Builtin(_) | Node::Range(_) => false,
             Node::Binary(_, a, b) => a.invocation_invariant() && b.invocation_invariant(),
             Node::Float(_, source) => source.invocation_invariant(),
             Node::FirstActive { .. } | Node::Select { .. } => false,
@@ -127,7 +135,7 @@ impl ScalarExpr {
     }
     fn correlated(&self) -> bool {
         match &*self.node {
-            Node::FirstActive { .. } | Node::Select { .. } => false,
+            Node::FirstActive { .. } | Node::Select { .. } | Node::Range(_) => false,
             Node::Binary(_, a, b) => a.correlated() && b.correlated(),
             Node::Float(_, source) => source.correlated(),
             Node::Compare { a, b, .. } => a.correlated() && b.correlated(),
@@ -143,7 +151,7 @@ impl ScalarExpr {
         }
         let depth = source.depth + 1;
         let nodes = source.nodes + 1;
-        if depth > 24 || nodes > 128 {
+        if depth > MAX_DEPTH || nodes > MAX_NODES {
             return None;
         }
         Some(Self {
@@ -174,7 +182,7 @@ impl ScalarExpr {
         }
         let depth = source.depth + 1;
         let nodes = source.nodes + 1;
-        if depth > 24 || nodes > 128 {
+        if depth > MAX_DEPTH || nodes > MAX_NODES {
             return None;
         }
         Some(Self {
@@ -184,12 +192,12 @@ impl ScalarExpr {
         })
     }
     pub fn select(site: u32, yes: Self, no: Self) -> Option<Self> {
-        if yes == no {
+        if yes.same_value(&no) {
             return Some(yes);
         }
         let depth = yes.depth.max(no.depth) + 1;
         let nodes = yes.nodes.checked_add(no.nodes)?.checked_add(1)?;
-        if depth > 24 || nodes > 128 {
+        if depth > MAX_DEPTH || nodes > MAX_NODES {
             return None;
         }
         Some(Self {
@@ -199,12 +207,11 @@ impl ScalarExpr {
         })
     }
     pub fn compare(cmp: ScalarCmp, signed: bool, a: Self, b: Self) -> Option<Self> {
-        if let (Some(a), Some(b)) = (a.as_constant(), b.as_constant()) {
-            return Some(Self::constant(comparison(cmp, signed, a, b)));
-        }
+        // Retain even a first-iteration constant comparison: its branch edge
+        // bounds the corresponding loop phi before interval widening occurs.
         let depth = a.depth.max(b.depth) + 1;
         let nodes = a.nodes.checked_add(b.nodes)?.checked_add(1)?;
-        if depth > 24 || nodes > 128 {
+        if depth > MAX_DEPTH || nodes > MAX_NODES {
             return None;
         }
         Some(Self {
@@ -217,7 +224,7 @@ impl ScalarExpr {
         if let Some(condition) = condition.as_constant() {
             return Some(if condition != 0 { yes } else { no });
         }
-        if yes == no {
+        if yes.same_value(&no) {
             return Some(yes);
         }
         let depth = condition.depth.max(yes.depth).max(no.depth) + 1;
@@ -226,7 +233,7 @@ impl ScalarExpr {
             .checked_add(yes.nodes)?
             .checked_add(no.nodes)?
             .checked_add(1)?;
-        if depth > 24 || nodes > 128 {
+        if depth > MAX_DEPTH || nodes > MAX_NODES {
             return None;
         }
         Some(Self {
@@ -271,15 +278,15 @@ impl ScalarExpr {
         if (left == Some(0) || right == Some(0)) && matches!(op, Mul | And) {
             return Some(Self::constant(0));
         }
-        if a == b && a.correlated() && matches!(op, Sub | Xor) {
+        if a.same_value(&b) && matches!(op, Sub | Xor) {
             return Some(Self::constant(0));
         }
-        if a == b && a.correlated() && matches!(op, And | Or) {
+        if a.same_value(&b) && matches!(op, And | Or) {
             return Some(a);
         }
         let depth = a.depth.max(b.depth) + 1;
         let nodes = a.nodes.checked_add(b.nodes)?.checked_add(1)?;
-        if depth > 24 || nodes > 128 {
+        if depth > MAX_DEPTH || nodes > MAX_NODES {
             return None;
         }
         Some(Self {
@@ -320,9 +327,6 @@ impl ScalarExpr {
     }
 
     fn remainder(&self, product: &Self) -> Option<Self> {
-        if !self.correlated() {
-            return None;
-        }
         let Node::Binary(ScalarOp::Mul, a, b) = &*product.node else {
             return None;
         };
@@ -334,7 +338,7 @@ impl ScalarExpr {
         let Node::Binary(ScalarOp::Div, numerator, divisor) = &*quotient.node else {
             return None;
         };
-        if numerator != self || multiplier != divisor.as_constant()?.wrapping_neg() {
+        if !numerator.same_value(self) || multiplier != divisor.as_constant()?.wrapping_neg() {
             return None;
         }
         Self::binary(ScalarOp::Rem, self.clone(), divisor.clone())

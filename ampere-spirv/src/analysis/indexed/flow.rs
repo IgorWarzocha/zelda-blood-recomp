@@ -83,6 +83,52 @@ pub(super) fn analyze(
     for block in 0..count {
         block_at[starts[block]..starts[block + 1]].fill(block);
     }
+    let mut incoming = propagate(words, instructions, &starts, &block_at, indirect, &[]);
+    let mut bounds = vec![None; count];
+    if !indirect {
+        for (index, instruction) in instructions.iter().enumerate() {
+            if let Inst::Branch { target, .. } = instruction
+                && *target <= index
+            {
+                let block = block_at[*target];
+                bounds[block] = Some(incoming[block].as_ref().unwrap().scalars.clone());
+            }
+        }
+    }
+    if bounds.iter().any(Option::is_some) {
+        // Replay from source entries with the proved loop domains. First-pass
+        // transient singleton counters must not poison later address phis.
+        incoming = propagate(words, instructions, &starts, &block_at, indirect, &bounds);
+    }
+    let mut unresolved = 0;
+    let mut covered = Vec::new();
+    for block in 0..count {
+        let mut state = incoming[block].as_ref().unwrap().as_ref().clone();
+        if let Some(bound) = &bounds[block] {
+            state.scalars.pin_bounds(bound);
+        }
+        run(
+            words,
+            instructions,
+            &mut state,
+            starts[block]..starts[block + 1],
+            roots,
+            &mut unresolved,
+            &mut covered,
+        );
+    }
+    (unresolved, covered)
+}
+
+fn propagate(
+    words: &[Word],
+    instructions: &[Inst],
+    starts: &[usize],
+    block_at: &[usize],
+    indirect: bool,
+    bounds: &[Option<scalars::State>],
+) -> Vec<Option<Box<State>>> {
+    let count = starts.len() - 1;
     let mut incoming: Vec<Option<Box<State>>> = vec![None; count];
     let mut pending = VecDeque::new();
     let mut queued = vec![false; count];
@@ -109,6 +155,9 @@ pub(super) fn analyze(
         while let Some(block) = pending.pop_front() {
             queued[block] = false;
             let mut state = incoming[block].as_ref().unwrap().as_ref().clone();
+            if let Some(Some(bound)) = bounds.get(block) {
+                state.scalars.pin_bounds(bound);
+            }
             // Transient iterations are not coverage evidence. Collect only
             // after incoming facts from every predecessor have converged.
             run(
@@ -124,22 +173,24 @@ pub(super) fn analyze(
             let mut successors = Vec::with_capacity(2);
             match instructions[end] {
                 Inst::Branch { target, guard } => {
-                    successors.push(block_at[target]);
+                    successors.push((block_at[target], Some((guard, true))));
                     if !guard.is_always() && block + 1 < count {
-                        successors.push(block + 1);
+                        successors.push((block + 1, Some((guard, false))));
                     }
                 }
                 Inst::Exit { guard } | Inst::Kill { guard } if guard.is_always() => {}
                 // Unknown indirect targets cannot establish provenance there.
                 Inst::Indirect { guard, .. } if guard.is_always() => {}
-                _ if block + 1 < count => successors.push(block + 1),
+                _ if block + 1 < count => successors.push((block + 1, None)),
                 _ => {}
             }
-            for successor in successors {
+            for (successor, branch) in successors {
+                let mut edge = state.clone();
+                edge.scalars.edge(branch);
                 let changed = if let Some(old) = incoming[successor].as_mut() {
-                    old.merge(&state)
+                    old.merge(&edge)
                 } else {
-                    incoming[successor] = Some(Box::new(state.clone()));
+                    incoming[successor] = Some(Box::new(edge));
                     true
                 };
                 if changed && !queued[successor] {
@@ -149,21 +200,7 @@ pub(super) fn analyze(
             }
         }
     }
-    let mut unresolved = 0;
-    let mut covered = Vec::new();
-    for block in 0..count {
-        let mut state = incoming[block].as_ref().unwrap().as_ref().clone();
-        run(
-            words,
-            instructions,
-            &mut state,
-            starts[block]..starts[block + 1],
-            roots,
-            &mut unresolved,
-            &mut covered,
-        );
-    }
-    (unresolved, covered)
+    incoming
 }
 
 fn run(
@@ -175,6 +212,7 @@ fn run(
     unresolved: &mut u32,
     covered: &mut Vec<u32>,
 ) {
+    state.scalars.enter_block();
     for index in range {
         let predicated = words[index].predicate() != 7 || words[index].bits(15, 1) != 0;
         let before = predicated.then(|| state.clone());

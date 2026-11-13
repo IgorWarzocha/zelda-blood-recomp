@@ -7,6 +7,7 @@ use crate::{
 use std::collections::BTreeSet;
 mod native;
 mod predicates;
+mod ranges;
 
 type Value = Option<ScalarExpr>;
 
@@ -75,8 +76,22 @@ impl State {
             )
         {
             if left.is_some() && left != right {
-                *left = None;
-                changed = true;
+                if left
+                    .as_ref()
+                    .zip(right.as_ref())
+                    .is_some_and(|(a, b)| a.same_envelope_domain(b))
+                {
+                    continue;
+                }
+                let joined = ranges::join(left, right);
+                if left.as_ref().and_then(ScalarExpr::bounded_value)
+                    != joined.as_ref().and_then(ScalarExpr::bounded_value)
+                    || joined.is_none()
+                    || joined.as_ref().is_some_and(|v| v.bounded_value().is_none())
+                {
+                    *left = joined;
+                    changed = true;
+                }
             }
         }
         changed
@@ -160,6 +175,9 @@ impl State {
         self.transfer(index, word, instruction);
         if let Some(before) = before {
             self.merge(&before);
+            // Equal interval envelopes do not prove that a skipped assignment
+            // selected the same value as its source register.
+            self.forget_modified_ranges(&before);
         }
     }
 
@@ -252,7 +270,11 @@ impl State {
                 let value = if let Some(condition) = condition {
                     a.zip(b)
                         .and_then(|(a, b)| ScalarExpr::conditional(condition, a, b))
-                } else if a == b {
+                } else if a
+                    .as_ref()
+                    .zip(b.as_ref())
+                    .is_some_and(|(a, b)| a.same_value(b))
+                {
                     a
                 } else if repeated {
                     None
