@@ -15,7 +15,7 @@ pub(super) fn key(source: &Source, specialization: &Specialization, optimized: b
     crate::sha256::sha256(&bytes)
 }
 
-fn path(root: &Path, key: &[u8; 32]) -> PathBuf {
+pub(super) fn path(root: &Path, key: &[u8; 32]) -> PathBuf {
     root.join("native-artifacts")
         .join(format!("{}.spv-cache", crate::identity::hex_encode(key)))
 }

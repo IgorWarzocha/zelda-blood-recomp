@@ -4,7 +4,7 @@
 //! retains the original immutable source, including its paired task producer.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::PathBuf,
     sync::{Arc, OnceLock},
 };
@@ -14,11 +14,25 @@ pub use ampere_spirv::inspect;
 pub use ampere_spirv::{Error, Stage, interface::*};
 mod artifact_codec;
 mod artifact_store;
+mod cache;
 mod eligibility;
 mod optimizer;
 mod persistence;
+mod prepared;
 
 pub use eligibility::{ArchiveEligibility, ArchiveProgress};
+
+pub fn compiler_identity() -> &'static str {
+    env!("ZELDA_DIRECT_COMPILER_ID")
+}
+
+pub fn preparation_digest(bytes: &[u8]) -> [u8; 32] {
+    crate::sha256::sha256(bytes)
+}
+
+pub fn publish_preparation_record(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    crate::ampere::provenance::atomic(path, bytes)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct OptimizerProgress {
@@ -142,7 +156,7 @@ impl From<Error> for CompileFailure {
 
 #[derive(Default)]
 pub struct Compiler {
-    artifacts: HashMap<[u8; 32], Arc<Artifact>>,
+    artifacts: cache::Artifacts,
     directory: Option<PathBuf>,
     persisted: HashSet<[u8; 32]>,
     archive_progress: ArchiveProgress,
@@ -155,6 +169,7 @@ impl Compiler {
     pub fn fork_worker(&self) -> Self {
         Self {
             directory: self.directory.clone(),
+            artifacts: cache::Artifacts::preparation(),
             ..Default::default()
         }
     }
@@ -216,7 +231,7 @@ impl Compiler {
         };
         for key in keys {
             if let Some(artifact) = self.artifacts.get(&key) {
-                return Ok(Arc::clone(artifact));
+                return Ok(artifact);
             }
             let Some(root) = &self.directory else {
                 continue;
@@ -259,7 +274,10 @@ impl Compiler {
         let artifact = Arc::new(artifact);
         // Cache every optimized product to avoid repeating external passes.
         // Ordinary emission retains only expensive artifacts, never live owners.
-        if optimize || started.elapsed() >= std::time::Duration::from_millis(20) {
+        if self.artifacts.transient()
+            || optimize
+            || started.elapsed() >= std::time::Duration::from_millis(20)
+        {
             if let Some(root) = &self.directory {
                 artifact_store::remember(root, &key, &artifact)
                     .map_err(CompileFailure::SourcePersistence)?;

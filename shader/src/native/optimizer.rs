@@ -1,4 +1,4 @@
-//! Reversible real-game trial of the maintained SPIRV-Tools performance pipeline.
+//! Maintained SPIRV-Tools performance pipeline with complete artifact reuse.
 use super::{Artifact, CompileFailure};
 pub(super) mod policy;
 mod slots;
@@ -49,7 +49,7 @@ pub(super) fn enabled() -> Result<bool, CompileFailure> {
                     return Err(format!("SPIRV-Tools input changed since build: {path}; rebuild shader"));
                 }
             }
-            eprintln!("native compiler: EXPERIMENT maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps={} independent source workers, expensive cold compilation, typed artifact cache enabled", slots::ACTIVE);
+            eprintln!("native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps={} per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled", slots::ACTIVE);
         }
         Ok(enabled)
     }).clone().map_err(CompileFailure::Optimizer)
@@ -63,11 +63,14 @@ pub(super) fn cache_hit() {
 }
 
 fn run(path: &str, options: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
-    let mut child = Command::new(path)
+    let mut command = Command::new(path);
+    command
         .args(options)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    platform::host::configure_compiler(&mut command, None, false);
+    let mut child = command
         .spawn()
         .map_err(|error| format!("start {path}: {error}"))?;
     let mut stdin = child.stdin.take().ok_or("compiler tool stdin missing")?;

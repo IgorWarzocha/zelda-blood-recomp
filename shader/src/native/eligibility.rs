@@ -5,6 +5,21 @@ use std::{fs, io::Read, path::Path};
 const MAGIC: &[u8; 8] = b"TKNELG01";
 const MAX_BYTES: u64 = 4096;
 
+pub(super) fn key(source: &Source) -> [u8; 32] {
+    let mut identity = MAGIC.to_vec();
+    identity.extend_from_slice(env!("ZELDA_DIRECT_COMPILER_ID").as_bytes());
+    identity.extend_from_slice(&ABI_VERSION.to_le_bytes());
+    identity.extend_from_slice(&source.identity());
+    crate::sha256::sha256(&identity)
+}
+
+pub(super) fn path(root: &Path, source: &Source) -> PathBuf {
+    root.join("native-eligibility").join(format!(
+        "{}.eligibility",
+        crate::identity::hex_encode(&key(source))
+    ))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ArchiveEligibility {
     Typed,
@@ -28,15 +43,8 @@ impl Compiler {
         &mut self,
         source: &Source,
     ) -> Result<ArchiveEligibility, CompileFailure> {
-        let mut identity = MAGIC.to_vec();
-        identity.extend_from_slice(env!("ZELDA_DIRECT_COMPILER_ID").as_bytes());
-        identity.extend_from_slice(&ABI_VERSION.to_le_bytes());
-        identity.extend_from_slice(&source.identity());
-        let key = crate::sha256::sha256(&identity);
-        let path = self.directory.as_ref().map(|root| {
-            root.join("native-eligibility")
-                .join(format!("{}.eligibility", crate::identity::hex_encode(&key)))
-        });
+        let key = key(source);
+        let path = self.directory.as_ref().map(|root| path(root, source));
         if let Some(path) = &path {
             match load(path, &key, source) {
                 Ok(Some(eligibility)) => {
@@ -71,7 +79,7 @@ impl Compiler {
     }
 }
 
-fn load(
+pub(super) fn load(
     path: &Path,
     key: &[u8; 32],
     source: &Source,
