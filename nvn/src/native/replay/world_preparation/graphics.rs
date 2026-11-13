@@ -16,7 +16,11 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) fn begin(owner: &Executor, root: &Path) -> Result<Self, Error> {
+    pub(super) fn begin(owner: &mut Executor, root: &Path) -> Result<Self, Error> {
+        owner
+            .native_compiler
+            .recover_graphics_requests()
+            .map_err(|error| Error::Unsupported(error.to_string()))?;
         let requests = n::GraphicsRequest::inventory(root).map_err(Error::Unsupported)?;
         let total = requests.len();
         let caps = owner.gpu.native_capabilities();

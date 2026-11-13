@@ -1,4 +1,4 @@
-//! Successful address-free graphics requests, independent of compiled products.
+//! Observed address-free graphics requests, independent of compiled products.
 use super::*;
 use crate::native::artifact_codec::Codec;
 use std::{fs, io::Read, path::Path};
@@ -98,6 +98,40 @@ impl GraphicsRequest {
 }
 
 impl Compiler {
+    /// Recover requests persisted before an interrupted or rejected first compile.
+    /// Reuse the canonical graphics inventory, never a second preparation queue.
+    pub fn recover_graphics_requests(&mut self) -> Result<usize, CompileFailure> {
+        let Some(root) = self.directory.clone() else {
+            return Ok(0);
+        };
+        let before = GraphicsRequest::inventory(&root)
+            .map_err(CompileFailure::SourcePersistence)?
+            .len();
+        for identity in
+            ColdRequest::current_inventory(&root).map_err(CompileFailure::SourcePersistence)?
+        {
+            let request =
+                ColdRequest::load(&root, &identity).map_err(CompileFailure::SourcePersistence)?;
+            if request.specialization.fault_capture {
+                continue;
+            }
+            let source = request
+                .load_source(&root)
+                .map_err(CompileFailure::SourcePersistence)?;
+            if source.info()?.stage != Stage::Compute {
+                self.remember_graphics_request(&source, &request.specialization)?;
+            }
+        }
+        let total = GraphicsRequest::inventory(&root)
+            .map_err(CompileFailure::SourcePersistence)?
+            .len();
+        let recovered = total.saturating_sub(before);
+        eprintln!(
+            "native: graphics request recovery added={recovered} total={total}; exact recorded source/specialization, compilation and driver readiness unproven"
+        );
+        Ok(recovered)
+    }
+
     pub(super) fn remember_graphics_request(
         &mut self,
         source: &Source,
@@ -132,7 +166,7 @@ impl Compiler {
         self.graphics_requests.insert(identity);
         if self.graphics_requests.len().is_power_of_two() {
             eprintln!(
-                "native: successful graphics requests retained={} full_specialization=true runtime_resources=false",
+                "native: observed graphics requests retained={} full_specialization=true runtime_resources=false",
                 self.graphics_requests.len()
             );
         }
