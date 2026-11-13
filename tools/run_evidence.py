@@ -20,15 +20,16 @@ def binary_identity(binary, expected):
                 expected_compiler_id=expected, compiler_id_verified=found if expected else None)
 
 
-def environment(inherited, delay=0, capture=False):
+def environment(inherited, delay=0, capture=False, native_fault_source=None):
     env = {key: value for key, value in inherited.items() if not key.startswith((
         "ZELDA_FRAME_DUMP_", "ZELDA_GPU_AUDIT_", "ZELDA_VIDEO_AUDIT_",
         "ZELDA_GPU_OPERATION_PROFILE", "ZELDA_REPLAY_PHASE_"))}
     if capture:
         env.update({key: value for key, value in inherited.items()
                     if key.startswith("ZELDA_FRAME_DUMP_")})
-    else:
-        env.pop("ZELDA_NATIVE_FAULT_SOURCE", None)
+    env.pop("ZELDA_NATIVE_FAULT_SOURCE", None)
+    if native_fault_source is not None:
+        env["ZELDA_NATIVE_FAULT_SOURCE"] = native_fault_source
     env.update(ZELDA_GPU_MEMORY_AUDIT="0", ZELDA_CPU_STATS="1",
                ZELDA_GPU_OPERATION_PROFILE="1",
                ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT="1",

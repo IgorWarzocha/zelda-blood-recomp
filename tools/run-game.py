@@ -94,6 +94,8 @@ def main():
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--expected-compiler-id", help="require this exact native compiler identity in the release executable before launch")
+    parser.add_argument("--native-fault-source", metavar="SHA256",
+                        help="retain fault scalars and pointer admission evidence for one exact native source; diagnostic, not timing acceptance")
     parser.add_argument("--gpu-telemetry-pci", help="read-only AMD telemetry for this PCI device over the first guest-present 60-second window")
     parser.add_argument("--gpu-telemetry-after", type=float, default=0,
                         help="delay the 60-second telemetry window after first guest present")
@@ -123,6 +125,8 @@ def main():
     args = parser.parse_args()
     if args.expected_compiler_id and not re.fullmatch("[0-9a-f]{64}", args.expected_compiler_id):
         parser.error("--expected-compiler-id must be a lowercase SHA256 identity")
+    if args.native_fault_source and not re.fullmatch("[0-9a-f]{64}", args.native_fault_source):
+        parser.error("--native-fault-source must be a lowercase SHA256 identity")
     if not 0 <= args.gpu_telemetry_after < 3600:
         parser.error("--gpu-telemetry-after must be finite and between 0 and 3600 seconds")
     if args.gpu_dpm_compare and not args.gpu_telemetry_pci:
@@ -172,7 +176,8 @@ def main():
                       capture_path=str(capture.path) if capture else None)
     gate.checkpoint("runner-started", 0)
     env = environment(capture.inherited(os.environ) if capture else os.environ,
-                      args.gpu_telemetry_after, capture is not None)
+                      args.gpu_telemetry_after, capture is not None,
+                      native_fault_source=args.native_fault_source)
     manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build,
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
