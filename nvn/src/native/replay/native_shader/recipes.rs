@@ -38,7 +38,7 @@ impl Recipes {
     pub(in crate::native::replay) fn open(root: &Path) -> Result<Self, Error> {
         let directory = root.join("native-direct");
         fs::create_dir_all(&directory).map_err(io_error)?;
-        let mut paths = fs::read_dir(&directory)
+        let paths = fs::read_dir(&directory)
             .map_err(io_error)?
             .map(|entry| entry.map(|e| e.path()))
             .collect::<Result<Vec<_>, _>>()

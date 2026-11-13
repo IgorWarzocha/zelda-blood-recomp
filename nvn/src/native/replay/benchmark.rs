@@ -39,7 +39,6 @@ pub fn prepare_captured_pipelines(
         cache,
         crate::texture_lifetime::Owners::default(),
         Box::new(|| Ok(None)),
-        |_| Ok(()),
         false,
     )?;
     let mut entries: Vec<_> = executor
