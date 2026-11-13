@@ -47,6 +47,7 @@ mod presentation;
 mod query_svc;
 mod report;
 mod schedule;
+mod shader_preparation;
 #[allow(unsafe_code)]
 mod svc;
 #[allow(unsafe_code)]

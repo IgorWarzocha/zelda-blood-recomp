@@ -1,0 +1,95 @@
+//! Normal RomFS discovery and native CPU preparation without a Vulkan device.
+#![deny(unsafe_code)]
+
+#[path = "../shader_preparation.rs"]
+mod shader_preparation;
+
+use std::{io::Write, path::PathBuf, time::Instant};
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("prepare-shaders: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    let mut args = std::env::args().skip(1);
+    let usage = "usage: prepare-shaders ROMFS CACHE COMPUTE_SUBGROUP DYNAMIC_OFFSETS COOPERATIVE_MATRIX [FAULT_SOURCE_SHA256]; target facts must come from the execution device; booleans are true/false";
+    let romfs = PathBuf::from(args.next().ok_or(usage)?);
+    let cache = PathBuf::from(args.next().ok_or(usage)?);
+    let subgroup = args
+        .next()
+        .ok_or(usage)?
+        .parse::<u32>()
+        .map_err(|_| usage)?;
+    let offsets = args
+        .next()
+        .ok_or(usage)?
+        .parse::<bool>()
+        .map_err(|_| usage)?;
+    let matrix = args
+        .next()
+        .ok_or(usage)?
+        .parse::<bool>()
+        .map_err(|_| usage)?;
+    let fault_source = args.next().map(|value| digest(&value)).transpose()?;
+    if args.next().is_some() || !subgroup.is_power_of_two() || subgroup > 128 {
+        return Err(usage.into());
+    }
+    let target = nvn::native::CpuPreparationTarget {
+        compute_subgroup_size: subgroup,
+        dynamic_texture_offsets: offsets,
+        cooperative_matrix: matrix,
+    };
+    eprintln!(
+        "prepare-shaders: execution_target={target:?} fault_source={fault_source:02x?}; CPU artifacts only, no Vulkan initialization or pipeline readiness"
+    );
+    let started = Instant::now();
+    let discovery = Instant::now();
+    let mut last_progress = Instant::now();
+    shader_preparation::prepare_shader_sources(&romfs, &cache, &mut |done, total| {
+        if last_progress.elapsed().as_secs() >= 5 {
+            eprintln!("prepare-shaders: discovery={done}/{total}");
+            last_progress = Instant::now();
+        }
+        Ok(())
+    })
+    .map_err(|error| format!("discovery: {error:?}"))?;
+    let discovery_ms = discovery.elapsed().as_millis();
+    let mut receipts = std::io::BufWriter::new(std::io::stdout().lock());
+    let report = nvn::native::prepare_native_cpu(
+        &cache.join("native-source"),
+        target,
+        fault_source,
+        &mut receipts,
+    )
+    .map_err(|error| format!("CPU preparation: {error:?}"))?;
+    writeln!(
+        receipts,
+        "summary\tdiscovery_ms={discovery_ms}\ttotal_ms={}\t{report:?}",
+        started.elapsed().as_millis()
+    )
+    .and_then(|()| receipts.flush())
+    .map_err(|error| format!("receipt: {error}"))?;
+    eprintln!(
+        "prepare-shaders: complete discovery_ms={discovery_ms} total_ms={} {report:?}; artifacts persisted by the normal compiler store, no driver or gameplay acceptance",
+        started.elapsed().as_millis()
+    );
+    Ok(())
+}
+
+fn digest(value: &str) -> Result<[u8; 32], String> {
+    if value.len() != 64 || !value.is_ascii() {
+        return Err("fault source must be 64 hex digits".into());
+    }
+    let mut bytes = [0; 32];
+    for (byte, pair) in bytes.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
+        let pair = std::str::from_utf8(pair).map_err(|error| error.to_string())?;
+        *byte = u8::from_str_radix(pair, 16).map_err(|error| error.to_string())?;
+    }
+    Ok(bytes)
+}
