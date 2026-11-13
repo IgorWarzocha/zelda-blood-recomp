@@ -49,7 +49,7 @@ impl Drop for CpuAccess {
     fn drop(&mut self) {
         self.coordinator
             .cpu_publication
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
                 |n| n.checked_add(1),
@@ -156,7 +156,7 @@ impl Runtime {
         self.asynchronous
             .writers
             .cpu_publication
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
                 |n| n.checked_add(1),

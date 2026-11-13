@@ -2,7 +2,7 @@
 
 use super::action::Action;
 use super::key::KeyId;
-use super::pad::{PAD_LAYOUT_COUNT, PadId, PadLayout};
+use super::pad::{PAD_LAYOUT_COUNT, PadId};
 
 pub const BINDING_MAX: usize = 96;
 pub const PAD_BINDING_MAX: usize = 48;
@@ -33,7 +33,7 @@ impl PadBinding {
     };
 }
 
-/// Keyboard and mouse table, plus one gamepad table per [`PadLayout`].
+/// Keyboard and mouse table, plus one gamepad table per [`super::pad::PadLayout`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InputMap {
     pub keys: [KeyBinding; BINDING_MAX],

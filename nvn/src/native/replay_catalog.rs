@@ -103,25 +103,6 @@ impl<K: Eq + Hash + Clone + TrackedKey, V> Catalog<K, V> {
             definitions.mutations.write(domain, point, generation);
         }
     }
-    pub(super) fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
-        let mut definitions = self.0.write().expect("NVN definition catalog poisoned");
-        let before = definitions.entries.len();
-        let mut removed = Vec::new();
-        definitions.entries.retain(|key, value| {
-            let retain = keep(key, value);
-            if !retain {
-                removed.push(key.location());
-            }
-            retain
-        });
-        if definitions.entries.len() != before {
-            definitions.changed();
-            let generation = definitions.generation;
-            for (domain, point) in removed {
-                definitions.mutations.write(domain, point, generation);
-            }
-        }
-    }
     pub(super) fn keys(&self) -> std::vec::IntoIter<K> {
         self.0
             .read()
@@ -141,17 +122,6 @@ impl<K: Eq + Hash + Clone + TrackedKey, V> Catalog<K, V> {
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect::<Vec<_>>()
             .into_iter()
-    }
-    pub(super) fn for_each(&self, mut visit: impl FnMut(&K, &V)) {
-        for (key, value) in self
-            .0
-            .read()
-            .expect("NVN definition catalog poisoned")
-            .entries
-            .iter()
-        {
-            visit(key, value);
-        }
     }
     pub(super) fn len(&self) -> usize {
         self.0

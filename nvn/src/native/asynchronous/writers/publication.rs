@@ -115,10 +115,6 @@ impl Runtime {
         self.wait_writer_epochs(Some(&ranges))
     }
 
-    pub(in crate::native) fn wait_previous_writer_epochs(&self) -> Result<(), Error> {
-        self.wait_writer_epochs(None)
-    }
-
     fn wait_writer_epochs(&self, ranges: Option<&[(u64, u64)]>) -> Result<(), Error> {
         let coordinator = &self.asynchronous.writers;
         let mut writers = coordinator.lock()?;

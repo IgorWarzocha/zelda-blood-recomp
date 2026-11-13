@@ -83,19 +83,6 @@ impl Executor {
         })
     }
 
-    pub(in crate::native) fn mapped_dirty_textures(&self) -> Vec<u64> {
-        self.texture_residents
-            .iter()
-            .copied()
-            .filter(|serial| {
-                self.textures[serial]
-                    .resident
-                    .as_ref()
-                    .is_some_and(|r| r.backing.cpu_address.is_some() && !r.dirty.is_empty())
-            })
-            .collect()
-    }
-
     pub(in crate::native) fn pending_readback_bytes(&self) -> u64 {
         // Resident dirtiness is not host staging. Internal recording budgets
         // must not force every GPU result through RAM merely because it is big.

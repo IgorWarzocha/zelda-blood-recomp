@@ -119,7 +119,7 @@ pub fn toggle_fullscreen() {
 }
 
 pub fn set_fullscreen(window: *mut SDL_Window, on: bool) {
-    let mut keys = KeyboardMouse;
+    let keys = KeyboardMouse;
     keys.cursor_suspend(true);
     if !unsafe { SDL_SetWindowFullscreen(window, on) } {
         eprintln!("gfx: fullscreen failed ({})", sdl_error());

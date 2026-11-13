@@ -262,15 +262,6 @@ impl Visibility {
     }
 }
 impl Runtime {
-    pub(in crate::native) fn note_gpu_write(
-        &self,
-        serial: u64,
-        offset: u64,
-        size: u64,
-    ) -> Result<(), Error> {
-        self.note_gpu_write_ranges(serial, &[(offset, size)])
-    }
-
     /// Publish one completed canonical mutation batch. Alias discovery is per
     /// backing batch, not per changed byte/page; gaps remain unmodified and do
     /// not invalidate unrelated source ranges. All intervals share one epoch.

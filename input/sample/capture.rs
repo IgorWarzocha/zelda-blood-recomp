@@ -9,7 +9,7 @@ use crate::window::pad_read;
 
 pub fn capture(reset: bool) -> Capture {
     let mut state = state::lock();
-    let mut keyboard = KeyboardMouse;
+    let keyboard = KeyboardMouse;
     let foreground = keyboard.foreground();
     let mut keys = [false; KEY_COUNT];
     if foreground {

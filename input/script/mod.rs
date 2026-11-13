@@ -8,7 +8,7 @@ mod record;
 use crate::map::{Action, action_from_name, action_name};
 
 pub use play::Script;
-pub use record::{apply as record, flush_open as flush_record};
+pub use record::apply as record;
 
 /// Game time the script and the recording share.
 #[derive(Clone, Copy, Debug)]

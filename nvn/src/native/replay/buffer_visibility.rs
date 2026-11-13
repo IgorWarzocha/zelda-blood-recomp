@@ -106,7 +106,7 @@ impl Executor {
             }
         }
         self.buffer_alias_dependency(runtime, spans, None)?;
-        if let Some(epoch) = runtime.previous_span_epoch(spans)? {
+        if runtime.previous_span_epoch(spans)?.is_some() {
             if runtime.replay_recording {
                 self.cpu_materialization_required = true;
                 return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));

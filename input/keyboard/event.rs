@@ -1,12 +1,10 @@
 //! Events the window thread forwards before the menu sees them.
 
-use crate::map::KeyId;
-
-/// SDL scancode. Not a [`KeyId`].
+/// SDL scancode. Not a [`crate::map::KeyId`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Scancode(pub u32);
 
-/// SDL mouse button index. Not a [`KeyId`].
+/// SDL mouse button index. Not a [`crate::map::KeyId`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct MouseButton(pub u8);
 

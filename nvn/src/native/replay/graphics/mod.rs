@@ -1,5 +1,4 @@
 //! NVN graphics records, translated without inventing a host render workload.
-mod archive_preparation;
 mod device;
 mod diagnostic;
 mod draw;

@@ -39,7 +39,7 @@ impl CanonicalProgress {
         let mut pending = self.pending.lock().map_err(|_| Error::Argument)?;
         let generation = self
             .queued
-            .fetch_update(AcqRel, Acquire, |n| n.checked_add(1))
+            .try_update(AcqRel, Acquire, |n| n.checked_add(1))
             .map(|n| n + 1)
             .map_err(|_| Error::Argument)?;
         pending.coverage.insert(generation, ranges);

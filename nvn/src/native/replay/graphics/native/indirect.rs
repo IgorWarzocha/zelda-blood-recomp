@@ -1,6 +1,6 @@
 //! GPU-owned NVN mesh parameters stay GPU-owned across every launch.
 use super::*;
-use crate::{native::replay::Range, record::DrawMeshIndirect};
+use crate::record::DrawMeshIndirect;
 
 impl Executor {
     pub(in crate::native::replay::graphics) fn graphics_mesh_native_indirect(

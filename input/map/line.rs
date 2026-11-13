@@ -1,6 +1,6 @@
 //! Bind-line text. Empty when the row is still the default.
 
-use super::action::{Action, action_name};
+use super::action::Action;
 use super::defaults::defaults;
 use super::edit::{collected_keys, collected_pads, same_set};
 use super::key::key_name;
@@ -42,8 +42,4 @@ pub fn bind_line(map: &InputMap, action: Action) -> String {
     } else {
         parts.join(", ")
     }
-}
-
-pub fn named(action: Action) -> &'static str {
-    action_name(action).unwrap_or("")
 }

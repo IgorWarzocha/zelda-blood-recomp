@@ -87,8 +87,3 @@ pub fn label(pad: PadId) -> PadFaceLabel {
     }
     lock().labels[pad.index() - PadId::SOUTH.index()]
 }
-
-pub fn connected() -> bool {
-    let pad = lock();
-    pad.mode == Mode::Gamepad && pad.raw != 0
-}

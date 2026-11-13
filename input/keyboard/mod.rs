@@ -15,7 +15,7 @@ use device::shared;
 
 pub(crate) use chars::set_video;
 pub(crate) use device::install_relative;
-pub(crate) use scancode::{escape, f11, flight};
+pub(crate) use scancode::f11;
 
 /// Held keys, relative mouse counts, and cursor capture for the game window.
 pub struct KeyboardMouse;
