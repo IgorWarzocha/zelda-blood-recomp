@@ -94,7 +94,7 @@ pub(super) fn bank(word: Word) -> u32 {
     word.bits(54, 5)
 }
 
-pub(super) fn cbuf(word: Word) -> Result<Val, ()> {
+pub(crate) fn cbuf(word: Word) -> Result<Val, ()> {
     let byte = word.bits(38, 16);
     let bank = bank(word);
     if word.bits(91, 1) != 0 || (bank >= 18 && bank != 24) || !byte.is_multiple_of(4) {

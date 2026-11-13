@@ -103,7 +103,7 @@ pub(crate) fn analyze_program(guest: &program::Guest, instructions: &[Inst]) -> 
                         word.opcode() != 0xab9,
                     );
                 }
-                0x630 | 0x631 | 0xa31 | 0xa10 | 0xa12 | 0xa09 | 0xa19 => {
+                0x630 | 0x631 | 0x634 | 0xa31 | 0xa10 | 0xa12 | 0xa09 | 0xa19 => {
                     bank(word.bits(54, 5), word.bits(38, 16), 4, false)
                 }
                 0xa11 | 0xa24 | 0x624 | 0xa27 | 0x625 => {

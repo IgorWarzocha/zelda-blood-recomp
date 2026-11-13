@@ -395,6 +395,13 @@ pub(super) fn step(
                     | 0x91a
                     | 0x9af
             ) => {}
+        Inst::Native { .. } if matches!(op, 0x234 | 0x434 | 0x634) => {
+            for bit in [word.bits(81, 3), word.bits(84, 3)] {
+                if bit < 7 {
+                    carries[0][bit as usize].clear();
+                }
+            }
+        }
         Inst::Nop | Inst::Branch { .. } | Inst::Exit { .. } | Inst::Kill { .. } | Inst::Barrier => {
         }
         // Unknown writers erase facts, including possible secondary/vector
