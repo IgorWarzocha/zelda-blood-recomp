@@ -2,6 +2,11 @@
 use super::{BackingLease, Baseline, Error, Shadow, State, union};
 use std::ops::Range;
 
+struct ReadPage {
+    range: Range<usize>,
+    proof: Option<::memory::CpuWriteStamp>,
+}
+
 impl Shadow {
     fn prepare_inner(&self, state: &mut State) -> Result<Vec<vk::BufferUpload>, Error> {
         let mut timing = crate::native::replay::phase_profile::Span::begin(
@@ -86,61 +91,52 @@ impl Shadow {
             }
         }
         timing.advance("CPU-page-read-and-upload-diff");
-        for range in pages {
-            let mut next_proof = None;
-            if let BackingLease::Guest { memory, base, .. } = &self.backing {
-                let mut memory = memory.lock().map_err(|_| Error::Argument)?;
-                if let Some(proof) = state
-                    .pages
-                    .get(&range.start)
-                    .and_then(|page| page.proof.as_ref())
-                {
-                    if memory
-                        .cpu_write_unchanged_observed(proof, &mut observation)
-                        .map_err(|_| Error::Argument)?
-                    {
-                        continue;
-                    }
-                }
-                if let Some(proof) = memory
-                    .cpu_write_stamp_observed(
-                        ::memory::GuestAddr::new(*base + range.start as u64),
-                        range.len() as u64,
-                        &mut observation,
-                    )
-                    .map_err(|_| Error::Argument)?
-                {
-                    next_proof = Some(proof);
-                } else {
-                    static REPORT: std::sync::Once = std::sync::Once::new();
-                    REPORT.call_once(|| eprintln!("nvn: shadow CPU watch unavailable; comparing touched pages at each submission"));
-                }
+        let mut pages = self.pages_to_read(state, pages, &mut observation)?;
+        let mut at = 0;
+        while at < pages.len() {
+            let first = at;
+            let start = pages[at].range.start;
+            let mut end = pages[at].range.end;
+            at += 1;
+            // Bound scratch, not coverage: never bridge skipped unchanged or
+            // fully owned pages. Each selected page keeps its own CPU proof.
+            while at < pages.len()
+                && pages[at].range.start == end
+                && pages[at].range.end - start <= 1024 * 1024
+            {
+                end = pages[at].range.end;
+                at += 1;
             }
-            let current = self.backing.read(range.start as u64, range.len())?;
-            let Some(baseline) = state.pages.get_mut(&range.start) else {
-                // Unused allocation bytes have no invented contents or CPU
-                // baseline. Initialize only the pages first actually exposed.
-                state.pages.insert(
-                    range.start,
-                    Baseline {
-                        canonical: current.clone(),
-                        gpu: current.clone(),
-                        proof: next_proof,
-                        ownership_proof: None,
-                    },
-                );
-                for part in uncovered(range.clone(), &blocked) {
-                    append_upload(
-                        &mut uploads,
-                        part.start as u64,
-                        &current[part.start - range.start..part.end - range.start],
+            let bytes = self.backing.read(start as u64, end - start)?;
+            for page in &mut pages[first..at] {
+                let next_proof = page.proof.take();
+                let range = &page.range;
+                let current = &bytes[range.start - start..range.end - start];
+                let Some(baseline) = state.pages.get_mut(&range.start) else {
+                    // Initialize only actually exposed pages, never allocation
+                    // holes. The two baselines still own separate byte storage.
+                    state.pages.insert(
+                        range.start,
+                        Baseline {
+                            canonical: current.to_vec(),
+                            gpu: current.to_vec(),
+                            proof: next_proof,
+                            ownership_proof: None,
+                        },
                     );
+                    for part in uncovered(range.clone(), &blocked) {
+                        append_upload(
+                            &mut uploads,
+                            part.start as u64,
+                            &current[part.start - range.start..part.end - range.start],
+                        );
+                    }
+                    continue;
+                };
+                baseline.proof = next_proof;
+                for part in uncovered(range.clone(), &blocked) {
+                    copy_changed(baseline, current, range.start, part, &mut uploads);
                 }
-                continue;
-            };
-            baseline.proof = next_proof;
-            for part in uncovered(range.clone(), &blocked) {
-                copy_changed(baseline, &current, range.start, part, &mut uploads);
             }
         }
         timing.advance("input-baselines-and-ownership");
@@ -170,6 +166,48 @@ impl Shadow {
             }
         }
         Ok(uploads)
+    }
+
+    fn pages_to_read(
+        &self,
+        state: &State,
+        pages: Vec<Range<usize>>,
+        observation: &mut ::memory::CpuWriteObservation,
+    ) -> Result<Vec<ReadPage>, Error> {
+        let mut guest = match &self.backing {
+            BackingLease::Guest { memory, base, .. } => {
+                Some((memory.lock().map_err(|_| Error::Argument)?, *base))
+            }
+            BackingLease::Physical(_) => None,
+        };
+        let mut selected = Vec::new();
+        for range in pages {
+            let mut proof = None;
+            if let Some((memory, base)) = &mut guest {
+                if let Some(previous) = state.pages.get(&range.start).and_then(|p| p.proof.as_ref())
+                {
+                    if memory
+                        .cpu_write_unchanged_observed(previous, observation)
+                        .map_err(|_| Error::Argument)?
+                    {
+                        continue;
+                    }
+                }
+                proof = memory
+                    .cpu_write_stamp_observed(
+                        ::memory::GuestAddr::new(*base + range.start as u64),
+                        range.len() as u64,
+                        observation,
+                    )
+                    .map_err(|_| Error::Argument)?;
+                if proof.is_none() {
+                    static REPORT: std::sync::Once = std::sync::Once::new();
+                    REPORT.call_once(|| eprintln!("nvn: shadow CPU watch unavailable; comparing touched pages at each submission"));
+                }
+            }
+            selected.push(ReadPage { range, proof });
+        }
+        Ok(selected)
     }
 }
 
