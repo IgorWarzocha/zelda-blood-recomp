@@ -147,14 +147,26 @@ pub(super) fn mufu(word: Word, opcode: u32, guard: Guard, mode: Error) -> Result
 }
 
 pub(super) fn fset(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
-    let raw = word.bits(76, 4);
-    let cmp = Cmp::Float(raw as u8);
+    let combine = word.bits(74, 2);
+    if word.bits(64, 8) != 0
+        || combine == 3
+        || word.bits(81, 6) != 0
+        || (word.opcode() != 0xc0a && word.bits(91, 1) != 0)
+    {
+        return Err(mode);
+    }
+    let predicate = word.bits(87, 4);
     Ok(Inst::Alu {
         dest: Dest::Reg(word.bits(16, 8) as u8),
-        op: Alu::Bits {
-            cmp,
-            floating: true,
-            signed: false,
+        op: Alu::FloatSet {
+            cmp: word.bits(76, 4) as u8,
+            combine: combine as u8,
+            input: Guard {
+                slot: (predicate & 7) as u8,
+                negate: predicate & 8 != 0,
+                uniform: false,
+            },
+            flush: word.bits(80, 1) != 0,
         },
         a: source(word, 0, true).map_err(|()| mode)?,
         b: source(word, 1, true).map_err(|()| mode)?,

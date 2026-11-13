@@ -363,7 +363,7 @@ impl Gen {
         Ok(old)
     }
 
-    pub(super) fn native_flush_float(&mut self, bits: u32) -> u32 {
+    pub(in crate::emit) fn native_flush_float(&mut self, bits: u32) -> u32 {
         let exponent_mask = self.uconst(0x7f800000);
         let exponent = self
             .module

@@ -104,10 +104,11 @@ pub(crate) enum Alu {
     Mufu {
         op: u8,
     },
-    Bits {
-        cmp: Cmp,
-        floating: bool,
-        signed: bool,
+    FloatSet {
+        cmp: u8,
+        combine: u8,
+        input: Guard,
+        flush: bool,
     },
     Frnd {
         mode: u8,

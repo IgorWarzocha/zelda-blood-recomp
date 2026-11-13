@@ -10,6 +10,7 @@ use crate::spirv::Module;
 mod alu;
 mod attributes;
 mod collectives;
+mod comparison;
 mod constants;
 mod control;
 mod conversions;

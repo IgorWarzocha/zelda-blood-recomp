@@ -105,16 +105,12 @@ impl Gen {
                 let scope = self.uconst(3);
                 self.module.with_id(scale, self.uint_ty, &[scope, 0, value])
             }
-            Alu::Bits {
+            Alu::FloatSet {
                 cmp,
-                floating,
-                signed,
-            } => {
-                let flag = self.compare(floating, signed, cmp, a, b)?;
-                let ones = self.uconst(u32::MAX);
-                self.module
-                    .with_id(169, self.uint_ty, &[flag, ones, self.zero])
-            }
+                combine,
+                input,
+                flush,
+            } => self.float_set(cmp, a, b, combine, input, flush)?,
             Alu::Frnd { mode } => {
                 let bits = self.operand(a, true)?;
                 let value = self.bitcast(self.float_ty, bits);
@@ -179,28 +175,7 @@ impl Gen {
             }
             let left = self.operand(a, true)?;
             let right = self.operand(b, true)?;
-            let left = self.bitcast(self.float_ty, left);
-            let right = self.bitcast(self.float_ty, right);
-            if code == 7 || code == 8 {
-                let a_nan = self.module.with_id(156, self.bool_ty, &[left]);
-                let b_nan = self.module.with_id(156, self.bool_ty, &[right]);
-                let any = self.module.with_id(166, self.bool_ty, &[a_nan, b_nan]);
-                return Ok(if code == 8 {
-                    any
-                } else {
-                    self.module.with_id(168, self.bool_ty, &[any])
-                });
-            }
-            let opcode = match code & 7 {
-                1 => 184,
-                2 => 180,
-                3 => 188,
-                4 => 186,
-                5 => 182,
-                6 => 190,
-                _ => unreachable!(),
-            } + u32::from(code >= 8);
-            return Ok(self.module.with_id(opcode, self.bool_ty, &[left, right]));
+            return Ok(self.float_comparison(code, left, right));
         }
         if matches!(cmp, Cmp::False) {
             return Ok(self.false_id);
