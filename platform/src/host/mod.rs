@@ -11,6 +11,7 @@ mod launch;
 mod library;
 mod load;
 mod meminfo;
+mod owned_child;
 mod process;
 mod text;
 
@@ -26,6 +27,7 @@ pub use load::{CpuLoad, GpuLoad, Load};
 pub use meminfo::{
     CommitLoad, MemoryLoad, ProcessMemory, commit_load, memory_load, process_memory,
 };
+pub use owned_child::{configure_compiler, kill_compiler_group};
 pub use process::{
     ModuleAt, env, exe_base, exe_path, exit, module_of, process_id, random, reexec, set_env,
 };

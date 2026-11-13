@@ -6,6 +6,7 @@
 //! hook runs first.
 
 mod access;
+mod admission;
 mod fault;
 mod pressure;
 mod region;
@@ -13,6 +14,7 @@ mod table;
 mod watch;
 
 pub use access::{Aligned, is_readable, read_bytes};
+pub use admission::CompilationPermit;
 pub use fault::{Crash, FaultAccess, set_crash_hook, set_write_fault_hook};
 pub use pressure::{
     HeapRelease, HeapUsage, MemoryPressure, heap_usage, memory_pressure, release_idle_heap,
