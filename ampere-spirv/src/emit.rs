@@ -169,8 +169,8 @@ fn module_inner(
             code.module.label_id(labels[ordinal]);
             let mut index = step.index;
             while index < step.body_end {
-                let next = (index + 1 < step.body_end).then_some(index + 1);
-                index += code.guest_instruction(guest, insts, index, next)?;
+                let available = step.body_end - index;
+                index += code.guest_instruction(guest, insts, index, available)?;
             }
             if code.shared_branch_barrier.contains(&step.body_end) {
                 code.subgroup_shared_barrier();

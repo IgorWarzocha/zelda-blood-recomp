@@ -62,11 +62,18 @@ impl Gen {
             cursor += 1;
             match node {
                 Node::Instruction(index) => {
-                    let next = match nodes.get(cursor) {
-                        Some(Node::Instruction(next)) if !entries.contains(next) => Some(*next),
-                        _ => None,
-                    };
-                    cursor += self.guest_instruction(guest, instructions, *index, next)? - 1;
+                    let mut available = 1;
+                    for offset in 0..3 {
+                        match nodes.get(cursor + offset) {
+                            Some(Node::Instruction(next))
+                                if *next == index + offset + 1 && !entries.contains(next) =>
+                            {
+                                available += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    cursor += self.guest_instruction(guest, instructions, *index, available)? - 1;
                 }
                 Node::Skip {
                     index,

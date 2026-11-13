@@ -2,14 +2,14 @@
 use super::*;
 
 impl Gen {
-    /// Emit one guest instruction or an adjacent independent HMMA pair. The
-    /// caller supplies a second site only within the same legal-entry region.
+    /// Emit one instruction or an independent HMMA batch. The caller supplies
+    /// the contiguous instruction count within the same legal-entry region.
     pub(super) fn guest_instruction(
         &mut self,
         guest: &Guest,
         instructions: &[Inst],
         index: usize,
-        next: Option<usize>,
+        available: usize,
     ) -> Result<usize, Error> {
         if let Some(native) = &mut self.native {
             native.site = index as u32 * 16;
@@ -18,8 +18,16 @@ impl Gen {
         if self.shared_load_barrier.contains(&index) {
             self.subgroup_shared_barrier();
         }
-        if let Some(next) = next
-            && next == index + 1
+        let quartet_clear = available >= 4
+            && (index..index + 4).all(|site| {
+                !self.shared_branch_barrier.contains(&site)
+                    && (site == index || !self.shared_load_barrier.contains(&site))
+            });
+        if quartet_clear && self.native_cooperative_hmma_quartet(&guest.words[index..index + 4])? {
+            return Ok(4);
+        }
+        let next = index + 1;
+        if available >= 2
             && !self.shared_load_barrier.contains(&next)
             && !self.shared_branch_barrier.contains(&index)
             && !self.shared_branch_barrier.contains(&next)
