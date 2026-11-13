@@ -61,10 +61,8 @@ impl Runtime {
                 let task = tasks
                     .first()
                     .filter(|_| shader::ampere::native_kind(control) == Some(7))
-                    .map(|(control, code)| {
-                        std::sync::Arc::new(shader::native::Source::new(control, code, None))
-                    });
-                std::sync::Arc::new(shader::native::Source::new(control, code, task))
+                    .map(|(control, code)| shader::native::Source::shared(control, code, None));
+                shader::native::Source::shared(control, code, task)
             });
             let stage = if let Some(source) = &native {
                 let info = source.info().map_err(|error| {

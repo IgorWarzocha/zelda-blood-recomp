@@ -79,7 +79,7 @@ impl Executor {
                     // arenas or keep the ProgramSetShaders task after rebinding.
                     let key = (source.identity(), task_id);
                     let paired = self.native_mesh_pairs.entry(key).or_insert_with(|| {
-                        Arc::new(n::Source::new(source.control(), source.code(), task))
+                        n::Source::shared(source.control(), source.code(), task)
                     });
                     sources[index].source = Arc::clone(paired);
                 }
