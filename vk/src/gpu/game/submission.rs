@@ -17,6 +17,7 @@ pub(super) struct DeviceLifetime {
     pub owner: u64,
     pub idle_proven: AtomicBool,
     pub(super) buffer_pool: Mutex<super::buffer_pool::BufferPool>,
+    pub(super) image_pool: Mutex<super::graphics::texture::pool::Pool>,
     pub(super) sparse: Mutex<Option<super::sparse::Queue>>,
     pub(super) sparse_statistics: Arc<super::super::buffer::sparse::Statistics>,
 }
@@ -51,6 +52,7 @@ impl DeviceLifetime {
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             idle_proven: AtomicBool::new(false),
             buffer_pool: Mutex::new(Default::default()),
+            image_pool: Mutex::new(Default::default()),
             sparse: Mutex::new(None),
             sparse_statistics: Arc::new(Default::default()),
         }
@@ -89,6 +91,10 @@ impl Drop for DeviceLifetime {
             return;
         }
         self.buffer_pool
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .destroy(&self.logical.device);
+        self.image_pool
             .get_mut()
             .unwrap_or_else(|p| p.into_inner())
             .destroy(&self.logical.device);
