@@ -406,7 +406,7 @@ impl Executor {
         let swizzle = if attachment || storage {
             v::ComponentMapping::default()
         } else {
-            components(info, texture.swizzle, view)?
+            components(view_info, texture.swizzle, view)?
         };
         let usage = if storage {
             v::ImageUsageFlags::STORAGE
