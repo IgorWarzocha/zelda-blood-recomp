@@ -52,6 +52,26 @@ pub(in crate::native::replay) struct Products {
 }
 
 impl Products {
+    pub fn contains(
+        &self,
+        identity: [u8; 32],
+        specialization: &n::Specialization,
+        declarations: &Arc<[g::DescriptorBinding]>,
+    ) -> bool {
+        self.find(identity, specialization, declarations).is_some()
+    }
+
+    fn find(
+        &self,
+        identity: [u8; 32],
+        specialization: &n::Specialization,
+        declarations: &Arc<[g::DescriptorBinding]>,
+    ) -> Option<&Arc<Product>> {
+        self.entries.get(&identity)?.iter().find(|product| {
+            &product.specialization == specialization && &product.declarations == declarations
+        })
+    }
+
     pub fn get(
         &mut self,
         identity: [u8; 32],
@@ -62,13 +82,10 @@ impl Products {
         compile: impl FnOnce(&n::Specialization) -> Result<Arc<n::Artifact>, Error>,
     ) -> Result<Arc<Product>, Error> {
         self.requests += 1;
-        let product = if let Some(product) = self.entries.get(&identity).and_then(|products| {
-            products.iter().find(|product| {
-                product.specialization == specialization && product.declarations == declarations
-            })
-        }) {
+        let product = if let Some(product) = self.find(identity, &specialization, &declarations) {
+            let product = product.clone();
             self.hits += 1;
-            product.clone()
+            product
         } else {
             let artifact = compile(&specialization)?;
             validate(&artifact, caps)?;

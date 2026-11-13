@@ -11,6 +11,14 @@ impl Executor {
             PROCESS_HEADROOM
                 .saturating_add(platform::memory::CompilationPermit::driver_estimate(words)),
         );
+        self.reclaim_cold_headroom(runtime, required)
+    }
+
+    pub(in crate::native::replay) fn reclaim_cold_headroom(
+        &mut self,
+        runtime: &Runtime,
+        required: u64,
+    ) -> Result<(), Error> {
         let Some(mut before) = platform::memory::memory_pressure() else {
             // The driver admission boundary reports unavailable pressure data.
             return Ok(());
@@ -26,13 +34,13 @@ impl Executor {
                 .last_heap_release
                 .is_none_or(|at| at.elapsed() >= self.texture_cache.heap_release_interval)
         {
-            self.release_texture_heap("before-required-compute-free-arenas");
+            self.release_texture_heap("before-required-cold-free-arenas");
             before = platform::memory::memory_pressure().unwrap_or(before);
             if before.available_bytes >= required {
                 return Ok(());
             }
         }
-        // A cold driver call cannot run the renderer's retirement loop. Return
+        // A cold compiler cannot run the renderer's retirement loop. Return
         // safe CPU duplicates before admission, never wait on an unsealed prefix.
         let canonical_before = self.texture_cache.canonical_bytes;
         let target = canonical_before.saturating_sub(required - before.available_bytes);
@@ -44,10 +52,10 @@ impl Executor {
                 .saturating_sub(reclaimed),
         )?;
         if reclaimed != 0 || buffer_reclaimed != 0 {
-            self.release_texture_heap("before-required-compute-driver");
+            self.release_texture_heap("before-required-cold-compiler");
         }
         eprintln!(
-            "nvn: required compute host headroom required_bytes={required} available_before={} available_after={:?} canonical_released_bytes={reclaimed} buffer_baseline_released_bytes={buffer_reclaimed} canonical_retained_bytes={}; published inactive CPU shadows and unowned buffer baselines only, native images and dirty/pending/current baselines retained",
+            "nvn: required cold host headroom required_bytes={required} available_before={} available_after={:?} canonical_released_bytes={reclaimed} buffer_baseline_released_bytes={buffer_reclaimed} canonical_retained_bytes={}; published inactive CPU shadows and unowned buffer baselines only, native images and dirty/pending/current baselines retained",
             before.available_bytes,
             platform::memory::memory_pressure().map(|p| p.available_bytes),
             self.texture_cache.canonical_bytes

@@ -146,6 +146,33 @@ impl Executor {
                 .record(identity, &specialization)?;
         }
         timing.advance("artifact-lookup-compile");
+        if !self
+            .native_products
+            .contains(identity, &specialization, &image_plan.declarations)
+        {
+            self.native_compiler
+                .remember_live_request(source, &specialization)
+                .map_err(|error| {
+                    Error::Unsupported(format!("native request persistence: {error}"))
+                        .context(format!("original native source={identity:02x?}"))
+                })?;
+            if self
+                .native_compiler
+                .load_prepared(source, &specialization)
+                .map_err(|error| {
+                    Error::Unsupported(format!("native prepared artifact: {error}"))
+                        .context(format!("original native source={identity:02x?}"))
+                })?
+                .is_none()
+            {
+                self.reclaim_cold_headroom(
+                    runtime,
+                    platform::memory::CompilationPermit::cold_headroom(n::cold_source_bytes(
+                        source,
+                    )),
+                )?;
+            }
+        }
         let compiler = &mut self.native_compiler;
         let product = self.native_products.get(
             identity,
