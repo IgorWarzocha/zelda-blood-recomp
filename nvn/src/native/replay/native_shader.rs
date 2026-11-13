@@ -249,7 +249,7 @@ impl Executor {
         timing.advance("global-span-admission");
         let mut spans = Vec::new();
         let mut written = Vec::new();
-        let unresolved_global_access = self.native_global_spans(
+        let (unresolved_global_access, hints) = self.native_global_spans(
             runtime,
             serial,
             source,
@@ -294,6 +294,17 @@ impl Executor {
             diagnostic_constants.graphics_memory(runtime, serial, stage, &spans)?;
         }
         timing.advance("root-map-serialization");
+        let hints = hints.resolve(&spans);
+        let hint_offset = if hints.is_empty() {
+            0
+        } else {
+            root.hint_count = u32::try_from(hints.len()).map_err(|_| Error::Argument)?;
+            append_state(
+                &mut arena,
+                &bytes(hints.iter().flat_map(|span| span.words())),
+            )?
+            .0
+        };
         let memory_offset = if spans.is_empty() {
             0
         } else {
@@ -346,6 +357,9 @@ impl Executor {
                 }
                 if root.image_count != 0 {
                     root.image_address = base.checked_add(image_offset).ok_or(vk::Error::Memory)?;
+                }
+                if root.hint_count != 0 {
+                    root.hint_address = base.checked_add(hint_offset).ok_or(vk::Error::Memory)?;
                 }
                 root.fault_address = base.checked_add(fault_offset).ok_or(vk::Error::Memory)?;
                 arena[..n::ROOT_WORDS * 4].copy_from_slice(&bytes(root.words()));

@@ -2,6 +2,8 @@
 use super::*;
 mod bounds;
 pub(in crate::native::replay) use bounds::Bounds;
+mod hints;
+pub(super) use hints::Hints;
 mod values;
 
 impl Executor {
@@ -17,7 +19,7 @@ impl Executor {
         diagnostic_constants: &mut crate::native::frame_dump::physical::Constants,
         transients: &mut Vec<u64>,
         fault_context: &mut storage_fault::NativeContext,
-    ) -> Result<u32, Error> {
+    ) -> Result<(u32, Hints), Error> {
         let info = analysis.program;
         let stage = info.stage.nvn_index();
         let bound = self.ssbos[stage][..usize::from(info.driver.storage_buffers)]
@@ -31,6 +33,7 @@ impl Executor {
         let cursor = self.command_cursor.map(|(_, _, cursor)| cursor);
         let mut roots = runtime.queued_native_roots_at(serial, stage, cursor)?;
         let candidates = roots.len() as u64;
+        let mut hints = Hints::new(analysis);
         let mut proof_counts = [0u64; 6];
         let mut unresolved = analysis.unresolved_global_access;
         if cursor.is_none() {
@@ -48,6 +51,14 @@ impl Executor {
         for root in &mut roots {
             if let Some(proof) = &root.proof {
                 let pointer = values.pointer(proof)?;
+                hints.observe(
+                    &proof.origin,
+                    pointer.filter(|pointer| {
+                        *pointer == proof.pointer
+                            && root.range.is_some()
+                            && (root.captured_cpu || root.declared)
+                    }),
+                );
                 if let Some(receipt) = &mut root.receipt {
                     receipt.replay_pointer = pointer;
                 }
@@ -216,7 +227,7 @@ impl Executor {
                 .iter()
                 .fold(0u64, |bytes, binding| bytes.saturating_add(binding.2)),
         );
-        Ok(unresolved)
+        Ok((unresolved, hints))
     }
 }
 
