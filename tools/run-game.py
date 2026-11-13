@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-game runner: --build, performance (60s), or load (spam A under GDB)."""
+"""Run a real game session with bounded first-present evidence and optional GDB."""
 import argparse
 from contextlib import ExitStack
 import datetime
@@ -16,6 +16,7 @@ import sys
 import time
 
 from run_reports import destination, publish
+from run_evidence import binary_identity, environment, finish, verification
 from run_visual import VisualGate
 from diagnostics._amdgpu import Sampler as GpuTelemetry
 from run_gpu_dpm import Comparison as GpuDpmComparison
@@ -90,6 +91,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--expected-compiler-id", help="require this exact native compiler identity in the release executable before launch")
     parser.add_argument("--gpu-telemetry-pci", help="read-only AMD telemetry for this PCI device over the first guest-present 60-second window")
     parser.add_argument("--gpu-telemetry-after", type=float, default=0,
                         help="delay the 60-second telemetry window after first guest present")
@@ -107,9 +109,9 @@ def main():
     parser.add_argument("--memory-gib", type=int, help="optional scope RAM limit in GiB; default unrestricted")
     parser.add_argument("--watch-address", type=lambda value: int(value, 0),
                         help="load mode: log hardware write-watchpoint hits at this guest address")
-    parser.add_argument("--seconds", type=int, help="runtime budget; load starts at pipeline READY (default: performance 60, load 180)")
+    parser.add_argument("--seconds", type=int, help="runtime budget from first guest present (default: performance 60, load 180)")
     parser.add_argument("--preparation-seconds", type=int, default=3600,
-                        help="load mode: separate startup preparation ceiling (default 3600)")
+                        help="separate startup preparation ceiling (default 3600)")
     parser.add_argument("--input-delay", type=float, default=30,
                         help="load mode: seconds after pipeline readiness before pressing A (default 30)")
     parser.add_argument("--input-pulses", type=int,
@@ -118,6 +120,8 @@ def main():
                         help="load mode: interrupt the real game at this second for all-thread GDB stacks")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
     args = parser.parse_args()
+    if args.expected_compiler_id and not re.fullmatch("[0-9a-f]{64}", args.expected_compiler_id):
+        parser.error("--expected-compiler-id must be a lowercase SHA256 identity")
     if not 0 <= args.gpu_telemetry_after < 3600:
         parser.error("--gpu-telemetry-after must be finite and between 0 and 3600 seconds")
     if args.gpu_dpm_compare and not args.gpu_telemetry_pci:
@@ -167,7 +171,13 @@ def main():
     print(f"Run artifacts: {out}", flush=True)
     gate = VisualGate(out, frame_trigger=frame_trigger)
     gate.checkpoint("runner-started", 0)
-    env = os.environ.copy()
+    env = environment(os.environ, args.gpu_telemetry_after, bool(frame_trigger))
+    manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build,
+                    revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+                    dirty=subprocess.check_output(["git", "status", "--short"], text=True),
+                    native_code=dict(path=str(native_code), sha256=native_sha256),
+                    flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
+    (out / "run.json").write_text(json.dumps(manifest, indent=2))
     live_input = out / "live-input.txt" if args.mode == "load" else None
     if live_input is not None:
         button(live_input, False)
@@ -186,10 +196,20 @@ def main():
             exit_code=built.returncode, elapsed_seconds=time.monotonic() - build_start)))
         if built.returncode:
             gate.checkpoint("build-failed", 0, exit_code=built.returncode)
+            verification(out)
             publish(out, args.report_to, "build")
             print(f"Build failed; game not started; artifacts: {out}", flush=True)
             return built.returncode
         gate.checkpoint("build-complete", 0, duration=time.monotonic() - build_start)
+    manifest["executable"] = binary_identity(ROOT / "target/release/host", args.expected_compiler_id)
+    (out / "run.json").write_text(json.dumps(manifest, indent=2))
+    if args.expected_compiler_id and not manifest["executable"]["compiler_id_verified"]:
+        (out / "result.json").write_text(json.dumps(dict(
+            status="identity-mismatch", outcome="expected compiler absent from release executable")))
+        verification(out)
+        publish(out, args.report_to, "build")
+        print(f"Compiler identity mismatch; game not started; artifacts: {out}", flush=True)
+        return 1
     command = [str(ROOT / "target/release/host"), str(args.game_root / "oot-update/exefs"),
                str(args.game_root / "oot-update/romfs"), str(args.game_root / "fsr411"),
                "--translator", "build/xlate/totk_xlate", "--profile", "build/profile-rust",
@@ -197,19 +217,10 @@ def main():
     for name in ("RESIDENT_TEXTURE_TRANSFER", "BATCH_CHECKPOINTS", "C_TEXTURE_FENCE_POLICY"):
         env["ZELDA_EXPERIMENT_" + name] = "1"
     env.pop("ZELDA_EXPERIMENT_UNGATED_CORES", None)
-    # Load-mode deadlines are owned here: archive preparation is not gameplay.
+    # Runner deadlines separate archive preparation from the displayed workload.
     # A host wall-clock budget would expire during a legitimate cold compile.
     env.pop("ZELDA_RUN_LIMIT_MS", None)
-    if args.gpu_dpm_compare:
-        env.update(ZELDA_GPU_OPERATION_PROFILE="1", ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT="1",
-                   ZELDA_GPU_OPERATION_PROFILE_AFTER_MS=str(int(args.gpu_telemetry_after * 1000)),
-                   ZELDA_GPU_OPERATION_PROFILE_DURATION_MS="60000")
-    if args.mode == "performance":
-        env["ZELDA_RUN_LIMIT_MS"] = str(seconds * 1000)
-        env.update(ZELDA_GPU_OPERATION_PROFILE="1", ZELDA_GPU_MEMORY_AUDIT="1",
-                   ZELDA_VIDEO_AUDIT_PATH=str(out / "video.txt"),
-                   ZELDA_VIDEO_AUDIT_AFTER_MS=str(max(0, seconds - 20) * 1000))
-    else:
+    if args.mode == "load":
         # Batch GDB captures the live fault before the process/core can disappear.
         watch = []
         if args.watch_address is not None:
@@ -226,23 +237,9 @@ def main():
                     "run " + shlex.join(command[1:]) + " >" + shlex.quote(str(out / "game.out")) +
                     " 2>" + shlex.quote(str(out / "game.err")),
                     "info registers", "x/24i $pc-32", "bt full", "thread apply all bt",
-                    'printf "HOST_GUEST_FP_REGISTERS\\n"',
-                    "thread apply all info registers mxcsr fctrl fstat",
-                    "info proc mappings", "set language c", "x/128gx $rbx",
-                    "set $g28=*(unsigned long long*)($rbx+0xe0)",
-                    "set $g29=*(unsigned long long*)($rbx+0xe8)",
-                    "x/64gx $g28-0x100", "x/64gx $g29-0x100",
-                    "dump binary memory " + str(out / "cpu-candidate.bin") + " $rbx $rbx+1024",
-                    "dump binary memory " + str(out / "x28-candidate.bin") + " $g28-4096 $g28+4096",
-                    "dump binary memory " + str(out / "x29-candidate.bin") + " $g29-4096 $g29+4096",
-                    "set $object24=*(unsigned long long*)($g29-24)",
-                    "set $object8=*(unsigned long long*)($g29-8)",
-                    "x/128gx $object24", "x/128gx $object8",
-                    "dump binary memory " + str(out / "object24-candidate.bin") + " $object24 $object24+1024",
-                    "dump binary memory " + str(out / "object8-candidate.bin") + " $object8 $object8+1024"]
-        # Raw RBX/guest candidates are evidence only, not an assumption about a new fault's ABI.
+                    "info proc mappings"]
         command = ["gdb", "-q", "-batch", *sum((["-ex", c] for c in commands), []), command[0]]
-    manifest = dict(mode=args.mode, seconds=seconds, preparation_seconds=args.preparation_seconds,
+    manifest.update(preparation_seconds=args.preparation_seconds,
                     visual_gate=dict(movie_fade_seconds=gate.grace, blank_seconds=gate.blank_seconds,
                                      startup_wall_seconds=gate.startup_seconds,
                                      frame_trigger=str(frame_trigger) if frame_trigger else None),
@@ -251,8 +248,6 @@ def main():
                     memory_gib=args.memory_gib, command=command,
                     native_code=dict(path=str(native_code), sha256=native_sha256),
                     live_input=str(live_input) if live_input is not None else None,
-                    revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
-                    dirty=subprocess.check_output(["git", "status", "--short"], text=True),
                     flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
     scoped = ["systemd-run", "--user", "--scope"]
@@ -273,7 +268,9 @@ def main():
         previous_memory = None
         timed_out = False
         interrupted = False
+        budget_stopped = False
         checkpoint_reported = False
+        scene_reported = False
         ready_at = None
         reported_events = len(gate.events)
         try:
@@ -288,14 +285,18 @@ def main():
                     gpu_dpm.observe()
                 ready_at = gate.ready_at
                 if previous_ready is None and ready_at is not None:
-                    inputs.write(f"{elapsed:.3f}s: ready; input starts after {args.input_delay:g}s of video\n")
+                    inputs.write(f"{elapsed:.3f}s: ready; automatic input starts after {args.input_delay:g}s of readiness\n")
                     inputs.flush()
-                deadline = (seconds if args.mode == "performance" else
-                            args.preparation_seconds if ready_at is None else ready_at + seconds)
+                deadline = (args.preparation_seconds if gate.present_at is None
+                            else gate.present_at + seconds)
                 if gate.failure:
                     deadline = min(deadline, gate.failure["elapsed"])
                 if elapsed > deadline + 30:
                     timed_out = True
+                    break
+                if args.mode == "performance" and elapsed >= deadline:
+                    budget_stopped = gate.present_at is not None and not gate.failure
+                    timed_out = not budget_stopped and not gate.failure
                     break
                 input_active = not gate.failure and ready_at is not None and elapsed >= ready_at + args.input_delay
                 input_active = input_active and (args.input_pulses is None or
@@ -368,9 +369,11 @@ def main():
                 gate.deadline(elapsed)
                 if len(gate.events) > reported_events:
                     reported_events = len(gate.events)
-                    if args.checkpoint_to:
+                    if args.checkpoint_to and (gate.failure or
+                            "video-nonblank-observed" in gate.seen and not scene_reported):
                         publish(out, [args.checkpoint_to], "checkpoint")
-                if elapsed >= 60 and not checkpoint_reported:
+                        scene_reported = True
+                if gate.present_at is not None and elapsed - gate.present_at >= 60 and not checkpoint_reported:
                     checkpoint_reported = True
                     if args.checkpoint_to:
                         publish(out, [args.checkpoint_to], "checkpoint")
@@ -388,27 +391,11 @@ def main():
                     os.killpg(proc.pid, signal.SIGKILL)
                     proc.wait()
         (out / "exit.txt").write_text(str(proc.returncode) + "\n")
-    video = out / "video.txt"
-    if video.exists():
-        samples = [tuple(map(int, m)) for m in re.findall(
-            r"t_us=(\d+) operation=read_nv12_two_plane_copy .*? sequence=(\d+)", video.read_text())]
-        if len(samples) > 1 and samples[-1][0] > samples[0][0]:
-            fps = (samples[-1][1] - samples[0][1]) * 1e6 / (samples[-1][0] - samples[0][0])
-            print(f"Sustained movie cadence: {fps:.3f} frames/s (NOT gameplay FPS)")
-    debugger = (out / "gdb.txt").read_text() if args.mode == "load" else ""
-    fault = re.search(r'received signal (SIG\w+)', debugger)
-    incomplete = args.mode == "load" and not fault and not re.search(r"\[Inferior .* exited", debugger)
-    outcome = ("visual gate failed: " + gate.failure["reason"] if gate.failure else
-               "runner exceeded game limit plus 30s allowance" if timed_out else
-               "interrupted real-game stack capture; gameplay acceptance not established" if interrupted and fault and fault[1] == "SIGINT" else
-               "crash: " + fault[1] if fault else
-               "incomplete debugger capture; inspect scope journal for termination/OOM" if incomplete else
-               "run ended; gameplay acceptance not established")
-    (out / "result.json").write_text(json.dumps(dict(
-        runner_exit=proc.returncode, outcome=outcome, gameplay_verified=False), indent=2))
+    result, exit_code = finish(out, gate, args.mode, proc.returncode, timed_out,
+                               interrupted, budget_stopped)
     publish(out, args.report_to, "exit")
-    print(f"{outcome}; runner exit {proc.returncode}; artifacts: {out}")
-    return 1 if gate.failure or timed_out or fault or incomplete else (0 if proc.returncode in (0, 124) else proc.returncode)
+    print(f"{result['outcome']}; runner exit {proc.returncode}; artifacts: {out}")
+    return exit_code
 
 
 if __name__ == "__main__":

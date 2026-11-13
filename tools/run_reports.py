@@ -9,6 +9,7 @@ import sys
 
 from diagnostics import collect, scopes
 from diagnostics._shared import captures, read_json
+from run_evidence import verification
 
 
 def destination(value):
@@ -61,20 +62,30 @@ def report(out, role, phase):
 
 
 def publish(out, destinations, phase):
-    """Called at real runner boundaries, never a polling worker or another build."""
+    """Archive once; at most one delivery per explicitly requested recipient."""
+    verification(out)
+    selected = scopes() if phase in ("build", "exit") else sorted({r for r, _ in destinations})
+    reports = {}
+    for role in selected:
+        reports[role] = report(out, role, phase)
+        (out / f"report-{phase}-{role}.txt").write_text(reports[role])
+    recipients = {}
     for role, terminal in destinations:
+        recipients.setdefault(terminal, []).append(role)
+    for terminal, roles in recipients.items():
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%H%M%S.%f")
-        path = out / f"report-{phase}-{stamp}-{role}.txt"
-        path.write_text(report(out, role, phase))
+        path = out / f"delivery-{phase}-{stamp}-{terminal.replace('/', '_')}.txt"
+        path.write_text((out / "verification.txt").read_text() + "\n" +
+                        "\n".join(reports[role] for role in roles))
         command = ["hc", "run", "--bg", "--parent", terminal,
                    "--cwd", str(out), "cat", str(path)]
         delivery = subprocess.run(command, capture_output=True, text=True)
         with (out / "report-delivery.jsonl").open("a") as log:
-            log.write(json.dumps(dict(scope=role, parent=terminal, phase=phase,
+            log.write(json.dumps(dict(scopes=roles, parent=terminal, phase=phase,
                                       exit_code=delivery.returncode, stdout=delivery.stdout,
                                       stderr=delivery.stderr)) + "\n")
         if delivery.returncode:
-            print(f"Report delivery failed: {role} -> {terminal}: {delivery.stderr or delivery.stdout}", file=sys.stderr, flush=True)
+            print(f"Report delivery failed: {roles} -> {terminal}: {delivery.stderr or delivery.stdout}", file=sys.stderr, flush=True)
 
 
 def main():

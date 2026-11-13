@@ -2,6 +2,7 @@
 import re
 
 from ._shared import logs
+from ._workload import gpu_lines
 
 
 FAULT = re.compile(
@@ -68,8 +69,9 @@ def _faults(out):
 
 def collect(out, phase):
     excerpts = logs(out, phase,
-                    ("ampere-spirv/", "shader/", "compiler", "source compilation", "native Ampere access", "pipeline preparation", "compute preparation", "archive preparation", "spirv"),
+                    ("ampere-spirv/", "shader/") if phase == "build" else
+                    ("source compilation joined", "native Ampere access", "pipeline preparation finished", "native-compute preparation joined", "SPIR-V validation failed"),
                     ("source compilation joined", "native-compute preparation joined", "pipeline preparation finished"))
     if phase == "build":
         return excerpts
-    return _faults(out) + excerpts
+    return _faults(out) + gpu_lines(out) + excerpts
