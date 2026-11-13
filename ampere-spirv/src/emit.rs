@@ -77,14 +77,16 @@ pub(crate) fn native_module(
     guest: &Guest,
     insts: &[Inst],
     specialization: &crate::interface::Specialization,
+    analysis: &crate::interface::Analysis,
 ) -> Result<(Vec<u8>, crate::interface::ControlFlow), Error> {
-    module_inner(guest, insts, Some(specialization))
+    module_inner(guest, insts, Some(specialization), analysis)
 }
 
 fn module_inner(
     guest: &Guest,
     insts: &[Inst],
     specialization: Option<&crate::interface::Specialization>,
+    analysis: &crate::interface::Analysis,
 ) -> Result<(Vec<u8>, crate::interface::ControlFlow), Error> {
     let mut module = Module::new();
     module.capability_shader();
@@ -105,6 +107,9 @@ fn module_inner(
     }
     let function = module.id();
     let mut code = Gen::prepare(&mut module, glsl, guest, insts, specialization)?;
+    if let Some(native) = code.native.as_mut() {
+        native.root_hints = native::root_hints::Hints::plan(analysis);
+    }
     let forward = flow::plan(insts);
     let dispatch = forward.is_none().then(|| blocks::plan(&guest.words, insts));
     let control_flow = if forward.is_some() {

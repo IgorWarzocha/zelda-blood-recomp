@@ -1,5 +1,35 @@
 //! Source address facts; runtime validates every candidate against queued owners.
 use super::ScalarExpr;
+/// Stable command-local admission slot, independent of consumer displacement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct GlobalHintKey {
+    pub bank: u8,
+    pub byte: u32,
+    pub path: PointerPath,
+}
+
+impl GlobalHintKey {
+    pub fn from_root(root: &GlobalRoot) -> Self {
+        Self {
+            bank: root.bank,
+            byte: root.byte,
+            path: root.path,
+        }
+    }
+}
+
+impl super::Analysis {
+    /// Runtime and compiler must use exactly this slot order.
+    pub fn global_hint_keys(&self) -> Vec<GlobalHintKey> {
+        self.global_roots
+            .iter()
+            .map(GlobalHintKey::from_root)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GlobalRoot {
     /// Native byte offset of the global consumer, excluding SPH.

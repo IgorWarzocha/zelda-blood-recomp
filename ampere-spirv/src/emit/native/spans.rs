@@ -22,13 +22,7 @@ impl Gen {
         site: u32,
         fault: bool,
     ) -> u32 {
-        let physical = if self.native.as_ref().unwrap().outlined_spans.is_some() {
-            self.native_outlined_span(guest, bytes, access)
-        } else if self.native.as_ref().unwrap().span_cache.is_some() {
-            self.native_cached_span(guest, bytes, access)
-        } else {
-            self.native_search_span(guest, bytes, access)
-        };
+        let physical = self.native_hinted_span(guest, bytes, access, site);
         if fault {
             let zero = self.native_u64(0);
             let missing = self.module.with_id(170, self.bool_ty, &[physical, zero]);
@@ -42,6 +36,16 @@ impl Gen {
             self.module.label_id(merge);
         }
         physical
+    }
+
+    pub(super) fn native_generic_span(&mut self, guest: u32, bytes: u32, access: u32) -> u32 {
+        if self.native.as_ref().unwrap().outlined_spans.is_some() {
+            self.native_outlined_span(guest, bytes, access)
+        } else if self.native.as_ref().unwrap().span_cache.is_some() {
+            self.native_cached_span(guest, bytes, access)
+        } else {
+            self.native_search_span(guest, bytes, access)
+        }
     }
 
     pub(super) fn native_search_span(&mut self, guest: u32, bytes: u32, access: u32) -> u32 {

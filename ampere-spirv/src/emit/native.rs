@@ -19,6 +19,7 @@ mod mesh;
 mod outlined_cache;
 mod outlined_spans;
 mod packed_half;
+pub(super) mod root_hints;
 mod root_snapshot;
 mod span_cache;
 mod span_policy;
@@ -44,6 +45,7 @@ pub(super) struct State {
     pub push64: u32,
     pub root: u32,
     root_snapshot: root_snapshot::Snapshot,
+    pub(super) root_hints: root_hints::Hints,
     packed_half: bool,
     packed_half_used: bool,
     pub lo: u32,
@@ -180,6 +182,7 @@ impl State {
             push64,
             root: 0,
             root_snapshot: root_snapshot::Snapshot::default(),
+            root_hints: root_hints::Hints::default(),
             packed_half: spec.cooperative_matrix && guest.stage == Stage::Compute,
             packed_half_used: false,
             lo: 0,
@@ -331,6 +334,7 @@ impl Gen {
         let root = self.module.load(ty, pointer);
         self.native.as_mut().unwrap().root = root;
         self.native_root_snapshot_open();
+        self.native_root_hints_open();
         self.native_span_cache_open();
         self.native_outlined_cache_open();
     }

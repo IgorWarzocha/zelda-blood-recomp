@@ -50,7 +50,8 @@ pub fn compile(
     }
     let instructions = decode::decode(&guest.words)?;
     let analysis = analysis::analyze_program(&guest, &instructions);
-    let (bytes, control_flow) = emit::native_module(&guest, &instructions, specialization)?;
+    let (bytes, control_flow) =
+        emit::native_module(&guest, &instructions, specialization, &analysis)?;
     let mut identity = bytes.clone();
     identity.extend_from_slice(&ABI_VERSION.to_le_bytes());
     identity.extend_from_slice(&(guest.stage.native_index() as u32).to_le_bytes());

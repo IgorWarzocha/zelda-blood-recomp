@@ -15,7 +15,9 @@ pub const ROOT_CBUF_WORD: u32 = 4;
 pub const ROOT_MEMORY_WORD: u32 = ROOT_CBUF_WORD + CBUF_COUNT as u32 * 4;
 pub const ROOT_IMAGES_WORD: u32 = ROOT_MEMORY_WORD + 2;
 pub const ROOT_FAULT_WORD: u32 = ROOT_IMAGES_WORD + 2;
-pub const ROOT_WORDS: usize = (ROOT_FAULT_WORD + 4) as usize;
+pub const ROOT_HINTS_WORD: u32 = 84;
+pub const ROOT_HINT_COUNT_WORD: u32 = 86;
+pub const ROOT_WORDS: usize = 88;
 /// Optional per-stage queue-state specialization. Defaults retain live root
 /// metadata; addresses, guest contents and executed verdicts never specialize.
 pub const STATE_SPECIALIZATION_ENABLE: u32 = 0x5354_0000;
@@ -199,6 +201,10 @@ pub struct RootState {
     pub fault_address: u64,
     pub alpha_reference: u32,
     pub first_mesh_group: u32,
+    /// Optional immutable MemorySpan slots in Analysis::global_hint_keys order.
+    /// A zero access mask invalidates a slot; zero count disables all hints.
+    pub hint_address: u64,
+    pub hint_count: u32,
 }
 
 impl Default for RootState {
@@ -213,6 +219,8 @@ impl Default for RootState {
             fault_address: 0,
             alpha_reference: 0,
             first_mesh_group: 0,
+            hint_address: 0,
+            hint_count: 0,
         }
     }
 }
@@ -234,12 +242,14 @@ impl RootState {
             (ROOT_MEMORY_WORD, self.memory_address),
             (ROOT_IMAGES_WORD, self.image_address),
             (ROOT_FAULT_WORD, self.fault_address),
+            (ROOT_HINTS_WORD, self.hint_address),
         ] {
             words[offset as usize] = address as u32;
             words[offset as usize + 1] = (address >> 32) as u32;
         }
         words[82] = self.alpha_reference;
         words[83] = self.first_mesh_group;
+        words[ROOT_HINT_COUNT_WORD as usize] = self.hint_count;
         words
     }
 }
