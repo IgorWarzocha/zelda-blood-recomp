@@ -112,12 +112,18 @@ serves that goal; local correctness or benchmark wins are not game acceptance.
   Keep restructuring local to the work and preserve behaviour; no unrelated
   repository-wide cleanup detours.
 - Keep crate-local pull requests to one crate. Workspace-wide migrations and
-  test removals land together. Do not push `main` yourself.
+  test removals land together. Only the integrating agent publishes `main`.
+- Publish substantial validated advances to both GitHub and Origin. Merge
+  worthwhile PRs once concrete findings are resolved, then integrate and validate
+  them in the game. Do not leave useful changes indefinitely at the comment stage.
 - Use the `explorer` role for sustained investigation and the `general` role for
   implementation, including the integrating agent. Switch the same informed
   agent when its work changes so role-based model selection follows the task.
   Keep Fast off.
 - Delegate distinct implementation scopes in parallel, then let the batch finish.
+- Save the completion checkpoint and end the turn naturally. Never use agent
+  messaging to tell the parent that work is complete; completion delivery is
+  automatic. Peer coordination and genuine blockers remain separate.
 - If nothing changed, save one short checkpoint note and stop. Do not post
   no-update messages to chat, Board or peers, or fan out duplicate status reports.
 - Owners use separate explorers for independent investigations while
