@@ -329,6 +329,7 @@ def main():
                 elif live_input is not None and held:
                     held = False
                     button(live_input, False)
+                gate.observe_input(live_input, elapsed)
                 w = window(pid) if pid else None
                 if w:
                     interval = 2 if gate.present_at is not None else 10

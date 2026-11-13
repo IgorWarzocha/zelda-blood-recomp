@@ -38,6 +38,7 @@ class VisualGate:
         self.visible_source_at = None
         self.media_seconds = 0.0
         self.startup_seconds = 60.0
+        self.interactive_at = None
         self.frame_trigger = frame_trigger
         self.blank_since = None
         self.blank_kind = None
@@ -112,6 +113,18 @@ class VisualGate:
         for match in re.finditer(r"video: picture progress [^\n]*elapsed_ns=(\d+)", text):
             self.media_seconds = int(match[1]) / 1e9
 
+    def observe_input(self, path, elapsed):
+        if path is None or self.interactive_at is not None:
+            return
+        try:
+            requested = path.read_text().strip()
+        except OSError:
+            return
+        if requested:
+            self.interactive_at = elapsed
+            self.checkpoint("interactive-input-observed", elapsed,
+                            meaning="requested input only; guest receipt and scene unverified")
+
     def fail(self, elapsed, reason, **evidence):
         if self.failure is None:
             self.failure = dict(reason=reason, elapsed=elapsed, **evidence)
@@ -155,12 +168,23 @@ class VisualGate:
                            elapsed - self.visible_source_at >= self.blank_seconds)
         prior_content = "video-nonblank-observed" in self.seen
         blank_budget = self.grace if prior_content else self.blank_seconds
+        interactive_transition = (kind == "black" and self.interactive_at is not None and
+                                  self.blank_since >= self.interactive_at and not source_expected)
+        if interactive_transition:
+            blank_budget = self.startup_seconds
+            if elapsed - self.blank_since >= self.grace:
+                self.checkpoint("unverified-interactive-transition", elapsed,
+                                image=path.name, blank_budget_seconds=blank_budget,
+                                meaning="black output after input; loading and gameplay unverified")
         fade_elapsed = self.media_seconds >= self.grace
         startup_expired = elapsed - self.present_at >= self.startup_seconds
         if ((source_expected or prior_content or fade_elapsed or startup_expired) and
                 elapsed - self.blank_since >= blank_budget):
             reason = (f"sustained {kind} output after nonblank video source delivery"
                       if source_expected else
+                      f"no usable image within {blank_budget:g}s of black output after input; "
+                      "loading or rendering failure unresolved"
+                      if interactive_transition else
                       f"{kind} transition exceeded {blank_budget:g}s; current source visibility unverified"
                       if prior_content else
                       f"sustained {kind} output after {self.grace:g}s of delivered movie"
