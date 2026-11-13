@@ -272,6 +272,7 @@ impl Runtime {
                             },
                             pointer,
                             leaf: hop == depth,
+                            pool,
                         }),
                         receipt: receipt(&evidence, &mut receipt_count),
                     });

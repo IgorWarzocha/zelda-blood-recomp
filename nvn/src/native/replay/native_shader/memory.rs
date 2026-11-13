@@ -51,6 +51,20 @@ impl Executor {
                 if let Some(receipt) = &mut root.receipt {
                     receipt.replay_pointer = pointer;
                 }
+                if pointer.is_none()
+                    && root.captured_cpu
+                    && let Some(range) = root.range
+                    && values.candidate_available(proof, range)?
+                {
+                    // Allocation admission is not a pointer/extent proof.
+                    // The executed address must still pass the GPU guard.
+                    proof_counts[2] += 1;
+                    unresolved |= root.access;
+                    if let Some(receipt) = &mut root.receipt {
+                        receipt.replay = "gpu-opaque-captured-candidate";
+                    }
+                    continue;
+                }
                 if pointer != Some(proof.pointer) {
                     if let Some(receipt) = &mut root.receipt {
                         receipt.replay = if pointer.is_some() {

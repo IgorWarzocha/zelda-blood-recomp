@@ -183,4 +183,12 @@ impl Executor {
     ) -> Result<Vec<CapturedInputPart>, Error> {
         Ok(self.queued_input_plan(runtime, range)?.cpu)
     }
+
+    pub(super) fn queued_candidate_available(
+        &self,
+        runtime: &Runtime,
+        range: Range,
+    ) -> Result<bool, Error> {
+        Ok(self.queued_input_plan(runtime, range)?.gpu_fully_owned())
+    }
 }

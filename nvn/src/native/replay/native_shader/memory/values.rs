@@ -52,6 +52,24 @@ impl<'a> Words<'a> {
         self.bounds
     }
 
+    pub(super) fn candidate_available(
+        &self,
+        proof: &NativeRootProof,
+        range: Range,
+    ) -> Result<bool, Error> {
+        let Ok(pool) = self.runtime.gpu_pool(range.address) else {
+            return Ok(false);
+        };
+        if pool.serial != proof.pool.serial || pool.generation != proof.pool.generation {
+            return Ok(false);
+        }
+        // An opaque GPU pointer does not invalidate a captured allocation
+        // alternative. Its bytes still require complete immutable CPU inputs
+        // or ordered GPU owners; an unowned hole must not read a later arena.
+        self.executor
+            .queued_candidate_available(self.runtime, range)
+    }
+
     fn word(&mut self, bank: u8, byte: u32) -> Result<Option<u32>, Error> {
         if !byte.is_multiple_of(4) {
             return Ok(None);
