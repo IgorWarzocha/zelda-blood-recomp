@@ -28,7 +28,6 @@ impl Screen {
     pub(super) fn new(window: Window, capture_only: bool) -> Result<Self, Error> {
         let mut model = model::Model::new(capture_only);
         model.cpu_limit = transport::configured_percent("ZELDA_NATIVE_PREP_CPU_LIMIT", 1)?;
-        model.server_share = transport::configured_percent("ZELDA_NATIVE_PREP_SERVER_SHARE", 0)?;
         Ok(Self {
             window,
             created: false,

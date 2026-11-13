@@ -9,7 +9,6 @@ impl Screen {
     ) -> Result<(), Error> {
         self.model.remote_requested = true;
         self.model.cpu_limit = Some(progress.cpu_limit);
-        self.model.server_share = Some(progress.server_share);
         self.model.remote = Some(progress);
         self.draw(gpu)
     }
@@ -47,12 +46,15 @@ impl Screen {
         if field("version")? != "1" {
             return Err(failure("unsupported progress version"));
         }
+        if field("policy")? != "chunks" || field("chunk_size")? != "5000" {
+            return Err(failure("unsupported shared work chunk policy"));
+        }
         let phase = match field("phase")? {
             "connecting" => "SERVER CONNECTING",
             "building" => "SERVER BUILDING",
             "mirroring" => "SERVER MIRRORING ASSETS",
             "discovering" => "SERVER SHADER DISCOVERY",
-            "preparing" => "COMPILING ASSIGNED SHADERS",
+            "preparing" => "COMPILING SHARED WORK CHUNKS",
             "complete" => "SERVER COMPLETE",
             "cancelled" => "SERVER CANCELLED",
             "failed" => "SERVER FAILED",
@@ -61,20 +63,10 @@ impl Screen {
         let cpu_limit = field("cpu_limit")?
             .parse::<u8>()
             .map_err(|_| failure("invalid CPU limit"))?;
-        let server_share = field("server_share")?
-            .parse::<u8>()
-            .map_err(|_| failure("invalid server share"))?;
-        if !(1..=100).contains(&cpu_limit) || server_share > 100 {
-            return Err(failure("CPU limit or server share out of range"));
+        if !(1..=100).contains(&cpu_limit) {
+            return Err(failure("CPU limit out of range"));
         }
-        self.remote_progress(
-            gpu,
-            RemoteProgress {
-                phase,
-                cpu_limit,
-                server_share,
-            },
-        )
+        self.remote_progress(gpu, RemoteProgress { phase, cpu_limit })
     }
 }
 

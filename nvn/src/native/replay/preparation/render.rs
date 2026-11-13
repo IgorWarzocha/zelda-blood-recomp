@@ -27,10 +27,7 @@ pub(super) fn pixels(model: &Model) -> Vec<u8> {
         .map_or_else(|| "UNKNOWN".into(), |value| format!("{value} PCT"));
     let mut status = format!("{elapsed}   CPU LIMIT {limit}");
     if model.remote_requested {
-        let share = model
-            .server_share
-            .map_or_else(|| "UNKNOWN".into(), |value| format!("{value} PCT"));
-        status.push_str(&format!("   SERVER SHARE {share}"));
+        status.push_str("   5000 JOB CHUNKS");
     }
     text(&mut pixels, &status, 48, 82, 2, MUTED);
     rect(&mut pixels, 48, 116, 864, 1, TRACK);
@@ -63,7 +60,7 @@ fn hybrid_lanes(pixels: &mut [u8], model: &Model) {
     text(pixels, "SERVER COMPILATION", 48, 248, 3, INK);
     let Some(hybrid) = model.hybrid else {
         for y in [174, 280] {
-            text(pixels, "ASSIGNMENT UNKNOWN", 48, y, 2, MUTED);
+            text(pixels, "CLAIM COUNTS UNKNOWN", 48, y, 2, MUTED);
             text(pixels, "WAITING FOR INVENTORY", 48, y + 24, 2, MUTED);
         }
         return;
@@ -71,7 +68,14 @@ fn hybrid_lanes(pixels: &mut [u8], model: &Model) {
     let local = hybrid.local;
     let done = local.examined + local.typed_done;
     let total = local.total + local.typed_total;
-    text(pixels, &format!("{done} / {total} DONE"), 48, 174, 2, GREEN);
+    text(
+        pixels,
+        &format!("{done} DONE / {total} CLAIMED"),
+        48,
+        174,
+        2,
+        GREEN,
+    );
     text(
         pixels,
         &format!("{} COMPILER JOBS ACTIVE", local.active),
@@ -103,13 +107,23 @@ fn hybrid_lanes(pixels: &mut [u8], model: &Model) {
     bar(pixels, 222, done, total);
     text(
         pixels,
-        &format!("{} / {} RECEIVED", hybrid.remote_done, hybrid.remote_total),
+        &format!(
+            "{} RECEIVED / {} CLAIMED",
+            hybrid.remote_done, hybrid.remote_total
+        ),
         48,
         280,
         2,
         GREEN,
     );
-    text(pixels, "ACTIVE / QUEUED UNKNOWN", 48, 304, 2, MUTED);
+    text(
+        pixels,
+        "CLAIMS GROW. WORKER ACTIVITY UNKNOWN",
+        48,
+        304,
+        2,
+        MUTED,
+    );
     bar(pixels, 328, hybrid.remote_done, hybrid.remote_total);
 }
 
