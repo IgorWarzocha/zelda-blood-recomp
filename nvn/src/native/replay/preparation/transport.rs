@@ -51,6 +51,7 @@ impl Screen {
         }
         let phase = match field("phase")? {
             "connecting" => "SERVER CONNECTING",
+            "producer-check" => "SERVER CHECKING FROZEN PRODUCER",
             "building" => "SERVER BUILDING",
             "mirroring" => "SERVER MIRRORING ASSETS",
             "known-requests" => "SERVER KNOWN COMPUTE REQUESTS",
@@ -58,9 +59,12 @@ impl Screen {
             "discovering" => "SERVER SHADER DISCOVERY",
             "preparing" => "COMPILING SHARED WORK CHUNKS",
             "complete" => "SERVER COMPLETE",
+            "live-mirroring" => "SERVER MIRRORING EXACT INPUTS",
+            "live-cold" => "SERVER COMPILING EXACT REQUEST",
+            "live-ready" => "SERVER WAITING FOR EXACT REQUESTS",
             "cancelled" => "SERVER CANCELLED",
             "failed" => "SERVER FAILED",
-            _ => return Err(failure("unknown progress phase")),
+            phase => return Err(failure(format!("unknown progress phase {phase:?}"))),
         };
         let cpu_limit = field("cpu_limit")?
             .parse::<u8>()
