@@ -201,8 +201,7 @@ class VisualGate:
             transition_budget = 240.0
             compile_starts = [*self.required_compiles.values(),
                               *(job["started"] for job in self.artifact_compiles.values())]
-            preparing = (bool(compile_starts) and
-                         elapsed - min(compile_starts) < compile_budget)
+            preparing = any(elapsed - started < compile_budget for started in compile_starts)
             settling = (self.compile_completed_at is not None and
                         self.compile_completed_at >= self.blank_since and
                         elapsed - self.compile_completed_at < self.grace)
