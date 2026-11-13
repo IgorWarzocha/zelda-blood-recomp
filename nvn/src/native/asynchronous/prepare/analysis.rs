@@ -55,13 +55,13 @@ impl Runtime {
                     stages.ok_or(Error::Argument)?,
                 )?,
                 Action::Consumer { stages, .. } => {
-                    for &stage in stages {
+                    for &stage in *stages {
                         let Some(serial) = programs[stage] else {
                             continue;
                         };
                         if let Some(source) = self.native_preparation_source(serial, stage)? {
-                            if seen.insert(Arc::as_ptr(source) as usize) {
-                                sources.push(source.clone());
+                            if seen.insert(Arc::as_ptr(&source) as usize) {
+                                sources.push(source);
                             }
                         }
                     }

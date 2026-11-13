@@ -43,7 +43,7 @@ impl Runtime {
         &self,
         serial: u64,
         stage: usize,
-    ) -> Result<Option<&std::sync::Arc<n::Source>>, Error> {
+    ) -> Result<Option<std::sync::Arc<n::Source>>, Error> {
         let program = self.programs.get(&serial).ok_or(Error::Object(serial))?;
         Ok(program
             .stages
@@ -53,7 +53,8 @@ impl Runtime {
                 source
                     .info()
                     .is_ok_and(|info| info.stage.nvn_index() == stage)
-            }))
+            })
+            .cloned())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -139,7 +140,7 @@ impl Runtime {
                     return Err(Error::Argument.context("native pointer path depth"));
                 };
                 let Some((mut pointer, mut declared)) = self.native_root_pointer(
-                    source,
+                    &source,
                     analysis.program,
                     root,
                     inputs,
