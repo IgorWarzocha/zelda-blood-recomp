@@ -1,0 +1,196 @@
+//! Scalar proofs consume immutable queued bytes, never a later CPU arena.
+use super::*;
+use crate::native::asynchronous::NativeRootProof;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Proof {
+    Covered,
+    MissingInputs,
+    PointerChanged,
+    UnboundedOffset,
+    OutsideAllocation,
+}
+
+pub(super) struct Words<'a> {
+    executor: &'a Executor,
+    runtime: &'a Runtime,
+    source: &'a n::Source,
+    info: n::ProgramInfo,
+    groups: Option<[u32; 3]>,
+    driver: Option<Vec<u8>>,
+    cached: HashMap<(u8, u32), Option<u32>>,
+}
+
+impl<'a> Words<'a> {
+    pub(super) fn new(
+        executor: &'a Executor,
+        runtime: &'a Runtime,
+        source: &'a n::Source,
+        info: n::ProgramInfo,
+        groups: Option<[u32; 3]>,
+    ) -> Self {
+        Self {
+            executor,
+            runtime,
+            source,
+            info,
+            groups,
+            driver: None,
+            cached: HashMap::new(),
+        }
+    }
+
+    fn word(&mut self, bank: u8, byte: u32) -> Result<Option<u32>, Error> {
+        if !byte.is_multiple_of(4) {
+            return Ok(None);
+        }
+        if let Some(value) = self.cached.get(&(bank, byte)) {
+            return Ok(*value);
+        }
+        let value = self.read(bank, byte)?;
+        self.cached.insert((bank, byte), value);
+        Ok(value)
+    }
+
+    fn read(&mut self, bank: u8, byte: u32) -> Result<Option<u32>, Error> {
+        let at = byte as usize;
+        let scalar = |data: &[u8], at: usize| {
+            data.get(at..at.checked_add(4)?)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+        };
+        let stage = self.info.stage.nvn_index();
+        match bank {
+            0 if self.info.stage == n::Stage::Compute && (4..16).contains(&byte) => Ok(self
+                .groups
+                .and_then(|groups| groups.get((at - 4) / 4).copied())),
+            0 => {
+                if self.driver.is_none() {
+                    self.driver = Some(self.executor.native_driver(self.info)?);
+                }
+                Ok(scalar(self.driver.as_ref().unwrap(), at))
+            }
+            1 => {
+                if byte
+                    .checked_add(4)
+                    .is_none_or(|end| end > self.info.constants_bytes)
+                {
+                    return Ok(None);
+                }
+                Ok((self.info.constants_offset as usize)
+                    .checked_add(at)
+                    .and_then(|at| scalar(self.source.code(), at)))
+            }
+            2 if self.info.stage != n::Stage::Compute => {
+                Ok(scalar(&self.executor.native_texture_bank(stage), at))
+            }
+            17 if stage != 2 => Ok(scalar(&bytes(self.executor.roots[stage][0]), at)),
+            3..=17 => {
+                let range = self.executor.ubos[stage][usize::from(bank) - 3];
+                if range.address == 0
+                    || u64::from(byte)
+                        .checked_add(4)
+                        .is_none_or(|end| end > range.size)
+                {
+                    return Ok(None);
+                }
+                let range = Range {
+                    address: range
+                        .address
+                        .checked_add(u64::from(byte))
+                        .ok_or(Error::Argument)?,
+                    size: 4,
+                };
+                match self.executor.queued_cpu_bytes::<4>(self.runtime, range) {
+                    Ok(value) => Ok(value.map(u32::from_le_bytes)),
+                    Err(error) if unavailable_memory(&error) => Ok(None),
+                    Err(error) => Err(error),
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn pointer(&mut self, proof: &NativeRootProof) -> Result<Option<u64>, Error> {
+        let origin = &proof.origin;
+        let Some(high_byte) = origin.byte.checked_add(4) else {
+            return Ok(None);
+        };
+        let (Some(low), Some(high)) = (
+            self.word(origin.bank, origin.byte)?,
+            self.word(origin.bank, high_byte)?,
+        ) else {
+            return Ok(None);
+        };
+        let mut pointer = u64::from(low) | u64::from(high) << 32;
+        let Some(offsets) = origin.path.offsets.get(..usize::from(origin.path.depth)) else {
+            return Err(Error::Argument.context("native queued pointer path depth"));
+        };
+        for &offset in offsets {
+            let Some(address) = pointer.checked_add_signed(i64::from(offset)) else {
+                return Ok(None);
+            };
+            let value = match self
+                .executor
+                .queued_cpu_bytes::<8>(self.runtime, Range { address, size: 8 })
+            {
+                Ok(value) => value,
+                Err(error) if unavailable_memory(&error) => None,
+                Err(error) => return Err(error),
+            };
+            let Some(value) = value else { return Ok(None) };
+            pointer = u64::from_le_bytes(value);
+        }
+        Ok(Some(pointer))
+    }
+
+    pub(super) fn check(&mut self, proof: &NativeRootProof, range: Range) -> Result<Proof, Error> {
+        let extent = &proof.origin.extent;
+        let Some(displacement) = &extent.displacement else {
+            return Ok(Proof::UnboundedOffset);
+        };
+        if extent.bytes == 0 {
+            return Ok(Proof::UnboundedOffset);
+        }
+        match self.pointer(proof)? {
+            None => return Ok(Proof::MissingInputs),
+            Some(pointer) if pointer != proof.pointer => return Ok(Proof::PointerChanged),
+            Some(_) => {}
+        }
+        let mut failure = None;
+        let groups = self.groups.unwrap_or([0; 3]);
+        let local = self.info.local_size;
+        let offsets = displacement.evaluate(
+            &mut |bank, byte| match self.word(bank, byte) {
+                Ok(value) => value,
+                Err(error) => {
+                    failure = Some(error);
+                    None
+                }
+            },
+            groups,
+            local,
+        );
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        let Some(offsets) = offsets else {
+            return Ok(Proof::MissingInputs);
+        };
+        let start = proof.pointer.checked_add_signed(offsets.min);
+        let end = proof
+            .pointer
+            .checked_add_signed(offsets.max)
+            .and_then(|last| last.checked_add(u64::from(extent.bytes)));
+        let covered = offsets.min <= offsets.max
+            && start
+                .zip(end)
+                .zip(range.address.checked_add(range.size))
+                .is_some_and(|((start, end), limit)| start >= range.address && end <= limit);
+        Ok(if covered {
+            Proof::Covered
+        } else {
+            Proof::OutsideAllocation
+        })
+    }
+}

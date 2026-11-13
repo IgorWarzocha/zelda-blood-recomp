@@ -250,7 +250,7 @@ impl Executor {
         let unresolved_global_access = self.native_global_spans(
             runtime,
             serial,
-            identity,
+            source,
             &analysis,
             &mut uses,
             &mut written,

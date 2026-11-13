@@ -12,7 +12,7 @@ use super::{Error, Runtime};
 use crate::record::Body;
 pub use completion::{CompletionResult, CompletionWork};
 pub use shutdown::{ShutdownCompletion, ShutdownWork};
-pub(in crate::native) use snapshots::CapturedInputPart;
+pub(in crate::native) use snapshots::{CapturedInputPart, NativeRootProof};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 pub use visibility::{CpuVisibilityAdmission, VisibilityCompletion, VisibilityWork};

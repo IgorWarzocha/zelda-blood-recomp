@@ -44,6 +44,8 @@ pub(crate) enum PreparationAction {
     },
     FetchVertices,
     Consumer {
+        cursor: usize,
+        groups: Option<[u32; 3]>,
         stages: &'static [usize],
         storage: Option<bool>,
     },
@@ -69,8 +71,14 @@ fn range(address: GuestAddr, size: u64) -> BufferRange {
 impl PreparationAction {
     pub(super) fn compile(body: &Body, cursor: usize, out: &mut Vec<Self>) {
         use PreparationAction::*;
-        let consumer =
-            |out: &mut Vec<Self>, stages, storage| out.push(Consumer { stages, storage });
+        let consumer = |out: &mut Vec<Self>, stages, storage| {
+            out.push(Consumer {
+                cursor,
+                groups: None,
+                stages,
+                storage,
+            })
+        };
         match body {
             Body::BindProgram(b) => out.push(Program {
                 serial: b.program.value(),
@@ -168,7 +176,13 @@ impl PreparationAction {
                 consumer(out, &[0, 1, 2, 3, 4], Some(false));
             }
             Body::Dispatch(d) => {
-                consumer(out, &[5], (d.x > 0 && d.y > 0 && d.z > 0).then_some(true))
+                let valid = d.x > 0 && d.y > 0 && d.z > 0;
+                out.push(Consumer {
+                    cursor,
+                    groups: valid.then_some([d.x as u32, d.y as u32, d.z as u32]),
+                    stages: &[5],
+                    storage: valid.then_some(true),
+                });
             }
             Body::DispatchInd(d) => {
                 out.push(Fixed(Some(range(d.indirect, 12))));

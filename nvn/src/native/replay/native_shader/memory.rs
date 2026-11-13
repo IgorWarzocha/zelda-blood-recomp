@@ -1,12 +1,13 @@
 //! Source-proven global consumers and exact per-interval native permissions.
 use super::*;
+mod values;
 
 impl Executor {
     pub(super) fn native_global_spans(
         &mut self,
         runtime: &Runtime,
         serial: u64,
-        source: [u8; 32],
+        source: &n::Source,
         analysis: &n::Analysis,
         uses: &mut Vec<vk::NativeBufferUse>,
         written: &mut Vec<(u64, u64, u64)>,
@@ -24,13 +25,48 @@ impl Executor {
             .fold((0u64, 0u64), |(count, bytes), range| {
                 (count + 1, bytes.saturating_add(range.size))
             });
-        let roots = runtime.queued_native_roots(serial, stage)?;
+        let cursor = self.command_cursor.map(|(_, _, cursor)| cursor);
+        let roots = runtime.queued_native_roots_at(serial, stage, cursor)?;
+        let candidates = roots.len() as u64;
+        let mut proof_counts = [0u64; 6];
         let mut unresolved = analysis.unresolved_global_access;
+        if cursor.is_none() {
+            unresolved |= analysis.global_access;
+        }
+        let mut values = values::Words::new(
+            self,
+            runtime,
+            source,
+            info,
+            roots.first().and_then(|root| root.groups),
+        );
         for root in &roots {
             if root.range.is_none() || !(root.captured_cpu || root.declared) {
+                proof_counts[2] += 1;
                 unresolved |= root.access;
+            } else if let Some(proof) = &root.proof
+                && root.access & !unresolved != 0
+            {
+                proof_counts[0] += 1;
+                let verdict = if root.declared {
+                    values.check(proof, root.range.unwrap())?
+                } else {
+                    values::Proof::OutsideAllocation
+                };
+                let counter = match verdict {
+                    values::Proof::Covered => 1,
+                    values::Proof::MissingInputs => 2,
+                    values::Proof::PointerChanged => 3,
+                    values::Proof::UnboundedOffset => 4,
+                    values::Proof::OutsideAllocation => 5,
+                };
+                proof_counts[counter] += 1;
+                if verdict != values::Proof::Covered {
+                    unresolved |= root.access;
+                }
             }
         }
+        drop(values);
         if roots.is_empty()
             && (!analysis.global_roots.is_empty() || !analysis.indexed_global_roots.is_empty())
         {
@@ -90,8 +126,20 @@ impl Executor {
                 }
             }
         }
+        images::record_root_proofs(
+            source.identity(),
+            serial,
+            analysis.unresolved_global_access,
+            candidates,
+            proof_counts[0],
+            proof_counts[1],
+            proof_counts[2],
+            proof_counts[3],
+            proof_counts[4],
+            proof_counts[5],
+        );
         images::record_buffer_admission(
-            source,
+            source.identity(),
             serial,
             analysis.global_access,
             unresolved,

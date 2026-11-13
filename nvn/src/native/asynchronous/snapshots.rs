@@ -43,16 +43,47 @@ pub(super) struct Packet {
     pub(super) native_roots: Vec<NativeRoot>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(in crate::native) struct NativeRoot {
     pub program: u64,
     pub stage: usize,
+    pub cursor: usize,
+    pub groups: Option<[u32; 3]>,
     // Missing pointer authority retains this consumer's access class on the
     // declared alternatives; it is not permission to inspect later CPU bytes.
     pub range: Option<crate::native::replay::Range>,
     pub access: u32,
     pub captured_cpu: bool,
     pub declared: bool,
+    pub proof: Option<NativeRootProof>,
+}
+
+#[derive(Clone)]
+pub(in crate::native) struct NativeRootProof {
+    pub origin: shader::native::GlobalRoot,
+    pub pointer: u64,
+}
+
+impl NativeRoot {
+    pub(in crate::native) fn unresolved(
+        program: u64,
+        stage: usize,
+        cursor: usize,
+        groups: Option<[u32; 3]>,
+        access: u32,
+    ) -> Self {
+        Self {
+            program,
+            stage,
+            cursor,
+            groups,
+            access,
+            range: None,
+            captured_cpu: false,
+            declared: false,
+            proof: None,
+        }
+    }
 }
 
 impl Runtime {
@@ -60,6 +91,15 @@ impl Runtime {
         &self,
         program: u64,
         stage: usize,
+    ) -> Result<Vec<NativeRoot>, Error> {
+        self.queued_native_roots_at(program, stage, None)
+    }
+
+    pub(in crate::native) fn queued_native_roots_at(
+        &self,
+        program: u64,
+        stage: usize,
+        cursor: Option<usize>,
     ) -> Result<Vec<NativeRoot>, Error> {
         let visibility = self
             .asynchronous
@@ -71,7 +111,8 @@ impl Runtime {
                 .native_roots
                 .iter()
                 .filter(|root| root.program == program && root.stage == stage)
-                .copied()
+                .filter(|root| cursor.is_none_or(|cursor| root.cursor == cursor))
+                .cloned()
                 .collect()
         }))
     }

@@ -1,8 +1,12 @@
 //! Resolve proven CB64 candidates while their CPU generation is still queued.
 //! Candidates do not prove execution, and GPU-only opaque pointers stay opaque.
 use super::*;
-use crate::native::{asynchronous::snapshots::NativeRoot, replay::Range};
+use crate::native::{
+    asynchronous::snapshots::{NativeRoot, NativeRootProof},
+    replay::Range,
+};
 use shader::native as n;
+mod pointers;
 
 #[derive(Clone)]
 pub(in crate::native::asynchronous) struct NativeRootInputs {
@@ -38,6 +42,8 @@ impl Runtime {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn capture_native_roots(
         &self,
+        cursor: usize,
+        groups: Option<[u32; 3]>,
         stages: &[usize],
         programs: &[Option<u64>; 8],
         uniforms: &[[Range; 18]; 8],
@@ -84,21 +90,34 @@ impl Runtime {
                     _ => 0,
                 };
                 let mut byte = u64::from(indexed.byte);
+                let mut expanded = false;
                 while byte.checked_add(8).is_some_and(|end| end <= bytes) {
+                    expanded = true;
                     roots.push(n::GlobalRoot {
                         instruction: indexed.instruction,
                         bank: indexed.bank,
                         byte: u32::try_from(byte).map_err(|_| Error::Argument)?,
                         access: indexed.access,
                         path: indexed.path,
+                        extent: indexed.extent.clone(),
                     });
                     byte = byte
                         .checked_add(u64::from(indexed.stride))
                         .ok_or(Error::Argument)?;
                 }
+                if !expanded {
+                    captured.push(NativeRoot::unresolved(
+                        serial,
+                        stage,
+                        cursor,
+                        groups,
+                        indexed.access,
+                    ));
+                }
             }
             roots.sort_unstable_by_key(|root| {
                 (
+                    root.instruction,
                     root.bank,
                     root.byte,
                     root.access,
@@ -106,24 +125,10 @@ impl Runtime {
                     root.path.offsets,
                 )
             });
-            roots.dedup_by_key(|root| {
-                (
-                    root.bank,
-                    root.byte,
-                    root.access,
-                    root.path.depth,
-                    root.path.offsets,
-                )
-            });
+            roots.dedup();
             for root in &roots {
-                let unresolved = || NativeRoot {
-                    program: serial,
-                    stage,
-                    range: None,
-                    access: root.access,
-                    captured_cpu: false,
-                    declared: false,
-                };
+                let unresolved =
+                    || NativeRoot::unresolved(serial, stage, cursor, groups, root.access);
                 let depth = usize::from(root.path.depth);
                 let Some(offsets) = root.path.offsets.get(..depth) else {
                     return Err(Error::Argument.context("native pointer path depth"));
@@ -182,6 +187,8 @@ impl Runtime {
                     captured.push(NativeRoot {
                         program: serial,
                         stage,
+                        cursor,
+                        groups,
                         range: Some(range),
                         access: if hop == depth {
                             root.access
@@ -190,15 +197,13 @@ impl Runtime {
                         },
                         captured_cpu: cpu,
                         declared,
+                        proof: (hop == depth).then(|| NativeRootProof {
+                            origin: root.clone(),
+                            pointer,
+                        }),
                     });
                     let Some(&offset) = offsets.get(hop) else {
-                        complete = declared
-                            && pointer.checked_add(16).is_some_and(|end| {
-                                range
-                                    .address
-                                    .checked_add(range.size)
-                                    .is_some_and(|limit| end <= limit)
-                            });
+                        complete = declared;
                         break;
                     };
                     let Some(address) = pointer.checked_add_signed(i64::from(offset)) else {
@@ -215,124 +220,5 @@ impl Runtime {
             }
         }
         Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn native_root_pointer(
-        &self,
-        source: &n::Source,
-        info: n::ProgramInfo,
-        root: &n::GlobalRoot,
-        inputs: &NativeRootInputs,
-        uniforms: &[Range; 18],
-        storage: &[Range; 16],
-    ) -> Result<Option<(u64, Option<Range>)>, Error> {
-        let stage = info.stage.nvn_index();
-        let byte = root.byte as usize;
-        let pair = |words: &[u32]| {
-            words
-                .get(byte / 4..byte / 4 + 2)
-                .map(|words| u64::from(words[0]) | (u64::from(words[1]) << 32))
-        };
-        match root.bank {
-            0 => {
-                let uniform = info.driver.root_end() as usize;
-                let store = info.driver.storage_start() as usize;
-                for (start, ranges, count) in [
-                    (uniform, &uniforms[..], info.driver.uniform_buffers),
-                    (store, &storage[..], info.driver.storage_buffers),
-                ] {
-                    if byte >= start && (byte - start) % 16 == 0 {
-                        let index = (byte - start) / 16;
-                        if index < usize::from(count) && index < ranges.len() {
-                            let range = ranges[index];
-                            return Ok((range.address != 0 && range.size != 0)
-                                .then_some((range.address, Some(range))));
-                        }
-                    }
-                }
-                if matches!(info.driver.kind, n::DriverKind::Compute) {
-                    let mut at = 16usize;
-                    for (table, &count) in info.driver.roots.iter().enumerate() {
-                        let end = at + usize::from(count) * 4;
-                        if byte >= at && byte + 8 <= end {
-                            let index = (byte - at) / 4;
-                            let words = &inputs.roots[stage][table];
-                            return Ok(Some((
-                                u64::from(words[index]) | (u64::from(words[index + 1]) << 32),
-                                None,
-                            )));
-                        }
-                        at = end.div_ceil(16) * 16;
-                    }
-                }
-                Ok(None)
-            }
-            1 => {
-                if root
-                    .byte
-                    .checked_add(8)
-                    .is_none_or(|end| end > info.constants_bytes)
-                {
-                    return Ok(None);
-                }
-                let start = info.constants_offset as usize + byte;
-                Ok(source
-                    .code()
-                    .get(start..start + 8)
-                    .map(|bytes| (u64::from_le_bytes(bytes.try_into().unwrap()), None)))
-            }
-            17 if stage != 2 => Ok(pair(&inputs.roots[stage][0]).map(|pointer| (pointer, None))),
-            3..=17 => {
-                let range = uniforms[usize::from(root.bank) - 3];
-                let pointer_address = range
-                    .address
-                    .checked_add(u64::from(root.byte))
-                    .ok_or(Error::Argument)?;
-                Ok(self
-                    .native_pointer_word(range, pointer_address)?
-                    .map(|pointer| (pointer, None)))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    fn native_pointer_word(&self, range: Range, address: u64) -> Result<Option<u64>, Error> {
-        if range.address == 0
-            || address < range.address
-            || address
-                .checked_sub(range.address)
-                .and_then(|offset| offset.checked_add(8))
-                .is_none_or(|end| end > range.size)
-        {
-            return Ok(None);
-        }
-        let Ok(pool) = self.gpu_pool(address) else {
-            return Ok(None);
-        };
-        let Some(base) = pool.cpu_base.filter(|_| pool.flags & 0x309 == 0) else {
-            return Ok(None);
-        };
-        let Ok(spans) = self.gpu_spans(address, 8) else {
-            return Ok(None);
-        };
-        if self.previous_span_epoch(&spans)?.is_some() {
-            static REPORTED: std::sync::Once = std::sync::Once::new();
-            REPORTED.call_once(|| eprintln!("nvn: native pointer-table candidate has unpublished GPU ownership; CPU bytes cannot identify its device pointer, unresolved executed accesses retain the native fault guard"));
-            return Ok(None);
-        }
-        let cpu_address = base
-            .checked_add(address - pool.base)
-            .ok_or(Error::Argument)?;
-        let bytes = match self.read(cpu_address, 8) {
-            Ok(bytes) => bytes,
-            Err(_) => return Ok(None),
-        };
-        if !self.gpu_pool(address).is_ok_and(|current| {
-            current.serial == pool.serial && current.generation == pool.generation
-        }) {
-            return Ok(None);
-        }
-        Ok(Some(u64::from_le_bytes(bytes.try_into().unwrap())))
     }
 }

@@ -121,6 +121,8 @@ impl Runtime {
                 }
                 Action::FetchVertices => vertices.capture(&mut fixed)?,
                 Action::Consumer {
+                    cursor,
+                    groups,
                     stages,
                     storage: compute,
                 } => {
@@ -133,6 +135,8 @@ impl Runtime {
                         )?;
                     }
                     self.capture_native_roots(
+                        start + cursor,
+                        *groups,
                         stages,
                         &programs,
                         &bindings,
