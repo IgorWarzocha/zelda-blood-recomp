@@ -90,16 +90,28 @@ impl GameRenderer {
         let storage = self.buffers[&packed].buffer;
         let command = self.begin_graphics()?;
         self.note_buffer_ranges(touched)?;
-        let mut accesses =
-            vec![self.buffer_access(packed, vk::PipelineStageFlags2::COPY, to_packed)];
-        accesses.extend(
-            pieces
-                .iter()
-                .filter(|piece| piece.3 != 0)
-                .map(|&(id, _, _, _)| {
-                    self.buffer_access(id, vk::PipelineStageFlags2::COPY, !to_packed)
-                }),
-        );
+        let accesses = pieces
+            .iter()
+            .filter(|piece| piece.3 != 0)
+            .flat_map(|&(id, offset, at, size)| {
+                [
+                    self.buffer_range_access(
+                        packed,
+                        at,
+                        size,
+                        vk::PipelineStageFlags2::COPY,
+                        to_packed,
+                    ),
+                    self.buffer_range_access(
+                        id,
+                        offset,
+                        size,
+                        vk::PipelineStageFlags2::COPY,
+                        !to_packed,
+                    ),
+                ]
+            })
+            .collect();
         self.order_accesses(command, accesses);
         for (owner, regions) in groups {
             let (src, dst) = if to_packed {
@@ -169,15 +181,35 @@ impl GameRenderer {
             // join the universal pre-body upload, not an in-body host write.
             self.note_buffer_ranges([(src, src_offset, size), (dst, dst_offset, size)])?;
             let first_destination = scratch.as_ref().map_or_else(
-                || self.buffer_access(dst, vk::PipelineStageFlags2::COPY, true),
+                || {
+                    self.buffer_range_access(
+                        dst,
+                        dst_offset,
+                        size,
+                        vk::PipelineStageFlags2::COPY,
+                        true,
+                    )
+                },
                 |scratch| {
-                    Access::private_buffer(scratch.buffer, vk::PipelineStageFlags2::COPY, true)
+                    Access::private_buffer_range(
+                        scratch.buffer,
+                        0,
+                        size,
+                        vk::PipelineStageFlags2::COPY,
+                        true,
+                    )
                 },
             );
             self.order_accesses(
                 command,
                 vec![
-                    self.buffer_access(src, vk::PipelineStageFlags2::COPY, false),
+                    self.buffer_range_access(
+                        src,
+                        src_offset,
+                        size,
+                        vk::PipelineStageFlags2::COPY,
+                        false,
+                    ),
                     first_destination,
                 ],
             );
@@ -192,12 +224,20 @@ impl GameRenderer {
                     self.order_accesses(
                         command,
                         vec![
-                            Access::private_buffer(
+                            Access::private_buffer_range(
                                 scratch.buffer,
+                                0,
+                                size,
                                 vk::PipelineStageFlags2::COPY,
                                 false,
                             ),
-                            self.buffer_access(dst, vk::PipelineStageFlags2::COPY, true),
+                            self.buffer_range_access(
+                                dst,
+                                dst_offset,
+                                size,
+                                vk::PipelineStageFlags2::COPY,
+                                true,
+                            ),
                         ],
                     );
                     self.logical.device.cmd_copy_buffer(
@@ -274,7 +314,7 @@ impl GameRenderer {
         self.note_buffer_ranges([(id, offset, size)])?;
         self.order_accesses(
             command,
-            vec![self.buffer_access(id, vk::PipelineStageFlags2::CLEAR, true)],
+            vec![self.buffer_range_access(id, offset, size, vk::PipelineStageFlags2::CLEAR, true)],
         );
         unsafe {
             self.logical

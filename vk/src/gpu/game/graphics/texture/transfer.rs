@@ -147,7 +147,13 @@ impl GameRenderer {
             command,
             vec![
                 self.texture_access(image, vk::PipelineStageFlags2::COPY, to_texture),
-                self.buffer_access(buffer, vk::PipelineStageFlags2::COPY, !to_texture),
+                self.buffer_range_access(
+                    buffer,
+                    region.buffer_offset,
+                    size,
+                    vk::PipelineStageFlags2::COPY,
+                    !to_texture,
+                ),
             ],
         );
         unsafe {

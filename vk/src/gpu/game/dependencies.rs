@@ -1,13 +1,16 @@
 //! Queue-local hazards, independent of submission and physical retirement.
 //!
-//! Whole native resources are the ownership unit here. Imported buffers share
-//! one alias domain; private buffers and images cannot alias one another.
+//! Private buffer byte ranges are independent. Imported buffers share one
+//! alias domain; images retain whole-resource attachment ordering.
 use super::{
     BufferBinding, GameRenderer,
     graphics::{DescriptorBinding, ImageBinding},
 };
 use ash::vk;
+use ash::vk::Handle;
 use std::collections::HashMap;
+
+mod buffers;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Resource {
@@ -16,9 +19,21 @@ pub(super) enum Resource {
     Imported,
 }
 
+impl Resource {
+    fn key(self) -> (u8, u64) {
+        match self {
+            Self::Buffer(buffer) => (0, buffer.as_raw()),
+            Self::Image(image) => (1, image.as_raw()),
+            Self::Imported => (2, 0),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Access {
     resource: Resource,
+    // Half-open bytes, ignored for whole-image and imported-alias domains.
+    range: (u64, u64),
     stage: vk::PipelineStageFlags2,
     write: bool,
 }
@@ -32,13 +47,32 @@ impl Access {
     ) -> Self {
         Self {
             resource: Resource::Buffer(buffer),
+            range: (0, u64::MAX),
             stage,
             write,
         }
     }
+
+    pub(super) fn private_buffer_range(
+        buffer: vk::Buffer,
+        offset: u64,
+        size: u64,
+        stage: vk::PipelineStageFlags2,
+        write: bool,
+    ) -> Self {
+        Self {
+            range: (
+                offset,
+                offset
+                    .checked_add(size)
+                    .expect("validated dependency range"),
+            ),
+            ..Self::private_buffer(buffer, stage, write)
+        }
+    }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct State {
     writer: vk::PipelineStageFlags2,
     visible: vk::PipelineStageFlags2,
@@ -46,35 +80,89 @@ struct State {
 }
 
 #[derive(Default)]
-pub(super) struct Dependencies(HashMap<Resource, State>);
+struct Barrier {
+    source: vk::PipelineStageFlags2,
+    destination: vk::PipelineStageFlags2,
+}
+
+impl Barrier {
+    fn include(&mut self, other: Self) {
+        self.source |= other.source;
+        self.destination |= other.destination;
+    }
+}
+
+impl State {
+    fn record(&mut self, stage: vk::PipelineStageFlags2, write: bool) -> Barrier {
+        let mut source = vk::PipelineStageFlags2::NONE;
+        if write {
+            source = self.writer | self.readers;
+            *self = Self {
+                writer: stage,
+                ..Self::default()
+            };
+        } else {
+            // Visibility at one consumer stage does not publish to another.
+            if !self.writer.is_empty() && !self.visible.contains(stage) {
+                source = self.writer;
+                self.visible |= stage;
+            }
+            self.readers |= stage;
+        }
+        Barrier {
+            source,
+            destination: if source.is_empty() {
+                vk::PipelineStageFlags2::NONE
+            } else {
+                stage
+            },
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Dependencies {
+    whole: HashMap<Resource, State>,
+    buffers: HashMap<vk::Buffer, buffers::Buffer>,
+}
 
 impl Dependencies {
     pub(super) fn forget(&mut self, resource: Resource) {
-        self.0.remove(&resource);
+        match resource {
+            Resource::Buffer(buffer) => {
+                self.buffers.remove(&buffer);
+            }
+            _ => {
+                self.whole.remove(&resource);
+            }
+        }
     }
 
     pub(super) fn record(
         &mut self,
-        accesses: Vec<Access>,
+        mut accesses: Vec<Access>,
         attachments: &[vk::Image],
     ) -> Vec<vk::MemoryBarrier2<'static>> {
+        // Group the supplied storage in place, including single-use snapshots.
         // Merge aliases within this operation, not between its own stages.
-        let mut operation = HashMap::<Resource, Access>::with_capacity(accesses.len());
-        for access in accesses {
-            operation
-                .entry(access.resource)
-                .and_modify(|a| {
-                    a.stage |= access.stage;
-                    a.write |= access.write;
-                })
-                .or_insert(access);
-        }
-        let mut source = vk::PipelineStageFlags2::NONE;
-        let mut destination = vk::PipelineStageFlags2::NONE;
-        let mut attachment_source = vk::PipelineStageFlags2::NONE;
-        let mut attachment_destination = vk::PipelineStageFlags2::NONE;
-        for (resource, access) in operation {
-            let state = self.0.entry(resource).or_default();
+        accesses.sort_unstable_by_key(|access| access.resource.key());
+        let mut barrier = Barrier::default();
+        let mut attachment_barrier = Barrier::default();
+        for group in accesses.chunk_by_mut(|a, b| a.resource == b.resource) {
+            let resource = group[0].resource;
+            if let Resource::Buffer(buffer) = resource {
+                self.buffers
+                    .entry(buffer)
+                    .or_default()
+                    .record(group, &mut barrier);
+                continue;
+            }
+            let mut access = group[0];
+            for alias in &group[1..] {
+                access.stage |= alias.stage;
+                access.write |= alias.write;
+            }
+            let state = self.whole.entry(resource).or_default();
             // Ordered attachment operations within ONE rendering instance need
             // no external memory dependency. Shader aliases never qualify.
             let framebuffer = vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
@@ -82,44 +170,26 @@ impl Dependencies {
                 | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
             let ordered_attachment = matches!(resource, Resource::Image(image) if attachments.contains(&image))
                 && framebuffer.contains(access.stage | state.writer | state.readers);
-            if access.write {
-                let prior = state.writer | state.readers;
-                if !prior.is_empty() && !ordered_attachment {
-                    source |= prior;
-                    destination |= access.stage;
-                } else if !prior.is_empty() {
-                    attachment_source |= prior;
-                    attachment_destination |= access.stage;
-                }
-                *state = State {
-                    writer: access.stage,
-                    ..State::default()
-                };
+            let dependency = state.record(access.stage, access.write);
+            if access.write && ordered_attachment {
+                attachment_barrier.include(dependency);
             } else {
-                // Retain the producer until overwritten: making a write visible
-                // to fragment sampling does not make it visible to vertex fetch.
-                if !state.writer.is_empty() && !state.visible.contains(access.stage) {
-                    source |= state.writer;
-                    destination |= access.stage;
-                    state.visible |= access.stage;
-                }
-                state.readers |= access.stage;
+                barrier.include(dependency);
             }
         }
         // Queue submission performs the host-write memory-domain operation.
         // All mapped snapshots are flushed/published before that submission;
         // repeating HOST barriers at every resource use adds no visibility.
         let mut barriers = Vec::new();
-        if !source.is_empty() {
+        if !barrier.source.is_empty() {
             // A non-framebuffer hazard ends the instance. Include the
             // attachment dependency too before re-entering rendering.
-            source |= attachment_source;
-            destination |= attachment_destination;
+            barrier.include(attachment_barrier);
             barriers.push(
                 vk::MemoryBarrier2::default()
-                    .src_stage_mask(source)
+                    .src_stage_mask(barrier.source)
                     .src_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
-                    .dst_stage_mask(destination)
+                    .dst_stage_mask(barrier.destination)
                     .dst_access_mask(
                         vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
                     ),
@@ -130,19 +200,26 @@ impl Dependencies {
 }
 
 impl GameRenderer {
-    pub(super) fn buffer_access(
+    pub(super) fn buffer_range_access(
         &self,
         id: u64,
+        offset: u64,
+        size: u64,
         stage: vk::PipelineStageFlags2,
         write: bool,
     ) -> Access {
         let buffer = &self.buffers[&id];
+        let end = offset
+            .checked_add(size)
+            .filter(|&end| end <= buffer.size)
+            .expect("validated buffer dependency range");
         Access {
             resource: if buffer.is_imported() {
                 Resource::Imported
             } else {
                 Resource::Buffer(buffer.buffer)
             },
+            range: (offset, end),
             stage,
             write,
         }
@@ -156,6 +233,7 @@ impl GameRenderer {
     ) -> Access {
         Access {
             resource: Resource::Image(self.graphics.dependency_image(view)),
+            range: (0, u64::MAX),
             stage,
             write,
         }
@@ -169,6 +247,7 @@ impl GameRenderer {
     ) -> Access {
         Access {
             resource: Resource::Image(self.graphics.images[&image].handle),
+            range: (0, u64::MAX),
             stage,
             write,
         }
@@ -183,8 +262,10 @@ impl GameRenderer {
         let mut accesses = Vec::with_capacity(buffers.len() + images.len());
         for binding in buffers {
             if let Some(decl) = declarations.iter().find(|d| d.binding == binding.binding) {
-                accesses.push(self.buffer_access(
+                accesses.push(self.buffer_range_access(
                     binding.buffer,
+                    binding.offset,
+                    binding.size,
                     shader_stages(decl.stages),
                     decl.kind == vk::DescriptorType::STORAGE_BUFFER,
                 ));
@@ -203,11 +284,13 @@ impl GameRenderer {
                     vk::DescriptorType::UNIFORM_TEXEL_BUFFER
                         | vk::DescriptorType::STORAGE_TEXEL_BUFFER
                 ) {
-                    let (buffer, _, _) = self
+                    let (buffer, offset, size) = self
                         .texel_buffer_range(view)
                         .expect("validated texel descriptor");
-                    accesses.push(self.buffer_access(
+                    accesses.push(self.buffer_range_access(
                         buffer,
+                        offset,
+                        size,
                         shader_stages(decl.stages),
                         decl.kind == vk::DescriptorType::STORAGE_TEXEL_BUFFER,
                     ));

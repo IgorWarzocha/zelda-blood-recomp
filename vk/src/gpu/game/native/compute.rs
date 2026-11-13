@@ -167,8 +167,10 @@ impl GameRenderer {
         }
         let mut accesses = self.native_accesses(roots, uses, vk::ShaderStageFlags::COMPUTE)?;
         if let Some(args) = indirect {
-            accesses.push(self.buffer_access(
+            accesses.push(self.buffer_range_access(
                 args.buffer,
+                args.offset,
+                12,
                 vk::PipelineStageFlags2::DRAW_INDIRECT,
                 false,
             ));

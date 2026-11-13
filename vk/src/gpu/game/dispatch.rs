@@ -113,8 +113,10 @@ impl GameRenderer {
         let command = self.begin_graphics()?;
         self.counter_prepare(command)?;
         if let Some(args) = indirect {
-            accesses.push(self.buffer_access(
+            accesses.push(self.buffer_range_access(
                 args.buffer,
+                args.offset,
+                12,
                 vk::PipelineStageFlags2::DRAW_INDIRECT,
                 false,
             ));

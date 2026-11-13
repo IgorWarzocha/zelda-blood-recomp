@@ -110,44 +110,72 @@ impl GameRenderer {
             )?);
         }
         for vertex in packet.vertices {
-            accesses.push(self.buffer_access(
+            accesses.push(self.buffer_range_access(
                 vertex.buffer,
+                vertex.offset,
+                vertex.size,
                 vk::PipelineStageFlags2::VERTEX_ATTRIBUTE_INPUT,
                 false,
             ));
         }
         if let Some(index) = &packet.index {
-            accesses.push(self.buffer_access(
+            accesses.push(self.buffer_range_access(
                 index.buffer,
+                index.offset,
+                index.size,
                 vk::PipelineStageFlags2::INDEX_INPUT,
                 false,
             ));
         }
         if let Some(args) = packet.indirect {
-            accesses.push(self.buffer_access(
+            accesses.push(self.buffer_range_access(
                 args.buffer,
+                args.offset,
+                20,
                 vk::PipelineStageFlags2::DRAW_INDIRECT,
                 false,
             ));
         }
         match mesh {
-            Some(MeshDispatch::Indirect { buffer, .. }) => accesses.push(self.buffer_access(
+            Some(MeshDispatch::Indirect {
                 buffer,
-                vk::PipelineStageFlags2::DRAW_INDIRECT,
-                false,
-            )),
+                offset,
+                count,
+                stride,
+            }) => {
+                if count != 0 {
+                    let size = u64::from(count - 1) * u64::from(stride) + 12;
+                    accesses.push(self.buffer_range_access(
+                        buffer,
+                        offset,
+                        size,
+                        vk::PipelineStageFlags2::DRAW_INDIRECT,
+                        false,
+                    ));
+                }
+            }
             Some(MeshDispatch::IndirectCount {
                 buffer,
+                offset,
                 count_buffer,
-                ..
+                count_offset,
+                max_count,
+                stride,
             }) => {
-                accesses.push(self.buffer_access(
-                    buffer,
-                    vk::PipelineStageFlags2::DRAW_INDIRECT,
-                    false,
-                ));
-                accesses.push(self.buffer_access(
+                if max_count != 0 {
+                    let size = u64::from(max_count - 1) * u64::from(stride) + 12;
+                    accesses.push(self.buffer_range_access(
+                        buffer,
+                        offset,
+                        size,
+                        vk::PipelineStageFlags2::DRAW_INDIRECT,
+                        false,
+                    ));
+                }
+                accesses.push(self.buffer_range_access(
                     count_buffer,
+                    count_offset,
+                    4,
                     vk::PipelineStageFlags2::DRAW_INDIRECT,
                     false,
                 ));
