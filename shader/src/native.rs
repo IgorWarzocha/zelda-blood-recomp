@@ -45,6 +45,10 @@ pub fn optimizer_progress() -> OptimizerProgress {
     optimizer::progress()
 }
 
+pub fn optimization_enabled() -> Result<bool, CompileFailure> {
+    optimizer::enabled()
+}
+
 #[derive(Clone, Debug)]
 pub struct Source {
     control: Arc<[u8]>,
