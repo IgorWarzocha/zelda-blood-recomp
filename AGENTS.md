@@ -113,12 +113,14 @@ serves that goal; local correctness or benchmark wins are not game acceptance.
   repository-wide cleanup detours.
 - Keep crate-local pull requests to one crate. Workspace-wide migrations and
   test removals land together. Do not push `main` yourself.
-- Sub-agents must inherit the parent model with Fast off. Do not request
-  grok-4.7-high-fast or another Fast variant.
+- Use the `explorer` role for sustained investigation and the `general` role for
+  implementation, including the integrating agent. Switch the same informed
+  agent when its work changes so role-based model selection follows the task.
+  Keep Fast off.
 - Delegate distinct implementation scopes in parallel, then let the batch finish.
 - If nothing changed, save one short checkpoint note and stop. Do not post
   no-update messages to chat, Board or peers, or fan out duplicate status reports.
-- Owners use persistent read-only explorers for independent investigations while
+- Owners use separate explorers for independent investigations while
   retaining implementation ownership. Keep codebase exploration separate from
   vendor/C/reference exploration; reuse those agents for related follow-ups rather
   than closing them after one answer. Coordinate shared reference findings instead
