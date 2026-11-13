@@ -21,6 +21,7 @@ mod outlined_spans;
 mod packed_half;
 mod root_snapshot;
 mod span_cache;
+mod span_policy;
 mod spans;
 mod stages;
 mod state_specialization;
@@ -170,6 +171,7 @@ impl State {
         } else {
             Vec::new()
         };
+        let span_strategy = span_policy::select(guest);
         Ok(Self {
             push,
             uint64,
@@ -184,8 +186,10 @@ impl State {
             hi: 0,
             resolved: 0,
             cb_result: 0,
-            span_cache: span_cache::eligible(guest).then(span_cache::Cache::default),
-            outlined_spans: outlined_spans::declare(module, guest, uint, uint64),
+            span_cache: (span_strategy == span_policy::Strategy::Cached)
+                .then(span_cache::Cache::default),
+            outlined_spans: (span_strategy == span_policy::Strategy::Outlined)
+                .then(|| outlined_spans::declare(module, uint, uint64)),
             stage: guest.stage.native_index(),
             site: 0,
             instruction: None,

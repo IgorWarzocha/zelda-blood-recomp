@@ -15,35 +15,17 @@ impl Lookup {
     }
 }
 
-pub(super) fn declare(
-    module: &mut Module,
-    guest: &Guest,
-    uint: u32,
-    uint64: u32,
-) -> Option<Lookup> {
-    let accesses = guest
-        .words
-        .iter()
-        .filter(|word| {
-            matches!(
-                word.opcode(),
-                0x381 | 0x981 | 0xfae | 0x386 | 0x986 | 0x98e | 0x9a8 | 0x3a8 | 0x3a9
-            )
-        })
-        .count();
-    if guest.stage != Stage::Compute || accesses <= 256 {
-        return None;
-    }
+pub(super) fn declare(module: &mut Module, uint: u32, uint64: u32) -> Lookup {
     let length = module.constant(uint, 9);
     let array = module.type_array(uint64, length);
     let cache_pointer = module.type_pointer(7, array);
-    Some(Lookup {
+    Lookup {
         function: module.id(),
         signature: module
             .type_function_params(uint64, &[uint64, uint, uint64, uint, uint, cache_pointer]),
         cache_pointer,
         cache: 0,
-    })
+    }
 }
 
 impl Gen {
