@@ -160,8 +160,8 @@ def main():
     os.umask(0o077)
     if (args.report_to or args.checkpoint_to) and not shutil.which("hc"):
         parser.error("report delivery requires hc")
-    if len({role for role, _ in args.report_to}) != len(args.report_to):
-        parser.error("--report-to accepts one destination per scope")
+    if len(set(args.report_to)) != len(args.report_to):
+        parser.error("--report-to contains a duplicate scope and destination")
     for tool in ("hyprctl", "grim", "pgrep", "systemd-run", *( ["gdb"] if args.mode == "load" else [])):
         if not shutil.which(tool):
             parser.error(f"required tool unavailable: {tool}")
