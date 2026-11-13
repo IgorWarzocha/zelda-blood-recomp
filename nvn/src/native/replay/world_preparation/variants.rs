@@ -28,6 +28,7 @@ pub(super) fn compile(
         caps.subgroup_size
     };
     spec.cooperative_matrix = caps.cooperative_matrix;
+    spec.dynamic_texture_offsets = caps.dynamic_texture_offsets;
     spec.fault_capture = fault_source == Some(recipe.identity);
     let artifact = compiler.compile(&source, &spec).map_err(|error| {
         format!(

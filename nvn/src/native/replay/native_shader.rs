@@ -117,6 +117,7 @@ impl Executor {
             return Err(Error::Argument.context("native NVN2 buffer-table capacity"));
         }
         let caps = self.gpu.native_capabilities();
+        specialization.dynamic_texture_offsets = caps.dynamic_texture_offsets;
         if !caps.buffer_device_address || !caps.shader_stages.contains(flags(info.stage)) {
             return Err(Error::Unsupported(format!(
                 "native Ampere device capability missing for {:?}",

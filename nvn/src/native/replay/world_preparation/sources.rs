@@ -215,6 +215,7 @@ fn compile_one(
         .subgroup32_stages
         .contains(vk::graphics::api::ShaderStageFlags::COMPUTE);
     let spec = n::Specialization {
+        dynamic_texture_offsets: caps.dynamic_texture_offsets,
         cooperative_matrix: caps.cooperative_matrix,
         subgroup_size: if subgroup32 { 32 } else { caps.subgroup_size },
         ..Default::default()
