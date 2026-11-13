@@ -9,6 +9,7 @@ mod constants;
 mod copy;
 mod fault_capture;
 mod faults;
+mod global_memory;
 mod half;
 mod image_access;
 mod images;
