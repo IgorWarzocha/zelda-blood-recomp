@@ -34,8 +34,8 @@ impl Executor {
         attached: &AttachedTexture,
         overwrite: bool,
     ) -> Result<super::super::graphics::Attachment, Error> {
-        let attached = attachment_write(*attached);
-        let view = attached.view.ok_or(Error::Argument)?;
+        let mut attached = attachment_write(*attached);
+        let mut view = attached.view.ok_or(Error::Argument)?;
         let texture = runtime
             .textures
             .get(&attached.serial.value())
@@ -46,6 +46,8 @@ impl Executor {
             texture.desc.format
         })
         .map_err(texture_error)?;
+        raw_block_color_attachment(&mut view, texture.desc)?;
+        attached.view = Some(view);
         let aspect = if format.depth {
             v::ImageAspectFlags::DEPTH
                 | if format.stencil {
@@ -73,6 +75,44 @@ impl Executor {
             aspect,
         })
     }
+}
+
+// BC render targets address raw block bits through equal-sized integer texels.
+fn raw_block_color_attachment(
+    view: &mut crate::record::TextureView,
+    desc: layout::TexDesc,
+) -> Result<(), Error> {
+    if !matches!(desc.target, 1 | 4 | 5 | 6 | 7 | 8 | 9) || (0x79..=0x94).contains(&desc.format) {
+        return Ok(());
+    }
+    let storage = layout::format_info(desc.format).map_err(texture_error)?;
+    if storage.block.width != 4 || storage.block.height != 4 {
+        return Ok(());
+    }
+    let selected = layout::format_info(if view.set_format {
+        u32::from(view.format)
+    } else {
+        desc.format
+    })
+    .map_err(texture_error)?;
+    if selected.block.width == 1 && selected.block.height == 1 {
+        return Ok(());
+    }
+    if selected.block.width != 4
+        || selected.block.height != 4
+        || selected.block.bytes != storage.block.bytes
+    {
+        return Err(Error::Unsupported(
+            "incompatible compressed attachment view".into(),
+        ));
+    }
+    view.format = match storage.block.bytes {
+        8 => 0x20,
+        16 => 0x23,
+        _ => return Err(Error::Unsupported("compressed block byte size".into())),
+    };
+    view.set_format = true;
+    Ok(())
 }
 
 /// Bookkeeping uses exactly the mip/layer selection submitted by attachment().
