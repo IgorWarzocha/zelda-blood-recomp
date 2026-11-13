@@ -197,6 +197,7 @@ def main():
         parser.error(str(error))
     frame_trigger = capture.trigger if capture and capture.on_video else None
     out.mkdir(parents=True)
+    run_resources.register_evidence(out)
     prune(out.parent)
     print(f"Run artifacts: {out}", flush=True)
     if capture:

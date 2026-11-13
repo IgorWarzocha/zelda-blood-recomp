@@ -6,6 +6,8 @@ import subprocess
 import sys
 import uuid
 
+import run_memory
+
 
 SLICE_ENV = "_ZELDA_RUN_CPU_SLICE"
 SLICE_NAME = re.compile(r"zeldarun[0-9a-f]{32}\.slice\Z")
@@ -85,15 +87,26 @@ def enter(percent):
 
 def run_scoped(percent):
     name = "zeldarun" + uuid.uuid4().hex + ".slice"
+    evidence = run_memory.Evidence(name)
     env = dict(os.environ, **{SLICE_ENV: name})
+    env.pop(run_memory.HANDOFF_ENV, None)
+    env.update(evidence.environment())
     command = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
                "--slice=" + name, "--unit=" + name.removesuffix(".slice") + "launcher",
                "--", sys.executable, str(Path(__file__).with_name("run-game.py").resolve()), *sys.argv[1:]]
     status = 1
+    process = None
     try:
-        result = subprocess.run(command, env=env)
-        status = result.returncode if result.returncode >= 0 else 128 - result.returncode
+        process = subprocess.Popen(command, env=env)
+        while process.poll() is None:
+            evidence.sample()
+            try:
+                process.wait(timeout=run_memory.INTERVAL)
+            except subprocess.TimeoutExpired:
+                pass
+        status = process.returncode if process.returncode >= 0 else 128 - process.returncode
     finally:
+        evidence.finish(process.poll() if process is not None else None)
         # Only this invocation's random slice is touched. Its siblings and all
         # machine-wide resource settings remain unchanged.
         for arguments in (("stop", name), ("revert", name)):
@@ -103,4 +116,14 @@ def run_scoped(percent):
                 print(f"CPU budget cleanup: {error}", file=sys.stderr, flush=True)
                 if status == 0:
                     status = 1
+        if process is not None and process.poll() is None:
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                print("CPU budget cleanup: launcher did not exit after slice stop",
+                      file=sys.stderr, flush=True)
     return status
+
+
+def register_evidence(out):
+    run_memory.register(out, os.environ.get(SLICE_ENV))
