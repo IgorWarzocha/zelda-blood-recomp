@@ -35,10 +35,15 @@ def settings(percent):
             if line.startswith(('MemTotal:', 'SwapTotal:'))}
     page = os.sysconf('SC_PAGE_SIZE')
     maximum = (info['MemTotal'] * 3 // 4) // page * page
+    swaps = [Path(line.split()[0]).resolve().name
+             for line in Path('/proc/swaps').read_text().splitlines()[1:]]
+    # Zram occupies physical RAM; a cgroup cannot select a different swap device.
+    ram_swap = any((Path('/sys/block') / name / 'comp_algorithm').exists() for name in swaps)
     return dict(percent=percent, available_cpus=cpus,
                 cpu_equivalents=cpus * percent / 100, slice=current_slice(),
                 memory_max_bytes=maximum, memory_high_bytes=(maximum * 9 // 10) // page * page,
-                memory_swap_max_bytes=min(info['SwapTotal'], 2 * 1024**3),
+                memory_swap_max_bytes=0 if ram_swap else min(info['SwapTotal'], 2 * 1024**3),
+                ram_backed_swap=ram_swap,
                 scope="aggregate build, preparation, transport and game")
 
 
