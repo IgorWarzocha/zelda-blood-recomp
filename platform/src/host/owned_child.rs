@@ -16,6 +16,16 @@ pub fn configure_compiler(command: &mut Command, address_bytes: Option<u64>, gro
             if libc::getppid() != parent {
                 libc::_exit(125);
             }
+            // Allocator failures are reported through stderr and exit status.
+            // Dumping a bounded compiler's entire heap stalls its admission
+            // permit and every waiter while systemd writes the core.
+            let core = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::setrlimit(libc::RLIMIT_CORE, &core) != 0 {
+                return Err(io::Error::last_os_error());
+            }
             if let Some(bytes) = address_bytes {
                 let limit = libc::rlimit {
                     rlim_cur: bytes,

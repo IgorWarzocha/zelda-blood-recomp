@@ -1,4 +1,4 @@
-//! Supervise one bounded cold job; retry an allocation death once, exclusively.
+//! Supervise one bounded cold job; retry an allocation death with more credits.
 use super::*;
 use platform::memory::CompilationPermit;
 use std::{
@@ -6,7 +6,7 @@ use std::{
     os::unix::process::ExitStatusExt,
     process::{Child, Command, Stdio},
     sync::atomic::Ordering,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 struct Owned {
@@ -32,7 +32,12 @@ pub(super) fn run(
     code_bytes: usize,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
-    let estimate = (256u64 << 20).saturating_add((code_bytes as u64).saturating_mul(32768));
+    // Guest bytes expand into SPIR-V and the optimizer's pass IR. Actual cold
+    // jobs exceeded the former 300–700 MiB ceilings despite ample host RAM.
+    // Credits cover both the worker and its optimizer, not just guest decoding.
+    let estimate = (512u64 << 20)
+        .saturating_add((code_bytes as u64).saturating_mul(131072))
+        .max(2u64 << 30);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let args = [
         kind.to_owned(),
@@ -52,8 +57,14 @@ pub(super) fn run(
         .join(n::compiler_identity())
         .join(format!("{}.outcome", hex(&n::preparation_digest(&key))));
     for attempt in 0..2 {
-        let permit = CompilationPermit::acquire_isolated(estimate, attempt == 1, cancel)
+        let requested = estimate.saturating_mul(if attempt == 0 { 1 } else { 4 });
+        let permit = CompilationPermit::acquire_isolated(requested, false, cancel)
             .map_err(|e| e.to_string())?;
+        // The supervisor retains source/pipe buffers while the optimizer owns
+        // its pass IR. Do not spend that allowance in both child images.
+        let supervisor = (permit.bytes() / 8).min(256u64 << 20);
+        let address_limit = permit.bytes() - supervisor;
+        let started = Instant::now();
         let mut command = Command::new(&exe);
         command
             .arg("--native-preparation-job")
@@ -63,10 +74,11 @@ pub(super) fn run(
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .env_remove("ZELDA_NATIVE_PREP_STREAM");
-        platform::host::configure_compiler(&mut command, Some(permit.bytes()), true);
+        platform::host::configure_compiler(&mut command, Some(address_limit), true);
         eprintln!(
-            "nvn: native CPU isolated begin kind={kind} token={token} attempt={attempt} address_limit={} parent_cache=weak",
-            permit.bytes()
+            "nvn: native CPU isolated begin kind={kind} token={token} attempt={attempt} credits={} address_limit={} parent_cache=weak",
+            permit.bytes(),
+            address_limit
         );
         let child = command
             .spawn()
@@ -97,10 +109,15 @@ pub(super) fn run(
         if reply.len() > 65536 {
             return Err("native CPU job reply exceeds bound".into());
         }
+        let elapsed = started.elapsed().as_millis();
+        eprintln!(
+            "nvn: native CPU isolated end kind={kind} token={token} attempt={attempt} status={status} elapsed_ms={elapsed} credits={} address_limit={address_limit}",
+            permit.bytes()
+        );
         n::publish_preparation_record(
             &receipt,
             format!(
-                "version\t1\nattempt\t{attempt}\nlimit\t{}\nstatus\t{status}\nreply\t{}\n",
+                "version\t1\nattempt\t{attempt}\nlimit\t{address_limit}\ncredits\t{}\nelapsed_ms\t{elapsed}\nstatus\t{status}\nreply\t{}\n",
                 permit.bytes(),
                 hex(reply.as_bytes())
             )
@@ -125,7 +142,8 @@ pub(super) fn run(
         }
         if attempt == 0 && retryable {
             eprintln!(
-                "nvn: native CPU job terminated/allocator failure kind={kind} token={token} status={status}; retry=1 exclusive=true, completed artifacts retained; signal alone does not establish OOM"
+                "nvn: native CPU job terminated/allocator failure kind={kind} token={token} status={status}; retry=1 requested_credits={} completed artifacts retained; signal alone does not establish OOM",
+                estimate.saturating_mul(4)
             );
             continue;
         }

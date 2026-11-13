@@ -110,8 +110,8 @@ impl CompilationPermit {
             }
             if !reported {
                 eprintln!(
-                    "compiler.memory waiting available={available} reserved={} requested={estimate} reserve={reserve} active={} exclusive={exclusive}; real memory backpressure, no work discarded",
-                    state.reserved, state.active
+                    "compiler.memory waiting available={available} reserved={} requested={estimate} reserve={reserve} active={} exclusive_requested={exclusive} exclusive_active={} exclusive_waiters={}; admission credits/order, not evidence of OS memory pressure",
+                    state.reserved, state.active, state.exclusive, state.exclusive_waiters
                 );
                 reported = true;
             }
