@@ -120,6 +120,19 @@ pub(super) fn declare(
 }
 
 impl Gen {
+    pub(super) fn native_offset_operand(&mut self, maintenance8: bool) -> Result<(), Error> {
+        let native = self.native.as_ref().unwrap();
+        if maintenance8 && !native.dynamic_texture_offsets {
+            return Err(Error::DynamicTextureOffset {
+                index: native.site as usize / 16,
+            });
+        }
+        // Offset requires ImageGatherExtended even on non-gather instructions.
+        // Vulkan maintenance8 permits those additional sample/fetch uses.
+        self.module.capability_raw(25);
+        Ok(())
+    }
+
     pub(super) fn native_image_handle(&mut self, usage: ImageUse) -> u32 {
         match usage.handle {
             ImageHandle::Constant { bank, byte } => {

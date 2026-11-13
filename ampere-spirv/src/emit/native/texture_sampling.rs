@@ -251,11 +251,7 @@ impl Gen {
             extra.push(self.bitcast(self.float_ty, value));
         }
         if let Some(offset) = operands.offset {
-            if !self.native.as_ref().unwrap().dynamic_texture_offsets {
-                return Err(Error::DynamicTextureOffset {
-                    index: self.native.as_ref().unwrap().site as usize / 16,
-                });
-            }
+            self.native_offset_operand(true)?;
             let packed = self.reg(offset);
             let dimensions = match image.binding.shape {
                 ImageShape::D1 => 1,
@@ -281,8 +277,6 @@ impl Gen {
             };
             image_operands |= 16;
             extra.push(offset);
-            // ImageGatherExtended declares Offset; maintenance8 extends it to TEX.
-            self.module.capability_raw(25);
         }
         if image_operands != 0 {
             arguments.push(image_operands);

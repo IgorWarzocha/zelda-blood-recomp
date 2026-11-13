@@ -333,6 +333,7 @@ impl Gen {
             if ms || dim != 1 {
                 return Err(self.native_mode(word));
             }
+            self.native_offset_operand(true)?;
             let packed = self.reg((base_b + u32::from(level)).min(255) as u8);
             let packed = self.bitcast(self.int_ty, packed);
             let width = self.uconst(4);

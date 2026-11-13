@@ -304,7 +304,7 @@ impl Gen {
         for tap in 0..if offset_mode == 2 { 4 } else { 1 } {
             let mut arguments = vec![sampled, coordinate, reference];
             if offset_mode != 0 {
-                self.module.capability_raw(25); // ImageGatherExtended
+                self.native_offset_operand(false)?;
                 let packed =
                     self.reg((b + if offset_mode == 2 { tap / 2 } else { 0 }).min(255) as u8);
                 let packed = self.bitcast(self.int_ty, packed);
