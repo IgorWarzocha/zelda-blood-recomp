@@ -24,7 +24,7 @@ impl PreparationWork {
                 self.inputs.storage,
                 self.inputs.fixed,
             )?;
-            packet.native_roots = self.inputs.roots;
+            packet.set_native_roots(self.inputs.roots);
             Ok(packet)
         }))
         .unwrap_or_else(|_| Err(Error::Unsupported("CPU input capture panicked".into())));
