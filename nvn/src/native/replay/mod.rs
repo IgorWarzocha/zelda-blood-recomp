@@ -88,6 +88,7 @@ pub(super) struct Executor {
     preparation: Option<preparation::Screen>,
     pools: pools::Registry,
     readonly_storage: readonly_storage::Cache,
+    native_pointer_reads: native_shader::PointerReads,
     next_id: u64,
     program: Option<u64>,
     producer_command: Option<crate::native::provenance::Command>,

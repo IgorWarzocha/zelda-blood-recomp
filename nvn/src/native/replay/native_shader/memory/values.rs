@@ -23,6 +23,7 @@ pub(super) struct Words<'a> {
     ranges: HashMap<usize, Option<(u32, u32)>>,
     bounds: bounds::Bounds,
     evaluator: n::ScalarEvaluator,
+    missing: Vec<Range>,
 }
 
 impl<'a> Words<'a> {
@@ -45,11 +46,48 @@ impl<'a> Words<'a> {
             ranges: HashMap::new(),
             bounds,
             evaluator: n::ScalarEvaluator::new(groups.unwrap_or([0; 3]), info.local_size),
+            missing: Vec::new(),
         }
     }
 
     pub(super) fn into_bounds(self) -> bounds::Bounds {
         self.bounds
+    }
+
+    pub(super) fn take_missing(&mut self) -> Vec<Range> {
+        std::mem::take(&mut self.missing)
+    }
+
+    pub(super) fn discovered_range(&self, pointer: u64) -> Result<Option<Range>, Error> {
+        let Ok(span) = self.runtime.gpu_contiguous(pointer) else {
+            return Ok(None);
+        };
+        let range = Range {
+            address: pointer,
+            size: span.size,
+        };
+        Ok(self
+            .executor
+            .queued_candidate_available(self.runtime, range)?
+            .then_some(range))
+    }
+
+    fn scalar_bytes<const N: usize>(&mut self, range: Range) -> Result<Option<[u8; N]>, Error> {
+        let cpu = match self.executor.queued_cpu_bytes::<N>(self.runtime, range) {
+            Ok(bytes) => bytes,
+            Err(error) if unavailable_memory(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if cpu.is_some() {
+            return Ok(cpu);
+        }
+        let gpu = self
+            .executor
+            .native_pointer_bytes::<N>(self.runtime, range)?;
+        if gpu.is_none() {
+            self.missing.push(range);
+        }
+        Ok(gpu)
     }
 
     pub(super) fn candidate_available(
@@ -130,18 +168,17 @@ impl<'a> Words<'a> {
                         .ok_or(Error::Argument)?,
                     size: 4,
                 };
-                match self.executor.queued_cpu_bytes::<4>(self.runtime, range) {
-                    Ok(value) => Ok(value.map(u32::from_le_bytes)),
-                    Err(error) if unavailable_memory(&error) => Ok(None),
-                    Err(error) => Err(error),
-                }
+                Ok(self.scalar_bytes::<4>(range)?.map(u32::from_le_bytes))
             }
             _ => Ok(None),
         }
     }
 
     pub(super) fn pointer(&mut self, proof: &NativeRootProof) -> Result<Option<u64>, Error> {
-        let origin = &proof.origin;
+        self.pointer_origin(&proof.origin)
+    }
+
+    pub(super) fn pointer_origin(&mut self, origin: &n::GlobalRoot) -> Result<Option<u64>, Error> {
         let Some(high_byte) = origin.byte.checked_add(4) else {
             return Ok(None);
         };
@@ -159,14 +196,7 @@ impl<'a> Words<'a> {
             let Some(address) = pointer.checked_add_signed(i64::from(offset)) else {
                 return Ok(None);
             };
-            let value = match self
-                .executor
-                .queued_cpu_bytes::<8>(self.runtime, Range { address, size: 8 })
-            {
-                Ok(value) => value,
-                Err(error) if unavailable_memory(&error) => None,
-                Err(error) => return Err(error),
-            };
+            let value = self.scalar_bytes::<8>(Range { address, size: 8 })?;
             let Some(value) = value else { return Ok(None) };
             pointer = u64::from_le_bytes(value);
         }

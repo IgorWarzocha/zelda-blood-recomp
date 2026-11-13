@@ -1,6 +1,7 @@
 //! Source-proven global consumers and exact per-interval native permissions.
 use super::*;
 mod bounds;
+mod deferred;
 pub(in crate::native::replay) use bounds::Bounds;
 mod hints;
 pub(super) use hints::Hints;
@@ -33,6 +34,7 @@ impl Executor {
             });
         let cursor = self.command_cursor.map(|(_, _, cursor)| cursor);
         let mut roots = runtime.queued_native_roots_at(serial, stage, cursor)?;
+        self.resolve_deferred_native_roots(runtime, source, info, &mut roots, transients)?;
         let candidates = roots.len() as u64;
         let mut hints = Hints::new(&source_plan.hint_keys);
         let mut proof_counts = [0u64; 6];
@@ -96,7 +98,7 @@ impl Executor {
                     receipt.replay = "pointer-matched";
                 }
             }
-            if root.range.is_none() || !(root.captured_cpu || root.declared) {
+            if root.range.is_none() || !(root.captured_cpu || root.declared || root.ordered_gpu) {
                 proof_counts[2] += 1;
                 unresolved |= root.access;
             } else if let Some(proof) = &root.proof
@@ -151,7 +153,7 @@ impl Executor {
             ranges.extend(
                 roots
                     .into_iter()
-                    .filter(|root| root.captured_cpu || root.declared)
+                    .filter(|root| root.captured_cpu || root.declared || root.ordered_gpu)
                     .filter_map(|root| root.range.map(|range| (range, root.access))),
             );
             // Consumer proofs stay independent above. Binding preparation is

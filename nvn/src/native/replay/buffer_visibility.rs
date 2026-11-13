@@ -49,6 +49,7 @@ impl Executor {
     /// All driver submission/binding happens in the owned loan, never State.
     pub(in crate::native) fn finish_replay_recording(&mut self) -> Result<(), Error> {
         self.gpu.flush_recorded().map_err(Error::Renderer)?;
+        self.native_pointer_reads.bind(self.gpu.submitted_batch())?;
         if let Some(batch) = self.gpu.submitted_batch() {
             super::textures::traffic::submitted(batch);
             self.bridge_scratch.bind(batch)?;

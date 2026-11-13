@@ -159,8 +159,12 @@ impl Runtime {
             for root in &roots {
                 let mut evidence =
                     selected.then(|| crate::native::asynchronous::root_receipt::Receipt::new(root));
-                let unresolved =
-                    || NativeRoot::unresolved(serial, stage, cursor, groups, root.access);
+                let unresolved = || {
+                    let mut missing =
+                        NativeRoot::unresolved(serial, stage, cursor, groups, root.access);
+                    missing.deferred = (root.path.depth != 0).then(|| root.clone());
+                    missing
+                };
                 let depth = usize::from(root.path.depth);
                 let Some(offsets) = root.path.offsets.get(..depth) else {
                     return Err(Error::Argument.context("native pointer path depth"));
@@ -264,6 +268,8 @@ impl Runtime {
                         },
                         captured_cpu: cpu,
                         declared,
+                        ordered_gpu: false,
+                        deferred: None,
                         proof: Some(NativeRootProof {
                             origin: {
                                 let mut origin = root.clone();

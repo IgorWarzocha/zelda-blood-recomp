@@ -217,6 +217,7 @@ impl Executor {
             preparation: Some(screen),
             pools: Default::default(),
             readonly_storage: Default::default(),
+            native_pointer_reads: Default::default(),
             next_id: 0,
             program: None,
             producer_command: None,

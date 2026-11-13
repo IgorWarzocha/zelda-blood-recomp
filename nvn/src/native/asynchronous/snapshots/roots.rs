@@ -85,6 +85,8 @@ pub(in crate::native) struct NativeRoot {
     pub access: u32,
     pub captured_cpu: bool,
     pub declared: bool,
+    pub ordered_gpu: bool,
+    pub deferred: Option<shader::native::GlobalRoot>,
     pub proof: Option<NativeRootProof>,
     pub receipt: Option<root_receipt::Receipt>,
 }
@@ -114,6 +116,8 @@ impl NativeRoot {
             range: None,
             captured_cpu: false,
             declared: false,
+            ordered_gpu: false,
+            deferred: None,
             proof: None,
             receipt: None,
         }

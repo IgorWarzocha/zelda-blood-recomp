@@ -45,6 +45,13 @@ impl Executor {
                 .map_err(Error::Renderer)?;
             // Attach baselines only after the complete real body copy records.
             // No widened source chunk may overwrite an authoritative GPU hole.
+            for (offset, part) in &seeds {
+                let mut span = shadow.span;
+                span.offset = *offset;
+                span.size = part.output.end - part.output.start;
+                span.cpu_address = span.cpu_address.map(|base| base + offset);
+                self.native_pointer_reads.invalidate_inputs(span);
+            }
             shadow.seed_inputs(seeds)?;
         }
         Ok(binding)

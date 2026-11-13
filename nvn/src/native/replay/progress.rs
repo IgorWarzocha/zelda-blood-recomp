@@ -254,6 +254,8 @@ impl Executor {
                     EventStep::Done => {}
                     EventStep::NotEvent => self.command(runtime, command).map_err(context)?,
                 }
+                self.native_pointer_reads
+                    .finish((queue, sequence, pending.cursor));
                 pending.cursor += 1;
                 if release {
                     self.release_epoch = Some(runtime.active_replay_epoch()?);
