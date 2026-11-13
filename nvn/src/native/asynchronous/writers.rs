@@ -17,7 +17,7 @@ pub(super) struct Coordinator {
     state: Mutex<Writers>,
     released: Condvar,
     cpu_publication: std::sync::atomic::AtomicU64,
-    compiler_cancel: std::sync::atomic::AtomicBool,
+    compiler_cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 struct Access {
@@ -179,8 +179,8 @@ impl Runtime {
         self.asynchronous.writers.lock()?.healthy()
     }
 
-    pub(in crate::native) fn compiler_cancellation(&self) -> &std::sync::atomic::AtomicBool {
-        &self.asynchronous.writers.compiler_cancel
+    pub(in crate::native) fn compiler_cancellation(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.asynchronous.writers.compiler_cancel.clone()
     }
 
     pub(super) fn cancel_compilation(&self) {

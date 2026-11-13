@@ -3,9 +3,11 @@
 use super::*;
 use std::{process::ExitCode, sync::atomic::AtomicBool};
 
+mod live;
 mod process;
 mod remote;
 mod worker;
+pub(in crate::native::replay) use live::{LiveCompiler, LiveProduct};
 
 pub(in crate::native::replay) fn live_compilation_is_local() -> bool {
     remote_directory().is_none()
@@ -30,45 +32,13 @@ pub fn native_preparation_worker() -> Option<ExitCode> {
 }
 
 pub(in crate::native::replay) fn compile_live(
+    live: &mut LiveCompiler,
     compiler: &mut n::Compiler,
     source: &n::Source,
     spec: &n::Specialization,
-    cancel: &AtomicBool,
-) -> Result<std::sync::Arc<n::Artifact>, String> {
-    compiler
-        .remember_live_request(source, spec)
-        .map_err(|e| e.to_string())?;
-    if let Some(artifact) = compiler
-        .load_prepared(source, spec)
-        .map_err(|e| e.to_string())?
-    {
-        return Ok(artifact);
-    }
-    let (root, request) = compiler
-        .persist_cold_request(source, spec)
-        .map_err(|e| e.to_string())?;
-    let target = CpuPreparationTarget {
-        compute_subgroup_size: spec.subgroup_size,
-        dynamic_texture_offsets: spec.dynamic_texture_offsets,
-        cooperative_matrix: spec.cooperative_matrix,
-    };
-    let weight = n::cold_source_bytes(source);
-    let reply = if let Some(directory) = remote_directory() {
-        remote::run(
-            Path::new(&directory),
-            &root,
-            &request,
-            target,
-            weight,
-            cancel,
-        )?
-    } else {
-        eprintln!(
-            "nvn: native cold CPU locality=desktop reason=no-server-session; immediate bounded admission, no replay retirement wait"
-        );
-        process::run_live(&root, &hex(&request), target, weight, cancel)?
-    };
-    checked_artifact(compiler, source, spec, &reply, "artifact\t")
+    cancel: std::sync::Arc<AtomicBool>,
+) -> Result<LiveProduct, String> {
+    live.compile(compiler, source, spec, cancel)
 }
 
 pub(super) fn original(

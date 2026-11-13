@@ -92,7 +92,7 @@ impl Session {
         if plan.warm {
             session.completed = true;
             eprintln!(
-                "nvn: known compute requests are validated cache hits; no remote build, discovery or CPU compilation requested; driver installation remains required"
+                "nvn: known compute requests are validated cache hits; no remote startup dependency or archive discovery; producer bootstrap runs asynchronously, driver installation remains required"
             );
             return Ok(None);
         }

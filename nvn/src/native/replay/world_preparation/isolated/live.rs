@@ -1,0 +1,139 @@
+//! Cold supervisors own only persisted CPU inputs. The renderer returns to
+//! visibility consumers while a command waits for its exact compiled product.
+use super::*;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, atomic::Ordering},
+    thread::JoinHandle,
+};
+
+pub(in crate::native::replay) enum LiveProduct {
+    Ready(Arc<n::Artifact>),
+    Pending(Arc<AtomicBool>),
+}
+
+struct Job {
+    root: PathBuf,
+    ready: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    thread: JoinHandle<Result<String, String>>,
+}
+
+#[derive(Default)]
+pub(in crate::native::replay) struct LiveCompiler {
+    jobs: HashMap<[u8; 32], Job>,
+}
+
+// Publish on every exit, including panic. The consumer joins the completed
+// supervisor to retain its real failure instead of retrying compilation.
+struct Finished(Arc<AtomicBool>);
+impl Drop for Finished {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+impl LiveCompiler {
+    pub(super) fn compile(
+        &mut self,
+        compiler: &mut n::Compiler,
+        source: &n::Source,
+        spec: &n::Specialization,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<LiveProduct, String> {
+        if cancel.load(Ordering::Acquire) {
+            return Err("native CPU preparation cancelled".into());
+        }
+        compiler
+            .remember_live_request(source, spec)
+            .map_err(|e| e.to_string())?;
+        if self.jobs.is_empty()
+            && let Some(artifact) = compiler
+                .load_prepared(source, spec)
+                .map_err(|e| e.to_string())?
+        {
+            return Ok(LiveProduct::Ready(artifact));
+        }
+        let (root, request) = compiler
+            .persist_cold_request(source, spec)
+            .map_err(|e| e.to_string())?;
+        if let Some(job) = self.jobs.get(&request) {
+            if job.root != root {
+                return Err("native cold compiler source directory changed during a job".into());
+            }
+            if !job.ready.load(Ordering::Acquire) {
+                return Ok(LiveProduct::Pending(job.ready.clone()));
+            }
+            let job = self
+                .jobs
+                .remove(&request)
+                .ok_or("native cold compiler job vanished")?;
+            let reply = job
+                .thread
+                .join()
+                .map_err(|_| "native cold supervisor panicked")??;
+            let artifact = checked_artifact(compiler, source, spec, &reply, "artifact\t")?;
+            eprintln!(
+                "nvn: native CPU cold resumed token={}; exact artifact checked before command retry",
+                hex(&request)
+            );
+            return Ok(LiveProduct::Ready(artifact));
+        }
+        if let Some(artifact) = compiler
+            .load_prepared(source, spec)
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(LiveProduct::Ready(artifact));
+        }
+        let target = CpuPreparationTarget {
+            compute_subgroup_size: spec.subgroup_size,
+            dynamic_texture_offsets: spec.dynamic_texture_offsets,
+            cooperative_matrix: spec.cooperative_matrix,
+        };
+        let code_bytes = n::cold_source_bytes(source);
+        let ready = Arc::new(AtomicBool::new(false));
+        let finished = ready.clone();
+        let directory = remote_directory();
+        let worker_root = root.clone();
+        let worker_cancel = cancel.clone();
+        let thread = std::thread::Builder::new().name("native-cold-supervisor".into()).spawn(move || {
+            let _finished = Finished(finished);
+            if let Some(directory) = directory {
+                remote::run(&directory, &worker_root, &request, target, code_bytes, &worker_cancel)
+            } else {
+                eprintln!("nvn: native cold CPU locality=desktop reason=no-server-session; immediate bounded worker admission, renderer remains loanable");
+                process::run_live(&worker_root, &hex(&request), target, code_bytes, &worker_cancel)
+            }
+        }).map_err(|e| format!("spawn native cold supervisor: {e}"))?;
+        self.jobs.insert(
+            request,
+            Job {
+                root,
+                ready: ready.clone(),
+                cancel,
+                thread,
+            },
+        );
+        eprintln!(
+            "nvn: native CPU cold pending token={} code_bytes={code_bytes}; command suspended before issue, compiler owns no renderer or guest bytes",
+            hex(&request)
+        );
+        Ok(LiveProduct::Pending(ready))
+    }
+}
+
+impl Drop for LiveCompiler {
+    fn drop(&mut self) {
+        // Shared replay cancellation reaches every worker and its optimizer.
+        // Never detach a supervisor that may still own an admitted child.
+        for job in self.jobs.values() {
+            job.cancel.store(true, Ordering::Release);
+        }
+        for (_, job) in self.jobs.drain() {
+            if job.thread.join().is_err() {
+                eprintln!("nvn: native cold supervisor panicked during shutdown");
+            }
+        }
+    }
+}
