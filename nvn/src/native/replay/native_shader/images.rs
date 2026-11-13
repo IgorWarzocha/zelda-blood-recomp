@@ -17,6 +17,7 @@ mod types;
 pub(in crate::native::replay) use cache::Plans;
 pub(super) use diagnostics::compile_failure_facts;
 pub(super) use diagnostics::record_buffer_admission;
+pub(super) use diagnostics::record_root_proofs;
 pub(in crate::native::replay) use directories::Directories;
 use plan::Plan;
 use types::{consumes_sampler, dimension};

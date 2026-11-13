@@ -14,9 +14,131 @@ pub(super) struct Admissions {
     enabled: Option<bool>,
     calls: u64,
     buffer_calls: u64,
+    root_calls: u64,
     top: Vec<([u8; 32], Admission)>,
     buffers: Vec<([u8; 32], u64, u32, u32, u64, u64, u64, u64)>,
+    roots: Vec<RootProof>,
     opaque_uniforms: Vec<([u8; 32], u32, u8, u32, u64)>,
+}
+
+#[derive(Clone, Copy)]
+struct RootProof {
+    source: [u8; 32],
+    program: u64,
+    unresolved: u32,
+    counts: [u64; 7],
+}
+
+impl RootProof {
+    fn misses(self) -> u64 {
+        self.counts[3..]
+            .iter()
+            .copied()
+            .fold(0, u64::saturating_add)
+    }
+}
+
+pub(in crate::native::replay::native_shader) fn record_root_proofs(
+    source: [u8; 32],
+    program: u64,
+    compiler_unresolved: u32,
+    candidates: u64,
+    checked: u64,
+    covered: u64,
+    missing_inputs: u64,
+    pointer_changed: u64,
+    unbounded_offset: u64,
+    outside_allocation: u64,
+) {
+    let mut stats = stats().lock().unwrap();
+    if !stats.enabled() {
+        return;
+    }
+    stats.root_calls += 1;
+    let current = RootProof {
+        source,
+        program,
+        unresolved: compiler_unresolved,
+        counts: [
+            candidates,
+            checked,
+            covered,
+            missing_inputs,
+            pointer_changed,
+            unbounded_offset,
+            outside_allocation,
+        ],
+    };
+    if let Some(entry) = stats.roots.iter_mut().find(|entry| {
+        entry.source == source
+            && entry.program == program
+            && entry.unresolved == compiler_unresolved
+    }) {
+        if current.misses() > entry.misses() {
+            *entry = current;
+        }
+    } else if stats.roots.len() < 16 {
+        stats.roots.push(current);
+    } else if let Some((index, smallest)) = stats
+        .roots
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, entry)| entry.misses())
+    {
+        if current.misses() > smallest.misses() {
+            stats.roots[index] = current;
+        }
+    }
+    if stats.root_calls.is_power_of_two() {
+        let [
+            candidates,
+            checked,
+            covered,
+            missing,
+            changed,
+            unbounded,
+            outside,
+        ] = current.counts;
+        eprintln!(
+            "nvn.root_proofs_current calls={} source={} program={:#x} compiler_unresolved={:#x} candidates={} checked={} covered={} missing_inputs={} pointer_changed={} unbounded_offset={} outside_allocation={}; current operation, not executed accesses",
+            stats.root_calls,
+            source_hex(&current.source),
+            current.program,
+            current.unresolved,
+            candidates,
+            checked,
+            covered,
+            missing,
+            changed,
+            unbounded,
+            outside
+        );
+        for root in &stats.roots {
+            let [
+                candidates,
+                checked,
+                covered,
+                missing,
+                changed,
+                unbounded,
+                outside,
+            ] = root.counts;
+            eprintln!(
+                "nvn.root_proofs calls={} source={} program={:#x} compiler_unresolved={:#x} candidates={} checked={} covered={} missing_inputs={} pointer_changed={} unbounded_offset={} outside_allocation={}; worst retained operation, not executed accesses",
+                stats.root_calls,
+                source_hex(&root.source),
+                root.program,
+                root.unresolved,
+                candidates,
+                checked,
+                covered,
+                missing,
+                changed,
+                unbounded,
+                outside
+            );
+        }
+    }
 }
 
 fn stats() -> &'static std::sync::Mutex<Admissions> {
