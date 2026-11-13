@@ -22,6 +22,8 @@ pub struct CommandBuffer {
     pub(super) records: Vec<Body>,
     pub(super) buffer_bytes: u64,
     pub(super) hw_used: u64,
+    /// `hw_used` after `Begin`, which has no hardware command memory.
+    pub(super) hw_at_begin: u64,
     pub(super) command_size: u64,
     pub(super) control: Option<GuestAddr>,
     pub(super) control_size: u64,
@@ -51,6 +53,7 @@ impl CommandBuffer {
             records: Vec::new(),
             buffer_bytes: 0,
             hw_used: 0,
+            hw_at_begin: 0,
             command_size: 0,
             control: None,
             control_size: 0,
@@ -116,6 +119,7 @@ impl CommandBuffer {
         let begin = encoded_len(&Body::Begin);
         self.push_record(Body::Begin, None);
         self.hw_used -= begin;
+        self.hw_at_begin = self.hw_used;
         self.capture_recording_mode();
         if self.command_size == 0 {
             self.memory_event(MemoryKind::Command, MIN_COMMAND_MEMORY, &mut on_memory);
@@ -140,7 +144,9 @@ impl CommandBuffer {
         self.hw_used -= end;
         self.recording = false;
         let (lo, hi) = self.control_span();
-        let handle = recordings.publish_copy(lo, hi, self.records.clone(), self.buffer_bytes)?;
+        let hardware = self.hw_used.wrapping_sub(self.hw_at_begin);
+        let handle =
+            recordings.publish_copy(lo, hi, self.records.clone(), self.buffer_bytes, hardware)?;
         self.control_used = self.control_used.wrapping_add(CONTROL_PER_RECORDING);
         Ok(handle)
     }

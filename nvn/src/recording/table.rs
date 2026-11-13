@@ -31,6 +31,8 @@ pub(super) struct Slot {
     /// Exact references in records, refreshed together by write_records.
     pub(super) _texture_leases: crate::texture_lifetime::Leases,
     pub(super) bytes: u64,
+    /// Hardware command memory from `Begin` to `End`. A copy adds this; a call adds none.
+    pub(super) hw_bytes: u64,
     pub(super) used_at: u64,
     /// 0 unknown, 1 no deferred operands, 2 some. Only asynchronous prepare sets 1 or 2.
     pub(super) deferred: u8,
@@ -110,6 +112,7 @@ impl Recordings {
         hi: u64,
         records: Vec<Body>,
         bytes: u64,
+        hw_bytes: u64,
     ) -> Result<CommandHandle, Error> {
         validate(&records)?;
         let records: Arc<[Body]> = records.into();
@@ -126,6 +129,7 @@ impl Recordings {
                 block,
                 records,
                 bytes,
+                hw_bytes,
                 used_at: 0,
                 deferred: 0,
                 live: true,
@@ -138,7 +142,7 @@ impl Recordings {
 
     /// Body of a live copy, without `Begin` and `End`. An empty recording is
     /// still marked used by the current submit number.
-    pub(crate) fn inline_body(&self, handle: CommandHandle) -> Result<Vec<Body>, Error> {
+    pub(crate) fn inline_body(&self, handle: CommandHandle) -> Result<(Vec<Body>, u64), Error> {
         if handle.value() == 0 {
             return Err(Error::NullHandle);
         }
@@ -146,10 +150,11 @@ impl Recordings {
         let mut inner = self.lock();
         let slot = inner.live_mut(handle)?;
         slot.used_at = now;
+        let hardware = slot.hw_bytes;
         if slot.bytes <= 16 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), hardware));
         }
-        Ok(strip_ends(&slot.records))
+        Ok((strip_ends(&slot.records), hardware))
     }
 
     pub(super) fn clone_records(&self, handle: CommandHandle) -> Result<Vec<Body>, Error> {
