@@ -3,8 +3,9 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import time
 
-from server_preparation_transport import atomic_text, relative_path, safe_destination, remote_command
+from server_preparation_transport import atomic_text, publish_header, relative_path, safe_destination, remote_command
 
 
 def capped_command(script, cpu_limit, slice_name):
@@ -37,7 +38,10 @@ def prepare(session, request, *, live_only=False):
     mirror(session, [str(helper.with_name("server_cold_remote.py")),
                      session.server + ":" + session.remote + "/cold.py"])
     session._acquire_lease()
-    session._status("building")
+    session._status("building", meaning="frozen producer build; exact worker not started")
+    started = time.monotonic()
+    receipt = dict(version=1, revision=revision, compiler=identity, status="building", elapsed_ms=0)
+    publish_header(session.directory / "build.tsv", receipt, receipt.keys())
     archive = session.directory / "source.tar"
     with archive.open("xb") as output:
         session.run(["git", "-C", str(session.root), "archive", "--format=tar", revision], stdout=output)
@@ -59,6 +63,8 @@ def prepare(session, request, *, live_only=False):
                                     session.cpu_limit, session.remote_slice)], stdout=output)
     if identity_path.read_text().strip() != identity:
         raise ValueError("frozen server compiler identity differs from execution device request")
+    receipt.update(status="verified", elapsed_ms=int((time.monotonic() - started) * 1000))
+    publish_header(session.directory / "build.tsv", receipt, receipt.keys())
     if live_only:
         session._status("live-ready", meaning="exact cold inputs mirrored on demand; no archive discovery")
         return

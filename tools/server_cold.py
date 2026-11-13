@@ -133,6 +133,7 @@ def serve(session, request):
     directory = session.directory / "live-cold"
     directory.mkdir(exist_ok=True)
     seen = set()
+    started = completed = failed = 0
     while True:
         session._check()
         for path in sorted(directory.glob("*.request")):
@@ -149,23 +150,36 @@ def serve(session, request):
             outcome = directory / (token + ".outcome")
             try:
                 args, size, files = parse(path, session.source_root)
+                session._status("live-bootstrap" if session.remote is None else "live-mirroring",
+                                live_token=token, live_started=started, live_completed=completed,
+                                live_failed=failed, meaning="preparing exact inputs; worker not started")
                 if session.remote is None:
                     prepare(session, request, live_only=True)
                 if cancelled.exists():
                     continue
                 manifest = directory / (token + ".files")
                 atomic_text(manifest, "".join(name + "\n" for name in files))
+                session._status("live-mirroring", meaning="selected exact inputs only; worker not started")
                 mirror(session, ["-rt", "--checksum", "--no-links", "--files-from=" + str(manifest),
                                  str(session.source_root) + "/",
                                  session.server + ":" + session.remote_cache + "/native-source/"])
                 if cancelled.exists():
                     continue
-                session._status("live-cold", live_token=token)
+                started += 1
+                session._status("live-cold", live_started=started,
+                                meaning="owned exact worker emission/optimization; no completed artifact yet")
                 result = execute(session, token, args, size, request["optimize"], cancelled)
                 if result is not None and not cancelled.exists():
                     atomic_text(outcome, result)
-                session._status("live-ready", live_token=token)
+                    if result.startswith("artifact\t"):
+                        completed += 1
+                    else:
+                        failed += 1
+                session._status("live-ready", live_completed=completed, live_failed=failed,
+                                meaning="waiting for exact requests; completed counts are transported artifacts")
             except Exception as error:
-                atomic_text(outcome, "failed\t" + str(error).encode()[:8192].hex() + "\n")
+                if not session.stop.is_set() and not (session.directory / "cancelled").exists():
+                    detail = str(error) or type(error).__name__
+                    atomic_text(outcome, "failed\t" + detail.encode()[:8192].hex() + "\n")
                 raise
         session.stop.wait(0.05)
