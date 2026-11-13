@@ -14,6 +14,13 @@ pub fn preparation_digest(bytes: &[u8]) -> [u8; 32] {
     crate::sha256::sha256(bytes)
 }
 
+pub fn cold_source_bytes(source: &Source) -> usize {
+    source
+        .code()
+        .len()
+        .saturating_add(source.task().map_or(0, |task| task.code().len()))
+}
+
 pub fn publish_preparation_record(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     crate::ampere::provenance::atomic(path, bytes)
 }
@@ -71,19 +78,20 @@ impl Compiler {
         specialization: &Specialization,
     ) -> Result<Arc<Artifact>, CompileFailure> {
         self.remember(source)?;
-        let artifact = self.compile_remembered(source, specialization)?;
         self.remember_live_request(source, specialization)?;
+        let artifact = self.compile_remembered(source, specialization)?;
         Ok(artifact)
     }
 
-    /// Record only after a complete artifact has been compiled or validated.
-    /// Isolated workers stay transient; the live consumer owns this receipt.
+    /// Retain the actual address-free request before its first cold attempt.
+    /// This is not an artifact/PSO success receipt. Workers stay transient.
     pub fn remember_live_request(
         &mut self,
         source: &Source,
         specialization: &Specialization,
     ) -> Result<(), CompileFailure> {
         if !self.artifacts.transient() && source.info()?.stage != Stage::Compute {
+            self.remember(source)?;
             self.remember_graphics_request(source, specialization)?;
         }
         Ok(())
