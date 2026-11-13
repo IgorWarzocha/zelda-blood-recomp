@@ -147,7 +147,9 @@ class Session:
                   capped_command("sh -c " + shlex.quote(script), self.cpu_limit, self.remote_slice)])
 
     def _owned_command(self, command):
-        script = remote_command(["setsid", "python3", self.remote + "/helper.py", "run",
+        # setsid can fork when SSH's command is already a process-group leader.
+        # Wait for that child or SSH closes stdin before its first chunk claim.
+        script = remote_command(["setsid", "--wait", "python3", self.remote + "/helper.py", "run",
                                  self.remote_root, self.remote, command])
         return ["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", self.server,
                 capped_command(script, self.cpu_limit, self.remote_slice)]
@@ -331,8 +333,15 @@ class Session:
                         self._status("preparing", completed_jobs=0, claimed_jobs=0)
                     elif kind == "claim-next" and inventory is not None:
                         response = self.broker.server_next(event)
-                        process.stdin.write(response.encode())
-                        process.stdin.flush()
+                        try:
+                            process.stdin.write(response.encode())
+                            process.stdin.flush()
+                        except BrokenPipeError as error:
+                            code = process.poll()
+                            raise RuntimeError(
+                                f"remote producer closed claim input before response sequence={event['sequence']} "
+                                f"chunk={self.broker.active['server']} exit={code if code is not None else 'pending'}; "
+                                "see producer.err for the remote failure") from error
                         self._status("preparing", claimed_jobs=self.broker.claimed_jobs("server"))
                     elif kind == "job" and inventory is not None:
                         self._credit(sequence)
