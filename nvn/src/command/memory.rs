@@ -64,10 +64,18 @@ impl CommandBuffer {
     }
 
     /// Accounting only. The pool base is not kept: nothing in this slice reads
-    /// it. Passing new memory restarts the usage counters.
+    /// it. Passing new memory restarts current-pool usage. The open recording's
+    /// hardware total is guest command memory, not this pool counter, so it stays.
     pub fn add_command_memory(&mut self, _pool_memory: Option<GuestAddr>, _offset: u64, size: u64) {
         self.command_size = size;
         self.hw_used = 0;
+    }
+
+    /// Charges one guest hardware command-memory amount to the current pool and
+    /// to the open recording. Host record length is tracked separately.
+    pub(super) fn charge_hardware(&mut self, hardware: u64) {
+        self.hw_used += hardware;
+        self.hw_recorded += hardware;
     }
 
     /// Replacing control memory retires every copy tagged inside

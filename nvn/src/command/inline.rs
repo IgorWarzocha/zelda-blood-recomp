@@ -2,9 +2,10 @@
 //!
 //! The callee may be released before the caller is submitted, so the finished
 //! caller holds the records themselves. An empty callee still counts as used.
-//! Command memory follows the hardware counter, not that host copy: a call
-//! adds none (it lives in control memory) and a copy adds the size
-//! `GetCommandMemoryUsed` reported for the callee.
+//! Command memory follows the callee's recording hardware total, not the host
+//! record length and not the current pool counter. A call adds none. A copy
+//! adds that total, which already includes the callee's nested copies and
+//! pool replacements.
 
 use super::CommandBuffer;
 use crate::record::{CommandHandle, Error, encoded_len};
@@ -36,7 +37,7 @@ impl CommandBuffer {
         for handle in handles {
             let (body, hardware) = recordings.inline_body(*handle)?;
             if !call {
-                self.hw_used += hardware;
+                self.charge_hardware(hardware);
             }
             if body.is_empty() {
                 continue;

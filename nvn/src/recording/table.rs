@@ -31,7 +31,8 @@ pub(super) struct Slot {
     /// Exact references in records, refreshed together by write_records.
     pub(super) _texture_leases: crate::texture_lifetime::Leases,
     pub(super) bytes: u64,
-    /// Hardware command memory from `Begin` to `End`. A copy adds this; a call adds none.
+    /// Guest hardware command memory for the recording. A copy adds this; a call
+    /// adds none. This is not the host record length or the current pool counter.
     pub(super) hw_bytes: u64,
     pub(super) used_at: u64,
     /// 0 unknown, 1 no deferred operands, 2 some. Only asynchronous prepare sets 1 or 2.
