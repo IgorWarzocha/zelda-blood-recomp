@@ -1,5 +1,13 @@
-//! Experimental queue-only body budget, checked after complete guest commands.
-use super::Error;
+//! Recording slices bound host work without waiting for physical completion.
+use super::{Error, Executor};
+
+impl Executor {
+    pub(super) fn recording_slice_reached(&mut self, commands: usize) -> bool {
+        commands >= 2048
+            || self.pending_readback_bytes() >= 32 * 1024 * 1024
+            || self.workload.reached(self.gpu.recorded())
+    }
+}
 
 pub(super) struct Workload {
     limit: u64,
@@ -18,7 +26,7 @@ impl Workload {
             Err(error) => return Err(Error::Unsupported(error.to_string())),
         };
         eprintln!(
-            "nvn: experimental queue-only recording budget operations={limit} (0=disabled); checked after complete guest commands, single-command overshoot allowed, no completion wait"
+            "nvn: queue-only recording budget operations={limit} (0=disabled), host slice=2048 commands/mesh launches, readback limit=32 MiB; operation checks after guest commands and individual mesh launches, no completion wait"
         );
         Ok(Self { limit, yields: 0 })
     }

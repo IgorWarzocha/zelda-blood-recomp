@@ -313,7 +313,7 @@ impl Executor {
             };
             self.graphics_mesh(runtime, &launch)?;
             self.graphics.mesh_indirect = Some((*draw, index + 1, count));
-            if index - first + 1 >= 256 || self.pending_readback_bytes() >= 32 * 1024 * 1024 {
+            if self.recording_slice_reached((index - first + 1) as usize) {
                 self.recording_budget_yield = true;
                 return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
             }

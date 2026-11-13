@@ -141,6 +141,7 @@ impl Executor {
         let result = (|| {
             self.poll_image_consumers(runtime)?;
             self.retire_pools(runtime)?;
+            let first = pending.cursor;
             while let Some(command) = pending.commands.get(pending.cursor) {
                 self.profile_progress(runtime, queue, &pending);
                 runtime.ensure_replay_healthy()?;
@@ -247,11 +248,7 @@ impl Executor {
                 if release {
                     self.release_epoch = Some(runtime.active_replay_epoch()?);
                 }
-                if release
-                    || pending.cursor % 256 == 0
-                    || self.pending_readback_bytes() >= 32 * 1024 * 1024
-                    || self.workload.reached(self.gpu.recorded())
-                {
+                if release || self.recording_slice_reached(pending.cursor - first) {
                     return Ok(ReplayProgress::Yielded);
                 }
             }
