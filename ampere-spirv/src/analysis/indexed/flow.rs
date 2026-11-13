@@ -50,9 +50,13 @@ impl State {
                     .zip(other.carries.iter().flatten()),
             )
         {
-            let mut incoming = b.clone();
-            values::rebind(&mut incoming, &incoming_replacements);
-            changed |= a.merge(&incoming);
+            if incoming_replacements.is_empty() {
+                changed |= a.merge(b);
+            } else {
+                let mut incoming = b.clone();
+                values::rebind(&mut incoming, &incoming_replacements);
+                changed |= a.merge(&incoming);
+            }
         }
         changed
     }

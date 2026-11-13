@@ -22,6 +22,9 @@ pub(super) fn rebind(origins: &mut Origins, replacements: &BTreeMap<usize, Scala
 
 impl State {
     pub(super) fn rebind_origins(&mut self, replacements: &BTreeMap<usize, ScalarExpr>) {
+        if replacements.is_empty() {
+            return;
+        }
         for origins in self
             .origins
             .iter_mut()
