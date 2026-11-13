@@ -31,13 +31,25 @@ impl Shadow {
     }
 
     pub(super) fn prepare_unclaimed_inputs(&self, state: &mut State) -> Result<(), Error> {
+        if state.seeded_inputs.is_empty() {
+            return Ok(());
+        }
+        // This is a temporary intersection index under the same Shadow lock,
+        // not a replacement for per-publication seeds or writer ownership.
+        let mut occupied: Vec<_> = state
+            .writers
+            .iter()
+            .map(|writer| writer.range.clone())
+            .chain(state.publications.values().map(|p| p.range.clone()))
+            .collect();
+        union(&mut occupied);
         let mut ready = Vec::new();
         let mut pending = Vec::new();
         for seed in std::mem::take(&mut state.seeded_inputs) {
-            let overlaps =
-                |range: &Range<usize>| range.start < seed.range.end && seed.range.start < range.end;
-            if state.writers.iter().any(|w| overlaps(&w.range))
-                || state.publications.values().any(|p| overlaps(&p.range))
+            let at = occupied.partition_point(|range| range.end <= seed.range.start);
+            if occupied
+                .get(at)
+                .is_some_and(|range| range.start < seed.range.end)
             {
                 pending.push(seed);
             } else {

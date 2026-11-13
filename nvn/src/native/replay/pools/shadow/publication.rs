@@ -146,9 +146,18 @@ impl Shadow {
         timing.advance("input-baselines-and-ownership");
         self.prepare_unclaimed_inputs(state)?;
         if matches!(self.backing, BackingLease::Guest { .. }) {
-            for writer in state.writers.iter().filter(|writer| !writer.submitted) {
-                let mut lo = writer.range.start;
-                while lo < writer.range.end {
+            // Overlapping new writers need the same original page proof. Visit
+            // their exact union once; keep every recorded writer/ticket intact.
+            let mut pending: Vec<_> = state
+                .writers
+                .iter()
+                .filter(|writer| !writer.submitted)
+                .map(|writer| writer.range.clone())
+                .collect();
+            union(&mut pending);
+            for range in pending {
+                let mut lo = range.start;
+                while lo < range.end {
                     let page = self.page_start(lo);
                     let baseline = state.pages.get_mut(&page).ok_or(Error::Argument)?;
                     if baseline.ownership_proof.is_none() {
@@ -156,7 +165,7 @@ impl Shadow {
                             Error::Unsupported("asynchronous canonical GPU writer requires native CPU write observation".into())
                         })?);
                     }
-                    lo = (page + baseline.canonical.len()).min(writer.range.end);
+                    lo = (page + baseline.canonical.len()).min(range.end);
                 }
             }
         }
