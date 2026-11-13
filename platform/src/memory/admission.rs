@@ -14,6 +14,7 @@ struct State {
     reserved: u64,
     exclusive: bool,
     exclusive_waiters: usize,
+    last_reclaim: Option<Instant>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -21,6 +22,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     reserved: 0,
     exclusive: false,
     exclusive_waiters: 0,
+    last_reclaim: None,
 });
 static CHANGED: Condvar = Condvar::new();
 
@@ -74,6 +76,34 @@ impl CompilationPermit {
                     state.exclusive_waiters == 0
                 };
             let cancelled = cancel.load(Ordering::Acquire);
+            if !cancelled
+                && ordered
+                && state.active == 0
+                && headroom < estimate
+                && pressure
+                    .and_then(|p| p.heap)
+                    .is_some_and(|heap| heap.free_arena_bytes >= 64 * 1024 * 1024)
+                && state
+                    .last_reclaim
+                    .is_none_or(|last| last.elapsed() >= Duration::from_secs(30))
+            {
+                // Admission is idle: reclaim only already-free allocator pages,
+                // then measure headroom again before granting an isolated limit.
+                // Pace globally so a queue cannot trim on every compilation.
+                state.last_reclaim = Some(Instant::now());
+                match super::release_idle_heap() {
+                    Some(release) => eprintln!(
+                        "compiler.memory reclaim released={} free_before={} free_after={} rss_before={:?} rss_after={:?}",
+                        release.released,
+                        release.before.free_arena_bytes,
+                        release.after.free_arena_bytes,
+                        release.rss_before,
+                        release.rss_after,
+                    ),
+                    None => eprintln!("compiler.memory reclaim unsupported"),
+                }
+                continue;
+            }
             let limited_probe = bounded && state.active == 0 && headroom >= 256 * 1024 * 1024;
             if pressure.is_some()
                 && !cancelled
