@@ -109,8 +109,8 @@ def main():
                         help="offload CPU shader preparation over SSH and stream completed artifacts; default: local preparation")
     parser.add_argument("--shader-server-share", type=int, default=60, metavar="PERCENT",
                         help="CPU preparation jobs assigned to the server; remainder runs locally (default: 60)")
-    parser.add_argument("--cpu-limit", type=float, default=75, metavar="PERCENT",
-                        help="aggregate workload CPU budget on each machine (default: 75 percent of available CPUs)")
+    parser.add_argument("--cpu-limit", type=int, default=75, metavar="PERCENT",
+                        help="aggregate workload CPU budget on each machine (1-75 percent; default: 75)")
     parser.add_argument("--host-bda-ledger", action="store_true",
                         help="retain a bounded host buffer-address ledger for GPU fault diagnosis")
     parser.add_argument("--expected-compiler-id", help="require this exact native compiler identity in the release executable before launch")

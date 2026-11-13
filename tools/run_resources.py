@@ -37,8 +37,8 @@ def settings(percent):
 
 def enter(percent):
     """Re-exec once inside an owned slice; return its status only in the caller."""
-    if not 0 < percent <= 100:
-        raise ValueError("CPU limit must be greater than zero and at most 100 percent")
+    if not 1 <= percent <= 75:
+        raise ValueError("CPU limit must be between 1 and 75 percent")
     if SLICE_ENV not in os.environ:
         return run_scoped(percent)
     budget = settings(percent)
