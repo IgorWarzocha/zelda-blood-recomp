@@ -53,6 +53,8 @@ impl Screen {
             "connecting" => "SERVER CONNECTING",
             "building" => "SERVER BUILDING",
             "mirroring" => "SERVER MIRRORING ASSETS",
+            "known-requests" => "SERVER KNOWN COMPUTE REQUESTS",
+            "warm-cache" => "KNOWN COMPUTE ARTIFACTS CACHED",
             "discovering" => "SERVER SHADER DISCOVERY",
             "preparing" => "COMPILING SHARED WORK CHUNKS",
             "complete" => "SERVER COMPLETE",
