@@ -88,6 +88,18 @@ impl Executor {
                     .filter(|root| root.captured_cpu || root.declared)
                     .filter_map(|root| root.range.map(|range| (range, root.access))),
             );
+            // Consumer proofs stay independent above. Binding preparation is
+            // allocation work: repeated consumers share its exact queued owner,
+            // with the union of their permissions, never a widened allocation.
+            ranges.sort_unstable_by_key(|(range, _)| (range.address, range.size));
+            ranges.dedup_by(|(range, access), (previous, permissions)| {
+                if range.address == previous.address && range.size == previous.size {
+                    *permissions |= *access;
+                    true
+                } else {
+                    false
+                }
+            });
             for (range, access) in ranges {
                 if range.address == 0 || range.size == 0 {
                     continue;
