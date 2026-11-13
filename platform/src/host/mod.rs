@@ -6,6 +6,7 @@
 mod argv;
 mod child;
 mod clock;
+mod compiler_budget;
 mod desktop;
 mod launch;
 mod library;
@@ -20,6 +21,7 @@ pub use clock::{
     CivilTime, local_time, local_time_now, process_cpu_time, process_uptime, timezone_west,
     unix_time_ns, utc_time,
 };
+pub use compiler_budget::CompilerToolBudget;
 pub use desktop::{open_folder, set_clipboard};
 pub use launch::run_self;
 pub use library::Library;

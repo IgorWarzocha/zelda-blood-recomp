@@ -71,6 +71,12 @@ impl CompilationPermit {
         Self::admit(estimate, exclusive, true, true, cancel)
     }
 
+    /// A live dependency may use a bounded isolated probe but cannot wait for
+    /// memory held by its own unsubmitted replay prefix.
+    pub fn try_acquire_isolated(estimate: u64, cancel: &AtomicBool) -> io::Result<Self> {
+        Self::admit(estimate, false, true, false, cancel)
+    }
+
     fn admit(
         estimate: u64,
         exclusive: bool,
