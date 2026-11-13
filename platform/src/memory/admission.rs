@@ -15,6 +15,7 @@ struct State {
     exclusive: bool,
     exclusive_waiters: usize,
     last_reclaim: Option<Instant>,
+    last_file_reclaim: Option<Instant>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -23,6 +24,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     exclusive: false,
     exclusive_waiters: 0,
     last_reclaim: None,
+    last_file_reclaim: None,
 });
 static CHANGED: Condvar = Condvar::new();
 
@@ -128,6 +130,23 @@ impl CompilationPermit {
                 }
                 continue;
             }
+            if !cancelled
+                && pressure.is_some()
+                && ordered
+                && state.active == 0
+                && headroom < estimate
+                && state
+                    .last_file_reclaim
+                    .is_none_or(|last| last.elapsed() >= Duration::from_secs(30))
+            {
+                state.last_file_reclaim = Some(Instant::now());
+                let required = reserve
+                    .saturating_add(state.reserved)
+                    .saturating_add(estimate);
+                if super::cgroup::reclaim_file_headroom(required) {
+                    continue;
+                }
+            }
             let limited_probe = bounded && state.active == 0 && headroom >= 256 * 1024 * 1024;
             if pressure.is_some()
                 && !cancelled
@@ -164,6 +183,10 @@ impl CompilationPermit {
                 )));
             }
             if !reported {
+                eprintln!(
+                    "compiler.memory boundary pressure={pressure:?} limiting_group={:?}",
+                    super::cgroup::diagnostic(),
+                );
                 eprintln!(
                     "compiler.memory waiting available={available} reserved={} requested={estimate} reserve={reserve} active={} exclusive_requested={exclusive} exclusive_active={} exclusive_waiters={}; admission credits/order, not evidence of OS memory pressure",
                     state.reserved, state.active, state.exclusive, state.exclusive_waiters

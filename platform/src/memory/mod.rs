@@ -7,6 +7,7 @@
 
 mod access;
 mod admission;
+mod cgroup;
 mod fault;
 mod pressure;
 mod region;

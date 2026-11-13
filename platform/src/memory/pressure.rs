@@ -1,5 +1,4 @@
 //! Host/cgroup headroom and release of allocator-owned, already-free pages.
-use std::path::Path;
 
 #[derive(Clone, Copy, Debug)]
 pub struct HeapUsage {
@@ -46,46 +45,14 @@ pub fn memory_pressure() -> Option<MemoryPressure> {
         &std::fs::read_to_string("/proc/meminfo").ok()?,
         "MemAvailable:",
     )?;
-    let root = Path::new("/sys/fs/cgroup");
-    let mut cgroup: Option<(u64, u64)> = None;
-    if let Ok(groups) = std::fs::read_to_string("/proc/self/cgroup") {
-        if let Some(relative) = groups.lines().find_map(|line| line.strip_prefix("0::")) {
-            let path = root.join(relative.trim_start_matches('/'));
-            // Parent limits include sibling charges. Observe the actual
-            // hierarchy, not only a possibly-unlimited leaf scope.
-            for group in path.ancestors().take_while(|group| group.starts_with(root)) {
-                // Admission must stop before the runner's pressure boundary,
-                // not spend the emergency gap between memory.high and max.
-                let limit = ["memory.high", "memory.max"]
-                    .into_iter()
-                    .filter_map(|name| {
-                        std::fs::read_to_string(group.join(name))
-                            .ok()?
-                            .trim()
-                            .parse::<u64>()
-                            .ok()
-                    })
-                    .min();
-                let charge = std::fs::read_to_string(group.join("memory.current"))
-                    .ok()
-                    .and_then(|v| v.trim().parse::<u64>().ok());
-                if let (Some(limit), Some(charge)) = (limit, charge) {
-                    if cgroup
-                        .is_none_or(|(l, c)| limit.saturating_sub(charge) < l.saturating_sub(c))
-                    {
-                        cgroup = Some((limit, charge));
-                    }
-                }
-            }
-        }
-    }
+    let cgroup = super::cgroup::limiting_group();
     Some(MemoryPressure {
-        available_bytes: cgroup.map_or(host_available_bytes, |(limit, charge)| {
-            host_available_bytes.min(limit.saturating_sub(charge))
+        available_bytes: cgroup.as_ref().map_or(host_available_bytes, |group| {
+            host_available_bytes.min(group.headroom())
         }),
         host_available_bytes,
-        cgroup_limit: cgroup.map(|v| v.0),
-        cgroup_charge: cgroup.map(|v| v.1),
+        cgroup_limit: cgroup.as_ref().map(|v| v.limit),
+        cgroup_charge: cgroup.map(|v| v.charge),
         rss_bytes: resident_bytes(),
         heap: heap_usage(),
     })
