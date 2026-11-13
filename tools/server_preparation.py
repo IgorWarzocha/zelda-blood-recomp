@@ -15,6 +15,7 @@ from server_preparation_transport import (
     HEX, atomic_text, parse_request, publish_files, publish_header, remote_command,
 )
 from server_preparation_setup import capped_command, prepare
+from server_preparation_broker import Broker, CHUNK_SIZE
 
 
 class Cancelled(Exception):
@@ -23,7 +24,7 @@ class Cancelled(Exception):
 
 class Session:
     def __init__(self, root, out, server, expected_compiler_id, *, game_root=None,
-                 cpu_limit=75, server_share=60):
+                 cpu_limit=75):
         self.root = Path(root).resolve()
         self.directory = Path(out).resolve() / "shader-server"
         self.server = server
@@ -35,13 +36,13 @@ class Session:
         if type(cpu_limit) not in (int, float) or not 1 <= cpu_limit <= 75 or cpu_limit != int(cpu_limit):
             raise ValueError("CPU limit must be an integer percentage from 1 to 75")
         cpu_limit = int(cpu_limit)
-        if type(server_share) is not int or not 0 <= server_share <= 100:
-            raise ValueError("server share must be an integer percentage from 0 to 100")
-        self.cpu_limit, self.server_share = cpu_limit, server_share
+        self.cpu_limit = cpu_limit
         self.token = uuid.uuid4().hex
         self.remote_slice = "zelda_shader_" + self.token + ".slice"
-        self.progress = dict(version=1, server=server, cpu_limit=cpu_limit, server_share=server_share)
+        self.progress = dict(version=1, server=server, cpu_limit=cpu_limit, policy="chunks", chunk_size=CHUNK_SIZE)
         self.progress_at = 0
+        self.broker = None
+        self.servicing_claims = False
         self.game_root = Path(game_root or self.root.parent / "zelda_pc/build").resolve()
         self.remote_romfs = "/home/igorw/Work/zelda-rust/build/native-preparation-assets/oot-update/romfs"
         self.stop = threading.Event()
@@ -77,7 +78,7 @@ class Session:
     def environment(self, env):
         result = dict(env)
         result["ZELDA_NATIVE_PREP_STREAM"] = str(self.directory)
-        result["ZELDA_NATIVE_PREP_SERVER_SHARE"] = str(self.server_share)
+        result.pop("ZELDA_NATIVE_PREP_SERVER_SHARE", None)
         result["ZELDA_NATIVE_PREP_CPU_LIMIT"] = str(self.cpu_limit)
         return result
 
@@ -95,6 +96,13 @@ class Session:
             raise Cancelled()
         if self.lease is not None and self.lease.poll() is not None:
             raise RuntimeError(f"remote transport lease exited {self.lease.returncode}; see lease.err")
+        if self.broker is not None and not self.servicing_claims:
+            self.servicing_claims = True
+            try:
+                if self.broker.service_local():
+                    self._status(self.progress["phase"], claimed_jobs=self.broker.claimed_jobs("server"))
+            finally:
+                self.servicing_claims = False
 
     def _spawn(self, command, **kwargs):
         with self.lock:
@@ -211,9 +219,13 @@ class Session:
             while not (self.directory / "request.tsv").exists():
                 self._check()
                 self.stop.wait(0.1)
-            request, self.source_root = parse_request(self.directory / "request.tsv", self.expected, self.server_share)
+            request, self.source_root = parse_request(self.directory / "request.tsv", self.expected)
             prepare(self, request)
             self._stream(request)
+            while not self.broker.exhausted["desktop"]:
+                self._check()
+                self.stop.wait(0.05)
+            self.completed = True
         except Cancelled:
             self.stop.set()
             self._status("cancelled")
@@ -244,13 +256,13 @@ class Session:
             self.stop.wait(0.05)
 
     def _header(self, event, request, inventory=None):
-        keys = ("version", "compiler", "work", "sources", "recipes", "optimize", "server_share")
-        if event.get("version") != 1 or event.get("compiler") != request["compiler"]:
+        keys = ("version", "compiler", "work", "sources", "recipes", "optimize", "policy", "chunk_size")
+        if event.get("version") != 2 or event.get("compiler") != request["compiler"]:
             raise ValueError("producer version/compiler mismatch")
         if type(event.get("optimize")) is not int or event["optimize"] != int(request["optimize"]):
             raise ValueError("producer optimization mode differs from execution request")
-        if type(event.get("server_share")) is not int or event["server_share"] != self.server_share:
-            raise ValueError("producer job partition differs from execution request")
+        if event.get("policy") != "chunks" or type(event.get("chunk_size")) is not int or event["chunk_size"] != CHUNK_SIZE:
+            raise ValueError("producer chunk policy differs from execution request")
         if not isinstance(event.get("work"), str) or not HEX.fullmatch(event["work"]):
             raise ValueError("invalid producer work identity")
         for key in ("sources", "recipes"):
@@ -295,7 +307,7 @@ class Session:
         with (self.directory / "producer.err").open("ab", buffering=0) as errors, \
              (self.directory / "producer.jsonl").open("ab", buffering=0) as raw, \
              (self.directory / "ready.tsv").open("xb", buffering=0) as ready:
-            process = self._spawn(self._owned_command(command), stdin=subprocess.DEVNULL,
+            process = self._spawn(self._owned_command(command), stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=errors)
             try:
                 for line in self._lines(process.stdout):
@@ -312,12 +324,16 @@ class Session:
                         publish_files(self, files)
                     elif kind == "inventory" and inventory is None:
                         keys = self._header(event, request)
-                        total = event["sources"] + event["recipes"]
-                        remote_total = sum(index % 100 * 73 % 100 < self.server_share for index in range(total))
                         publish_files(self, event["files"])
+                        self.broker = Broker(self.directory, event)
                         publish_header(self.directory / "inventory-ready", event, keys)
                         inventory = event
-                        self._status("preparing", completed_jobs=0, total_jobs=remote_total)
+                        self._status("preparing", completed_jobs=0, claimed_jobs=0)
+                    elif kind == "claim-next" and inventory is not None:
+                        response = self.broker.server_next(event)
+                        process.stdin.write(response.encode())
+                        process.stdin.flush()
+                        self._status("preparing", claimed_jobs=self.broker.claimed_jobs("server"))
                     elif kind == "job" and inventory is not None:
                         self._credit(sequence)
                         index = event["index"]
@@ -326,8 +342,7 @@ class Session:
                         fingerprint = event.get("fingerprint") or "-"
                         if type(index) is not int or index < 0 or index >= inventory["sources"] + inventory["recipes"] or index in indices:
                             raise ValueError("invalid or duplicate producer job index")
-                        if index % 100 * 73 % 100 >= self.server_share:
-                            raise ValueError("remote producer emitted a desktop-owned job index")
+                        self.broker.check_server_job(index)
                         if not isinstance(source, str) or not HEX.fullmatch(source):
                             raise ValueError("invalid producer source identity")
                         if outcome not in ("compute", "typed", "unavailable"):
@@ -340,6 +355,7 @@ class Session:
                         ready.write(f"{sequence}\t{index}\t{source}\t{outcome}\t{fingerprint}\t{encoded}\n".encode())
                         os.fsync(ready.fileno())
                         indices.add(index)
+                        self.broker.published_server_job(index)
                         sequence += 1
                         if time.monotonic() - self.progress_at >= 1:
                             self._status("preparing", completed_jobs=sequence)
@@ -348,21 +364,28 @@ class Session:
                         for key in ("artifacts", "typed", "unavailable", "events"):
                             if type(event.get(key)) is not int or event[key] < 0:
                                 raise ValueError("invalid producer terminal count")
-                        if event["events"] != sequence or sequence != remote_total:
+                        if event["events"] != sequence:
                             raise ValueError("producer completed with missing job outcomes")
+                        self.broker.finish_server(sequence)
                         if event["artifacts"] + event["typed"] + event["unavailable"] != sequence:
                             raise ValueError("producer terminal outcome counts differ")
                         done = (event, (*keys, "artifacts", "typed", "unavailable", "events"))
+                        publish_header(self.directory / "done.tsv", *done)
+                        self._status("complete", completed_jobs=sequence, total_jobs=sequence)
                     else:
                         raise ValueError(f"unexpected producer event: {kind}")
-                code = process.wait()
+                while process.poll() is None:
+                    self._check()
+                    self.stop.wait(0.05)
+                code = process.returncode
                 if code or done is None:
                     raise RuntimeError(f"remote producer exited {code}; jobs={sequence}; completion={done is not None}; see producer.err")
-                publish_header(self.directory / "done.tsv", *done)
-                self.completed = True
-                self._status("complete", completed_jobs=sequence)
             finally:
                 process.stdout.close()
+                try:
+                    process.stdin.close()
+                except BrokenPipeError:
+                    pass
                 self._reap(process)
 
     def _cancel_remote(self):

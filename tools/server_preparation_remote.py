@@ -91,7 +91,9 @@ def run_owned(root, run, command):
                 else:
                     raise RuntimeError("producer transport lease is no longer alive")
             write_json(metadata, {"pid": pid, "start": process_identity(pid)[2], "run": str(run)})
-            child = subprocess.Popen(["sh", "-c", command], stdin=subprocess.DEVNULL,
+            # Stream producers receive chunk claims on this SSH stdin. Build
+            # commands still inherit their caller's DEVNULL.
+            child = subprocess.Popen(["sh", "-c", command],
                                      preexec_fn=child_signals)
         code = child.wait()
         # Do not release the group leader's PID while its cancelled descendants
