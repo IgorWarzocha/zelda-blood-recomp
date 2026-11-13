@@ -161,17 +161,26 @@ impl Executor {
             shadow.seed_gpu_input(offset, size)?;
         }
         self.relinquish_texture_dirty_owner(runtime, serial)?;
-        self.textures
-            .get_mut(&serial)
-            .ok_or(Error::Object(serial))?
-            .source = None;
+        // Authority now belongs to the native buffer writer. Keeping every
+        // historical wrapper's clean image pins a second, soon-stale copy of
+        // recycled render-target storage. The guest definition survives; a
+        // later image consumer reconstructs from the actual buffer authority.
+        // Vulkan retains this image and its views through the recorded copy.
+        let image_bytes = self.textures[&serial].allocation_bytes;
+        self.retire_texture(serial)?;
         super::super::traffic::resident_edge(self.gpu.recorded().ok_or(Error::Argument)?, copied);
         static COPIES: AtomicU64 = AtomicU64::new(0);
+        static IMAGE_BYTES: AtomicU64 = AtomicU64::new(0);
+        let retired_bytes = IMAGE_BYTES.fetch_add(image_bytes, Ordering::Relaxed) + image_bytes;
         let n = COPIES.fetch_add(1, Ordering::Relaxed) + 1;
         if n.is_power_of_two() {
             eprintln!(
-                "nvn: EXPERIMENT resident image-to-buffer edges={n} image={serial} pool={} bytes={copied}; queue-ordered exact texels, native buffer owns deferred canonical visibility, no CPU materialization",
-                backing.serial
+                "nvn: image-to-buffer authority transfers={n} image={serial} pool={} pool_offset={} backing_bytes={} description={description:?} copied_bytes={copied} logical_released_image_bytes={image_bytes} total_logical_released_image_bytes={retired_bytes} logical_image_bytes={} physical_image_bytes={}; buffer owns exact texels, guest definition retained, native image retirement waits for actual copy completion",
+                backing.serial,
+                backing.offset,
+                backing.size,
+                self.texture_cache.gpu_bytes,
+                self.gpu.allocated_texture_bytes()
             );
         }
         Ok(Bridge::Recorded)
