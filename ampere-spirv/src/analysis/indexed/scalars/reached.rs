@@ -4,19 +4,19 @@ use crate::decode::Guard;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl State {
+    fn value_refs(&self) -> impl Iterator<Item = &Value> + Clone {
+        self.registers.iter().chain(&self.uniforms)
+    }
+
     pub(in super::super) fn current_values(&self) -> Vec<Value> {
-        self.registers
-            .iter()
-            .chain(&self.uniforms)
-            .cloned()
-            .collect()
+        self.value_refs().cloned().collect()
     }
 
     pub(in super::super) fn value_rebindings(
         &self,
         before: &[Value],
     ) -> BTreeMap<usize, ScalarExpr> {
-        rebindings(before, &self.current_values())
+        rebindings(before, self.value_refs())
     }
 
     pub(super) fn rebind_reached(&mut self, before: &[Value]) {
@@ -109,19 +109,39 @@ impl State {
 }
 
 fn rebound_facts(facts: &[ScalarExpr], before: &[Value], after: &[Value]) -> Vec<ScalarExpr> {
-    let replacements = rebindings(before, after);
+    let replacements = rebindings(before, after.iter());
     facts
         .iter()
         .filter_map(|fact| fact.rebound(&replacements))
         .collect()
 }
 
-fn rebindings(before: &[Value], after: &[Value]) -> BTreeMap<usize, ScalarExpr> {
+fn rebindings<'a>(
+    before: &[Value],
+    after: impl Iterator<Item = &'a Value> + Clone,
+) -> BTreeMap<usize, ScalarExpr> {
+    let mut candidates = BTreeSet::new();
+    for (old, new) in before.iter().zip(after.clone()) {
+        if let (Some(old), Some(new)) = (old, new)
+            && old.runtime_identity() != new.runtime_identity()
+        {
+            candidates.insert(old.runtime_identity());
+        }
+    }
     let mut replacements = BTreeMap::<usize, ScalarExpr>::new();
+    if candidates.is_empty() {
+        return replacements;
+    }
     let mut ambiguous = BTreeSet::new();
     for (old, new) in before.iter().zip(after) {
         if let (Some(old), Some(new)) = (old, new) {
             let id = old.runtime_identity();
+            if !candidates.contains(&id) {
+                continue;
+            }
+            // A changed alias must still agree with every unchanged alias of
+            // its old value. Filtering identity pairs themselves would rename
+            // a historical witness to two different current values.
             if let Some(previous) = replacements.get(&id)
                 && !previous.same_value(new)
             {
