@@ -261,18 +261,27 @@ impl Executor {
         {
             self.release_texture_heap("canonical-shadow-release-native-images-retained");
         }
-        // Include deferred destruction in pressure accounting. A short queue
-        // overshoot is fine, unbounded replacement faster than GPU retirement
-        // is not. Yield without advancing the current guest command.
+        // Logical LRU removal is not physical reclamation. Seal its prefix
+        // before continuing expensive preparation while retired images still
+        // exceed the device budget. One active operation may overshoot.
         if runtime.replay_recording
             && self.texture_cache.gpu_bytes <= budget
-            && self.gpu.allocated_texture_bytes() > budget + budget / 2
+            && self.gpu.allocated_texture_bytes() > budget
         {
             // Completion waiters observe hardware independently, but only the
             // renderer reclaims its deferred image destruction callbacks.
             // A cache-hit retry may record no Vulkan operation of its own.
             self.gpu.poll_completed().map_err(Error::Renderer)?;
-            if self.gpu.allocated_texture_bytes() > budget + budget / 2 {
+            if self.gpu.allocated_texture_bytes() > budget {
+                static YIELDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let n = YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if n.is_power_of_two() {
+                    eprintln!(
+                        "nvn: physical image retirement yields={n} logical_bytes={} physical_bytes={} budget_bytes={budget}; submit real recording prefix before retry, pending users retained",
+                        self.texture_cache.gpu_bytes,
+                        self.gpu.allocated_texture_bytes()
+                    );
+                }
                 self.recording_budget_yield = true;
                 return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
             }
