@@ -141,6 +141,10 @@ impl Executor {
         let image_plan = self.native_image_plan(runtime, source, &analysis)?;
         specialization.images = image_plan.specializations.clone();
         specialization.samplers = image_plan.samplers.clone();
+        if info.stage == n::Stage::Compute {
+            self.native_compute_recipes
+                .record(identity, &specialization)?;
+        }
         timing.advance("artifact-lookup-compile");
         let compiler = &mut self.native_compiler;
         let product = self.native_products.get(

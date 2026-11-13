@@ -65,8 +65,6 @@ impl Executor {
                             generic_options,
                         )
                         .map_err(Error::Renderer)?;
-                    self.native_compute_recipes
-                        .record(shader.identity, &shader.specialization)?;
                     self.native_pipelines.insert(base.clone(), id);
                     self.native_pipeline_counts[0] += 1;
                     eprintln!(
