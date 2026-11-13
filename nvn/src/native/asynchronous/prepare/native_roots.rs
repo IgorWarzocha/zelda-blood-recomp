@@ -39,6 +39,23 @@ impl NativeRootInputs {
 }
 
 impl Runtime {
+    pub(super) fn native_preparation_source(
+        &self,
+        serial: u64,
+        stage: usize,
+    ) -> Result<Option<&std::sync::Arc<n::Source>>, Error> {
+        let program = self.programs.get(&serial).ok_or(Error::Object(serial))?;
+        Ok(program
+            .stages
+            .iter()
+            .filter_map(|s| s.native.as_ref())
+            .find(|source| {
+                source
+                    .info()
+                    .is_ok_and(|info| info.stage.nvn_index() == stage)
+            }))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn capture_native_roots(
         &self,
@@ -56,19 +73,7 @@ impl Runtime {
             let Some(serial) = programs[stage] else {
                 continue;
             };
-            let program = self.programs.get(&serial).ok_or(Error::Object(serial))?;
-            let Some(source) = program
-                .stages
-                .iter()
-                .find(|source| {
-                    source.native.as_ref().is_some_and(|source| {
-                        source
-                            .info()
-                            .is_ok_and(|info| info.stage.nvn_index() == stage)
-                    })
-                })
-                .and_then(|source| source.native.as_ref())
-            else {
+            let Some(source) = self.native_preparation_source(serial, stage)? else {
                 continue;
             };
             // Unsupported source decoding is reported by the native compiler

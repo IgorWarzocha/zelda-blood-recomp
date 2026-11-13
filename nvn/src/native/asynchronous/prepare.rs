@@ -1,6 +1,8 @@
 //! Guest-thread preparation owns records and deferred bytes before enqueue.
 use super::*;
 use crate::record::Operand;
+mod analysis;
+pub use analysis::{PreparationAnalysis, PreparationAnalyzed};
 mod capture;
 mod indirect;
 mod native_roots;

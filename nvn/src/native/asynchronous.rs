@@ -12,7 +12,9 @@ mod writers;
 use super::{Error, Runtime};
 use crate::record::Body;
 pub use completion::{CompletionResult, CompletionWork};
-pub use prepare::{PreparationCompletion, PreparationWork};
+pub use prepare::{
+    PreparationAnalysis, PreparationAnalyzed, PreparationCompletion, PreparationWork,
+};
 pub use shutdown::{ShutdownCompletion, ShutdownWork};
 pub(in crate::native) use snapshots::{CapturedInputPart, NativeRootProof};
 use std::collections::{BTreeSet, HashMap, VecDeque};

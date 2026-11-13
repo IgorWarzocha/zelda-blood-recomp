@@ -40,8 +40,9 @@ mod replay;
 mod replay_catalog;
 pub use asynchronous::{
     CompletionResult, CompletionWork, CpuAccess, CpuAccessReservations, CpuVisibilityAdmission,
-    PreparationCompletion, PreparationWork, ReplayCompletion, ReplayEpoch, ReplayWork,
-    ShutdownCompletion, ShutdownWork, VisibilityCompletion, VisibilityWork,
+    PreparationAnalysis, PreparationAnalyzed, PreparationCompletion, PreparationWork,
+    ReplayCompletion, ReplayEpoch, ReplayWork, ShutdownCompletion, ShutdownWork,
+    VisibilityCompletion, VisibilityWork,
 };
 mod sampler;
 mod state;

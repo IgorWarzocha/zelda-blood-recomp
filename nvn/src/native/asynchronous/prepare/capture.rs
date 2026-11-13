@@ -41,37 +41,33 @@ impl Runtime {
         self.asynchronous.capturing.is_some()
     }
 
-    pub fn take_preparation_work(&mut self, id: u64) -> Result<Option<PreparationWork>, Error> {
-        self.ensure_replay_healthy()?;
-        if self.preparation_in_flight()
-            // A frontend visibility consumer must commit and invoke atomically.
-            // Recording loans, unlike visibility loans, retain a packet epoch.
-            || (self.asynchronous.in_flight.is_some()
-                && self.asynchronous.recording_packet_epoch.is_none())
-        {
-            return Ok(None);
+    pub fn take_preparation_work(
+        &mut self,
+        analyzed: PreparationAnalyzed,
+    ) -> Result<PreparationWork, Error> {
+        let id = analyzed.id;
+        if self.asynchronous.capturing.map(|(active, _)| active) != Some(id) {
+            return Err(Error::Argument);
         }
-        if self.preparation_replay_barrier(id)?.is_some() {
-            return Ok(None);
-        }
-        let mut preparation = self
-            .asynchronous
-            .preparing
-            .remove(&id)
-            .ok_or(Error::Argument)?;
-        let access = preparation.access.take().ok_or(Error::Argument)?;
-        access.run(|| self.read_prepared_operands(&mut preparation.commands))??;
-        let inputs = self.prepare_inputs(preparation.queue, &preparation.commands)?;
-        // Preserve every mutation after capture starts, even if recording and
-        // completion retire all other queued packets while this loan is away.
-        let epoch = self.input_capture_epoch()?;
-        self.asynchronous.capturing = Some((id, epoch));
-        Ok(Some(PreparationWork {
+        let result = (|| {
+            self.ensure_replay_healthy()?;
+            let preparation = analyzed.preparation?;
+            let inputs = self.prepare_inputs(preparation.queue, &preparation.commands)?;
+            Ok((preparation, inputs))
+        })();
+        let (preparation, inputs) = match result {
+            Ok(values) => values,
+            Err(error) => {
+                self.asynchronous.capturing = None;
+                return Err(error);
+            }
+        };
+        Ok(PreparationWork {
             runtime: self.replay_facade(),
             id,
             preparation,
             inputs,
-        }))
+        })
     }
 
     pub fn commit_preparation_work(

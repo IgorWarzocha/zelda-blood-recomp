@@ -7,15 +7,22 @@ pub(super) fn drive(cpu: &mut cpu::Cpu, id: u64) -> Result<(), BootFault> {
     workers.wait_host_notified(cpu, None, || {
         // Admission happens only after core-away. Cancellation before this poll
         // cannot strand an owned capture or leave frontend admission closed.
+        let analysis = graphics
+            .lock()
+            .map_err(|_| BootFault::Poisoned { what: "graphics" })?
+            .runtime
+            .take_preparation_analysis(id)
+            .map_err(fault)?;
+        let Some(analysis) = analysis else {
+            return Ok(None);
+        };
+        let analyzed = analysis.execute();
         let work = graphics
             .lock()
             .map_err(|_| BootFault::Poisoned { what: "graphics" })?
             .runtime
-            .take_preparation_work(id)
+            .take_preparation_work(analyzed)
             .map_err(fault)?;
-        let Some(work) = work else {
-            return Ok(None);
-        };
         let completion = work.execute();
         let result = graphics
             .lock()
