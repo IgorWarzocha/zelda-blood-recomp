@@ -1,6 +1,7 @@
 //! Guest semantic references do not require permanent native image residency.
 use super::*;
 mod index;
+mod shadows;
 
 const CANONICAL_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 const PROCESS_HEADROOM: u64 = 3 * 1024 * 1024 * 1024;
@@ -180,53 +181,7 @@ impl Executor {
                 .canonical_budget
                 .saturating_sub(CANONICAL_HYSTERESIS)
                 .max(MIN_CANONICAL_BUDGET);
-            while self.texture_cache.canonical_bytes > target {
-                let candidate = self.texture_cache.inactive.oldest().find(|serial| {
-                    let t = &self.textures[serial];
-                    t.canonical_bytes != 0
-                        && !t.progress.pending()
-                        && t.resident.as_ref().is_none_or(|r| !r.unsnapshotted)
-                });
-                let Some(serial) = candidate else {
-                    // Dirty, pending and current-operation baselines are live
-                    // coherency state, not evictable copies. Report the actual
-                    // protected floor instead of destroying native GPU work.
-                    self.texture_cache.protected_pressure += 1;
-                    let n = self.texture_cache.protected_pressure;
-                    if n.is_power_of_two() {
-                        eprintln!(
-                            "nvn: canonical shadow pressure protected={n} retained_bytes={} target_bytes={target} native_gpu_bytes={}; dirty/pending/current baselines retained, RAM pressure cannot evict GPU images",
-                            self.texture_cache.canonical_bytes, self.texture_cache.gpu_bytes
-                        );
-                    }
-                    break;
-                };
-                if !self.release_published_texture_owner(runtime, serial).map_err(|error| {
-                    error.context(format!("reclaim inactive published texture shadow serial={serial}; native GPU allocation retained"))
-                })? {
-                    return Err(Error::Unsupported(
-                        "canonical shadow candidate became unpublished".into(),
-                    ));
-                }
-                let texture = self.textures.get_mut(&serial).unwrap();
-                let bytes = {
-                    let mut canonical = texture.shadow.lock().map_err(|_| Error::Argument)?;
-                    let bytes = canonical.bytes.clone();
-                    canonical.replace(Default::default(), 0);
-                    bytes
-                };
-                self.texture_cache.canonical_bytes -= texture.canonical_bytes;
-                texture.canonical_bytes = 0;
-                drop(bytes);
-                self.texture_cache.readonly_releases += 1;
-                let n = self.texture_cache.readonly_releases;
-                if n.is_power_of_two() {
-                    eprintln!(
-                        "nvn: published canonical shadows released={n} canonical_bytes={} target_bytes={target} native_gpu_bytes={}; native images retained, later writers reacquire validated baselines",
-                        self.texture_cache.canonical_bytes, self.texture_cache.gpu_bytes
-                    );
-                }
-            }
+            self.reclaim_canonical_shadows(runtime, target)?;
         }
         // Enter the native LRU only for actual device-residency pressure, with
         // a low-water mark to avoid reallocating around one allocation boundary.

@@ -49,6 +49,7 @@ impl Executor {
                 let generic = if let Some(&id) = self.native_pipelines.get(base) {
                     id
                 } else {
+                    self.reclaim_compute_headroom(runtime, shader.artifact.spirv.len())?;
                     let id = self.id()?;
                     eprintln!(
                         "nvn: REQUIRED exact generic compute pipeline create id={id} prepared_exact_key=false source={:02x?} words={} local={:?}",
