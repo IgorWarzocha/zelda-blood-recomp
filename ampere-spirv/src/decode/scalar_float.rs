@@ -202,19 +202,6 @@ pub(super) fn pack_f16(word: Word, guard: Guard, mode: Error) -> Result<Inst, Er
     })
 }
 
-pub(super) fn half_mul(word: Word, guard: Guard, _mode: Error) -> Result<Inst, Error> {
-    Ok(Inst::Alu {
-        dest: Dest::Reg(word.bits(16, 8) as u8),
-        op: Alu::HMul2,
-        a: reg_or_ur(word, 24, false),
-        b: reg_or_ur(word, 32, false),
-        c: zero_op(),
-        scale: 4,
-        sat: false,
-        guard,
-    })
-}
-
 pub(super) fn f2ip(word: Word, guard: Guard) -> Result<Inst, Error> {
     Ok(Inst::Alu {
         dest: Dest::Reg(word.bits(16, 8) as u8),

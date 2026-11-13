@@ -295,6 +295,7 @@ impl Gen {
             0x230 | 0x430 | 0x630 => self.native_half_add(word, guard),
             0x234 | 0x434 | 0x634 => self.native_half_setp(word),
             0x231 | 0x431 | 0x631 | 0x831 | 0xa31 => self.native_half_fma(word, guard),
+            0x232 | 0x832 | 0xa32 => self.native_half_mul(word, guard),
             0x23c => self.native_hmma(word, guard),
             0x240 | 0x840 => self.native_half_minmax(word, guard),
             0x806 | 0x886 => self.native_vote(word, guard),

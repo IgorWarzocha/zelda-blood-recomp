@@ -2,17 +2,6 @@
 use super::*;
 
 impl Gen {
-    pub(super) fn hmul(&mut self, a: Operand, b: Operand) -> Result<u32, Error> {
-        let a = self.operand(a, false)?;
-        let b = self.operand(b, false)?;
-        let left = self.unpack(a);
-        let right = self.unpack(b);
-        let x = self.module.with_id(133, self.float_ty, &[left.0, right.0]);
-        let y = self.module.with_id(133, self.float_ty, &[left.1, right.1]);
-        let pair = self.module.with_id(80, self.vec2, &[x, y]);
-        Ok(self.module.ext(self.uint_ty, self.glsl, 58, &[pair]))
-    }
-
     pub(super) fn pack_f16(&mut self, a: Operand, b: Operand, merge: bool) -> Result<u32, Error> {
         let a = self.operand(a, false)?;
         let b = self.operand(b, false)?;

@@ -1,6 +1,7 @@
 //! Native packed-half ALU formats, fused arithmetic and activation semantics.
 use super::*;
 use crate::instruction::Word;
+mod multiply;
 
 impl Gen {
     pub(super) fn native_half_add(&mut self, word: Word, guard: Guard) -> Result<(), Error> {

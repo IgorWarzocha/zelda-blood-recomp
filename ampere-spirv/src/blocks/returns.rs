@@ -103,6 +103,15 @@ pub(crate) fn targets(words: &[Word], insts: &[Inst]) -> Option<BTreeSet<usize>>
                 | Inst::SetPred { .. }
                 | Inst::Plop { .. } => {}
                 Inst::Native { word, .. } if matches!(word.opcode(), 0x234 | 0x434 | 0x634) => {}
+                Inst::Native { word, .. } if matches!(word.opcode(), 0x232 | 0x832 | 0xa32) => {
+                    let dest = word.bits(16, 8) as u8;
+                    if dest == link {
+                        return None;
+                    }
+                    if dest == reg {
+                        alias = None;
+                    }
+                }
                 Inst::Branch { target: next, .. }
                     if words[at].opcode() != 0x944 && next > at && next <= ret => {}
                 // No guessed vector destinations, nested calls, source loops or

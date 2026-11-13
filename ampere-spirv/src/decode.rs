@@ -113,6 +113,9 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
             | 0x631
             | 0x831
             | 0xa31
+            | 0x232
+            | 0x832
+            | 0xa32
             | 0x23c
             | 0x240
             | 0x840
@@ -278,7 +281,6 @@ fn one(index: usize, word: Word, len: usize) -> Result<Inst, Error> {
         0xb6c => tex_grad(word, guard, mode),
         0x387 | 0x983 | 0x987 | 0x388 | 0x984 | 0x988 => local(word, opcode, guard, mode),
         0x23e => pack_f16(word, guard, mode),
-        0x232 | 0x832 | 0xa32 => half_mul(word, guard, mode),
         0xe24 | 0x2a5 => imad(word, opcode, guard, mode),
         0x299 | 0x499 | 0x219 | 0xa19 | 0xc19 | 0x419 => shift_any(word, opcode, guard, mode),
         0x300 | 0xd00 | 0x2bd => unary(word, Alu::Flo, guard),
