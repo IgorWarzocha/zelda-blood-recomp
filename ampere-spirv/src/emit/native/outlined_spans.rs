@@ -5,6 +5,14 @@ use super::*;
 pub(super) struct Lookup {
     function: u32,
     signature: u32,
+    pub(super) cache_pointer: u32,
+    pub(super) cache: u32,
+}
+
+impl Lookup {
+    pub(super) fn function_variables(&mut self, module: &mut Module) {
+        self.cache = module.fn_var(self.cache_pointer);
+    }
 }
 
 pub(super) fn declare(
@@ -26,9 +34,15 @@ pub(super) fn declare(
     if guest.stage != Stage::Compute || accesses <= 256 {
         return None;
     }
+    let length = module.constant(uint, 9);
+    let array = module.type_array(uint64, length);
+    let cache_pointer = module.type_pointer(7, array);
     Some(Lookup {
         function: module.id(),
-        signature: module.type_function_params(uint64, &[uint64, uint, uint64, uint, uint]),
+        signature: module
+            .type_function_params(uint64, &[uint64, uint, uint64, uint, uint, cache_pointer]),
+        cache_pointer,
+        cache: 0,
     })
 }
 
@@ -43,7 +57,15 @@ impl Gen {
         self.module.with_id(
             57,
             ty,
-            &[lookup.function, directory, count, guest, bytes, access],
+            &[
+                lookup.function,
+                directory,
+                count,
+                guest,
+                bytes,
+                access,
+                lookup.cache,
+            ],
         )
     }
 
@@ -66,11 +88,13 @@ impl Gen {
         let guest = self.module.with_id(55, ty, &[]);
         let bytes = self.module.with_id(55, self.uint_ty, &[]);
         let access = self.module.with_id(55, self.uint_ty, &[]);
+        let cache = self.module.with_id(55, lookup.cache_pointer, &[]);
         self.module.label();
         let lo_var = self.module.fn_var(self.fn_uint);
         let hi_var = self.module.fn_var(self.fn_uint);
         let result_var = self.module.fn_var(ptr64);
         let zero = self.native_u64(0);
+        self.native_outlined_cache_probe(cache, guest, bytes, access);
         self.module.store(lo_var, self.zero);
         self.module.store(hi_var, count);
         self.module.store(result_var, zero);
@@ -132,6 +156,7 @@ impl Gen {
         let eight = self.native_u64(8);
         let physical_address = self.native_add(span, eight);
         let physical = self.native_read64(physical_address);
+        self.native_outlined_cache_fill(cache, base, physical, size, flags);
         let physical = self.native_add(physical, delta);
         let physical = self.module.with_id(169, ty, &[valid, physical, zero]);
         self.module.store(result_var, physical);

@@ -14,6 +14,7 @@ mod images;
 mod matrix;
 mod memory;
 mod mesh;
+mod outlined_cache;
 mod outlined_spans;
 mod packed_half;
 mod root_snapshot;
@@ -247,6 +248,9 @@ impl State {
         if let Some(cache) = &mut self.span_cache {
             cache.function_variables(module, p32, p64);
         }
+        if let Some(lookup) = &mut self.outlined_spans {
+            lookup.function_variables(module);
+        }
     }
 }
 
@@ -320,6 +324,7 @@ impl Gen {
         self.native.as_mut().unwrap().root = root;
         self.native_root_snapshot_open();
         self.native_span_cache_open();
+        self.native_outlined_cache_open();
     }
 
     pub(super) fn native_u64(&mut self, value: u64) -> u32 {
