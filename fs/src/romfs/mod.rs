@@ -27,8 +27,6 @@ pub use path::{mount_name_ok, relative_ok, relative_path};
 
 use std::fs::File;
 
-use crate::Handle;
-
 /// `QueryMountRomCacheSize` writes this. The host keeps no RomFS cache.
 pub const MOUNT_CACHE_SIZE: u64 = 0;
 

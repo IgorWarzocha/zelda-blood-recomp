@@ -1,7 +1,7 @@
 //! One-time initialisation from `common.c`. State 0 has not run, 1 is running,
 //! and 2 is done. Waiters sleep on one process-wide condition variable.
 
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use super::{Cond, Mutex};
 use crate::Result;

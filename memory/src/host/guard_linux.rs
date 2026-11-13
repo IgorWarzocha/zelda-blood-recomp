@@ -1,7 +1,7 @@
 //! Synchronous minor-fault operations on the existing async write-watch fd.
 use std::io;
 use std::os::fd::RawFd;
-use std::os::raw::{c_int, c_ulong};
+use std::os::raw::{c_int, c_ulong, c_void};
 
 #[repr(C)]
 struct Continue {
@@ -21,7 +21,7 @@ struct PollFd {
 unsafe extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
     fn poll(fds: *mut PollFd, count: usize, timeout: c_int) -> c_int;
-    fn read(fd: c_int, buffer: *mut u8, size: usize) -> isize;
+    fn read(fd: c_int, buffer: *mut c_void, size: usize) -> isize;
 }
 
 pub(super) fn event(fd: RawFd) -> io::Result<Option<(u64, bool)>> {
@@ -45,7 +45,7 @@ pub(super) fn event(fd: RawFd) -> io::Result<Option<(u64, bool)>> {
         return Err(io::Error::other("native CPU guard fd closed or failed"));
     }
     let mut message = [0u8; 32];
-    let count = unsafe { read(fd, message.as_mut_ptr(), message.len()) };
+    let count = unsafe { read(fd, message.as_mut_ptr().cast(), message.len()) };
     if count < 0 {
         let error = io::Error::last_os_error();
         return if matches!(

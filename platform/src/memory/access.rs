@@ -4,7 +4,7 @@ use crate::{Address, Result, os};
 
 /// Copies `out.len()` bytes. Failure means the memory is unmapped, not a crash.
 pub fn read_bytes(addr: Address, out: &mut [u8]) -> Result<()> {
-    let mut local = libc::iovec {
+    let local = libc::iovec {
         iov_base: out.as_mut_ptr() as *mut libc::c_void,
         iov_len: out.len(),
     };
@@ -16,7 +16,6 @@ pub fn read_bytes(addr: Address, out: &mut [u8]) -> Result<()> {
     if got == out.len() as isize {
         Ok(())
     } else {
-        let _ = local;
         os::fail()
     }
 }

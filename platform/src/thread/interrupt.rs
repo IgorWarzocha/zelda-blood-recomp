@@ -180,7 +180,7 @@ fn install_signal() -> Result<libc::c_int> {
     }
     let signal = unsafe { sigrtmin() } + 4;
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-    action.sa_sigaction = intr_handler as usize;
+    action.sa_sigaction = intr_handler as *const () as usize;
     action.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART | libc::SA_ONSTACK;
     unsafe { libc::sigemptyset(&mut action.sa_mask) };
     let rc = unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) };

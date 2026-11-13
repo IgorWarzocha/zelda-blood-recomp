@@ -151,10 +151,10 @@ fn lay_out(words: *mut u64, entry: impl FnOnce() + Send + 'static) {
         words.add(2).write(0);
         words.add(3).write(0);
         words.add(4).write(arg as u64);
-        words.add(5).write(fiber_start as u64);
+        words.add(5).write(fiber_start as *const () as u64);
         words.add(6).write(0);
         words.add(7).write(0);
-        words.add(8).write(plat_fiber_entry as u64);
+        words.add(8).write(plat_fiber_entry as *const () as u64);
         words.add(9).write(0);
     }
 }

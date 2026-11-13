@@ -50,7 +50,7 @@ fn install() {
     }
     thread::ensure_alt_stack();
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-    action.sa_sigaction = fault_handler as usize;
+    action.sa_sigaction = fault_handler as *const () as usize;
     action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_NODEFER;
     unsafe {
         libc::sigemptyset(&mut action.sa_mask);

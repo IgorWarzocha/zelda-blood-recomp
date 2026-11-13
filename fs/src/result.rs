@@ -94,7 +94,3 @@ pub(crate) fn map_io(err: io::Error) -> CallError {
     };
     CallError::Guest(guest)
 }
-
-pub(crate) fn guest(result: FsResult) -> CallError {
-    CallError::Guest(result)
-}

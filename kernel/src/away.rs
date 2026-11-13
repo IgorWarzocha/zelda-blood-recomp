@@ -1,8 +1,8 @@
 //! Giving a virtual core up around a blocking host call, and spin-loop handoff.
 //!
 //! `core_away` matches `kern_core_away`: a thread with no core, including an ungated
-//! thread, stays put. After [`crate::core::PREEMPT_RETRY_GAP_NS`] is not the spin
-//! threshold; the handoff waits [`SPIN_HANDOFF_NS`] on one loop head.
+//! thread, stays put. Spin handoff uses the kernel's configured threshold on one
+//! loop head, independently of preemption retry timing.
 
 use crate::id::KernelError;
 use crate::id::ThreadId;
@@ -10,7 +10,6 @@ use crate::phase::Phase;
 use crate::thread::SchedState;
 
 const SPIN_GAP_NS: u64 = 20_000;
-const SPIN_HANDOFF_NS: u64 = 50_000;
 
 impl crate::Kernel {
     pub fn core_away(&mut self, id: ThreadId) -> Result<bool, KernelError> {

@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use super::table;
-use crate::{Address, Result, os};
+use crate::{Address, Result};
 
 const WRITTEN: u64 = 1 << 1;
 const PRESENT: u64 = 1 << 3;
