@@ -5,6 +5,12 @@ impl Gen {
     /// Keep a physical failure attached to this command's completion verdict.
     /// First-address fields are written only by the invocation winning count0.
     pub(in crate::emit) fn native_fault(&mut self, guest: u32, bytes: u32, access: u32, site: u32) {
+        let access = self.uconst(access);
+        self.native_fault_access(guest, bytes, access, site);
+    }
+
+    /// `access` is an emitted uint value. Bytes and site remain literal fields.
+    pub(super) fn native_fault_access(&mut self, guest: u32, bytes: u32, access: u32, site: u32) {
         let helper_merge = if self.stage == Stage::Fragment
             && self.native.as_ref().unwrap().fault_capture.is_some()
         {
@@ -43,7 +49,6 @@ impl Gen {
         let low = self.module.with_id(113, self.uint_ty, &[guest]);
         let high = self.module.with_id(113, self.uint_ty, &[high]);
         let site = self.uconst(site);
-        let access = self.uconst(access);
         let bytes = self.uconst(bytes);
         for (word, value) in [(2, low), (3, high), (4, site), (5, access), (6, bytes)] {
             let offset = self.native_u64(word * 4);
