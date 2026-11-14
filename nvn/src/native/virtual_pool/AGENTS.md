@@ -1,0 +1,2 @@
+- Mapping generations prove address identity only. Every content consumer still needs its original CPU/GPU ownership checks. Resolve extents and any mapping witness under the same catalogue lock.
+- Physical retirement must remove every virtual alias before a guest object address can name replacement storage. Extent splits preserve physical offsets and pool serials. Validate the whole ordered mapping batch before publishing it.

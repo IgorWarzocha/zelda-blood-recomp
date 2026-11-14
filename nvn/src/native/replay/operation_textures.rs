@@ -57,7 +57,7 @@ impl Executor {
     pub(super) fn protect_texture(&mut self, serial: u64) {
         if self.operation_textures.members.insert(serial) {
             self.operation_textures.order.push(serial);
-            self.texture_cache.inactive.remove(serial);
+            self.texture_cache.inactive.protect(serial);
         }
     }
 
@@ -67,15 +67,23 @@ impl Executor {
         self.operation_textures.aliases.clear();
         for serial in self.operation_textures.order.drain(..) {
             if let Some(texture) = self.textures.get(&serial) {
-                self.texture_cache.inactive.touch(serial, texture.used_at);
+                self.texture_cache.inactive.restore(
+                    serial,
+                    texture.used_at,
+                    texture.allocation_bytes,
+                );
             }
         }
     }
 
     pub(super) fn touch_texture(&mut self, serial: u64, used_at: u64) {
-        self.textures.get_mut(&serial).unwrap().used_at = used_at;
-        if !self.operation_textures.contains(&serial) {
-            self.texture_cache.inactive.touch(serial, used_at);
-        }
+        let texture = self.textures.get_mut(&serial).unwrap();
+        texture.used_at = used_at;
+        self.texture_cache.inactive.touch(
+            serial,
+            used_at,
+            texture.allocation_bytes,
+            !self.operation_textures.contains(&serial),
+        );
     }
 }

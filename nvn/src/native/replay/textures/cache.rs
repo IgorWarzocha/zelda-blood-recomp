@@ -180,6 +180,7 @@ impl Executor {
             );
         }
         self.texture_cache.gpu_budget = budget;
+        self.texture_cache.inactive.budget(budget);
         let canonical_before = self.texture_cache.canonical_bytes;
         // RAM and VRAM are independent ownership budgets. A CPU shadow deficit
         // must never enter native-image retirement: doing so emptied VRAM while
