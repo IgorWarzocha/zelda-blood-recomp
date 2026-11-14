@@ -25,8 +25,8 @@ pub(super) fn select(guest: &Guest) -> Strategy {
                     1
                 }
             }
-            // native_global_to_shared emits four separately faultable reads.
-            0xfae => 4,
+            // LDGSTS probes the complete copy and retains four scalar fallbacks.
+            0xfae => 5,
             0x98e | 0x9a8 | 0x3a8 | 0x3a9 => 1,
             _ => 0,
         })
