@@ -47,13 +47,13 @@ impl Runtime {
     }
 
     pub fn needs_renderer_barrier(name: &str) -> bool {
+        // Guarded mapped access has its own CpuAccess admission. Invalidate
+        // need not drain unrelated recording; unguarded hosts are handled below.
         matches!(
             name,
             "nvnMemoryPoolInitialize"
                 | "nvnMemoryPoolFinalize"
                 | "nvnMemoryPoolMapVirtual"
-                | "nvnMemoryPoolInvalidateMappedRange"
-                | "nvnBufferInvalidateMappedRange"
                 | "nvnQueueInitialize"
                 | "nvnQueueFinalize"
                 | "nvnQueueFinish"
@@ -87,9 +87,21 @@ impl Runtime {
                 return Ok(None);
             }
         }
+        let unguarded_invalidate = matches!(
+            name,
+            "nvnMemoryPoolInvalidateMappedRange" | "nvnBufferInvalidateMappedRange"
+        ) && !self.native_gpu_guard_active();
+        if unguarded_invalidate {
+            // Without native access interception, later guest loads cannot
+            // request publication themselves. Keep their visibility boundary.
+            static FALLBACK: std::sync::Once = std::sync::Once::new();
+            FALLBACK.call_once(|| eprintln!("nvn: mapped invalidate retains renderer visibility barrier: native CPU access guarding unavailable"));
+        }
         let latest = self.latest_replay_epoch()?;
-        Ok((Self::needs_renderer_barrier(name)
-            && latest.0 > self.asynchronous.completed_replay_epoch)
-            .then_some(latest))
+        Ok(
+            ((Self::needs_renderer_barrier(name) || unguarded_invalidate)
+                && latest.0 > self.asynchronous.completed_replay_epoch)
+                .then_some(latest),
+        )
     }
 }

@@ -303,8 +303,10 @@ impl Runtime {
         self.asynchronous.frontier >= ticket
     }
 
-    /// Acquire for mapped Invalidate after renderer admission, not a memory
-    /// access reservation. Imported CPU copies must use a live CpuAccess token.
+    /// Acquire already published mapped bytes, not a memory access reservation.
+    /// Guarded native reads and imported CPU copies retain CpuAccess admission;
+    /// unguarded hosts retain renderer admission before this call. GPU release
+    /// words still follow the corresponding fault-checked canonical stores.
     pub(super) fn cpu_read_completed(&mut self, address: u64, size: u64) -> Result<(), Error> {
         address.checked_add(size).ok_or(Error::Argument)?;
         self.ensure_replay_healthy()?;
