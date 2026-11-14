@@ -5,6 +5,7 @@ use ash::vk;
 
 const PAGE_BYTES: u64 = 4 * 1024 * 1024;
 const ALIGNMENT: u64 = 256;
+const PREFIX_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(super) struct Page {
     pub buffer: Buffer,
@@ -30,6 +31,8 @@ impl GameRenderer {
         let offset = if let Some(offset) = available {
             offset
         } else {
+            self.submit_upload_prefix()?;
+            self.recording_command()?;
             // Earlier submissions can finish while this body is still being
             // recorded. Retire their pages before growing the mapped arena.
             self.poll_completed()?;
@@ -57,6 +60,35 @@ impl GameRenderer {
         page.buffer.upload(&self.logical.device, offset, bytes)?;
         page.used = offset.checked_add(size).ok_or(Error::Memory)?;
         Ok((page.buffer.buffer, offset))
+    }
+
+    fn submit_upload_prefix(&mut self) -> Result<(), Error> {
+        let Some(batch) = self.submissions.recording.as_ref() else {
+            return Ok(());
+        };
+        let bytes = batch
+            .upload_pages
+            .iter()
+            .map(|page| page.buffer.capacity)
+            .sum::<u64>();
+        if batch.operations == 0 || bytes < PREFIX_BYTES {
+            return Ok(());
+        }
+        // Every returned staging slice has already acquired its copy command
+        // before the next stage_upload call. Submit that useful prefix before
+        // allocating more immutable source bytes; later detiles/consumers keep
+        // their normal queue dependencies and resource ownership.
+        let submitted = self.flush_recorded()?.ok_or(Error::Phase)?;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static PREFIXES: AtomicU64 = AtomicU64::new(0);
+        let prefixes = PREFIXES.fetch_add(1, Ordering::Relaxed) + 1;
+        if prefixes.is_power_of_two() {
+            eprintln!(
+                "vk.upload_prefix prefixes={prefixes} staging_bytes={bytes} submitted={}; queue acceptance only, immutable pages recycle after physical completion",
+                submitted.submitted().value()
+            );
+        }
+        Ok(())
     }
 
     pub(super) fn seal_upload_pages(&mut self) {
