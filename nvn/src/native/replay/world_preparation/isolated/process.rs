@@ -4,7 +4,7 @@ use platform::memory::CompilationPermit;
 use std::{
     io::Read,
     os::unix::process::ExitStatusExt,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
@@ -14,13 +14,83 @@ struct Owned {
     reaped: bool,
 }
 
-impl Drop for Owned {
-    fn drop(&mut self) {
+impl Owned {
+    fn stop(&mut self) {
         if !self.reaped {
             let _ = platform::host::kill_compiler_group(self.child.id());
-            let _ = self.child.wait();
+            self.reaped = self.child.wait().is_ok();
         }
     }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn wait_reply(owned: &mut Owned, cancel: &AtomicBool) -> Result<(ExitStatus, String), String> {
+    let stdout = owned
+        .child
+        .stdout
+        .take()
+        .ok_or("native CPU job stdout missing")?;
+    std::thread::scope(|scope| {
+        let reader = std::thread::Builder::new()
+            .name("native-cold-reply".into())
+            .spawn_scoped(scope, move || {
+                let mut bytes = Vec::new();
+                stdout
+                    .take(65537)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| format!("read native CPU job reply: {e}"))?;
+                if bytes.len() > 65536 {
+                    return Err("native CPU job reply exceeds bound".to_owned());
+                }
+                String::from_utf8(bytes).map_err(|e| format!("native CPU job reply UTF-8: {e}"))
+            })
+            .map_err(|e| {
+                owned.stop();
+                format!("start native CPU job reply reader: {e}")
+            })?;
+        let mut reader = Some(reader);
+        let mut reply = None;
+        let status = loop {
+            if cancel.load(Ordering::Acquire) {
+                break Err("native CPU preparation cancelled".to_owned());
+            }
+            if reader.as_ref().is_some_and(|reader| reader.is_finished()) {
+                match reader.take().unwrap().join() {
+                    Ok(Ok(bytes)) => reply = Some(bytes),
+                    Ok(Err(error)) => break Err(error),
+                    Err(_) => break Err("native CPU job reply reader panicked".to_owned()),
+                }
+            }
+            match owned.child.try_wait() {
+                Ok(Some(status)) => {
+                    owned.reaped = true;
+                    break Ok(status);
+                }
+                Ok(None) => (),
+                Err(error) => break Err(format!("wait native CPU job: {error}")),
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        // A full stdout pipe must not prevent child exit. On cancellation or
+        // reader failure, stop/reap the entire owned group before joining the
+        // reader or releasing the compilation permit outside this function.
+        if status.is_err() {
+            owned.stop();
+        }
+        let reply = if let Some(reader) = reader {
+            reader
+                .join()
+                .map_err(|_| "native CPU job reply reader panicked".to_owned())?
+        } else {
+            reply.ok_or_else(|| "native CPU job reply missing".to_owned())
+        };
+        Ok((status?, reply?))
+    })
 }
 
 pub(super) fn run(
@@ -115,28 +185,7 @@ fn run_admitted(
             child,
             reaped: false,
         };
-        let status = loop {
-            if cancel.load(Ordering::Acquire) {
-                return Err("native CPU preparation cancelled".into());
-            }
-            if let Some(status) = owned.child.try_wait().map_err(|e| e.to_string())? {
-                owned.reaped = true;
-                break status;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        };
-        let mut reply = String::new();
-        owned
-            .child
-            .stdout
-            .take()
-            .ok_or("native CPU job stdout missing")?
-            .take(65537)
-            .read_to_string(&mut reply)
-            .map_err(|e| e.to_string())?;
-        if reply.len() > 65536 {
-            return Err("native CPU job reply exceeds bound".into());
-        }
+        let (status, reply) = wait_reply(&mut owned, cancel)?;
         let elapsed = started.elapsed().as_millis();
         eprintln!(
             "nvn: native CPU isolated end kind={kind} token={token} attempt={attempt} status={status} elapsed_ms={elapsed} credits={} address_limit={address_limit}",
