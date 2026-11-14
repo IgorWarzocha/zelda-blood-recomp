@@ -19,19 +19,19 @@ const DRAINING: u8 = 2;
 const CLOSED: u8 = 3;
 const FRAMES: u64 = 8;
 const CAP: Duration = Duration::from_secs(2);
-const RECORDS: usize = 131072;
+const RECORDS: usize = 262144;
 
 struct Control {
     first: Option<Instant>,
     window: u64,
     last_frame: u64,
     frames: u64,
-    sender: Option<mpsc::SyncSender<String>>,
 }
 struct Trace {
     path: PathBuf,
     state: AtomicU8,
     control: Mutex<Control>,
+    sender: OnceLock<mpsc::SyncSender<String>>,
     dropped: AtomicU64,
     pending_gpu: AtomicU64,
     ids: AtomicU64,
@@ -45,7 +45,8 @@ fn trace() -> Option<&'static Trace> {
         eprintln!("frame.causal armed path={path:?} after_first_present_s=10 frames={FRAMES} collection_cap_s=2; private opt-in timing capture, no added waits");
         Some(Trace {
             path: path.into(), state: AtomicU8::new(ARMED),
-            control: Mutex::new(Control { first: None, window: 0, last_frame: 0, frames: 0, sender: None }),
+            control: Mutex::new(Control { first: None, window: 0, last_frame: 0, frames: 0 }),
+            sender: OnceLock::new(),
             dropped: AtomicU64::new(0), pending_gpu: AtomicU64::new(0), ids: AtomicU64::new(1), records: AtomicU64::new(0),
         })
     }).as_ref()
@@ -101,12 +102,9 @@ fn send(trace: &Trace, kind: &str, detail: Arguments<'_>, tail: bool) {
         kind,
         detail
     );
-    let Ok(control) = trace.control.lock() else {
-        return;
-    };
-    if control
+    if trace
         .sender
-        .as_ref()
+        .get()
         .is_none_or(|sender| sender.try_send(line).is_err())
     {
         trace.dropped.fetch_add(1, Ordering::Relaxed);
@@ -223,7 +221,11 @@ pub fn presented(window: u64, frame: u64) {
     match trace.state.load(Ordering::Acquire) {
         ARMED if first.elapsed() >= Duration::from_secs(10) => {
             let (sender, receiver) = mpsc::sync_channel(RECORDS);
-            control.sender = Some(sender);
+            if trace.sender.set(sender).is_err() {
+                eprintln!("frame.causal FAILED capture activated twice");
+                trace.state.store(CLOSED, Ordering::Release);
+                return;
+            }
             control.window = window;
             control.last_frame = frame;
             trace.state.store(ACTIVE, Ordering::Release);

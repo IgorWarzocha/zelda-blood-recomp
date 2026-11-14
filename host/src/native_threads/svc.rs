@@ -64,18 +64,6 @@ impl Workers {
                 Ok((Some(step), None))
             })?;
             if let Some(step) = step {
-                if traced {
-                    platform::frame_trace::tail(
-                        "guest_svc_result",
-                        format_args!(
-                            "guest={} svc={imm} step={step:?} x0={} pc={} lr={}",
-                            thread.raw(),
-                            regs.x[0],
-                            regs.pc,
-                            regs.x[30]
-                        ),
-                    );
-                }
                 return Ok(step);
             }
             crate::quiet_yield::disarm();
