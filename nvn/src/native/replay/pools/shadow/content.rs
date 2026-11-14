@@ -24,7 +24,7 @@ impl Shadow {
     pub(super) fn note_source_change(&self) -> Result<(), Error> {
         use std::sync::atomic::Ordering::{AcqRel, Acquire};
         self.source_changes
-            .fetch_update(AcqRel, Acquire, |old| old.checked_add(1))
+            .try_update(AcqRel, Acquire, |old| old.checked_add(1))
             .map(|_| ())
             .map_err(|_| Error::Argument)
     }
