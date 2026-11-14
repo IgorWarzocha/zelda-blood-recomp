@@ -22,6 +22,7 @@ pub(super) enum Kind {
 pub(super) struct BufferPool {
     snapshot_arena: super::super::buffer::snapshot_arena::Arena,
     upload_arena: super::super::buffer::snapshot_arena::Arena,
+    readback_arena: super::super::buffer::snapshot_arena::Arena,
     bins: HashMap<(Kind, u64), VecDeque<(u64, Buffer)>>,
     idle_order: BTreeMap<u64, (Kind, u64)>,
     next_age: u64,
@@ -103,6 +104,7 @@ impl BufferPool {
         self.idle_order.clear();
         self.snapshot_arena.clear();
         self.upload_arena.clear();
+        self.readback_arena.clear();
     }
 }
 
@@ -206,7 +208,17 @@ impl GameRenderer {
                     props,
                     capacity,
                 )?,
-                Kind::Readback => Buffer::readback(device, props, capacity)?,
+                Kind::Readback => Buffer::readback_in(
+                    &mut self
+                        .lifetime
+                        .buffer_pool
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .readback_arena,
+                    device,
+                    props,
+                    capacity,
+                )?,
                 Kind::DescriptorHeap => {
                     if self.logical.native_graphics.is_none() {
                         return Err(Error::Unsupported);

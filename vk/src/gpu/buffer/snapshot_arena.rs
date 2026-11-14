@@ -1,4 +1,4 @@
-//! Mapped snapshot/upload slabs; disjoint leases keep VkBuffer coordinates local.
+//! Mapped slabs; disjoint leases keep VkBuffer coordinates local.
 use super::{accounting, memory};
 use crate::Error;
 use ash::vk;
@@ -10,9 +10,10 @@ use std::{
 pub(in crate::gpu) const MAX_SLICE: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(in crate::gpu) enum Kind {
     Snapshot,
     Upload,
+    Readback,
 }
 
 impl Kind {
@@ -20,13 +21,15 @@ impl Kind {
         match self {
             Self::Snapshot => 16 * 1024 * 1024,
             Self::Upload => 64 * 1024 * 1024,
+            Self::Readback => 4 * 1024 * 1024,
         }
     }
 
-    fn role(self) -> accounting::Role {
+    pub(in crate::gpu) fn role(self) -> accounting::Role {
         match self {
             Self::Snapshot => accounting::Role::Snapshot,
             Self::Upload => accounting::Role::Upload,
+            Self::Readback => accounting::Role::Readback,
         }
     }
 
@@ -34,6 +37,7 @@ impl Kind {
         match self {
             Self::Snapshot => "snapshot",
             Self::Upload => "upload",
+            Self::Readback => "readback",
         }
     }
 }
@@ -71,41 +75,6 @@ impl Arena {
         requirements: vk::MemoryRequirements,
         addressable: bool,
         dedicated_buffer: Option<vk::Buffer>,
-    ) -> Result<Lease, Error> {
-        self.allocate_kind(
-            device,
-            props,
-            requirements,
-            addressable,
-            dedicated_buffer,
-            Kind::Snapshot,
-        )
-    }
-
-    pub(in crate::gpu) fn allocate_upload(
-        &mut self,
-        device: &ash::Device,
-        props: &vk::PhysicalDeviceMemoryProperties,
-        requirements: vk::MemoryRequirements,
-        dedicated_buffer: Option<vk::Buffer>,
-    ) -> Result<Lease, Error> {
-        self.allocate_kind(
-            device,
-            props,
-            requirements,
-            false,
-            dedicated_buffer,
-            Kind::Upload,
-        )
-    }
-
-    fn allocate_kind(
-        &mut self,
-        device: &ash::Device,
-        props: &vk::PhysicalDeviceMemoryProperties,
-        requirements: vk::MemoryRequirements,
-        addressable: bool,
-        dedicated_buffer: Option<vk::Buffer>,
         kind: Kind,
     ) -> Result<Lease, Error> {
         if !requirements.alignment.is_power_of_two() || requirements.size == 0 {
@@ -114,7 +83,12 @@ impl Arena {
         let flags = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
         let flags = match kind {
             Kind::Snapshot => flags | vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            Kind::Upload => flags,
+            Kind::Upload | Kind::Readback => flags,
+        };
+        let preferred = if kind == Kind::Readback {
+            vk::MemoryPropertyFlags::HOST_CACHED
+        } else {
+            vk::MemoryPropertyFlags::empty()
         };
         let compatible = |i: u32| {
             requirements.memory_type_bits & (1 << i) != 0
@@ -128,6 +102,13 @@ impl Arena {
                     && !props.memory_types[i as usize]
                         .property_flags
                         .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+            })
+        } else if kind == Kind::Readback {
+            (0..props.memory_type_count.min(32)).find(|&i| {
+                compatible(i)
+                    && props.memory_types[i as usize]
+                        .property_flags
+                        .contains(preferred)
             })
         } else {
             None
@@ -170,7 +151,7 @@ impl Arena {
                     ..requirements
                 },
                 flags,
-                vk::MemoryPropertyFlags::empty(),
+                preferred,
                 "buffer",
                 addressable,
                 dedicated_buffer,
