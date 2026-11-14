@@ -33,7 +33,12 @@ impl Reads {
             .values_mut()
             .flat_map(|reads| reads.values_mut())
         {
-            if let Some(recorded) = read.recorded.take() {
+            if read.recorded.as_ref().is_some_and(|recorded| {
+                batch.is_some_and(|batch| {
+                    batch.command_buffers().0 == recorded.recorded().command_buffer()
+                })
+            }) {
+                let recorded = read.recorded.take().ok_or(Error::Argument)?;
                 read.submitted = Some(
                     batch
                         .ok_or(Error::Argument)?

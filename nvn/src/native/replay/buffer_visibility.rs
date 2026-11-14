@@ -29,7 +29,7 @@ impl Executor {
         Vec<super::pools::BufferWriteback>,
         Vec<super::textures::ImageWriteback>,
         Vec<super::storage_fault::Submitted>,
-        Option<super::counter::Submitted>,
+        Vec<super::counter::Submitted>,
         Vec<crate::record::SignalEvent>,
         bool,
     ) {
@@ -40,7 +40,7 @@ impl Executor {
             writes,
             std::mem::take(&mut self.image_writebacks),
             std::mem::take(&mut self.storage_faults),
-            self.submitted_counters.take(),
+            std::mem::take(&mut self.submitted_counters),
             std::mem::take(&mut self.release_events),
             std::mem::take(&mut self.canonical_release_pending),
         )
@@ -48,36 +48,15 @@ impl Executor {
 
     /// All driver submission/binding happens in the owned loan, never State.
     pub(in crate::native) fn finish_replay_recording(&mut self) -> Result<(), Error> {
-        self.gpu.flush_recorded().map_err(Error::Renderer)?;
-        self.native_pointer_reads.bind(self.gpu.submitted_batch())?;
-        if let Some(batch) = self.gpu.submitted_batch() {
-            super::textures::traffic::submitted(batch);
-            self.bridge_scratch.bind(batch)?;
-        }
-        if let Some(recorded) = self.gpu.take_recorded_counters() {
-            let batch = self.gpu.submitted_batch().ok_or(Error::Argument)?;
-            self.submitted_counters = Some(super::counter::Submitted {
-                queries: batch.bind_counters(recorded).map_err(Error::Renderer)?,
-                reports: std::mem::take(&mut self.counter_reports),
-            });
-        } else if !self.counter_reports.is_empty() {
-            return Err(Error::Argument);
-        }
-        if !self.recorded_buffer_writebacks.is_empty()
-            || !self.recorded_image_writebacks.is_empty()
-            || !self.recorded_storage_faults.is_empty()
-        {
-            let batch = self.gpu.submitted_batch().ok_or(Error::Argument)?;
-            for recorded in std::mem::take(&mut self.recorded_buffer_writebacks) {
-                self.buffer_writebacks.push(recorded.bind(batch)?);
-            }
-            for recorded in std::mem::take(&mut self.recorded_image_writebacks) {
-                self.image_writebacks.push(recorded.bind(batch)?);
-            }
-            for recorded in std::mem::take(&mut self.recorded_storage_faults) {
-                self.storage_faults.push(recorded.bind(batch)?);
-            }
-        }
+        let staged = self.detach_recording(false)?;
+        self.flush_staged_replays()?;
+        let parts = staged.bind(self)?;
+        self.buffer_writebacks = parts.writes;
+        self.image_writebacks = parts.images;
+        self.storage_faults = parts.faults;
+        self.submitted_counters = parts.counters;
+        self.release_events = parts.events;
+        self.canonical_release_pending = parts.canonical;
         Ok(())
     }
 

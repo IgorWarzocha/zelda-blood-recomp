@@ -247,7 +247,7 @@ impl Executor {
             pending: HashMap::new(),
             copy_strides: [0; 2],
             counter_reports: Default::default(),
-            submitted_counters: None,
+            submitted_counters: Vec::new(),
             release_events: Vec::new(),
             release_epoch: None,
             recording_mode: 0,

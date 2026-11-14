@@ -53,7 +53,10 @@ impl Scratch {
         batch: vk::SubmittedBatch,
     ) -> Result<(), Error> {
         for lease in &mut self.leases {
-            if lease.submitted.is_none() && !lease.retired.load(Ordering::Acquire) {
+            if lease.submitted.is_none()
+                && !lease.retired.load(Ordering::Acquire)
+                && batch.command_buffers().0 == lease.recorded.command_buffer()
+            {
                 if !batch.covers(lease.recorded) {
                     return Err(Error::Argument);
                 }
