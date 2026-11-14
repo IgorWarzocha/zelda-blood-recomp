@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, TryLockError, Weak};
 
-use kernel::{EventId, Handle, HandleObject, Kernel};
+use kernel::{EventId, Handle, HandleObject, Kernel, ThreadId};
 
 use super::{Workers, fault};
 use crate::fault::BootFault;
@@ -59,6 +59,7 @@ impl Workers {
     pub(crate) fn with_kernel<R>(
         &self,
         shared: &Arc<Mutex<Kernel>>,
+        caller: ThreadId,
         body: impl FnOnce(&mut Kernel) -> Result<R, BootFault>,
     ) -> Result<R, BootFault> {
         let bound = self.kernel.get_or_init(|| shared.clone());
@@ -74,6 +75,16 @@ impl Workers {
         } else {
             body(&mut kernel)
         };
+        // This OS continuation is executing the body, not asleep on its Wake.
+        // Its own scheduler result is already observed by that protocol. Keep
+        // later event-drain wakes: those producers run AFTER the observation.
+        let mut wakes = if kernel_poisoned {
+            Vec::new()
+        } else {
+            let mut wakes = kernel.take_native_wakes();
+            wakes.retain(|id| *id != caller);
+            wakes
+        };
         let (mut pending, poisoned) = match self.events.lock() {
             Ok(pending) => (pending, false),
             Err(error) => (error.into_inner(), true),
@@ -85,13 +96,15 @@ impl Workers {
         } else {
             drain(&mut pending, &mut kernel)
         };
-        let (wakes, exited) = if kernel_poisoned {
-            (Vec::new(), false)
+        let exited = if kernel_poisoned {
+            false
         } else {
-            (
-                kernel.take_native_wakes(),
-                kernel.process_exit_code().is_some(),
-            )
+            for id in kernel.take_native_wakes() {
+                if !wakes.contains(&id) {
+                    wakes.push(id);
+                }
+            }
+            kernel.process_exit_code().is_some()
         };
         drop(kernel);
         drop(pending);

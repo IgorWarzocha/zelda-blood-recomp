@@ -102,8 +102,9 @@ pub(crate) fn fork(thread: ThreadId) -> Boot {
 pub(crate) fn with_kernel<R>(
     body: impl FnOnce(&mut Kernel) -> Result<R, BootFault>,
 ) -> Result<R, BootFault> {
-    let (kernel, workers) = with_rest(|rest| (rest.kernel.clone(), rest.workers.clone()));
-    workers.with_kernel(&kernel, body)
+    let (kernel, workers, caller) =
+        with_rest(|rest| (rest.kernel.clone(), rest.workers.clone(), rest.thread));
+    workers.with_kernel(&kernel, caller, body)
 }
 
 pub(crate) fn with_files<R>(
