@@ -1,16 +1,17 @@
 //! Independent preparation units. Driver submissions grow while sources arrive.
 use std::time::Instant;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(in crate::native::replay) struct SourceProgress {
     pub examined: usize,
     pub total: usize,
     pub typed_done: usize,
     pub typed_total: usize,
     pub active: usize,
+    pub jobs: Option<std::sync::Arc<super::jobs::Jobs>>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(in crate::native::replay) struct HybridProgress {
     pub local: SourceProgress,
     pub remote_done: usize,
@@ -39,6 +40,8 @@ pub(super) struct Model {
     pub remote: Option<RemoteProgress>,
     pub cpu_limit: Option<u8>,
     pub driver: Option<DriverProgress>,
+    pub graphics: Option<std::sync::Arc<super::jobs::Jobs>>,
+    pub driver_jobs: Option<vk::NativePreparationProgress>,
     pub startup: (&'static str, usize, usize),
     pub ready: bool,
     pub capture_only: bool,
@@ -54,6 +57,8 @@ impl Model {
             remote: None,
             cpu_limit: None,
             driver: None,
+            graphics: None,
+            driver_jobs: None,
             startup: ("OPENING ARCHIVE", 0, 0),
             ready: false,
             capture_only,
@@ -61,10 +66,16 @@ impl Model {
     }
 
     pub fn source_progress(&mut self, next: SourceProgress) {
+        self.startup = (
+            "CPU ARTIFACT / DRIVER PREPARATION",
+            next.examined + next.typed_done,
+            next.total + next.typed_total,
+        );
         self.sources = Some(next);
     }
 
     pub fn hybrid_progress(&mut self, next: HybridProgress) {
+        self.startup = ("SHARED CPU / LOCAL GRAPHICS / DRIVER", 0, 0);
         self.hybrid = Some(next);
     }
 

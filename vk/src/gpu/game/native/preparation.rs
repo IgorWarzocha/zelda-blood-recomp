@@ -1,6 +1,8 @@
 //! Owned streaming driver work. Only the renderer owner installs ready programs.
 mod compilation;
+mod progress;
 mod queue;
+pub use progress::NativePreparationProgress;
 
 use super::{GameRenderer, NativePipelineOptions, compute::create_program, graphics};
 use crate::{
@@ -31,7 +33,8 @@ pub trait NativeComputeJob: Send + 'static {
     fn spirv_words(&self) -> usize {
         self.spirv().len()
     }
-    /// A wake-up for an enqueued host result, never installation or GPU progress.
+    /// Wake for an enqueued result or sticky terminal queue failure. The owner
+    /// must poll the actual result/error; this is never installation or GPU progress.
     fn completion_signal(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
         None
     }
@@ -143,13 +146,14 @@ impl GameRenderer {
             let result = std::thread::Builder::new().name(format!("vk-stream-{worker}"))
                 .spawn(move || {
                     while let Some(work) = queue.pop() {
+                        let mut progress = queue.progress.begin();
                         let start_ms = started.elapsed().as_millis();
-                        let completion_signal = work.job.completion_signal();
                         let item = Instant::now();
                         let logical = &lifetime.logical;
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            compilation::run(logical, &work.job, queue.cancellation(), &graphics_compile)
+                            compilation::run(logical, &work.job, queue.cancellation(), &mut progress, &graphics_compile)
                         })).unwrap_or(Err(Error::CompilerPanic));
+                        progress.finish(result.is_ok(), queue.cancellation().load(std::sync::atomic::Ordering::Acquire));
                         if let Err(error) = &result {
                             if !work.job.options().cache_only || !error.optional_pipeline_rejection() { queue.fail(*error); }
                         }
@@ -162,9 +166,7 @@ impl GameRenderer {
                             if let Ok(program) = unsent.0.1 { program.destroy(&logical.device); }
                             break;
                         }
-                        if let Some(signal) = completion_signal {
-                            signal.store(true, std::sync::atomic::Ordering::Release);
-                        }
+                        queue.returned(work.id);
                     }
                 });
             match result {
@@ -182,6 +184,10 @@ impl GameRenderer {
 }
 
 impl<J: NativeComputeJob> NativeComputePreparationSession<J> {
+    pub fn progress(&self) -> NativePreparationProgress {
+        self.queue.progress.snapshot()
+    }
+
     pub fn try_reserve(&mut self) -> Result<Option<NativePreparationPermit<J>>, Error> {
         if let Some(error) = self.failure {
             return Err(error);
@@ -247,6 +253,9 @@ impl<J: NativeComputeJob> NativeComputePreparationSession<J> {
     }
 
     fn check_owner(&self, owner: &GameRenderer) -> Result<(), Error> {
+        if let Some(error) = self.queue.terminal_error() {
+            return Err(error);
+        }
         if let Some(error) = self.failure {
             return Err(error);
         }

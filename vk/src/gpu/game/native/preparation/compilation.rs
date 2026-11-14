@@ -6,6 +6,7 @@ pub(super) fn run<J: NativeComputeJob>(
     logical: &crate::gpu::logical::Logical,
     job: &J,
     cancel: &AtomicBool,
+    progress: &mut super::progress::Attempt<'_>,
     graphics_compile: &impl Fn(
         &graphics::GraphicsPipelinePreparation,
         NativePipelineOptions,
@@ -19,6 +20,7 @@ pub(super) fn run<J: NativeComputeJob>(
             eprintln!("vk: native compilation memory admission failed: {error}");
             Error::Memory
         })?;
+    progress.admitted();
     if let Some(recipe) = job.graphics() {
         return graphics_compile(recipe, job.options()).map(Compiled::Graphics);
     }

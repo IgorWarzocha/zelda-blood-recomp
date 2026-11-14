@@ -95,6 +95,7 @@ pub(super) fn admit(
             (index, Some(source), Kind::Unavailable)
         }
         sources::Event::Progress(progress) => {
+            work.local_jobs = progress.jobs;
             if node != Node::Local {
                 return Err(failure("unexpected server progress event"));
             }

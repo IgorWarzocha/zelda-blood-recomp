@@ -31,9 +31,9 @@ pub use game::{
     ComputeBindingKind, ComputeCaps, CounterClock, CounterCommand, CounterResult, GameRenderer,
     MAX_PRESENTS_IN_FLIGHT, NATIVE_ROOT_BYTES, NativeBufferUse, NativeCapabilities,
     NativeComputeJob, NativeComputePreparation, NativeComputePreparationSession,
-    NativePipelineOptions, NativePreparationPermit, NativeRoots, NativeStageSpecialization,
-    PresentOutcome, PresentOverlay, PresentTimings, PresentUnavailable, Recorded,
-    RecordedBufferReadback, RecordedCounters, SealedBatch, Submitted, SubmittedBatch,
+    NativePipelineOptions, NativePreparationPermit, NativePreparationProgress, NativeRoots,
+    NativeStageSpecialization, PresentOutcome, PresentOverlay, PresentTimings, PresentUnavailable,
+    Recorded, RecordedBufferReadback, RecordedCounters, SealedBatch, Submitted, SubmittedBatch,
     SubmittedCounters, anchor_gpu_operation_profile,
 };
 pub(crate) use session::Session;

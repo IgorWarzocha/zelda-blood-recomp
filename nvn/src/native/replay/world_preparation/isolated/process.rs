@@ -148,7 +148,9 @@ fn run_admitted(
         .join("native-job-receipts")
         .join(n::compiler_identity())
         .join(format!("{}.outcome", hex(&n::preparation_digest(&key))));
+    use crate::native::replay::preparation::jobs::{self, Stage};
     for attempt in 0..2 {
+        jobs::stage(Stage::CreditWait);
         let requested = estimate.saturating_mul(if attempt == 0 { 1 } else { 4 });
         let permit = if live {
             CompilationPermit::try_acquire_isolated(requested, cancel)
@@ -156,6 +158,7 @@ fn run_admitted(
             CompilationPermit::acquire_isolated(requested, false, cancel)
         }
         .map_err(|e| e.to_string())?;
+        jobs::admitted();
         // Keep supervisor reply space outside the worker tree. The worker
         // splits its remaining ceiling with each optimizer before spawning it.
         let supervisor = (permit.bytes() / 8).min(256u64 << 20);
@@ -185,7 +188,9 @@ fn run_admitted(
             child,
             reaped: false,
         };
+        jobs::stage(Stage::Running);
         let (status, reply) = wait_reply(&mut owned, cancel)?;
+        jobs::stage(Stage::Validating);
         let elapsed = started.elapsed().as_millis();
         eprintln!(
             "nvn: native CPU isolated end kind={kind} token={token} attempt={attempt} status={status} elapsed_ms={elapsed} credits={} address_limit={address_limit}",

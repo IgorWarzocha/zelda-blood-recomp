@@ -101,10 +101,14 @@ pub(super) struct Session {
     accepted: usize,
     receiving_sources: bool,
     backpressured: bool,
+    dependency: std::sync::Arc<preparation::jobs::Jobs>,
 }
 
 impl Session {
-    pub(super) fn begin(executor: &mut Executor) -> Result<Self, Error> {
+    pub(super) fn begin(
+        executor: &mut Executor,
+        dependency: std::sync::Arc<preparation::jobs::Jobs>,
+    ) -> Result<Self, Error> {
         let options = native_shader::pipeline::compute_options(executor.gpu.native_capabilities());
         Ok(Self {
             driver: executor
@@ -116,6 +120,7 @@ impl Session {
             accepted: 0,
             receiving_sources: true,
             backpressured: false,
+            dependency,
         })
     }
 
@@ -184,7 +189,11 @@ impl Session {
     }
 
     fn display(&self, executor: &mut Executor) -> Result<(), Error> {
+        if let Some(cause) = self.dependency.failure() {
+            return Err(Error::Unsupported(cause));
+        }
         if let Some(screen) = executor.preparation.as_mut() {
+            screen.set_driver_jobs(self.driver.progress());
             screen.driver_progress(
                 &mut executor.gpu,
                 self.receipts.compiled,

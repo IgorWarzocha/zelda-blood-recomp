@@ -16,6 +16,7 @@ impl Session {
         root: &Path,
         digests: &[[u8; 32]],
         recipes: &[native_shader::recipes::Recipe],
+        dependency: std::sync::Arc<preparation::jobs::Jobs>,
     ) -> Result<(), Error> {
         let work_id = work_identity(root, digests, recipes)?;
         self.check_work(
@@ -61,7 +62,7 @@ impl Session {
                 );
                 let _ = tx.send(Local::Finished(result));
             });
-            let result = self.run(executor, root, &work_id, &mut work, &rx);
+            let result = self.run(executor, root, &work_id, &mut work, &rx, dependency);
             // A failed owner must unblock every sender before joining. The normal
             // source consumer then cancels, drains and joins its supervised jobs.
             cancel.store(true, Ordering::Release);
@@ -93,10 +94,11 @@ impl Session {
         work_id: &str,
         work: &mut Work<'_>,
         local: &Receiver<Local>,
+        dependency: std::sync::Arc<preparation::jobs::Jobs>,
     ) -> Result<usize, Error> {
         let target = CpuPreparationTarget::from(executor.gpu.native_capabilities());
         let mut compiler = executor.native_compiler.fork_worker();
-        let mut driver = install::Session::begin(executor)?;
+        let mut driver = install::Session::begin(executor, dependency)?;
         let (mut local_finished, mut remote_finished) = (false, false);
         self.acknowledge(0)?;
         while !local_finished || !remote_finished {

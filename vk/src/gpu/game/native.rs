@@ -8,7 +8,10 @@ mod compute;
 mod mesh_arguments;
 mod preparation;
 mod specialization;
-pub use preparation::{NativeComputeJob, NativeComputePreparationSession, NativePreparationPermit};
+pub use preparation::{
+    NativeComputeJob, NativeComputePreparationSession, NativePreparationPermit,
+    NativePreparationProgress,
+};
 pub use specialization::NativeStageSpecialization;
 pub(in crate::gpu::game) use specialization::StageSpecialization;
 

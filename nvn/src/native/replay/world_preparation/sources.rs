@@ -90,6 +90,7 @@ pub(super) fn compile_filtered(
     if workers == 0 {
         return Ok(sources);
     }
+    let lifecycle = super::super::preparation::jobs::Jobs::new(assigned.len());
     let next = AtomicUsize::new(0);
     let active = AtomicUsize::new(0);
     let cancel = AtomicBool::new(false);
@@ -105,6 +106,7 @@ pub(super) fn compile_filtered(
         typed_done: 0,
         typed_total,
         active: 0,
+        jobs: Some(lifecycle.clone()),
     }))?;
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
@@ -114,6 +116,7 @@ pub(super) fn compile_filtered(
             let cancel = &cancel;
             let active = &active;
             let mut compiler = template.fork_worker();
+            let lifecycle = lifecycle.clone();
             handles.push(scope.spawn(move || {
                 let mut jobs = 0;
                 let mut emitted = 0;
@@ -125,12 +128,12 @@ pub(super) fn compile_filtered(
                     let (digest, result) = if let Some(recipe) = recipes.get(index) {
                         let begin = Instant::now();
                         eprintln!("nvn: known native compute begin worker={worker} recipe={index} source={:02x?}", recipe.identity);
-                        let result = isolated::recipe(root, index, recipe, target, fault_source, &mut compiler, cancel).map(Outcome::Compute);
+                        let result = super::super::preparation::jobs::supervise(&lifecycle, cancel, || isolated::recipe(root, index, recipe, target, fault_source, &mut compiler, cancel)).map(Outcome::Compute);
                         eprintln!("nvn: known native compute end worker={worker} recipe={index} source={:02x?} success={} elapsed_ms={}", recipe.identity, result.is_ok(), begin.elapsed().as_millis());
                         (recipe.identity, result)
                     } else {
                         let digest = digests[index - recipes.len()];
-                        (digest, isolated::original(root, &digest, target, &mut compiler, cancel))
+                        (digest, super::super::preparation::jobs::supervise(&lifecycle, cancel, || isolated::original(root, &digest, target, &mut compiler, cancel)))
                     };
                     active.fetch_sub(1, Ordering::AcqRel);
                     jobs += 1;
@@ -178,12 +181,12 @@ pub(super) fn compile_filtered(
                             }
                             consume(Event::Unavailable { index, source: digest, detail: error })
                         }
-                        Err(error) => Err(Error::Unsupported(error)),
+                        Err(error) => Err(Error::Unsupported(lifecycle.failure().unwrap_or(error))),
                     }.and_then(|()| {
                         if known || ready % 128 == 0 || ready == source_total {
                             consume(Event::Progress(super::super::preparation::SourceProgress {
                                 examined: ready, total: source_total, typed_done: known_ready,
-                                typed_total, active: active.load(Ordering::Acquire),
+                                typed_total, active: active.load(Ordering::Acquire), jobs: Some(lifecycle.clone()),
                             }))
                         } else { Ok(()) }
                     })
@@ -195,6 +198,7 @@ pub(super) fn compile_filtered(
                         typed_done: known_ready,
                         typed_total,
                         active: active.load(Ordering::Acquire),
+                        jobs: Some(lifecycle.clone()),
                     }))
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -225,6 +229,7 @@ pub(super) fn compile_filtered(
                 Err(_) => (),
             }
         }
+        lifecycle.cancel_queued();
         if let Some(error) = failure {
             return Err(error);
         }

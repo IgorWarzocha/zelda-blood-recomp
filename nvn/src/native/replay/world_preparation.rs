@@ -1,5 +1,5 @@
 //! Prepare original archive sources without a mandatory Maxwell round trip.
-use super::{Error, Executor, native_shader};
+use super::{Error, Executor, native_shader, preparation};
 use shader::native as n;
 use std::{collections::HashSet, path::Path};
 
@@ -62,7 +62,7 @@ impl Executor {
         remote: Option<remote::Session>,
     ) -> Result<(), Error> {
         let graphics = graphics::Session::begin(self, root)?;
-        self.prepare_native_compute_inputs(root, digests, remote)?;
+        self.prepare_native_compute_inputs(root, digests, remote, graphics.progress())?;
         graphics.finish(self)
     }
 
@@ -71,15 +71,16 @@ impl Executor {
         root: &Path,
         digests: &[[u8; 32]],
         remote: Option<remote::Session>,
+        dependency: std::sync::Arc<preparation::jobs::Jobs>,
     ) -> Result<(), Error> {
         let recipes = self.native_compute_recipes.take_pending();
         if let Some(remote) = remote {
-            return remote.consume(self, root, digests, &recipes);
+            return remote.consume(self, root, digests, &recipes, dependency);
         }
         let target = CpuPreparationTarget::from(self.gpu.native_capabilities());
         let compiler = self.native_compiler.fork_worker();
         let fault_source = self.native_fault_source;
-        let mut driver = install::Session::begin(self)?;
+        let mut driver = install::Session::begin(self, dependency)?;
         let sources = sources::compile(
             root,
             digests,

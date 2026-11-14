@@ -12,10 +12,14 @@ pub(super) struct Session {
     cancel: Arc<AtomicBool>,
     ready: Arc<AtomicUsize>,
     total: usize,
+    jobs: Arc<preparation::jobs::Jobs>,
     handle: Option<JoinHandle<Result<Vec<n::Compiler>, String>>>,
 }
 
 impl Session {
+    pub(super) fn progress(&self) -> Arc<preparation::jobs::Jobs> {
+        self.jobs.clone()
+    }
     pub(super) fn begin(owner: &mut Executor, root: &Path) -> Result<Self, Error> {
         owner
             .native_compiler
@@ -23,6 +27,11 @@ impl Session {
             .map_err(|error| Error::Unsupported(error.to_string()))?;
         let requests = n::GraphicsRequest::inventory(root).map_err(Error::Unsupported)?;
         let total = requests.len();
+        let jobs = preparation::jobs::Jobs::new(total);
+        if let Some(screen) = owner.preparation.as_mut() {
+            screen.set_graphics_jobs(jobs.clone());
+        }
+        let worker_jobs = jobs.clone();
         let caps = owner.gpu.native_capabilities();
         let target = CpuPreparationTarget::from(caps);
         let compiler = owner.native_compiler.fork_worker();
@@ -51,13 +60,14 @@ impl Session {
                     let root = &root;
                     let tx = tx.clone();
                     let mut compiler = compiler.fork_worker();
+                    let jobs = worker_jobs.clone();
                     handles.push(scope.spawn(move || {
                         while !cancel.load(Ordering::Acquire) {
                             let index = next.fetch_add(1, Ordering::Relaxed);
                             let Some(&key) = requests.get(index) else {
                                 break;
                             };
-                            let result = (|| {
+                            let result = preparation::jobs::supervise(&jobs, cancel, || {
                                 let request = n::GraphicsRequest::load(root, key)?;
                                 let source = request.load_source(root)?;
                                 let stage = source.info().map_err(|e| e.to_string())?.stage;
@@ -82,7 +92,7 @@ impl Session {
                                     &mut compiler,
                                     cancel,
                                 )
-                            })();
+                            });
                             if tx.send(result).is_err() {
                                 break;
                             }
@@ -103,7 +113,7 @@ impl Session {
                         }
                         Err(error) => {
                             if failure.is_none() {
-                                failure = Some(error);
+                                failure = Some(worker_jobs.failure().unwrap_or(error));
                             }
                             cancel.store(true, Ordering::Release);
                         }
@@ -119,6 +129,7 @@ impl Session {
                         Err(_) => (),
                     }
                 }
+                worker_jobs.cancel_queued();
                 if let Some(error) = failure {
                     return Err(error);
                 }
@@ -138,6 +149,7 @@ impl Session {
             cancel,
             ready,
             total,
+            jobs,
             handle: Some(handle),
         })
     }
@@ -173,6 +185,7 @@ impl Drop for Session {
         self.cancel.store(true, Ordering::Release);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
+            self.jobs.cancel_queued();
         }
     }
 }

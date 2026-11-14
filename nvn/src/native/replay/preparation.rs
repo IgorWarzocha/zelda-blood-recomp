@@ -4,13 +4,14 @@ use super::{Error, Executor};
 use vk::graphics::{self as g, api as v};
 
 mod font;
+pub(super) mod jobs;
 mod model;
 mod render;
 mod transport;
 pub(super) use model::{HybridProgress, RemoteProgress, SourceProgress};
 
-const WIDTH: u32 = 960;
-const HEIGHT: u32 = 540;
+const WIDTH: u32 = 1200;
+const HEIGHT: u32 = 760;
 // Executor's guest resource allocator starts at one. Zero is reserved for this
 // short-lived host image and is destroyed before interactive replay begins.
 const IMAGE: u64 = 0;
@@ -25,6 +26,12 @@ pub(super) struct Screen {
 }
 
 impl Screen {
+    pub(super) fn set_graphics_jobs(&mut self, jobs: std::sync::Arc<jobs::Jobs>) {
+        self.model.graphics = Some(jobs);
+    }
+    pub(super) fn set_driver_jobs(&mut self, jobs: vk::NativePreparationProgress) {
+        self.model.driver_jobs = Some(jobs);
+    }
     pub(super) fn new(window: Window, capture_only: bool) -> Result<Self, Error> {
         let mut model = model::Model::new(capture_only);
         model.cpu_limit = transport::configured_percent("ZELDA_NATIVE_PREP_CPU_LIMIT", 1)?;
@@ -71,6 +78,21 @@ impl Screen {
     }
 
     fn draw(&mut self, gpu: &mut vk::GameRenderer) -> Result<(), Error> {
+        if let Some(cause) = self.model.graphics.as_ref().and_then(|jobs| jobs.failure()) {
+            return Err(Error::Unsupported(cause));
+        }
+        let compute = self
+            .model
+            .hybrid
+            .as_ref()
+            .map(|h| &h.local)
+            .or(self.model.sources.as_ref());
+        if let Some(cause) = compute
+            .and_then(|s| s.jobs.as_ref())
+            .and_then(|jobs| jobs.failure())
+        {
+            return Err(Error::Unsupported(cause));
+        }
         // The SDL owner keeps processing input while a native compile blocks.
         // Check close/resize at every source or native-pipeline boundary.
         let Some([width, height]) = (self.window)()? else {

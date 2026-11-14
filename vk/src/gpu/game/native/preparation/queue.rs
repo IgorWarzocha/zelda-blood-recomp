@@ -18,10 +18,12 @@ struct State<J> {
     cancelled: bool,
     failure: Option<crate::Error>,
     reserved: usize,
+    signals: std::collections::HashMap<u64, Arc<AtomicBool>>,
 }
 
 pub(super) struct Queue<J> {
     state: Mutex<State<J>>,
+    pub(super) progress: super::progress::Progress,
     changed: Condvar,
     capacity: usize,
     cancellation: AtomicBool,
@@ -32,7 +34,7 @@ pub(super) struct Permit<J> {
     active: bool,
 }
 
-impl<J> Permit<J> {
+impl<J: NativeComputeJob> Permit<J> {
     pub(super) fn belongs_to(&self, queue: &Arc<Queue<J>>) -> bool {
         Arc::ptr_eq(&self.queue, queue)
     }
@@ -46,6 +48,10 @@ impl<J> Permit<J> {
         if state.closed || state.cancelled {
             return Err(crate::Error::Phase);
         }
+        if let Some(signal) = work.job.completion_signal() {
+            state.signals.insert(work.id, signal);
+        }
+        self.queue.progress.enqueue();
         state.pending.push(work);
         self.queue.changed.notify_one();
         Ok(())
@@ -73,9 +79,11 @@ impl<J: NativeComputeJob> Queue<J> {
                 cancelled: false,
                 failure: None,
                 reserved: 0,
+                signals: Default::default(),
             }),
             changed: Condvar::new(),
             capacity,
+            progress: Default::default(),
             cancellation: AtomicBool::new(false),
         }
     }
@@ -91,6 +99,10 @@ impl<J: NativeComputeJob> Queue<J> {
         if state.pending.len() + state.reserved == self.capacity {
             return Ok(Some(work.job));
         }
+        if let Some(signal) = work.job.completion_signal() {
+            state.signals.insert(work.id, signal);
+        }
+        self.progress.enqueue();
         state.pending.push(work);
         self.changed.notify_one();
         Ok(None)
@@ -148,6 +160,11 @@ impl<J: NativeComputeJob> Queue<J> {
         self.cancellation.store(true, Ordering::Release);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.cancelled = true;
+        for signal in state.signals.values() {
+            signal.store(true, Ordering::Release);
+        }
+        state.signals.clear();
+        self.progress.cancel(state.pending.len());
         state.pending.clear();
         self.changed.notify_all();
     }
@@ -157,8 +174,31 @@ impl<J: NativeComputeJob> Queue<J> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.failure.get_or_insert(error);
         state.cancelled = true;
+        for signal in state.signals.values() {
+            signal.store(true, Ordering::Release);
+        }
+        state.signals.clear();
+        self.progress.cancel(state.pending.len());
         state.pending.clear();
         self.changed.notify_all();
+    }
+
+    pub(super) fn terminal_error(&self) -> Option<crate::Error> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .failure
+            .or_else(|| state.cancelled.then_some(crate::Error::ShutDown))
+    }
+    pub(super) fn returned(&self, id: u64) {
+        if let Some(signal) = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .signals
+            .remove(&id)
+        {
+            signal.store(true, Ordering::Release);
+        }
     }
 
     pub(super) fn cancellation(&self) -> &AtomicBool {
