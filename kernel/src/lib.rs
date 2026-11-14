@@ -29,11 +29,13 @@ mod object_id;
 mod phase;
 mod preempt;
 mod priorities;
+mod progress;
 mod query;
 mod spawn;
 mod step;
 pub mod svc;
 mod svc_owner;
+mod sync_queue;
 mod syncwait;
 pub mod thread;
 mod thread_svc;
@@ -77,10 +79,14 @@ pub struct Kernel {
     pub(crate) native_wakes: Vec<ThreadId>,
     pub(crate) timers: timers::Timers,
     pub(crate) address_waiters: address_queue::AddressQueue,
+    pub(crate) lock_waiters: address_queue::AddressQueue,
+    pub(crate) condvar_waiters: address_queue::AddressQueue,
+    pub(crate) sync_waiters: sync_queue::SyncQueue,
+    pub(crate) progress: Vec<ThreadId>,
     pub(crate) seq: u64,
     pub(crate) acting: Option<ThreadId>,
     pub(crate) host_track: bool,
-    pub(crate) events: Vec<event::EventRec>,
+    pub(crate) events: std::collections::HashMap<EventId, event::EventRec>,
     pub(crate) next_event: u64,
     pub(crate) process_exit: Option<u32>,
     pub(crate) entropy: u64,
@@ -106,10 +112,14 @@ impl Kernel {
             native_wakes: Vec::new(),
             timers: timers::Timers::default(),
             address_waiters: address_queue::AddressQueue::default(),
+            lock_waiters: address_queue::AddressQueue::default(),
+            condvar_waiters: address_queue::AddressQueue::default(),
+            sync_waiters: sync_queue::SyncQueue::default(),
+            progress: Vec::new(),
             seq: 0,
             acting: None,
             host_track: false,
-            events: Vec::new(),
+            events: std::collections::HashMap::new(),
             next_event: 1,
             process_exit: None,
             entropy: 0,

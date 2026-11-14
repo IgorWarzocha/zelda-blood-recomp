@@ -7,7 +7,6 @@ use crate::svc::{Registers, SvcHandled};
 
 #[derive(Clone, Debug)]
 pub(crate) struct EventRec {
-    pub id: EventId,
     pub signaled: bool,
     pub refs: u32,
 }
@@ -131,11 +130,13 @@ impl crate::Kernel {
     pub(crate) fn alloc_event(&mut self, refs: u32) -> Result<EventId, KernelError> {
         let id = EventId::from_raw(self.next_event);
         self.next_event += 1;
-        self.events.push(EventRec {
+        self.events.insert(
             id,
-            signaled: false,
-            refs,
-        });
+            EventRec {
+                signaled: false,
+                refs,
+            },
+        );
         Ok(id)
     }
 
@@ -162,22 +163,20 @@ impl crate::Kernel {
     }
 
     pub(crate) fn event_mut(&mut self, id: EventId) -> Option<&mut EventRec> {
-        self.events.iter_mut().find(|event| event.id == id)
+        self.events.get_mut(&id)
     }
 
     pub(crate) fn event_signaled(&self, id: EventId) -> bool {
-        self.events
-            .iter()
-            .any(|event| event.id == id && event.signaled)
+        self.events.get(&id).is_some_and(|event| event.signaled)
     }
 
     pub(crate) fn decref_event(&mut self, id: EventId) {
-        let Some(event) = self.events.iter_mut().find(|event| event.id == id) else {
-            return;
-        };
-        event.refs = event.refs.saturating_sub(1);
-        if event.refs == 0 {
-            self.events.retain(|event| event.id != id);
+        let dead = self.events.get_mut(&id).is_some_and(|event| {
+            event.refs = event.refs.saturating_sub(1);
+            event.refs == 0
+        });
+        if dead {
+            self.events.remove(&id);
         }
     }
 }

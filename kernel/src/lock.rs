@@ -5,7 +5,6 @@
 
 use crate::id::WaitKind;
 use crate::id::{KernelError, ThreadId, WAITERS_BIT};
-use crate::phase::Phase;
 use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
 use crate::thread::SchedState;
@@ -66,7 +65,8 @@ impl crate::Kernel {
         let count = regs.x[1] as i32;
         let mut woken = 0;
         while count <= 0 || woken < count {
-            let Some(id) = self.pick(WaitKind::Condvar, key) else {
+            let ids: Vec<_> = self.condvar_waiters.ids(key).collect();
+            let Some(id) = self.best_of(&ids)? else {
                 break;
             };
             let (addr, tag) = {
@@ -76,12 +76,7 @@ impl crate::Kernel {
             self.lock_acquire_for(id, addr, tag)?;
             woken += 1;
         }
-        let left = self.threads.threads.iter().any(|thread| {
-            thread.phase == Phase::Blocked
-                && thread.wait.kind == WaitKind::Condvar
-                && thread.wait.key == key
-        });
-        if !left {
+        if self.condvar_waiters.len(key) == 0 {
             self.words.write_u32(key, 0)?;
         }
         regs.x[0] = 0;
@@ -103,16 +98,12 @@ impl crate::Kernel {
     }
 
     pub(crate) fn lock_handoff(&mut self, addr: u64) -> Result<(), KernelError> {
-        let Some(id) = self.pick(WaitKind::Lock, addr) else {
+        let ids: Vec<_> = self.lock_waiters.ids(addr).collect();
+        let Some(id) = self.best_of(&ids)? else {
             self.words.write_u32(addr, 0)?;
             return Ok(());
         };
-        let more = self.threads.threads.iter().any(|thread| {
-            thread.id != id
-                && thread.phase == Phase::Blocked
-                && thread.wait.kind == WaitKind::Lock
-                && thread.wait.address == addr
-        });
+        let more = self.lock_waiters.len(addr) > 1;
         let tag = self.thread(id)?.wait.tag;
         self.words
             .write_u32(addr, tag | if more { WAITERS_BIT } else { 0 })?;
@@ -135,13 +126,18 @@ impl crate::Kernel {
         }
         let owner = current & !WAITERS_BIT;
         let seq = self.bump_seq();
-        let thread = self.thread_mut(id)?;
-        thread.sched = SchedState::Lock;
-        thread.wait.kind = WaitKind::Lock;
-        thread.wait.address = addr;
-        thread.wait.tag = tag;
-        thread.wait.seq = seq;
-        thread.wait.object = u64::from(owner);
+        // The condvar membership ends here. The thread stays blocked, now on the mutex.
+        self.clear_wait_membership(id)?;
+        {
+            let thread = self.thread_mut(id)?;
+            thread.sched = SchedState::Lock;
+            thread.wait.kind = WaitKind::Lock;
+            thread.wait.address = addr;
+            thread.wait.tag = tag;
+            thread.wait.seq = seq;
+            thread.wait.object = u64::from(owner);
+        }
+        self.lock_waiters.insert(addr, id);
         self.core_kick()
     }
 

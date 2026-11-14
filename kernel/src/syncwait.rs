@@ -2,6 +2,9 @@
 //!
 //! Cancel is observed before the handle scan. A wake result other than timeout
 //! scans again. Timeout zero does not release the core.
+//!
+//! Admission records the readable object. A signal walks that bucket and rechecks
+//! the live handle, so a duplicate still matches and a recycled slot does not.
 
 use crate::handle::{Handle, HandleObject};
 use crate::id::WaitKind;
@@ -22,25 +25,54 @@ impl crate::Kernel {
     /// Handles may be duplicated: compare the retained readable object, not
     /// the producer's handle. Unrelated events must not compete for cores.
     pub(crate) fn wake_sync_object(&mut self, object: HandleObject) -> Result<(), KernelError> {
-        let ids: Vec<_> = self
-            .threads
-            .threads
-            .iter()
-            .filter(|thread| {
-                thread.phase == crate::Phase::Blocked
-                    && thread.wait.kind == WaitKind::Sync
-                    && thread.sync.as_ref().is_some_and(|sync| {
-                        sync.handles
-                            .iter()
-                            .any(|&raw| self.handles.find(Handle::from_raw(raw)) == Some(&object))
-                    })
-            })
-            .map(|thread| thread.id)
-            .collect();
+        let Some(key) = crate::sync_queue::SyncObject::from_handle(object) else {
+            return Ok(());
+        };
+        let ids: Vec<_> = self.sync_waiters.ids(key).collect();
         for id in ids {
-            self.wake(id, u32::MAX)?;
+            if self.sync_targets(id, object)? {
+                self.wake(id, u32::MAX)?;
+            }
         }
         Ok(())
+    }
+
+    pub(crate) fn admit_sync(&mut self, id: ThreadId) -> Result<(), KernelError> {
+        let handles = self
+            .thread(id)?
+            .sync
+            .as_ref()
+            .map(|wait| wait.handles.clone())
+            .unwrap_or_default();
+        let mut objects = Vec::new();
+        for raw in handles {
+            if raw == Handle::CURRENT_THREAD.raw() {
+                continue;
+            }
+            let Some(object) = self.handles.find(Handle::from_raw(raw)).copied() else {
+                continue;
+            };
+            let Some(key) = crate::sync_queue::SyncObject::from_handle(object) else {
+                continue;
+            };
+            if !objects.contains(&key) {
+                objects.push(key);
+            }
+        }
+        self.sync_waiters.insert(id, objects);
+        Ok(())
+    }
+
+    fn sync_targets(&self, id: ThreadId, object: HandleObject) -> Result<bool, KernelError> {
+        let handles = self
+            .thread(id)?
+            .sync
+            .as_ref()
+            .map(|wait| wait.handles.clone())
+            .unwrap_or_default();
+        Ok(handles
+            .iter()
+            .any(|&raw| self.handles.find(Handle::from_raw(raw)) == Some(&object)))
     }
 
     pub(crate) fn svc_wait(

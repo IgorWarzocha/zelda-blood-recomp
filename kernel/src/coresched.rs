@@ -109,6 +109,7 @@ impl crate::Kernel {
         self.cores.dequeue(id);
         self.cores.assign(core, id);
         self.thread_mut(id)?.current_core = Some(core);
+        self.note_progress(id);
         platform::frame_trace::event(
             "guest_core_grant",
             format_args!(
@@ -163,6 +164,7 @@ impl crate::Kernel {
             thread.waited_since = now;
         }
         self.cores.enqueue(id);
+        self.note_progress(id);
         self.core_kick()?;
         Ok(())
     }

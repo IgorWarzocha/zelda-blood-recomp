@@ -13,32 +13,24 @@ pub(crate) enum WaitStart {
 }
 
 impl crate::Kernel {
-    pub(crate) fn pick(&self, kind: WaitKind, value: u64) -> Option<ThreadId> {
+    /// Lowest raw priority, then the smallest wait sequence. The ids are one bucket.
+    pub(crate) fn best_of(&self, ids: &[ThreadId]) -> Result<Option<ThreadId>, KernelError> {
         let mut best: Option<(u8, u64, ThreadId)> = None;
-        for thread in &self.threads.threads {
-            if thread.phase != Phase::Blocked || thread.wait.kind != kind {
-                continue;
-            }
-            let field = if kind == WaitKind::Condvar {
-                thread.wait.key
-            } else {
-                thread.wait.address
-            };
-            if field != value {
-                continue;
-            }
+        for &id in ids {
+            let thread = self.thread(id)?;
             let prio = thread.priority.raw();
+            let seq = thread.wait.seq;
             let win = match best {
                 None => true,
                 Some((best_prio, best_seq, _)) => {
-                    prio < best_prio || (prio == best_prio && thread.wait.seq < best_seq)
+                    prio < best_prio || (prio == best_prio && seq < best_seq)
                 }
             };
             if win {
-                best = Some((prio, thread.wait.seq, thread.id));
+                best = Some((prio, seq, id));
             }
         }
-        best.map(|(_, _, id)| id)
+        Ok(best.map(|(_, _, id)| id))
     }
 
     pub(crate) fn park_result(&mut self, id: ThreadId, code: u32) -> Result<(), KernelError> {
@@ -55,7 +47,7 @@ impl crate::Kernel {
         if self.thread(id)?.phase != Phase::Blocked {
             return Ok(());
         }
-        self.remove_address_waiter(id)?;
+        self.clear_wait_membership(id)?;
         if platform::frame_trace::active() {
             let thread = self.thread(id)?;
             platform::frame_trace::event(
@@ -87,6 +79,7 @@ impl crate::Kernel {
             thread.phase = Phase::NeedsCore;
             thread.deadline = None;
         }
+        self.note_progress(id);
         self.park_result(id, result)
     }
 
@@ -119,10 +112,7 @@ impl crate::Kernel {
             thread.after = After::None;
         }
         self.timers.arm(id, crate::timers::Kind::Wait, deadline);
-        if kind == WaitKind::Address {
-            let address = self.thread(id)?.wait.address;
-            self.address_waiters.insert(address, id);
-        }
+        self.admit_blocked(id, kind)?;
         if platform::frame_trace::active() {
             let thread = self.thread(id)?;
             platform::frame_trace::event(
@@ -167,7 +157,7 @@ impl crate::Kernel {
 
     fn timeout_wait(&mut self, id: ThreadId) -> Result<(), KernelError> {
         let code = KernelResult::Timeout.code();
-        self.remove_address_waiter(id)?;
+        self.clear_wait_membership(id)?;
         if platform::frame_trace::active() {
             let thread = self.thread(id)?;
             platform::frame_trace::event(
@@ -188,15 +178,52 @@ impl crate::Kernel {
             thread.phase = Phase::NeedsCore;
             thread.deadline = None;
         }
+        self.note_progress(id);
+        // Another kernel entry may observe this deadline before the sleeper's
+        // own timer. The continuation must not stay parked on a finished wait.
+        self.native_wake(id);
         self.park_result(id, code)
     }
 
-    pub(crate) fn remove_address_waiter(&mut self, id: ThreadId) -> Result<(), KernelError> {
-        let thread = self.thread(id)?;
-        let address = (thread.phase == Phase::Blocked && thread.wait.kind == WaitKind::Address)
-            .then_some(thread.wait.address);
-        if let Some(address) = address {
-            self.address_waiters.remove(address, id);
+    fn admit_blocked(&mut self, id: ThreadId, kind: WaitKind) -> Result<(), KernelError> {
+        match kind {
+            WaitKind::Address => {
+                let address = self.thread(id)?.wait.address;
+                self.address_waiters.insert(address, id);
+            }
+            WaitKind::Lock => {
+                let address = self.thread(id)?.wait.address;
+                self.lock_waiters.insert(address, id);
+            }
+            WaitKind::Condvar => {
+                let key = self.thread(id)?.wait.key;
+                self.condvar_waiters.insert(key, id);
+            }
+            WaitKind::Sync => self.admit_sync(id)?,
+            WaitKind::None => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn clear_wait_membership(&mut self, id: ThreadId) -> Result<(), KernelError> {
+        let (blocked, kind, address, key) = {
+            let thread = self.thread(id)?;
+            (
+                thread.phase == Phase::Blocked,
+                thread.wait.kind,
+                thread.wait.address,
+                thread.wait.key,
+            )
+        };
+        if !blocked {
+            return Ok(());
+        }
+        match kind {
+            WaitKind::Address => self.address_waiters.remove(address, id),
+            WaitKind::Lock => self.lock_waiters.remove(address, id),
+            WaitKind::Condvar => self.condvar_waiters.remove(key, id),
+            WaitKind::Sync => self.sync_waiters.remove(id),
+            WaitKind::None => {}
         }
         Ok(())
     }

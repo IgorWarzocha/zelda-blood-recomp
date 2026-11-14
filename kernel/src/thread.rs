@@ -160,6 +160,7 @@ pub struct GuestThread {
     pub(crate) sw_head: u64,
     pub(crate) sw_t0: u64,
     pub(crate) sw_last: u64,
+    pub(crate) progress_queued: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -191,6 +192,10 @@ impl ThreadSet {
     pub fn get_mut(&mut self, id: ThreadId) -> Option<&mut GuestThread> {
         let index = self.index_of(id)?;
         self.threads.get_mut(index)
+    }
+
+    pub(crate) fn position(&self, id: ThreadId) -> Option<usize> {
+        self.index_of(id)
     }
 
     fn index_of(&self, id: ThreadId) -> Option<usize> {
