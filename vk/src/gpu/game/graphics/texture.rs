@@ -156,6 +156,11 @@ impl GameRenderer {
 
     /// Keep substantial VRAM residency without consuming the entire desktop.
     pub fn texture_cache_budget_bytes(&self) -> u64 {
+        self.texture_cache_budget_bytes_for(0)
+    }
+
+    /// Reclaim completed idle allocations before admitting new physical bytes.
+    pub fn texture_cache_budget_bytes_for(&self, additional_physical: u64) -> u64 {
         let local: u64 = self.adapter.memory.memory_heaps
             [..self.adapter.memory.memory_heap_count as usize]
             .iter()
@@ -175,6 +180,7 @@ impl GameRenderer {
         // owners when the shared physical allowance is under pressure.
         let excess = self
             .allocated_texture_bytes()
+            .saturating_add(additional_physical)
             .saturating_sub(budget.saturating_sub(512 * 1024 * 1024));
         if excess != 0 {
             self.lifetime
