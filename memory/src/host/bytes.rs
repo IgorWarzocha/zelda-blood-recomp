@@ -73,8 +73,14 @@ impl super::HostMap {
             }
         }
         // Account every potentially partial kernel store before issuing it.
-        for &(lo, hi) in &pages {
-            self.mark_cpu_dirty(lo, hi - lo);
+        if canonical {
+            for range in ranges {
+                self.mark_canonical_dirty(addr + range.start as u64, range.len() as u64);
+            }
+        } else {
+            for &(lo, hi) in &pages {
+                self.mark_cpu_dirty(lo, hi - lo);
+            }
         }
         for range in ranges {
             // SAFETY: all destinations were checked while the caller owns the

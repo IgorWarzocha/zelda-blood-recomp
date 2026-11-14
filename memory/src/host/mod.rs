@@ -25,7 +25,7 @@ pub(crate) use bytes::{
     load_u8, load_u16, load_u32, load_u64, store_u8, store_u16, store_u32, store_u64,
 };
 pub(crate) use cpu_watch::ReadGeneration;
-pub use cpu_watch::{CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp};
+pub use cpu_watch::{CpuSourceStamp, CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp};
 pub use guard::{CpuGuard, CpuGuardBroker, CpuGuardFault};
 
 use std::ffi::c_void;
@@ -116,6 +116,8 @@ struct Mapping {
     identity: std::sync::Arc<()>,
     observation_topology: u64,
     cpu_epochs: cpu_watch::PageEpochs,
+    source_epochs: cpu_watch::PageEpochs,
+    canonical_epochs: cpu_watch::CanonicalEpochs,
     shared: Option<shared::Shared>,
 }
 
@@ -235,6 +237,8 @@ impl HostMap {
             identity: std::sync::Arc::new(()),
             observation_topology: 0,
             cpu_epochs: Default::default(),
+            source_epochs: Default::default(),
+            canonical_epochs: Default::default(),
             shared,
         });
         Ok(())

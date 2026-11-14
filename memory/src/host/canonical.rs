@@ -38,8 +38,8 @@ impl HostMap {
         }
         let pointer = self.canonical_address(addr, len)?;
         self.preserve_cpu_generations(addr, len)?;
+        self.mark_canonical_dirty(addr, len);
         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), pointer as *mut u8, data.len()) };
-        self.mark_cpu_dirty(addr, len);
         Ok(())
     }
 
@@ -71,24 +71,33 @@ impl HostMap {
         }
         self.preserve_cpu_generations(start, end - start)?;
         self.harvest(index, start, end - start)?;
-        let (generation, newly_revoked) = self
-            .cpu_guard()
-            .ok_or_else(fail)?
-            .arm_new_pages(addr, len)
-            .map_err(|error| {
-                eprintln!("memory: native GPU ownership guard failed: {error}");
-                fail()
-            })?;
-        // Native stores may race the harvest before eviction completes. Their
-        // dirty PTEs are now gone, so invalidate old proofs on newly revoked
-        // pages. Continuously guarded pages retain their original CPU proof.
-        if !newly_revoked.is_empty() {
-            self.maps[index].change_cpu_topology();
+        let guard = self.cpu_guard().ok_or_else(fail)?;
+        let (generation, newly_revoked) = guard.arm_new_pages(addr, len).map_err(|error| {
+            eprintln!("memory: native GPU ownership guard failed: {error}");
+            fail()
+        })?;
+        // Synchronous WP admission records writes before removing protection;
+        // its ledger survives PTE eviction. Harvest after the TLB shootdown
+        // closes the pre-harvest/revocation gap without inventing CPU stores.
+        // Async PTE dirtiness does not survive eviction: invalidate that proof.
+        if newly_revoked.is_empty() {
+            return Ok(generation);
+        }
+        self.maps[index].change_cpu_topology();
+        let spans = guard.watch_spans(start, end - start).map_err(|_| fail())?;
+        for &(lo, hi, sync) in &spans {
+            if sync {
+                self.harvest(index, lo, hi - lo)?;
+            }
         }
         for page in newly_revoked {
-            // This is proof invalidation, not an invented CPU overwrite mask.
-            let mapping = &mut self.maps[index];
-            mapping.cpu_written(((page - mapping.addr) / PAGE_SIZE) as usize);
+            if !spans
+                .iter()
+                .any(|&(lo, hi, sync)| sync && lo <= page && page < hi)
+            {
+                let mapping = &mut self.maps[index];
+                mapping.cpu_written(((page - mapping.addr) / PAGE_SIZE) as usize);
+            }
         }
         Ok(generation)
     }

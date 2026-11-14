@@ -1,0 +1,66 @@
+//! Exact canonical-byte and native-page validity for retained GPU sources.
+use super::AddressSpace;
+use crate::{CpuSourceStamp, CpuWriteObservation, Error, GuestAddr};
+
+impl AddressSpace {
+    /// Capture only at the original checked producer handoff. This is not CPU
+    /// ownership; the consumer must independently validate GPU-content lineage.
+    pub fn cpu_source_stamp(
+        &mut self,
+        addr: GuestAddr,
+        size: u64,
+    ) -> Result<Option<CpuSourceStamp>, Error> {
+        self.ready()?;
+        self.host
+            .cpu_source_stamp(addr.get(), size)
+            .map_err(|failure| Error::Host {
+                what: "GPU source stamp capture",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+
+    /// The observation period obeys the same native freshness boundary as
+    /// ordinary CPU stamps; start a new period at every admission/handoff.
+    pub fn cpu_source_stamp_observed(
+        &mut self,
+        addr: GuestAddr,
+        size: u64,
+        observation: &mut CpuWriteObservation,
+    ) -> Result<Option<CpuSourceStamp>, Error> {
+        self.ready()?;
+        self.host
+            .cpu_source_stamp_observed(addr.get(), size, observation)
+            .map_err(|failure| Error::Host {
+                what: "GPU source stamp observation",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+
+    pub fn cpu_source_unchanged(&mut self, stamp: &CpuSourceStamp) -> Result<bool, Error> {
+        self.ready()?;
+        self.host
+            .cpu_source_unchanged(stamp)
+            .map_err(|failure| Error::Host {
+                what: "GPU source stamp comparison",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+
+    pub fn cpu_source_unchanged_observed(
+        &mut self,
+        stamp: &CpuSourceStamp,
+        observation: &mut CpuWriteObservation,
+    ) -> Result<bool, Error> {
+        self.ready()?;
+        self.host
+            .cpu_source_unchanged_observed(stamp, observation)
+            .map_err(|failure| Error::Host {
+                what: "GPU source stamp observed comparison",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+}

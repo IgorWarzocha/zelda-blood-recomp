@@ -11,6 +11,7 @@ mod backing;
 mod canonical;
 mod cpu_copy;
 mod cpu_generation;
+mod cpu_source;
 mod freeze;
 mod heap;
 mod image;

@@ -4,10 +4,13 @@ use std::sync::Arc;
 mod checkpoint;
 mod epochs;
 mod generation;
+mod source;
 pub use checkpoint::CpuWriteCheckpoint;
 pub(super) use epochs::PageEpochs;
 pub(in crate::host) use generation::GenerationMapping;
 pub(crate) use generation::ReadGeneration;
+pub(super) use source::CanonicalEpochs;
+pub use source::CpuSourceStamp;
 
 /// Page-level observation, not a lock or permission to defer CPU visibility.
 /// Native stores after the observation can still race a consumer.
@@ -44,6 +47,7 @@ impl Mapping {
     pub(super) fn cpu_written(&mut self, page: usize) {
         if self.native {
             self.cpu_epochs.written(page);
+            self.source_epochs.written(page);
         }
     }
 }
@@ -126,18 +130,28 @@ impl HostMap {
         stamp: &CpuWriteStamp,
         observation: &mut CpuWriteObservation,
     ) -> Result<bool, Fail> {
-        let Ok((index, _, _)) = self.find_span(stamp.addr, stamp.len) else {
+        let Some(index) = self.observe_stamp(stamp, observation)? else {
             return Ok(false);
+        };
+        Ok(self.maps[index].cpu_epochs.unchanged(&stamp.epochs))
+    }
+
+    fn observe_stamp(
+        &mut self,
+        stamp: &CpuWriteStamp,
+        observation: &mut CpuWriteObservation,
+    ) -> Result<Option<usize>, Fail> {
+        let Ok((index, _, _)) = self.find_span(stamp.addr, stamp.len) else {
+            return Ok(None);
         };
         if !self.maps[index].native
             || !Arc::ptr_eq(&self.maps[index].identity, &stamp.identity)
             || !self.is_readable(stamp.addr, stamp.len)
         {
-            return Ok(false);
+            return Ok(None);
         }
         self.observe_cpu_range(index, stamp.addr, stamp.len, observation)?;
-        let mapping = &self.maps[index];
-        Ok(mapping.cpu_epochs.unchanged(&stamp.epochs))
+        Ok(Some(index))
     }
 
     fn observe_cpu_range(
@@ -208,6 +222,14 @@ impl HostMap {
     }
 
     pub(crate) fn mark_cpu_dirty(&mut self, addr: u64, len: u64) {
+        self.mark_dirty(addr, len, false);
+    }
+
+    pub(super) fn mark_canonical_dirty(&mut self, addr: u64, len: u64) {
+        self.mark_dirty(addr, len, true);
+    }
+
+    fn mark_dirty(&mut self, addr: u64, len: u64, canonical: bool) {
         let Some(end) = addr.checked_add(len).filter(|_| len != 0) else {
             return;
         };
@@ -217,7 +239,20 @@ impl HostMap {
                 if mapping.watch {
                     mapping.dirty[page / 64] |= 1 << (page % 64);
                 }
-                mapping.cpu_written(page);
+                if canonical {
+                    mapping.cpu_epochs.written(page);
+                } else {
+                    mapping.cpu_written(page);
+                }
+            }
+        }
+        if canonical {
+            for mapping in &mut self.maps {
+                let lo = addr.max(mapping.addr);
+                let hi = end.min(mapping.addr + mapping.len);
+                if mapping.native && lo < hi {
+                    mapping.canonical_epochs.write(lo, hi);
+                }
             }
         }
     }
