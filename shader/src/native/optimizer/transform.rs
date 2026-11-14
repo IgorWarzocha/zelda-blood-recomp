@@ -12,12 +12,9 @@ pub(super) fn optimize(
         .flat_map(|word| word.to_le_bytes())
         .collect();
     let mut options = policy::options(large_cfg);
-    let mut validation = vec!["--target-env", "vulkan1.4", "-"];
     if dynamic_texture_offsets {
         // Match maintenance8's enabled-device contract on input and output.
-        let flags = env!("ZELDA_SPIRV_DYNAMIC_OFFSET_OPTIONS").split_whitespace();
-        options.extend(flags.clone());
-        validation.extend(flags);
+        options.extend(env!("ZELDA_SPIRV_DYNAMIC_OFFSET_OPTIONS").split_whitespace());
     }
     let output = run(env!("ZELDA_SPIRV_NATIVE_OPT_PATH"), &options, &input)
         .map_err(CompileFailure::Optimizer)?;
@@ -26,7 +23,8 @@ pub(super) fn optimize(
             "malformed optimized SPIR-V".into(),
         ));
     }
-    run(env!("ZELDA_SPIRV_VAL_PATH"), &validation, &output).map_err(CompileFailure::Optimizer)?;
+    // The isolated optimizer validates the final module before publishing it.
+    // Its successful exit covers both checks with the same enabled options.
     artifact.spirv = output
         .chunks_exact(4)
         .map(|word| u32::from_le_bytes(word.try_into().unwrap()))

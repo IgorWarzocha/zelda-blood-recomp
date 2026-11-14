@@ -61,15 +61,36 @@ int main(int argc, char **argv) {
   spv_binary output = nullptr;
   const auto result = spvOptimizerRun(optimizer, input.data(), input.size(),
                                      &output, options);
-  bool written = false;
+  spvOptimizerOptionsDestroy(options);
+  spvOptimizerDestroy(optimizer);
+  // Release the optimizer and input before constructing the output validator.
+  // The worker owns one complete validation/optimization transaction, and no
+  // unvalidated module crosses its output pipe.
+  std::vector<uint32_t>().swap(input);
+  bool valid = false;
   if (result == SPV_SUCCESS && output) {
+    const auto context = spvContextCreate(SPV_ENV_VULKAN_1_4);
+    if (context) {
+      spv_const_binary_t binary{output->code, output->wordCount};
+      spv_diagnostic diagnostic = nullptr;
+      valid = spvValidateWithOptions(context, validator, &binary, &diagnostic) ==
+              SPV_SUCCESS;
+      if (diagnostic) {
+        spvDiagnosticPrint(diagnostic);
+        spvDiagnosticDestroy(diagnostic);
+      }
+      spvContextDestroy(context);
+    } else {
+      std::fputs("could not create output validation context\n", stderr);
+    }
+  }
+  bool written = false;
+  if (valid) {
     written = std::fwrite(output->code, sizeof(uint32_t), output->wordCount,
                           stdout) == output->wordCount &&
               std::fflush(stdout) == 0;
   }
   spvBinaryDestroy(output);
-  spvOptimizerOptionsDestroy(options);
   spvValidatorOptionsDestroy(validator);
-  spvOptimizerDestroy(optimizer);
   return written ? 0 : 1;
 }
