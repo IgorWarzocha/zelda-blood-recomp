@@ -1,0 +1,128 @@
+//! Retain exact C/D fragments until an architectural register consumer needs them.
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct Accumulator {
+    pub value: u32,
+    pub dest: [u8; 2],
+}
+
+impl Accumulator {
+    fn registers(self) -> impl Iterator<Item = u8> {
+        self.dest
+            .into_iter()
+            .filter(|&r| r != 255)
+            .flat_map(|r| r..r + 2)
+    }
+}
+
+fn same_scratch_slots(export: &[Accumulator], current: &[u32]) -> bool {
+    export.len() <= current.len()
+        && export
+            .iter()
+            .zip(current)
+            .all(|(value, &id)| value.value == id)
+}
+
+impl Gen {
+    pub(in crate::emit) fn native_cooperative_hmma_region(
+        &mut self,
+        words: &[Word],
+    ) -> Result<usize, Error> {
+        let Some(state) = self.native.as_ref().and_then(|n| n.matrix) else {
+            return Ok(0);
+        };
+        let count = words
+            .iter()
+            .take_while(|&&word| depth(word).is_some())
+            .count();
+        if count == 0 {
+            return Ok(0);
+        }
+        let words = &words[..count];
+        let groups = if state.tile_words >= 1280 { 2 } else { 1 };
+        let mut layout = self.native_matrix_layout(groups);
+        let mut live: Vec<Accumulator> = Vec::new();
+        let mut cursor = 0;
+        let mut scratch_reusable = true;
+        let mut current = Vec::new();
+        while cursor < count {
+            let remaining = &words[cursor..];
+            let batch = if groups == 2
+                && remaining.len() >= 4
+                && pair::quartet(&remaining[..4]).is_some()
+            {
+                4
+            } else if remaining.len() >= 2 && pair::compatible(remaining[0], remaining[1]).is_some()
+            {
+                2
+            } else {
+                1
+            };
+            let batch = &remaining[..batch];
+            let depth = depth(batch[0]).unwrap();
+            let initial: Vec<Option<u32>> = batch
+                .chunks(2)
+                .map(|pair| {
+                    let source = std::array::from_fn(|lane| {
+                        pair.get(lane).map_or(255, |word| word.bits(64, 8) as u8)
+                    });
+                    live.iter()
+                        .find(|value| value.dest == source)
+                        .map(|value| value.value)
+                })
+                .collect();
+            let mut reads = BTreeSet::new();
+            let a = batch[0].bits(24, 8) as u8;
+            reads.extend(a..a + depth / 4);
+            for (index, word) in batch.iter().enumerate() {
+                let b = word.bits(32, 8) as u8;
+                reads.extend(b..b + depth / 8);
+                let c = word.bits(64, 8) as u8;
+                if initial[index / 2].is_none() && c != 255 {
+                    reads.extend(c..c + 2);
+                }
+            }
+            let writes: BTreeSet<_> = batch
+                .iter()
+                .flat_map(|word| {
+                    let d = word.bits(16, 8) as u8;
+                    d..d + 2
+                })
+                .collect();
+            let mut export = Vec::new();
+            live.retain(|value| {
+                let read = value.registers().any(|r| reads.contains(&r));
+                let written = value.registers().any(|r| writes.contains(&r));
+                if read || (written && !value.registers().all(|r| writes.contains(&r))) {
+                    export.push(*value);
+                }
+                !read && !written
+            });
+            if !export.is_empty() {
+                if !scratch_reusable && !same_scratch_slots(&export, &current) {
+                    // An older fragment or a changed C slot has no dependence
+                    // on the latest batch's load from the overwritten scratch.
+                    self.native_matrix_barrier();
+                }
+                self.native_matrix_export(&export, &layout);
+                scratch_reusable = true;
+            }
+            if !scratch_reusable {
+                // The previous batch may still read A/B scratch on another
+                // invocation. Retaining C in SSA does not order those accesses.
+                self.native_matrix_barrier();
+            }
+            let values = self.native_matrix_batch(batch, depth, &initial, &mut layout);
+            current = values.iter().map(|value| value.value).collect();
+            live.extend(values);
+            scratch_reusable = false;
+            cursor += batch.len();
+        }
+        if !same_scratch_slots(&live, &current) {
+            self.native_matrix_barrier();
+        }
+        self.native_matrix_export(&live, &layout);
+        Ok(count)
+    }
+}
