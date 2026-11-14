@@ -106,6 +106,8 @@ pub(super) extern "C" fn properties(cpu: *mut cpu::Cpu) {
 
 pub(super) extern "C" fn read_nv12(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
+        let _trace =
+            platform::frame_trace::Span::begin("video_nv12", format_args!("pool={}", cpu.x[0]));
         let a: Vec<u64> = (0..12)
             .map(|index| arg(cpu, index))
             .collect::<Result<_, _>>()?;
@@ -145,6 +147,13 @@ pub(super) extern "C" fn read_nv12(cpu: *mut cpu::Cpu) {
             let mut luma = (0usize, 0usize);
             let mut chroma = (0usize, 0usize);
             let copied = (|| {
+                let _trace = platform::frame_trace::Span::begin(
+                    "video_plane_copy",
+                    format_args!(
+                        "decoder={decoder} sequence={} pts_ns={} width={cols} height={rows}",
+                        slot.sequence, slot.pts_ns
+                    ),
+                );
                 luma = copy_rows(
                     &slot.nv12,
                     y * width + x,
@@ -178,6 +187,13 @@ pub(super) extern "C" fn read_nv12(cpu: *mut cpu::Cpu) {
             let delivered_rows = luma.1.min((chroma.1 * 2).saturating_sub(y % 2));
             let mut nonblank = false;
             if delivered_cols > 0 && delivered_rows > 0 {
+                platform::frame_trace::event(
+                    "video_delivered",
+                    format_args!(
+                        "decoder={decoder} sequence={} pts_ns={} width={delivered_cols} height={delivered_rows}",
+                        slot.sequence, slot.pts_ns
+                    ),
+                );
                 player::movie_picture(decoder, u64::from(slot.sequence), slot.pts_ns);
                 let capture_pending = state
                     .audit

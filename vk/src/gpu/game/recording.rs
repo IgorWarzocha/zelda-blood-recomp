@@ -69,6 +69,7 @@ pub(super) struct RecordingBatch {
     pub rendering: Option<super::rendering_scope::Scope>,
     pub draw_state: super::graphics::DrawState,
     pub readbacks: super::buffer_readback::DeferredReadbacks,
+    pub trace: Option<super::causal_trace::Mark>,
 }
 
 impl GameRenderer {
@@ -178,6 +179,7 @@ impl GameRenderer {
             rendering: None,
             draw_state: Default::default(),
             readbacks: Default::default(),
+            trace: None,
         });
         let result = unsafe {
             self.logical.device.begin_command_buffer(
@@ -190,6 +192,8 @@ impl GameRenderer {
             self.lifetime.faulted.store(true, Ordering::Release);
             return Err(Error::Submit);
         }
+        let trace = self.trace_gpu_begin(command, "body", self.submissions.generation);
+        self.submissions.recording.as_mut().unwrap().trace = trace;
         self.begin_frame_timestamp(command);
         Ok(command)
     }
@@ -221,6 +225,10 @@ impl GameRenderer {
     /// Freeze this body's CPU publication before adopting another logical job.
     /// Sealing is not queue acceptance; the renderer retains all native owners.
     pub fn seal_recorded(&mut self) -> Result<Option<super::SealedBatch>, Error> {
+        let _trace = platform::frame_trace::Span::begin(
+            "seal",
+            format_args!("generation={}", self.submissions.generation),
+        );
         self.lifetime.check_device_faults()?;
         self.finish_counter_segment("submission")?;
         if self.counters_pending() {
@@ -258,12 +266,22 @@ impl GameRenderer {
             self.lifetime.faulted.store(true, Ordering::Release);
             return Err(Error::Phase);
         }
+        let trace = self
+            .submissions
+            .recording
+            .as_mut()
+            .and_then(|batch| batch.trace.take());
+        self.trace_gpu_end(body, trace);
         if unsafe { self.logical.device.end_command_buffer(body) }.is_err() {
             self.lifetime.faulted.store(true, Ordering::Release);
             return Err(Error::Submit);
         }
         let batch = self.submissions.recording.take().ok_or(Error::Phase)?;
         let receipt = super::SealedBatch::new(recorded);
+        platform::frame_trace::event(
+            "sealed",
+            format_args!("recorded={recorded:?} prologue={prologue:?}"),
+        );
         self.submissions
             .sealed
             .push_back(super::submission::Sealed {

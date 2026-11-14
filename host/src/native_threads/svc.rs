@@ -16,6 +16,16 @@ impl Workers {
         regs: &mut Registers,
     ) -> Result<SvcStep, BootFault> {
         let thread = active::with_rest(|rest| rest.thread);
+        if matches!(imm, 0x0b | 0x18 | 0x1a | 0x1c | 0x34 | 0x43 | 0x44) {
+            platform::frame_trace::event(
+                "guest_wait_svc",
+                format_args!(
+                    "guest={} svc={imm} args={:?} handle_lists_not_read=true",
+                    thread.raw(),
+                    &regs.x[..4]
+                ),
+            );
+        }
         let pc = regs.pc;
         let wake = self.guest_wake(thread);
         loop {

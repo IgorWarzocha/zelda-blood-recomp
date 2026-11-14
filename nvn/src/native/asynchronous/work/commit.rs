@@ -81,6 +81,13 @@ impl Runtime {
                 events,
                 canonical,
             } = done.parts;
+            platform::frame_trace::event(
+                "job_native_binding",
+                format_args!(
+                    "queue={} ticket={source_ticket} epoch={} token={token:?} canonical={canonical} present={present}",
+                    entry.queue, epoch.0
+                ),
+            );
             let retained_bytes = publications
                 .iter()
                 .map(|write| write.retained_bytes())

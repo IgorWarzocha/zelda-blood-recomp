@@ -170,6 +170,7 @@ pub(super) struct Submissions {
     pub free_commands: Vec<vk::CommandBuffer>,
     pub free_queries: Vec<super::counter::Counters>,
     pub free_timestamps: Vec<vk::QueryPool>,
+    pub trace_queries: Option<super::causal_trace::Queries>,
 }
 impl Default for Submissions {
     fn default() -> Self {
@@ -188,6 +189,7 @@ impl Default for Submissions {
             free_commands: Vec::new(),
             free_queries: Vec::new(),
             free_timestamps: Vec::new(),
+            trace_queries: None,
         }
     }
 }

@@ -73,6 +73,9 @@ pub(in crate::native) fn observe_signal(
     observe(|state, ms| state.signal = Some((signal, epoch, ticket, ms)));
 }
 pub(in crate::native) fn observe_present(window: u64, frame: u64, serial: u64, displayed: bool) {
+    if displayed {
+        platform::frame_trace::presented(window, frame);
+    }
     if displayed && let Some(capture) = CAPTURE.get() {
         let origin = *capture.first_present.get_or_init(Instant::now);
         vk::anchor_gpu_operation_profile(origin);

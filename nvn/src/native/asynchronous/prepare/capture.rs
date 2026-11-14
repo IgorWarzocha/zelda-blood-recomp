@@ -17,6 +17,10 @@ pub struct PreparationCompletion {
 
 impl PreparationWork {
     pub fn execute(mut self) -> PreparationCompletion {
+        let _trace = platform::frame_trace::Span::begin(
+            "packet_capture",
+            format_args!("preparation={} queue={}", self.id, self.preparation.queue),
+        );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut inputs = self
                 .runtime
@@ -98,7 +102,7 @@ impl Runtime {
         let p = completion.preparation;
         bindings.install(self, p.queue);
         let sequence = self.recordings.issue_owned();
-        self.issue(
+        let ticket = self.issue(
             p.queue,
             Kind::Commands {
                 sequence,
@@ -107,6 +111,13 @@ impl Runtime {
             },
             packet,
         )?;
+        platform::frame_trace::event(
+            "preparation_enqueue",
+            format_args!(
+                "preparation={} queue={} sequence={sequence} ticket={ticket}",
+                completion.id, p.queue
+            ),
+        );
         Ok(())
     }
 }

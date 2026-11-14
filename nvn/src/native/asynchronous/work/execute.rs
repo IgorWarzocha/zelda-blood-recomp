@@ -40,6 +40,13 @@ impl ReplayWork {
                 }
             }
             let epoch = entry.epoch.ok_or(Error::Argument)?;
+            let trace = platform::frame_trace::Span::begin(
+                "replay_job",
+                format_args!(
+                    "queue={} ticket={} epoch={}",
+                    entry.queue, entry.job.ticket, epoch.0
+                ),
+            );
             let recorded: Result<_, Error> = (|| {
                 self.runtime
                     .adopt_packet(std::mem::take(&mut entry.job.packet))?;
@@ -65,6 +72,17 @@ impl ReplayWork {
                 Ok((progress, prefix, presentation))
             })();
             let packet = self.runtime.release_packet();
+            platform::frame_trace::event(
+                "replay_result",
+                format_args!(
+                    "queue={} ticket={} epoch={} progress={:?}",
+                    entry.queue,
+                    entry.job.ticket,
+                    epoch.0,
+                    recorded.as_ref().map(|(progress, _, _)| progress)
+                ),
+            );
+            drop(trace);
             let recorded = match packet {
                 Ok(packet) => {
                     entry.job.packet = packet;

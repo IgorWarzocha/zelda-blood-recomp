@@ -133,6 +133,13 @@ pub(super) extern "C" fn ready(cpu: *mut cpu::Cpu) {
 
 pub(super) extern "C" fn submit(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
+        let _trace = platform::frame_trace::Span::begin(
+            "video_submit",
+            format_args!(
+                "decoder={} bytes={} pts_ns={}",
+                cpu.x[1], cpu.x[3], cpu.x[4] as i64
+            ),
+        );
         let (out, key, address, size, pts, end) = (
             cpu.x[0],
             cpu.x[1],
@@ -158,11 +165,16 @@ pub(super) extern "C" fn submit(cpu: *mut cpu::Cpu) {
                     .audit
                     .as_mut()
                     .and_then(|audit| audit.begin(Phase::Submit, key));
+                let trace = platform::frame_trace::Span::begin(
+                    "video_decode_submit",
+                    format_args!("decoder={key} bytes={size} pts_ns={pts}"),
+                );
                 let submitted = decoder.submit(Packet {
                     pts_ns: pts,
                     end_of_stream: end,
                     data,
                 });
+                drop(trace);
                 let elapsed = timing.map(|started| started.elapsed());
                 if let (Some(audit), Some(elapsed)) = (&mut state.audit, elapsed) {
                     audit.codec(
@@ -178,6 +190,10 @@ pub(super) extern "C" fn submit(cpu: *mut cpu::Cpu) {
                 Ok((submitted, sequence, wake_ready(state)))
             })
         })?;
+        platform::frame_trace::event(
+            "video_submit_result",
+            format_args!("decoder={key} sequence={sequence} result={submitted:?}"),
+        );
         let code = result(submitted)?;
         if code == 0 && out != 0 {
             write(out, &u64::from(sequence).to_le_bytes())?;
@@ -191,6 +207,10 @@ pub(super) extern "C" fn submit(cpu: *mut cpu::Cpu) {
 
 pub(super) extern "C" fn acquire(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
+        let _trace = platform::frame_trace::Span::begin(
+            "video_acquire",
+            format_args!("decoder={}", cpu.x[2]),
+        );
         let (out, fence, key) = (cpu.x[0], cpu.x[1], cpu.x[2]);
         let (acquired, wakes) = blocking(cpu, || {
             state(|state| {
@@ -199,7 +219,12 @@ pub(super) extern "C" fn acquire(cpu: *mut cpu::Cpu) {
                     .audit
                     .as_mut()
                     .and_then(|audit| audit.begin(Phase::Acquire, key));
+                let trace = platform::frame_trace::Span::begin(
+                    "video_decoder_acquire",
+                    format_args!("decoder={key}"),
+                );
                 let acquired = decoder.acquire();
+                drop(trace);
                 let elapsed = timing.map(|started| started.elapsed());
                 if let (Some(audit), Some(elapsed)) = (&mut state.audit, elapsed) {
                     audit.codec(
@@ -218,6 +243,10 @@ pub(super) extern "C" fn acquire(cpu: *mut cpu::Cpu) {
                 Ok((acquired, wake_ready(state)))
             })
         })?;
+        platform::frame_trace::event(
+            "video_acquire_result",
+            format_args!("decoder={key} result={acquired:?}"),
+        );
         let (index, token) = match acquired {
             Ok(value) => value,
             Err(audio::Error::NotReady) => return Ok(u64::from(NOT_READY)),

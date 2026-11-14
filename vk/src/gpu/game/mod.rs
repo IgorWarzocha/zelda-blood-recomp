@@ -4,6 +4,7 @@ mod buffer_pool;
 mod buffer_publication;
 mod buffer_readback;
 mod buffer_transfer;
+mod causal_trace;
 mod memory_budget;
 mod open;
 mod recording;

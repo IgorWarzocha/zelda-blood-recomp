@@ -60,6 +60,10 @@ impl GameRenderer {
         &mut self,
         last: Recorded,
     ) -> Result<Option<vk::CommandBuffer>, Error> {
+        let _trace = platform::frame_trace::Span::begin(
+            "prologue_prepare",
+            format_args!("recorded={last:?}"),
+        );
         let sources: Vec<_> = self
             .submissions
             .recording
@@ -142,6 +146,13 @@ impl GameRenderer {
                     .map_err(|_| Error::Submit)?;
             }
             let dependencies = barriers::PublicationDependencies::new(&batches);
+            let generation = self
+                .submissions
+                .recording
+                .as_ref()
+                .ok_or(Error::Phase)?
+                .generation;
+            let trace = self.trace_gpu_begin(command, "prologue", generation);
             dependencies.before(&self.logical.device, command);
             let mut prior_imported = false;
             for batch in &batches {
@@ -182,6 +193,7 @@ impl GameRenderer {
                 }
             }
             dependencies.after(&self.logical.device, command);
+            self.trace_gpu_end(command, trace);
             unsafe { self.logical.device.end_command_buffer(command) }
                 .map_err(|_| Error::Submit)?;
             Ok(command)

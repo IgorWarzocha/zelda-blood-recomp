@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Read one private eight-frame capture; envelopes are not GPU busy time."""
+import argparse
+import collections
+import re
+from pathlib import Path
+
+
+def number(detail, key, default=None):
+    match = re.search(rf"\b{key}=([0-9]+)\b", detail)
+    return int(match[1]) if match else default
+
+
+def word(detail, key):
+    match = re.search(rf"\b{key}=(\S+)", detail)
+    return match[1] if match else None
+
+
+def coverage(intervals, start, end):
+    total = 0
+    cursor = start
+    for left, right in sorted(intervals):
+        left, right = max(start, left), min(end, right)
+        if right > max(cursor, left):
+            total += right - max(cursor, left)
+            cursor = right
+    return total / 1e6
+
+
+def analyze(path):
+    events, footer = [], None
+    for line in path.read_text().splitlines():
+        if line.startswith("# capture_end"):
+            footer = line
+        elif line and not line.startswith("#"):
+            fields = line.split("\t", 3)
+            if len(fields) != 4:
+                raise ValueError("malformed event row")
+            events.append((int(fields[0]), int(fields[1]), fields[2], fields[3]))
+    events.sort()
+    issues = []
+    if footer is None:
+        issues.append("missing capture footer (writer incomplete)")
+    else:
+        for key in ("dropped", "missing_gpu_results"):
+            if number(footer, key, 0):
+                issues.append(f"{key}={number(footer, key)}")
+        if number(footer, "frames") != 8:
+            issues.append(f"captured frames={number(footer, 'frames')}, expected 8")
+    if any(time == 0 for time, _, _, _ in events):
+        issues.append("missing CPU clock")
+    starts, spans = {}, collections.defaultdict(list)
+    enqueue, commands, gpu, roots = {}, {}, [], {}
+    boundaries, clocks = [], {}
+    waits, releases, video, missing = [], [], [], []
+    bindings, jobs = {}, {}
+    for time, tid, kind, detail in events:
+        if "[detail_truncated]" in detail:
+            issues.append("truncated event detail")
+        if kind == "span_begin":
+            starts[number(detail, "id")] = (time, tid, word(detail, "kind"), detail)
+        elif kind == "span_end":
+            begin = starts.pop(number(detail, "id"), None)
+            if begin:
+                spans[begin[2]].append((begin[0], time, begin[1], begin[3]))
+                if begin[2] == "native_enqueue":
+                    enqueue[(number(begin[3], "owner"), number(begin[3], "token"))] = (begin[0], time, begin[3])
+        elif kind == "native_accept":
+            owner, generation = number(detail, "owner"), number(detail, "generation")
+            commands[(owner, generation, number(detail, "body"))] = (owner, number(detail, "token"))
+            prologue = re.search(r"prologue=Some\(([0-9]+)\)", detail)
+            if prologue:
+                commands[(owner, generation, int(prologue[1]))] = (owner, number(detail, "token"))
+        elif kind == "gpu_clock":
+            clocks[number(detail, "owner")] = detail
+        elif kind == "gpu_result":
+            gpu.append((time, detail))
+        elif kind in ("capture_start", "present_complete"):
+            frame = number(detail, "boundary_frame" if kind == "capture_start" else "frame")
+            boundaries.append((number(detail, "completed_ns", time), frame))
+        elif kind == "present_publication":
+            roots[number(detail, "frame")] = detail
+        elif kind == "host_interval":
+            left, right = number(detail, "begin_ns"), number(detail, "end_ns")
+            if left is not None and right is not None:
+                spans[word(detail, "kind")].append((left, right, tid, detail))
+        elif kind == "event_wait":
+            waits.append((time, detail))
+        elif kind == "event_release":
+            releases.append((time, detail))
+        elif kind == "video_delivered":
+            video.append((time, detail))
+        elif kind == "missing_edge":
+            missing.append(detail)
+        elif kind == "job_native_binding":
+            bindings[number(detail, "ticket")] = detail
+        elif kind in ("job_enqueue", "present_enqueue"):
+            jobs[number(detail, "ticket")] = detail
+    if not clocks:
+        issues.append("no host/GPU calibration")
+    envelopes = []
+    if clocks:
+        for owner, clock in clocks.items():
+            print(f"GPU owner {owner} calibration max deviation: {number(clock, 'max_deviation_ns', 0) / 1e3:.3f} us")
+        for observed, detail in gpu:
+            clock = clocks.get(number(detail, "owner"))
+            if clock is None:
+                issues.append("GPU result lacks its owner's calibration")
+                continue
+            reference, host = number(clock, "device_tick"), number(clock, "host_ns")
+            if "result=Ok" not in detail:
+                issues.append("GPU result not successful")
+                continue
+            period = float(word(detail, "period_ns"))
+            bits = number(detail, "valid_bits")
+            if observed - host >= (1 << (bits - 1)) * period:
+                issues.append("GPU clock wrap ambiguity")
+                continue
+            def convert(tick):
+                delta = (tick - reference) & ((1 << bits) - 1)
+                if delta >= 1 << (bits - 1):
+                    delta -= 1 << bits
+                return host + round(delta * period)
+            left, right = convert(number(detail, "ticks_begin")), convert(number(detail, "ticks_end"))
+            if right < left:
+                issues.append("invalid GPU envelope order")
+                continue
+            key = (number(detail, "owner"), number(detail, "generation"), number(detail, "command"))
+            envelopes.append((left, right, commands.get(key), word(detail, "label")))
+    print("Per completed-present interval; CPU/queue envelopes overlap and MUST NOT be added.")
+    print("frame interval_ms replay_ms packet_ms enqueue_ms video_ms wsi_ms gpu_envelope_ms")
+    for (left, _), (right, frame) in zip(boundaries, boundaries[1:]):
+        def cpu(*kinds):
+            return coverage([(a, b) for kind in kinds for a, b, _, _ in spans[kind]], left, right)
+        row = [frame, (right - left) / 1e6, cpu("replay_job"), cpu("packet_analysis", "packet_capture"),
+               cpu("native_enqueue"), cpu("video_nv12", "video_submit", "video_acquire"), cpu("wsi_acquire", "wsi_present"),
+               coverage([(a, b) for a, b, _, _ in envelopes], left, right)]
+        print(row[0], *(f"{value:.3f}" for value in row[1:]))
+        if frame not in roots:
+            issues.append(f"frame {frame} missing original publication ticket")
+    print("Native queue envelope gaps >0.1ms; late CPU enqueue is a lower bound, not shader cost:")
+    end = None
+    for left, right, token, label in sorted(envelopes):
+        if end is not None and left - end > 100_000 and boundaries and boundaries[0][0] <= left <= boundaries[-1][0]:
+            queued = enqueue.get(token)
+            deviation = number(clocks.get(token[0], ""), "max_deviation_ns", 0) if token else 0
+            late = max(0, min(left, queued[0]) - end - deviation) / 1e6 if queued else None
+            print(f" token={token} label={label} gap_ms={(left-end)/1e6:.3f} CPU_not_enqueued_ms={late} enqueue={queued[2] if queued else 'MISSING'}")
+        end = max(end or right, right)
+    print(f"Observed waits={len(waits)} releases={len(releases)} video pictures={len(video)}; unmatched early/late spans={len(starts)}")
+    print("Frame roots (ticket -> real native binding; omitted predecessors remain unknown):")
+    for frame, detail in sorted(roots.items()):
+        ticket = re.search(r"ticket=Some\(([0-9]+)\)", detail)
+        ticket = int(ticket[1]) if ticket else None
+        print(frame, detail, "binding:", bindings.get(ticket, "MISSING"), "queue:", jobs.get(ticket, "MISSING"))
+    for detail in missing:
+        print("MISSING EDGE:", detail)
+    for issue in sorted(set(issues)):
+        print("INCOMPLETE:", issue)
+    print("GPU envelopes include queue dependencies, not GPU busy time. Use exact wait-producer/ticket edges in the private trace before claiming a dominant critical path.")
+    return 1 if issues else 0
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("trace", type=Path)
+    raise SystemExit(analyze(parser.parse_args().trace))

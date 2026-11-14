@@ -51,6 +51,17 @@ impl Runtime {
             epoch,
             self.canonical_source_ticket,
         );
+        platform::frame_trace::event(
+            "event_release",
+            format_args!(
+                "ticket={:?} epoch={} address={} mode={:?} value={}",
+                self.canonical_source_ticket,
+                epoch.0,
+                signal.storage.value(),
+                signal.mode,
+                signal.value
+            ),
+        );
         Ok(())
     }
 

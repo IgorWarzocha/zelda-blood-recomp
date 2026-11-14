@@ -57,7 +57,22 @@ impl GameRenderer {
             .flat_map(|sealed| sealed.prologue.into_iter().chain([sealed.batch.command]))
             .collect();
         let value = self.timeline.value(0);
+        let trace = platform::frame_trace::Span::begin(
+            "native_enqueue",
+            format_args!(
+                "owner={} token={value} acquire={acquire:?} ready={ready:?} command_count={}",
+                self.lifetime.owner,
+                commands.len()
+            ),
+        );
         let result = self.lifetime.sparse_wait().and_then(|sparse| {
+            platform::frame_trace::event(
+                "native_dependencies",
+                format_args!(
+                    "owner={} token={value} sparse={sparse:?} acquire={acquire:?}",
+                    self.lifetime.owner
+                ),
+            );
             self.timeline.enqueue(
                 &self.logical.device,
                 self.logical.queue,
@@ -68,6 +83,14 @@ impl GameRenderer {
                 sparse,
             )
         });
+        drop(trace);
+        platform::frame_trace::event(
+            "native_enqueue_result",
+            format_args!(
+                "owner={} token={value} result={result:?}",
+                self.lifetime.owner
+            ),
+        );
         if let Err(error) = result {
             let (accepted, completed) = self.submissions.progress_values();
             eprintln!(
@@ -121,6 +144,16 @@ impl GameRenderer {
                 prologue: sealed.prologue.map(|command| command.as_raw()),
             };
             let batch = sealed.batch;
+            platform::frame_trace::event(
+                "native_accept",
+                format_args!(
+                    "owner={} token={value} generation={} body={} prologue={:?}",
+                    self.lifetime.owner,
+                    batch.generation,
+                    batch.command.as_raw(),
+                    sealed.prologue.map(|c| c.as_raw())
+                ),
+            );
             for &image in &batch.images {
                 self.submissions.image_uses.insert(image, submitted);
             }
