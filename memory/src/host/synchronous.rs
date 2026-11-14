@@ -263,30 +263,14 @@ impl CpuGuard {
         addr: u64,
         size: u64,
     ) -> io::Result<Option<Arc<Vec<u8>>>> {
-        let end = addr
-            .checked_add(size)
+        addr.checked_add(size)
             .ok_or_else(|| io::Error::other("generation read overflow"))?;
         let _state = self.state()?;
         let count =
             usize::try_from(size).map_err(|_| io::Error::other("generation read too large"))?;
         let mut bytes = vec![0; count];
-        let mut at = addr;
-        while at < end {
-            let page = at & !(PAGE_SIZE - 1);
-            let offset = (at - page) as usize;
-            let count = (end - at).min(PAGE_SIZE - (at - page)) as usize;
-            let out = &mut bytes[(at - addr) as usize..(at - addr) as usize + count];
-            if let Some(saved) = generation.saved(page)? {
-                out.copy_from_slice(&saved[offset..offset + count]);
-            } else {
-                let Some(source) = generation.page_source(page) else {
-                    return Ok(None);
-                };
-                if !HostMap::read(source + offset as u64, out) {
-                    return Err(io::Error::other("unmodified CPU generation read failed"));
-                }
-            }
-            at += count as u64;
+        if !generation.read_into(addr, &mut bytes)? {
+            return Ok(None);
         }
         Ok(Some(Arc::new(bytes)))
     }
