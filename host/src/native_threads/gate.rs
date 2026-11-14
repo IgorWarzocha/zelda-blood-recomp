@@ -198,7 +198,7 @@ impl Workers {
         wake.wait(observed, Some(timeout));
     }
 
-    pub(super) fn check_stop(&self, pc: u64) -> Result<(), BootFault> {
+    pub(crate) fn check_stop(&self, pc: u64) -> Result<(), BootFault> {
         if input::GameWindow::attached().close_requested() {
             return Err(BootFault::Stopped {
                 pc,
