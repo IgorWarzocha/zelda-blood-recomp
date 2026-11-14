@@ -156,8 +156,9 @@ impl Gen {
             (b, c, c_high)
         } else if op == 0x625 {
             let b = self.reg(word.bits(64, 8) as u8);
-            let c = self.native_address_cbuf(word, 0);
-            let high = self.native_address_cbuf(word, 4);
+            let bank = self.uconst(word.bits(54, 5));
+            let byte = self.uconst(word.bits(38, 16));
+            let (c, high) = self.native_cbuf_pair(bank, byte, self.native.as_ref().unwrap().site);
             (b, c, high)
         } else {
             let b = crate::decode::source(word, 1, false).map_err(|_| self.native_mode(word))?;
