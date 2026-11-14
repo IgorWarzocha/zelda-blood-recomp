@@ -26,10 +26,17 @@ impl Gen {
         let candidates: Vec<_> = n
             .images
             .iter()
-            .filter(|i| i.binding.instructions.contains(&use_.instruction))
+            .filter(|i| {
+                i.binding.instructions.contains(&use_.instruction)
+                    && use_.accepts_binding(&i.binding)
+            })
             .cloned()
             .collect();
-        let samplers = n.samplers.clone();
+        let samplers = if candidates.is_empty() {
+            Vec::new()
+        } else {
+            n.samplers.clone()
+        };
         // Derivatives belong to the guest quad, not a descriptor's divergent
         // type-dispatch branch. Compute them before any directory selection.
         let gradients =
@@ -72,24 +79,24 @@ impl Gen {
             } else {
                 None
             };
+        // Sampler selection is independent of the image type group. Keep the
+        // resulting SSA values while each group performs its own access checks.
+        let samplers: Vec<_> = samplers
+            .into_iter()
+            .map(|sampler| {
+                let element = self.native_image_element(sampler.lookup, sampler_handle);
+                let count = self.uconst(sampler.binding.count);
+                let valid = self.module.with_id(176, self.bool_ty, &[element, count]);
+                (sampler, element, valid)
+            })
+            .collect();
         let mut matched = self.false_id;
         for image in candidates {
-            if !use_.accepts_binding(&image.binding) {
-                // A bindless directory contains real, differently typed
-                // alternatives. Only a compatible executed selection matches;
-                // an unsupported selection reaches the fault below.
-                continue;
-            }
-            let element = self.native_image_element(image.binding.binding, texture);
+            let element = self.native_image_element(image.lookup, texture);
             let count = self.uconst(image.binding.count);
             let image_valid = self.module.with_id(176, self.bool_ty, &[element, count]);
-            for sampler in &samplers {
-                let sampler_element =
-                    self.native_image_element(sampler.binding.binding, sampler_handle);
-                let count = self.uconst(sampler.binding.count);
-                let sampler_valid =
-                    self.module
-                        .with_id(176, self.bool_ty, &[sampler_element, count]);
+            for (sampler, sampler_element, sampler_valid) in &samplers {
+                let (sampler_element, sampler_valid) = (*sampler_element, *sampler_valid);
                 let offset = if matches!(word.opcode(), 0xb63 | 0xf63) {
                     word.bits(76, 2) != 0
                 } else {

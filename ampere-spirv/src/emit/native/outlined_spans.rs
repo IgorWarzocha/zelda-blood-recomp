@@ -98,7 +98,7 @@ impl Gen {
         let offset = self.module.with_id(132, self.uint_ty, &[mid, stride]);
         let offset = self.native_widen(offset);
         let span = self.native_add(directory, offset);
-        let base = self.native_read64(span);
+        let base = self.native_metadata64(span);
         let before = self.module.with_id(176, self.bool_ty, &[guest, base]);
         let lower = self.module.id();
         let upper = self.module.id();
@@ -111,7 +111,7 @@ impl Gen {
         self.module.label_id(upper);
         let sixteen = self.native_u64(16);
         let size_address = self.native_add(span, sixteen);
-        let size = self.native_read64(size_address);
+        let size = self.native_metadata64(size_address);
         let delta = self.module.with_id(130, ty, &[guest, base]);
         let inside = self.module.with_id(176, self.bool_ty, &[delta, size]);
         let found = self.module.id();
@@ -129,7 +129,7 @@ impl Gen {
         let enough = self.module.with_id(178, self.bool_ty, &[need, remaining]);
         let permission_offset = self.native_u64(24);
         let permission_address = self.native_add(span, permission_offset);
-        let flags = self.native_read32(permission_address);
+        let flags = self.native_metadata32(permission_address);
         let permission = self.module.with_id(199, self.uint_ty, &[flags, access]);
         let permitted = self
             .module
@@ -137,7 +137,7 @@ impl Gen {
         let valid = self.module.with_id(167, self.bool_ty, &[enough, permitted]);
         let eight = self.native_u64(8);
         let physical_address = self.native_add(span, eight);
-        let physical = self.native_read64(physical_address);
+        let physical = self.native_metadata64(physical_address);
         self.native_outlined_cache_fill(cache, base, physical, size, flags);
         let physical = self.native_add(physical, delta);
         let physical = self.module.with_id(169, ty, &[valid, physical, zero]);

@@ -16,6 +16,7 @@ mod images;
 mod matrix;
 mod memory;
 mod mesh;
+mod metadata;
 mod outlined_cache;
 mod outlined_spans;
 mod packed_half;
@@ -41,6 +42,7 @@ pub(super) struct State {
     pub uint64: u32,
     pub ptr32: u32,
     pub ptr64: u32,
+    metadata: metadata::Readers,
     pub push64: u32,
     pub root: u32,
     root_snapshot: root_snapshot::Snapshot,
@@ -147,7 +149,7 @@ impl State {
         let shared_pointer = module.type_pointer(4, uint);
         let (fragment_outputs, fragment_depth, fragment_mask) =
             stages::fragment_declarations(module, guest, spec);
-        let (images, samplers) = images::declare(module, spec, uint);
+        let (images, samplers) = images::declare(module, spec, uint)?;
         let mesh = guest
             .mesh
             .as_ref()
@@ -177,6 +179,7 @@ impl State {
             uint64,
             ptr32,
             ptr64,
+            metadata: metadata::Readers::declare(module, uint, uint64),
             push64,
             root: 0,
             root_snapshot: root_snapshot::Snapshot::default(),
@@ -360,11 +363,5 @@ impl Gen {
             .module
             .with_id(120, self.native.as_ref().unwrap().ptr32, &[address]);
         self.module.load_aligned(self.uint_ty, pointer, 4)
-    }
-
-    pub(super) fn native_read64(&mut self, address: u32) -> u32 {
-        let n = self.native.as_ref().unwrap();
-        let pointer = self.module.with_id(120, n.ptr64, &[address]);
-        self.module.load_aligned(n.uint64, pointer, 8)
     }
 }

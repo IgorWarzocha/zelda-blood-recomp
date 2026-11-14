@@ -1,0 +1,169 @@
+//! Exact typed cardinalities partition the runtime's sorted handle directory.
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(in crate::emit::native) struct Range {
+    binding: u32,
+    first: u32,
+    end: u32,
+    total: u32,
+}
+
+pub(super) fn ranges(spec: &Specialization) -> Result<BTreeMap<u32, Range>, Error> {
+    let mut counts = BTreeMap::new();
+    for (binding, count) in spec
+        .images
+        .iter()
+        .map(|image| (image.binding, image.count))
+        .chain(
+            spec.samplers
+                .iter()
+                .map(|sampler| (sampler.binding, sampler.count)),
+        )
+    {
+        if count == 0 || counts.insert(binding, count).is_some() {
+            return Err(Error::ImageBinding { binding });
+        }
+    }
+    let mut ranges = BTreeMap::new();
+    let mut total: u32 = 0;
+    for (binding, count) in counts {
+        let first = total;
+        total = total
+            .checked_add(count)
+            .ok_or(Error::ImageBinding { binding })?;
+        ranges.insert(
+            binding,
+            Range {
+                binding,
+                first,
+                end: total,
+                total: 0,
+            },
+        );
+    }
+    for range in ranges.values_mut() {
+        range.total = total;
+    }
+    Ok(ranges)
+}
+
+impl Gen {
+    /// The map has exactly one entry per declared descriptor, including nulls.
+    /// Each group is sorted by handle; element order remains runtime-owned.
+    /// This lookup remains speculative. Only its executed caller may fault.
+    pub(in crate::emit::native) fn native_image_element(
+        &mut self,
+        range: Range,
+        handle: u32,
+    ) -> u32 {
+        let result = self.native.as_ref().unwrap().cb_result;
+        let absent = self.uconst(u32::MAX);
+        self.module.store(result, absent);
+        let count = self.native_root32(2);
+        let expected = self.uconst(range.total);
+        let shape = self.module.with_id(170, self.bool_ty, &[count, expected]);
+        let directory = self.native_root64(ROOT_IMAGES_WORD);
+        let zero = self.native_u64(0);
+        let present = self.module.with_id(171, self.bool_ty, &[directory, zero]);
+        let valid = self.module.with_id(167, self.bool_ty, &[shape, present]);
+        let body = self.module.id();
+        let done = self.module.id();
+        self.module.selection_merge(done);
+        self.module.branch_cond(valid, body, done);
+        self.module.label_id(body);
+        if range.end - range.first == 1 {
+            let offset = self.native_u64(u64::from(range.first) * 16);
+            let address = self.native_add(directory, offset);
+            let key = self.native_metadata32(address);
+            let equal = self.module.with_id(170, self.bool_ty, &[key, handle]);
+            let found = self.module.id();
+            let checked = self.module.id();
+            self.module.selection_merge(checked);
+            self.module.branch_cond(equal, found, checked);
+            self.module.label_id(found);
+            let element = self.native_selected_image_element(address, range.binding);
+            self.module.store(result, element);
+            self.module.branch(checked);
+            self.module.label_id(checked);
+        } else {
+            self.native_search_image_group(directory, range, handle);
+        }
+        self.module.branch(done);
+        self.module.label_id(done);
+        self.module.load(self.uint_ty, result)
+    }
+
+    fn native_selected_image_element(&mut self, address: u32, binding: u32) -> u32 {
+        let four = self.native_u64(4);
+        let at = self.native_add(address, four);
+        let group = self.native_metadata32(at);
+        let expected = self.uconst(binding);
+        let same = self.module.with_id(170, self.bool_ty, &[group, expected]);
+        let eight = self.native_u64(8);
+        let at = self.native_add(address, eight);
+        let element = self.native_metadata32(at);
+        let absent = self.uconst(u32::MAX);
+        self.module
+            .with_id(169, self.uint_ty, &[same, element, absent])
+    }
+
+    fn native_search_image_group(&mut self, directory: u32, range: Range, handle: u32) {
+        let n = self.native.as_ref().unwrap();
+        let (lo, hi, result, ty) = (n.lo, n.hi, n.cb_result, n.uint64);
+        let first = self.uconst(range.first);
+        let end = self.uconst(range.end);
+        self.module.store(lo, first);
+        self.module.store(hi, end);
+        let head = self.module.id();
+        let body = self.module.id();
+        let next = self.module.id();
+        let done = self.module.id();
+        self.module.branch(head);
+        self.module.label_id(head);
+        let low = self.module.load(self.uint_ty, lo);
+        let high = self.module.load(self.uint_ty, hi);
+        let more = self.module.with_id(176, self.bool_ty, &[low, high]);
+        self.module.loop_merge(done, next);
+        self.module.branch_cond(more, body, done);
+        self.module.label_id(body);
+        let distance = self.module.with_id(130, self.uint_ty, &[high, low]);
+        let half = self
+            .module
+            .with_id(194, self.uint_ty, &[distance, self.one]);
+        let middle = self.module.with_id(128, self.uint_ty, &[low, half]);
+        let index = self.native_widen(middle);
+        let stride = self.native_u64(16);
+        let offset = self.module.with_id(132, ty, &[index, stride]);
+        let address = self.native_add(directory, offset);
+        let key = self.native_metadata32(address);
+        let equal = self.module.with_id(170, self.bool_ty, &[key, handle]);
+        let found = self.module.id();
+        let search = self.module.id();
+        let checked = self.module.id();
+        self.module.selection_merge(checked);
+        self.module.branch_cond(equal, found, search);
+        self.module.label_id(found);
+        let element = self.native_selected_image_element(address, range.binding);
+        self.module.store(result, element);
+        self.module.store(lo, high);
+        self.module.branch(checked);
+        self.module.label_id(search);
+        let before = self.module.with_id(176, self.bool_ty, &[key, handle]);
+        let after = self.module.with_id(128, self.uint_ty, &[middle, self.one]);
+        let new_low = self
+            .module
+            .with_id(169, self.uint_ty, &[before, after, low]);
+        let new_high = self
+            .module
+            .with_id(169, self.uint_ty, &[before, high, middle]);
+        self.module.store(lo, new_low);
+        self.module.store(hi, new_high);
+        self.module.branch(checked);
+        self.module.label_id(checked);
+        self.module.branch(next);
+        self.module.label_id(next);
+        self.module.branch(head);
+        self.module.label_id(done);
+    }
+}
