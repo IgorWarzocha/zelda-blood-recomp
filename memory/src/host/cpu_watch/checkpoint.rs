@@ -1,5 +1,4 @@
 //! Scoped queue-time native-write history, without retaining guest byte copies.
-use super::super::{ST_READ, ST_RW};
 use super::{Fail, HostMap};
 use crate::PAGE_SIZE;
 use std::{collections::BTreeMap, sync::Arc};
@@ -153,10 +152,7 @@ impl HostMap {
                 let hi = end.min(mapping.addr + mapping.len);
                 let first = ((at - mapping.addr) / PAGE_SIZE) as usize;
                 let last = ((hi - 1 - mapping.addr) / PAGE_SIZE) as usize;
-                if !mapping.state[first..=last]
-                    .iter()
-                    .all(|state| matches!(*state, ST_READ | ST_RW))
-                {
+                if !mapping.state.allow(first, last - first + 1, false) {
                     return Err(Fail {
                         addr: at,
                         size: hi - at,

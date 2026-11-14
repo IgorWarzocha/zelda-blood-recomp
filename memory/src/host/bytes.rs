@@ -1,4 +1,4 @@
-use super::{Fail, ST_READ, ST_RW};
+use super::Fail;
 use crate::PAGE_SIZE;
 
 impl super::HostMap {
@@ -257,19 +257,17 @@ impl super::HostMap {
             let Some((index, slot)) = self.locate(page) else {
                 return false;
             };
-            let state = self.maps[index].state[slot];
-            let ok = if write {
-                state == ST_RW
-            } else {
-                state == ST_READ || state == ST_RW
-            };
-            if !ok {
+            let mapping = &self.maps[index];
+            let mapping_end = mapping.addr + mapping.len;
+            let last = end_page.min(mapping_end - PAGE_SIZE);
+            let count = ((last - page) / PAGE_SIZE) as usize + 1;
+            if !mapping.state.allow(slot, count, write) {
                 return false;
             }
-            if page == end_page {
+            if last == end_page {
                 return true;
             }
-            page += PAGE_SIZE;
+            page = mapping_end;
         }
     }
 

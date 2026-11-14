@@ -41,9 +41,7 @@ impl super::HostMap {
             return Err(Fail { addr, size: len });
         }
         let mapping = &mut self.maps[index];
-        for state in &mut mapping.state[start..start + count] {
-            *state = ST_RESERVED;
-        }
+        mapping.state.set(start, count, ST_RESERVED);
         if mapping.watch {
             for page in start..start + count {
                 mapping.dirty[page / 64] &= !(1u64 << (page % 64));
@@ -76,15 +74,7 @@ impl super::HostMap {
             return (HostState::Free, end);
         };
         let mapping = &self.maps[index];
-        let state = mapping.state[page];
-        let mut next = page + 1;
-        while next < mapping.state.len() {
-            let page_addr = mapping.addr + next as u64 * PAGE_SIZE;
-            if page_addr >= limit || mapping.state[next] != state {
-                break;
-            }
-            next += 1;
-        }
+        let (state, next) = mapping.state.run(page);
         let end = (mapping.addr + next as u64 * PAGE_SIZE).min(limit);
         (decode(state), end)
     }
@@ -105,9 +95,7 @@ impl super::HostMap {
         if unsafe { mprotect(addr as *mut c_void, len as usize, prot) } != 0 {
             return Err(Fail { addr, size: len });
         }
-        for slot in &mut self.maps[index].state[start..start + count] {
-            *slot = state;
-        }
+        self.maps[index].state.set(start, count, state);
         // Permission/remap changes invalidate old observations, even if the
         // bytes happen to be unchanged. Account stores before re-arming so a
         // native store racing this transition cannot resurrect an old stamp.
