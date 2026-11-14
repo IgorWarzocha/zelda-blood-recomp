@@ -76,8 +76,7 @@ fn main() -> ExitCode {
             fsr,
             native,
             profile,
-            translator,
-        }) => match run(&exefs, &romfs, &fsr, &native, &profile, &translator) {
+        }) => match run(&exefs, &romfs, &fsr, &native, &profile) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("host: {err}");
@@ -105,7 +104,6 @@ fn run(
     fsr_assets: &Path,
     native: &Path,
     profile: &Path,
-    translator: &Path,
 ) -> Result<(), Error> {
     if let Err(error) = platform::time::precise_timers() {
         eprintln!("host: precise timer slack unavailable: {error}; OS timer coalescing retained");
@@ -114,13 +112,6 @@ fn run(
     npdm::check(exefs)?;
     let layout = place::layout(&modules)?;
     let native = native_load::open(native, exefs, &layout)?;
-    if !translator.is_file() {
-        return Err(Error::Read {
-            name: "shader translator",
-            path: translator.to_path_buf(),
-            detail: "not a file; provide --translator".into(),
-        });
-    }
     presentation::install(profile, fsr_assets).map_err(Error::Boot)?;
     let audio = audio::host::Host::uninitialized().init().map_err(|error| {
         Error::Boot(fault::BootFault::Media {
@@ -168,7 +159,7 @@ fn run(
     let _window = input::GameWindow::open();
     presentation::bind_system(ready.system.clone()).map_err(Error::Boot)?;
     graphics
-        .open_renderer(translator, &profile.join("shader-cache"))
+        .open_renderer(&profile.join("shader-cache"))
         .map_err(Error::Boot)?;
     let cpu_access_reservations = graphics.cpu_access_reservations();
     let graphics = Arc::new(Mutex::new(graphics));

@@ -77,11 +77,7 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn open_renderer(
-        &mut self,
-        translator: &std::path::Path,
-        cache: &std::path::Path,
-    ) -> Result<(), BootFault> {
+    pub(crate) fn open_renderer(&mut self, cache: &std::path::Path) -> Result<(), BootFault> {
         self.runtime
             .set_counter_clock(crate::ticks::now, crate::ticks::HZ)
             .map_err(fault)?;
@@ -92,7 +88,6 @@ impl State {
         }
         self.runtime
             .open_renderer_preparing_on(
-                translator,
                 cache,
                 extensions,
                 |instance| {

@@ -259,7 +259,7 @@ def main():
         return 1
     command = [str(ROOT / "target/release/host"), str(args.game_root / "oot-update/exefs"),
                str(args.game_root / "oot-update/romfs"), str(args.game_root / "fsr411"),
-               "--translator", "build/xlate/totk_xlate", "--profile", "build/profile-rust",
+               "--profile", "build/profile-rust",
                "--native-code", str(native_code)]
     for name in ("RESIDENT_TEXTURE_TRANSFER", "BATCH_CHECKPOINTS", "C_TEXTURE_FENCE_POLICY"):
         env["ZELDA_EXPERIMENT_" + name] = "1"

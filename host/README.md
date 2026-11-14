@@ -1,13 +1,12 @@
 The native host executes compiled guest code with Rust-owned memory, scheduling, services and Vulkan rendering. It opens an SDL game window and reads the supplied RomFS. Playability has not yet been verified.
 
-You need prepared ExeFS and RomFS, a matching generated guest library, `totk_xlate`, and the discrete Radeon backend. Game files, generated guest code and FSR weights are not distributed in this repository. Load only trusted guest libraries: they contain native code.
+You need prepared ExeFS and RomFS, a matching generated guest library, and the discrete Radeon backend. Game files, generated guest code and FSR weights are not distributed in this repository. Load only trusted guest libraries: they contain native code.
 
-Build the guest library from matching generated sources and the reference runtime headers:
+Build the guest library from matching generated sources and the bundled runtime headers:
 
 ```sh
 python3 compiled-guest/tools/build.py \
   --generated /path/to/generated \
-  --runtime /path/to/reference/runtime \
   --exefs /path/to/exefs \
   --expected /path/to/expected.json \
   --tick-hz 31250000 \
@@ -19,10 +18,8 @@ python3 compiled-guest/tools/build.py \
 Build and run the host from the workspace root:
 
 ```sh
-ZELDA_AMPERE_INCLUDE=/path/to/reference/runtime/third_party/eglantine \
-  cargo build -p host --locked
+cargo build -p host --locked
 ./target/debug/host /path/to/exefs /path/to/romfs /path/to/fsr411 \
-  --translator /path/to/totk_xlate \
   --profile build/profile-rust
 ```
 
