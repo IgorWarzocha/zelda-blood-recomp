@@ -4,15 +4,19 @@ This bundled frontend discovers AArch64 functions and emits native-build C
 sources from prepared ExeFS modules. It runs at build time. The game executes
 the compiled functions, not a Python interpreter.
 
-Use Python with the versions in `requirements.txt`. Clang and LLD are needed
-for the subsequent native-library build.
+Use uv with the versions pinned in `requirements.txt`. Its shared per-user cache
+reuses dependencies and the execution environment across runs, without installing
+packages into system Python. Clang and LLD are needed for the subsequent
+native-library build.
 
 Generated code and private patch manifests must remain outside Git. Use an
 ignored directory for output. A patch manifest must match the exact prepared
 game build. The generator checks its original instruction words before lifting.
 
 ```sh
-python3 compiled-guest/codegen/recomp/gen.py \
+uv run --no-project --no-python-downloads \
+  --with-requirements compiled-guest/codegen/requirements.txt \
+  python compiled-guest/codegen/recomp/gen.py \
   --exefs /path/to/private/exefs \
   --patches /path/to/private/matching.patches \
   --out build/generated/oot-update
