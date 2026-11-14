@@ -10,7 +10,7 @@ use std::sync::Arc;
 pub(super) struct Checkpoint {
     capture: Capture,
     canonical: HashMap<u64, crate::native::range_versions::Versions>,
-    pools: Vec<PoolInfo>,
+    pools: Arc<[PoolInfo]>,
     epoch: u64,
 }
 
@@ -33,7 +33,7 @@ impl Checkpoint {
                 .sum::<usize>()
             + self.canonical.capacity()
                 * std::mem::size_of::<(u64, crate::native::range_versions::Versions)>()
-            + self.pools.capacity() * std::mem::size_of::<PoolInfo>()
+            + self.pools.len() * std::mem::size_of::<PoolInfo>()
     }
 
     fn contains(&self, pool: PoolInfo) -> bool {

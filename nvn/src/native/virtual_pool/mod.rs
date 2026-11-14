@@ -5,6 +5,7 @@
 //! copy. The executor must retire work before replacing mappings or finalizing,
 //! and key Vulkan allocations by backing serial, not virtual pool identity.
 mod access;
+mod aliases;
 mod lease;
 pub(in crate::native) use lease::{
     BackingLease, PublishPage, PublishRenewal, PublishedSource, merge_gpu_bytes, verify_gpu_bytes,
@@ -73,6 +74,8 @@ struct AddressRange {
 pub(in crate::native) struct Pools {
     entries: BTreeMap<u64, Pool>,
     address_ranges: Vec<AddressRange>,
+    cpu_ranges: Vec<AddressRange>,
+    imported: std::sync::Arc<[PoolInfo]>,
     serial_objects: BTreeMap<u64, u64>,
     serial: u64,
     generation: u64,

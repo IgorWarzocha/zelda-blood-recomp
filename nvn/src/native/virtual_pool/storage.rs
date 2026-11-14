@@ -1,15 +1,8 @@
 use super::*;
 
 impl Pools {
-    pub(in crate::native) fn imported_gpu_pools(&self) -> Vec<PoolInfo> {
-        let mut pools: Vec<_> = self
-            .entries
-            .values()
-            .map(|pool| pool.info)
-            .filter(|pool| pool.flags & 0x309 == 0 && pool.cpu_base.is_some() && pool.size != 0)
-            .collect();
-        pools.sort_unstable_by_key(|pool| pool.serial);
-        pools
+    pub(in crate::native) fn imported_gpu_pools(&self) -> std::sync::Arc<[PoolInfo]> {
+        self.imported.clone()
     }
 
     pub(in crate::native) fn info(&self, object: u64) -> Result<PoolInfo, Error> {
@@ -130,10 +123,29 @@ impl Pools {
 
     fn rebuild_indexes(&mut self) {
         self.address_ranges.clear();
+        self.cpu_ranges.clear();
         self.serial_objects.clear();
+        let mut imported = Vec::new();
         for (&object, pool) in &self.entries {
             let info = pool.info;
             self.serial_objects.insert(info.serial, object);
+            if info.flags & 0x309 == 0 && info.cpu_base.is_some() && info.size != 0 {
+                imported.push(info);
+            }
+            // Guest storage can alias other imports even when the wrapper's
+            // CPU_NO_ACCESS flag prevents ordinary CPU operand classification.
+            let cpu_base = match pool.storage {
+                Storage::Guest(base) => Some(base),
+                _ => info.cpu_base,
+            };
+            if let Some(base) = cpu_base {
+                self.cpu_ranges.push(AddressRange {
+                    base,
+                    end: base + info.size,
+                    object,
+                    prefix_end: 0,
+                });
+            }
             if info.flags & GPU_NO_ACCESS == 0 {
                 self.address_ranges.push(AddressRange {
                     base: info.base,
@@ -143,11 +155,15 @@ impl Pools {
                 });
             }
         }
-        self.address_ranges.sort_unstable_by_key(|range| range.base);
-        let mut end = 0;
-        for range in &mut self.address_ranges {
-            end = end.max(range.end);
-            range.prefix_end = end;
+        imported.sort_unstable_by_key(|pool| pool.serial);
+        self.imported = imported.into();
+        for ranges in [&mut self.address_ranges, &mut self.cpu_ranges] {
+            ranges.sort_unstable_by_key(|range| range.base);
+            let mut end = 0;
+            for range in ranges {
+                end = end.max(range.end);
+                range.prefix_end = end;
+            }
         }
     }
 
