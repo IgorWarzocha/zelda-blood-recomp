@@ -183,7 +183,7 @@ impl Gen {
         let two = self.uconst(2);
         let index = self.module.with_id(194, self.uint_ty, &[address, two]);
         let pointer = self.module.access_chain(pointer, space, &[index]);
-        let value = self.module.load(self.uint_ty, pointer);
+        let value = self.coherent_load(self.uint_ty, pointer, 4);
         if bytes == 2 {
             let mask = self.uconst(2);
             let lane = self.module.with_id(199, self.uint_ty, &[address, mask]);

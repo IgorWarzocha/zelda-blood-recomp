@@ -146,19 +146,14 @@ impl Gen {
             }
             self.native_matrix_barrier();
             let ap = self.native_matrix_pointer(layout.abase);
-            let a = self
-                .module
-                .with_id(4457, state.types[0], &[ap, self.zero, layout.stride]);
+            let a = self.cooperative_matrix_load(state.types[0], ap, layout.stride);
             for (group, accumulator) in accumulators.iter_mut().enumerate() {
                 let tile = layout.tiles[group];
                 let bp = self.native_matrix_pointer(tile.bbase);
-                let b = self
-                    .module
-                    .with_id(4457, state.types[1], &[bp, self.zero, layout.stride]);
+                let b = self.cooperative_matrix_load(state.types[1], bp, layout.stride);
                 let c = accumulator.unwrap_or_else(|| {
                     let cp = self.native_matrix_pointer(tile.cbase);
-                    self.module
-                        .with_id(4457, state.types[2], &[cp, self.zero, layout.stride])
+                    self.cooperative_matrix_load(state.types[2], cp, layout.stride)
                 });
                 // Keep every guest K8 F16 accumulation boundary, including the
                 // two boundaries of a guest K16 instruction.
@@ -186,8 +181,7 @@ impl Gen {
         for chunk in values.chunks(layout.tiles.len()) {
             for (value, tile) in chunk.iter().zip(&layout.tiles) {
                 let pointer = self.native_matrix_pointer(tile.cbase);
-                self.module
-                    .code(4458, &[pointer, value.value, self.zero, layout.stride]);
+                self.cooperative_matrix_store(pointer, value.value, layout.stride);
             }
             self.native_matrix_barrier();
             let mut packed = Vec::new();
@@ -202,7 +196,7 @@ impl Gen {
                             let index = self
                                 .native_matrix_index(tile.ci, row * 128 + j + column as u32 * 8);
                             let pointer = self.native_matrix_pointer(index);
-                            let value = self.module.load(layout.state.half, pointer);
+                            let value = self.coherent_load(layout.state.half, pointer, 4);
                             values.push(self.module.with_id(115, self.float_ty, &[value]));
                         }
                         let vector = self.module.with_id(80, self.vec2, &values);

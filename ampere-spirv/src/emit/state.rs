@@ -261,6 +261,7 @@ impl Gen {
             native,
             shared_load_barrier,
             shared_branch_barrier,
+            vulkan_memory_model: specialization.is_some_and(|spec| spec.cooperative_matrix),
         };
         generator.configure_interpolation(insts);
         Ok(generator)

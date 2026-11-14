@@ -227,6 +227,16 @@ impl Module {
         put(&mut self.code, 62, &[pointer, value]);
     }
 
+    /// Workgroup load under the Vulkan memory model: non-private, visible to `scope`.
+    pub(crate) fn load_visible(&mut self, ty: u32, pointer: u32, scope: u32) -> u32 {
+        self.with_id(61, ty, &[pointer, 0x30, scope])
+    }
+
+    /// Workgroup store under the Vulkan memory model: non-private, available to `scope`.
+    pub(crate) fn store_available(&mut self, pointer: u32, value: u32, scope: u32) {
+        put(&mut self.code, 62, &[pointer, value, 0x28, scope]);
+    }
+
     pub(crate) fn access_chain(&mut self, ty: u32, base: u32, indexes: &[u32]) -> u32 {
         let id = self.id();
         let mut operands = vec![ty, id, base];

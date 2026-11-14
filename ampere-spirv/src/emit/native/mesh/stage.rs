@@ -107,7 +107,7 @@ impl Gen {
                 return Err(self.native_mode(word));
             }
             let pointer = self.mesh_pointer(variable, index, storage);
-            self.module.store(pointer, value);
+            self.coherent_store(pointer, value, storage);
         } else {
             let mut value = self.mesh_read(variable, index, storage);
             if group_override {

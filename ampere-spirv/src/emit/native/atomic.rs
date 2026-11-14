@@ -47,7 +47,7 @@ impl Gen {
             .module
             .with_id(60, pointer_type, &[descriptor, coordinate, self.zero]);
         let scope = self.one; // Device
-        let semantics = self.uconst(0x808); // ImageMemory | AcquireRelease
+        let semantics = self.memory_semantics(0x808); // ImageMemory | AcquireRelease
         let value = self.reg(word.bits(32, 8) as u8);
         let opcode = match operation {
             0 => 234,
@@ -203,8 +203,8 @@ impl Gen {
         } else {
             1
         });
-        let semantics = self.uconst(if shared { 0x108 } else { 0x48 }); // AcquireRelease + memory class.
-        let read_semantics = self.uconst(if shared { 0x102 } else { 0x42 });
+        let semantics = self.memory_semantics(if shared { 0x108 } else { 0x48 });
+        let read_semantics = self.memory_semantics(if shared { 0x102 } else { 0x42 });
         let data = word.bits(32, 8) as u8;
         let value = if increment {
             self.one

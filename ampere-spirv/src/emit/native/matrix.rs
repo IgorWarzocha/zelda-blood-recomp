@@ -120,11 +120,11 @@ impl Gen {
     fn native_matrix_put(&mut self, base: u32, offset: u32, value: u32) {
         let index = self.native_matrix_index(base, offset);
         let pointer = self.native_matrix_pointer(index);
-        self.module.store(pointer, value);
+        self.coherent_store(pointer, value, 4);
     }
     fn native_matrix_barrier(&mut self) {
         let scope = self.uconst(3);
-        let semantics = self.uconst(0x108);
+        let semantics = self.memory_semantics(0x108);
         self.module.code(224, &[scope, scope, semantics]);
     }
     fn native_matrix_half_pair(&mut self, packed: u32) -> [u32; 2] {

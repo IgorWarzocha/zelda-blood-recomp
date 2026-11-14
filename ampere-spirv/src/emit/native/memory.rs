@@ -102,7 +102,7 @@ impl Gen {
                 return Err(self.native_mode(word));
             }
             let workgroup = self.uconst(2);
-            let semantics = self.uconst(0x100 | 0x40 | 0x800 | 0x8);
+            let semantics = self.memory_semantics(0x100 | 0x40 | 0x800 | 0x8);
             self.module.code(224, &[workgroup, workgroup, semantics]);
         } else {
             let scope = if op == 0x992 {
@@ -126,7 +126,7 @@ impl Gen {
         // Subgroup scope: other warps may not reach this load, so a workgroup
         // barrier would wait for invocations that never arrive.
         let scope = self.uconst(3);
-        let semantics = self.uconst(0x108);
+        let semantics = self.memory_semantics(0x108);
         self.module.code(224, &[scope, scope, semantics]);
     }
 
@@ -143,8 +143,92 @@ impl Gen {
             scope
         };
         let scope = self.uconst(scope);
-        let semantics = self.uconst(0x100 | 0x40 | 0x800 | 0x8);
+        let semantics = self.memory_semantics(0x100 | 0x40 | 0x800 | 0x8);
         self.module.code(225, &[scope, semantics]);
+    }
+
+    /// Workgroup and task-payload load. GLSL450 leaves the access plain. The
+    /// Vulkan memory model makes a plain access private, so it is non-private
+    /// and visible to the workgroup.
+    pub(in crate::emit) fn coherent_load(&mut self, ty: u32, pointer: u32, storage: u32) -> u32 {
+        if self.vulkan_memory_model && matches!(storage, 4 | 5402) {
+            let scope = self.uconst(2);
+            self.module.load_visible(ty, pointer, scope)
+        } else {
+            self.module.load(ty, pointer)
+        }
+    }
+
+    /// Workgroup and task-payload store. Available to the workgroup under the
+    /// Vulkan memory model.
+    pub(in crate::emit) fn coherent_store(&mut self, pointer: u32, value: u32, storage: u32) {
+        if self.vulkan_memory_model && matches!(storage, 4 | 5402) {
+            let scope = self.uconst(2);
+            self.module.store_available(pointer, value, scope)
+        } else {
+            self.module.store(pointer, value)
+        }
+    }
+
+    /// Cooperative-matrix scratch load. The scratch variable is workgroup memory.
+    pub(in crate::emit) fn cooperative_matrix_load(
+        &mut self,
+        ty: u32,
+        pointer: u32,
+        stride: u32,
+    ) -> u32 {
+        if self.vulkan_memory_model {
+            let scope = self.uconst(2);
+            self.module
+                .with_id(4457, ty, &[pointer, self.zero, stride, 0x30, scope])
+        } else {
+            self.module.with_id(4457, ty, &[pointer, self.zero, stride])
+        }
+    }
+
+    /// Cooperative-matrix scratch store. Available to the workgroup under the
+    /// Vulkan memory model.
+    pub(in crate::emit) fn cooperative_matrix_store(
+        &mut self,
+        pointer: u32,
+        value: u32,
+        stride: u32,
+    ) {
+        if self.vulkan_memory_model {
+            let scope = self.uconst(2);
+            self.module
+                .code(4458, &[pointer, value, self.zero, stride, 0x28, scope]);
+        } else {
+            self.module.code(4458, &[pointer, value, self.zero, stride]);
+        }
+    }
+
+    /// Acquire and release semantics. Under the Vulkan memory model a barrier
+    /// or atomic also makes the writes it orders available and visible.
+    pub(in crate::emit) fn memory_semantics(&mut self, base: u32) -> u32 {
+        let mut mask = base;
+        if self.vulkan_memory_model {
+            if base & (0x4 | 0x8 | 0x10) != 0 {
+                mask |= 0x2000;
+            }
+            if base & (0x2 | 0x8 | 0x10) != 0 {
+                mask |= 0x4000;
+            }
+        }
+        self.uconst(mask)
+    }
+
+    fn shared_rmw_semantics(&mut self) -> (u32, u32, u32) {
+        if self.vulkan_memory_model {
+            (
+                self.memory_semantics(0x102),
+                self.memory_semantics(0x104),
+                self.memory_semantics(0x102),
+            )
+        } else {
+            let relaxed = self.uconst(0);
+            (relaxed, relaxed, relaxed)
+        }
     }
 
     pub(super) fn native_local(&mut self, word: Word) -> Result<(), Error> {
@@ -229,18 +313,18 @@ impl Gen {
                     self.reg(data + component as u8)
                 };
                 if bytes == 4 {
-                    self.module.store(pointer, value);
+                    self.coherent_store(pointer, value, if shared { 4 } else { 6 });
                 } else {
                     self.native_subword_store(pointer, at, value, bytes, shared);
                 }
             } else if data != 255 {
                 let mut value = if shared && bytes < 4 {
                     let scope = self.uconst(2);
-                    let semantics = self.uconst(0);
+                    let semantics = self.shared_rmw_semantics().0;
                     self.module
                         .with_id(227, self.uint_ty, &[pointer, scope, semantics])
                 } else {
-                    self.module.load(self.uint_ty, pointer)
+                    self.coherent_load(self.uint_ty, pointer, if shared { 4 } else { 6 })
                 };
                 if bytes < 4 {
                     let three = self.uconst(3);
@@ -285,11 +369,11 @@ impl Gen {
             return;
         }
         let scope = self.uconst(2);
-        let semantics = self.uconst(0);
+        let (load_semantics, success_semantics, failure_semantics) = self.shared_rmw_semantics();
         let seen = self.native.as_ref().unwrap().cas_seen;
         let initial = self
             .module
-            .with_id(227, self.uint_ty, &[pointer, scope, semantics]);
+            .with_id(227, self.uint_ty, &[pointer, scope, load_semantics]);
         self.store(seen, initial);
         let head = self.module.id();
         let next = self.module.id();
@@ -302,7 +386,14 @@ impl Gen {
         let observed = self.module.with_id(
             230,
             self.uint_ty,
-            &[pointer, scope, semantics, semantics, value, old],
+            &[
+                pointer,
+                scope,
+                success_semantics,
+                failure_semantics,
+                value,
+                old,
+            ],
         );
         self.store(seen, observed);
         let success = self.module.with_id(170, self.bool_ty, &[observed, old]);
