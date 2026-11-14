@@ -1,9 +1,18 @@
 //! Host callbacks return to C before the compiled island unwinds guest frames.
+//!
+//! One scheduler drive covers indirect checkpoints and non-blocking host calls
+//! for the island's maximum grant. Blocking returns, spin handoff, and routed
+//! SVC replies still drive on their own dependencies.
+
+use std::time::{Duration, Instant};
 
 use compiled_guest::{CallbackError, Event, Host, RunError};
 
 use crate::{active, fault::BootFault};
 pub(crate) mod statistics;
+
+/// `compiled-guest` rejects a larger checkpoint grant than this.
+const GRANT_NS: u64 = 250_000;
 
 pub(crate) fn call(cpu: &mut cpu::Cpu, entry: u64, args: &[u64]) -> Result<u64, BootFault> {
     statistics::guest_entry();
@@ -41,29 +50,44 @@ pub(crate) fn call(cpu: &mut cpu::Cpu, entry: u64, args: &[u64]) -> Result<u64, 
 struct Callbacks {
     workers: std::sync::Arc<crate::native_threads::Workers>,
     registry: std::sync::Arc<host_cb::HostRegistry>,
-    checkpoint_batch: bool,
-    last_checkpoint: std::time::Instant,
+    covered_until: Instant,
 }
 
 impl Callbacks {
     fn new() -> Self {
-        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let checkpoint_batch = *ENABLED.get_or_init(|| {
-            let enabled = std::env::var("ZELDA_EXPERIMENT_BATCH_CHECKPOINTS")
-                .is_ok_and(|value| value == "1");
-            if enabled {
-                eprintln!("host: EXPERIMENT batch native and nonblocking host-call checkpoints to 250us; SVC, blocking host-call returns and spin boundaries remain immediate");
-            }
-            enabled
-        });
         let (workers, registry) =
             active::with_boot(|boot| (boot.rest.workers.clone(), boot.registry.clone()));
         Self {
             workers,
             registry,
-            checkpoint_batch,
-            last_checkpoint: std::time::Instant::now(),
+            covered_until: Instant::now(),
         }
+    }
+
+    fn grant_remaining(&self) -> Option<u64> {
+        let left = self.covered_until.checked_duration_since(Instant::now())?;
+        let ns = u64::try_from(left.as_nanos())
+            .unwrap_or(GRANT_NS)
+            .min(GRANT_NS);
+        (ns > 0).then_some(ns)
+    }
+
+    fn cover(&mut self) {
+        self.covered_until = Instant::now() + Duration::from_nanos(GRANT_NS);
+    }
+
+    /// Drive deadlines and yield, then cover non-blocking calls.
+    fn drive(&mut self, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+        self.workers.checkpoint(cpu)?;
+        self.cover();
+        Ok(())
+    }
+
+    fn drive_if_due(&mut self, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+        if self.grant_remaining().is_none() {
+            self.drive(cpu)?;
+        }
+        Ok(())
     }
 }
 
@@ -89,38 +113,7 @@ impl Host for Callbacks {
 
     fn callback(&mut self, event: Event, cpu: &mut cpu::Cpu) -> Result<u64, CallbackError> {
         let _cost = statistics::callback(event, std::ptr::from_ref(cpu) as usize);
-        if matches!(event, Event::Checkpoint) && platform::frame_trace::active() {
-            let thread = active::with_rest(|rest| rest.thread);
-            platform::frame_trace::event(
-                "guest_cpu_checkpoint",
-                format_args!(
-                    "guest={} register_pc={} register_lr={} cpu_ns={:?} registers_not_instruction_sample=true",
-                    thread.raw(),
-                    cpu.pc,
-                    cpu.x[30],
-                    platform::frame_trace::thread_cpu_ns()
-                ),
-            );
-        }
-        // These callbacks neither release a virtual core nor mutate scheduler
-        // state. Bound cooperative handoff latency instead of taking the global
-        // kernel/event locks and scanning threads on every indirect dispatch.
-        if self.checkpoint_batch && self.last_checkpoint.elapsed().as_micros() < 250 {
-            match event {
-                Event::Checkpoint => {
-                    return Ok(
-                        250_000u64.saturating_sub(self.last_checkpoint.elapsed().as_nanos() as u64)
-                    );
-                }
-                Event::Ticks => return Ok(crate::ticks::now()),
-                Event::TickHz => return Ok(crate::ticks::HZ),
-                Event::Pacga { data, modifier } => {
-                    return Ok(compiled_guest::pacga(data, modifier));
-                }
-                _ => {}
-            }
-        }
-        let workers = &self.workers;
+        let workers = std::sync::Arc::clone(&self.workers);
         let result = (|| {
             if input::GameWindow::attached().close_requested() {
                 return Err(BootFault::Stopped {
@@ -133,90 +126,54 @@ impl Host for Callbacks {
                     rest.nnmain_entered = true;
                 }
             });
-            // Host callbacks retain their own visibility/wait boundaries.
-            // Recording and libc calls need not settle the whole scheduler
-            // twice per call while the cooperative checkpoint is still fresh.
-            // SVC entry checkpoints under the same kernel guard as its body;
-            // a separate preflight defeats the bounded quiet-yield path.
-            if !matches!(event, Event::Svc { .. })
-                && (!self.checkpoint_batch
-                    || !matches!(event, Event::HostCall { .. })
-                    || self.last_checkpoint.elapsed().as_micros() >= 250)
-            {
-                workers.checkpoint(cpu)?;
-                self.last_checkpoint = std::time::Instant::now();
+            // The island anchors this remainder at its pre-callback timestamp.
+            // Returning it skips another drive while that budget is still live.
+            if let Event::Checkpoint = event {
+                if let Some(remaining) = self.grant_remaining() {
+                    return Ok(remaining);
+                }
             }
             match event {
-                Event::HostCall { address } => {
-                    cpu.pc = address;
-                    let registry = &self.registry;
-                    let blocking = registry
-                        .blocking_at(host_cb::GuestAddr::new(address))
-                        .unwrap_or(false);
-                    let thread = active::with_rest(|rest| rest.thread);
-                    let away = if blocking {
-                        crate::quiet_yield::disarm();
-                        active::with_kernel(|kernel| {
-                            kernel
-                                .core_away(thread)
-                                .map_err(|detail| BootFault::Kernel {
-                                    pc: address,
-                                    detail,
-                                })
-                        })?
-                    } else {
-                        false
-                    };
-                    let called = registry.dispatch(cpu).map_err(BootFault::Host);
-                    let resumed = if away {
-                        active::with_kernel(|kernel| {
-                            kernel
-                                .core_back(thread)
-                                .map_err(|detail| BootFault::Kernel {
-                                    pc: address,
-                                    detail,
-                                })
-                        })
-                    } else {
-                        Ok(())
-                    };
-                    called?;
-                    resumed?;
-                    if let Some(error) = active::with_rest(|rest| rest.error.clone()) {
-                        return Err(error);
-                    }
-                    if !self.checkpoint_batch
-                        || blocking
-                        || self.last_checkpoint.elapsed().as_micros() >= 250
-                    {
-                        workers.checkpoint(cpu)?;
-                        self.last_checkpoint = std::time::Instant::now();
-                    }
-                    Ok(cpu.x[0])
-                }
+                Event::HostCall { address } => self.host_call(cpu, address),
                 Event::Svc { imm, pc } => {
                     crate::svc::execute(cpu, pc, imm)?;
+                    // execute already retained the core, or drove after a routed
+                    // service. Non-blocking calls may share that result.
+                    self.cover();
                     Ok(cpu.x[0])
                 }
-                Event::Spin { head } => {
-                    let thread = active::with_rest(|rest| rest.thread);
-                    active::with_kernel(|kernel| {
-                        kernel
-                            .spin_gate(thread, head)
-                            .map_err(|detail| BootFault::Kernel { pc: cpu.pc, detail })
-                    })?;
-                    workers.checkpoint(cpu)?;
-                    Ok(0)
+                Event::Spin { head } => self.spin(cpu, head),
+                Event::Ticks => {
+                    self.drive_if_due(cpu)?;
+                    Ok(crate::ticks::now())
                 }
-                Event::Ticks => Ok(crate::ticks::now()),
-                Event::TickHz => Ok(crate::ticks::HZ),
-                Event::Pacga { data, modifier } => Ok(compiled_guest::pacga(data, modifier)),
-                Event::Checkpoint => Ok(if self.checkpoint_batch {
-                    250_000u64.saturating_sub(self.last_checkpoint.elapsed().as_nanos() as u64)
-                } else {
-                    0
-                }),
+                Event::TickHz => {
+                    self.drive_if_due(cpu)?;
+                    Ok(crate::ticks::HZ)
+                }
+                Event::Pacga { data, modifier } => {
+                    self.drive_if_due(cpu)?;
+                    Ok(compiled_guest::pacga(data, modifier))
+                }
+                Event::Checkpoint => {
+                    if platform::frame_trace::active() {
+                        let thread = active::with_rest(|rest| rest.thread);
+                        platform::frame_trace::event(
+                            "guest_cpu_checkpoint",
+                            format_args!(
+                                "guest={} register_pc={} register_lr={} cpu_ns={:?} registers_not_instruction_sample=true",
+                                thread.raw(),
+                                cpu.pc,
+                                cpu.x[30],
+                                platform::frame_trace::thread_cpu_ns()
+                            ),
+                        );
+                    }
+                    self.drive(cpu)?;
+                    Ok(GRANT_NS)
+                }
                 Event::FiberReturned { address, next } => {
+                    self.drive_if_due(cpu)?;
                     crate::native_fibers::returned(address, next)?;
                     Ok(0)
                 }
@@ -255,5 +212,72 @@ impl Host for Callbacks {
             Some(code) => CallbackError::Stop(code),
             None => CallbackError::Fault(error.to_string()),
         })
+    }
+}
+
+impl Callbacks {
+    fn host_call(&mut self, cpu: &mut cpu::Cpu, address: u64) -> Result<u64, BootFault> {
+        cpu.pc = address;
+        let blocking = self
+            .registry
+            .blocking_at(host_cb::GuestAddr::new(address))
+            .unwrap_or(false);
+        // Blocking calls release the core themselves. A live grant already
+        // yielded, so a non-blocking call does not settle on both sides.
+        if !blocking {
+            self.drive_if_due(cpu)?;
+        }
+        let thread = active::with_rest(|rest| rest.thread);
+        let away = if blocking {
+            crate::quiet_yield::disarm();
+            active::with_kernel(|kernel| {
+                kernel
+                    .core_away(thread)
+                    .map_err(|detail| BootFault::Kernel {
+                        pc: address,
+                        detail,
+                    })
+            })?
+        } else {
+            false
+        };
+        let called = self.registry.dispatch(cpu).map_err(BootFault::Host);
+        let resumed = if away {
+            active::with_kernel(|kernel| {
+                kernel
+                    .core_back(thread)
+                    .map_err(|detail| BootFault::Kernel {
+                        pc: address,
+                        detail,
+                    })
+            })
+        } else {
+            Ok(())
+        };
+        called?;
+        resumed?;
+        if let Some(error) = active::with_rest(|rest| rest.error.clone()) {
+            return Err(error);
+        }
+        // core_back can return without the core. A non-blocking call that
+        // stayed inside the grant does not settle again.
+        if blocking || self.grant_remaining().is_none() {
+            self.drive(cpu)?;
+        }
+        Ok(cpu.x[0])
+    }
+
+    fn spin(&mut self, cpu: &mut cpu::Cpu, head: u64) -> Result<u64, BootFault> {
+        // spin_gate's handoff clock is the kernel time a drive publishes.
+        // A second scan is only required when that handoff drops the core.
+        self.drive(cpu)?;
+        let thread = active::with_rest(|rest| rest.thread);
+        active::with_kernel(|kernel| {
+            kernel
+                .spin_gate(thread, head)
+                .map_err(|detail| BootFault::Kernel { pc: cpu.pc, detail })
+        })?;
+        self.workers.retain_core(cpu)?;
+        Ok(0)
     }
 }
