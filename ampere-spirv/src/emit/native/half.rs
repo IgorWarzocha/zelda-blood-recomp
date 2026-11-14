@@ -36,9 +36,11 @@ impl Gen {
         }
         let left = self.operand(a.value, false)?;
         let right = self.operand(b.value, false)?;
-        if let Some(value) =
-            self.native_packed_half(&[(a, left), (b, right)], word.bits(77, 1) != 0)
-        {
+        if let Some(value) = self.native_packed_half(
+            packed_half::Operation::Add,
+            &[(a, left), (b, right)],
+            word.bits(77, 1) != 0,
+        ) {
             self.write(destination, value, guard);
             return Ok(());
         }
@@ -88,6 +90,7 @@ impl Gen {
             b_bits = self.module.with_id(198, self.uint_ty, &[swapped, sign]);
         }
         let packed = if let Some(value) = self.native_packed_half(
+            packed_half::Operation::Fma,
             &[(a, a_bits), (b, b_bits), (c, c_bits)],
             word.bits(77, 1) != 0,
         ) {

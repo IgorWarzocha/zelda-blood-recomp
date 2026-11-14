@@ -17,6 +17,16 @@ impl Gen {
         let flush = fmz || word.bits(80, 1) != 0;
         let a_bits = self.operand(a.value, false)?;
         let b_bits = self.operand(b.value, false)?;
+        if !flush
+            && let Some(value) = self.native_packed_half(
+                packed_half::Operation::Multiply,
+                &[(a, a_bits), (b, b_bits)],
+                word.bits(77, 1) != 0,
+            )
+        {
+            self.write(Dest::Reg(word.bits(16, 8) as u8), value, guard);
+            return Ok(());
+        }
         let mut values = Vec::with_capacity(2);
         for lane in 0..2 {
             let mut a = self.native_half_lane(a_bits, a.swizzle, lane, a.absolute, a.negate);
