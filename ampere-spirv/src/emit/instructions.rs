@@ -18,16 +18,9 @@ impl Gen {
         if self.shared_load_barrier.contains(&index) {
             self.subgroup_shared_barrier();
         }
-        let matrix_count = (index..index + available)
-            .take_while(|&site| {
-                !self.shared_branch_barrier.contains(&site)
-                    && (site == index || !self.shared_load_barrier.contains(&site))
-                    && guest.words[site].opcode() == 0x23c
-            })
-            .count();
-        if matrix_count != 0 {
+        if guest.words[index].opcode() == 0x23c {
             let consumed =
-                self.native_cooperative_hmma_region(&guest.words[index..index + matrix_count])?;
+                self.native_cooperative_hmma_region(guest, instructions, index, available)?;
             if consumed != 0 {
                 return Ok(consumed);
             }
