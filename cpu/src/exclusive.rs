@@ -1,9 +1,12 @@
 //! Exclusive monitor and 128-bit compare-and-swap.
 //!
 //! `stx*` returns 0 on success and 1 on failure. A failing address check does
-//! not clear the monitor. On x86-64 a 16-byte access is `lock cmpxchg16b`.
-//! The load writes the cell only when it already holds zero. Other hosts use
-//! a plain read and compare-and-swap.
+//! not clear the monitor. On x86-64 a 16-byte store is `lock cmpxchg16b`.
+//! A 16-byte exclusive load must not store: a same-value write faults a write
+//! watch and forces writeback of a cell the guest did not change. Current
+//! Intel and AMD Zen processors provide an atomic aligned 16-byte load.
+//! Older x86-64 hosts keep `lock cmpxchg16b`, which stores only when the cell
+//! is already zero. Other hosts use a plain read and compare-and-swap.
 
 use std::mem::align_of;
 use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
@@ -149,9 +152,9 @@ excl!(ldx64, stx64, lda64, stl64, u64);
 
 /// `ldxp128`. The low half is `excl_val` and the high half is `excl_val_hi`.
 ///
-/// This target has no 128-bit atomic type. On x86-64 the access is
-/// `lock cmpxchg16b`, and the load writes the cell only when it already
-/// holds zero. Other hosts use a plain read and compare-and-swap.
+/// The load does not write. A store-exclusive of a new value still uses an
+/// atomic compare-and-swap, including when that value matches the reservation:
+/// another core's monitor has to observe the store.
 #[inline]
 pub unsafe fn ldxp128(cpu: &mut Cpu, addr: u64) -> u128 {
     debug_assert!(addr % 16 == 0);
@@ -222,8 +225,62 @@ unsafe fn cas128(addr: u64, expected: u128, next: u128) -> Result<u128, u128> {
 }
 
 unsafe fn load128(addr: u64) -> u128 {
-    match unsafe { cas128(addr, 0, 0) } {
-        Ok(_) => 0,
-        Err(value) => value,
+    #[cfg(target_arch = "x86_64")]
+    if addr % 16 == 0 && atomic_load128_available() {
+        return unsafe { load128_avx(addr) };
     }
+    #[cfg(target_arch = "x86_64")]
+    {
+        match unsafe { cas128(addr, 0, 0) } {
+            Ok(_) => 0,
+            Err(value) => value,
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    unsafe {
+        (addr as *const u128).read_unaligned()
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn atomic_load128_available() -> bool {
+    static MODE: AtomicU8 = AtomicU8::new(0);
+    match MODE.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let available = supports_atomic_load128();
+            MODE.store(if available { 1 } else { 2 }, Ordering::Relaxed);
+            available
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn supports_atomic_load128() -> bool {
+    if !std::is_x86_feature_detected!("avx") {
+        return false;
+    }
+    let leaf = std::arch::x86_64::__cpuid(0);
+    let vendor = [leaf.ebx, leaf.edx, leaf.ecx];
+    let name = vendor.map(u32::to_le_bytes).concat();
+    match name.as_slice() {
+        b"GenuineIntel" => true,
+        b"AuthenticAMD" | b"HygonGenuine" => {
+            let info = std::arch::x86_64::__cpuid(1);
+            let base = (info.eax >> 8) & 0xf;
+            let extended = (info.eax >> 20) & 0xff;
+            base + extended >= 0x17
+        }
+        _ => false,
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx,sse2")]
+#[inline(never)]
+unsafe fn load128_avx(addr: u64) -> u128 {
+    let vector =
+        unsafe { std::arch::x86_64::_mm_load_si128(addr as *const std::arch::x86_64::__m128i) };
+    unsafe { std::mem::transmute(vector) }
 }
