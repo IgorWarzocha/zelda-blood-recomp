@@ -1,0 +1,103 @@
+//! Direct lock donations observed once for one scheduling decision.
+use std::collections::HashMap;
+
+use crate::core::PreemptMode;
+use crate::id::{Fault, KernelError, ThreadId, WAITERS_BIT, WaitKind};
+use crate::phase::Phase;
+
+pub(crate) struct Priorities {
+    values: HashMap<ThreadId, (u8, u32)>,
+    owners: HashMap<u32, u8>,
+}
+
+impl Priorities {
+    pub(crate) fn get(&self, id: ThreadId) -> Result<u8, KernelError> {
+        let &(raw, handle) = self
+            .values
+            .get(&id)
+            .ok_or(KernelError::Fatal(Fault::NoGuestThread))?;
+        Ok(raw.min(*self.owners.get(&handle).expect("candidate owner priority")))
+    }
+}
+
+impl crate::Kernel {
+    pub(crate) fn priorities(
+        &self,
+        ids: impl IntoIterator<Item = ThreadId>,
+    ) -> Result<Priorities, KernelError> {
+        let ids = ids.into_iter();
+        let mut values = HashMap::with_capacity(ids.size_hint().0);
+        let mut owners = HashMap::new();
+        let mut counts = [0usize; 256];
+        let mut highest = 0u8;
+        for id in ids {
+            if values.contains_key(&id) {
+                continue;
+            }
+            let thread = self.thread(id)?;
+            let raw = thread.priority.raw();
+            let handle = thread.handle.raw();
+            values.insert(id, (raw, handle));
+            // A closed running thread can retain a numeric handle reused by
+            // another live thread. Preserve donation to both original records.
+            // Each handle tracks the worst candidate, not just one thread id.
+            match owners.get(&handle).copied() {
+                Some(old) if raw > old => {
+                    counts[old as usize] -= 1;
+                    counts[raw as usize] += 1;
+                    owners.insert(handle, raw);
+                }
+                None => {
+                    counts[raw as usize] += 1;
+                    owners.insert(handle, raw);
+                }
+                _ => {}
+            }
+            highest = highest.max(raw);
+        }
+        if values.is_empty()
+            || highest == crate::id::PRIORITY_MIN
+            || matches!(self.cores.preempt, Some(PreemptMode::Off))
+        {
+            return Ok(Priorities { values, owners });
+        }
+        // Preserve donor order and the union of candidate read eligibility:
+        // once every candidate is at least this good, its word is irrelevant.
+        // This threshold only decreases, so maintaining it costs O(256) total.
+        let mut lock_owners = HashMap::new();
+        for donor in &self.threads.threads {
+            let raw = donor.priority.raw();
+            if donor.phase != Phase::Blocked
+                || donor.wait.kind != WaitKind::Lock
+                || donor.wait.address == 0
+                || raw >= highest
+            {
+                continue;
+            }
+            // Multiple waiters on one mutex use the same first-touch native
+            // observation for this ranking, not another map lock/read each.
+            let handle = match lock_owners.get(&donor.wait.address) {
+                Some(&handle) => handle,
+                None => {
+                    let handle = self.words.read_u32(donor.wait.address)? & !WAITERS_BIT;
+                    lock_owners.insert(donor.wait.address, handle);
+                    handle
+                }
+            };
+            let Some(best) = owners.get_mut(&handle) else {
+                continue;
+            };
+            if raw < *best {
+                counts[*best as usize] -= 1;
+                counts[raw as usize] += 1;
+                *best = raw;
+                while highest != 0 && counts[highest as usize] == 0 {
+                    highest -= 1;
+                }
+            }
+        }
+        // No transitive donation and no persistent cache: native guest lock
+        // stores may change ownership before the next scheduling operation.
+        Ok(Priorities { values, owners })
+    }
+}

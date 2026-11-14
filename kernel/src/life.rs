@@ -142,10 +142,14 @@ impl crate::Kernel {
         let Some(core) = self.thread(id)?.current_core else {
             return Ok(false);
         };
-        let mine = self.effective_priority(id)?;
-        for waiter in self.cores.wait.iter().copied() {
-            let allows = self.thread(waiter)?.affinity.allows(core);
-            if allows && self.effective_priority(waiter)? <= mine {
+        let waiters = self.core_waiters(core)?;
+        if waiters.is_empty() {
+            return Ok(false);
+        }
+        let priorities = self.priorities(std::iter::once(id).chain(waiters.iter().copied()))?;
+        let mine = priorities.get(id)?;
+        for waiter in waiters {
+            if priorities.get(waiter)? <= mine {
                 return Ok(true);
             }
         }

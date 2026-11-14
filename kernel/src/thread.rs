@@ -3,6 +3,7 @@
 use crate::handle::Handle;
 use crate::id::{AffinityMask, FiberId, Priority, ThreadId};
 use crate::phase::{After, FiberRegs, Phase, Ready, SyncWait};
+use std::collections::HashMap;
 
 /// Host stack reserved for each guest thread.
 pub const HOST_STACK_BYTES: u64 = 256 << 20;
@@ -164,6 +165,7 @@ pub struct GuestThread {
 #[derive(Clone, Debug)]
 pub struct ThreadSet {
     pub threads: Vec<GuestThread>,
+    indices: HashMap<ThreadId, usize>,
     pub next_id: ThreadId,
     pub created: u64,
     pub main: Option<ThreadId>,
@@ -174,6 +176,7 @@ impl ThreadSet {
     pub fn new() -> Self {
         Self {
             threads: Vec::new(),
+            indices: HashMap::new(),
             next_id: ThreadId::from_raw(crate::id::FIRST_THREAD_ID),
             created: 0,
             main: None,
@@ -192,7 +195,7 @@ impl ThreadSet {
 
     fn index_of(&self, id: ThreadId) -> Option<usize> {
         // IDs follow append order until reaping shifts records. Validate the
-        // direct slot; a shifted record still uses the original ID search.
+        // direct slot; reaped/shifted records use their maintained live index.
         if let Some(index) = id
             .raw()
             .checked_sub(crate::id::FIRST_THREAD_ID)
@@ -206,16 +209,28 @@ impl ThreadSet {
                 return Some(index);
             }
         }
-        self.threads.iter().position(|thread| thread.id == id)
+        self.indices.get(&id).copied()
     }
 
     pub(crate) fn insert(&mut self, thread: GuestThread) {
+        assert!(
+            self.indices.insert(thread.id, self.threads.len()).is_none(),
+            "duplicate guest thread id"
+        );
         self.created += 1;
         self.threads.push(thread);
     }
 
     pub(crate) fn remove(&mut self, id: ThreadId) {
-        self.threads.retain(|thread| thread.id != id);
+        let Some(index) = self.indices.remove(&id) else {
+            return;
+        };
+        self.threads.remove(index);
+        // Keep original iteration order: donation observation and waiter
+        // processing must not be reordered by a teardown-time swap_remove.
+        for (offset, thread) in self.threads[index..].iter().enumerate() {
+            *self.indices.get_mut(&thread.id).expect("live thread index") = index + offset;
+        }
     }
 }
 

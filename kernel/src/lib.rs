@@ -27,6 +27,7 @@ mod native;
 mod object_id;
 mod phase;
 mod preempt;
+mod priorities;
 mod query;
 mod spawn;
 mod step;

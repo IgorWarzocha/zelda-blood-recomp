@@ -19,10 +19,15 @@ impl crate::Kernel {
     }
 
     pub(crate) fn better_waiter(&self, id: ThreadId, core: CoreId) -> Result<bool, KernelError> {
-        let mine = self.effective_priority(id)?;
-        for &waiter in &self.cores.wait {
-            let allows = self.thread(waiter)?.affinity.allows(core);
-            if allows && self.effective_priority(waiter)? < mine {
+        self.thread(id)?;
+        let waiters = self.core_waiters(core)?;
+        if waiters.is_empty() {
+            return Ok(false);
+        }
+        let priorities = self.priorities(std::iter::once(id).chain(waiters.iter().copied()))?;
+        let mine = priorities.get(id)?;
+        for waiter in waiters {
+            if priorities.get(waiter)? < mine {
                 return Ok(true);
             }
         }
@@ -55,6 +60,17 @@ impl crate::Kernel {
 
     /// One waiter claims the worst owner that is strictly worse than it.
     pub(crate) fn core_kick(&mut self) -> Result<(), KernelError> {
+        if self.cores.wait.is_empty() {
+            return Ok(());
+        }
+        let priorities = self.priorities(
+            self.cores
+                .owners
+                .iter()
+                .flatten()
+                .copied()
+                .chain(self.cores.wait.iter().copied()),
+        )?;
         let mut owners: [Option<(ThreadId, u8, bool)>; CORE_COUNT] = [None; CORE_COUNT];
         for index in 0..CORE_COUNT {
             let Some(id) = self.cores.owners[index] else {
@@ -62,7 +78,7 @@ impl crate::Kernel {
             };
             owners[index] = Some((
                 id,
-                self.effective_priority(id)?,
+                priorities.get(id)?,
                 self.thread(id)?.prefix.preempt != 0,
             ));
         }
@@ -70,7 +86,7 @@ impl crate::Kernel {
         for &id in &self.cores.wait {
             waiters.push((
                 id,
-                self.effective_priority(id)?,
+                priorities.get(id)?,
                 self.thread(id)?.core_seq,
                 self.thread(id)?.affinity,
             ));

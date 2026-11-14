@@ -4,8 +4,7 @@
 //! best waiter: lowest effective priority, then earliest `core_seq`.
 
 use crate::core::{CoreGate, PreemptMode};
-use crate::id::WaitKind;
-use crate::id::{CoreId, Fault, KernelError, ThreadId, CORE_MASK, WAITERS_BIT};
+use crate::id::{CORE_MASK, CoreId, Fault, KernelError, ThreadId};
 use crate::phase::Phase;
 use crate::thread::SchedState;
 
@@ -39,25 +38,14 @@ impl crate::Kernel {
         self.seq
     }
 
-    /// Raw priority when preemption is off. Otherwise the best lock waiter this thread owns.
-    pub(crate) fn effective_priority(&self, id: ThreadId) -> Result<u8, KernelError> {
-        let raw = self.thread(id)?.priority.raw();
-        if matches!(self.cores.preempt, Some(PreemptMode::Off)) {
-            return Ok(raw);
-        }
-        let handle = self.thread(id)?.handle.raw();
-        let mut best = raw;
-        for thread in &self.threads.threads {
-            if thread.phase == Phase::Blocked
-                && thread.wait.kind == WaitKind::Lock
-                && thread.wait.address != 0
-                && thread.priority.raw() < best
-                && self.words.read_u32(thread.wait.address)? & !WAITERS_BIT == handle
-            {
-                best = thread.priority.raw();
+    pub(crate) fn core_waiters(&self, core: CoreId) -> Result<Vec<ThreadId>, KernelError> {
+        let mut waiters = Vec::new();
+        for &id in &self.cores.wait {
+            if self.thread(id)?.affinity.allows(core) {
+                waiters.push(id);
             }
         }
-        Ok(best)
+        Ok(waiters)
     }
 
     pub(crate) fn mark_running(&mut self, id: ThreadId) -> Result<(), KernelError> {
@@ -85,12 +73,11 @@ impl crate::Kernel {
     }
 
     pub(crate) fn core_grant(&mut self, core: CoreId) -> Result<(), KernelError> {
+        let candidates = self.core_waiters(core)?;
+        let priorities = self.priorities(candidates.iter().copied())?;
         let mut best: Option<(u8, u64, ThreadId)> = None;
-        for &id in &self.cores.wait {
-            if !self.thread(id)?.affinity.allows(core) {
-                continue;
-            }
-            let prio = self.effective_priority(id)?;
+        for id in candidates {
+            let prio = priorities.get(id)?;
             let seq = self.thread(id)?.core_seq;
             let win = match best {
                 None => true,
