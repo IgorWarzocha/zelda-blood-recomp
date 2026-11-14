@@ -35,31 +35,45 @@ impl Gen {
                 let left_bits = self.operand(a, true)?;
                 let right_bits = self.operand(b, true)?;
                 let third_bits = self.operand(c, true)?;
-                let left = self.bitcast(self.float_ty, left_bits);
-                let right = self.bitcast(self.float_ty, right_bits);
-                let third = self.bitcast(self.float_ty, third_bits);
+                let mut left = self.bitcast(self.float_ty, left_bits);
+                let mut right = self.bitcast(self.float_ty, right_bits);
+                let mut third = self.bitcast(self.float_ty, third_bits);
+                let explicit_flush = matches!(
+                    op,
+                    Alu::FMulDnz { flush: true } | Alu::FFmaDnz { flush: true }
+                ) && !self.dnz_uses_declared_flush();
+                if explicit_flush {
+                    left = self.flush_f32(left);
+                    right = self.flush_f32(right);
+                    if matches!(op, Alu::FFmaDnz { .. }) {
+                        third = self.flush_f32(third);
+                    }
+                }
                 let mut value = match op {
                     Alu::FAdd => self.module.with_id(129, self.float_ty, &[left, right]),
                     Alu::FFma => {
                         self.module
                             .ext(self.float_ty, self.glsl, 50, &[left, right, third])
                     }
-                    Alu::FFmaDnz { flush } => self.dnz_fma(left, right, third, flush),
+                    Alu::FFmaDnz { .. } => self.dnz_fma(left, right, third),
                     Alu::FMin => self
                         .module
                         .ext(self.float_ty, self.glsl, 37, &[left, right]),
                     Alu::FMax => self
                         .module
                         .ext(self.float_ty, self.glsl, 40, &[left, right]),
-                    Alu::FMulDnz { flush } => {
+                    Alu::FMulDnz { .. } => {
                         let product = self.module.fmul(self.float_ty, left, right);
-                        self.dnz_product(left, right, product, flush)
+                        self.dnz_product(left, right, product)
                     }
                     _ => self.module.fmul(self.float_ty, left, right),
                 };
                 if !matches!(scale, 0 | 4) {
                     let factor = self.fconst(scale_bits(scale));
                     value = self.module.fmul(self.float_ty, value, factor);
+                }
+                if explicit_flush {
+                    value = self.flush_f32(value);
                 }
                 if sat {
                     let zero = self.fconst(0);
@@ -170,16 +184,8 @@ impl Gen {
         Ok(value)
     }
 
-    /// FMUL.DNZ. Without FTZ, `NMin(|a|, |b|) == 0 ? +0 : a * b` is exact IEEE
-    /// arithmetic and the shape Mesa turns into `fmulz`. With FTZ a subnormal
-    /// factor must count as zero, which that compare does only after the module
-    /// declares DenormFlushToZero for 32 bits. Otherwise the select tests
-    /// `|x| < smallest normal` itself.
-    fn dnz_product(&mut self, a: u32, b: u32, product: u32, flush: bool) -> u32 {
-        if flush && !self.dnz_uses_declared_flush() {
-            let zero = self.fconst(0);
-            return self.dnz_flushed_select(a, b, product, zero);
-        }
+    /// Mesa's fmulz shape. FTZ operands are flushed by the caller or module mode.
+    fn dnz_product(&mut self, a: u32, b: u32, product: u32) -> u32 {
         let a = self.module.ext(self.float_ty, self.glsl, 4, &[a]);
         let b = self.module.ext(self.float_ty, self.glsl, 4, &[b]);
         let smaller = self.module.ext(self.float_ty, self.glsl, 79, &[a, b]);
@@ -191,13 +197,9 @@ impl Gen {
 
     /// FFMA.DNZ. The fast shape is `Fma(b == 0 ? 0 : a, a == 0 ? 0 : b, c + 0)`.
     /// `c + 0` turns a -0 addend into +0, so a zero factor yields +0 + c.
-    fn dnz_fma(&mut self, a: u32, b: u32, c: u32, flush: bool) -> u32 {
+    fn dnz_fma(&mut self, a: u32, b: u32, c: u32) -> u32 {
         let zero = self.fconst(0);
         let addend = self.module.with_id(129, self.float_ty, &[c, zero]);
-        if flush && !self.dnz_uses_declared_flush() {
-            let fma = self.module.ext(self.float_ty, self.glsl, 50, &[a, b, c]);
-            return self.dnz_flushed_select(a, b, fma, addend);
-        }
         let a_zero = self.module.with_id(180, self.bool_ty, &[a, zero]);
         let b_zero = self.module.with_id(180, self.bool_ty, &[b, zero]);
         let factor_a = self.module.with_id(169, self.float_ty, &[b_zero, zero, a]);
@@ -206,18 +208,22 @@ impl Gen {
             .ext(self.float_ty, self.glsl, 50, &[factor_a, factor_b, addend])
     }
 
-    fn dnz_flushed_select(&mut self, a: u32, b: u32, value: u32, flushed: u32) -> u32 {
-        let below_a = self.factor_below_normal(a);
-        let below_b = self.factor_below_normal(b);
-        let either = self.module.with_id(166, self.bool_ty, &[below_a, below_b]);
-        self.module
-            .with_id(169, self.float_ty, &[either, flushed, value])
-    }
-
-    fn factor_below_normal(&mut self, value: u32) -> u32 {
-        let abs = self.module.ext(self.float_ty, self.glsl, 4, &[value]);
-        let smallest = self.fconst(0x0080_0000);
-        self.module.with_id(184, self.bool_ty, &[abs, smallest])
+    /// Integer classification also works when host float comparisons flush inputs.
+    /// Keep the sign of zero and leave normal numbers, infinities and NaNs intact.
+    fn flush_f32(&mut self, value: u32) -> u32 {
+        let bits = self.bitcast(self.uint_ty, value);
+        let magnitude_mask = self.uconst(0x7fff_ffff);
+        let magnitude = self
+            .module
+            .with_id(199, self.uint_ty, &[bits, magnitude_mask]);
+        let smallest = self.uconst(0x0080_0000);
+        let below = self
+            .module
+            .with_id(176, self.bool_ty, &[magnitude, smallest]);
+        let sign_mask = self.uconst(0x8000_0000);
+        let sign = self.module.with_id(199, self.uint_ty, &[bits, sign_mask]);
+        let flushed = self.module.with_id(169, self.uint_ty, &[below, sign, bits]);
+        self.bitcast(self.float_ty, flushed)
     }
 
     pub(super) fn compare(

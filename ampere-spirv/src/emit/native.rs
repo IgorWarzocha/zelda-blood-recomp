@@ -10,6 +10,7 @@ mod constants;
 mod copy;
 mod fault_capture;
 mod faults;
+mod float_controls;
 mod global_memory;
 mod half;
 mod image_access;
@@ -194,7 +195,8 @@ impl State {
             root_hints: root_hints::Hints::default(),
             packed_half: spec.preserved_float16,
             packed_half_used: false,
-            denorm_flush_32: spec.denorm_flush_32,
+            denorm_flush_32: spec.denorm_flush_32
+                && float_controls::module_flush_safe(guest, insts),
             denorm_flush_used: false,
             warp32: spec.subgroup_size == 32,
             lo: 0,
@@ -275,27 +277,6 @@ impl State {
 }
 
 impl Gen {
-    /// `.FTZ` `.DNZ` may use the `== 0` shapes only when this module declares
-    /// DenormFlushToZero for 32 bits. The specialization is the device's
-    /// independent 32-bit flush. A module without that contract keeps the
-    /// explicit subnormal test.
-    pub(in crate::emit) fn dnz_uses_declared_flush(&mut self) -> bool {
-        if !self.native.as_ref().is_some_and(|n| n.denorm_flush_32) {
-            return false;
-        }
-        if self.native.as_ref().is_some_and(|n| !n.denorm_flush_used) {
-            self.native.as_mut().unwrap().denorm_flush_used = true;
-            self.module.capability_raw(4465); // DenormFlushToZero
-        }
-        true
-    }
-
-    pub(in crate::emit) fn native_denorm_flush_mode(&mut self, function: u32) {
-        if self.native.as_ref().is_some_and(|n| n.denorm_flush_used) {
-            self.module.execution_mode(function, 4460, &[32]); // DenormFlushToZero
-        }
-    }
-
     pub(super) fn native_mode(&self, word: crate::instruction::Word) -> Error {
         Error::Mode {
             index: self.native.as_ref().map_or(0, |n| n.site as usize / 16),
