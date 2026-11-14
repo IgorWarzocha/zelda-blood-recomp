@@ -37,10 +37,10 @@ pub(super) fn enabled() -> Result<bool, CompileFailure> {
             _ => return Err("ZELDA_NATIVE_SPIRV_OPTIMIZE must be 0 or 1".into()),
         };
         if enabled {
+            // The standalone CLIs contribute build-time pass-list/identity
+            // inputs. Only this owned executable and its libraries execute.
             for (path, expected) in [
-                (env!("ZELDA_SPIRV_OPT_PATH"), env!("ZELDA_SPIRV_OPT_HASH")),
                 (env!("ZELDA_SPIRV_NATIVE_OPT_PATH"), env!("ZELDA_SPIRV_NATIVE_OPT_HASH")),
-                (env!("ZELDA_SPIRV_VAL_PATH"), env!("ZELDA_SPIRV_VAL_HASH")),
                 (env!("ZELDA_SPIRV_OPT_LIBRARY_PATH"), env!("ZELDA_SPIRV_OPT_LIBRARY_HASH")),
                 (env!("ZELDA_SPIRV_CORE_LIBRARY_PATH"), env!("ZELDA_SPIRV_CORE_LIBRARY_HASH")),
             ] {
