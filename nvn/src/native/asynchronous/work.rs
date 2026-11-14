@@ -27,7 +27,7 @@ impl ReplayWork {
             self.runtime
                 .adopt_packet(std::mem::take(&mut self.job.packet))?;
             self.runtime.begin_replay_counter_scope(self.queue)?;
-            let progress = match &self.job.kind {
+            let progress = match &mut self.job.kind {
                 Kind::Commands {
                     sequence, commands, ..
                 } => self
@@ -152,27 +152,12 @@ impl Runtime {
             return Ok(None);
         }
         self.retire_texture_candidates()?;
-        let mut heads: Vec<_> = self
-            .asynchronous
-            .queues
-            .iter()
-            .filter_map(|(&queue, jobs)| jobs.front().map(|job| (job.ticket, queue)))
-            .collect();
-        heads.sort_unstable();
-        for (_, queue) in heads {
-            let job = self.asynchronous.queues[&queue]
-                .front()
-                .ok_or(Error::Argument)?;
-            if !self.job_ready(job)? {
+        for head in self.asynchronous.replay_heads() {
+            if !self.replay_head_ready(head)? {
                 continue;
             }
-            let renderer = self
-                .renderer
-                .as_ref()
-                .ok_or_else(|| Error::Unsupported("GPU replay is not initialized".into()))?;
-            if !renderer.submission_ready(self, queue)? {
-                continue;
-            }
+            let queue = head.queue;
+            let job = self.asynchronous.replay_head(head)?;
             let epoch = ReplayEpoch(
                 self.asynchronous
                     .next_replay_epoch
@@ -209,10 +194,13 @@ impl Runtime {
                         }
                     }
                 }
-                Kind::Present(present) => {
+                Kind::Present(present)
+                    if present.retained.is_some() || self.frame_dump.is_some() =>
+                {
                     let address = present.window.checked_add(80).ok_or(Error::Argument)?;
                     intervals.push((address, address.checked_add(8).ok_or(Error::Argument)?));
                 }
+                Kind::Present(_) => {}
             }
             if !self.begin_pending_writes(epoch, &intervals)? {
                 continue;
@@ -227,13 +215,7 @@ impl Runtime {
             runtime.replay_ns = self.replay_ns;
             runtime.frame_dump = self.frame_dump.take();
             runtime.renderer = self.renderer.take();
-            let job = self
-                .asynchronous
-                .queues
-                .get_mut(&queue)
-                .unwrap()
-                .pop_front()
-                .unwrap();
+            let job = self.asynchronous.take_replay_head(head)?;
             self.observe_gpu_wait_admission(&job);
             self.asynchronous.next_replay_epoch = epoch.0;
             self.asynchronous.in_flight = Some(epoch);
@@ -270,11 +252,7 @@ impl Runtime {
         let progress = match result {
             Ok(progress) => progress,
             Err(error) => {
-                self.asynchronous
-                    .queues
-                    .entry(queue)
-                    .or_default()
-                    .push_front(job);
+                self.asynchronous.return_replay_job(queue, job);
                 self.fault_replay_with(&error);
                 return Err(
                     error.context(format!("owned replay queue {queue:#x}, epoch {}", epoch.0))
@@ -282,11 +260,7 @@ impl Runtime {
             }
         };
         if let Err(error) = self.finish_recording_writes(epoch) {
-            self.asynchronous
-                .queues
-                .entry(queue)
-                .or_default()
-                .push_front(job);
+            self.asynchronous.return_replay_job(queue, job);
             self.fault_replay_with(&error);
             return Err(error);
         }
@@ -339,11 +313,7 @@ impl Runtime {
         let job = if complete {
             Some(job)
         } else {
-            self.asynchronous
-                .queues
-                .entry(queue)
-                .or_default()
-                .push_front(job);
+            self.asynchronous.return_replay_job(queue, job);
             None
         };
         self.asynchronous

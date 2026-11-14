@@ -3,6 +3,7 @@ mod completion;
 mod epochs;
 mod event_diagnostics;
 mod prepare;
+mod presentations;
 mod pump;
 mod shutdown;
 mod snapshots;
@@ -51,6 +52,9 @@ pub(super) struct Scheduler {
     done: BTreeSet<u64>,
     native_submitted: BTreeSet<u64>,
     queues: HashMap<u64, VecDeque<Job>>,
+    deferred_presents: VecDeque<(u64, Job)>,
+    queue_present_prerequisites: HashMap<u64, Vec<u64>>,
+    present_prerequisites: std::collections::BTreeMap<u64, Vec<u64>>,
     last: HashMap<u64, u64>,
     preparing: HashMap<u64, prepare::Preparation>,
     next_prepare: u64,
@@ -105,7 +109,7 @@ enum Kind {
 
 impl Runtime {
     pub fn ticket_done(&self, ticket: u64) -> bool {
-        ticket <= self.asynchronous.frontier || self.asynchronous.done.contains(&ticket)
+        self.asynchronous.present_ordered_ticket_done(ticket)
     }
     fn gpu_dependency_submitted(&self, ticket: u64) -> bool {
         self.ticket_done(ticket) || self.asynchronous.native_submitted.contains(&ticket)
@@ -168,6 +172,8 @@ impl Runtime {
                 packet.len()
             );
         }
+        self.asynchronous
+            .note_present_prerequisites(queue, ticket, &kind);
         self.asynchronous.issued = ticket;
         self.asynchronous.last.insert(queue, ticket);
         self.asynchronous.queued_bytes = self
@@ -211,6 +217,7 @@ impl Runtime {
         self.asynchronous.vertex_inputs.remove(&queue);
         self.asynchronous.transfer_inputs.remove(&queue);
         self.asynchronous.last.remove(&queue);
+        self.asynchronous.queue_present_prerequisites.remove(&queue);
         self.asynchronous.queues.remove(&queue);
     }
     /// A bounded queued-byte limit is backpressure only while some head can
@@ -242,6 +249,7 @@ impl Runtime {
             .filter(|j| matches!(j.kind, Kind::Present(_)))
             .count();
         let presents = presents
+            + self.asynchronous.deferred_presents.len()
             + usize::from(self.asynchronous.in_flight_present)
             + usize::from(self.asynchronous.completion_present)
             + self
@@ -263,6 +271,7 @@ impl Runtime {
             "drain submitted work before cancelling"
         );
         self.asynchronous.queues.clear();
+        self.asynchronous.deferred_presents.clear();
         self.asynchronous.preparing.clear();
         self.asynchronous.queued_bytes = 0;
         self.asynchronous.in_flight_present = false;

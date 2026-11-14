@@ -1,6 +1,7 @@
 //! GPU timeline span of guest work between presents. Unlike busy time, this
 //! deliberately includes queue idle gaps inside that frame. Host WSI and HUD
-//! commands are outside the endpoints. Results retire with the real submission.
+//! commands are outside valid endpoints; interleaved deferred WSI invalidates
+//! that span. Results and omitted queries retire with the real submission.
 use super::{GameRenderer, Loaded, adapter};
 use crate::Error;
 use ash::vk;
@@ -11,6 +12,7 @@ pub(super) struct Timer {
     enabled: bool,
     pub suspended: bool,
     active: Option<(vk::QueryPool, Instant)>,
+    interleaved_present: bool,
     period: f64,
     bits: u32,
     completed: Arc<Mutex<Option<u64>>>,
@@ -33,6 +35,7 @@ impl Timer {
             enabled,
             suspended: false,
             active: None,
+            interleaved_present: false,
             period,
             bits,
             completed: Default::default(),
@@ -40,10 +43,34 @@ impl Timer {
     }
 
     pub fn completed_ns(&self) -> Option<u64> {
+        if self.interleaved_present {
+            return None;
+        }
         *self
             .completed
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn active_span_valid(&self) -> bool {
+        self.active.is_some() && !self.interleaved_present
+    }
+
+    pub fn invalidate_interleaved_present(&mut self) {
+        if self.active.is_none() {
+            return;
+        }
+        self.interleaved_present = true;
+        *self
+            .completed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!(
+                "hud: GPU span unavailable when deferred host presentation interleaves guest work; guest frame counts and physical query retirement unchanged"
+            );
+        }
     }
 
     // The renderer has already proved idle at teardown.
@@ -96,6 +123,7 @@ impl GameRenderer {
         }
         let command = self.recording_command()?;
         let (pool, started) = self.frame_timing.active.take().ok_or(Error::Phase)?;
+        let valid = !std::mem::take(&mut self.frame_timing.interleaved_present);
         unsafe {
             self.logical.device.cmd_write_timestamp2(
                 command,
@@ -112,7 +140,8 @@ impl GameRenderer {
             let result = unsafe {
                 device.get_query_pool_results(pool, 0, &mut ticks, vk::QueryResultFlags::TYPE_64)
             };
-            if result.is_ok()
+            if valid
+                && result.is_ok()
                 && started.elapsed().as_secs_f64() * 1e9 < 2.0f64.powi(bits as i32) * period
             {
                 let mask = u64::MAX >> (64 - bits);
@@ -125,6 +154,8 @@ impl GameRenderer {
                     );
                 }
                 *completed = Some(elapsed.round() as u64);
+            } else if !valid {
+                *completed.lock().unwrap_or_else(|error| error.into_inner()) = None;
             }
             unsafe { device.destroy_query_pool(pool, None) };
         });

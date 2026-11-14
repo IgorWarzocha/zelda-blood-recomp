@@ -2,6 +2,7 @@ use super::memory::u64_at;
 use super::{Error, Outcome, Runtime};
 use crate::record::{AttachedTexture, TextureSerial};
 use std::sync::atomic::{AtomicU8, Ordering};
+mod deferred;
 mod matching;
 
 pub use vk::{PresentOverlay, PresentTimings};
@@ -14,6 +15,7 @@ pub(super) struct Presentation {
     pub(super) window: u64,
     crop: [i32; 4],
     extent: Option<[u32; 2]>,
+    pub(super) retained: Option<deferred::Retained>,
 }
 
 /// Queue acceptance is retained until the independent completion worker proves
@@ -72,6 +74,7 @@ impl Runtime {
                 window,
                 crop,
                 extent: self.window_extent,
+                retained: None,
             },
         )?;
         Ok(Outcome::Done)
@@ -80,7 +83,7 @@ impl Runtime {
     pub(super) fn perform_present(
         &mut self,
         queue: u64,
-        present: &Presentation,
+        present: &mut Presentation,
     ) -> Result<super::ReplayProgress, Error> {
         let Presentation {
             texture: attached,
@@ -94,17 +97,13 @@ impl Runtime {
         if &bytes[..4] != b"WIND" {
             return Err(Error::Object(window));
         }
-        let mut renderer = self
-            .renderer
-            .take()
-            .ok_or_else(|| Error::Unsupported("presentation renderer is not open".into()))?;
-        let prepared = renderer.prepare_present_source(self, queue, attached);
-        self.renderer = Some(renderer);
-        match prepared.map_err(|error| {
-            error.context(format!("prepare present source texture_serial={serial}"))
-        })? {
-            Some(progress) => return Ok(progress),
-            None => {}
+        if let Some(progress) = self
+            .prepare_queued_present(queue, present)
+            .map_err(|error| {
+                error.context(format!("prepare present source texture_serial={serial}"))
+            })?
+        {
+            return Ok(progress);
         }
         let overlay = match self.present_hooks {
             Some((before, _)) => before().map_err(Error::PresentHook)?,
@@ -112,7 +111,23 @@ impl Runtime {
         };
         let mut renderer = self.renderer.take().ok_or(Error::Argument)?;
         let previous_extent = std::mem::replace(&mut self.window_extent, extent);
-        let result = renderer.present(self, attached, crop, overlay.as_ref());
+        let retained = present.retained;
+        let result = match retained {
+            Some(retained) => renderer.present_retained_source(
+                retained.source,
+                retained.timing_valid,
+                overlay.as_ref(),
+            ),
+            None => renderer.present(self, attached, crop, overlay.as_ref()),
+        };
+        let retired = if result.is_ok() {
+            match retained {
+                Some(retained) => renderer.retire_present_source(retained.source),
+                None => Ok(()),
+            }
+        } else {
+            Ok(())
+        };
         self.window_extent = previous_extent;
         self.renderer = Some(renderer);
         let (outcome, source) = result.map_err(|error| {
@@ -121,6 +136,8 @@ impl Runtime {
                 u64_at(&bytes, 80)
             ))
         })?;
+        retired?;
+        present.retained = None;
         // Select before waiting: an armed diagnostic is not itself a GPU
         // consumer. Ordinals advance once for each real resolved source.
         let host_displayed = matches!(&outcome, vk::PresentOutcome::Displayed(_));
@@ -163,7 +180,8 @@ impl Runtime {
             crop,
             extent,
             outcome,
-            replay_ns: std::mem::take(&mut self.replay_ns),
+            replay_ns: retained
+                .map_or_else(|| std::mem::take(&mut self.replay_ns), |p| p.replay_ns),
             after: self.present_hooks.map(|(_, after)| after),
         };
         if !capture {

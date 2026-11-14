@@ -34,6 +34,9 @@ impl Runtime {
             // producer need not finish on the CPU before recording its GPU
             // consumer; CPU operands/events/tickets keep canonical completion.
             Kind::Commands { waits, .. } => waits.iter().all(|&t| self.gpu_dependency_submitted(t)),
+            Kind::Present(present) if present.retained.is_some() => {
+                self.fault_checks_done_through(present.retained.unwrap().faults)?
+            }
             Kind::Present(present) => {
                 let serial = present.texture.serial.value();
                 let texture = self.textures.get(&serial).ok_or(Error::Object(serial))?;
@@ -51,17 +54,9 @@ impl Runtime {
         if self.replay_in_flight() {
             return Ok(true);
         }
-        for (&queue, jobs) in &self.asynchronous.queues {
-            if let Some(job) = jobs.front() {
-                if self.job_ready(job)?
-                    && self
-                        .renderer
-                        .as_ref()
-                        .ok_or_else(|| Error::Unsupported("GPU replay is not initialized".into()))?
-                        .submission_ready(self, queue)?
-                {
-                    return Ok(true);
-                }
+        for head in self.asynchronous.replay_heads() {
+            if self.replay_head_ready(head)? {
+                return Ok(true);
             }
         }
         Ok(false)

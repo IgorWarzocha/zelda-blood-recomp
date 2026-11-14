@@ -27,10 +27,7 @@ impl Metrics {
         self.vram = sample.vram_usage_budget;
         self.pipelines = sample.native_pipelines;
         self.capture_only = sample.preparation_capture_only;
-        if let Some(ns) = sample.gpu_frame_ns {
-            let ms = ns as f64 / 1e6;
-            self.gpu_frame_ms = Some(ms);
-        }
+        self.gpu_frame_ms = sample.gpu_frame_ns.map(|ns| ns as f64 / 1e6);
     }
 }
 
@@ -89,6 +86,8 @@ fn full(window: &WindowRate, metrics: &Metrics, frames: u64) -> String {
     }
     if let Some(ms) = metrics.gpu_frame_ms {
         lines.push(format!("Last GPU span\t{ms:.1} ms"));
+    } else {
+        lines.push("Last GPU span\tUnavailable".into());
     }
     lines.push(metrics.movie.line());
     if frames > 0 {
