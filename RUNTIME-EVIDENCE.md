@@ -22,20 +22,48 @@ Low aggregate CPU and GPU utilisation does not identify the frame-critical wait.
 
 | Run ID | Runtime revision | Result |
 | --- | --- | --- |
+| `20261114T153456.024120Z-load` | `d3e0e71059217fa3ed93bc7f1d8bcf0aa6e445ee` | Real `SIGABRT` at the same fragment read during forest loading. Required driver jobs completed; no admission wait was observed. |
 | `20261114T151401.369692Z-load` | `ec8d980b3b988d2ff32aaf892bc250bd590d97c9` | Required driver compilation failed memory admission after a 60-second wait. Process error, no signal or OOM kill. |
 | `20261114T143306.947191Z-load` | `8d045f643dcb24778537032ee73d15185aefadc7` | Real `SIGABRT` in `guest-page-visi` during forest loading, around 740 seconds. |
 | `20261114T145103.429995Z-load` | `de27fa900e7d9009e199df6ecd27543fffbcffd4` | Runner-requested `SIGINT` at 203 seconds after a visual watchdog failure. Not a game crash. |
 
-All three revisions passed the combined release build of `host` and
+All four revisions passed the combined release build of `host` and
 `prepare-shaders`. The two older runs used compiler identity
 `7d9a8de6594c977932f3541e8e514b312cdb9ce4bc6bdd5b1e84d2886856a59c`.
-The latest run used
+The two newer runs used
 `7e148b43117ca7f343d652b5a37285c1fcf990b76891d4c901802fc998839095`
-and includes the runner fix `00096cb`.
+and include the runner fix `00096cb`.
 
-### Latest sweep: concurrent compilation, then admission failure
+### Latest run: driver completion, then the original fragment fault
 
-The latest revision includes PRs 43 through 52. The release build passed in
+The latest release build passed in 46.20 seconds. This run had 70 warm compute
+requests and 603 warm graphics artifacts, with no graphics rebuilds. The first
+guest image appeared at 14.3 seconds. The title remained about 23 FPS and the
+save menu about 13 FPS. The loading triangle appeared at 138 seconds and black
+output at 148 seconds.
+
+Two required graphics pipelines, IDs 219364 and 221039, each used 849,015 SPIR-V
+words. Driver creation succeeded in 4.98 and 4.20 seconds respectively, followed
+by owner-installed `READY` results. No memory-admission wait or pressure-reclaim
+event was observed, so this run does not exercise the new pressure recovery path.
+
+The process then received `SIGABRT` in `guest-page-visi`. The original cause is
+the same fragment source, `+0x90` four-byte read at `0x1af9c8050`, and 16,575
+misses documented below. The run slice peaked at 15,121,223,680 bytes, with zero
+OOM and OOM-kill events. No forest gameplay was observed. Compilation success
+does not resolve the original-generation source-lifetime failure.
+
+Follow-up `c965a4e` registers packet-scoped GPU-generation retention before CPU
+history excludes GPU-owned intervals. Fault-checked producer publication can
+supply immutable bytes to that original packet after producer retirement and
+later CPU writes. This history is distinct from canonical CPU holes and current
+RAM; mapping, native generation, copy lineage and publication checks still
+apply. Existing CPU COW already preserves included CPU-owned ranges and was not
+changed. The fix awaits combined build and game validation.
+
+### Sweep preparation and the earlier admission failure
+
+The sweep revision includes PRs 43 through 52. The release build passed in
 51.61 seconds. At the preparation checkpoint, 12 local compiler children were
 active with no credit waiters. Process inspection confirmed optimiser processes
 using roughly a logical core each. Graphics preparation completed 596 requests:
@@ -79,8 +107,9 @@ They release an unissued draw's per-attempt host-shadow protection, retain its
 independent native-image continuation pins, and let parked replay reclaim
 eligible host shadows after real completion. Nonterminal pressure attention is
 separate from result readiness. One logical admission request retains its
-reclamation state across polls. These changes await combined build and game
-validation; they are not evidence that admission or forest loading now succeeds.
+reclamation state across polls. Their combined release build passed and the
+latest run completed required driver creation, but did not exercise admission
+pressure. Pressure recovery remains unverified and forest loading still fails.
 
 ### Real forest-loading crash
 
