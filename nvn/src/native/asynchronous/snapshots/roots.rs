@@ -36,9 +36,9 @@ impl Roots {
                 .values()
                 .map(|ranges| ranges.capacity() * std::mem::size_of::<Range<usize>>())
                 .sum::<usize>();
-        let deferred_targets = entries
-            .iter()
-            .any(|root| root.deferred.is_some() && root.range.is_none());
+        // A captured leaf can be redirected by an earlier GPU operation.
+        // Its recipe still needs the original generation of the new object.
+        let deferred_targets = entries.iter().any(|root| root.deferred.is_some());
         Self {
             entries,
             consumers,

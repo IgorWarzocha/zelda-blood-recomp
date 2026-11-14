@@ -93,10 +93,7 @@ impl Runtime {
         packet: &mut Packet,
         roots: &[NativeRoot],
     ) -> Result<(), Error> {
-        if !roots
-            .iter()
-            .any(|root| root.deferred.is_some() && root.range.is_none())
-        {
+        if !roots.iter().any(|root| root.deferred.is_some()) {
             return Ok(());
         }
         self.checkpoint_native_packet(packet)
