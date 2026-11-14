@@ -9,8 +9,66 @@ use std::{
     fs::{File, OpenOptions},
     io::Write,
     os::unix::fs::OpenOptionsExt,
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
+
+pub(super) type Shared = Arc<Mutex<Audit>>;
+
+pub(super) fn lock(audit: &Shared) -> Result<MutexGuard<'_, Audit>, BootFault> {
+    audit.lock().map_err(|_| fault("video audit lock poisoned"))
+}
+
+pub(super) fn begin(
+    audit: &Option<Shared>,
+    phase: Phase,
+    decoder: u64,
+) -> Result<Option<u8>, BootFault> {
+    match audit {
+        Some(audit) => Ok(lock(audit)?.begin(phase, decoder)),
+        None => Ok(None),
+    }
+}
+
+/// Codec state captured under its owner, written after that owner is released.
+pub(super) struct CodecObservation {
+    key: u64,
+    kind: audio::codec::Kind,
+    sequence: u32,
+    width: u16,
+    height: u16,
+    filled: usize,
+    output: String,
+}
+
+impl CodecObservation {
+    pub(super) fn new(decoder: &audio::codec::VideoDecoder, output: Option<u32>) -> Self {
+        let output = output.map_or_else(
+            || "output_slot=na output_sequence=na output_pts_ns=na output_size=na".to_owned(),
+            |index| {
+                let slot = &decoder.slots[index as usize];
+                if slot.state == audio::codec::SlotState::Filled {
+                    format!("output_slot={index} output_state={:?} output_sequence={} output_pts_ns={} output_size={}x{}", slot.state, slot.sequence, slot.pts_ns, slot.width, slot.height)
+                } else {
+                    format!("output_slot={index} output_state={:?} output_sequence={} output_pts_ns=na output_size=na", slot.state, slot.sequence)
+                }
+            },
+        );
+        Self {
+            key: decoder.key,
+            kind: decoder.kind,
+            sequence: decoder.sequence(),
+            width: decoder.width,
+            height: decoder.height,
+            filled: decoder
+                .slots
+                .iter()
+                .filter(|slot| slot.state == audio::codec::SlotState::Filled)
+                .count(),
+            output,
+        }
+    }
+}
 
 const MAX_RECORDS: usize = 256;
 const MAX_IMAGE_RECORDS: usize = 64;
@@ -101,7 +159,7 @@ impl Audit {
         }))
     }
 
-    pub(super) fn begin(&mut self, phase: Phase, decoder: u64) -> Option<Instant> {
+    pub(super) fn begin(&mut self, phase: Phase, decoder: u64) -> Option<u8> {
         if self.records >= MAX_RECORDS || self.phase_records >= MAX_PHASE_RECORDS {
             return None;
         }
@@ -123,19 +181,20 @@ impl Audit {
             }
             self.last_copy_sample.insert(decoder, Instant::now());
         }
-        *self.phases.entry((decoder, phase)).or_default() += 1;
+        let sample = self.phases.entry((decoder, phase)).or_default();
+        *sample += 1;
         self.phase_records += 1;
         self.records += 1;
-        Some(Instant::now())
+        Some(*sample)
     }
 
     pub(super) fn codec<T: std::fmt::Debug>(
         &mut self,
         phase: Phase,
+        sample: u8,
         elapsed: Duration,
-        decoder: &audio::codec::VideoDecoder,
+        decoder: &CodecObservation,
         packet: Option<(usize, i64, bool)>,
-        output: Option<u32>,
         result: &Result<T, audio::Error>,
     ) -> Result<(), BootFault> {
         let packet = packet.map_or_else(
@@ -144,28 +203,15 @@ impl Audit {
                 format!("packet_bytes={bytes} packet_pts_ns={pts} packet_eos={end}")
             },
         );
-        let output = output.map_or_else(
-            || "output_slot=na output_sequence=na output_pts_ns=na output_size=na".to_owned(),
-            |index| {
-                let slot = &decoder.slots[index as usize];
-                if slot.state == audio::codec::SlotState::Filled {
-                    format!("output_slot={index} output_state={:?} output_sequence={} output_pts_ns={} output_size={}x{}", slot.state, slot.sequence, slot.pts_ns, slot.width, slot.height)
-                } else {
-                    format!("output_slot={index} output_state={:?} output_sequence={} output_pts_ns=na output_size=na", slot.state, slot.sequence)
-                }
-            },
-        );
-        let filled = decoder
-            .slots
-            .iter()
-            .filter(|slot| slot.state == audio::codec::SlotState::Filled)
-            .count();
-        writeln!(self.file, "t_us={} operation={} sample={} decoder={:#x} kind={:?} elapsed_us={} next_sequence={} configured_size={}x{} filled_after={filled} {packet} {output} result={result:?}", self.started.elapsed().as_micros(), phase.name(), self.phases[&(decoder.key, phase)], decoder.key, decoder.kind, elapsed.as_micros(), decoder.sequence(), decoder.width, decoder.height)
+        let filled = decoder.filled;
+        let output = &decoder.output;
+        writeln!(self.file, "t_us={} operation={} sample={sample} decoder={:#x} kind={:?} elapsed_us={} next_sequence={} configured_size={}x{} filled_after={filled} {packet} {output} result={result:?}", self.started.elapsed().as_micros(), phase.name(), decoder.key, decoder.kind, elapsed.as_micros(), decoder.sequence, decoder.width, decoder.height)
             .map_err(|error| fault(format!("video audit phase write: {error}")))
     }
 
     pub(super) fn copied(
         &mut self,
+        sample: u8,
         elapsed: Duration,
         decoder: u64,
         index: usize,
@@ -173,7 +219,7 @@ impl Audit {
         args: &[u64],
         result: &Result<(), BootFault>,
     ) -> Result<(), BootFault> {
-        writeln!(self.file, "t_us={} operation={} sample={} decoder={decoder:#x} elapsed_us={} output_slot={index} pool={:#x} sequence={} packet_bytes=na pts_ns={} size={}x{} args={args:x?} result={result:?}", self.started.elapsed().as_micros(), Phase::CopyNv12.name(), self.phases[&(decoder, Phase::CopyNv12)], elapsed.as_micros(), slot.pool, slot.sequence, slot.pts_ns, slot.width, slot.height)
+        writeln!(self.file, "t_us={} operation={} sample={sample} decoder={decoder:#x} elapsed_us={} output_slot={index} pool={:#x} sequence={} packet_bytes=na pts_ns={} size={}x{} args={args:x?} result={result:?}", self.started.elapsed().as_micros(), Phase::CopyNv12.name(), elapsed.as_micros(), slot.pool, slot.sequence, slot.pts_ns, slot.width, slot.height)
             .map_err(|error| fault(format!("video audit copy write: {error}")))
     }
 

@@ -24,14 +24,6 @@ pub(super) struct Region {
 }
 
 impl Pictures {
-    pub(super) fn reset(&mut self, source: u64) {
-        self.0.remove(&source);
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.0.clear();
-    }
-
     pub(super) fn delivered(
         &mut self,
         source: u64,
