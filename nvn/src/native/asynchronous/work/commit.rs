@@ -113,6 +113,8 @@ impl Runtime {
                     presentation: done.presentation,
                     retained_bytes,
                     canonical,
+                    cpu_publication: None,
+                    followup_access: None,
                 });
         }
         Ok(progress)

@@ -82,10 +82,11 @@ impl Shadow {
         range: Range<usize>,
         recorded: vk::Recorded,
     ) -> Result<u64, Error> {
-        let epoch = runtime
-            .replay_recording
-            .then(|| runtime.active_replay_epoch())
-            .transpose()?;
+        let epoch = if runtime.replay_recording || runtime.defer_canonical_publication {
+            Some(runtime.active_replay_epoch()?)
+        } else {
+            None
+        };
         let mut state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));

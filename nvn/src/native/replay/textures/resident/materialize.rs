@@ -177,7 +177,7 @@ impl Executor {
             .as_ref()
             .filter(|r| !r.dirty.is_empty())
         {
-            if self.can_suspend_image_consumer(runtime)
+            if self.replay_can_retry(runtime)
                 && (resident.unsnapshotted || self.textures[&serial].progress.pending())
             {
                 return self.suspend_image_consumer(runtime, &[serial]);
@@ -198,7 +198,7 @@ impl Executor {
             }
             if resident.backing.cpu_address.is_some() && !resident.unsnapshotted {
                 if !runtime.canonical_completion {
-                    if self.can_suspend_image_consumer(runtime) {
+                    if self.replay_can_retry(runtime) {
                         if let Some(epoch) = runtime.previous_span_epoch(&[resident.backing])? {
                             return Err(Error::ReplayDependency(epoch));
                         }
@@ -210,13 +210,46 @@ impl Executor {
                 if self.textures[&serial].progress.pending() {
                     return Err(Error::Argument);
                 }
+            } else if self.replay_can_retry(runtime) {
+                return self.suspend_image_consumer(runtime, &[serial]);
             } else {
                 timing.advance("record-wait-and-publish");
+                let queued = self.deferred_texture_serials.len();
                 self.texture_writebacks(runtime, serial, &writes)?;
+                if self.deferred_texture_serials.len() != queued {
+                    if let Some(resident) = self
+                        .textures
+                        .get_mut(&serial)
+                        .and_then(|texture| texture.resident.as_mut())
+                    {
+                        resident.unsnapshotted = false;
+                        resident.force_snapshot = false;
+                        resident.pending_writes.clear();
+                    }
+                    return Ok(());
+                }
             }
         }
         timing.advance("retire-ownership");
         self.retire_materialized_texture(runtime, serial)
+    }
+
+    pub(in crate::native) fn retire_deferred_textures(
+        &mut self,
+        runtime: &Runtime,
+        serials: &[u64],
+    ) -> Result<(), Error> {
+        for &serial in serials {
+            if self
+                .textures
+                .get(&serial)
+                .and_then(|texture| texture.resident.as_ref())
+                .is_some()
+            {
+                self.retire_materialized_texture(runtime, serial)?;
+            }
+        }
+        Ok(())
     }
 
     pub(in crate::native::replay::textures) fn retire_materialized_texture(

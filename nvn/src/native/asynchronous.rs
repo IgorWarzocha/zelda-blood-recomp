@@ -76,6 +76,7 @@ pub(super) struct Scheduler {
     in_flight_present: bool,
     recording_packet_epoch: Option<u64>,
     submitted: VecDeque<completion::SubmittedReplay>,
+    cpu_visibility_followup: HashMap<u64, visibility::CpuVisibilityFollowup>,
     pub(in crate::native) recorded_faults: Vec<Arc<Mutex<super::replay::RecordedFaults>>>,
     submitted_bytes: u64,
     event_diagnostics: Mutex<event_diagnostics::State>,

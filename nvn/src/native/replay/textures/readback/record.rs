@@ -46,6 +46,9 @@ impl Executor {
         serial: u64,
         writes: &[AttachedTexture],
     ) -> Result<(), Error> {
+        // This hook runs after the guest operation was recorded. A later
+        // materialize in the same command must not replay that operation.
+        self.guest_operation_recorded = true;
         let description = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let spans = if let Some(backing) = self
             .textures
@@ -105,6 +108,16 @@ impl Executor {
             // history advances only when that readback actually commits.
             return Ok(());
         }
+        if self.replay_command(runtime) && !runtime.canonical_completion {
+            // The download joins this job's completion prefix. Block the queue
+            // after the command commits; do not wait on the recording CPU and
+            // do not replay the operation.
+            let task = self.queue_texture_writeback(runtime, serial, writes)?;
+            self.recorded_publications.image(task)?;
+            self.canonical_pause = Some(runtime.active_replay_epoch()?);
+            note_deferred_writeback();
+            return Ok(());
+        }
         self.texture_writebacks(runtime, serial, writes)
     }
 
@@ -127,6 +140,10 @@ impl Executor {
         timing.advance("record-snapshot");
         let task = self.queue_texture_writeback(runtime, serial, writes)?;
         self.recorded_publications.image(task)?;
+        if runtime.defer_canonical_publication {
+            self.deferred_texture_serials.push(serial);
+            return Ok(());
+        }
         timing.advance("ordered-canonical-consumer");
         self.complete_recorded_prefix(runtime)
     }
@@ -220,7 +237,7 @@ impl Executor {
             )
         };
         timing.advance("canonical-generation");
-        let epoch = if runtime.replay_recording {
+        let epoch = if runtime.replay_recording || runtime.defer_canonical_publication {
             Some(runtime.active_replay_epoch()?)
         } else {
             None
@@ -366,4 +383,15 @@ pub(in crate::native::replay::textures) fn write_specs(
         }
     }
     Ok(subresources)
+}
+
+fn note_deferred_writeback() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static PAUSED: AtomicU64 = AtomicU64::new(0);
+    let count = PAUSED.fetch_add(1, Relaxed) + 1;
+    if count.is_power_of_two() {
+        eprintln!(
+            "nvn: post-operation image snapshots paused={count}; queue blocks after the command commits, completion worker publishes, recording CPU does not wait"
+        );
+    }
 }

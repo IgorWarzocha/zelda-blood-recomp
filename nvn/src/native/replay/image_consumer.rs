@@ -63,6 +63,17 @@ impl Executor {
             && !self.audit.enabled()
     }
 
+    /// A live replay command can leave its prefix with the completion worker.
+    pub(super) fn replay_command(&self, runtime: &Runtime) -> bool {
+        runtime.replay_recording && self.command_cursor.is_some() && !self.audit.enabled()
+    }
+
+    /// Suspension retries the command. That is only sound before its GPU
+    /// operation has been recorded.
+    pub(super) fn replay_can_retry(&self, runtime: &Runtime) -> bool {
+        self.replay_command(runtime) && !self.guest_operation_recorded
+    }
+
     /// View and typed-image admission precede the consuming guest operation.
     /// Post-operation writebacks and synchronous CPU admission cannot restart.
     pub(super) fn suspend_image_consumer(

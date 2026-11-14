@@ -22,6 +22,10 @@ pub struct CpuAccess {
 }
 
 impl CpuAccess {
+    pub(in crate::native::asynchronous) fn id(&self) -> u64 {
+        self.id
+    }
+
     pub fn replay_epoch(&self) -> Option<ReplayEpoch> {
         self.epoch
     }

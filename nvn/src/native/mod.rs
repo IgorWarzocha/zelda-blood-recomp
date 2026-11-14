@@ -187,6 +187,8 @@ pub struct Runtime {
     canonical_completion: bool,
     canonical_source_ticket: Option<u64>,
     replay_recording: bool,
+    /// CPU visibility records its prefix, then the completion worker waits.
+    defer_canonical_publication: bool,
 }
 
 impl Runtime {
@@ -219,6 +221,7 @@ impl Runtime {
             canonical_completion: false,
             canonical_source_ticket: None,
             replay_recording: false,
+            defer_canonical_publication: false,
         }
     }
 
