@@ -1,0 +1,3 @@
+- Binding commits a dense synthetic slot and its Entry table record together. Roll back the slot if table insertion fails. Sealed dense-slot membership can then prove Entry without probing the hash table.
+- Direct functions, return sentinels, gaps and malformed addresses retain the exact table lookup. Sealed slots and functions are immutable, while call counts keep the original shared atomics and dispatch behaviour.
+- Host callback optimisation must preserve blocking policy, original observer routing, call accounting and callbacks outside registration locks. Validate through scoped host-cb builds and the integrating owner's real-game run.
