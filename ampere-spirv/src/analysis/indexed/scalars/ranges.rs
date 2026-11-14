@@ -2,57 +2,54 @@
 use super::*;
 use crate::decode::Guard;
 
-pub(super) fn join(left: &Value, right: &Value) -> Value {
-    let (left, right) = (left.as_ref()?, right.as_ref()?);
-    let (Some(a), Some(b)) = (left.bounded_value(), right.bounded_value()) else {
-        if left.contains_range() || right.contains_range() {
-            return ScalarExpr::select(u32::MAX, left.clone(), right.clone())
-                .and_then(ScalarExpr::envelope);
-        }
+pub(super) fn merge_value(left: &Value, right: &Value) -> Option<Value> {
+    if left.is_none()
+        || left == right
+        || left
+            .as_ref()
+            .zip(right.as_ref())
+            .is_some_and(|(a, b)| a.same_envelope_domain(b))
+    {
         return None;
+    }
+    let (Some(left), Some(right)) = (left.as_ref(), right.as_ref()) else {
+        return Some(None);
     };
-    let range = (a.0.min(b.0), a.1.max(b.1));
-    // A second expanding interval widens to top. Direct edge constraints still
-    // bound admitted loop counters without iterating every possible U32 value.
-    let range = if a.0 != a.1 && range != a {
-        (0, u32::MAX)
+    if let (Some(a), Some(b)) = (left.bounded_value(), right.bounded_value()) {
+        let range = (a.0.min(b.0), a.1.max(b.1));
+        // A second expanding interval widens to top. Preserve the existing
+        // value-name when its domain is unchanged, without allocating a
+        // disposable Range DAG only to reject it after the join.
+        let range = if a.0 != a.1 && range != a {
+            (0, u32::MAX)
+        } else {
+            range
+        };
+        return (range != a).then(|| Some(ScalarExpr::bounded(range.0, range.1)));
+    }
+    let joined = if left.contains_range() || right.contains_range() {
+        ScalarExpr::select(u32::MAX, left.clone(), right.clone()).and_then(ScalarExpr::envelope)
     } else {
-        range
+        None
     };
-    Some(ScalarExpr::bounded(range.0, range.1))
+    (left.bounded_value() != joined.as_ref().and_then(ScalarExpr::bounded_value)
+        || joined.is_none()
+        || joined.as_ref().is_some_and(|v| v.bounded_value().is_none()))
+    .then_some(joined)
 }
 
 impl State {
     pub(in super::super) fn pin_bounds(&mut self, bounds: &Self) {
         let old_values = self.current_values();
-        for (value, bound) in self
-            .registers
-            .iter_mut()
-            .zip(&bounds.registers)
-            .chain(self.uniforms.iter_mut().zip(&bounds.uniforms))
-        {
-            if let Some((min, max)) = bound.as_ref().and_then(ScalarExpr::bounded_value)
-                && min != max
-                && (min, max) != (0, u32::MAX)
-            {
-                *value = Some(ScalarExpr::bounded(min, max));
-            }
-        }
+        pin(&mut self.registers, &bounds.registers);
+        pin(&mut self.uniforms, &bounds.uniforms);
         self.rebind_reached(&old_values);
     }
 
     pub(in super::super) fn forget_modified_ranges(&mut self, before: &Self) {
         let old_values = self.current_values();
-        for (value, old) in self
-            .registers
-            .iter_mut()
-            .zip(&before.registers)
-            .chain(self.uniforms.iter_mut().zip(&before.uniforms))
-        {
-            if value != old && value.as_ref().is_some_and(ScalarExpr::contains_range) {
-                *value = independent(value);
-            }
-        }
+        forget(&mut self.registers, &before.registers);
+        forget(&mut self.uniforms, &before.uniforms);
         for (value, old) in self
             .predicates
             .iter_mut()
@@ -67,11 +64,13 @@ impl State {
     }
 
     pub(in super::super) fn enter_block(&mut self) {
-        for value in self.registers.iter_mut().chain(self.uniforms.iter_mut()) {
-            if value.is_none() {
-                *value = Some(ScalarExpr::bounded(0, u32::MAX));
-            }
-        }
+        let initialize = |_: usize, value: &Value| {
+            value
+                .is_none()
+                .then(|| Some(ScalarExpr::bounded(0, u32::MAX)))
+        };
+        self.registers.update(initialize);
+        self.uniforms.update(initialize);
     }
 
     pub(in super::super) fn edge(&mut self, branch: Option<(Guard, bool)>) {
@@ -80,17 +79,31 @@ impl State {
             && let Some(condition) = self.predicate(guard)
         {
             self.assume_reached(condition.clone(), truth);
-            for value in self.registers.iter_mut().chain(self.uniforms.iter_mut()) {
-                if let Some(range) = value
+            let constrain = |_: usize, value: &Value| {
+                value
                     .as_ref()
                     .and_then(|v| v.constrained_by(&condition, truth))
-                {
-                    *value = Some(ScalarExpr::bounded(range.0, range.1));
-                }
-            }
+                    .map(|range| Some(ScalarExpr::bounded(range.0, range.1)))
+            };
+            self.registers.update(constrain);
+            self.uniforms.update(constrain);
         }
         self.rebind_reached(&old_values);
     }
+}
+
+fn pin<const PAGES: usize>(values: &mut banks::Bank<PAGES>, bounds: &banks::Bank<PAGES>) {
+    values.update(|index, _| {
+        let (min, max) = bounds[index].as_ref()?.bounded_value()?;
+        (min != max && (min, max) != (0, u32::MAX)).then(|| Some(ScalarExpr::bounded(min, max)))
+    });
+}
+
+fn forget<const PAGES: usize>(values: &mut banks::Bank<PAGES>, before: &banks::Bank<PAGES>) {
+    values.update(|index, value| {
+        (value != &before[index] && value.as_ref().is_some_and(ScalarExpr::contains_range))
+            .then(|| independent(value))
+    });
 }
 
 fn independent(value: &Value) -> Value {

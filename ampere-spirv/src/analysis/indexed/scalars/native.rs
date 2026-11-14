@@ -352,8 +352,8 @@ impl State {
             }
             // Stage-buffer widths and unmodelled destinations must not leave stale facts.
             _ => {
-                self.registers.fill(None);
-                self.uniforms.fill(None);
+                self.registers.clear();
+                self.uniforms.clear();
             }
         }
     }

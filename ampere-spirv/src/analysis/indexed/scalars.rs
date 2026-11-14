@@ -4,6 +4,7 @@ use crate::{
     decode::{Alu, ConversionRound, Dest, Inst, Operand, Val},
     instruction::Word,
 };
+mod banks;
 mod native;
 mod predicates;
 mod ranges;
@@ -12,10 +13,22 @@ mod sampled;
 
 type Value = Option<ScalarExpr>;
 
+#[derive(Clone)]
+pub(super) struct Snapshot {
+    registers: banks::Bank<16>,
+    uniforms: banks::Bank<4>,
+}
+
+impl Snapshot {
+    fn iter(&self) -> impl Iterator<Item = &Value> + Clone {
+        self.registers.iter().chain(self.uniforms.iter())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct State {
-    registers: [Value; 256],
-    uniforms: [Value; 64],
+    registers: banks::Bank<16>,
+    uniforms: banks::Bank<4>,
     sampled: sampled::Sampled,
     predicates: [[Value; 7]; 2],
     reached: Vec<ScalarExpr>,
@@ -24,8 +37,8 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            registers: std::array::from_fn(|_| None),
-            uniforms: std::array::from_fn(|_| None),
+            registers: banks::Bank::default(),
+            uniforms: banks::Bank::default(),
             sampled: sampled::Sampled::default(),
             predicates: std::array::from_fn(|_| std::array::from_fn(|_| None)),
             reached: Vec::new(),
@@ -63,42 +76,24 @@ impl State {
         }
     }
     pub(super) fn merge(&mut self, other: &Self) -> bool {
-        let old_values = if self.reached.is_empty() || other.reached.is_empty() {
-            Vec::new()
-        } else {
-            self.current_values()
-        };
+        let old_values = self.current_values();
         let old_reached = self.reached.clone();
         let mut changed = self.sampled.merge(&other.sampled);
-        for (left, right) in self
+        changed |= self
             .registers
+            .update(|index, left| ranges::merge_value(left, &other.registers[index]));
+        changed |= self
+            .uniforms
+            .update(|index, left| ranges::merge_value(left, &other.uniforms[index]));
+        for (left, right) in self
+            .predicates
             .iter_mut()
-            .zip(&other.registers)
-            .chain(self.uniforms.iter_mut().zip(&other.uniforms))
-            .chain(
-                self.predicates
-                    .iter_mut()
-                    .flatten()
-                    .zip(other.predicates.iter().flatten()),
-            )
+            .flatten()
+            .zip(other.predicates.iter().flatten())
         {
-            if left.is_some() && left != right {
-                if left
-                    .as_ref()
-                    .zip(right.as_ref())
-                    .is_some_and(|(a, b)| a.same_envelope_domain(b))
-                {
-                    continue;
-                }
-                let joined = ranges::join(left, right);
-                if left.as_ref().and_then(ScalarExpr::bounded_value)
-                    != joined.as_ref().and_then(ScalarExpr::bounded_value)
-                    || joined.is_none()
-                    || joined.as_ref().is_some_and(|v| v.bounded_value().is_none())
-                {
-                    *left = joined;
-                    changed = true;
-                }
+            if let Some(value) = ranges::merge_value(left, right) {
+                *left = value;
+                changed = true;
             }
         }
         self.merge_reached(&old_values, other);
@@ -113,8 +108,10 @@ impl State {
     }
     fn write(&mut self, dest: Dest, value: Value) {
         match dest {
-            Dest::Reg(register) if register < 255 => self.registers[usize::from(register)] = value,
-            Dest::Ur(register) if register < 63 => self.uniforms[usize::from(register)] = value,
+            Dest::Reg(register) if register < 255 => {
+                self.registers.set(usize::from(register), value)
+            }
+            Dest::Ur(register) if register < 63 => self.uniforms.set(usize::from(register), value),
             _ => {}
         }
     }
@@ -357,8 +354,8 @@ impl State {
             | Inst::Transpose { dest, .. } => self.clear(dest.into(), 1, false),
             Inst::Atom { dest, .. } => self.clear(dest.into(), 2, false),
             _ => {
-                self.registers.fill(None);
-                self.uniforms.fill(None);
+                self.registers.clear();
+                self.uniforms.clear();
             }
         }
     }

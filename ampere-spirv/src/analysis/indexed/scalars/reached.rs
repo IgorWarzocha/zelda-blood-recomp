@@ -4,28 +4,27 @@ use crate::decode::Guard;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl State {
-    fn value_refs(&self) -> impl Iterator<Item = &Value> + Clone {
-        self.registers.iter().chain(&self.uniforms)
-    }
-
-    pub(in super::super) fn current_values(&self) -> Vec<Value> {
-        self.value_refs().cloned().collect()
+    pub(in super::super) fn current_values(&self) -> Snapshot {
+        Snapshot {
+            registers: self.registers.clone(),
+            uniforms: self.uniforms.clone(),
+        }
     }
 
     pub(in super::super) fn value_rebindings(
         &self,
-        before: &[Value],
+        before: &Snapshot,
     ) -> BTreeMap<usize, ScalarExpr> {
-        rebindings(before, self.value_refs())
+        rebindings(before, &self.registers, &self.uniforms)
     }
 
-    pub(super) fn rebind_reached(&mut self, before: &[Value]) {
+    pub(super) fn rebind_reached(&mut self, before: &Snapshot) {
         if !self.reached.is_empty() {
             self.reached = rebound_facts(&self.reached, before, &self.current_values());
         }
     }
 
-    pub(super) fn merge_reached(&mut self, before: &[Value], other: &Self) {
+    pub(super) fn merge_reached(&mut self, before: &Snapshot, other: &Self) {
         if self.reached.is_empty() || other.reached.is_empty() {
             self.reached.clear();
             return;
@@ -108,20 +107,25 @@ impl State {
     }
 }
 
-fn rebound_facts(facts: &[ScalarExpr], before: &[Value], after: &[Value]) -> Vec<ScalarExpr> {
-    let replacements = rebindings(before, after.iter());
+fn rebound_facts(facts: &[ScalarExpr], before: &Snapshot, after: &Snapshot) -> Vec<ScalarExpr> {
+    let replacements = rebindings(before, &after.registers, &after.uniforms);
     facts
         .iter()
         .filter_map(|fact| fact.rebound(&replacements))
         .collect()
 }
 
-fn rebindings<'a>(
-    before: &[Value],
-    after: impl Iterator<Item = &'a Value> + Clone,
+fn rebindings(
+    before: &Snapshot,
+    registers: &banks::Bank<16>,
+    uniforms: &banks::Bank<4>,
 ) -> BTreeMap<usize, ScalarExpr> {
     let mut candidates = BTreeSet::new();
-    for (old, new) in before.iter().zip(after.clone()) {
+    for (old, new) in before
+        .registers
+        .differences(registers)
+        .chain(before.uniforms.differences(uniforms))
+    {
         if let (Some(old), Some(new)) = (old, new)
             && old.runtime_identity() != new.runtime_identity()
         {
@@ -133,7 +137,9 @@ fn rebindings<'a>(
         return replacements;
     }
     let mut ambiguous = BTreeSet::new();
-    for (old, new) in before.iter().zip(after) {
+    // Unchanged pages can alias values on changed pages. The ambiguity pass
+    // must still visit them before accepting any value-name substitution.
+    for (old, new) in before.iter().zip(registers.iter().chain(uniforms.iter())) {
         if let (Some(old), Some(new)) = (old, new) {
             let id = old.runtime_identity();
             if !candidates.contains(&id) {
