@@ -1,2 +1,3 @@
 - SDL ticks update CPU overlay pixels independently, but Vulkan consumes them only on real guest presents. Never describe the in-game HUD as live during a presentation stall or create guest frames to refresh it. `hud.live` and the existing runner expose independent host progress.
 - Keep completed guest-present rate, delivered movie PTS progress and historical GPU timestamp spans distinct. Rates include no-event host wall time; repeated movie PTS must not refresh progress age. Host progress is not rendered-scene acceptance.
+- A missing GPU duration clears the prior displayed duration and shows unavailable. Deferred host presentation can invalidate an otherwise real timestamp span; never retain an old value as if the current sample supplied it.

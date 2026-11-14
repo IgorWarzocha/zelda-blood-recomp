@@ -140,6 +140,15 @@ impl Runtime {
             .map(|(&epoch, _)| ReplayEpoch(epoch)))
     }
 
+    pub(in crate::native) fn fault_checks_done_through(
+        &self,
+        epoch: Option<ReplayEpoch>,
+    ) -> Result<bool, Error> {
+        let writers = self.asynchronous.writers.lock()?;
+        writers.healthy()?;
+        Ok(epoch.is_none_or(|epoch| writers.fault_checks.range(..=epoch.0).next().is_none()))
+    }
+
     /// A synchronous canonical consumer checks its own recorded tickets and
     /// waits only for older fault verdicts. Waiting for canonical epochs here
     /// would deadlock on internal prefixes that this loan still needs to seal.

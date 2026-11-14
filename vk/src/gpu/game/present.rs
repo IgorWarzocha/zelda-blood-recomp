@@ -1,6 +1,7 @@
 //! Copies the guest's actual present image to the existing host window.
 mod blit;
 mod slots;
+mod source;
 mod swapchain;
 use super::{GameRenderer, PresentOverlay, PresentTimings, graphics::command::image_barrier};
 use crate::Error;
@@ -97,6 +98,28 @@ impl GameRenderer {
         window_extent: vk::Extent2D,
         overlay: Option<&PresentOverlay>,
     ) -> Result<PresentOutcome<PresentTimings>, Error> {
+        self.present_image_overlay(id, crop, window_extent, overlay, true)
+    }
+
+    /// The guest frame boundary was recorded with this immutable source copy.
+    pub fn present_retained_overlay(
+        &mut self,
+        id: u64,
+        crop: vk::Rect2D,
+        window_extent: vk::Extent2D,
+        overlay: Option<&PresentOverlay>,
+    ) -> Result<PresentOutcome<PresentTimings>, Error> {
+        self.present_image_overlay(id, crop, window_extent, overlay, false)
+    }
+
+    fn present_image_overlay(
+        &mut self,
+        id: u64,
+        crop: vk::Rect2D,
+        window_extent: vk::Extent2D,
+        overlay: Option<&PresentOverlay>,
+        frame_boundary: bool,
+    ) -> Result<PresentOutcome<PresentTimings>, Error> {
         if self.is_faulted() {
             return Err(Error::Device);
         }
@@ -140,7 +163,9 @@ impl GameRenderer {
             ));
         }
         // Submit independent work before the surface's acquire dependency.
-        self.end_frame_timestamp()?;
+        if frame_boundary {
+            self.end_frame_timestamp()?;
+        }
         self.flush_recorded()?;
         if self.graphics.present.as_ref().is_some_and(|p| {
             p.requested != window_extent || srgb_encoded_format(p.format) != source_srgb
@@ -226,6 +251,9 @@ impl GameRenderer {
         let acquire_ns = nanos(acquire_start);
         // After acquisition, failure must poison the renderer: the binary acquire
         // semaphore cannot simply be reused without consuming the signal.
+        if !frame_boundary {
+            self.frame_timing.invalidate_interleaved_present();
+        }
         self.frame_timing.suspended = true;
         let blit = self.blit_guest(id, crop, index, slot, overlay.is_some());
         self.frame_timing.suspended = false;
