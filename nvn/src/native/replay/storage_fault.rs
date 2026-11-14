@@ -294,6 +294,9 @@ impl Submitted {
     pub(in crate::native) fn count(&self) -> u64 {
         self.checks.len() as u64
     }
+    pub(in crate::native) fn submitted(&self) -> vk::Submitted {
+        self.ticket.submitted()
+    }
     pub(in crate::native) fn retained_bytes(&self) -> u64 {
         self.ticket.retained_bytes()
             + self

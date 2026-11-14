@@ -1,5 +1,8 @@
 //! Per-job immutable recording ownership, independent of physical submit groups.
 use super::{Error, Executor, ReplayProgress, Runtime, counter, pools, storage_fault, textures};
+use std::sync::{Arc, Mutex};
+mod faults;
+pub(in crate::native) use faults::RecordedFaults;
 
 pub(in crate::native) struct SubmittedReplayParts {
     pub token: Option<vk::Submitted>,
@@ -16,7 +19,8 @@ pub(in crate::native) struct RecordedReplay {
     receipt: Option<vk::SealedBatch>,
     writes: Vec<pools::RecordedBufferWriteback>,
     images: Vec<textures::RecordedImageWriteback>,
-    faults: Vec<storage_fault::Recorded>,
+    faults: Arc<Mutex<RecordedFaults>>,
+    fault_bytes: u64,
     counters: Option<vk::RecordedCounters>,
     reports: std::collections::VecDeque<counter::Report>,
     parts: SubmittedReplayParts,
@@ -29,11 +33,9 @@ impl RecordedReplay {
             .iter()
             .map(|write| write.bytes)
             .chain(self.images.iter().map(|image| image.retained_bytes()))
-            .chain(self.faults.iter().map(|fault| fault.retained_bytes()))
             .chain(self.parts.writes.iter().map(|write| write.retained_bytes()))
             .chain(self.parts.images.iter().map(|image| image.retained_bytes()))
-            .chain(self.parts.faults.iter().map(|fault| fault.retained_bytes()))
-            .fold(0, u64::saturating_add)
+            .fold(self.fault_bytes, u64::saturating_add)
     }
 
     pub(in crate::native) fn continue_allowed(&self) -> bool {
@@ -63,9 +65,6 @@ impl RecordedReplay {
             for recorded in self.images {
                 self.parts.images.push(recorded.bind(batch)?);
             }
-            for recorded in self.faults {
-                self.parts.faults.push(recorded.bind(batch)?);
-            }
             if let Some(recorded) = self.counters {
                 self.parts.counters.push(counter::Submitted {
                     queries: batch.bind_counters(recorded).map_err(Error::Renderer)?,
@@ -76,12 +75,18 @@ impl RecordedReplay {
             }
         } else if !self.writes.is_empty()
             || !self.images.is_empty()
-            || !self.faults.is_empty()
             || self.counters.is_some()
             || !self.reports.is_empty()
         {
             return Err(Error::Argument);
+        } else {
+            self.parts.token = renderer.gpu.submitted();
         }
+        self.parts.faults = self
+            .faults
+            .lock()
+            .map_err(|_| Error::Argument)?
+            .take_submitted()?;
         Ok(self.parts)
     }
 }
@@ -97,14 +102,22 @@ impl Executor {
         continue_allowed: bool,
     ) -> Result<RecordedReplay, Error> {
         let receipt = self.gpu.seal_recorded().map_err(Error::Renderer)?;
+        let mut parts = self.take_submitted_parts();
+        let faults = RecordedFaults::new(
+            receipt.clone(),
+            std::mem::take(&mut self.recorded_storage_faults),
+            std::mem::take(&mut parts.faults),
+        );
+        let fault_bytes = faults.retained_bytes();
         Ok(RecordedReplay {
             receipt,
             writes: std::mem::take(&mut self.recorded_buffer_writebacks),
             images: std::mem::take(&mut self.recorded_image_writebacks),
-            faults: std::mem::take(&mut self.recorded_storage_faults),
+            faults: Arc::new(Mutex::new(faults)),
+            fault_bytes,
             counters: self.gpu.take_recorded_counters(),
             reports: std::mem::take(&mut self.counter_reports),
-            parts: self.take_submitted_parts(),
+            parts,
             continue_allowed,
         })
     }
@@ -145,6 +158,14 @@ impl Runtime {
             }
             renderer.canonical_release_pending = release;
             let staged = renderer.detach_recording(continue_allowed)?;
+            staged
+                .faults
+                .lock()
+                .map_err(|_| Error::Argument)?
+                .register(self.active_replay_epoch()?);
+            self.asynchronous
+                .recorded_faults
+                .push(staged.faults.clone());
             renderer.cpu_materialization_required = false;
             renderer.cpu_buffer_reads.clear();
             Ok(staged)

@@ -106,6 +106,7 @@ impl Executor {
         runtime: &Runtime,
         completed: &vk::Completed,
     ) -> Result<(), Error> {
+        runtime.validate_recorded_prefix_faults(completed)?;
         runtime.wait_previous_fault_checks()?;
         let mut count = 0;
         for check in &self.storage_faults {
