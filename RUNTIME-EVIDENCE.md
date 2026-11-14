@@ -7,7 +7,7 @@ The full captures remain private under `build/diagnostics/<run-id>`.
 ## What works and what does not
 
 The movie, title menu, save selection and load confirmation have been inspected
-in the running game. The title runs at about 21 to 22 guest FPS and save menus
+in the running game. The title runs at about 21 to 23 guest FPS and save menus
 at about 13 to 14 FPS on the desktop. These are observations, not an isolated
 before/after comparison. Neither full-speed 60 FPS nor playable forest gameplay
 has been established. Black loading frames and presentation counters are not
@@ -22,13 +22,65 @@ Low aggregate CPU and GPU utilisation does not identify the frame-critical wait.
 
 | Run ID | Runtime revision | Result |
 | --- | --- | --- |
+| `20261114T151401.369692Z-load` | `ec8d980b3b988d2ff32aaf892bc250bd590d97c9` | Required driver compilation failed memory admission after a 60-second wait. Process error, no signal or OOM kill. |
 | `20261114T143306.947191Z-load` | `8d045f643dcb24778537032ee73d15185aefadc7` | Real `SIGABRT` in `guest-page-visi` during forest loading, around 740 seconds. |
 | `20261114T145103.429995Z-load` | `de27fa900e7d9009e199df6ecd27543fffbcffd4` | Runner-requested `SIGINT` at 203 seconds after a visual watchdog failure. Not a game crash. |
 
-Both revisions passed the combined release build of `host` and
-`prepare-shaders`. Their checked compiler identity is
+All three revisions passed the combined release build of `host` and
+`prepare-shaders`. The two older runs used compiler identity
 `7d9a8de6594c977932f3541e8e514b312cdb9ce4bc6bdd5b1e84d2886856a59c`.
-The later runner fix `00096cb` has not yet been exercised in a game run.
+The latest run used
+`7e148b43117ca7f343d652b5a37285c1fcf990b76891d4c901802fc998839095`
+and includes the runner fix `00096cb`.
+
+### Latest sweep: concurrent compilation, then admission failure
+
+The latest revision includes PRs 43 through 52. The release build passed in
+51.61 seconds. At the preparation checkpoint, 12 local compiler children were
+active with no credit waiters. Process inspection confirmed optimiser processes
+using roughly a logical core each. Graphics preparation completed 596 requests:
+393 rebuilt and 203 warm. Two jobs exhausted their smaller first-attempt budget
+and succeeded through the existing larger bounded retry. Graphics preparation
+took 140.7 seconds and overall preparation took 183.3 seconds. These changed
+workloads and cache states do not form an isolated performance comparison.
+
+The first guest image appeared at 196 seconds. The inspected title was about
+23 FPS and the save menu about 13 FPS. After Load, the triangle appeared at
+322 seconds and black output at 334 seconds. A live exact CPU compilation
+completed remotely and passed local artifact validation. This is compilation
+progress, not forest acceptance.
+
+The run then ended with a required driver pipeline admission failure:
+
+```text
+vk: native compilation memory admission failed:
+compiler admission unavailable cancelled=false available=1792606208
+reserved=0 requested=147788544 active=0 exclusive=false ordered=true wait=true
+worker=0 job=2 id=244252 spirv_words=315155 elapsed_ms=60032 success=false
+queue 0x134133020, submit 23361, command 697 (DRAW_MESH): Renderer(Memory)
+```
+
+The admission implementation still had an active-job-free 60-second terminal
+wait limit. Its sampled available memory was below the system reserve, even
+though the pending request was about 141 MiB and no compiler credits remained
+reserved. The run slice peaked at 12,833,984,512 bytes, below its 22,655,455,232-byte
+high limit and 25,172,729,856-byte maximum. OOM and OOM-kill counters stayed zero.
+The source of the host headroom constraint and safe reclamation are unresolved.
+Do not treat the run's post-exit memory usage as its peak.
+
+This is a different terminal boundary from the older fragment fault. It does
+not establish that the missing original-generation authority was fixed. Forest
+gameplay remains unverified. The smaller admission classes and opt-in ledger
+index have not established a gameplay FPS gain.
+
+Follow-up commits `a75204c`, `00dc3d5` and `5b6581a` distinguish pending memory
+admission from terminal failure and remove the arbitrary 60-second deadline.
+They release an unissued draw's per-attempt host-shadow protection, retain its
+independent native-image continuation pins, and let parked replay reclaim
+eligible host shadows after real completion. Nonterminal pressure attention is
+separate from result readiness. One logical admission request retains its
+reclamation state across polls. These changes await combined build and game
+validation; they are not evidence that admission or forest loading now succeeds.
 
 ### Real forest-loading crash
 
@@ -97,7 +149,15 @@ proofs and barrier sites (`074cf55`, `8d045f6`).
 The later build includes smaller enforced initial compiler budgets with the
 original larger allocation-failure retry ceiling (`e877919`) and exact recording
 membership for the opt-in BDA ledger (`de27fa9`). The warm-cache run did not
-establish higher cold-job concurrency or an FPS gain from either change.
+exercise cold-job concurrency. The latest run did exercise 12 concurrent local
+compiler children and successful bounded retries.
+
+PRs 43 through 52 are merged in order at `ec8d980`. They cover permission runs,
+original-generation proof construction and batched COW, indexed CPU aliases,
+persistent range-version trees, batched queued-source work, immutable Vulkan
+capability caches, consumer-owned descriptor leases, one optimiser/validator
+transaction, batched preparation credits and streaming exact identities. The
+original-generation and live-resource validity boundaries remain required.
 
 ## Evidence-sharing boundary
 
