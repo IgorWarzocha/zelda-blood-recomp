@@ -307,4 +307,16 @@ impl HostMap {
         }
         Ok(())
     }
+
+    /// Only the unlocked, mapping-pinned guest-pointer copy may combine
+    /// historical preservation with filtered synchronous write admission.
+    pub(crate) fn prepare_cpu_copy_write(&self, addr: u64, size: u64) -> Result<(), Fail> {
+        if let Some(guard) = self.cpu_guard() {
+            guard.preserve_copy_write(addr, size).map_err(|error| {
+                eprintln!("memory: CPU copy write admission {addr:#x}+{size:#x} failed: {error}");
+                Fail { addr, size }
+            })?;
+        }
+        Ok(())
+    }
 }
