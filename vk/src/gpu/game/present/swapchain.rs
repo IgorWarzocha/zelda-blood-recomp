@@ -168,11 +168,7 @@ impl GameRenderer {
                 })
             })
             .ok_or(Error::Unsupported)?;
-        let features = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_format_properties(self.adapter.physical, format.format)
-        };
+        let features = self.logical.formats.format(format.format);
         if !features
             .optimal_tiling_features
             .contains(vk::FormatFeatureFlags::BLIT_DST)

@@ -89,12 +89,7 @@ impl GameRenderer {
             written,
         } = self.preflight_attachments(packet, pipeline, &mut validation);
 
-        let limits = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_properties(self.adapter.physical)
-        }
-        .limits;
+        let limits = self.adapter.limits;
         self.validate_draw_state(packet, &limits, &mut validation);
         if mesh.is_none() {
             self.validate_vertices(packet, &mut validation);

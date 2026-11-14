@@ -29,18 +29,13 @@ impl GameRenderer {
         flags: vk::ImageCreateFlags,
         usage: vk::ImageUsageFlags,
     ) -> Result<vk::ImageFormatProperties, vk::Result> {
-        unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_image_format_properties(
-                    self.adapter.physical,
-                    spec.format,
-                    spec.kind,
-                    vk::ImageTiling::OPTIMAL,
-                    usage,
-                    flags,
-                )
-        }
+        self.logical.formats.image(
+            spec.format,
+            spec.kind,
+            vk::ImageTiling::OPTIMAL,
+            usage,
+            flags,
+        )
     }
 
     fn raw_bc_color_attachment(
@@ -60,13 +55,12 @@ impl GameRenderer {
         }
         spec.view_formats.iter().any(|&format| {
             block_view_compatible(spec.format, format)
-                && unsafe {
-                    self.loaded
-                        .instance()
-                        .get_physical_device_format_properties(self.adapter.physical, format)
-                        .optimal_tiling_features
-                        .contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT)
-                }
+                && self
+                    .logical
+                    .formats
+                    .format(format)
+                    .optimal_tiling_features
+                    .contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT)
         })
     }
 }

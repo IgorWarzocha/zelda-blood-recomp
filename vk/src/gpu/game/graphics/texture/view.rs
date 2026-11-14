@@ -110,10 +110,10 @@ impl GameRenderer {
         );
         reject!(spec.usage.is_empty(), "nonempty view usage");
         // Only ask the driver about a format already accepted by the image.
-        let features = image.view_formats.contains(&spec.format).then(|| unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_format_properties(self.adapter.physical, spec.format)
+        let features = image.view_formats.contains(&spec.format).then(|| {
+            self.logical
+                .formats
+                .format(spec.format)
                 .optimal_tiling_features
         });
         let mut required = vk::FormatFeatureFlags::empty();

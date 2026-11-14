@@ -2,8 +2,10 @@
 
 mod device;
 mod float_controls;
+mod formats;
 mod maintenance8;
 mod policy;
+mod properties;
 use ash::vk;
 pub(super) use device::Logical;
 use device::command_pool;
@@ -130,18 +132,13 @@ impl Logical {
             float_controls::preserved_float16(loaded, adapter, supported12.shader_float16 != 0);
         let shader_int64 = queried_core.shader_int64 != 0;
         let maintenance5_enabled = has_maintenance5 && maintenance5_query.maintenance5 != 0;
-        let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
-        let mut subgroup_control = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
-        let mut texel_alignment = vk::PhysicalDeviceTexelBufferAlignmentProperties::default();
-        unsafe {
-            loaded.instance().get_physical_device_properties2(
-                adapter.physical,
-                &mut vk::PhysicalDeviceProperties2::default()
-                    .push_next(&mut subgroup)
-                    .push_next(&mut subgroup_control)
-                    .push_next(&mut texel_alignment),
-            );
-        }
+        let properties::Properties {
+            subgroup,
+            control: subgroup_control,
+            texel: texel_alignment,
+            mesh: mesh_limits,
+            max_readback_size,
+        } = properties::query(loaded.instance(), adapter.physical, has_mesh);
         let native_subgroup32 = supported13.subgroup_size_control != 0
             && subgroup_control.min_subgroup_size <= 32
             && subgroup_control.max_subgroup_size >= 32;
@@ -161,22 +158,7 @@ impl Logical {
         );
         let mesh_enabled = has_mesh && mesh.mesh_shader != 0;
         let task = mesh_enabled && mesh.task_shader != 0;
-        let mut native_shader_stages = vk::ShaderStageFlags::VERTEX
-            | vk::ShaderStageFlags::FRAGMENT
-            | vk::ShaderStageFlags::COMPUTE;
-        if queried_core.geometry_shader != 0 {
-            native_shader_stages |= vk::ShaderStageFlags::GEOMETRY;
-        }
-        if queried_core.tessellation_shader != 0 {
-            native_shader_stages |= vk::ShaderStageFlags::TESSELLATION_CONTROL
-                | vk::ShaderStageFlags::TESSELLATION_EVALUATION;
-        }
-        if mesh_enabled {
-            native_shader_stages |= vk::ShaderStageFlags::MESH_EXT;
-        }
-        if task {
-            native_shader_stages |= vk::ShaderStageFlags::TASK_EXT;
-        }
+        let native_shader_stages = properties::native_stages(queried_core, mesh_enabled, task);
         eprintln!(
             "vk: direct native shader stages={native_shader_stages:?} default_subgroup={} required_wave32_stages={native_subgroup32_stages:?}; unsupported stages require explicit compiler subwarp semantics, not an assumed wave size",
             subgroup.subgroup_size
@@ -427,6 +409,10 @@ impl Logical {
         );
         Ok(Self {
             limits: adapter.limits,
+            formats: formats::Formats::new(loaded.instance(), adapter.physical),
+            mesh_limits,
+            max_readback_size,
+            max_compute_subgroups: subgroup_control.max_compute_workgroup_subgroups,
             core_features: supported,
             device_fault,
             shader_float16: supported12.shader_float16 != 0,

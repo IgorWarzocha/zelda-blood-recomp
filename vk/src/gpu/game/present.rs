@@ -147,11 +147,7 @@ impl GameRenderer {
         {
             return Err(Error::Memory);
         }
-        let properties = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_format_properties(self.adapter.physical, image.format)
-        };
+        let properties = self.logical.formats.format(image.format);
         if !properties.optimal_tiling_features.contains(
             vk::FormatFeatureFlags::BLIT_SRC | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR,
         ) {

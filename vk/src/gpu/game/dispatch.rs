@@ -68,14 +68,10 @@ impl GameRenderer {
         if program.native.is_some() {
             return Err(Error::Phase);
         }
-        let properties = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_properties(self.adapter.physical)
-        };
+        let limits = &self.adapter.limits;
         if groups
             .iter()
-            .zip(properties.limits.max_compute_work_group_count)
+            .zip(limits.max_compute_work_group_count)
             .any(|(&n, max)| n > max)
         {
             return Err(Error::Unsupported);

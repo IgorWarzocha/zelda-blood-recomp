@@ -16,26 +16,16 @@ impl GameRenderer {
         if !pipeline.mesh || self.logical.mesh.is_none() {
             return Err(Error::Unsupported);
         }
-        let mut mesh = vk::PhysicalDeviceMeshShaderPropertiesEXT::default();
-        let max_draw_count = {
-            let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut mesh);
-            unsafe {
-                self.loaded
-                    .instance()
-                    .get_physical_device_properties2(self.adapter.physical, &mut properties)
-            };
-            properties.properties.limits.max_draw_indirect_count
-        };
+        let mesh = self
+            .logical
+            .mesh_limits
+            .as_ref()
+            .ok_or(Error::Unsupported)?;
+        let max_draw_count = self.adapter.limits.max_draw_indirect_count;
         let (limits, total) = if pipeline.task {
-            (
-                mesh.max_task_work_group_count,
-                mesh.max_task_work_group_total_count,
-            )
+            (mesh.task_count, mesh.task_total)
         } else {
-            (
-                mesh.max_mesh_work_group_count,
-                mesh.max_mesh_work_group_total_count,
-            )
+            (mesh.mesh_count, mesh.mesh_total)
         };
         let valid = |groups: [u32; 3]| -> Result<(), Error> {
             if groups.iter().zip(limits).any(|(&n, max)| n > max)

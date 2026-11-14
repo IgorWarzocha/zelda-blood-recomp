@@ -198,12 +198,7 @@ impl GameRenderer {
     }
 
     pub fn native_sampled_descriptor_limit(&self) -> u32 {
-        let limits = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_properties(self.adapter.physical)
-        }
-        .limits;
+        let limits = self.adapter.limits;
         limits
             .max_per_stage_descriptor_sampled_images
             .min(limits.max_per_stage_descriptor_samplers)
@@ -394,20 +389,13 @@ impl GameRenderer {
         {
             return Err(Error::Unsupported);
         }
-        let mut subgroup = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
-        let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
-        unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_properties2(self.adapter.physical, &mut properties)
-        };
-        let limits = properties.properties.limits;
+        let limits = self.adapter.limits;
         let invocations = local_size
             .into_iter()
             .try_fold(1u32, u32::checked_mul)
             .ok_or(Error::Unsupported)?;
         if invocations > limits.max_compute_work_group_invocations
-            || invocations / 32 > subgroup.max_compute_workgroup_subgroups
+            || invocations / 32 > self.logical.max_compute_subgroups
             || local_size
                 .iter()
                 .zip(limits.max_compute_work_group_size)

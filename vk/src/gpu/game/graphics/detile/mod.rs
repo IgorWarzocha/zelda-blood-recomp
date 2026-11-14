@@ -74,12 +74,7 @@ impl GameRenderer {
         if reverse && offset != 0 {
             return Err(Error::Unsupported);
         }
-        let properties = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_properties(self.adapter.physical)
-        };
-        let limits = &properties.limits;
+        let limits = &self.adapter.limits;
         let alignment = limits.min_storage_buffer_offset_alignment.max(4);
         let aligned = offset / alignment * alignment;
         let delta = offset - aligned;
