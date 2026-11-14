@@ -258,36 +258,35 @@ fn copy_changed(
     if bytes == &baseline.canonical[part.clone()] {
         return Ok(());
     }
-    // Page proofs still cover every observed byte. Transfer only changed
-    // sectors inside this already-unowned range, not an entire page for one
-    // changed uniform. Bound fragmentation to eight runs per 4 KiB page.
+    // Keep page proofs and ownership holes intact. Trim unchanged edge sectors,
+    // but copy interior gaps in this already-unowned range together: fragmenting
+    // one page amplifies residency, version-map and Vulkan copy-region work.
     const SECTOR: usize = 256;
-    let mut at = 0;
-    while at < bytes.len() {
-        let end = (at + SECTOR).min(bytes.len());
-        if bytes[at..end] == baseline.canonical[part.start + at..part.start + end] {
-            at = end;
-            continue;
+    let mut first = 0;
+    while first < bytes.len() {
+        let end = (first + SECTOR).min(bytes.len());
+        if bytes[first..end] != baseline.canonical[part.start + first..part.start + end] {
+            break;
         }
-        let first = at;
-        at = end;
-        while at < bytes.len() {
-            let end = (at + SECTOR).min(bytes.len());
-            if bytes[at..end] == baseline.canonical[part.start + at..part.start + end] {
-                break;
-            }
-            at = end;
-        }
-        append_upload(
-            uploads,
-            (range.start + first) as u64,
-            current,
-            source.start + first..source.start + at,
-        )?;
-        let destination = part.start + first..part.start + at;
-        baseline.canonical[destination.clone()].copy_from_slice(&bytes[first..at]);
-        baseline.gpu.write(destination, &bytes[first..at])?;
+        first = end;
     }
+    let mut end = bytes.len();
+    while end > first {
+        let start = (end - 1) / SECTOR * SECTOR;
+        if bytes[start..end] != baseline.canonical[part.start + start..part.start + end] {
+            break;
+        }
+        end = start;
+    }
+    append_upload(
+        uploads,
+        (range.start + first) as u64,
+        current,
+        source.start + first..source.start + end,
+    )?;
+    let destination = part.start + first..part.start + end;
+    baseline.canonical[destination.clone()].copy_from_slice(&bytes[first..end]);
+    baseline.gpu.write(destination, &bytes[first..end])?;
     Ok(())
 }
 
