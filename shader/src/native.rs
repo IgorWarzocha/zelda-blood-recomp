@@ -105,6 +105,13 @@ impl Source {
         Ok(self.decoded()?.analysis())
     }
 
+    /// Instruction-only proof for an exact normalised D2 TEX at base LOD zero.
+    /// Sampling state, selected handle and image provenance require separate
+    /// runtime qualification. Unsupported or mismatched uses return false.
+    pub fn normalized_base_sample(&self, usage: &ImageUse) -> Result<bool, Error> {
+        Ok(self.decoded()?.normalized_base_sample(usage))
+    }
+
     fn decoded(&self) -> Result<&ampere_spirv::DecodedSource, Error> {
         self.decoded
             .get_or_init(|| {

@@ -9,6 +9,25 @@ pub(crate) struct Operands {
     pub reference: Option<u8>,
 }
 
+/// Only ordinary TEX.LZ has an instruction-defined zero LOD independent of
+/// fragment derivatives or a guest LOD/bias register. Coordinates remain the
+/// floating-point, normalised D2 coordinates consumed by native_sample.
+pub(crate) fn normalized_base_sample(word: Word) -> bool {
+    if !matches!(word.opcode(), 0xb60 | 0xf60 | 0x361)
+        || word.bits(61, 3) != 1
+        || word.bits(87, 3) != 1
+        || word.bits(77, 1) != 0
+        || word.bits(81, 3) != 7
+    {
+        return false;
+    }
+    let operands = operands(word);
+    operands.coordinates.len() == 2
+        && operands.offset.is_none()
+        && operands.reference.is_none()
+        && operands.lod.is_none()
+}
+
 /// Packed result registers, including the optional second pair and FP16 pack.
 pub(crate) fn destinations(word: Word, count: usize) -> impl Iterator<Item = u8> {
     let first = word.bits(16, 8);

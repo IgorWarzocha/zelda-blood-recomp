@@ -37,6 +37,26 @@ impl DecodedSource {
         Arc::clone(&self.prepared.analysis)
     }
 
+    /// Prove this exact image use is an ordinary normalised D2 sample at LOD 0.
+    /// The byte offset belongs to decoded guest instructions, excluding any
+    /// graphics header. Descriptor, sampler and handle-value facts stay with
+    /// the caller; this proves neither the selected image nor its contents.
+    pub fn normalized_base_sample(&self, usage: &crate::interface::ImageUse) -> bool {
+        if !usage.instruction.is_multiple_of(16) {
+            return false;
+        }
+        let Some(&word) = self
+            .prepared
+            .guest
+            .words
+            .get((usage.instruction / 16) as usize)
+        else {
+            return false;
+        };
+        crate::analysis::image_use(word, usage.instruction).as_ref() == Some(usage)
+            && crate::texture::normalized_base_sample(word)
+    }
+
     /// Reuse source facts while keeping task layout and specialization private
     /// to this compilation. Byte API validation and error ordering are shared.
     pub fn compile(
