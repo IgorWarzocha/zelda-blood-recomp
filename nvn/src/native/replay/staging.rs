@@ -96,6 +96,18 @@ impl RecordedReplay {
 }
 
 impl Executor {
+    pub(super) fn register_recorded_publications(&self, runtime: &Runtime) -> Result<(), Error> {
+        let mut spans = self.recorded_publications.spans()?;
+        let mut images = self.recorded_publications.image_spans()?;
+        for publication in &self.publications {
+            spans.extend_from_slice(publication.spans());
+            if !publication.is_buffer() {
+                images.extend_from_slice(publication.spans());
+            }
+        }
+        runtime.register_canonical_publications(runtime.active_replay_epoch()?, &spans, &images)
+    }
+
     pub(in crate::native) fn recording_batch_allowed(&self) -> bool {
         !self.audit.enabled() && self.visual_capture.is_none()
     }
@@ -156,7 +168,6 @@ impl Runtime {
     ) -> Result<RecordedReplay, Error> {
         let mut renderer = self.renderer.take().ok_or(Error::Argument)?;
         let result = (|| {
-            let epoch = self.active_replay_epoch()?;
             let mut continue_allowed = matches!(progress, ReplayProgress::Complete)
                 && renderer.release_events.is_empty()
                 && renderer.counter_reports.is_empty()
@@ -176,15 +187,7 @@ impl Runtime {
             continue_allowed &=
                 renderer.recorded_publications.is_empty() && renderer.publications.is_empty();
             renderer.canonical_release_pending = release;
-            let mut spans = renderer.recorded_publications.spans()?;
-            let mut images = renderer.recorded_publications.image_spans()?;
-            for publication in &renderer.publications {
-                spans.extend_from_slice(publication.spans());
-                if !publication.is_buffer() {
-                    images.extend_from_slice(publication.spans());
-                }
-            }
-            self.register_canonical_publications(epoch, &spans, &images)?;
+            renderer.register_recorded_publications(self)?;
             let staged = renderer.detach_recording(continue_allowed)?;
             // Unlike an inline physical flush, this ends the preparation loan.
             // Its tail prologue is frozen; a retry must seed its inputs afresh.

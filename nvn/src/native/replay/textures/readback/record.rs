@@ -139,9 +139,11 @@ impl Executor {
         }
         timing.advance("record-snapshot");
         let task = self.queue_texture_writeback(runtime, serial, writes)?;
+        if runtime.defer_canonical_publication {
+            self.retain_visibility_texture(runtime, serial, task.generation())?;
+        }
         self.recorded_publications.image(task)?;
         if runtime.defer_canonical_publication {
-            self.deferred_texture_serials.push(serial);
             return Ok(());
         }
         timing.advance("ordered-canonical-consumer");

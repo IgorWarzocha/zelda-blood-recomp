@@ -58,7 +58,7 @@ impl Executor {
     pub(super) fn finish_texture_command(&mut self, command: (u64, u64, usize)) {
         let released = self.operation_textures.continuations.finish(command);
         for serial in released {
-            if !self.scene.protects(serial) {
+            if !self.scene.protects(serial) && !self.image_consumers.visibility_pinned(serial) {
                 self.texture_cache.inactive.unpin(serial);
             }
         }
@@ -67,7 +67,7 @@ impl Executor {
     pub(super) fn abort_texture_commands(&mut self) {
         let released = self.operation_textures.continuations.clear();
         for serial in released {
-            if !self.scene.protects(serial) {
+            if !self.scene.protects(serial) && !self.image_consumers.visibility_pinned(serial) {
                 self.texture_cache.inactive.unpin(serial);
             }
         }
@@ -78,8 +78,13 @@ impl Executor {
         self.operation_textures
             .continuations
             .transfer(owner, target);
-        self.texture_cache.inactive.unpin(owner);
-        if self.operation_textures.continuations.contains(target) || self.scene.protects(target) {
+        if !self.image_consumers.visibility_pinned(owner) {
+            self.texture_cache.inactive.unpin(owner);
+        }
+        if self.operation_textures.continuations.contains(target)
+            || self.scene.protects(target)
+            || self.image_consumers.visibility_pinned(target)
+        {
             self.texture_cache.inactive.pin(target);
         }
     }

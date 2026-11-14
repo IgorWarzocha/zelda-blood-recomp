@@ -185,16 +185,12 @@ impl Runtime {
     pub(in crate::native::asynchronous) fn register_cpu_visibility_dependencies(
         &self,
         epoch: ReplayEpoch,
-        publication: Option<&CpuPublication>,
-        fallback: &[(u64, u64)],
+        publication: &CpuPublication,
     ) -> Result<(), Error> {
         let dependencies = {
             let writers = self.asynchronous.writers.lock()?;
             writers.healthy()?;
-            let seed = publication
-                .map(|item| item.ranges.as_slice())
-                .unwrap_or(fallback);
-            writers.cpu_publication_dependencies(seed)
+            writers.cpu_publication_dependencies(&publication.ranges)
         };
         self.register_cpu_publications(epoch, &dependencies)
     }

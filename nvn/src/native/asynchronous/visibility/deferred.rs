@@ -6,30 +6,35 @@ use super::{CpuVisibilityAdmission, Scope, VisibilityWork};
 pub(in crate::native::asynchronous) struct CpuVisibilityFollowup {
     pub epoch: ReplayEpoch,
     pub guards: Vec<(::memory::CpuGuard, u64, u64)>,
-    pub serials: Vec<u64>,
+    pub textures: crate::native::replay::VisibilityTextures,
     pub published: bool,
 }
 
 impl VisibilityWork {
     pub(super) fn stage_cpu_ranges(&mut self, ranges: &[(u64, u64)]) -> Result<(), Error> {
-        self.runtime.defer_canonical_publication = true;
+        // Hosts without native guards cannot leave mutable imported backing
+        // behind a deferred publication boundary.
+        self.runtime.defer_canonical_publication = self.cpu_publication.is_some();
         self.runtime.wait_previous_fault_checks()?;
         self.runtime.materialize_native_buffer_visibility(ranges)?;
         for &(address, size) in ranges {
             self.runtime.materialize_cpu_textures(address, size)?;
         }
+        if !self.runtime.defer_canonical_publication {
+            return Ok(());
+        }
         let mut renderer = self.runtime.renderer.take().ok_or(Error::Argument)?;
-        let taken = renderer.take_deferred_prefix();
+        let taken = renderer.take_deferred_prefix(&self.runtime);
         self.runtime.renderer = Some(renderer);
-        let (parts, serials) = taken?;
-        self.texture_serials = serials;
+        let (parts, textures) = taken?;
+        self.textures = textures;
         self.deferred = parts;
         Ok(())
     }
 
     pub(super) fn release_deferred(&mut self) -> Result<(), Error> {
         let mut renderer = self.runtime.renderer.take().ok_or(Error::Argument)?;
-        let retired = renderer.retire_deferred_textures(&self.runtime, &self.texture_serials);
+        let retired = renderer.retire_visibility_textures(&self.runtime, &mut self.textures);
         self.runtime.renderer = Some(renderer);
         retired?;
         for (guard, page, generation) in &self.guards {
@@ -80,7 +85,7 @@ impl Runtime {
             cpu_publication: None,
             guards: followup.guards,
             deferred: None,
-            texture_serials: followup.serials,
+            textures: followup.textures,
             release_only: true,
             access_id: access.id(),
         })))
@@ -99,15 +104,8 @@ impl Runtime {
         {
             return Err(Error::Argument);
         }
-        let fallback = match &work.scope {
-            Scope::CpuRanges(pages) => pages.clone(),
-            _ => Vec::new(),
-        };
-        self.register_cpu_visibility_dependencies(
-            work.epoch,
-            work.cpu_publication.as_ref(),
-            &fallback,
-        )?;
+        let publication = work.cpu_publication.as_ref().ok_or(Error::Argument)?;
+        self.register_cpu_visibility_dependencies(work.epoch, publication)?;
         let crate::native::replay::SubmittedReplayParts {
             token,
             waiter,
@@ -150,7 +148,7 @@ impl Runtime {
             CpuVisibilityFollowup {
                 epoch: work.epoch,
                 guards: std::mem::take(&mut work.guards),
-                serials: std::mem::take(&mut work.texture_serials),
+                textures: std::mem::take(&mut work.textures),
                 published: false,
             },
         );

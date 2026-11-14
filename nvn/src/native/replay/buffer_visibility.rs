@@ -188,18 +188,28 @@ impl Executor {
     /// Seal recorded canonical snapshots without waiting for the device.
     pub(in crate::native) fn take_deferred_prefix(
         &mut self,
-    ) -> Result<(Option<super::staging::SubmittedReplayParts>, Vec<u64>), Error> {
-        let serials = std::mem::take(&mut self.deferred_texture_serials);
+        runtime: &Runtime,
+    ) -> Result<
+        (
+            Option<super::staging::SubmittedReplayParts>,
+            super::VisibilityTextures,
+        ),
+        Error,
+    > {
+        let textures = std::mem::take(&mut self.deferred_textures);
         if self.recorded_publications.is_empty()
             && self.publications.is_empty()
             && self.recorded_storage_faults.is_empty()
             && self.storage_faults.is_empty()
         {
-            if !serials.is_empty() {
+            if !textures.is_empty() {
                 return Err(Error::Argument.context("deferred texture snapshots were not recorded"));
             }
-            return Ok((None, Vec::new()));
+            return Ok((None, textures));
         }
+        // Canonical texture publication changes backing bytes, not existing
+        // native buffer contents. Preserve the image-producer subindex too.
+        self.register_recorded_publications(runtime)?;
         let staged = self.detach_recording(false)?;
         self.flush_staged_replays()?;
         let parts = staged.bind(self)?;
@@ -207,12 +217,12 @@ impl Executor {
             return Err(Error::Argument);
         }
         if parts.publications.is_empty() && parts.faults.is_empty() {
-            if !serials.is_empty() {
+            if !textures.is_empty() {
                 return Err(Error::Argument.context("deferred texture snapshots were not sealed"));
             }
-            return Ok((None, Vec::new()));
+            return Ok((None, textures));
         }
-        Ok((Some(parts), serials))
+        Ok((Some(parts), textures))
     }
 }
 

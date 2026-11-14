@@ -181,7 +181,7 @@ impl Executor {
             recording_budget_yield: false,
             guest_operation_recorded: false,
             canonical_pause: None,
-            deferred_texture_serials: Vec::new(),
+            deferred_textures: Default::default(),
             image_consumers: Default::default(),
             command_cursor: None,
             queued_input_scope: None,

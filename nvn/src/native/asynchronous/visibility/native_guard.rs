@@ -87,7 +87,11 @@ impl Runtime {
         // The reservation excludes later overlapping producers. A page whose
         // original writers have published needs no renderer loan just to prove
         // it is clean while unrelated commands continue recording.
-        if self.cpu_access_ready(&access)?
+        if !self
+            .asynchronous
+            .cpu_visibility_followup
+            .contains_key(&access.id())
+            && self.cpu_access_ready(&access)?
             && !self.cpu_access_has_resident_textures(&access)?
             && !self.cpu_access_has_buffer_owners(&access)?
             && self.request_cpu_visibility(&access)?.is_some()
@@ -109,5 +113,26 @@ impl Runtime {
                 Ok(CpuVisibilityAdmission::Work(work))
             }
         }
+    }
+
+    pub(super) fn retain_native_visibility_access(
+        &mut self,
+        work: &mut VisibilityWork,
+    ) -> Result<(), Error> {
+        if let Some(access) = work.access.take() {
+            let ranges = self.cpu_access_ranges(&access)?;
+            let [(page, size)] = ranges.as_slice() else {
+                return Err(Error::Argument);
+            };
+            if *size != ::memory::PAGE_SIZE
+                || self.asynchronous.native_cpu_accesses.contains_key(page)
+            {
+                return Err(Error::Argument);
+            }
+            // The broker retries after Work; its original reservation must
+            // survive both completion and the later renderer retirement loan.
+            self.asynchronous.native_cpu_accesses.insert(*page, access);
+        }
+        Ok(())
     }
 }

@@ -214,9 +214,9 @@ impl Executor {
                 return self.suspend_image_consumer(runtime, &[serial]);
             } else {
                 timing.advance("record-wait-and-publish");
-                let queued = self.deferred_texture_serials.len();
+                let queued = self.deferred_textures.len();
                 self.texture_writebacks(runtime, serial, &writes)?;
-                if self.deferred_texture_serials.len() != queued {
+                if self.deferred_textures.len() != queued {
                     if let Some(resident) = self
                         .textures
                         .get_mut(&serial)
@@ -232,24 +232,6 @@ impl Executor {
         }
         timing.advance("retire-ownership");
         self.retire_materialized_texture(runtime, serial)
-    }
-
-    pub(in crate::native) fn retire_deferred_textures(
-        &mut self,
-        runtime: &Runtime,
-        serials: &[u64],
-    ) -> Result<(), Error> {
-        for &serial in serials {
-            if self
-                .textures
-                .get(&serial)
-                .and_then(|texture| texture.resident.as_ref())
-                .is_some()
-            {
-                self.retire_materialized_texture(runtime, serial)?;
-            }
-        }
-        Ok(())
     }
 
     pub(in crate::native::replay::textures) fn retire_materialized_texture(

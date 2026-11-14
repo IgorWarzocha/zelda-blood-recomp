@@ -35,6 +35,7 @@ impl PendingConsumer {
 pub(super) struct Consumers {
     commands: BTreeMap<CommandKey, PendingConsumer>,
     owners: HashMap<u64, ReplayEpoch>,
+    visibility_pins: HashMap<u64, usize>,
     submitted: u64,
     resumed: u64,
     other_queue_commands: u64,
@@ -44,7 +45,24 @@ pub(super) struct Consumers {
 
 impl Consumers {
     pub(super) fn pinned(&self, serial: u64) -> bool {
-        self.owners.contains_key(&serial)
+        self.owners.contains_key(&serial) || self.visibility_pinned(serial)
+    }
+    pub(super) fn visibility_pinned(&self, serial: u64) -> bool {
+        self.visibility_pins.contains_key(&serial)
+    }
+    pub(super) fn pin_visibility(&mut self, serial: u64) {
+        *self.visibility_pins.entry(serial).or_default() += 1;
+    }
+    pub(super) fn unpin_visibility(&mut self, serial: u64) -> Result<(), Error> {
+        let count = self
+            .visibility_pins
+            .get_mut(&serial)
+            .ok_or(Error::Argument)?;
+        *count -= 1;
+        if *count == 0 {
+            self.visibility_pins.remove(&serial);
+        }
+        Ok(())
     }
     pub(super) fn dependency(&self, serial: u64) -> Option<ReplayEpoch> {
         self.owners.get(&serial).copied()

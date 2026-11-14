@@ -105,7 +105,9 @@ impl Executor {
                 .map_err(Error::Renderer)?;
         }
         if let Some(captured) = self.scene.captured.take() {
-            if !self.operation_textures.residency_pinned(captured.owner) {
+            if !self.operation_textures.residency_pinned(captured.owner)
+                && !self.image_consumers.visibility_pinned(captured.owner)
+            {
                 self.texture_cache.inactive.unpin(captured.owner);
             }
         }

@@ -35,10 +35,12 @@ pub(in crate::native) mod storage_fault;
 mod texels;
 pub(super) mod textures;
 mod transfer;
+mod visibility_textures;
 mod workload;
 mod world_preparation;
 pub use progress::ReplayProgress;
 pub(in crate::native) use staging::{RecordedFaults, SubmittedReplayParts};
+pub(in crate::native) use visibility_textures::VisibilityTextures;
 pub use world_preparation::{
     CpuPreparationReport, CpuPreparationTarget, NativePreparationScope, native_preparation_worker,
     prepare_native_cpu, stream_native_cpu,
@@ -135,7 +137,7 @@ pub(super) struct Executor {
     /// Post-operation canonical snapshots block the queue after this command
     /// commits, instead of waiting for hardware on the recording thread.
     canonical_pause: Option<crate::native::ReplayEpoch>,
-    deferred_texture_serials: Vec<u64>,
+    deferred_textures: VisibilityTextures,
     workload: workload::Workload,
 }
 

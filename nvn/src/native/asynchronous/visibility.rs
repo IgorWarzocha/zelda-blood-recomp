@@ -31,7 +31,7 @@ pub struct VisibilityWork {
     cpu_publication: Option<writers::CpuPublication>,
     guards: Vec<(::memory::CpuGuard, u64, u64)>,
     deferred: Option<crate::native::replay::SubmittedReplayParts>,
-    texture_serials: Vec<u64>,
+    textures: crate::native::replay::VisibilityTextures,
     release_only: bool,
     access_id: u64,
 }
@@ -231,7 +231,7 @@ impl Runtime {
             cpu_publication: None,
             guards: Vec::new(),
             deferred: None,
-            texture_serials: Vec::new(),
+            textures: Default::default(),
             release_only: false,
             access_id: 0,
         })
@@ -357,11 +357,13 @@ impl Runtime {
         }
         if let Some(parts) = work.deferred.take() {
             self.finish_recording_writes(work.epoch)?;
-            if let Err(error) = self.enqueue_deferred_cpu_visibility(&mut work, parts) {
+            let result = self
+                .enqueue_deferred_cpu_visibility(&mut work, parts)
+                .and_then(|_| self.retain_native_visibility_access(&mut work));
+            if let Err(error) = result {
                 self.fault_replay_with(&error);
                 return Err(error);
             }
-            drop(work.access.take());
             return Ok(());
         }
         self.finish_recording_writes(work.epoch)?;
