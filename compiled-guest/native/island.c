@@ -31,9 +31,16 @@ uint64_t cg_callback(Cpu *c, uint32_t tag, uint64_t a, uint64_t b) {
     cg_host_fp();
     call->callback(call->context, c, tag, a, b, &reply);
     cg_guest_fp(c, &guest_fp);
+    if (tag == 9) {
+        const CgDispatch *dispatch = (const CgDispatch *)(uintptr_t)a;
+        if (dispatch->dispatched) ++cg_frame->counters.host_calls;
+        else if (dispatch->remaining_ns <= 250000)
+            cg_frame->checkpoint_after_ns = dispatch->start_ns + dispatch->remaining_ns;
+    }
     // Only C frames are abandoned: the Rust callback has already returned.
     if (reply.kind == 3) {
-        if (tag != 1 && tag != 8) {
+        if (tag != 1 && tag != 8 &&
+            !(tag == 9 && ((const CgDispatch *)(uintptr_t)a)->dispatched)) {
             if (reply.value) cg_fiber_release((CgFiber *)(uintptr_t)reply.value);
             cg_fault(c, "fiber switch requested outside SDK switch or fiber return");
         }
@@ -59,13 +66,23 @@ _Noreturn void cg_fault(Cpu *c, const char *format, ...) {
     longjmp(cg_frame->stop, 1);
 }
 
+static int host_address(uint64_t pc) {
+    return (pc >= UINT64_C(0x7020000000) && pc < UINT64_C(0x7020100000) && !(pc & 15)) ||
+           cg_overridden(pc);
+}
+
 void rt_dispatch(Cpu *c) {
-    cg_checkpoint(c);
+    // Classification reads immutable policy only. Admission still happens
+    // before either host code or a guest target executes.
+    if (cg_frame->fused_dispatch && c->pc != CG_RET_HOST && host_address(c->pc)) {
+        if (cg_checkpoint_host_call(c, c->pc)) return;
+    } else {
+        cg_checkpoint(c);
+    }
     uint64_t pc = c->pc;
     if (pc == CG_RET_HOST)
         cg_fault(c, "guest jumped to return-to-host sentinel");
-    if ((pc >= UINT64_C(0x7020000000) && pc < UINT64_C(0x7020100000) && !(pc & 15)) ||
-        cg_overridden(pc)) {
+    if (host_address(pc)) {
         cg_callback(c, 1, pc, 0);
         return;
     }
@@ -83,11 +100,11 @@ static __attribute__((noinline)) void leave_frame(CgFrame *frame, CgFrame *saved
     if (cg_base == frame) cg_base = saved_base;
 }
 
-void cg_enter(CgCall *call) {
+static void enter(CgCall *call, int fused_dispatch) {
     Cpu *c = call->cpu;
     const uint64_t pc = c->pc, lr = c->x[30];
     volatile RtGuestJump *saved_jumps = c->guest_jumps;
-    CgFrame frame = {.call = call, .previous = cg_frame};
+    CgFrame frame = {.call = call, .previous = cg_frame, .fused_dispatch = fused_dispatch};
     fegetenv(&frame.caller_fp);
     CgFrame *saved_base = cg_base;
     cg_frame = &frame;
@@ -108,6 +125,11 @@ void cg_enter(CgCall *call) {
     fesetenv(&frame.caller_fp);
     leave_frame(&frame, saved_base);
 }
+
+// Existing consumers keep the original callback protocol. Updated Rust loaders
+// negotiate the fused callback by selecting the additional entry symbol.
+void cg_enter(CgCall *call) { enter(call, 0); }
+void cg_enter_fused(CgCall *call) { enter(call, 1); }
 
 void rt_guest_jump_link(Cpu *c, volatile RtGuestJump *jump, jmp_buf *host, uint64_t pc) {
     volatile RtGuestJump *volatile *link = &c->guest_jumps;

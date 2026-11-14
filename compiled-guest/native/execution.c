@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "fp_env.h"
 #include <time.h>
 
 // Entries name immutable code in this loaded library, never guest memory or
@@ -36,14 +37,19 @@ int cg_overridden(uint64_t pc) {
     return found;
 }
 
-void cg_checkpoint(Cpu *cpu) {
+static int checkpoint_due(Cpu *cpu, uint64_t *start) {
     cg_stop_check(cpu);
     ++cg_frame->counters.requested;
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now))
         cg_fault(cpu, "cooperative checkpoint clock failed");
-    uint64_t start = (uint64_t)now.tv_sec * UINT64_C(1000000000) + now.tv_nsec;
-    if (start < cg_frame->checkpoint_after_ns) return;
+    *start = (uint64_t)now.tv_sec * UINT64_C(1000000000) + now.tv_nsec;
+    return *start >= cg_frame->checkpoint_after_ns;
+}
+
+void cg_checkpoint(Cpu *cpu) {
+    uint64_t start;
+    if (!checkpoint_due(cpu, &start)) return;
     ++cg_frame->counters.actual;
     CgCounters snapshot = cg_frame->counters;
     cg_frame->counters = (CgCounters){0};
@@ -51,4 +57,34 @@ void cg_checkpoint(Cpu *cpu) {
     if (remaining > 250000) cg_fault(cpu, "invalid cooperative checkpoint grant");
     // Anchor before the callback: scheduling/return time cannot extend a grant.
     cg_frame->checkpoint_after_ns = start + remaining;
+}
+
+// Called from Rust between the two logical callbacks. Install the valid grant
+// before any nested entry or deferred fiber switch. No C unwind may cross Rust.
+static uint32_t prepare_host_call(CgDispatch *dispatch) {
+    cg_frame->checkpoint_after_ns = dispatch->start_ns + dispatch->remaining_ns;
+    uint32_t stop = atomic_load_explicit(cg_frame->call->stop, memory_order_relaxed);
+    cg_host_fp();
+    return stop;
+}
+
+int cg_checkpoint_host_call(Cpu *cpu, uint64_t address) {
+    uint64_t start;
+    if (!checkpoint_due(cpu, &start)) {
+        cg_callback(cpu, 1, address, 0);
+        return 1;
+    }
+    ++cg_frame->counters.actual;
+    CgDispatch dispatch = {
+        .counters = cg_frame->counters,
+        .start_ns = start,
+        .remaining_ns = UINT64_MAX,
+        .address = address,
+        .prepare = prepare_host_call,
+    };
+    cg_frame->counters = (CgCounters){0};
+    cg_callback(cpu, 9, (uintptr_t)&dispatch, sizeof dispatch);
+    // A checkpoint can change Cpu.pc. Resolution then continues in C without
+    // executing a stale host address or repeating the successful checkpoint.
+    return dispatch.dispatched;
 }

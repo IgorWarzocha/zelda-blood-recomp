@@ -54,6 +54,19 @@ continuations, rather than libc's pthread-bound longjmp implementation.
 `request_stop` is cooperative at indirect dispatch and service boundaries.
 Generated code without such boundaries cannot be forcibly interrupted here.
 
+Updated loaders select the optional `cg_enter_fused` bridge entry. When an
+indirect host call needs a checkpoint, both logical callbacks share one guest
+FP save/restore and Rust panic boundary. The checkpoint still finishes first;
+stop, fault, panic or an invalid switch prevents the host call. If it changes
+the dispatch PC, C resolves the new target. Before the host-call hook, a C
+helper installs the anchored grant, restores the receiving worker's full host
+FP environment and reads stop without unwinding through Rust. The default
+`Host::host_call_after_checkpoint` calls the ordinary handler; hosts can reuse
+the exact preceding scheduler admission while retaining call-specific waits
+and postflight checks. Legacy entry and old-library fallback stay supported.
+Rebuilding only the bridge with compatible frozen execution objects enables
+this path without regenerating guest instructions or changing the CPU ABI.
+
 Profiling and optional generated patch sets are disabled. The SDK's PACGA uses
 the reference runtime's fixed zero APGA key through `pacga`.
 
