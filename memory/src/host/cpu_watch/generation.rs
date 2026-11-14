@@ -1,6 +1,7 @@
 //! Sparse immutable CPU generations retained at native pre-write boundaries.
 use super::{Fail, HostMap, checkpoint};
 use crate::PAGE_SIZE;
+use crate::host::cpu_io::READ_BATCH_LIMIT;
 use std::{
     collections::BTreeMap,
     io,
@@ -93,6 +94,40 @@ impl ReadGeneration {
             entry.insert(bytes);
         }
         Ok(())
+    }
+
+    /// The caller holds the history lock through all canonical reads. Retained
+    /// pages and still-protected original pages belong to this one generation.
+    pub(in crate::host) fn read_into(&self, addr: u64, out: &mut [u8]) -> io::Result<bool> {
+        let saved = self
+            .saved
+            .lock()
+            .map_err(|_| io::Error::other("CPU generation poisoned"))?;
+        let mut copies = Vec::with_capacity(READ_BATCH_LIMIT);
+        let mut at = addr;
+        let mut rest = out;
+        while !rest.is_empty() {
+            let page = at & !(PAGE_SIZE - 1);
+            let offset = (at - page) as usize;
+            let count = rest.len().min(PAGE_SIZE as usize - offset);
+            let (part, tail) = rest.split_at_mut(count);
+            rest = tail;
+            if let Some(bytes) = saved.get(&page) {
+                part.copy_from_slice(&bytes[offset..offset + count]);
+            } else {
+                let Some(source) = self.page_source(page) else {
+                    return Ok(false);
+                };
+                copies.push((source + offset as u64, part));
+                if copies.len() == READ_BATCH_LIMIT {
+                    HostMap::read_many(&mut copies)?;
+                    copies.clear();
+                }
+            }
+            at += count as u64;
+        }
+        HostMap::read_many(&mut copies)?;
+        Ok(true)
     }
 }
 
