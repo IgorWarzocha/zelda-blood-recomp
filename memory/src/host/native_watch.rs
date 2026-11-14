@@ -67,6 +67,73 @@ unsafe extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
 }
 
+fn open_sync() -> io::Result<OwnedFd> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let fd = unsafe { syscall(323, 0x80000 | 0x800 | 1) };
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    let fd: c_long = -1;
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as c_int) };
+    let required = (1 << 0) | (1 << 10) | (1 << 12) | (1 << 13);
+    let mut api = Api {
+        api: 0xaa,
+        features: required,
+        ioctls: 0,
+    };
+    if unsafe { ioctl(fd.as_raw_fd(), iowr(0xaa, 0x3f, size_of::<Api>()), &mut api) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if api.features & required != required {
+        return Err(io::Error::other(
+            "kernel lacks synchronous shared WP/minor faults",
+        ));
+    }
+    Ok(fd)
+}
+
+pub(super) fn write_protect(fd: c_int, start: u64, len: u64, protected: bool) -> io::Result<()> {
+    let mut request = WriteProtect {
+        start,
+        len,
+        mode: u64::from(protected),
+    };
+    if unsafe { ioctl(fd, iowr(0xaa, 6, size_of::<WriteProtect>()), &mut request) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Only CPU-owned pages may migrate. Native accesses during the registration
+/// gap precede the new capture cut; GPU-owned pages must never have this gap.
+pub(super) fn promote(async_fd: c_int, sync_fd: c_int, start: u64, len: u64) -> io::Result<()> {
+    let range = [start, len];
+    let request = ((2u64 << 30) | (16 << 16) | (0xaa << 8) | 1) as c_ulong;
+    if unsafe { ioctl(async_fd, request, range.as_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut reg = Register {
+        start,
+        len,
+        mode: 6,
+        ioctls: 0,
+    };
+    if unsafe { ioctl(sync_fd, iowr(0xaa, 0, size_of::<Register>()), &mut reg) } < 0
+        || reg.ioctls & ((1 << 7) | (1 << 6)) != ((1 << 7) | (1 << 6))
+        || write_protect(sync_fd, start, len, true).is_err()
+    {
+        // Continuing with an unregistered guest range could expose a later
+        // GPU producer without native fault admission.
+        eprintln!(
+            "memory: synchronous native-write promotion failed after unregister: {}",
+            io::Error::last_os_error()
+        );
+        std::process::abort();
+    }
+    Ok(())
+}
+
 pub(super) struct NativeWatch {
     uffd: OwnedFd,
     pagemap: File,
@@ -106,7 +173,11 @@ impl NativeWatch {
             ));
         }
         let pagemap = OpenOptions::new().read(true).open("/proc/self/pagemap")?;
-        let guard = super::CpuGuard::new(uffd.try_clone()?);
+        // WP_ASYNC is per fd, not per WRITEPROTECT range. A second context
+        // owns only permanently promoted CPU-imported pages, never overlaps
+        // the async registration, and uses the same minor-fault broker.
+        let sync = open_sync()?;
+        let guard = super::CpuGuard::new(uffd.try_clone()?, sync);
         Ok(Self {
             uffd,
             pagemap,
@@ -166,34 +237,32 @@ impl NativeWatch {
         Ok(())
     }
     pub fn arm(&self, addr: u64, len: u64) -> io::Result<()> {
-        let mut wp = WriteProtect {
-            start: addr,
-            len,
-            mode: 1,
-        };
-        if unsafe {
-            ioctl(
-                self.uffd.as_raw_fd(),
-                iowr(0xaa, 6, size_of::<WriteProtect>()),
-                &mut wp,
-            )
-        } < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        self.guard.arm_watch(addr, len)
     }
     /// Observe without changing protections first. A WP scan sends an MMU
     /// invalidation for its entire range even when no pages are written;
     /// imported GPU host memory can therefore wait for GPU use on a clean scan.
     /// Re-arm only written ranges, recording every reset before proceeding.
     pub fn harvest(&self, addr: u64, len: u64, mut record: impl FnMut(Region)) -> io::Result<()> {
-        self.scan(addr, len, 0, &mut |dirty| {
-            self.scan(dirty.start, dirty.end - dirty.start, 3, &mut |reset| {
-                record(reset);
-                Ok(())
-            })
-        })
+        for (start, end, sync) in self.guard.watch_spans(addr, len)? {
+            if sync {
+                for page in self.guard.harvest_sync(start, end)? {
+                    record(Region {
+                        start: page,
+                        end: page + super::PAGE_SIZE,
+                        categories: WRITTEN,
+                    });
+                }
+            } else {
+                self.scan(start, end - start, 0, &mut |dirty| {
+                    self.scan(dirty.start, dirty.end - dirty.start, 3, &mut |reset| {
+                        record(reset);
+                        Ok(())
+                    })
+                })?;
+            }
+        }
+        Ok(())
     }
 
     fn scan(

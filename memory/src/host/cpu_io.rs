@@ -18,6 +18,7 @@ impl HostMap {
         {
             return Err(Fail { addr, size });
         }
+        self.preserve_cpu_generations(addr, size)?;
         let store = || {
             let local = IoVec {
                 iov_base: data.as_ptr() as *mut c_void,
@@ -35,7 +36,7 @@ impl HostMap {
         }
         if let Some(guard) = guard {
             guard
-                .prepare_cpu_read(addr, size)
+                .prepare_cpu_write(addr, size)
                 .map_err(|_| Fail { addr, size })?;
             if store() {
                 return Ok(());

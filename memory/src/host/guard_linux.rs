@@ -24,13 +24,19 @@ unsafe extern "C" {
     fn read(fd: c_int, buffer: *mut c_void, size: usize) -> isize;
 }
 
-pub(super) fn event(fd: RawFd) -> io::Result<Option<(u64, bool)>> {
-    let mut pollfd = PollFd {
+pub(super) struct Event {
+    pub address: u64,
+    pub write: bool,
+    pub write_protect: bool,
+}
+
+pub(super) fn event(fds: [RawFd; 2]) -> io::Result<Option<Event>> {
+    let mut pollfds = fds.map(|fd| PollFd {
         fd,
         events: 1,
         revents: 0,
-    };
-    if unsafe { poll(&mut pollfd, 1, 50) } < 0 {
+    });
+    if unsafe { poll(pollfds.as_mut_ptr(), pollfds.len(), 50) } < 0 {
         let error = io::Error::last_os_error();
         return if error.kind() == io::ErrorKind::Interrupted {
             Ok(None)
@@ -38,14 +44,14 @@ pub(super) fn event(fd: RawFd) -> io::Result<Option<(u64, bool)>> {
             Err(error)
         };
     }
-    if pollfd.revents == 0 {
+    let Some(pollfd) = pollfds.iter().find(|pollfd| pollfd.revents != 0) else {
         return Ok(None);
-    }
+    };
     if pollfd.revents & !1 != 0 {
         return Err(io::Error::other("native CPU guard fd closed or failed"));
     }
     let mut message = [0u8; 32];
-    let count = unsafe { read(fd, message.as_mut_ptr().cast(), message.len()) };
+    let count = unsafe { read(pollfd.fd, message.as_mut_ptr().cast(), message.len()) };
     if count < 0 {
         let error = io::Error::last_os_error();
         return if matches!(
@@ -62,20 +68,32 @@ pub(super) fn event(fd: RawFd) -> io::Result<Option<(u64, bool)>> {
     }
     let flags = u64::from_ne_bytes(message[8..16].try_into().expect("flags"));
     let address = u64::from_ne_bytes(message[16..24].try_into().expect("address"));
-    if flags & 4 == 0 {
+    if flags & (2 | 4) == 0 {
         return Err(io::Error::other(
-            "native CPU guard received non-minor fault",
+            "native CPU guard received unsupported non-minor/non-WP fault",
         ));
     }
-    Ok(Some((address & !(super::PAGE_SIZE - 1), flags & 1 != 0)))
+    Ok(Some(Event {
+        address: address & !(super::PAGE_SIZE - 1),
+        write: flags & 1 != 0,
+        write_protect: flags & 2 != 0,
+    }))
 }
 
 /// Install the page write-protected *before* waking its faulting instruction.
 pub(super) fn resume(fd: RawFd, address: u64) -> io::Result<()> {
+    resume_impl(fd, address, true)
+}
+
+pub(super) fn resume_write(fd: RawFd, address: u64) -> io::Result<()> {
+    resume_impl(fd, address, false)
+}
+
+fn resume_impl(fd: RawFd, address: u64, protected: bool) -> io::Result<()> {
     let mut request = Continue {
         start: address,
         len: super::PAGE_SIZE,
-        mode: 2,
+        mode: if protected { 2 } else { 0 },
         mapped: 0,
     };
     let number = ((3u64 << 30) | (32 << 16) | (0xaa << 8) | 7) as c_ulong;

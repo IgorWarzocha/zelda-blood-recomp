@@ -37,6 +37,7 @@ impl HostMap {
             return Err(Fail { addr, size: len });
         }
         let pointer = self.canonical_address(addr, len)?;
+        self.preserve_cpu_generations(addr, len)?;
         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), pointer as *mut u8, data.len()) };
         self.mark_cpu_dirty(addr, len);
         Ok(())
@@ -68,6 +69,7 @@ impl HostMap {
         if !self.maps[index].native {
             return Err(fail());
         }
+        self.preserve_cpu_generations(start, end - start)?;
         self.harvest(index, start, end - start)?;
         let (generation, newly_revoked) = self
             .cpu_guard()

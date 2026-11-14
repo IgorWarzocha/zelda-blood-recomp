@@ -1,0 +1,99 @@
+//! CPU-generation ownership independent of GPU/canonical admission.
+use super::AddressSpace;
+use crate::{Error, GuestAddr, host::ReadGeneration};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone)]
+pub struct CpuReadGeneration {
+    space: Arc<Mutex<AddressSpace>>,
+    captured: Arc<ReadGeneration>,
+}
+
+impl std::fmt::Debug for CpuReadGeneration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CpuReadGeneration")
+            .field("retained_len", &self.retained_len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl CpuReadGeneration {
+    /// Protect exactly these scoped imported ranges, without copying payloads.
+    /// Capture cuts are per protected range, not one atomic multi-page image.
+    /// A CPU-owned hole may coexist with a GPU owner on an already prepared
+    /// page; pool/canonical/exact GPU ownership remains the caller's proof.
+    pub fn new(
+        space: Arc<Mutex<AddressSpace>>,
+        ranges: &[(GuestAddr, u64)],
+    ) -> Result<Self, Error> {
+        let raw = raw_ranges(ranges);
+        let captured = {
+            let mut memory = space.lock().map_err(|_| lock_failure())?;
+            memory.ready()?;
+            memory
+                .host
+                .capture_read_generation(&raw)
+                .map_err(|failure| Error::Host {
+                    what: "CPU read generation capture",
+                    addr: failure.addr,
+                    size: failure.size,
+                })?
+        };
+        Ok(Self { space, captured })
+    }
+
+    /// Read only this capture's immutable generation. Changed pages use saved
+    /// pre-write bytes; untouched pages remain protected during internal copy.
+    /// Missing coverage never falls back to later guest arena contents.
+    pub fn read_at_capture(
+        &self,
+        addr: GuestAddr,
+        size: u64,
+    ) -> Result<Option<Arc<Vec<u8>>>, Error> {
+        let memory = self.space.lock().map_err(|_| lock_failure())?;
+        memory
+            .host
+            .read_generation(&self.captured, addr.get(), size)
+            .map_err(|failure| Error::Host {
+                what: "CPU read generation bytes",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+
+    /// Dynamic metadata plus retained COW pages. Independent captures charge
+    /// shared pages conservatively; cloning this token adds no owned payload.
+    pub fn retained_len(&self) -> usize {
+        size_of::<Self>().saturating_add(self.captured.retained_len())
+    }
+}
+
+impl AddressSpace {
+    /// Prepare CPU-imported GPU mappings before their first GPU use. This
+    /// promotes their native watch once, retaining no guest byte payload.
+    pub fn prepare_read_generations(&mut self, ranges: &[(GuestAddr, u64)]) -> Result<(), Error> {
+        self.ready()?;
+        self.host
+            .prepare_read_generations(&raw_ranges(ranges))
+            .map_err(|failure| Error::Host {
+                what: "CPU read generation preparation",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+}
+
+fn raw_ranges(ranges: &[(GuestAddr, u64)]) -> Vec<(u64, u64)> {
+    ranges
+        .iter()
+        .map(|&(addr, size)| (addr.get(), size))
+        .collect()
+}
+
+fn lock_failure() -> Error {
+    Error::Host {
+        what: "CPU read generation address-space lock poisoned",
+        addr: 0,
+        size: 0,
+    }
+}

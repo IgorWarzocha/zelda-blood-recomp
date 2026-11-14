@@ -85,6 +85,7 @@ impl super::HostMap {
                 addr + range.start as u64
             };
             if canonical {
+                self.preserve_cpu_generations(addr + range.start as u64, range.len() as u64)?;
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         data.as_ptr().add(range.start),

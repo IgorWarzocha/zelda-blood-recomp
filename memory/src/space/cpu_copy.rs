@@ -75,6 +75,14 @@ impl CpuMemoryCopy {
                 .space
                 .lock()
                 .map_err(|_| failure(self.dst, self.size as u64))?;
+            memory
+                .host
+                .preserve_cpu_generations(self.dst.get(), self.size as u64)
+                .map_err(|failure| Error::Host {
+                    what: "CPU copy generation preservation",
+                    addr: failure.addr,
+                    size: failure.size,
+                })?;
             memory.host.mark_cpu_dirty(self.dst.get(), self.size as u64);
         }
         self.started = true;

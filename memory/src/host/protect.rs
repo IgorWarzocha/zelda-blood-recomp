@@ -20,6 +20,7 @@ impl super::HostMap {
             return Err(Fail { addr, size: len });
         }
         let (index, start, count) = self.find_span(addr, len)?;
+        self.preserve_cpu_generations(addr, len)?;
         self.maps[index].change_cpu_topology();
         self.harvest(index, addr, len)?;
         // MADV_DONTNEED can discard bytes even if the following mprotect

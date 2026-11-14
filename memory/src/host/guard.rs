@@ -4,9 +4,11 @@ use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 
 use super::{MADV_DONTNEED, PAGE_SIZE, madvise};
+
+mod broker;
+pub use broker::CpuGuardBroker;
 
 #[derive(Clone, Copy, Debug)]
 pub struct CpuGuardFault {
@@ -22,14 +24,16 @@ struct View {
 }
 
 #[derive(Default)]
-struct State {
+pub(super) struct State {
     generation: u64,
-    pages: BTreeMap<u64, u64>,
+    pub(super) pages: BTreeMap<u64, u64>,
+    pub(super) sync: super::synchronous::Synchronous,
     views: Vec<View>,
 }
 
 struct Inner {
     fd: OwnedFd,
+    sync_fd: OwnedFd,
     state: Mutex<State>,
     running: AtomicBool,
 }
@@ -38,28 +42,29 @@ struct Inner {
 #[derive(Clone)]
 pub struct CpuGuard(Arc<Inner>);
 
-/// Drop only after all native guest workers have stopped. A callback failure is
-/// fatal: resuming a native instruction with stale GPU-owned bytes is forbidden.
-pub struct CpuGuardBroker {
-    guard: CpuGuard,
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
-
 impl CpuGuard {
-    pub(super) fn new(fd: OwnedFd) -> Self {
+    pub(super) fn new(fd: OwnedFd, sync_fd: OwnedFd) -> Self {
         Self(Arc::new(Inner {
             fd,
+            sync_fd,
             state: Mutex::new(State::default()),
             running: AtomicBool::new(false),
         }))
     }
 
-    fn state(&self) -> io::Result<std::sync::MutexGuard<'_, State>> {
+    pub(super) fn state(&self) -> io::Result<std::sync::MutexGuard<'_, State>> {
         self.0
             .state
             .lock()
             .map_err(|_| io::Error::other("native CPU guard poisoned"))
+    }
+
+    pub(super) fn fd(&self, synchronous: bool) -> std::os::fd::RawFd {
+        if synchronous {
+            self.0.sync_fd.as_raw_fd()
+        } else {
+            self.0.fd.as_raw_fd()
+        }
     }
 
     pub(super) fn add_view(&self, start: u64, len: u64, canonical: u64) -> io::Result<()> {
@@ -145,7 +150,7 @@ impl CpuGuard {
         for page in (start..end).step_by(PAGE_SIZE as usize) {
             match state.pages.get(&page).copied() {
                 Some(current) if current == generation => {
-                    super::guard_linux::resume(self.0.fd.as_raw_fd(), page)?;
+                    super::guard_linux::resume(self.fd(state.sync.contains(page)), page)?;
                     state.pages.remove(&page);
                 }
                 Some(_) => complete = false,
@@ -200,91 +205,41 @@ impl CpuGuard {
                 unsafe {
                     std::ptr::read_volatile((view.canonical + page - view.start) as *const u8);
                 }
-                super::guard_linux::resume(self.0.fd.as_raw_fd(), page)?;
+                super::guard_linux::resume(self.fd(state.sync.contains(page)), page)?;
             }
         }
         Ok(())
     }
 
-    pub fn start(
-        &self,
-        callback: Arc<dyn Fn(CpuGuardFault) -> Result<(), String> + Send + Sync>,
-    ) -> io::Result<CpuGuardBroker> {
-        if self.0.running.swap(true, Ordering::AcqRel) {
-            return Err(io::Error::other("native CPU guard broker already running"));
+    /// Host writes cannot wait for their own WP event under AddressSpace.
+    /// Preserve generations first, then install only CPU-admitted guest PTEs.
+    pub(crate) fn prepare_cpu_write(&self, address: u64, size: u64) -> io::Result<()> {
+        let (start, end) = span(address, size)?;
+        let mut state = self.state()?;
+        if state.pages.range(start..end).next().is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "CPU write still GPU-owned",
+            ));
         }
-        let guard = self.clone();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = stop.clone();
-        let result = std::thread::Builder::new().name("guest-page-visibility".into()).spawn(move || {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| guard.serve(&stopped, &*callback))) {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    eprintln!("memory: native CPU visibility broker failed: {error}");
-                    std::process::abort();
+        state.sync.before_write(self.fd(true), address, size)?;
+        for page in (start..end).step_by(PAGE_SIZE as usize) {
+            if let Some(view) = state
+                .views
+                .iter()
+                .find(|view| page >= view.start && page < view.end)
+            {
+                unsafe {
+                    std::ptr::read_volatile((view.canonical + page - view.start) as *const u8);
                 }
-                Err(_) => {
-                    eprintln!("memory: native CPU visibility broker panicked with native instructions potentially blocked");
-                    std::process::abort();
+                if state.sync.contains(page) {
+                    super::guard_linux::resume_write(self.fd(true), page)?;
+                } else {
+                    super::guard_linux::resume(self.fd(false), page)?;
                 }
-            }
-        });
-        match result {
-            Ok(thread) => Ok(CpuGuardBroker {
-                guard: self.clone(),
-                stop,
-                thread: Some(thread),
-            }),
-            Err(error) => {
-                self.0.running.store(false, Ordering::Release);
-                Err(error)
-            }
-        }
-    }
-
-    fn serve(
-        &self,
-        stop: &AtomicBool,
-        callback: &(dyn Fn(CpuGuardFault) -> Result<(), String> + Send + Sync),
-    ) -> io::Result<()> {
-        while !stop.load(Ordering::Acquire) {
-            let Some((address, write)) = super::guard_linux::event(self.0.fd.as_raw_fd())? else {
-                continue;
-            };
-            loop {
-                let generation = self.state()?.pages.get(&address).copied();
-                if let Some(generation) = generation {
-                    // Never retain the registry lock across renderer/space locks.
-                    callback(CpuGuardFault {
-                        address,
-                        generation,
-                        write,
-                    })
-                    .map_err(io::Error::other)?;
-                }
-                let mut state = self.state()?;
-                if state.pages.get(&address).copied() != generation {
-                    continue;
-                }
-                super::guard_linux::resume(self.0.fd.as_raw_fd(), address)?;
-                state.pages.remove(&address);
-                break;
             }
         }
         Ok(())
-    }
-}
-
-impl Drop for CpuGuardBroker {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            if thread.join().is_err() {
-                eprintln!("memory: native CPU visibility broker panicked");
-                std::process::abort();
-            }
-        }
-        self.guard.0.running.store(false, Ordering::Release);
     }
 }
 
