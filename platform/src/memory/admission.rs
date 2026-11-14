@@ -28,14 +28,53 @@ static CHANGED: Condvar = Condvar::new();
 
 /// Credits describe a compiler's transient heap, not cached artifacts or GPU
 /// resource lifetimes. Release only after its real create/process returns.
+#[derive(Debug)]
 pub struct CompilationPermit {
     bytes: u64,
     exclusive: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct CompilationWait {
+    pub available_bytes: u64,
+    pub requested_bytes: u64,
+    pub reserve_bytes: u64,
+    pub reserved_bytes: u64,
+    pub active: usize,
+    pub ordered: bool,
+}
+
+impl CompilationWait {
+    pub fn required_bytes(self) -> u64 {
+        self.reserve_bytes
+            .saturating_add(self.reserved_bytes)
+            .saturating_add(self.requested_bytes)
+    }
+}
+
+/// Waiting is not a failed allocation or permission to start a driver call.
+/// A live consumer must return its renderer loan and arrange real reclamation.
+#[derive(Debug)]
+pub enum DriverAdmission {
+    Granted(CompilationPermit),
+    Waiting(CompilationWait),
+}
+
+impl DriverAdmission {
+    fn into_permit(self) -> io::Result<CompilationPermit> {
+        match self {
+            Self::Granted(permit) => Ok(permit),
+            Self::Waiting(wait) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("compiler admission pending: {wait:?}"),
+            )),
+        }
+    }
+}
+
 impl CompilationPermit {
     pub fn acquire(estimate: u64, exclusive: bool, cancel: &AtomicBool) -> io::Result<Self> {
-        Self::admit(estimate, exclusive, false, true, cancel)
+        Self::admit(estimate, exclusive, false, true, cancel).and_then(DriverAdmission::into_permit)
     }
 
     /// Driver IR estimate shared by preparation and live creation, not a hard
@@ -74,13 +113,20 @@ impl CompilationPermit {
     /// Replay can hold unsubmitted work and resources needed by that work.
     /// Fail visibly rather than waiting for its own retirement to free memory.
     pub fn try_acquire_driver(words: usize) -> io::Result<Self> {
-        Self::admit(
-            Self::driver_estimate(words),
-            false,
-            false,
-            false,
-            &AtomicBool::new(false),
-        )
+        Self::poll_driver(words, &AtomicBool::new(false)).and_then(DriverAdmission::into_permit)
+    }
+
+    /// Nonblocking live admission. The owner retains the original job and
+    /// dependency while reclaiming/submitting actual earlier work.
+    pub fn poll_driver(words: usize, cancel: &AtomicBool) -> io::Result<DriverAdmission> {
+        Self::admit(Self::driver_estimate(words), false, false, false, cancel)
+    }
+
+    pub fn wake_waiters() {
+        // Publish cancellation/headroom before calling. Serialize with the
+        // predicate-to-condvar transition so that notification cannot be lost.
+        let _state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+        CHANGED.notify_all();
     }
 
     pub fn acquire_isolated(
@@ -88,13 +134,13 @@ impl CompilationPermit {
         exclusive: bool,
         cancel: &AtomicBool,
     ) -> io::Result<Self> {
-        Self::admit(estimate, exclusive, true, true, cancel)
+        Self::admit(estimate, exclusive, true, true, cancel).and_then(DriverAdmission::into_permit)
     }
 
     /// A live dependency may use a bounded isolated probe but cannot wait for
     /// memory held by its own unsubmitted replay prefix.
     pub fn try_acquire_isolated(estimate: u64, cancel: &AtomicBool) -> io::Result<Self> {
-        Self::admit(estimate, false, true, false, cancel)
+        Self::admit(estimate, false, true, false, cancel).and_then(DriverAdmission::into_permit)
     }
 
     fn admit(
@@ -103,7 +149,7 @@ impl CompilationPermit {
         bounded: bool,
         wait: bool,
         cancel: &AtomicBool,
-    ) -> io::Result<Self> {
+    ) -> io::Result<DriverAdmission> {
         let mut state = STATE
             .lock()
             .map_err(|_| io::Error::other("compiler admission poisoned"))?;
@@ -111,12 +157,13 @@ impl CompilationPermit {
             state.exclusive_waiters += 1;
         }
         let started = Instant::now();
-        let mut reported = false;
+        let mut reported: Option<Instant> = None;
         let mut file_reclaimed = false;
         loop {
             let pressure = super::memory_pressure();
             let available = pressure.map_or(0, |p| p.available_bytes);
-            let reserve = system_reserve();
+            let total = system_total();
+            let reserve = (total / 16).max(256 * 1024 * 1024);
             // Outstanding credits are conservative: resident portions may
             // already be charged in MemAvailable. Never count swap as RAM.
             let headroom = available
@@ -129,6 +176,39 @@ impl CompilationPermit {
                     state.exclusive_waiters == 0
                 };
             let cancelled = cancel.load(Ordering::Acquire);
+            let capacity = pressure
+                .and_then(|p| p.cgroup_limit)
+                .map_or(total, |limit| total.min(limit));
+            let terminal = if cancelled {
+                Some((io::ErrorKind::Interrupted, "compiler admission cancelled"))
+            } else if estimate == 0 {
+                Some((io::ErrorKind::InvalidInput, "zero compiler memory request"))
+            } else if pressure.is_none() || total == 0 {
+                Some((
+                    io::ErrorKind::Unsupported,
+                    "compiler memory observation unavailable",
+                ))
+            } else if !bounded && estimate > capacity.saturating_sub(reserve) {
+                Some((
+                    io::ErrorKind::InvalidInput,
+                    "compiler request exceeds physical admission capacity",
+                ))
+            } else {
+                None
+            };
+            if let Some((kind, reason)) = terminal {
+                if exclusive {
+                    state.exclusive_waiters -= 1;
+                    CHANGED.notify_all();
+                }
+                return Err(io::Error::new(
+                    kind,
+                    format!(
+                        "{reason}: available={available} capacity={capacity} reserve={reserve} reserved={} requested={estimate} active={}",
+                        state.reserved, state.active
+                    ),
+                ));
+            }
             if !cancelled
                 && headroom < estimate
                 && pressure
@@ -190,35 +270,39 @@ impl CompilationPermit {
                 }
                 state.active += 1;
                 state.reserved += bytes;
-                return Ok(Self {
+                return Ok(DriverAdmission::Granted(Self {
                     bytes,
                     exclusive: isolated,
-                });
+                }));
             }
-            if cancelled
-                || pressure.is_none()
-                || !wait
-                || (state.active == 0 && started.elapsed() > Duration::from_secs(60))
-            {
+            if !wait {
                 if exclusive {
                     state.exclusive_waiters -= 1;
                     CHANGED.notify_all();
                 }
-                return Err(io::Error::other(format!(
-                    "compiler admission unavailable cancelled={cancelled} available={available} reserved={} requested={estimate} active={} exclusive={exclusive} ordered={ordered} wait={wait}",
-                    state.reserved, state.active,
-                )));
+                return Ok(DriverAdmission::Waiting(CompilationWait {
+                    available_bytes: available,
+                    requested_bytes: estimate,
+                    reserve_bytes: reserve,
+                    reserved_bytes: state.reserved,
+                    active: state.active,
+                    ordered,
+                }));
             }
-            if !reported {
+            if reported.is_none_or(|last| last.elapsed() >= Duration::from_secs(5)) {
                 eprintln!(
                     "compiler.memory boundary pressure={pressure:?} limiting_group={:?}",
                     super::cgroup::diagnostic(),
                 );
                 eprintln!(
-                    "compiler.memory waiting available={available} reserved={} requested={estimate} reserve={reserve} active={} exclusive_requested={exclusive} exclusive_active={} exclusive_waiters={}; admission credits/order, not evidence of OS memory pressure",
-                    state.reserved, state.active, state.exclusive, state.exclusive_waiters
+                    "compiler.memory waiting elapsed_ms={} available={available} reserved={} requested={estimate} reserve={reserve} active={} exclusive_requested={exclusive} exclusive_active={} exclusive_waiters={}; waiting for external headroom or actual permit release, cancellable, no job deadline",
+                    started.elapsed().as_millis(),
+                    state.reserved,
+                    state.active,
+                    state.exclusive,
+                    state.exclusive_waiters
                 );
-                reported = true;
+                reported = Some(Instant::now());
             }
             state = CHANGED
                 .wait_timeout(state, Duration::from_millis(100))
@@ -245,7 +329,11 @@ impl Drop for CompilationPermit {
 }
 
 fn system_reserve() -> u64 {
-    let total = std::fs::read_to_string("/proc/meminfo")
+    (system_total() / 16).max(256 * 1024 * 1024)
+}
+
+fn system_total() -> u64 {
+    std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|text| {
             text.lines().find_map(|line| {
@@ -257,6 +345,5 @@ fn system_reserve() -> u64 {
                     .checked_mul(1024)
             })
         })
-        .unwrap_or(0);
-    (total / 16).max(256 * 1024 * 1024)
+        .unwrap_or(0)
 }
