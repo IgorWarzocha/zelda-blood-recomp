@@ -66,7 +66,7 @@ impl Pools {
         let serial = self.serial.checked_add(1).ok_or(Error::Argument)?;
         let generation = self.generation.checked_add(1).ok_or(Error::Argument)?;
         let storage = if virtual_ {
-            Storage::Virtual(BTreeMap::new())
+            Storage::Virtual(extents::Extents::default())
         } else if physical {
             // This is a real allocation, initially zeroed once, not an unmapped
             // page fallback. CPU-invisible game_mem is never dereferenced.
@@ -115,10 +115,8 @@ impl Pools {
         // Retirement cannot leave a page attached to a new allocation at the
         // same object address. C vk_pool_fini likewise unmaps these aliases.
         for pool in self.entries.values_mut() {
-            if let Storage::Virtual(pages) = &mut pool.storage {
-                let before = pages.len();
-                pages.retain(|_, page| page.serial != old.info.serial);
-                if before != pages.len() {
+            if let Storage::Virtual(extents) = &mut pool.storage {
+                if extents.retire(old.info.serial) {
                     pool.info.generation = generation;
                     self.mapping_changes
                         .write(pool.info.base, pool.info.size, generation)?;

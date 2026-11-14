@@ -10,6 +10,7 @@ pub(in crate::native) use lease::{
     BackingLease, PublishPage, PublishedSource, merge_gpu_bytes, verify_gpu_bytes,
 };
 mod api;
+mod extents;
 mod mapping;
 mod storage;
 
@@ -49,17 +50,10 @@ pub(in crate::native) struct Span {
     pub cpu_address: Option<u64>,
 }
 
-#[derive(Clone, Copy)]
-struct Page {
-    pool: u64,
-    serial: u64,
-    offset: u64,
-}
-
 enum Storage {
     Guest(u64),
     Physical(std::sync::Arc<Mutex<Vec<u8>>>),
-    Virtual(BTreeMap<u64, Page>),
+    Virtual(extents::Extents),
 }
 
 struct Pool {

@@ -13,32 +13,20 @@ impl Pools {
         let (object, info) = self.find(address)?;
         let offset = address - info.base;
         let remaining = info.size - offset;
-        let Storage::Virtual(pages) = &self.entries[&object].storage else {
+        let Storage::Virtual(extents) = &self.entries[&object].storage else {
             return self
                 .spans(address, remaining)?
                 .into_iter()
                 .next()
                 .ok_or_else(|| missing(address, 1));
         };
-        let first = remaining.min(PAGE - offset % PAGE);
-        let mut span = self
-            .spans(address, first)?
+        let (start, mapping) = extents.at(offset).ok_or_else(|| missing(address, 1))?;
+        // Each extent is already the maximal contiguous physical run. Resolve
+        // through spans so a retired/replaced source still fails its serial check.
+        self.spans(address, remaining.min(mapping.size - (offset - start)))?
             .into_iter()
             .next()
-            .ok_or_else(|| missing(address, 1))?;
-        let mut next = offset + first;
-        while next < info.size {
-            let Some(page) = pages.get(&(next / PAGE)) else {
-                break;
-            };
-            if page.serial != span.serial || page.offset != span.offset + span.size {
-                break;
-            }
-            let count = (info.size - next).min(PAGE);
-            span.size += count;
-            next += count;
-        }
-        Ok(span)
+            .ok_or_else(|| missing(address, 1))
     }
 
     pub(super) fn map(&mut self, object: u64, requests: &[Request]) -> Result<(), Error> {
@@ -69,8 +57,8 @@ impl Pools {
                 bounds(request.physical_offset, request.size, source.info.size)?;
             }
         }
-        let mut pages = match &target.storage {
-            Storage::Virtual(pages) => pages.clone(),
+        let mut extents = match &target.storage {
+            Storage::Virtual(extents) => extents.clone(),
             _ => unreachable!(),
         };
         for request in requests {
@@ -79,24 +67,19 @@ impl Pools {
             } else {
                 self.entries[&request.physical_pool].info.serial
             };
-            for index in 0..request.size / PAGE {
-                let page = request.virtual_offset / PAGE + index;
-                if request.physical_pool == 0 {
-                    pages.remove(&page);
-                } else {
-                    pages.insert(
-                        page,
-                        Page {
-                            pool: request.physical_pool,
-                            serial,
-                            offset: request.physical_offset + index * PAGE,
-                        },
-                    );
-                }
-            }
+            extents.replace(
+                request.virtual_offset,
+                request.size,
+                (request.physical_pool != 0).then_some(extents::Mapping {
+                    pool: request.physical_pool,
+                    serial,
+                    offset: request.physical_offset,
+                    size: request.size,
+                }),
+            );
         }
         let target = self.entries.get_mut(&object).unwrap();
-        target.storage = Storage::Virtual(pages);
+        target.storage = Storage::Virtual(extents);
         target.info.generation = generation;
         for request in requests {
             self.mapping_changes.write(
@@ -122,20 +105,20 @@ impl Pools {
         let mut spans: Vec<Span> = Vec::new();
         while left != 0 {
             let (source_object, source, storage_offset, count) = match &pool.storage {
-                Storage::Virtual(pages) => {
-                    let page = pages
-                        .get(&(offset / PAGE))
-                        .ok_or_else(|| missing(address, size))?;
+                Storage::Virtual(extents) => {
+                    let (start, mapping) =
+                        extents.at(offset).ok_or_else(|| missing(address, size))?;
                     let source = self
                         .entries
-                        .get(&page.pool)
-                        .filter(|p| p.info.serial == page.serial)
+                        .get(&mapping.pool)
+                        .filter(|p| p.info.serial == mapping.serial)
                         .ok_or_else(|| missing(address, size))?;
+                    let within = offset - start;
                     (
-                        page.pool,
+                        mapping.pool,
                         source,
-                        page.offset + offset % PAGE,
-                        left.min(PAGE - offset % PAGE),
+                        mapping.offset + within,
+                        left.min(mapping.size - within),
                     )
                 }
                 _ => (object, pool, offset, left),
