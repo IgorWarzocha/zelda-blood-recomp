@@ -1,6 +1,20 @@
 use super::*;
 
 pub(super) fn invoke(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+    if name == "nvnDeviceGetTimestampInNanoseconds" {
+        // Only the returned scalar consumes this checked canonical copy. It
+        // neither admits guest PTEs nor weakens the ordinary operand path.
+        let address = cpu.x[1];
+        let value = active::with_rest(|rest| {
+            rest.cpu_graphics
+                .try_counter_timestamp(&rest.cpu_access_reservations, address)
+        })
+        .map_err(|detail| invocation_error(name, &cpu.x, detail))?;
+        if let Some(value) = value {
+            cpu.x[0] = value;
+            return Ok(());
+        }
+    }
     let ranges = nvn::native::cpu_operand_ranges(name, cpu);
     if ranges.is_empty() {
         return invoke_inner(name, cpu);
@@ -10,6 +24,20 @@ pub(super) fn invoke(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     // their reservation through callbacks and the complete SDK operation.
     let access = reserve_cpu_access(cpu, &ranges)?;
     access.run(|| invoke_inner(name, cpu)).map_err(fault)?
+}
+
+fn invocation_error(name: &str, registers: &[u64; 32], detail: nvn::native::Error) -> BootFault {
+    let args = registers[..8]
+        .iter()
+        .map(|value| format!("{value:#x}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    BootFault::Graphics {
+        detail: format!(
+            "{name}, lr={:#x}, args=[{args}]: {detail:#x?}",
+            registers[30]
+        ),
+    }
 }
 
 fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
@@ -25,19 +53,7 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
         })?;
     }
     let registers = cpu.x;
-    let call_error = |detail: nvn::native::Error| {
-        let args = registers[..8]
-            .iter()
-            .map(|value| format!("{value:#x}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        BootFault::Graphics {
-            detail: format!(
-                "{name}, lr={:#x}, args=[{args}]: {detail:#x?}",
-                registers[30]
-            ),
-        }
-    };
+    let call_error = |detail: nvn::native::Error| invocation_error(name, &registers, detail);
     // These APIs touch only guest-owned value structs or fixed NVN ABI
     // properties. Reuse their owning implementation without waiting for a
     // renderer-wide lock held across physical GPU submissions/fences. They

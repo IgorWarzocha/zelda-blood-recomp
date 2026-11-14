@@ -36,6 +36,19 @@ impl CpuApi {
             .ok_or_else(|| Error::Unsupported("NVN guest counter clock is not installed".into()))
     }
 
+    /// Consume only a proven exact canonical operand. A real overlapping owner
+    /// leaves the caller on its ordinary admitted CPU-read path.
+    pub fn try_counter_timestamp(
+        &self,
+        reservations: &super::CpuAccessReservations,
+        address: u64,
+    ) -> Result<Option<u64>, Error> {
+        let (_, frequency) = self.counter_clock()?;
+        reservations
+            .try_read_counter_data(address)
+            .map(|bytes| bytes.map(|bytes| counter_ns(super::memory::u64_at(&bytes, 8), frequency)))
+    }
+
     /// The caller retains `cpu_operand_ranges` admission through this operation.
     /// CPU dispatch itself establishes neither visibility nor GPU completion.
     pub fn invoke(&self, name: &str, cpu: &mut cpu::Cpu) -> Result<bool, Error> {
@@ -50,12 +63,15 @@ impl CpuApi {
                 // Admission retains the original NVNcounterData CPU operand.
                 super::memory::u64_at(&CpuMemory(&self.memory).read(cpu.x[1], 16)?, 8)
             };
-            cpu.x[0] = u64::try_from(u128::from(ticks) * 1_000_000_000 / u128::from(frequency))
-                .unwrap_or(u64::MAX);
+            cpu.x[0] = counter_ns(ticks, frequency);
             return Ok(true);
         }
         invoke_cpu(&self.memory, name, cpu)
     }
+}
+
+fn counter_ns(ticks: u64, frequency: u64) -> u64 {
+    u64::try_from(u128::from(ticks) * 1_000_000_000 / u128::from(frequency)).unwrap_or(u64::MAX)
 }
 
 fn clock_poisoned() -> Error {
