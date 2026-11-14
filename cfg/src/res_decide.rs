@@ -20,7 +20,18 @@ pub(crate) struct Decision {
 
 pub(crate) fn decide(settings: &Settings, oot: bool) -> Result<Decision> {
     if oot {
-        return oot_size(&settings.value("TOTK_OUTPUT_RES")?);
+        let mut size = oot_size(&settings.value("TOTK_OUTPUT_RES")?)?;
+        let preset = crate::FsrPreset::from_settings(settings)?;
+        if preset.enabled() && size.ow != 1920 {
+            return Err(Error::FsrOutput);
+        }
+        if size.ow != 0 {
+            let scene = preset.scene();
+            size.sw = scene.width;
+            size.sh = scene.height;
+            size.scene_set = preset.enabled();
+        }
+        return Ok(size);
     }
     let (ow, oh) = accepted(&settings.value("TOTK_OUTPUT_RES")?).unwrap_or((1920, 1080));
     let (k, mut scene_set) = scale(&settings.value("TOTK_RENDER_SCALE")?);

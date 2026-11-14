@@ -20,11 +20,16 @@ pub enum Error {
     /// The HeapDef table was not rewritten.
     HeapDef(HeapDefError),
     /// The loaded instruction at `address` is not the original word.
-    ImageConflict { address: u64 },
+    ImageConflict {
+        address: u64,
+    },
     /// OoT was asked for a `TOTK_OUTPUT_RES` other than `game` or `1920x1080`.
     OutputRes,
     /// Generated sets were given without the patch-page address.
     NoPatchPage,
+    FsrPreset,
+    FsrConflict,
+    FsrOutput,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,6 +57,9 @@ impl fmt::Display for Error {
             Self::ImageConflict { address } => write!(f, "loaded image conflicts at {address:#x}"),
             Self::OutputRes => f.write_str("OoT output resolution is not game or 1920x1080"),
             Self::NoPatchPage => f.write_str("patch sets need a page address"),
+            Self::FsrPreset => f.write_str("FSR411_PRESET must be off, quality, balanced or performance; legacy FSR411 must be 0 or 1"),
+            Self::FsrConflict => f.write_str("FSR411 conflicts with FSR411_PRESET; remove the legacy setting"),
+            Self::FsrOutput => f.write_str("FSR presets require 1920x1080 output"),
         }
     }
 }

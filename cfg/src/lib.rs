@@ -14,6 +14,7 @@ mod file_io;
 mod frame_clock;
 mod frame_limit;
 mod frame_rate;
+mod fsr_preset;
 mod heapdef;
 mod ini_line;
 mod ini_parse;
@@ -39,8 +40,9 @@ mod text;
 
 pub use error::{Error, HeapDefError};
 pub use frame_rate::{FrameLimit, FrameStep, WorldClock};
+pub use fsr_preset::FsrPreset;
 pub use patches::{ImageWord, PatchId, PatchPage, PatchSet, PatchTable};
-pub use resolution::{Extent, FrameSizes, Resolution};
+pub use resolution::{Extent, FrameSizes, Resolution, SceneParams};
 pub use settings::{
     ActiveSetting, Apply, DECK_DEFAULTS, DeviceProfile, ENV_ALIAS_PREFIX, ENV_PREFIX, MAX_ENTRIES,
     Section, SettingEntry, SettingMeta, Settings,

@@ -80,6 +80,7 @@ pub(crate) static KNOWN: &[&str] = &[
     "FREE_CORES",
     "FSR411",
     "FSR411_ASSETS",
+    "FSR411_PRESET",
     "FULLSCREEN",
     "GPL",
     "GPL_DRAW_BUILD",

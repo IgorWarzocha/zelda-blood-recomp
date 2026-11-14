@@ -25,6 +25,24 @@ pub struct FrameSizes {
     pub scene: Extent,
 }
 
+/// OoT renderer parameters use integer pixels, unlike TotK's float page fields.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SceneParams {
+    pub page: u64,
+    pub offset: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl SceneParams {
+    pub fn bytes(self) -> [u8; 8] {
+        let mut bytes = [0; 8];
+        bytes[..4].copy_from_slice(&self.width.to_le_bytes());
+        bytes[4..].copy_from_slice(&self.height.to_le_bytes());
+        bytes
+    }
+}
+
 #[derive(Debug)]
 pub struct Resolution {
     pub(crate) patches: crate::patches::PatchShared,
@@ -128,6 +146,18 @@ impl Resolution {
         })
     }
 
+    pub fn typed_scene_params(&self) -> Result<Option<SceneParams>> {
+        if !self.oot || !self.on {
+            return Ok(None);
+        }
+        Ok(Some(SceneParams {
+            page: self.patches.page().ok_or(crate::Error::NoPatchPage)?,
+            offset: crate::PatchPage::SCENE_SIZE as u32,
+            width: self.sw,
+            height: self.sh,
+        }))
+    }
+
     pub fn sizes(&self) -> Result<FrameSizes> {
         if self.oot {
             let extent = if self.on {
@@ -143,7 +173,10 @@ impl Resolution {
             };
             return Ok(FrameSizes {
                 output: extent,
-                scene: extent,
+                scene: Extent {
+                    width: self.sw,
+                    height: self.sh,
+                },
             });
         }
         if self.on {

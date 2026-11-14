@@ -14,7 +14,7 @@ pub use abi::ImagePatch;
 pub use callback::{CallbackError, CpuCounters, Event, Host, IntegerServices};
 pub use fiber::{FiberTarget, NativeFiber, Reservation};
 pub use library::{FileHash, Module, NativeGuest};
-pub use patches::{PatchSet, PatchTable};
+pub use patches::{PatchSet, PatchTable, SceneParameters};
 pub use pauth::pacga;
 
 /// A returned guest stop is distinct from an unsupported operation or fault.

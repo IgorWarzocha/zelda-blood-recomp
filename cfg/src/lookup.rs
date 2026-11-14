@@ -59,6 +59,9 @@ impl Settings {
     }
 
     pub fn value(&self, name: &str) -> Result<String> {
+        if norm_key(name) == "FSR411_PRESET" {
+            return Ok(crate::FsrPreset::from_settings(self)?.name().into());
+        }
         if let Some(value) = get_name(&self.inner, name) {
             if !value.is_empty() {
                 return Ok(value);

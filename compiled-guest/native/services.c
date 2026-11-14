@@ -11,6 +11,7 @@ typedef struct {
     uint32_t version, count;
     const CgPatchSet *sets;
     uint64_t page;
+    uint32_t scene_set, scene_offset;
 } CgPatchTable;
 #define PATCH_SET(i, name, env, on) {#name, env, on},
 static const CgPatchSet patch_sets[] = {
@@ -21,7 +22,13 @@ static const CgPatchSet patch_sets[] = {
 #endif
 };
 #undef PATCH_SET
-static const CgPatchTable patch_table = {1, RT_PATCH_COUNT, patch_sets, RT_PATCH_PAGE};
+#ifdef RT_PATCH_SCENE_SET
+static const CgPatchTable patch_table = {2, RT_PATCH_COUNT, patch_sets, RT_PATCH_PAGE,
+    RT_PATCH_SCENE_SET, RT_PATCH_SCENE_OFFSET};
+#else
+static const CgPatchTable patch_table = {2, RT_PATCH_COUNT, patch_sets, RT_PATCH_PAGE,
+    UINT32_MAX, 0};
+#endif
 
 CG_EXPORT const CgPatchTable *cg_patch_table(void) { return &patch_table; }
 

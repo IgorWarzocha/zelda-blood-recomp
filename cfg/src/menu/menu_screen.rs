@@ -58,9 +58,9 @@ pub(crate) const ROWS: &[SettingMeta] = &[
         apply: Apply::Live,
     },
     SettingMeta {
-        key: "FSR411",
-        default_value: "0",
-        values: Some("0|1"),
+        key: "FSR411_PRESET",
+        default_value: "off",
+        values: Some("off|quality|balanced|performance"),
         apply: Apply::Restart,
     },
     SettingMeta {

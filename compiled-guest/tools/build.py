@@ -127,6 +127,8 @@ def main():
             raise ValueError(f'layout/manifest base mismatch: {name}')
         manifests.append(manifest)
     table_source = '// ' + GENERATED_MARKER + '\n' + glue(layout, manifests, hashes, args.tick_hz)
+    patch_hash = hashlib.sha256((generated / 'patches.h').read_bytes()).hexdigest()
+    table_source = '// Generated patch header SHA256: ' + patch_hash + '\n' + table_source
     native = build_native(args.native_compiler.resolve(), generated, args.exefs.resolve(),
                           layout, work, args.native_functions,
                           args.native_retain_entries) if args.native_compiler else None

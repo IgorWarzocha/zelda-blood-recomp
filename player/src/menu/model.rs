@@ -78,7 +78,7 @@ impl Menu {
                 label: "Sharpness",
             },
             Row::Setting {
-                key: "FSR411",
+                key: "FSR411_PRESET",
                 label: "FSR 4.1",
             },
             Row::Setting {
