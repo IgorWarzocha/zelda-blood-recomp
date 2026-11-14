@@ -6,6 +6,8 @@ use crate::native::virtual_pool::{PublishPage, PublishRenewal};
 #[derive(Default)]
 pub(super) struct Lineage(Vec<Fragment>);
 
+type SourceMiss = (u64, u64, u64, u64, ::memory::CpuSourceStatus);
+
 impl Lineage {
     pub(super) fn remove(&mut self, cuts: &[Range<usize>]) {
         self.0 = std::mem::take(&mut self.0)
@@ -135,17 +137,29 @@ impl Shadow {
             .filter_map(|(part, version)| (part.4 == version).then_some(part))
             .collect();
         let matching_version = result.len();
-        if let BackingLease::Guest { memory, .. } = &self.backing {
+        let mut source_miss = None;
+        if let BackingLease::Guest { memory, base, .. } = &self.backing {
             let mut memory = memory.lock().map_err(|_| Error::Argument)?;
             let mut observation = ::memory::CpuWriteObservation::default();
             let mut valid = Vec::new();
             for part in result {
-                if let Some(proof) = &part.1
-                    && memory
-                        .cpu_source_unchanged_observed(proof, &mut observation)
-                        .map_err(|_| Error::Argument)?
-                {
-                    valid.push(part);
+                if let Some(proof) = &part.1 {
+                    let address = *base + part.2;
+                    let size = part.3 - part.2;
+                    let status = memory
+                        .cpu_source_status_observed(
+                            proof,
+                            ::memory::GuestAddr::new(address),
+                            size,
+                            &mut observation,
+                        )
+                        .map_err(|_| Error::Argument)?;
+                    if status == ::memory::CpuSourceStatus::Unchanged {
+                        valid.push(part);
+                    } else if source_miss.is_none() {
+                        let (original, length) = proof.range();
+                        source_miss = Some((original.get(), length, address, size, status));
+                    }
                 }
             }
             result = valid;
@@ -156,7 +170,13 @@ impl Shadow {
             .zip(runtime.native_content_versions(self.span.serial, &ranges)?)
             .filter_map(|(part, version)| (part.4 == version).then_some(part.0))
             .collect();
-        report(self.span.serial, candidates, matching_version, valid.len());
+        report(
+            self.span.serial,
+            candidates,
+            matching_version,
+            valid.len(),
+            source_miss,
+        );
         Ok(valid)
     }
 
@@ -175,7 +195,13 @@ impl Shadow {
     }
 }
 
-fn report(serial: u64, candidates: usize, matching_version: usize, valid: usize) {
+fn report(
+    serial: u64,
+    candidates: usize,
+    matching_version: usize,
+    valid: usize,
+    source_miss: Option<SourceMiss>,
+) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static ACCEPTED: AtomicU64 = AtomicU64::new(0);
     static REJECTED: AtomicU64 = AtomicU64::new(0);
@@ -183,7 +209,7 @@ fn report(serial: u64, candidates: usize, matching_version: usize, valid: usize)
     let count = counter.fetch_add(1, Relaxed) + 1;
     if count <= 8 || count.is_power_of_two() {
         eprintln!(
-            "nvn: resident native lineage count={count} backing={serial} candidate_fragments={candidates} current_version_fragments={matching_version} original_cpu_proof_and_version_valid={valid}; isolated buffer source only, queued CPU captures retain priority"
+            "nvn: resident native lineage count={count} backing={serial} candidate_fragments={candidates} current_version_fragments={matching_version} original_cpu_proof_and_version_valid={valid} first_source_rejection_original_address_size_query_address_size_status={source_miss:x?}; isolated buffer source only, queued CPU captures retain priority"
         );
     }
 }

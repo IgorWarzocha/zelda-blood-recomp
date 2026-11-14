@@ -122,7 +122,14 @@ impl BackingLease {
                 let mut valid_renewals = Vec::new();
                 for (index, source) in renewals.iter().enumerate() {
                     if memory
-                        .cpu_source_unchanged_observed(&source.proof, &mut before)
+                        .cpu_source_unchanged_range_observed(
+                            &source.proof,
+                            ::memory::GuestAddr::new(
+                                base.checked_add(source.offset).ok_or(Error::Argument)?,
+                            ),
+                            source.size,
+                            &mut before,
+                        )
                         .map_err(|e| observation_error("retained-output", e))?
                     {
                         valid_renewals.push(index);

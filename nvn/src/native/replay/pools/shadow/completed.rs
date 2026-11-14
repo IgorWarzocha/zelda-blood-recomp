@@ -212,7 +212,12 @@ impl Shadow {
             for part in parts {
                 if let Some(proof) = &part.1
                     && memory
-                        .cpu_source_unchanged_observed(proof, &mut observation)
+                        .cpu_source_unchanged_range_observed(
+                            proof,
+                            ::memory::GuestAddr::new(*base + part.3),
+                            part.4 - part.3,
+                            &mut observation,
+                        )
                         .map_err(|_| Error::Argument)?
                 {
                     validated.push(part);
