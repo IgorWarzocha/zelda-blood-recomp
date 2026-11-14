@@ -8,17 +8,15 @@ impl Shadow {
         &self,
         spans: &[Span],
     ) -> Result<(bool, Option<ReplayEpoch>), Error> {
-        let state = self.state.lock().map_err(|_| Error::Argument)?;
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
         let mut snapshot = false;
         let mut frozen = None;
-        for writer in state
-            .writers
-            .iter()
-            .filter(|w| self.writer_overlaps(w, spans))
-        {
+        let matches = self.matching_writers(&mut state, spans);
+        for index in matches {
+            let writer = &state.writers[index];
             if let Some(id) = writer.publication {
                 let epoch = state
                     .publications
@@ -146,6 +144,7 @@ impl Shadow {
             }
         }
         state.writers = writers;
+        state.writer_index.invalidate();
         if !covered {
             return Err(Error::Argument);
         }
@@ -189,4 +188,5 @@ pub(super) fn coalesce_submitted(state: &mut State) {
     }
     others.extend(merged);
     state.writers = others;
+    state.writer_index.invalidate();
 }

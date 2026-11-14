@@ -4,6 +4,7 @@ use super::*;
 use crate::native::virtual_pool::Span;
 use std::sync::atomic::{AtomicBool, Ordering};
 mod captures;
+pub(super) mod gpu;
 pub(in crate::native::replay::textures) use captures::Captures;
 
 #[derive(Clone)]
@@ -142,6 +143,9 @@ impl Executor {
         serial: u64,
         size: u64,
     ) -> Result<bool, Error> {
+        if self.reuse_gpu_texture_source(runtime, serial, size)? {
+            return Ok(true);
+        }
         let Some(native) = self.textures.get(&serial) else {
             return Ok(false);
         };

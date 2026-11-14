@@ -309,6 +309,8 @@ impl vk::BufferPublication for Shadow {
                 .iter()
                 .map(|upload| upload.offset as usize..upload.offset as usize + upload.bytes.len())
                 .collect();
+            state.copies.record(&cuts).map_err(|_| vk::Error::Memory)?;
+            self.note_source_change().map_err(|_| vk::Error::Memory)?;
             Self::invalidate_resident(&mut state, &cuts);
             state.prepared_uploads.push((
                 last,

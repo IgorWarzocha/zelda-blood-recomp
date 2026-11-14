@@ -11,9 +11,15 @@ pub(in crate::native::replay) struct Registry {
     backings: BackingIndex,
     retirement_generation: Option<u64>,
     pub(super) faulted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(super) source_changes: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Registry {
+    pub(in crate::native::replay) fn source_revision(&self) -> u64 {
+        self.source_changes
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub(in crate::native::replay) fn ensure_healthy(
         &self,
         runtime: &crate::native::Runtime,

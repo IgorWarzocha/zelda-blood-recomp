@@ -208,6 +208,7 @@ impl Shadow {
         state
             .writers
             .retain(|w| !w.publication.is_some_and(|id| ids.contains(&id)));
+        state.writer_index.invalidate();
         for item in group {
             state.publications.remove(&item.writer);
         }

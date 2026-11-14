@@ -75,8 +75,11 @@ impl Executor {
         let [backing] = spans.as_slice() else {
             return Ok(None);
         };
-        let mut candidates = self.texture_residents.overlapping(&spans);
-        candidates.extend(self.texture_cache.source_backings.overlapping(&spans));
+        if self.reuse_sampled_source(runtime, serial, size)? {
+            return Ok(None);
+        }
+        let mut candidates: Vec<_> = self.texture_residents.exact_physical(*backing).collect();
+        candidates.extend(self.texture_cache.source_backings.exact_physical(*backing));
         candidates.sort_unstable();
         candidates.dedup();
         for owner in candidates {
@@ -101,7 +104,7 @@ impl Executor {
             let owner_backing = match &texture.resident {
                 Some(resident) if resident.overwritten.is_empty() => Some(resident.backing),
                 Some(_) => None,
-                None => texture.source.as_ref().map(|proof| proof.backing()),
+                None => texture.source_backing(),
             };
             let Some(owner_backing) = owner_backing else {
                 continue;

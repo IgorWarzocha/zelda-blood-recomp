@@ -83,6 +83,8 @@ impl Shadow {
             return Err(Error::Renderer(vk::Error::Device));
         }
         state.queued_inputs.protect(scope, &cuts)?;
+        state.copies.record(&cuts)?;
+        self.note_source_change()?;
         Self::invalidate_resident(&mut state, &cuts);
         let mut retained = Vec::new();
         for old in std::mem::take(&mut state.seeded_inputs) {

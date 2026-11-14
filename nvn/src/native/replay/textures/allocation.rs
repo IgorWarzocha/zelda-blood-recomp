@@ -94,6 +94,7 @@ impl Executor {
                     views: HashMap::new(),
                     resident: None,
                     source: None,
+                    gpu_source: None,
                     image_generation: 0,
                 },
             );

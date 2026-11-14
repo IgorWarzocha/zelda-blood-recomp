@@ -293,6 +293,7 @@ impl Executor {
                     .chain(indirect.iter().map(|args| (args.buffer, args.offset, 20))),
                 &written,
             )?;
+            self.refresh_gpu_texture_sources(runtime)?;
             timing.advance("render-state");
             let scissor = self.device_scissor(state, targets.area)?;
             let shading_rate = self.graphics_shading_rate_selected(runtime, state, selected)?;

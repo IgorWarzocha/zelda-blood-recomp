@@ -72,6 +72,7 @@ impl Ranges {
 pub(super) struct BackingIndex {
     owners: HashMap<u64, Span>,
     physical: HashMap<u64, Ranges>,
+    exact_physical: HashMap<(u64, u64, u64), HashSet<u64>>,
     cpu: Ranges,
 }
 
@@ -82,6 +83,10 @@ impl BackingIndex {
             .entry(span.serial)
             .or_default()
             .insert(owner, span.offset, span.size);
+        self.exact_physical
+            .entry((span.serial, span.offset, span.size))
+            .or_default()
+            .insert(owner);
         if let Some(address) = span.cpu_address {
             self.cpu.insert(owner, address, span.size);
         }
@@ -96,12 +101,24 @@ impl BackingIndex {
         if ranges.0.is_empty() {
             self.physical.remove(&span.serial);
         }
+        let key = (span.serial, span.offset, span.size);
+        let exact = self.exact_physical.get_mut(&key).unwrap();
+        assert!(exact.remove(owner));
+        if exact.is_empty() {
+            self.exact_physical.remove(&key);
+        }
         if let Some(address) = span.cpu_address {
             self.cpu.remove(*owner, address);
         }
     }
     pub(super) fn iter(&self) -> impl Iterator<Item = &u64> {
         self.owners.keys()
+    }
+    pub(super) fn exact_physical(&self, span: Span) -> impl Iterator<Item = u64> + '_ {
+        self.exact_physical
+            .get(&(span.serial, span.offset, span.size))
+            .into_iter()
+            .flat_map(|owners| owners.iter().copied())
     }
     pub(super) fn overlapping_cpu(&self, ranges: &[(u64, u64)]) -> Vec<u64> {
         let mut owners = HashSet::new();

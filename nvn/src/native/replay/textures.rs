@@ -34,11 +34,13 @@ pub(super) struct Texture {
     pub(super) views: HashMap<Vec<u8>, view::View>,
     resident: Option<resident::Resident>,
     source: Option<source::Proof>,
+    gpu_source: Option<source::gpu::Proof>,
     image_generation: u64,
 }
 
 impl Texture {
     fn next_image_generation(&mut self) -> Result<u64, Error> {
+        self.gpu_source = None;
         self.image_generation = self
             .image_generation
             .checked_add(1)
@@ -268,7 +270,8 @@ impl Executor {
             )?;
             let gpu_imported = !resident_dirty
                 && !overwrite
-                && self.import_buffer_texture(runtime, serial, geometry, extent, info, astc)?;
+                && self
+                    .import_buffer_texture(runtime, serial, geometry, extent, info, astc, write)?;
             let resident_dirty = resident_dirty || gpu_imported;
             if !resident_dirty {
                 timing.advance("buffer-materialization");
@@ -343,10 +346,8 @@ impl Executor {
             // the unchanged proof that justified reusing that exact image).
             if !overwrite {
                 self.textures.get_mut(&serial).unwrap().source = source.proof;
-                if let Some(proof) = &self.textures[&serial].source {
-                    self.texture_cache
-                        .source_backings
-                        .insert(serial, proof.backing());
+                if let Some(backing) = self.textures[&serial].source_backing() {
+                    self.texture_cache.source_backings.insert(serial, backing);
                 } else {
                     self.texture_cache.source_backings.remove(&serial);
                 }

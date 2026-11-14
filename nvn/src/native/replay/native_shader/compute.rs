@@ -107,6 +107,7 @@ impl Executor {
             )?;
             let mut roots = [0; n::STAGE_COUNT];
             roots[n::Stage::Compute.native_index()] = shader.root;
+            self.refresh_gpu_texture_sources(runtime)?;
             self.begin_visual_compute_capture(runtime, &shader, id, groups, indirect)?;
             self.gpu
                 .dispatch_native_resources(

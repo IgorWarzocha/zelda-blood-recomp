@@ -21,27 +21,23 @@ impl Executor {
             }
             let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
             let geometry = layout::layout(&texture.desc).map_err(texture_error)?;
-            if self.shared_texture_owner(runtime, serial)?.is_some()
-                || self.reuse_sampled_source(runtime, serial, geometry.size)?
+            if self.reuse_sampled_source(runtime, serial, geometry.size)?
+                || self.shared_texture_owner(runtime, serial)?.is_some()
             {
                 continue;
             }
-            // Preserve actual image/alias and buffer-to-image routes. A broad
-            // catalogue is residency metadata, not a demand for CPU publication.
-            self.prepare_texture_residency(runtime, serial, geometry.size)?;
-            self.refresh_mapped_owner(runtime, serial)?;
-            let dirty = self
-                .textures
-                .get(&serial)
-                .is_some_and(|t| t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty()));
-            if dirty
+            // Planning must not transfer authority among opaque alternatives.
+            // Their real view route resolves native owners when needed; only
+            // conclusively CPU-backed sources enter this publication union.
+            let spans = runtime.gpu_spans(texture.storage, geometry.size)?;
+            if !self.texture_residents.overlapping(&spans).is_empty()
                 || self
                     .buffer_texture_producer(runtime, serial, geometry)?
                     .is_some()
             {
                 continue;
             }
-            canonical.extend(runtime.gpu_spans(texture.storage, geometry.size)?);
+            canonical.extend(spans);
         }
         if canonical.is_empty() {
             return Ok(());

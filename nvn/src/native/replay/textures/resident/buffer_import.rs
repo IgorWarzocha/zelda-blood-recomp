@@ -65,6 +65,7 @@ impl Executor {
         extent: v::Extent3D,
         info: layout::FormatInfo,
         astc: bool,
+        write: bool,
     ) -> Result<bool, Error> {
         let Some((backing, projected)) = self.buffer_texture_producer(runtime, serial, geometry)?
         else {
@@ -77,7 +78,9 @@ impl Executor {
         let shadow = pool.shadow.clone();
         let pool_id = pool.id;
         runtime.counter_span_dependency(&spans)?;
-        runtime.pending_gpu_spans(&spans)?;
+        if write {
+            runtime.pending_gpu_spans(&spans)?;
+        }
         self.buffer_alias_dependency(runtime, &spans, Some(backing.serial))?;
         // Original CPU stores must already be accounted for before replacing
         // the owner's conflict witness. Continuously guarded pages cannot
@@ -94,6 +97,12 @@ impl Executor {
         };
         if backing.cpu_address.is_some() && stamp.is_none() {
             return Ok(false);
+        }
+        if !write && runtime.frame_dump.is_none() {
+            self.cache_buffer_texture_source(
+                runtime, serial, backing, geometry, extent, info, astc, stamp,
+            )?;
+            return Ok(true);
         }
         let (baseline, gpu_baseline) = shadow.transfer_baseline(
             backing.offset,

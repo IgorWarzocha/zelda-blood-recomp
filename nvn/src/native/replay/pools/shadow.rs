@@ -2,6 +2,7 @@
 mod baseline;
 mod batch;
 mod completed;
+mod content;
 mod inheritance;
 mod inputs;
 mod publication;
@@ -10,6 +11,7 @@ mod reclaim;
 mod resident;
 mod seed_batch;
 mod transfer;
+mod writer_index;
 mod writers;
 use super::{Error, Runtime};
 use crate::native::{
@@ -74,6 +76,8 @@ struct State {
     input_generation: u64,
     write_generation: u64,
     writers: Vec<Writer>,
+    writer_index: writer_index::Index,
+    copies: content::Copies,
     publications: BTreeMap<u64, Publication>,
     completed: completed::Cache,
     resident: resident::Lineage,
@@ -95,6 +99,7 @@ pub(in crate::native::replay) struct Shadow {
     backing: BackingLease,
     state: Mutex<State>,
     faulted: Arc<std::sync::atomic::AtomicBool>,
+    source_changes: Arc<std::sync::atomic::AtomicU64>,
 }
 
 pub(super) fn overlaps(a: &Span, b: &Span) -> bool {
@@ -136,6 +141,7 @@ impl Shadow {
         runtime: &Runtime,
         span: Span,
         faulted: Arc<std::sync::atomic::AtomicBool>,
+        source_changes: Arc<std::sync::atomic::AtomicU64>,
     ) -> Result<Arc<Self>, Error> {
         let span = runtime
             .pool_catalog()?
@@ -146,6 +152,7 @@ impl Shadow {
             span,
             backing,
             faulted,
+            source_changes,
             state: Mutex::new(State {
                 pages: BTreeMap::new(),
                 touched: Vec::new(),
@@ -156,6 +163,8 @@ impl Shadow {
                 input_generation: 0,
                 write_generation: 0,
                 writers: Vec::new(),
+                writer_index: Default::default(),
+                copies: Default::default(),
                 publications: BTreeMap::new(),
                 completed: completed::Cache::default(),
                 resident: Default::default(),
@@ -215,6 +224,8 @@ impl Shadow {
             submitted: false,
             publication: None,
         });
+        state.writer_index.invalidate();
+        self.note_source_change()?;
         Ok(())
     }
 
@@ -222,24 +233,15 @@ impl Shadow {
         &self,
         spans: &[Span],
     ) -> Result<Option<ReplayEpoch>, Error> {
-        let state = self.state.lock().map_err(|_| Error::Argument)?;
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        Ok(state
-            .writers
-            .iter()
-            .filter(|writer| self.writer_overlaps(writer, spans))
-            .map(|writer| writer.epoch)
+        Ok(self
+            .matching_writers(&mut state, spans)
+            .into_iter()
+            .map(|index| state.writers[index].epoch)
             .max_by_key(|epoch| epoch.0))
-    }
-
-    fn writer_overlaps(&self, writer: &Writer, spans: &[Span]) -> bool {
-        let mut span = self.span;
-        span.offset = writer.range.start as u64;
-        span.size = writer.range.len() as u64;
-        span.cpu_address = span.cpu_address.map(|base| base + span.offset);
-        spans.iter().any(|other| overlaps(&span, other))
     }
 
     /// A capture can postdate recording yet still contain stale canonical GPU
@@ -248,14 +250,16 @@ impl Shadow {
         &self,
         spans: &[Span],
     ) -> Result<Vec<std::ops::Range<u64>>, Error> {
-        let state = self.state.lock().map_err(|_| Error::Argument)?;
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
         let mut base = 0u64;
         let mut ranges = Vec::new();
+        let matches = self.matching_writers(&mut state, spans);
         for span in spans {
-            for writer in &state.writers {
+            for &index in &matches {
+                let writer = &state.writers[index];
                 let (source, target) = if span.serial == self.span.serial {
                     (writer.range.start as u64, span.offset)
                 } else if let Some((source, target)) = self.span.cpu_address.zip(span.cpu_address) {

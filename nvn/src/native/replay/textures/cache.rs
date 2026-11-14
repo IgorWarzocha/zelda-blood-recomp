@@ -30,6 +30,7 @@ pub(in crate::native::replay) struct TextureCache {
     readonly_releases: u64,
     protected_pressure: u64,
     evictions: u64,
+    pub(in crate::native::replay::textures) source_revision: u64,
 }
 
 impl Executor {
