@@ -23,6 +23,15 @@ impl Recorded {
     pub fn operations(self) -> u64 {
         self.ordinal
     }
+
+    /// Recording order only, not queue acceptance or physical completion.
+    pub fn covers(self, recorded: Recorded) -> bool {
+        recorded.owner == self.owner
+            && (recorded.generation < self.generation
+                || (recorded.generation == self.generation
+                    && recorded.command_buffer == self.command_buffer
+                    && recorded.ordinal <= self.ordinal))
+    }
 }
 
 /// A successfully accepted hardware prefix covers its recording and all older
@@ -42,11 +51,7 @@ impl SubmittedBatch {
         (self.last.command_buffer, self.prologue)
     }
     pub fn covers(self, recorded: Recorded) -> bool {
-        recorded.owner == self.last.owner
-            && (recorded.generation < self.last.generation
-                || (recorded.generation == self.last.generation
-                    && recorded.command_buffer == self.last.command_buffer
-                    && recorded.ordinal <= self.last.ordinal))
+        self.last.covers(recorded)
     }
 }
 
@@ -257,6 +262,15 @@ impl GameRenderer {
                 prologue,
                 receipt: receipt.clone(),
             });
+        // Retain the sealed body/prologue even if a source rejects the phase
+        // transition. A partial callback cannot make the prefix submit-safe.
+        let sealed = self.submissions.sealed.back().ok_or(Error::Phase)?;
+        for use_ in sealed.batch.publications.values() {
+            if let Err(error) = use_.source.sealed(recorded) {
+                self.lifetime.faulted.store(true, Ordering::Release);
+                return Err(error);
+            }
+        }
         Ok(Some(receipt))
     }
 }

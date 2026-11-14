@@ -17,6 +17,11 @@ pub trait BufferPublication: Send + Sync {
     /// an internal flush while resolving other resources cannot consume it.
     fn touch(&self, offset: u64, size: u64) -> Result<(), Error>;
     fn prepare(&self, last: Recorded) -> Result<Vec<BufferUpload>, Error>;
+    /// The body's own CPU prologue is frozen. Later recordings follow it in
+    /// command order; this conveys neither queue acceptance nor completion.
+    fn sealed(&self, _last: Recorded) -> Result<(), Error> {
+        Ok(())
+    }
     fn submitted(&self, batch: SubmittedBatch) -> Result<(), Error>;
 }
 
