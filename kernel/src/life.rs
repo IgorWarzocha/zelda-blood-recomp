@@ -126,6 +126,7 @@ impl crate::Kernel {
             thread.sched = SchedState::Sleep;
             thread.sleep_until = until;
             thread.after = After::Finish(Finish::empty());
+            self.timers.arm(id, crate::timers::Kind::Sleep, Some(until));
             return Ok(Exec::Parked);
         }
         if self.should_yield(id)? {
@@ -166,21 +167,21 @@ impl crate::Kernel {
     }
 
     pub(crate) fn wake_sleeps(&mut self) -> Result<(), KernelError> {
-        let now = self.now_ns;
-        let due: Vec<ThreadId> = self
-            .threads
-            .threads
-            .iter()
-            .filter(|thread| thread.phase == Phase::Sleeping && now >= thread.sleep_until)
-            .map(|thread| thread.id)
-            .collect();
-        for id in due {
-            self.thread_mut(id)?.phase = Phase::NeedsCore;
+        for (id, deadline) in self
+            .timers
+            .take_due(crate::timers::Kind::Sleep, self.now_ns)
+        {
+            if let Some(thread) = self.threads.get_mut(id) {
+                if thread.phase == Phase::Sleeping && thread.sleep_until == deadline {
+                    thread.phase = Phase::NeedsCore;
+                }
+            }
         }
         Ok(())
     }
 
     pub(crate) fn thread_finish(&mut self, id: ThreadId) -> Result<(), KernelError> {
+        self.timers.cancel(id);
         self.native_wake(id);
         self.cores.dequeue(id);
         self.core_put(id)?;

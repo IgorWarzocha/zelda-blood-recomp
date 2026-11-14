@@ -36,6 +36,7 @@ mod svc_owner;
 mod syncwait;
 pub mod thread;
 mod thread_svc;
+mod timers;
 mod wait;
 
 pub use crate::core::{
@@ -73,6 +74,7 @@ pub struct Kernel {
     pub(crate) words: guestmem::GuestWords,
     pub(crate) now_ns: u64,
     pub(crate) native_wakes: Vec<ThreadId>,
+    pub(crate) timers: timers::Timers,
     pub(crate) seq: u64,
     pub(crate) acting: Option<ThreadId>,
     pub(crate) host_track: bool,
@@ -100,6 +102,7 @@ impl Kernel {
             words: guestmem::GuestWords::new(space),
             now_ns: 0,
             native_wakes: Vec::new(),
+            timers: timers::Timers::default(),
             seq: 0,
             acting: None,
             host_track: false,

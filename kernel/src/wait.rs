@@ -55,6 +55,7 @@ impl crate::Kernel {
         if self.thread(id)?.phase != Phase::Blocked {
             return Ok(());
         }
+        self.timers.cancel(id);
         self.native_wake(id);
         let waker = self
             .acting
@@ -100,6 +101,7 @@ impl crate::Kernel {
             thread.deadline = deadline;
             thread.after = After::None;
         }
+        self.timers.arm(id, crate::timers::Kind::Wait, deadline);
         if kind == WaitKind::Lock {
             // The blocked lock waiter now donates priority. Core release ran
             // before publication, so refresh requests against the new owner
@@ -119,18 +121,12 @@ impl crate::Kernel {
     }
 
     pub(crate) fn expire_waits(&mut self) -> Result<(), KernelError> {
-        let now = self.now_ns;
-        let due: Vec<ThreadId> = self
-            .threads
-            .threads
-            .iter()
-            .filter(|thread| {
-                thread.phase == Phase::Blocked && thread.deadline.is_some_and(|end| now >= end)
-            })
-            .map(|thread| thread.id)
-            .collect();
-        for id in due {
-            self.timeout_wait(id)?;
+        for (id, deadline) in self.timers.take_due(crate::timers::Kind::Wait, self.now_ns) {
+            if self.threads.get(id).is_some_and(|thread| {
+                thread.phase == Phase::Blocked && thread.deadline == Some(deadline)
+            }) {
+                self.timeout_wait(id)?;
+            }
         }
         Ok(())
     }
