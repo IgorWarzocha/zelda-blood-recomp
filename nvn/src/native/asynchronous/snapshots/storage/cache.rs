@@ -109,6 +109,33 @@ pub(in crate::native::asynchronous) struct Sources {
 }
 
 impl Sources {
+    pub(super) fn record(&mut self, snapshot: &Snapshot, reused: bool) {
+        let size = snapshot.bytes.len() as u64;
+        if let Some(proof) = snapshot.cpu_proof.as_ref().filter(|_| !reused) {
+            self.insert(Source::new(
+                snapshot.serial,
+                snapshot.offset,
+                snapshot.bytes.clone(),
+                proof.clone(),
+                snapshot.canonical_version,
+                snapshot.cpu_changed.clone(),
+            ));
+        }
+        if reused {
+            self.hits += 1;
+            self.reused_bytes += size;
+        } else {
+            self.reads += 1;
+            self.read_bytes += size;
+        }
+        if (self.hits + self.reads).is_power_of_two() {
+            eprintln!(
+                "nvn: EXPERIMENT immutable CPU fragments hits={} reads={} reused_bytes={} read_bytes={} published_bytes={}; canonical/native proofs and exact CPU deltas retained",
+                self.hits, self.reads, self.reused_bytes, self.read_bytes, self.published_bytes
+            );
+        }
+    }
+
     pub(super) fn overlapping(&self, serial: u64, start: u64, end: u64) -> Vec<Source> {
         self.entries.overlapping(serial, start, end)
     }

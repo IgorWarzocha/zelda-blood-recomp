@@ -145,6 +145,35 @@ impl Runtime {
         self.storage_access(span.offset, size, &[span], None, None)
     }
 
+    /// Read a selected batch of immutable input fragments at one dependency
+    /// boundary. Catalogue resolution and canonical access remain authoritative.
+    pub(in crate::native) fn gpu_storage_read_parts(
+        &self,
+        serial: u64,
+        ranges: &[(u64, u64)],
+    ) -> Result<Vec<u8>, Error> {
+        let spans = {
+            let catalog = self.pool_catalog()?;
+            ranges
+                .iter()
+                .map(|&(offset, size)| catalog.storage_span(serial, offset, size))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let size = ranges.iter().try_fold(0usize, |total, &(_, size)| {
+            total
+                .checked_add(usize::try_from(size).map_err(|_| Error::Argument)?)
+                .ok_or(Error::Argument)
+        })?;
+        self.counter_span_dependency(&spans)?;
+        self.storage_access(
+            spans.first().map_or(0, |span| span.offset),
+            size,
+            &spans,
+            None,
+            None,
+        )
+    }
+
     fn gpu_access(
         &self,
         address: u64,

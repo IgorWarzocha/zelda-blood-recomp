@@ -218,11 +218,10 @@ impl Runtime {
         let first = visibility
             .writes
             .partition_point(|event| event.epoch <= checkpoint.epoch);
-        for snapshot in &mut snapshots {
-            for event in &visibility.writes[first..] {
-                if event.serial == snapshot.serial {
-                    snapshot.invalidate(event.offset, event.size, false, event.facts());
-                }
+        let index = index::Index::build(&snapshots);
+        for event in &visibility.writes[first..] {
+            for i in index.overlapping(event.serial, event.offset, event.size) {
+                snapshots[i].invalidate(event.offset, event.size, false, event.facts());
             }
         }
         let packet = visibility.active.as_mut().ok_or(Error::Argument)?;
