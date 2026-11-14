@@ -20,7 +20,7 @@ mod sha256;
 mod source;
 mod spirv;
 mod texture;
-pub use sha256::sha256;
+pub use sha256::{sha256, sha256_parts};
 
 pub use analysis::analyze;
 pub use error::Error;
@@ -73,10 +73,11 @@ fn compile_using(
     }
     let analysis = &prepared.analysis;
     let (bytes, control_flow) = emit::native_module(&guest, &prepared, specialization)?;
-    let mut identity = bytes.clone();
-    identity.extend_from_slice(&ABI_VERSION.to_le_bytes());
-    identity.extend_from_slice(&(guest.stage.native_index() as u32).to_le_bytes());
-    let fingerprint = sha256(&identity);
+    let fingerprint = sha256_parts([
+        bytes.as_slice(),
+        &ABI_VERSION.to_le_bytes(),
+        &(guest.stage.native_index() as u32).to_le_bytes(),
+    ]);
     let spirv: Vec<u32> = bytes
         .chunks_exact(4)
         .map(|word| u32::from_le_bytes(word.try_into().unwrap()))

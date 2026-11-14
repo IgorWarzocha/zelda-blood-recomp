@@ -29,10 +29,11 @@ pub(super) fn optimize(
         .chunks_exact(4)
         .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
         .collect();
-    let mut identity = output;
-    let bytes_out = identity.len() as u64;
-    identity.extend_from_slice(&artifact.abi_version.to_le_bytes());
-    identity.extend_from_slice(&(artifact.stage.native_index() as u32).to_le_bytes());
-    artifact.fingerprint = crate::sha256::sha256(&identity);
+    let bytes_out = output.len() as u64;
+    artifact.fingerprint = ampere_spirv::sha256_parts([
+        output.as_slice(),
+        &artifact.abi_version.to_le_bytes(),
+        &(artifact.stage.native_index() as u32).to_le_bytes(),
+    ]);
     Ok((input.len() as u64, bytes_out))
 }

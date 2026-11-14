@@ -74,14 +74,7 @@ pub(super) fn load(
     {
         return Err("native artifact complete interface/program mismatch".into());
     }
-    let mut identity: Vec<u8> = artifact
-        .spirv
-        .iter()
-        .flat_map(|word| word.to_le_bytes())
-        .collect();
-    identity.extend_from_slice(&ABI_VERSION.to_le_bytes());
-    identity.extend_from_slice(&(artifact.stage.native_index() as u32).to_le_bytes());
-    if crate::sha256::sha256(&identity) != artifact.fingerprint {
+    if artifact.content_fingerprint() != artifact.fingerprint {
         return Err("native artifact SPIR-V fingerprint mismatch".into());
     }
     Ok(Some(artifact))
