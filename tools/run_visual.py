@@ -85,6 +85,15 @@ class VisualGate:
                 self.required_compiles.setdefault(started[1], elapsed)
             elif finished and self.required_compiles.pop(finished[1], None) is not None:
                 self.compile_completed_at = elapsed
+            graphics_started = re.match(
+                r"nvn: original Ampere graphics pipeline create id=(\d+) ", line)
+            graphics_finished = re.match(
+                r"nvn: original Ampere graphics pipeline ready id=(\d+) ", line)
+            if graphics_started:
+                self.required_compiles.setdefault("graphics:" + graphics_started[1], elapsed)
+            elif graphics_finished and self.required_compiles.pop(
+                    "graphics:" + graphics_finished[1], None) is not None:
+                self.compile_completed_at = elapsed
             artifact_started = re.search(
                 r"native\.artifact_compile begin job=(\d+) source=([0-9a-f]{64}) "
                 r"key=([0-9a-f]{64}) stage=(\w+)(?: |$)", line)
