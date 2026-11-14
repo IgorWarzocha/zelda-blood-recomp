@@ -29,6 +29,10 @@ impl Executor {
                 continue;
             };
             if let Some(pointer) = values.pointer_origin(origin)? {
+                if let Some(receipt) = &mut root.receipt {
+                    receipt.replay_pointer = Some(pointer);
+                    receipt.replay = "discovered-leaf-queued-coverage-unavailable";
+                }
                 if let (Some(proof), Some(range)) = (&root.proof, root.range)
                     && proof.pointer == pointer
                     && values.candidate_available(proof, range)?
@@ -54,6 +58,8 @@ impl Executor {
                         receipt.pool = Some(runtime.gpu_pool(pointer)?);
                     }
                 }
+            } else if let Some(receipt) = &mut root.receipt {
+                receipt.replay = "deferred-pointer-unavailable";
             }
         }
         let missing = values.take_missing();

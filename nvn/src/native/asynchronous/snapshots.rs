@@ -1,4 +1,5 @@
 //! Shared visibility state and exact GPU mutation/source-version publication.
+mod checkpoint;
 mod closure;
 mod event_metadata;
 mod events;
@@ -46,6 +47,7 @@ pub(super) struct Packet {
     index: index::Index,
     missing_storage: Vec<(crate::native::replay::Range, Error)>,
     native_roots: roots::Roots,
+    target_checkpoint: Option<std::sync::Arc<checkpoint::Checkpoint>>,
 }
 
 #[derive(Clone)]

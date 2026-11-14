@@ -22,6 +22,7 @@ impl Runtime {
             index: index::Index::default(),
             missing_storage: Vec::new(),
             native_roots: roots::Roots::default(),
+            target_checkpoint: None,
         };
         drop(visibility);
         let mut intervals = Vec::new();

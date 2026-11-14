@@ -26,6 +26,8 @@ impl PreparationWork {
             )?;
             self.runtime
                 .complete_native_root_capture(&mut packet, &mut self.inputs.roots)?;
+            self.runtime
+                .checkpoint_native_targets(&mut packet, &self.inputs.roots)?;
             packet.set_native_roots(self.inputs.roots);
             Ok(packet)
         }))

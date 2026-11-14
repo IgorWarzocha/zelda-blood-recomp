@@ -34,6 +34,37 @@ impl Plan {
 }
 
 impl Executor {
+    pub(in crate::native::replay) fn queued_missing_cpu_ranges(
+        &self,
+        runtime: &Runtime,
+        range: Range,
+    ) -> Result<Vec<Range>, Error> {
+        let plan = self.queued_input_plan(runtime, range)?;
+        let mut missing = Vec::new();
+        for hole in plan.gpu {
+            let mut at = hole.start;
+            for owner in plan.owners.iter().filter(|owner| owner.start < hole.end) {
+                if owner.end <= at {
+                    continue;
+                }
+                if at < owner.start {
+                    missing.push(Range {
+                        address: range.address + at,
+                        size: owner.start.min(hole.end) - at,
+                    });
+                }
+                at = at.max(owner.end).min(hole.end);
+            }
+            if at < hole.end {
+                missing.push(Range {
+                    address: range.address + at,
+                    size: hole.end - at,
+                });
+            }
+        }
+        Ok(missing)
+    }
+
     pub(super) fn queued_input_plan(&self, runtime: &Runtime, range: Range) -> Result<Plan, Error> {
         let spans = runtime.gpu_spans(range.address, range.size)?;
         let mut owners = Vec::new();

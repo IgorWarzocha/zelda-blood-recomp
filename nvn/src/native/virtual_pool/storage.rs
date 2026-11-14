@@ -1,6 +1,17 @@
 use super::*;
 
 impl Pools {
+    pub(in crate::native) fn imported_gpu_pools(&self) -> Vec<PoolInfo> {
+        let mut pools: Vec<_> = self
+            .entries
+            .values()
+            .map(|pool| pool.info)
+            .filter(|pool| pool.flags & 0x309 == 0 && pool.cpu_base.is_some() && pool.size != 0)
+            .collect();
+        pools.sort_unstable_by_key(|pool| pool.serial);
+        pools
+    }
+
     pub(in crate::native) fn info(&self, object: u64) -> Result<PoolInfo, Error> {
         self.entries
             .get(&object)

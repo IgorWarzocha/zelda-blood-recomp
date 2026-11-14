@@ -76,10 +76,13 @@ impl<'a> Words<'a> {
                 };
                 // Coverage belongs to this consumer's bytes, not unrelated
                 // holes between its leaf and the end of the allocation.
-                return self.available_range(Range {
-                    address,
-                    size: end - address,
-                });
+                return self.available_range(
+                    Range {
+                        address,
+                        size: end - address,
+                    },
+                    true,
+                );
             }
         }
         let stage = self.info.stage.nvn_index();
@@ -104,10 +107,10 @@ impl<'a> Words<'a> {
                 size: span.size,
             }
         };
-        self.available_range(range)
+        self.available_range(range, false)
     }
 
-    fn available_range(&self, range: Range) -> Result<Option<Range>, Error> {
+    fn available_range(&self, range: Range, checkpoint: bool) -> Result<Option<Range>, Error> {
         let Ok(pool) = self.runtime.gpu_pool(range.address) else {
             return Ok(None);
         };
@@ -119,14 +122,36 @@ impl<'a> Words<'a> {
         {
             return Ok(None);
         }
-        match self
-            .executor
-            .queued_candidate_available(self.runtime, range)
-        {
+        let available = if checkpoint {
+            self.complete_queued_range(range)
+        } else {
+            self.executor
+                .queued_candidate_available(self.runtime, range)
+        };
+        match available {
             Ok(available) => Ok(available.then_some(range)),
             Err(error) if unavailable_memory(&error) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    fn complete_queued_range(&self, range: Range) -> Result<bool, Error> {
+        if self
+            .executor
+            .queued_candidate_available(self.runtime, range)?
+        {
+            return Ok(true);
+        }
+        for missing in self
+            .executor
+            .queued_missing_cpu_ranges(self.runtime, range)?
+        {
+            if !self.runtime.capture_unchanged_queued_target(missing)? {
+                return Ok(false);
+            }
+        }
+        self.executor
+            .queued_candidate_available(self.runtime, range)
     }
 
     fn scalar_bytes<const N: usize>(&mut self, range: Range) -> Result<Option<[u8; N]>, Error> {
@@ -137,6 +162,11 @@ impl<'a> Words<'a> {
         };
         if cpu.is_some() {
             return Ok(cpu);
+        }
+        if self.complete_queued_range(range)?
+            && let Some(bytes) = self.executor.queued_cpu_bytes::<N>(self.runtime, range)?
+        {
+            return Ok(Some(bytes));
         }
         let gpu = self
             .executor
