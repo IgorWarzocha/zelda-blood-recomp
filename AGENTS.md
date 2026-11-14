@@ -149,6 +149,8 @@ serves that goal; local correctness or benchmark wins are not game acceptance.
   of duplicating audits. Reference checkouts remain read-only.
 - Use `tools/AGENTS.md` for background build/game execution and owner-specific
   reporting. Deliver evidence to participating owners, not identical log broadcasts.
+- Read `RUNTIME-EVIDENCE.md` before runtime investigation or optimisation. Update
+  its sanitised findings when game evidence changes; never publish raw captures.
 - Keep area ownership split across CPU/recompiler, kernel/scheduling, shader
   compiler, NVN/resources and Vulkan/presentation. Activate owners for concrete
   work. Delegate audio to a dedicated sixth owner when needed; the integrating
