@@ -18,7 +18,16 @@ impl Workers {
         regs: &mut Registers,
     ) -> Result<SvcHandled, BootFault> {
         let thread = active::with_rest(|rest| rest.thread);
+        let _trace = platform::frame_trace::Interval::begin(
+            "guest_gate",
+            format_args!(
+                "guest={} pc={} missing_reason=use_prior_svc_on_same_tid",
+                thread.raw(),
+                regs.pc
+            ),
+        );
         let wake = self.guest_wake(thread);
+        let mut trace_wait_recorded = false;
         loop {
             let observed = wake.snapshot();
             self.check_stop(cpu.pc)?;
@@ -35,6 +44,20 @@ impl Workers {
                         pc: regs.pc,
                         detail,
                     })?;
+                if !trace_wait_recorded && platform::frame_trace::active() {
+                    if let Some(guest) = kernel.threads.get(thread) {
+                        platform::frame_trace::event(
+                            "guest_wait_state",
+                            format_args!(
+                                "guest={} phase={:?} wait={:?}",
+                                thread.raw(),
+                                guest.phase,
+                                guest.wait
+                            ),
+                        );
+                    }
+                    trace_wait_recorded = true;
+                }
                 let deadline = if matches!(step, SvcStep::Parked) {
                     kernel.next_wake_ns(thread)
                 } else {
@@ -43,7 +66,19 @@ impl Workers {
                 Ok((step, deadline))
             })?;
             match step {
-                SvcStep::Returned(handled) => return Ok(handled),
+                SvcStep::Returned(handled) => {
+                    platform::frame_trace::event(
+                        "guest_gate_resume",
+                        format_args!(
+                            "guest={} pc={} lr={} x0={}",
+                            thread.raw(),
+                            regs.pc,
+                            regs.x[30],
+                            regs.x[0]
+                        ),
+                    );
+                    return Ok(handled);
+                }
                 SvcStep::Stopped(stop) => return Err(BootFault::Stopped { pc: regs.pc, stop }),
                 SvcStep::Parked => self.wait_progress(&wake, observed, deadline, None, None),
             }
@@ -103,6 +138,12 @@ impl Workers {
         host_deadline: Option<Instant>,
         foreign_poll: Option<Duration>,
     ) {
+        let _trace = platform::frame_trace::Interval::begin(
+            "host_park",
+            format_args!(
+                "wake_generation={observed} guest_deadline={guest_deadline:?} host_deadline={host_deadline:?} foreign_poll={foreign_poll:?}"
+            ),
+        );
         // Window close currently has no progress callback. Bound only that
         // foreign check, not ordinary scheduler handoffs, to fifty milliseconds.
         let mut timeout = Duration::from_millis(50);

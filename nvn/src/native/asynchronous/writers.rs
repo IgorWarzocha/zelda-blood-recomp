@@ -60,6 +60,7 @@ pub(super) struct Writers {
     destinations: intervals::Intervals,
     publications: aliases::Publications,
     accesses: HashMap<u64, Access>,
+    canonical_reads: HashMap<u64, (u64, u64)>,
     // Resident ownership survives renderer loans and released epochs.
     resident_textures: HashMap<u64, (u64, u64)>,
     next_access: u64,
@@ -223,7 +224,7 @@ impl Runtime {
         let epoch = ReplayEpoch(writers.next_epoch.checked_add(1).ok_or(Error::Argument)?);
         // A batch reserves each epoch only when that job actually starts.
         // A conflicting CPU owner parks the job without consuming an epoch.
-        if writers.cpu_conflict(epoch, intervals) {
+        if writers.cpu_conflict(epoch, intervals) || writers.canonical_read_conflict(intervals) {
             return Ok(None);
         }
         writers.next_epoch = epoch.0;

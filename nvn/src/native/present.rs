@@ -230,6 +230,17 @@ impl Runtime {
             vk::PresentOutcome::Displayed(mut timings) => {
                 timings.replay_ns = replay_ns;
                 let frame = completed_frames.checked_add(1).ok_or(Error::Argument)?;
+                platform::frame_trace::event(
+                    "present_publication",
+                    format_args!(
+                        "window={window} frame={frame} source={serial} ticket={:?} acquire_ns={} present_ns={} completion_wait_ns={} replay_ns={replay_ns} gpu_envelope_ns={:?}",
+                        self.canonical_source_ticket,
+                        timings.acquire_ns,
+                        timings.present_ns,
+                        timings.gpu_ns,
+                        timings.gpu_frame_ns
+                    ),
+                );
                 self.write(
                     window.checked_add(80).ok_or(Error::Argument)?,
                     &frame.to_le_bytes(),

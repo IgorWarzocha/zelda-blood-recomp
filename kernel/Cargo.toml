@@ -9,3 +9,4 @@ description = "Guest threads, virtual-core scheduling, and supervisor calls."
 
 [dependencies]
 memory = { path = "../memory" }
+platform = { path = "../platform" }

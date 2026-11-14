@@ -7,11 +7,13 @@ The full captures remain private under `build/diagnostics/<run-id>`.
 ## What works and what does not
 
 The movie, title menu, save selection and load confirmation have been inspected
-in the running game. The title runs at about 21 to 23 guest FPS and save menus
-at about 13 to 14 FPS on the desktop. These are observations, not an isolated
-before/after comparison. Neither full-speed 60 FPS nor playable forest gameplay
-has been established. Black loading frames and presentation counters are not
-gameplay acceptance.
+in the running game. The latest short intro run reaches about 35 to 37 guest FPS
+on the title screen, up from earlier observations of 21 to 23 FPS. Save menus
+previously ran at about 13 to 14 FPS and have not been rechecked with the latest
+counter-read changes. These are bounded game observations, not a complete
+before/after performance characterisation. Neither full-speed 60 FPS nor playable
+forest gameplay has been established. Black loading frames and presentation
+counters are not gameplay acceptance.
 
 The desktop has a Ryzen 7 5800X3D with 16 logical CPUs and about 32 GiB RAM.
 Runs use an aggregate allowance of 12 logical CPU equivalents, not a single-core
@@ -22,6 +24,10 @@ Low aggregate CPU and GPU utilisation does not identify the frame-critical wait.
 
 | Run ID | Runtime revision | Result |
 | --- | --- | --- |
+| `20261114T192436.491514Z-load` | `8bb33922df810e8afabb31b13fd9f2bb464cd115` | Correct title rendering at about 35 to 37 FPS after precise counter reads. Queue error absent before deliberate budget `SIGINT` at 48 seconds. |
+| `20261114T192001.148304Z-load` | `2d01d9d` | Counter stalls disappeared and later HUD reached 36 FPS, then process exit 1 from a queue-lookahead error. No signal. |
+| `20261114T183035.208053Z-load` | `426a589fe3de1c48e9ce45b96ebc6e36f2339335` | Matched intro trace verifies removal of a false page-sharing event dependency. No established steady FPS gain. Deliberate budget `SIGINT` at 48 seconds. |
+| `20261114T173027.381681Z-load` | `4fb7e7ba5bcb5abb9881b56cd65795ad7aaee53e` | Integrator-requested `SIGINT` after the first-present capture. Title remained 22.4 FPS. Forest was deliberately not attempted. |
 | `20261114T162257.357697Z-load` | `3e1e714b86af68f988c943928f44e9d53da317cc` | Deliberate runtime-budget `SIGINT` at 612 seconds during forest loading. Required work progressed, but no forest gameplay appeared. |
 | `20261114T160032.396814Z-load` | `0c95fb166fc435be3c78b5c3d9289b945fceb89e` | Process error at 271 seconds from a different fragment source reading the same unresolved address. No signal or OOM kill. |
 | `20261114T153456.024120Z-load` | `d3e0e71059217fa3ed93bc7f1d8bcf0aa6e445ee` | Real `SIGABRT` at the same fragment read during forest loading. Required driver jobs completed; no admission wait was observed. |
@@ -32,11 +38,116 @@ Low aggregate CPU and GPU utilisation does not identify the frame-critical wait.
 These revisions passed the combined release build of `host` and
 `prepare-shaders`. The two older runs used compiler identity
 `7d9a8de6594c977932f3541e8e514b312cdb9ce4bc6bdd5b1e84d2886856a59c`.
-The three intermediate runs used
+The three runs between the two older runs and the hardware batch used
 `7e148b43117ca7f343d652b5a37285c1fcf990b76891d4c901802fc998839095`
 and include the runner fix `00096cb`.
 
-### Latest run: hardware batch builds, forest loading remains unverified
+### Latest run: precise counter consumption improves intro throughput
+
+The release build passed in 45.05 seconds. Compiler identity remains
+`1cb52599ac9bb31674cddecdbc6ad6bc550839ce45c35ea3a58767acc6fc1dbd`
+and the native guest library remains unchanged. Warm preparation finished at
+3.3 seconds and the first guest image appeared at 12.7 seconds. The title was
+visually inspected at 46 seconds with correct rendering and a 35 FPS HUD.
+Late observations range from about 35 to 37 FPS. The run ended with deliberate
+budget `SIGINT` at 48 seconds, without the earlier queue error or a forest
+attempt. Aggregate memory peaked at 5,789,233,152 bytes with zero OOM events.
+
+The CPU producer trace established that a critical worker spent 10.67 ms
+waiting but only 0.12 ms on CPU. Its wake-to-continuation delay was about
+33 microseconds at the median, so millisecond scheduler wake latency did not
+explain that interval. Exact address-wait indexing (`1033076`) removes whole
+thread scans. Metadata and timestamp-conversion calls (`edfeabc`, corrected
+by `9de3670`) avoid unrelated renderer admission, but a subsequent run still
+showed a critical wait of up to 12.9 ms. Those cuts alone did not resolve pacing.
+
+The counter-data consumer was the next real boundary. Commits `53a4897` and
+`2d01d9d` retain a checked byte-range lease through an exact canonical read.
+Actual overlapping producers and retained owners keep the ordinary admitted
+visibility path. The change releases no PTE protection and fabricates no
+completion. In the first capture, all 32 precise reads succeeded without a
+fallback and the old timestamp stalls disappeared. Eight captured frame
+intervals gave about 28 FPS, while later HUD observations reached 36 FPS.
+
+That first faster run exposed `Unsupported("submission overtakes a waiting
+queue")`. Batch lookahead queried a future queue head's cursor while the older
+selected job was still pending. Commit `8bb3392` derives later jobs' remaining
+writer intervals only at actual execution, after the earlier job completes.
+The strict queue guard and first-head conflict admission remain intact. The
+latest bounded run retained the counter-read gain without that error.
+
+This is a demonstrated intro throughput improvement, not 60 FPS acceptance.
+The remaining frame delay, save-menu performance and forest gameplay still
+need work.
+
+### Earlier run: false event dependency removed, steady throughput unresolved
+
+The release build passed in 46.95 seconds. Compiler identity remains
+`1cb52599ac9bb31674cddecdbc6ad6bc550839ce45c35ea3a58767acc6fc1dbd`
+and the native guest library remains unchanged. Warm preparation finished at
+3.3 seconds. The first guest image appeared at 12.7 seconds. The run ended with
+a deliberate budget `SIGINT` at 48 seconds, without a forest attempt. Its
+aggregate memory peak was 5,719,089,152 bytes with zero OOM events.
+
+The new bounded trace (`8c44faf`) links eight real intro frames to CPU, GPU,
+event and video dependencies. It established two concrete defects:
+
+- Full-frame RGB classification of early black NV12 pictures took about 8 ms
+  under the video-state lock, compared with about 0.3 ms for the actual copy.
+  Commit `673127e` proves black pictures from their actual component bounds and
+  shares exact chroma work for the remaining classification. It preserves the
+  predicate and statistics. The follow-up capture occurred after first nonblank
+  delivery, so it is not an isolated same-picture timing comparison. This work
+  stops after first nonblank delivery and does not explain steady low FPS.
+- Event consumers waited for unrelated later GPU work despite an already
+  published event word. Commit `a8ffdca` stops reserving already-executed writes
+  on continuation, but the traced wait remained. Commit `426a589` then separates
+  GPU event-word observation from page-wide CPU admission. It retains exact
+  producer, canonical publication, permission and fault checks. Ordinary CPU
+  atomics remain unchanged.
+
+The latest trace verifies the second cut at the actual dependency boundary.
+An event was released at 18.938 ms within the capture. All three consumers
+finished around 29 ms while the unrelated GPU body remained in flight. The
+trace records no semantic-byte dependency but an outstanding page dependency
+for those consumers. All 24 such observations across eight frames avoided the
+previous replay block. This is evidence that false page-sharing serialisation
+was removed, not that the GPU work was skipped or declared complete.
+
+Eight captured frame intervals were 39.46 to 43.16 ms. Ordinary observations
+remain around 22 to 23 FPS, without an established steady improvement. The
+remaining CPU-feed delay is still under investigation. Removing a verified
+false dependency does not establish whole-game playability.
+
+### Earlier run: intro throughput remains below target
+
+The release build passed in 48.58 seconds with compiler identity
+`1cb52599ac9bb31674cddecdbc6ad6bc550839ce45c35ea3a58767acc6fc1dbd`.
+This includes mutation-free physical-source proof sharing (`2d514f1`), scoped
+publication-copy barriers (`21c03f7`), Origin PR102's guest-object hashing and
+PR103's DNZ emission. The native guest library is unchanged from the hardware
+batch below.
+
+All 70 known compute requests were cold under the new compiler identity.
+Graphics preparation made 635 artifacts ready, with 431 rebuilt and 204 warm.
+Preparation finished at 191.2 seconds and the first guest image appeared at
+201 seconds. The inspected title at 260 seconds ran at 22.4 FPS, with a reported
+29.7 ms GPU span. That span alone does not separate useful GPU work, queue gaps
+and dependency waits. No gameplay speedup is established by these observations.
+
+The first-present 60-second capture retained 508 sparse GPU operation samples
+and the CPU evidence. The integrator then deliberately sent `SIGINT` to the
+game to investigate intro throughput instead of waiting through forest loading.
+The runner labels this external signal as a crash because it did not issue the
+signal itself. The private `manual-stop.json` records the actual intentional
+stop. It was not a spontaneous game crash. The aggregate slice peaked at
+7,233,363,968 bytes with zero OOM events. No input or forest attempt was made.
+
+Next work targets the frame-critical dependency behind the slow intro, rather
+than treating a longer loading allowance as an optimisation. Reaching the
+forest and 60 FPS movies are checkpoints, not whole-game acceptance.
+
+### Hardware batch builds, forest loading remains unverified
 
 PRs 53 through 70 are merged. The combined release build of `host`,
 `prepare-shaders` and the native compiler passed in 77 seconds. Compiler identity

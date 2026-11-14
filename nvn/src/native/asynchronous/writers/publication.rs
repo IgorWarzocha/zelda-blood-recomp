@@ -107,6 +107,46 @@ impl Runtime {
             .map(ReplayEpoch))
     }
 
+    /// An internal canonical alias never accesses the guest PTE. Only real
+    /// semantic destinations can change these bytes; neighbouring writes on
+    /// their guarded page remain CPU-admission dependencies, not byte producers.
+    pub(in crate::native) fn canonical_byte_consumer_boundary(
+        &self,
+        spans: &[Span],
+        can_suspend: bool,
+    ) -> Result<(), Error> {
+        let coordinator = &self.asynchronous.writers;
+        let mut writers = coordinator.lock()?;
+        loop {
+            writers.healthy()?;
+            let excluded = self
+                .replay_recording
+                .then_some(writers.active)
+                .flatten()
+                .map(|e| e.0);
+            let ranges = || {
+                spans
+                    .iter()
+                    .filter_map(|s| s.cpu_address.map(|a| (a, a + s.size)))
+            };
+            let semantic = writers.destinations.latest(ranges(), excluded);
+            if platform::frame_trace::active() {
+                platform::frame_trace::event(
+                    "canonical_byte_dependency",
+                    format_args!(
+                        "spans={spans:?} semantic_epoch={semantic:?} page_epoch={:?}",
+                        writers.intervals.latest(ranges(), excluded)
+                    ),
+                );
+            }
+            let Some(epoch) = semantic else { return Ok(()) };
+            if can_suspend {
+                return Err(Error::ReplayDependency(ReplayEpoch(epoch)));
+            }
+            writers = coordinator.released.wait(writers).map_err(|_| poisoned())?;
+        }
+    }
+
     pub(in crate::native) fn wait_previous_writers(&self, spans: &[Span]) -> Result<(), Error> {
         let ranges: Vec<_> = spans
             .iter()
@@ -174,7 +214,10 @@ impl Runtime {
         // retained images even after its writer epoch was released. Yield the
         // loan before a conflicting new destination, rather than waiting for
         // a reservation whose owner is itself waiting for this loan.
-        if self.replay_recording && guarded && writers.cpu_conflict(epoch, &ranges) {
+        if self.replay_recording
+            && ((guarded && writers.cpu_conflict(epoch, &ranges))
+                || writers.canonical_read_conflict(&destinations))
+        {
             return Err(Error::ReplayDependency(epoch));
         }
         if self.replay_recording
@@ -198,13 +241,14 @@ impl Runtime {
             // Device-only spans have no CPU destination or invented RAM.
             writers.insert(epoch, base, end);
         }
-        for (base, end) in destinations {
+        for &(base, end) in &destinations {
             writers.destinations.insert(epoch.0, base, end);
         }
         // Publish BEFORE waiting: a later CPU access must queue behind this
         // epoch, not starve it. Condvar drops the metadata lock; this runs only
         // outside frontend/Space/catalog guards, before GPU setup/record/submit.
-        while writers.cpu_conflict(epoch, &ranges) {
+        while writers.cpu_conflict(epoch, &ranges) || writers.canonical_read_conflict(&destinations)
+        {
             writers = coordinator.released.wait(writers).map_err(|_| poisoned())?;
             writers.healthy()?;
             if writers.active != Some(epoch) {

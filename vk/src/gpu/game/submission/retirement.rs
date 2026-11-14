@@ -107,6 +107,9 @@ impl GameRenderer {
         for (_, release) in self.submissions.releases.drain(..) {
             release(&self.logical.device);
         }
+        if let Some(queries) = self.submissions.trace_queries.take() {
+            queries.destroy(&self.logical.device);
+        }
         Ok(())
     }
 

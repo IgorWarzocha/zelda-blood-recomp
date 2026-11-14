@@ -12,7 +12,7 @@ impl Runtime {
                 if mode > 4 {
                     return Err(Error::Unsupported(format!("NVN recording mode {mode}")));
                 }
-                let command = self.commands.get_mut(&x[0]).ok_or(Error::Object(x[0]))?;
+                let mut command = self.commands.get_mut(&x[0])?;
                 if command.magic() != crate::record::COMMAND_BUFFER_MAGIC {
                     return Err(Error::Object(x[0]));
                 }

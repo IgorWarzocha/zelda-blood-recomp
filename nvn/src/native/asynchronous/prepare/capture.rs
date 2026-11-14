@@ -17,6 +17,10 @@ pub struct PreparationCompletion {
 
 impl PreparationWork {
     pub fn execute(mut self) -> PreparationCompletion {
+        let _trace = platform::frame_trace::Span::begin(
+            "packet_capture",
+            format_args!("preparation={} queue={}", self.id, self.preparation.queue),
+        );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut inputs = self
                 .runtime
@@ -46,6 +50,13 @@ impl PreparationWork {
 impl Runtime {
     pub fn preparation_in_flight(&self) -> bool {
         self.asynchronous.capturing.is_some()
+    }
+
+    /// Capture owns immutable command blocks and their semantic leases before
+    /// releasing State. Recording/reusing a command buffer cannot mutate that
+    /// submission; queue order, source definitions and pool lifetime still can.
+    pub fn preparation_blocks_call(&self, name: &str) -> bool {
+        self.preparation_in_flight() && !name.starts_with("nvnCommandBuffer")
     }
 
     pub fn take_preparation_work(
@@ -98,7 +109,7 @@ impl Runtime {
         let p = completion.preparation;
         bindings.install(self, p.queue);
         let sequence = self.recordings.issue_owned();
-        self.issue(
+        let ticket = self.issue(
             p.queue,
             Kind::Commands {
                 sequence,
@@ -107,6 +118,13 @@ impl Runtime {
             },
             packet,
         )?;
+        platform::frame_trace::event(
+            "preparation_enqueue",
+            format_args!(
+                "preparation={} queue={} sequence={sequence} ticket={ticket}",
+                completion.id, p.queue
+            ),
+        );
         Ok(())
     }
 }

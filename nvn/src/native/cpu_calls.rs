@@ -1,11 +1,146 @@
-//! Guest-owned NVN value structs and fixed ABI properties need no GPU runtime
-//! lock. The same implementation serves both direct CPU and Runtime callers.
+//! CPU value operations and register-only command emission share their owning
+//! implementation with Runtime without borrowing renderer/frontend admission.
 use super::{Error, memory::CpuMemory};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
+
+pub(super) type CounterClock = (fn() -> u64, u64);
+
+/// CPU-only ABI access shares its installed counter clock with every runtime
+/// facade, without acquiring the renderer/frontend admission lock.
+#[derive(Clone)]
+pub struct CpuApi {
+    memory: Arc<Mutex<::memory::AddressSpace>>,
+    clock: Arc<RwLock<Option<CounterClock>>>,
+    commands: super::command_store::CommandStore,
+}
+
+impl CpuApi {
+    pub(super) fn new(
+        memory: Arc<Mutex<::memory::AddressSpace>>,
+        commands: super::command_store::CommandStore,
+    ) -> Self {
+        Self {
+            memory,
+            clock: Default::default(),
+            commands,
+        }
+    }
+
+    pub(super) fn set_clock(&self, counter: fn() -> u64, frequency: u64) -> Result<(), Error> {
+        if frequency == 0 {
+            return Err(Error::Argument);
+        }
+        *self.clock.write().map_err(|_| clock_poisoned())? = Some((counter, frequency));
+        Ok(())
+    }
+
+    pub(super) fn counter_clock(&self) -> Result<CounterClock, Error> {
+        self.clock
+            .read()
+            .map_err(|_| clock_poisoned())?
+            .ok_or_else(|| Error::Unsupported("NVN guest counter clock is not installed".into()))
+    }
+
+    /// Consume only a proven exact canonical operand. A real overlapping owner
+    /// leaves the caller on its ordinary admitted CPU-read path.
+    pub fn try_counter_timestamp(
+        &self,
+        reservations: &super::CpuAccessReservations,
+        address: u64,
+    ) -> Result<Option<u64>, Error> {
+        let (_, frequency) = self.counter_clock()?;
+        reservations
+            .try_read_counter_data(address)
+            .map(|bytes| bytes.map(|bytes| counter_ns(super::memory::u64_at(&bytes, 8), frequency)))
+    }
+
+    /// The caller retains `cpu_operand_ranges` admission through this operation.
+    /// CPU dispatch itself establishes neither visibility nor GPU completion.
+    pub fn invoke(&self, name: &str, cpu: &mut cpu::Cpu) -> Result<bool, Error> {
+        if self.record(name, cpu)? || invoke_handle(name, cpu)? {
+            return Ok(true);
+        }
+        if matches!(
+            name,
+            "nvnDeviceGetCurrentTimestampInNanoseconds" | "nvnDeviceGetTimestampInNanoseconds"
+        ) {
+            let (counter, frequency) = self.counter_clock()?;
+            let ticks = if name == "nvnDeviceGetCurrentTimestampInNanoseconds" {
+                counter()
+            } else {
+                // Admission retains the original NVNcounterData CPU operand.
+                super::memory::u64_at(&CpuMemory(&self.memory).read(cpu.x[1], 16)?, 8)
+            };
+            cpu.x[0] = counter_ns(ticks, frequency);
+            return Ok(true);
+        }
+        invoke_cpu(&self.memory, name, cpu)
+    }
+
+    /// Decode only register operands, then emit under the same lock used by
+    /// begin/end/finalize and ordinary pointer-bearing recording. No guest
+    /// memory, renderer, capture gate or callback is entered with this lock.
+    pub(super) fn record(&self, name: &str, cpu: &cpu::Cpu) -> Result<bool, Error> {
+        if !name.starts_with("nvnCommandBuffer") {
+            return Ok(false);
+        }
+        use super::record_immediate::Decoded;
+        let decoded = match super::record_immediate::decode(name, &cpu.x)? {
+            Some(decoded) => decoded,
+            None => match super::record_float::decode(name, cpu)? {
+                Some(body) => Decoded::Body(body),
+                None => return Ok(false),
+            },
+        };
+        // Zero-instance draws have always been ignored before object validation.
+        let Decoded::Body(body) = decoded else {
+            return Ok(true);
+        };
+        let mut command = self.commands.get_mut(&cpu.x[0])?;
+        if !command.is_recording() {
+            return Err(Error::Recording(crate::RecordError::NotRecording));
+        }
+        command.emit(body);
+        Ok(true)
+    }
+}
+
+pub(super) fn invoke_handle(name: &str, cpu: &mut cpu::Cpu) -> Result<bool, Error> {
+    match name {
+        "nvnDeviceGetTextureHandle" => {
+            if cpu.x[1] >= 1 << 20 || cpu.x[2] >= 1 << 12 {
+                return Err(Error::Argument);
+            }
+            cpu.x[0] = cpu.x[1] | cpu.x[2] << 20;
+        }
+        "nvnDeviceGetImageHandle" | "nvnDeviceGetTexelFetchHandle" => {
+            if cpu.x[1] >= 1 << 20 {
+                return Err(Error::Argument);
+            }
+            cpu.x[0] = cpu.x[1];
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn counter_ns(ticks: u64, frequency: u64) -> u64 {
+    u64::try_from(u128::from(ticks) * 1_000_000_000 / u128::from(frequency)).unwrap_or(u64::MAX)
+}
+
+fn clock_poisoned() -> Error {
+    Error::Unsupported("NVN guest counter clock lock poisoned".into())
+}
 
 /// Direct CPU-value operands, shared by host admission and the lock-free
 /// dispatch class. These are ABI spans, not pointer guesses from registers.
 pub fn cpu_operand_ranges(name: &str, cpu: &cpu::Cpu) -> Vec<(u64, u64)> {
+    if let Some((offset, size)) = super::virtual_pool::cpu_operand(name) {
+        // Overflow is rejected by the shared implementation before any access.
+        return cpu.x[0]
+            .checked_add(offset)
+            .map_or_else(Vec::new, |address| vec![(address, size)]);
+    }
     match cpu_value_operand(name) {
         Some((register, size)) => vec![(cpu.x[register], size)],
         None if name == "nvnDeviceGetTimestampInNanoseconds" => vec![(cpu.x[1], 16)],
@@ -44,15 +179,18 @@ fn cpu_value_operand(name: &str) -> Option<(usize, u64)> {
 
 /// Execute only CPU-local metadata operations. `false` leaves every other API
 /// with its normal resource, recording, ordering and callback owner.
-pub fn invoke_cpu(
+fn invoke_cpu(
     memory: &Mutex<::memory::AddressSpace>,
     name: &str,
     cpu: &mut cpu::Cpu,
 ) -> Result<bool, Error> {
+    let memory = CpuMemory(memory);
+    if super::virtual_pool::invoke_cpu(&memory, name, cpu)? {
+        return Ok(true);
+    }
     if cpu_value_operand(name).is_none() {
         return Ok(false);
     }
-    let memory = CpuMemory(memory);
     if name.starts_with("nvnTextureViewSet") {
         super::texture_view::set_view(&memory, name, cpu)?;
     } else if name == "nvnDeviceGetInteger" {

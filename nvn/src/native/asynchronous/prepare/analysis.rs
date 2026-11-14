@@ -18,6 +18,10 @@ pub struct PreparationAnalyzed {
 
 impl PreparationAnalysis {
     pub fn execute(self) -> PreparationAnalyzed {
+        let _trace = platform::frame_trace::Span::begin(
+            "packet_analysis",
+            format_args!("preparation={} queue={}", self.id, self.preparation.queue),
+        );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             for source in self.sources {
                 // Preserve decode failures for the ordinary root/compiler path.

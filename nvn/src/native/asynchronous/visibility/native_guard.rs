@@ -84,13 +84,12 @@ impl Runtime {
             Some(access) => access,
             None => self.reserve_cpu_access(&[(page, ::memory::PAGE_SIZE)])?,
         };
-        if !self.replay_in_flight()
-            && self.cpu_access_ready(&access)?
-            && !self
-                .renderer
-                .as_ref()
-                .ok_or(Error::Argument)?
-                .native_page_dirty(page, ::memory::PAGE_SIZE)?
+        // The reservation excludes later overlapping producers. A page whose
+        // original writers have published needs no renderer loan just to prove
+        // it is clean while unrelated commands continue recording.
+        if self.cpu_access_ready(&access)?
+            && !self.cpu_access_has_resident_textures(&access)?
+            && !self.cpu_access_has_buffer_owners(&access)?
             && self.request_cpu_visibility(&access)?.is_some()
         {
             self.clear_cpu_visibility_request(&access)?;

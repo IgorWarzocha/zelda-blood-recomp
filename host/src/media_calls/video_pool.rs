@@ -3,8 +3,7 @@
 use audio::codec::NOT_READY;
 
 use super::video::{arg, fault, read, run, state, write};
-use super::video_audit::Phase;
-use crate::fault::BootFault;
+use super::video_output::Output;
 
 pub(super) extern "C" fn initialize(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
@@ -71,48 +70,53 @@ pub(super) extern "C" fn calculate(cpu: *mut cpu::Cpu) {
 
 pub(super) extern "C" fn properties(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
-        state(|state| {
+        let properties = state(|state| {
             let decoder = state.decoders.get(cpu.x[6]).map_err(fault)?;
             let slot = decoder
                 .slots
                 .get(cpu.x[7] as u32 as usize)
                 .ok_or_else(|| fault("codec: output index out of range"))?;
-            if slot.nv12.is_empty() {
-                return Ok(u64::from(NOT_READY));
+            Ok((!slot.nv12.is_empty()).then_some((
+                slot.width,
+                slot.height,
+                slot.pts_ns,
+                slot.end_of_stream,
+            )))
+        })?;
+        let Some((width, height, pts, end)) = properties else {
+            return Ok(u64::from(NOT_READY));
+        };
+        // Only scalar metadata is needed. Guest visibility waits must not
+        // retain the registry lock or depend on the live decoder afterwards.
+        for index in 0..4 {
+            if cpu.x[index] != 0 {
+                write(
+                    cpu.x[index],
+                    &if index & 1 == 0 { width } else { height }.to_le_bytes(),
+                )?;
             }
-            for index in 0..4 {
-                if cpu.x[index] != 0 {
-                    write(
-                        cpu.x[index],
-                        &if index & 1 == 0 {
-                            slot.width
-                        } else {
-                            slot.height
-                        }
-                        .to_le_bytes(),
-                    )?;
-                }
-            }
-            if cpu.x[4] != 0 {
-                write(cpu.x[4], &slot.pts_ns.to_le_bytes())?;
-            }
-            if cpu.x[5] != 0 {
-                write(cpu.x[5], &[u8::from(slot.end_of_stream)])?;
-            }
-            Ok(0)
-        })
+        }
+        if cpu.x[4] != 0 {
+            write(cpu.x[4], &pts.to_le_bytes())?;
+        }
+        if cpu.x[5] != 0 {
+            write(cpu.x[5], &[u8::from(end)])?;
+        }
+        Ok(0)
     });
 }
 
 pub(super) extern "C" fn read_nv12(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
+        let _trace =
+            platform::frame_trace::Span::begin("video_nv12", format_args!("pool={}", cpu.x[0]));
         let a: Vec<u64> = (0..12)
             .map(|index| arg(cpu, index))
             .collect::<Result<_, _>>()?;
         if a[1] != 0 {
             return Err(fault("codec: multiple images per decoder pool unsupported"));
         }
-        state(|state| {
+        let output = state(|state| {
             let slot = state
                 .decoders
                 .decoders
@@ -125,141 +129,29 @@ pub(super) extern "C" fn read_nv12(cpu: *mut cpu::Cpu) {
                         .enumerate()
                         .map(move |(index, slot)| (decoder.key, index, slot))
                 })
-                // Reservation state governs the next completion fence, not
-                // the lifetime of an already published picture. Release and
-                // pool finalization must not make those real pixels vanish.
-                .find(|(_, _, slot)| slot.pool == a[0] && !slot.nv12.is_empty());
+                // Reservation state governs the next fence, not the lifetime
+                // of an already published picture retained by this read.
+                .find(|(_, _, slot)| slot.pool == a[0] && !slot.nv12.is_empty())
+                .map(|(decoder, index, slot)| (decoder, index, slot.clone()));
             let Some((decoder, index, slot)) = slot else {
-                return Ok(u64::from(NOT_READY));
+                return Ok(None);
             };
-            let width = slot.width as usize;
-            let height = slot.height as usize;
-            let x = (a[2] as u16 as usize).min(width);
-            let y = (a[3] as u16 as usize).min(height);
-            let cols = (a[4] as u16 as usize).min(width - x);
-            let rows = (a[5] as u16 as usize).min(height - y);
-            let timing = state
-                .audit
-                .as_mut()
-                .and_then(|audit| audit.begin(Phase::CopyNv12, decoder));
-            let mut luma = (0usize, 0usize);
-            let mut chroma = (0usize, 0usize);
-            let copied = (|| {
-                luma = copy_rows(
-                    &slot.nv12,
-                    y * width + x,
-                    width,
-                    cols,
-                    rows,
-                    a[6],
-                    a[7],
-                    a[8],
-                )?;
-                let chroma_stride = 2 * width.div_ceil(2);
-                chroma = copy_rows(
-                    &slot.nv12,
-                    width * height + (y / 2) * chroma_stride + 2 * (x / 2),
-                    chroma_stride,
-                    2 * cols.div_ceil(2),
-                    rows.div_ceil(2),
-                    a[9],
-                    a[10],
-                    a[11],
-                )?;
-                Ok(())
-            })();
-            // Stop before private-file formatting/IO and the full-frame histogram scan.
-            let elapsed = timing.map(|started| started.elapsed());
-            if let (Some(audit), Some(elapsed)) = (&mut state.audit, elapsed) {
-                audit.copied(elapsed, decoder, index, slot, &a, &copied)?;
-            }
-            copied?;
-            let delivered_cols = luma.0.min((chroma.0 / 2 * 2).saturating_sub(x % 2));
-            let delivered_rows = luma.1.min((chroma.1 * 2).saturating_sub(y % 2));
-            let mut nonblank = false;
-            if delivered_cols > 0 && delivered_rows > 0 {
-                player::movie_picture(decoder, u64::from(slot.sequence), slot.pts_ns);
-                let capture_pending = state
-                    .audit
-                    .as_ref()
-                    .is_some_and(|audit| audit.wants_frame());
-                nonblank = state.pictures.delivered(
-                    decoder,
-                    slot,
-                    super::video_progress::Region {
-                        x,
-                        y,
-                        cols: delivered_cols,
-                        rows: delivered_rows,
-                    },
-                    [a[6], a[9]],
-                    capture_pending,
-                )?;
-            }
-            if let Some(audit) = &mut state.audit {
-                audit.observe(decoder, slot, &a, nonblank)?;
-            }
-            Ok(0)
-        })
+            // Resetting a decoder drops only the registry's progress owner.
+            // In-flight copies keep the exact old picture and incarnation.
+            let pictures = state.pictures.entry(decoder).or_default().clone();
+            Ok(Some(Output {
+                decoder,
+                index,
+                slot,
+                pictures,
+                audit: state.audit.clone(),
+            }))
+        })?;
+        match output {
+            Some(output) => output.copy(&a),
+            None => Ok(u64::from(NOT_READY)),
+        }
     });
-}
-
-fn copy_rows(
-    source: &[u8],
-    offset: usize,
-    stride: usize,
-    cols: usize,
-    rows: usize,
-    destination: u64,
-    pitch: u64,
-    size: u64,
-) -> Result<(usize, usize), BootFault> {
-    if destination == 0 {
-        return Ok((0, 0));
-    }
-    let count = (cols as u64).min(pitch) as usize;
-    if rows == 0 || count == 0 {
-        return Ok((0, 0));
-    }
-    if stride == count && pitch == count as u64 {
-        // Whole packed rows are one actual guest write, not thousands of
-        // address-space lock/store calls. Do not include padding or a partial
-        // row beyond the supplied plane size; strided crops keep the row path.
-        let complete_rows = (rows as u64).min(size / count as u64) as usize;
-        if complete_rows == 0 {
-            return Ok((0, 0));
-        }
-        let length = complete_rows
-            .checked_mul(count)
-            .ok_or_else(|| fault("codec plane copy size wraps"))?;
-        let end = offset
-            .checked_add(length)
-            .ok_or_else(|| fault("codec plane source range wraps"))?;
-        let bytes = source
-            .get(offset..end)
-            .ok_or_else(|| fault("codec: decoded NV12 plane is truncated"))?;
-        write(destination, bytes)?;
-        return Ok((count, complete_rows));
-    }
-    let mut copied_rows = 0;
-    for row in 0..rows {
-        let at = (row as u64)
-            .checked_mul(pitch)
-            .ok_or_else(|| fault("codec plane offset wraps"))?;
-        if at.checked_add(count as u64).is_none_or(|end| end > size) {
-            break;
-        }
-        let address = destination
-            .checked_add(at)
-            .ok_or_else(|| fault("codec plane address wraps"))?;
-        let src = offset + row * stride;
-        let bytes = source
-            .get(src..src + count)
-            .ok_or_else(|| fault("codec: decoded NV12 plane is truncated"))?;
-        write(address, bytes)?;
-        copied_rows += 1;
-    }
-    Ok((count, copied_rows))
 }
 
 pub(super) extern "C" fn native_image(cpu: *mut cpu::Cpu) {

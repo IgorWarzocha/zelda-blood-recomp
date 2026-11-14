@@ -4,6 +4,9 @@ use crate::record::{AttachedTexture, DescriptorPoolRef, TextureSerial};
 
 impl Runtime {
     pub(super) fn descriptor(&mut self, name: &str, cpu: &mut cpu::Cpu) -> Result<Outcome, Error> {
+        if super::cpu_calls::invoke_handle(name, cpu)? {
+            return Ok(Outcome::Done);
+        }
         let x = cpu.x;
         match name {
             "nvnTexturePoolInitialize" | "nvnSamplerPoolInitialize" => {
@@ -69,18 +72,6 @@ impl Runtime {
                     sampler[4..48].try_into().unwrap()
                 };
                 self.register_descriptor(x[0], pool, index, Value::Sampler(parameters))?;
-            }
-            "nvnDeviceGetTextureHandle" => {
-                if x[1] >= 1 << 20 || x[2] >= 1 << 12 {
-                    return Err(Error::Argument);
-                }
-                cpu.x[0] = x[1] | x[2] << 20;
-            }
-            "nvnDeviceGetImageHandle" | "nvnDeviceGetTexelFetchHandle" => {
-                if x[1] >= 1 << 20 {
-                    return Err(Error::Argument);
-                }
-                cpu.x[0] = x[1];
             }
             _ => return Err(Error::Unsupported(name.into())),
         }

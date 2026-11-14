@@ -97,31 +97,3 @@ impl Runtime {
         Ok(())
     }
 }
-
-impl Executor {
-    pub(in crate::native) fn native_page_dirty(
-        &self,
-        address: u64,
-        size: u64,
-    ) -> Result<bool, Error> {
-        for pool in self.pools.values() {
-            if let Some(base) = pool.shadow.span.cpu_address {
-                for range in pool.shadow.dirty_ranges()? {
-                    if base + (range.start as u64) < address + size
-                        && address < base + range.end as u64
-                    {
-                        return Ok(true);
-                    }
-                }
-            }
-        }
-        Ok(self.texture_residents.iter().any(|serial| {
-            self.textures[serial].resident.as_ref().is_some_and(|r| {
-                !r.dirty.is_empty()
-                    && r.backing.cpu_address.is_some_and(|base| {
-                        base < address + size && address < base + r.backing.size
-                    })
-            })
-        }))
-    }
-}

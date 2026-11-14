@@ -15,6 +15,15 @@ impl Runtime {
         queue: u64,
         present: &mut Presentation,
     ) -> Result<Option<super::super::ReplayProgress>, Error> {
+        let _trace = platform::frame_trace::Span::begin(
+            "present_source",
+            format_args!(
+                "queue={queue} window={} source={} retained={}",
+                present.window,
+                present.texture.serial.value(),
+                present.retained.is_some()
+            ),
+        );
         if let Some(retained) = present.retained {
             // Physical completion alone is insufficient. The scheduler admits
             // this source only after every captured shader verdict validates.

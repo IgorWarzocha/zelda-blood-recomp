@@ -55,6 +55,23 @@ impl crate::Kernel {
         if self.thread(id)?.phase != Phase::Blocked {
             return Ok(());
         }
+        self.remove_address_waiter(id)?;
+        if platform::frame_trace::active() {
+            let thread = self.thread(id)?;
+            platform::frame_trace::event(
+                "guest_wait_wake",
+                format_args!(
+                    "guest={} actor={:?} kind={:?} address={} key={} seq={} result={result} kernel_ns={}",
+                    id.raw(),
+                    self.acting.map(ThreadId::raw),
+                    thread.wait.kind,
+                    thread.wait.address,
+                    thread.wait.key,
+                    thread.wait.seq,
+                    self.now_ns
+                ),
+            );
+        }
         self.timers.cancel(id);
         self.native_wake(id);
         let waker = self
@@ -102,6 +119,23 @@ impl crate::Kernel {
             thread.after = After::None;
         }
         self.timers.arm(id, crate::timers::Kind::Wait, deadline);
+        if kind == WaitKind::Address {
+            let address = self.thread(id)?.wait.address;
+            self.address_waiters.insert(address, id);
+        }
+        if platform::frame_trace::active() {
+            let thread = self.thread(id)?;
+            platform::frame_trace::event(
+                "guest_wait_admit",
+                format_args!(
+                    "guest={} kind={kind:?} address={} key={} seq={seq} deadline={deadline:?} kernel_ns={}",
+                    id.raw(),
+                    thread.wait.address,
+                    thread.wait.key,
+                    self.now_ns
+                ),
+            );
+        }
         if kind == WaitKind::Lock {
             // The blocked lock waiter now donates priority. Core release ran
             // before publication, so refresh requests against the new owner
@@ -133,6 +167,21 @@ impl crate::Kernel {
 
     fn timeout_wait(&mut self, id: ThreadId) -> Result<(), KernelError> {
         let code = KernelResult::Timeout.code();
+        self.remove_address_waiter(id)?;
+        if platform::frame_trace::active() {
+            let thread = self.thread(id)?;
+            platform::frame_trace::event(
+                "guest_wait_timeout",
+                format_args!(
+                    "guest={} kind={:?} address={} seq={} kernel_ns={}",
+                    id.raw(),
+                    thread.wait.kind,
+                    thread.wait.address,
+                    thread.wait.seq,
+                    self.now_ns
+                ),
+            );
+        }
         {
             let thread = self.thread_mut(id)?;
             thread.wait.kind = WaitKind::None;
@@ -140,6 +189,16 @@ impl crate::Kernel {
             thread.deadline = None;
         }
         self.park_result(id, code)
+    }
+
+    pub(crate) fn remove_address_waiter(&mut self, id: ThreadId) -> Result<(), KernelError> {
+        let thread = self.thread(id)?;
+        let address = (thread.phase == Phase::Blocked && thread.wait.kind == WaitKind::Address)
+            .then_some(thread.wait.address);
+        if let Some(address) = address {
+            self.address_waiters.remove(address, id);
+        }
+        Ok(())
     }
 }
 

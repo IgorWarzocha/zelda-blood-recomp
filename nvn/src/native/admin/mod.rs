@@ -1,16 +1,12 @@
 //! Host diagnostics and coherent-storage API calls, not rendering substitutes.
 mod mapped;
 
-use super::{Error, Outcome, Runtime, memory::u64_at};
+use super::{Error, Outcome, Runtime};
 
 impl Runtime {
     /// Use the exact counter used by the guest's system-tick callbacks.
     pub fn set_counter_clock(&mut self, counter: fn() -> u64, frequency: u64) -> Result<(), Error> {
-        if frequency == 0 {
-            return Err(Error::Argument);
-        }
-        self.counter_clock = Some((counter, frequency));
-        Ok(())
+        self.cpu_api.set_clock(counter, frequency)
     }
 
     pub(super) fn admin(
@@ -26,17 +22,7 @@ impl Runtime {
             "nvnDeviceGetSeparateTextureHandle" => cpu.x[0] = (x[1] as i32 as i64) as u64,
             "nvnDeviceGetSeparateSamplerHandle" => cpu.x[0] = ((x[1] as i32 as i64) as u64) << 20,
             "nvnDeviceGetCurrentTimestampInNanoseconds" | "nvnDeviceGetTimestampInNanoseconds" => {
-                let (counter, frequency) = self.counter_clock.ok_or_else(|| {
-                    Error::Unsupported("NVN guest counter clock is not installed".into())
-                })?;
-                let ticks = if name == "nvnDeviceGetCurrentTimestampInNanoseconds" {
-                    counter()
-                } else {
-                    // NVNcounterData is { u64 counter, u64 timestamp }.
-                    u64_at(&self.read(x[1], 16)?, 8)
-                };
-                cpu.x[0] = u64::try_from(u128::from(ticks) * 1_000_000_000 / u128::from(frequency))
-                    .unwrap_or(u64::MAX);
+                self.cpu_api.invoke(name, cpu)?;
             }
             // Registration failure requests the ordinary, already-backed clear
             // path. It must not claim a fast-clear index was allocated.

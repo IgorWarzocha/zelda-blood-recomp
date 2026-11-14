@@ -96,6 +96,38 @@ impl ReadGeneration {
         Ok(())
     }
 
+    /// Retained pages are immutable and own their bytes. Snapshot their owners
+    /// under this capture's lock, then copy without the global history lock.
+    pub(in crate::host) fn read_saved(&self, addr: u64, out: &mut [u8]) -> io::Result<bool> {
+        let end = addr
+            .checked_add(out.len() as u64)
+            .ok_or_else(|| io::Error::other("generation read overflow"))?;
+        let pages = {
+            let saved = self
+                .saved
+                .lock()
+                .map_err(|_| io::Error::other("CPU generation poisoned"))?;
+            let mut pages = Vec::new();
+            for page in ((addr & !(PAGE_SIZE - 1))..end).step_by(PAGE_SIZE as usize) {
+                let Some(bytes) = saved.get(&page) else {
+                    return Ok(false);
+                };
+                pages.push(bytes.clone());
+            }
+            pages
+        };
+        let mut offset = (addr & (PAGE_SIZE - 1)) as usize;
+        let mut rest = out;
+        for bytes in pages {
+            let count = rest.len().min(PAGE_SIZE as usize - offset);
+            let (part, tail) = rest.split_at_mut(count);
+            part.copy_from_slice(&bytes[offset..offset + count]);
+            rest = tail;
+            offset = 0;
+        }
+        Ok(true)
+    }
+
     /// The caller holds the history lock through all canonical reads. Retained
     /// pages and still-protected original pages belong to this one generation.
     pub(in crate::host) fn read_into(&self, addr: u64, out: &mut [u8]) -> io::Result<bool> {
@@ -223,14 +255,14 @@ impl HostMap {
         Ok(generation)
     }
 
-    pub(crate) fn read_generation(
+    pub(crate) fn generation_read_valid(
         &self,
         generation: &ReadGeneration,
         addr: u64,
         size: u64,
-    ) -> Result<Option<Arc<Vec<u8>>>, Fail> {
+    ) -> bool {
         let Some(end) = addr.checked_add(size).filter(|_| size != 0) else {
-            return Ok(None);
+            return false;
         };
         // Exact byte coverage is independent of page-rounded COW preservation.
         let mut at = addr;
@@ -240,7 +272,7 @@ impl HostMap {
                 .iter()
                 .find(|mapping| mapping.ranges.iter().any(|&(lo, hi)| lo <= at && at < hi))
             else {
-                return Ok(None);
+                return false;
             };
             let hi = mapping
                 .ranges
@@ -250,22 +282,16 @@ impl HostMap {
                 .1
                 .min(end);
             let Some((index, _)) = self.locate(at) else {
-                return Ok(None);
+                return false;
             };
             if !Arc::ptr_eq(&self.maps[index].identity, &mapping.identity)
                 || self.maps[index].watch_failed
             {
-                return Ok(None);
+                return false;
             }
             at = hi;
         }
-        let guard = self.cpu_guard().ok_or(Fail { addr, size })?;
-        guard
-            .read_generation(generation, addr, size)
-            .map_err(|error| {
-                eprintln!("memory: CPU read generation access failed: {error}");
-                Fail { addr, size }
-            })
+        true
     }
 
     /// Save outstanding CPU generations before host, canonical or device

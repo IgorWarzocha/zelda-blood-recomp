@@ -157,6 +157,26 @@ impl Runtime {
             .checked_add(1)
             .ok_or(Error::Argument)?;
         packet.ticket = ticket;
+        let queue_previous = self.asynchronous.last.get(&queue).copied().unwrap_or(0);
+        match &kind {
+            Kind::Commands {
+                sequence, waits, ..
+            } => platform::frame_trace::event(
+                "job_enqueue",
+                format_args!(
+                    "queue={queue} ticket={ticket} queue_previous={queue_previous} sequence={sequence} waits={waits:?} packet_bytes={}",
+                    packet.len()
+                ),
+            ),
+            Kind::Present(present) => platform::frame_trace::event(
+                "present_enqueue",
+                format_args!(
+                    "queue={queue} ticket={ticket} queue_previous={queue_previous} window={} source={}",
+                    present.window,
+                    present.texture.serial.value()
+                ),
+            ),
+        }
         if ticket <= 8 || ticket % 128 == 0 {
             if let Kind::Commands { commands, .. } = &kind {
                 let (blocks, bodies, capture, patched) = commands.stats();

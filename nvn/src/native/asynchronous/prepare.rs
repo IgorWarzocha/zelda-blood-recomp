@@ -90,6 +90,10 @@ impl Runtime {
         } else {
             Vec::new()
         };
+        platform::frame_trace::event(
+            "preparation_requested",
+            format_args!("preparation={id} queue={queue} waits={waits:?} cpu_waits={cpu_waits:?}"),
+        );
         self.asynchronous.preparing.insert(
             id,
             Preparation {

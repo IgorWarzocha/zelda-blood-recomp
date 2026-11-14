@@ -47,6 +47,19 @@ pub(crate) fn execute(cpu: *mut cpu::Cpu, pc: u64, imm: u32) -> Result<(), BootF
     }
     workers.checkpoint(cpu)?;
     crate::quiet_yield::commit(thread);
+    if platform::frame_trace::active()
+        && matches!(imm, 0x0b | 0x11 | 0x18..=0x1d | 0x34 | 0x35 | 0x43 | 0x44)
+    {
+        platform::frame_trace::event(
+            "guest_svc_continue",
+            format_args!(
+                "guest={} svc={imm} pc={pc} lr={lr} x0={} cpu_ns={:?}",
+                thread.raw(),
+                regs.x[0],
+                platform::frame_trace::thread_cpu_ns()
+            ),
+        );
+    }
     Ok(())
 }
 

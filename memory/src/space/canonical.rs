@@ -2,6 +2,18 @@
 use crate::{CpuGuard, Error, GuestAddr};
 
 impl super::AddressSpace {
+    /// Internal atomic observation after the caller's exact semantic producer
+    /// and publication checks. Shares native hardware atomicity, but neither
+    /// admits guest CPU access nor releases guarded pages or proves completion.
+    pub fn canonical_atomic_load_u32(&self, address: GuestAddr) -> Result<u32, Error> {
+        self.host
+            .canonical_atomic_load_u32(address.get())
+            .map_err(|_| Error::Unreadable {
+                addr: address.get(),
+                size: 4,
+            })
+    }
+
     pub fn cpu_guard(&self) -> Option<CpuGuard> {
         self.host.cpu_guard()
     }

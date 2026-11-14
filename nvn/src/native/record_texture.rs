@@ -88,26 +88,6 @@ impl Runtime {
                     Body::SetSampPool(record)
                 }))
             }
-            "nvnCommandBufferBindTexture"
-            | "nvnCommandBufferBindImage"
-            | "nvnCommandBufferBindSeparateTexture"
-            | "nvnCommandBufferBindSeparateSampler" => {
-                let mut handles = [0; 32];
-                handles[0] = x[3];
-                let record = BindHandles {
-                    stage: x[1] as i32,
-                    first: x[2] as i32,
-                    count: 1,
-                    handles: Operand::Immediate(handles),
-                };
-                Ok(Some(if name.ends_with("Image") {
-                    Body::BindImg(record)
-                } else if name.ends_with("Sampler") {
-                    Body::BindSamp(record)
-                } else {
-                    Body::BindTex(record)
-                }))
-            }
             "nvnCommandBufferBindTextures"
             | "nvnCommandBufferBindImages"
             | "nvnCommandBufferBindSeparateTextures"

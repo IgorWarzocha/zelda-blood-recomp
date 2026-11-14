@@ -1,5 +1,8 @@
 //! Recording slices bound host work without waiting for physical completion.
 use super::{Body, Error, Executor};
+use std::time::{Duration, Instant};
+
+const RECORDING_SLICE: Duration = Duration::from_millis(2);
 
 impl Executor {
     pub(super) fn recording_slice_reached(&mut self, commands: usize) -> bool {
@@ -35,6 +38,7 @@ pub(super) struct Workload {
     draw_limit: u64,
     draws: u64,
     submitted: Option<vk::Submitted>,
+    recording_started: Option<Instant>,
     yields: u64,
 }
 
@@ -57,13 +61,14 @@ impl Workload {
             Err(error) => return Err(Error::Unsupported(error.to_string())),
         };
         eprintln!(
-            "nvn: queue-only recording budget operations={limit} guest_draws_dispatches={draw_limit} (0=disabled), host slice=2048 commands/mesh launches, readback limit=32 MiB; checks after guest commands and individual mesh launches, no completion wait"
+            "nvn: queue-only recording budget operations={limit} guest_draws_dispatches={draw_limit} (0=disabled), useful-work host slice=2ms/2048 commands/mesh launches, readback limit=32 MiB; checks after guest commands and individual mesh launches, no completion wait"
         );
         Ok(Self {
             limit,
             draw_limit,
             draws: 0,
             submitted: None,
+            recording_started: None,
             yields: 0,
         })
     }
@@ -74,21 +79,36 @@ impl Workload {
         if self.submitted != submitted {
             self.submitted = submitted;
             self.draws = 0;
+            self.recording_started = None;
         }
     }
 
     pub(super) fn reached(&mut self, recorded: Option<vk::Recorded>) -> bool {
         let operations = recorded.map_or(0, |recorded| recorded.operations());
+        if operations != 0 {
+            self.recording_started.get_or_insert_with(Instant::now);
+        }
+        // Keep the GPU fed while later commands are prepared on the CPU. This
+        // clock spans sealed jobs until real enqueue, not physical completion;
+        // only a completed guest command/mesh launch may cut its owned inputs.
+        let recording_time = self.recording_started.map(|started| started.elapsed());
+        let feed_due = recording_time.is_some_and(|elapsed| elapsed >= RECORDING_SLICE);
         if (self.limit == 0 || operations < self.limit)
             && (self.draw_limit == 0 || self.draws < self.draw_limit)
+            && !feed_due
         {
             return false;
         }
         self.yields += 1;
         if self.yields.is_power_of_two() {
             eprintln!(
-                "nvn: recording workload yield count={} actual_operations={} budget={} guest_draws_dispatches={} guest_budget={} body={recorded:x?}; seal/submit only, no physical or canonical completion inferred",
-                self.yields, operations, self.limit, self.draws, self.draw_limit
+                "nvn: recording workload yield count={} actual_operations={} budget={} guest_draws_dispatches={} guest_budget={} host_recording_us={:?} feed_due={feed_due} body={recorded:x?}; seal/submit only, no physical or canonical completion inferred",
+                self.yields,
+                operations,
+                self.limit,
+                self.draws,
+                self.draw_limit,
+                recording_time.map(|elapsed| elapsed.as_micros())
             );
         }
         true

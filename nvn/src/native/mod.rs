@@ -5,12 +5,14 @@
 mod admin;
 mod asynchronous;
 mod command_mode;
+mod command_store;
 mod commands;
 mod cpu_calls;
 mod descriptor;
 mod descriptor_slot;
 mod device;
 mod events;
+mod fast_map;
 mod frame_dump;
 mod lifetime;
 mod memory;
@@ -31,6 +33,7 @@ mod record_counter;
 mod record_event;
 mod record_float;
 mod record_hints;
+mod record_immediate;
 mod record_multi;
 mod record_state;
 mod record_stream;
@@ -51,7 +54,7 @@ mod texture_region;
 mod texture_view;
 mod virtual_pool;
 mod window;
-pub use cpu_calls::{cpu_operand_ranges, invoke_cpu};
+pub use cpu_calls::{CpuApi, cpu_operand_ranges};
 pub use present::{AfterPresent, BeforePresent, PresentOverlay, PresentTimings};
 pub use replay::phase_profile::first_displayed_present_time;
 pub use replay::{CapturedPreparation, ReplayProgress, prepare_captured_pipelines};
@@ -62,7 +65,7 @@ pub use replay::{
 pub mod astc;
 pub mod texture_layout;
 
-use crate::{CommandBuffer, Recordings};
+use crate::Recordings;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
@@ -163,7 +166,7 @@ pub enum Outcome {
 
 pub struct Runtime {
     memory: Arc<Mutex<::memory::AddressSpace>>,
-    commands: HashMap<u64, CommandBuffer>,
+    commands: command_store::CommandStore,
     recordings: Recordings,
     objects: HashMap<u64, objects::Object>,
     programs: replay_catalog::Catalog<u64, program::Program>,
@@ -179,7 +182,7 @@ pub struct Runtime {
     replay_frontier: u64,
     live_textures: HashMap<u64, crate::texture_lifetime::Leases>,
     texture_owners: crate::texture_lifetime::Owners,
-    counter_clock: Option<(fn() -> u64, u64)>,
+    cpu_api: CpuApi,
     virtual_pools: Arc<std::sync::RwLock<virtual_pool::Pools>>,
     asynchronous: asynchronous::Scheduler,
     frame_dump: Option<frame_dump::FrameDump>,
@@ -192,10 +195,12 @@ impl Runtime {
     pub fn new(memory: Arc<Mutex<::memory::AddressSpace>>) -> Self {
         let recordings = Recordings::new();
         let texture_owners = recordings.texture_owners.clone();
+        let commands = command_store::CommandStore::default();
         Self {
             texture_owners,
+            cpu_api: CpuApi::new(memory.clone(), commands.clone()),
             memory,
-            commands: HashMap::new(),
+            commands,
             recordings,
             objects: HashMap::new(),
             programs: Default::default(),
@@ -210,7 +215,6 @@ impl Runtime {
             replayed_submissions: BTreeSet::new(),
             replay_frontier: 0,
             live_textures: HashMap::new(),
-            counter_clock: None,
             virtual_pools: Default::default(),
             asynchronous: Default::default(),
             frame_dump: None,
@@ -224,6 +228,10 @@ impl Runtime {
         PROCEDURES
     }
 
+    pub fn cpu_api(&self) -> CpuApi {
+        self.cpu_api.clone()
+    }
+
     pub fn set_window_extent(&mut self, width: u32, height: u32) -> Result<(), Error> {
         if width == 0 || height == 0 {
             return Err(Error::Argument);
@@ -233,6 +241,11 @@ impl Runtime {
     }
 
     pub fn invoke(&mut self, name: &str, cpu: &mut cpu::Cpu) -> Result<Outcome, Error> {
+        if self.preparation_blocks_call(name) {
+            return Err(Error::Unsupported(format!(
+                "{name} requires input capture admission"
+            )));
+        }
         if self.frontend_replay_barrier(name, cpu)?.is_some() {
             return Err(Error::Unsupported(format!(
                 "{name} requires renderer epoch admission"
@@ -340,13 +353,11 @@ impl Runtime {
         match resume {
             Resume::Done => Ok(Outcome::Done),
             Resume::EndRecording(address) => {
-                let command = self
-                    .commands
-                    .get_mut(&address)
-                    .ok_or(Error::Object(address))?;
+                let mut command = self.commands.get_mut(&address)?;
                 let handle = command
                     .end_recording(&self.recordings, |_, _| {})
                     .map_err(Error::Recording)?;
+                drop(command);
                 self.write(
                     address.checked_add(4).ok_or(Error::Argument)?,
                     &0u32.to_le_bytes(),

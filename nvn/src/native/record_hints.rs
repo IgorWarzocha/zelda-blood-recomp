@@ -24,7 +24,7 @@ impl Runtime {
             "nvnCommandBufferSetDepthBounds" if x[1]&255==0=>{},
             _=>return Ok(false),
         }
-        let command = self.commands.get(&x[0]).ok_or(Error::Object(x[0]))?;
+        let command = self.commands.get(&x[0])?;
         if !command.is_recording() {
             return Err(Error::Recording(crate::RecordError::NotRecording));
         }

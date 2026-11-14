@@ -1,5 +1,5 @@
-//! Logical body receipts share one real queue token, never synthetic acceptance.
-use super::{Release, Slot};
+//! Logical bodies keep their own physical signals within one queue submission.
+use super::{Release, Slot, Submitted};
 use crate::Error;
 use crate::gpu::game::{GameRenderer, Recorded, SubmittedBatch, recording::RecordingBatch};
 use ash::vk::{self, Handle};
@@ -50,39 +50,73 @@ impl GameRenderer {
         }
         // Each frozen publication belongs immediately before its own body.
         // Moving all prologues to the front would overwrite earlier job inputs.
-        let commands: Vec<_> = self
+        let batches: Vec<_> = self
             .submissions
             .sealed
             .iter()
-            .flat_map(|sealed| sealed.prologue.into_iter().chain([sealed.batch.command]))
+            .map(|sealed| crate::gpu::fence::Batch {
+                commands: sealed
+                    .prologue
+                    .into_iter()
+                    .chain([sealed.batch.command])
+                    .collect(),
+                value: self.timeline.value(0),
+            })
             .collect();
-        let value = self.timeline.value(0);
+        let first_value = batches.first().ok_or(Error::Phase)?.value;
+        let value = batches.last().ok_or(Error::Phase)?.value;
+        let command_count: usize = batches.iter().map(|batch| batch.commands.len()).sum();
+        let trace = platform::frame_trace::Span::begin(
+            "native_enqueue",
+            format_args!(
+                "owner={} token={value} first_token={first_value} acquire={acquire:?} ready={ready:?} command_count={command_count}",
+                self.lifetime.owner,
+            ),
+        );
         let result = self.lifetime.sparse_wait().and_then(|sparse| {
+            platform::frame_trace::event(
+                "native_dependencies",
+                format_args!(
+                    "owner={} token={value} sparse={sparse:?} acquire={acquire:?}",
+                    self.lifetime.owner
+                ),
+            );
             self.timeline.enqueue(
                 &self.logical.device,
                 self.logical.queue,
-                &commands,
-                value,
+                &batches,
                 acquire,
                 ready,
                 sparse,
             )
         });
+        drop(trace);
+        platform::frame_trace::event(
+            "native_enqueue_result",
+            format_args!(
+                "owner={} token={value} result={result:?}",
+                self.lifetime.owner
+            ),
+        );
         if let Err(error) = result {
             let (accepted, completed) = self.submissions.progress_values();
             eprintln!(
                 "vk sealed submit failed: accepted={accepted} completed={completed} retained_bodies={} commands={}",
                 self.submissions.sealed.len(),
-                commands.len(),
+                command_count,
             );
             self.lifetime.faulted.store(true, Ordering::Release);
             return Err(error);
         }
-        let submitted = self.accept_submission(value);
+        let accepted = self.accept_submission(value);
         // Do not detach ANY resource owners until every callback succeeds.
         // An error after queue acceptance is sticky and retains the full prefix
         // for command-pool reset and idle teardown, without successful receipts.
-        for sealed in &self.submissions.sealed {
+        for (sealed, batch) in self.submissions.sealed.iter().zip(&batches) {
+            let submitted = Submitted {
+                value: batch.value,
+                ..accepted
+            };
             let result = SubmittedBatch {
                 submitted,
                 last: sealed.receipt.recorded,
@@ -91,7 +125,7 @@ impl GameRenderer {
             crate::gpu::buffer::address_ledger::submitted(
                 self.lifetime.owner,
                 sealed.batch.generation,
-                value,
+                batch.value,
             );
             for use_ in sealed.batch.publications.values() {
                 if let Err(error) = use_.source.submitted(result) {
@@ -100,7 +134,7 @@ impl GameRenderer {
                 }
             }
         }
-        let bodies = self.submissions.sealed.len();
+        let bodies = batches.len();
         if bodies > 1 {
             static GROUPS: AtomicU64 = AtomicU64::new(0);
             static BODIES: AtomicU64 = AtomicU64::new(0);
@@ -108,19 +142,34 @@ impl GameRenderer {
             let groups = GROUPS.fetch_add(1, Ordering::Relaxed) + 1;
             if groups.is_power_of_two() {
                 eprintln!(
-                    "vk.native_batch groups={groups} bodies={} last_bodies={bodies} last_commands={} physical_token={value}; acceptance only, completion remains fault-checked",
+                    "vk.native_batch groups={groups} bodies={} last_bodies={bodies} last_commands={command_count} physical_tokens={first_value}..={value}; acceptance only, completion remains fault-checked",
                     BODIES.load(Ordering::Relaxed),
-                    commands.len(),
                 );
             }
         }
-        while let Some(sealed) = self.submissions.sealed.pop_front() {
+        for native in batches {
+            let sealed = self.submissions.sealed.pop_front().ok_or_else(|| {
+                self.lifetime.faulted.store(true, Ordering::Release);
+                Error::Phase
+            })?;
+            let value = native.value;
+            let submitted = Submitted { value, ..accepted };
             let result = SubmittedBatch {
                 submitted,
                 last: sealed.receipt.recorded,
                 prologue: sealed.prologue.map(|command| command.as_raw()),
             };
             let batch = sealed.batch;
+            platform::frame_trace::event(
+                "native_accept",
+                format_args!(
+                    "owner={} token={value} generation={} body={} prologue={:?}",
+                    self.lifetime.owner,
+                    batch.generation,
+                    batch.command.as_raw(),
+                    sealed.prologue.map(|c| c.as_raw())
+                ),
+            );
             for &image in &batch.images {
                 self.submissions.image_uses.insert(image, submitted);
             }

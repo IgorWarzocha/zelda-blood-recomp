@@ -1,6 +1,20 @@
 use super::*;
 
 pub(super) fn invoke(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+    if name == "nvnDeviceGetTimestampInNanoseconds" {
+        // Only the returned scalar consumes this checked canonical copy. It
+        // neither admits guest PTEs nor weakens the ordinary operand path.
+        let address = cpu.x[1];
+        let value = active::with_rest(|rest| {
+            rest.cpu_graphics
+                .try_counter_timestamp(&rest.cpu_access_reservations, address)
+        })
+        .map_err(|detail| invocation_error(name, &cpu.x, detail))?;
+        if let Some(value) = value {
+            cpu.x[0] = value;
+            return Ok(());
+        }
+    }
     let ranges = nvn::native::cpu_operand_ranges(name, cpu);
     if ranges.is_empty() {
         return invoke_inner(name, cpu);
@@ -10,6 +24,20 @@ pub(super) fn invoke(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     // their reservation through callbacks and the complete SDK operation.
     let access = reserve_cpu_access(cpu, &ranges)?;
     access.run(|| invoke_inner(name, cpu)).map_err(fault)?
+}
+
+fn invocation_error(name: &str, registers: &[u64; 32], detail: nvn::native::Error) -> BootFault {
+    let args = registers[..8]
+        .iter()
+        .map(|value| format!("{value:#x}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    BootFault::Graphics {
+        detail: format!(
+            "{name}, lr={:#x}, args=[{args}]: {detail:#x?}",
+            registers[30]
+        ),
+    }
 }
 
 fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
@@ -25,26 +53,12 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
         })?;
     }
     let registers = cpu.x;
-    let call_error = |detail: nvn::native::Error| {
-        let args = registers[..8]
-            .iter()
-            .map(|value| format!("{value:#x}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        BootFault::Graphics {
-            detail: format!(
-                "{name}, lr={:#x}, args=[{args}]: {detail:#x?}",
-                registers[30]
-            ),
-        }
-    };
-    // These APIs touch only guest-owned value structs or fixed NVN ABI
-    // properties. Reuse their owning implementation without waiting for a
-    // renderer-wide lock held across physical GPU submissions/fences. They
-    // cannot create resources, record commands, publish completion or callback.
-    if active::with_rest(|rest| nvn::native::invoke_cpu(&rest.space, name, cpu))
-        .map_err(&call_error)?
-    {
+    let call_error = |detail: nvn::native::Error| invocation_error(name, &registers, detail);
+    // CPU value APIs retain their admitted operands. Register-only recording
+    // emits the same typed Body under Runtime's shared command-store lock,
+    // without frontend/capture admission. Neither class owns resource lifecycle,
+    // callbacks or completion; recording reads no guest pointers.
+    if active::with_rest(|rest| rest.cpu_graphics.invoke(name, cpu)).map_err(&call_error)? {
         return Ok(());
     }
     let mut outcome = frontend_state(cpu, name, &call_error, |state, cpu| {
@@ -90,7 +104,14 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
                 resume,
             } => {
                 crate::enter::call_guest(cpu, address, &args)?;
-                outcome = frontend_state(cpu, "", &call_error, |state, cpu| {
+                // Recorder callbacks retain the same capture-independent
+                // admission as the command-buffer operation they continue.
+                let continuation = if name.starts_with("nvnCommandBuffer") {
+                    name
+                } else {
+                    ""
+                };
+                outcome = frontend_state(cpu, continuation, &call_error, |state, cpu| {
                     state.runtime.resume(resume, cpu).map_err(&call_error)
                 })?;
             }
@@ -199,7 +220,7 @@ fn frontend_state<T>(
     let mut visibility_ticket = None;
     loop {
         let admission = state(cpu, |s, cpu| {
-            if s.runtime.preparation_in_flight() {
+            if s.runtime.preparation_blocks_call(name) {
                 return Ok(Admission::Capturing);
             }
             if let Some(ticket) = *visibility_ticket
@@ -233,7 +254,7 @@ fn frontend_state<T>(
         })?;
         match admission {
             Admission::Capturing => {
-                wait_until(cpu, |s| Ok(!s.runtime.preparation_in_flight()))?;
+                wait_until(cpu, |s| Ok(!s.runtime.preparation_blocks_call(name)))?;
             }
             Admission::Ticket(ticket, queue_only) => {
                 wait_until(cpu, |s| {

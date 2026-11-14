@@ -30,8 +30,8 @@ pub(super) struct State {
     pub waiters: HashMap<u32, Vec<u64>>,
     pub pools: HashSet<u64>,
     pub initialized: bool,
-    pub audit: Option<super::video_audit::Audit>,
-    pub pictures: super::video_progress::Pictures,
+    pub audit: Option<super::video_audit::Shared>,
+    pub pictures: HashMap<u64, Arc<Mutex<super::video_progress::Pictures>>>,
 }
 
 impl Default for State {
@@ -58,7 +58,7 @@ impl State {
                 .ok_or(BootFault::NoSymbol { name })
         };
         Ok(Self {
-            audit: super::video_audit::Audit::from_env()?,
+            audit: super::video_audit::Audit::from_env()?.map(|audit| Arc::new(Mutex::new(audit))),
             functions: Some(Functions {
                 create: get(
                     "_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb",

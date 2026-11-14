@@ -97,10 +97,25 @@ impl Workers {
         }
         let wakes: Vec<_> = {
             let wakes = self.guest_wakes.lock().unwrap_or_else(|e| e.into_inner());
-            ids.iter().filter_map(|id| wakes.get(id).cloned()).collect()
+            ids.iter()
+                .filter_map(|id| wakes.get(id).cloned().map(|wake| (*id, wake)))
+                .collect()
         };
-        for wake in wakes {
+        for (id, wake) in wakes {
+            let traced = platform::frame_trace::active();
+            if traced {
+                platform::frame_trace::event(
+                    "guest_notify_begin",
+                    format_args!("guest={} generation={}", id.raw(), wake.snapshot()),
+                );
+            }
             wake.notify();
+            if traced {
+                platform::frame_trace::tail(
+                    "guest_notify_end",
+                    format_args!("guest={} generation={}", id.raw(), wake.snapshot()),
+                );
+            }
         }
     }
 

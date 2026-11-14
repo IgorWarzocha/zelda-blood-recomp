@@ -18,6 +18,29 @@ impl Coordinator {
 }
 
 impl Runtime {
+    pub(in crate::native::asynchronous) fn cpu_access_has_buffer_owners(
+        &self,
+        access: &CpuAccess,
+    ) -> Result<bool, Error> {
+        let ranges = self
+            .cpu_access_ranges(access)?
+            .into_iter()
+            .map(|(start, size)| {
+                start
+                    .checked_add(size)
+                    .map(|end| (start, end))
+                    .ok_or(Error::Argument)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let owners = self.asynchronous.writers.buffer_owner_snapshot()?;
+        for owner in owners {
+            if owner.owns_cpu_ranges(&ranges)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(in crate::native::asynchronous) fn captured_gpu_cpu_ownership(
         &self,
     ) -> Result<Vec<(u64, u64)>, Error> {

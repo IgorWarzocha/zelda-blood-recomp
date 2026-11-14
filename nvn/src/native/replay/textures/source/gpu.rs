@@ -1,6 +1,12 @@
 //! Read-only detiled images cache a native producer, never acquire its dirtiness.
 use super::*;
 
+pub(super) struct Boundary {
+    buffer: Option<u64>,
+    copies: Vec<(u64, u64, u64, u64)>,
+    dirty_images: bool,
+}
+
 #[derive(Clone)]
 pub(in crate::native::replay::textures) struct Proof {
     backing: Span,
@@ -78,6 +84,15 @@ impl Executor {
         serial: u64,
         spans: &[Span],
     ) -> Result<bool, Error> {
+        self.reuse_gpu_texture_source_search(runtime, serial, &mut AliasSource::new(spans))
+    }
+
+    pub(in crate::native::replay::textures) fn reuse_gpu_texture_source_search(
+        &self,
+        runtime: &Runtime,
+        serial: u64,
+        search: &mut AliasSource<'_>,
+    ) -> Result<bool, Error> {
         if self.audit.enabled() || runtime.frame_dump.is_some() {
             return Ok(false);
         }
@@ -90,6 +105,7 @@ impl Executor {
         if texture.progress.pending() || texture.resident.is_some() {
             return Ok(false);
         }
+        let spans = search.spans;
         let [backing] = spans else {
             return Ok(false);
         };
@@ -106,29 +122,43 @@ impl Executor {
             backing.size,
             backing.storage_size,
             backing.cpu_address,
-        ) || !self
-            .pools
-            .get(&old.serial)
-            .is_some_and(|pool| pool.id == proof.buffer)
+        ) {
+            return Ok(false);
+        }
+        // This search cannot record copies, replace pools or acquire image
+        // writers. Those physical gates belong to the whole preflight cohort,
+        // not each historical image wrapper. CPU stamps remain per image and
+        // native versions remain live on both sides of their observation.
+        let boundary = if let Some(boundary) = &search.state().gpu {
+            boundary.clone()
+        } else {
+            let boundary = std::sync::Arc::new(Boundary {
+                buffer: self.pools.get(&old.serial).map(|pool| pool.id),
+                copies: self.gpu_source_copies(old)?,
+                dirty_images: self
+                    .texture_residents
+                    .overlapping(spans)
+                    .iter()
+                    .any(|owner| {
+                        self.textures[owner]
+                            .resident
+                            .as_ref()
+                            .is_some_and(|r| !r.dirty.is_empty())
+                    }),
+            });
+            search.state().gpu = Some(boundary.clone());
+            boundary
+        };
+        if boundary.buffer != Some(proof.buffer)
+            || boundary.copies != proof.input_copies
             || runtime.native_content_version(old.serial, old.offset, old.size)?
                 != proof.native_version
-            || self.gpu_source_copies(old)? != proof.input_copies
         {
             return Ok(false);
         }
         // Image writes have their own resident authority before canonical
         // publication advances native versions. Do not sample an older copy.
-        if self
-            .texture_residents
-            .overlapping(spans)
-            .iter()
-            .any(|owner| {
-                self.textures[owner]
-                    .resident
-                    .as_ref()
-                    .is_some_and(|r| !r.dirty.is_empty())
-            })
-        {
+        if boundary.dirty_images {
             return Ok(false);
         }
         if old.cpu_address.is_some() {
@@ -146,8 +176,7 @@ impl Executor {
             }
         }
         let valid = runtime.native_content_version(old.serial, old.offset, old.size)?
-            == proof.native_version
-            && self.gpu_source_copies(old)? == proof.input_copies;
+            == proof.native_version;
         if valid {
             report(true, serial, backing.size);
         }

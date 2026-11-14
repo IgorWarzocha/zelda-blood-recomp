@@ -45,6 +45,16 @@ fn same_layout(a: &layout::TexDesc, b: &layout::TexDesc) -> Result<bool, Error> 
 }
 
 impl Executor {
+    fn texture_alias_blocked(&self, runtime: &Runtime, serial: u64) -> bool {
+        self.audit.enabled()
+            || runtime.frame_dump.is_some()
+            || self.operation_textures.view_prepared(serial)
+            || self.image_consumers.pinned(serial)
+            || self.textures.get(&serial).is_some_and(|t| {
+                t.progress.pending() || t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty())
+            })
+    }
+
     /// The backing index only locates candidates; current source proofs and
     /// resident ownership still decide whether their contents may be shared.
     pub(in crate::native::replay::textures) fn shared_texture_owner(
@@ -56,30 +66,44 @@ impl Executor {
         if existing != serial {
             return Ok(Some(existing));
         }
-        if self.audit.enabled()
-            || runtime.frame_dump.is_some()
-            || self.operation_textures.view_prepared(serial)
-            || self.image_consumers.pinned(serial)
-            || self.textures.get(&serial).is_some_and(|t| {
-                t.progress.pending() || t.resident.as_ref().is_some_and(|r| !r.dirty.is_empty())
-            })
-        {
+        if self.texture_alias_blocked(runtime, serial) {
+            return Ok(None);
+        }
+        let target = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let size = layout::layout(&target.desc).map_err(texture_error)?.size;
+        let spans = runtime.gpu_spans(target.storage, size)?;
+        runtime.counter_span_dependency(&spans)?;
+        self.pools.ensure_healthy(runtime)?;
+        let mut search = super::super::source::AliasSource::new(&spans);
+        if self.reuse_sampled_source_spans(runtime, serial, &mut search)? {
+            return Ok(None);
+        }
+        self.shared_texture_owner_after_source(runtime, serial, &mut search)
+    }
+
+    /// The target was just rejected in this same source search; inspect alias
+    /// candidates without remapping or revalidating the target a second time.
+    pub(in crate::native::replay::textures) fn shared_texture_owner_after_source(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+        search: &mut super::super::source::AliasSource<'_>,
+    ) -> Result<Option<u64>, Error> {
+        let existing = self.operation_textures.owner(serial);
+        if existing != serial {
+            return Ok(Some(existing));
+        }
+        if self.texture_alias_blocked(runtime, serial) {
             return Ok(None);
         }
         let target = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let size = layout::layout(&target.desc).map_err(texture_error)?.size;
         let desc = target.desc;
         let swizzle = target.swizzle;
-        let spans = runtime.gpu_spans(target.storage, size)?;
-        runtime.counter_span_dependency(&spans)?;
-        let [backing] = spans.as_slice() else {
+        let spans = search.spans();
+        let [backing] = spans else {
             return Ok(None);
         };
-        self.pools.ensure_healthy(runtime)?;
-        let mut search = super::super::source::AliasSource::new(&spans);
-        if self.reuse_sampled_source_spans(runtime, serial, &mut search)? {
-            return Ok(None);
-        }
         let mut candidates: Vec<_> = self.texture_residents.exact_physical(*backing).collect();
         candidates.extend(self.texture_cache.source_backings.exact_physical(*backing));
         candidates.sort_unstable();
@@ -146,7 +170,7 @@ impl Executor {
                     continue;
                 }
             }
-            if self.reuse_sampled_source_spans(runtime, owner, &mut search)? {
+            if self.reuse_sampled_source_spans(runtime, owner, search)? {
                 return Ok(Some(owner));
             }
         }

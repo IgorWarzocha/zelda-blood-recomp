@@ -33,12 +33,32 @@ pub struct CompletionResult {
 
 impl CompletionWork {
     pub fn execute(mut self) -> CompletionResult {
+        let _trace = platform::frame_trace::Span::begin(
+            "completion",
+            format_args!(
+                "ticket={} epoch={} token={:?} wait={}",
+                self.submitted.source_ticket,
+                self.submitted.epoch.0,
+                self.submitted.token,
+                self.wait
+            ),
+        );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut timing = crate::native::replay::phase_profile::Span::begin(
                 "completion-prefix",
                 "hardware-proof",
             );
             let hardware_wait_started = std::time::Instant::now();
+            let trace = platform::frame_trace::Span::begin(
+                "physical_proof",
+                format_args!(
+                    "ticket={} epoch={} token={:?} wait={}",
+                    self.submitted.source_ticket,
+                    self.submitted.epoch.0,
+                    self.submitted.token,
+                    self.wait
+                ),
+            );
             let completed = if let Some(token) = self.submitted.token {
                 let completed =
                     if self.wait {
@@ -61,6 +81,14 @@ impl CompletionWork {
             } else {
                 None
             };
+            drop(trace);
+            platform::frame_trace::event(
+                "physical_observed",
+                format_args!(
+                    "ticket={} epoch={} completed={completed:?}",
+                    self.submitted.source_ticket, self.submitted.epoch.0
+                ),
+            );
             // The player's fence field is actual completion-worker host wait,
             // not queue residence, canonical retile time or hardware GPU busy.
             let hardware_wait_ns = if self.submitted.token.is_some() {
@@ -131,6 +159,13 @@ impl CompletionWork {
         if let Err(error) = &result {
             self.runtime.fault_pending_writes(error.clone());
         }
+        platform::frame_trace::event(
+            "completion_result",
+            format_args!(
+                "ticket={} epoch={} result={result:?}",
+                self.submitted.source_ticket, self.submitted.epoch.0
+            ),
+        );
         CompletionResult { work: self, result }
     }
 }
@@ -138,6 +173,7 @@ impl CompletionWork {
 impl Runtime {
     pub(super) fn replay_facade(&self) -> Runtime {
         let mut runtime = Runtime::new(self.memory.clone());
+        runtime.cpu_api = self.cpu_api.clone();
         runtime.texture_owners = self.texture_owners.clone();
         runtime.programs = self.programs.clone();
         runtime.textures = self.textures.clone();

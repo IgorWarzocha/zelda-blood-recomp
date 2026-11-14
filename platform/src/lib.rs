@@ -12,6 +12,7 @@
 
 mod os;
 
+pub mod frame_trace;
 pub mod fs;
 pub mod host;
 pub mod memory;

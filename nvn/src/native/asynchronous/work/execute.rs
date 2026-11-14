@@ -34,12 +34,25 @@ impl ReplayWork {
                 if self.runtime.cpu_visibility_waiting_for_renderer()? {
                     break;
                 }
-                entry.epoch = self.runtime.begin_pending_writes(&entry.intervals)?;
+                // A selected earlier head can still own this queue's Pending
+                // during lookahead. Only its completed replay makes this job's
+                // authoritative cursor available; suspension stops the batch.
+                let intervals = self
+                    .runtime
+                    .replay_write_intervals(entry.queue, &entry.job)?;
+                entry.epoch = self.runtime.begin_pending_writes(&intervals)?;
                 if entry.epoch.is_none() {
                     break;
                 }
             }
             let epoch = entry.epoch.ok_or(Error::Argument)?;
+            let trace = platform::frame_trace::Span::begin(
+                "replay_job",
+                format_args!(
+                    "queue={} ticket={} epoch={}",
+                    entry.queue, entry.job.ticket, epoch.0
+                ),
+            );
             let recorded: Result<_, Error> = (|| {
                 self.runtime
                     .adopt_packet(std::mem::take(&mut entry.job.packet))?;
@@ -65,6 +78,17 @@ impl ReplayWork {
                 Ok((progress, prefix, presentation))
             })();
             let packet = self.runtime.release_packet();
+            platform::frame_trace::event(
+                "replay_result",
+                format_args!(
+                    "queue={} ticket={} epoch={} progress={:?}",
+                    entry.queue,
+                    entry.job.ticket,
+                    epoch.0,
+                    recorded.as_ref().map(|(progress, _, _)| progress)
+                ),
+            );
+            drop(trace);
             let recorded = match packet {
                 Ok(packet) => {
                     entry.job.packet = packet;

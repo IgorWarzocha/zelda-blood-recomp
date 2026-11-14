@@ -169,6 +169,7 @@ impl GameRenderer {
             self.retire_guest_swapchain()?;
         }
         let acquire_start = Instant::now();
+        let trace = platform::frame_trace::Span::begin("wsi_acquire", format_args!("source={id}"));
         let mut rebuilt = false;
         let (index, suboptimal, slot, acquire) = loop {
             if self.graphics.present.is_none() {
@@ -245,6 +246,11 @@ impl GameRenderer {
             }
         };
         let acquire_ns = nanos(acquire_start);
+        drop(trace);
+        platform::frame_trace::event(
+            "wsi_acquired",
+            format_args!("source={id} index={index} slot={slot} acquire_ns={acquire_ns}"),
+        );
         // After acquisition, failure must poison the renderer: the binary acquire
         // semaphore cannot simply be reused without consuming the signal.
         if !frame_boundary {
@@ -279,7 +285,16 @@ impl GameRenderer {
             .swapchains(&handles)
             .image_indices(&indices)
             .wait_semaphores(&waits);
+        let trace = platform::frame_trace::Span::begin(
+            "wsi_present",
+            format_args!("source={id} index={index} submitted={submitted:?}"),
+        );
         let result = unsafe { present.loader.queue_present(self.logical.queue, &info) };
+        drop(trace);
+        platform::frame_trace::event(
+            "wsi_result",
+            format_args!("source={id} index={index} submitted={submitted:?} result={result:?}"),
+        );
         if let Err(vk::Result::ERROR_SURFACE_LOST_KHR) = result {
             self.invalidate_lost_surface()?;
             return Ok(PresentOutcome::NotDisplayed(

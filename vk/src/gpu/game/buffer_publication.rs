@@ -4,6 +4,7 @@ use super::{GameRenderer, Recorded, SubmittedBatch};
 use crate::Error;
 use ash::vk;
 use std::sync::Arc;
+mod barriers;
 
 pub struct BufferUpload {
     pub offset: u64,
@@ -28,7 +29,15 @@ pub trait BufferPublication: Send + Sync {
 pub(super) struct PublicationUse {
     pub buffer: vk::Buffer,
     pub size: u64,
+    pub imported: bool,
     pub source: Arc<dyn BufferPublication>,
+}
+
+struct UploadBatch {
+    target: vk::Buffer,
+    imported: bool,
+    regions: Vec<vk::BufferCopy>,
+    payloads: Vec<Vec<u8>>,
 }
 
 impl GameRenderer {
@@ -51,6 +60,10 @@ impl GameRenderer {
         &mut self,
         last: Recorded,
     ) -> Result<Option<vk::CommandBuffer>, Error> {
+        let _trace = platform::frame_trace::Span::begin(
+            "prologue_prepare",
+            format_args!("recorded={last:?}"),
+        );
         let sources: Vec<_> = self
             .submissions
             .recording
@@ -58,11 +71,19 @@ impl GameRenderer {
             .ok_or(Error::Phase)?
             .publications
             .iter()
-            .map(|(&id, use_)| (id, use_.buffer, use_.size, use_.source.clone()))
+            .map(|(&id, use_)| {
+                (
+                    id,
+                    use_.buffer,
+                    use_.size,
+                    use_.imported,
+                    use_.source.clone(),
+                )
+            })
             .collect();
         let mut batches = Vec::new();
         let mut bytes = 0u64;
-        for (id, target, size, source) in sources {
+        for (id, target, size, imported, source) in sources {
             let mut regions = Vec::new();
             let mut payloads = Vec::new();
             for upload in source.prepare(last)? {
@@ -89,7 +110,12 @@ impl GameRenderer {
                 payloads.push(upload.bytes);
             }
             if !regions.is_empty() {
-                batches.push((target, regions, payloads));
+                batches.push(UploadBatch {
+                    target,
+                    imported,
+                    regions,
+                    payloads,
+                });
             }
         }
         if bytes == 0 {
@@ -102,11 +128,11 @@ impl GameRenderer {
         let result = (|| {
             // Publication sources already own their immutable snapshots. Copy
             // directly into disjoint mapped slices, not another full-size Vec.
-            for (_, regions, payloads) in &mut batches {
-                for (region, payload) in regions.iter().zip(payloads.iter()) {
+            for batch in &mut batches {
+                for (region, payload) in batch.regions.iter().zip(&batch.payloads) {
                     staging.upload(&self.logical.device, region.src_offset, payload)?;
                 }
-                payloads.clear();
+                batch.payloads.clear();
             }
             let command = self.acquire_command_buffer()?;
             unsafe {
@@ -119,12 +145,26 @@ impl GameRenderer {
                     )
                     .map_err(|_| Error::Submit)?;
             }
-            super::graphics::command::memory_barrier(&self.logical.device, command);
-            for (target, regions, _) in &batches {
+            let dependencies = barriers::PublicationDependencies::new(&batches);
+            let generation = self
+                .submissions
+                .recording
+                .as_ref()
+                .ok_or(Error::Phase)?
+                .generation;
+            let trace = self.trace_gpu_begin(command, "prologue", generation);
+            dependencies.before(&self.logical.device, command);
+            let mut prior_imported = false;
+            for batch in &batches {
+                if batch.imported && prior_imported {
+                    barriers::order_copies(&self.logical.device, command);
+                }
+                prior_imported |= batch.imported;
                 // One copy command requires nonoverlapping destination ranges.
-                // Unordered/overlapping third-party publications keep their
-                // original separate command order rather than being regrouped.
-                let disjoint = regions
+                // Unordered/overlapping third-party publications retain their
+                // original copy order with real COPY write dependencies.
+                let disjoint = batch
+                    .regions
                     .windows(2)
                     .all(|pair| pair[0].dst_offset + pair[0].size <= pair[1].dst_offset);
                 if disjoint {
@@ -132,24 +172,28 @@ impl GameRenderer {
                         self.logical.device.cmd_copy_buffer(
                             command,
                             staging.buffer,
-                            *target,
-                            regions,
+                            batch.target,
+                            &batch.regions,
                         );
                     }
                 } else {
-                    for region in regions {
+                    for (index, region) in batch.regions.iter().enumerate() {
+                        if index != 0 {
+                            barriers::order_copies(&self.logical.device, command);
+                        }
                         unsafe {
                             self.logical.device.cmd_copy_buffer(
                                 command,
                                 staging.buffer,
-                                *target,
+                                batch.target,
                                 std::slice::from_ref(region),
                             );
                         }
                     }
                 }
             }
-            super::graphics::command::memory_barrier(&self.logical.device, command);
+            dependencies.after(&self.logical.device, command);
+            self.trace_gpu_end(command, trace);
             unsafe { self.logical.device.end_command_buffer(command) }
                 .map_err(|_| Error::Submit)?;
             Ok(command)

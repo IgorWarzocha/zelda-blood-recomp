@@ -55,6 +55,10 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         mut cpu,
     } = scheduled;
     let workers = crate::native_threads::Workers::new()?;
+    let cpu_graphics = graphics
+        .lock()
+        .map_err(|_| BootFault::Poisoned { what: "graphics" })?
+        .cpu_api();
     let mut ipc = ipc::SessionStore::new();
     ipc.register_runtime_services()
         .map_err(|detail| BootFault::Ipc { detail })?;
@@ -94,6 +98,7 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
             network,
             graphics,
             cpu_access_reservations,
+            cpu_graphics,
             fibers: Arc::new(Mutex::new(crate::native_fibers::State::default())),
             native,
             overrides,

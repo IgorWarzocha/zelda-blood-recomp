@@ -90,7 +90,8 @@ impl Vsync {
                     }
                     let events = state.events.clone();
                     drop(state);
-                    for (event, _) in events {
+                    for (event, handle) in events {
+                        platform::frame_trace::event("vi_signal", format_args!("tick={tick} event={event:?} handle={handle:?} skipped={skipped}"));
                         signal.signal(event);
                     }
                     state = worker

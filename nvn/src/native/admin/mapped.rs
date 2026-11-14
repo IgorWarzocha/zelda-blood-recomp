@@ -1,4 +1,5 @@
-use super::{Error, Runtime, u64_at};
+use super::super::memory::u64_at;
+use super::{Error, Runtime};
 
 impl Runtime {
     pub(super) fn mapped_api(&mut self, name: &str, x: &[u64; 32]) -> Result<bool, Error> {

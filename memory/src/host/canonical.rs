@@ -1,8 +1,24 @@
 //! Explicit internal access to shared bytes, never CPU visibility admission.
 use super::{Fail, HostMap};
 use crate::PAGE_SIZE;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 impl HostMap {
+    pub(crate) fn canonical_atomic_load_u32(&self, addr: u64) -> Result<u32, Fail> {
+        let fail = || Fail { addr, size: 4 };
+        if addr & 3 != 0 || !self.is_readable(addr, 4) {
+            return Err(fail());
+        }
+        let pointer = self.canonical_address(addr, 4)?;
+        if pointer & 3 != 0 || (pointer == addr && self.guarded(addr, 4)) {
+            return Err(fail());
+        }
+        // The map lock retains the same MAP_SHARED backing as native guest
+        // atomics. A guarded guest pointer is never a canonical-view fallback.
+        // This observes bytes only, without completion or CPU/PTE admission.
+        Ok(unsafe { AtomicU32::from_ptr(pointer as *mut u32) }.load(Ordering::SeqCst))
+    }
+
     pub(crate) fn canonical_address(&self, addr: u64, len: u64) -> Result<u64, Fail> {
         let end = addr.checked_add(len).ok_or(Fail { addr, size: len })?;
         let mapping = self
