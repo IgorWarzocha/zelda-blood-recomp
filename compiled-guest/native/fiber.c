@@ -82,7 +82,10 @@ static void rebind(CgFiber *fiber) {
     fiber->call.ticks = base->ticks;
     fiber->call.tick_hz = base->tick_hz;
     fiber->call.pacga = base->pacga;
-    if (fiber->root) fiber->root->checkpoint_after_ns = 0;
+    if (fiber->root) {
+        fiber->root->checkpoint_after_ns = 0;
+        memset(fiber->root->override_cache, 0, sizeof fiber->root->override_cache);
+    }
 }
 
 static void switch_context(Cpu *from_cpu, CgFiber *to) {

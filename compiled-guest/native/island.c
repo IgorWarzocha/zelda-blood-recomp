@@ -59,23 +59,13 @@ _Noreturn void cg_fault(Cpu *c, const char *format, ...) {
     longjmp(cg_frame->stop, 1);
 }
 
-static int overridden(const CgCall *call, uint64_t pc) {
-    size_t lo = 0, hi = call->override_count;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (call->overrides[mid] < pc) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo < call->override_count && call->overrides[lo] == pc;
-}
-
 void rt_dispatch(Cpu *c) {
     cg_checkpoint(c);
     uint64_t pc = c->pc;
     if (pc == CG_RET_HOST)
         cg_fault(c, "guest jumped to return-to-host sentinel");
-    if (overridden(cg_frame->call, pc) ||
-        (pc >= UINT64_C(0x7020000000) && pc < UINT64_C(0x7020100000) && !(pc & 15))) {
+    if ((pc >= UINT64_C(0x7020000000) && pc < UINT64_C(0x7020100000) && !(pc & 15)) ||
+        cg_overridden(pc)) {
         cg_callback(c, 1, pc, 0);
         return;
     }

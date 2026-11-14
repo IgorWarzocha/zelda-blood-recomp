@@ -18,6 +18,24 @@ GuestFn cg_cached_lookup(uint64_t pc) {
     return fn;
 }
 
+int cg_overridden(uint64_t pc) {
+    // The active C continuation owns this immutable override list. Nested
+    // entries have separate caches; fiber rebind discards every old verdict.
+    CgFrame *frame = cg_frame;
+    CgOverrideEntry *entry = &frame->override_cache[((pc >> 2) ^ (pc >> 10)) & 63];
+    if (entry->kind && entry->pc == pc) return entry->kind == 2;
+    const CgCall *call = frame->call;
+    size_t lo = 0, hi = call->override_count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (call->overrides[mid] < pc) lo = mid + 1;
+        else hi = mid;
+    }
+    int found = lo < call->override_count && call->overrides[lo] == pc;
+    *entry = (CgOverrideEntry){pc, found ? 2 : 1};
+    return found;
+}
+
 void cg_checkpoint(Cpu *cpu) {
     cg_stop_check(cpu);
     ++cg_frame->counters.requested;

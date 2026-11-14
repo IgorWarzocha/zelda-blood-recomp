@@ -51,6 +51,12 @@ typedef struct {
     uint64_t ticks, tick_hz, pacga, host_calls, svc, spin;
 } CgCounters;
 
+typedef struct {
+    uint64_t pc;
+    // Zero is empty, one is ordinary guest code, two is a host override.
+    uint8_t kind;
+} CgOverrideEntry;
+
 typedef struct CgFrame {
     CgCall *call;
     jmp_buf stop;
@@ -58,6 +64,7 @@ typedef struct CgFrame {
     fenv_t caller_fp;
     uint64_t checkpoint_after_ns;
     CgCounters counters;
+    CgOverrideEntry override_cache[64];
 } CgFrame;
 
 extern _Thread_local CgFrame *cg_frame;
@@ -65,6 +72,7 @@ uint64_t cg_callback(Cpu *, uint32_t, uint64_t, uint64_t);
 _Noreturn void cg_fault(Cpu *, const char *, ...);
 GuestFn cg_lookup(uint64_t);
 GuestFn cg_cached_lookup(uint64_t);
+int cg_overridden(uint64_t);
 void cg_checkpoint(Cpu *);
 void cg_stop_check(Cpu *);
 CG_EXPORT const CgDescriptor *cg_describe(void);
