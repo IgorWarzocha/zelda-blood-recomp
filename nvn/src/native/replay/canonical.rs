@@ -45,6 +45,16 @@ impl Recording {
 }
 
 impl Recorded {
+    pub(super) fn image_spans(&self) -> Result<Vec<Span>, Error> {
+        let mut spans = Vec::new();
+        for entry in &self.entries {
+            if matches!(entry, Producer::Image(_)) {
+                spans.extend(entry.spans()?);
+            }
+        }
+        Ok(spans)
+    }
+
     pub(super) fn spans(&self) -> Result<Vec<Span>, Error> {
         let mut spans = Vec::new();
         for entry in &self.entries {

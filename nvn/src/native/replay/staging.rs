@@ -162,10 +162,14 @@ impl Runtime {
                 renderer.recorded_publications.is_empty() && renderer.publications.is_empty();
             renderer.canonical_release_pending = release;
             let mut spans = renderer.recorded_publications.spans()?;
+            let mut images = renderer.recorded_publications.image_spans()?;
             for publication in &renderer.publications {
                 spans.extend_from_slice(publication.spans());
+                if !publication.is_buffer() {
+                    images.extend_from_slice(publication.spans());
+                }
             }
-            self.register_canonical_publications(epoch, &spans)?;
+            self.register_canonical_publications(epoch, &spans, &images)?;
             let staged = renderer.detach_recording(continue_allowed)?;
             staged
                 .faults
