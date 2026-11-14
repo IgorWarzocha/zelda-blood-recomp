@@ -226,6 +226,7 @@ impl GameRenderer {
                             super::buffer_publication::PublicationUse {
                                 buffer: buffer.buffer,
                                 size: buffer.size,
+                                imported: buffer.is_imported(),
                                 source: source.clone(),
                             }
                         });
