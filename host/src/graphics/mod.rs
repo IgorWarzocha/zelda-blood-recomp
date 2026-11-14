@@ -50,6 +50,9 @@ impl State {
     pub(crate) fn cpu_access_reservations(&self) -> nvn::CpuAccessReservations {
         self.runtime.cpu_access_reservations()
     }
+    pub(crate) fn cpu_api(&self) -> nvn::native::CpuApi {
+        self.runtime.cpu_api()
+    }
     pub(crate) fn set_present_hooks(
         &mut self,
         before: nvn::native::BeforePresent,

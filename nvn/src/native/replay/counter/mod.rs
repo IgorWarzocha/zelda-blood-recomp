@@ -42,9 +42,7 @@ impl Executor {
                     return Err(Error::Argument);
                 }
                 runtime.pending_gpu_spans(&runtime.gpu_spans(report.address.value(), 16)?)?;
-                let (now, frequency) = runtime.counter_clock.ok_or_else(|| {
-                    Error::Unsupported("NVN guest counter clock is not installed".into())
-                })?;
+                let (now, frequency) = runtime.cpu_api.counter_clock()?;
                 vk::CounterCommand::Report {
                     selector: report.counter_type,
                     clock: vk::CounterClock { now, frequency },

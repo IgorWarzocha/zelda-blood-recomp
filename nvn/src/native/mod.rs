@@ -52,7 +52,7 @@ mod texture_region;
 mod texture_view;
 mod virtual_pool;
 mod window;
-pub use cpu_calls::{cpu_operand_ranges, invoke_cpu};
+pub use cpu_calls::{CpuApi, cpu_operand_ranges};
 pub use present::{AfterPresent, BeforePresent, PresentOverlay, PresentTimings};
 pub use replay::phase_profile::first_displayed_present_time;
 pub use replay::{CapturedPreparation, ReplayProgress, prepare_captured_pipelines};
@@ -180,7 +180,7 @@ pub struct Runtime {
     replay_frontier: u64,
     live_textures: HashMap<u64, crate::texture_lifetime::Leases>,
     texture_owners: crate::texture_lifetime::Owners,
-    counter_clock: Option<(fn() -> u64, u64)>,
+    cpu_api: CpuApi,
     virtual_pools: Arc<std::sync::RwLock<virtual_pool::Pools>>,
     asynchronous: asynchronous::Scheduler,
     frame_dump: Option<frame_dump::FrameDump>,
@@ -195,6 +195,7 @@ impl Runtime {
         let texture_owners = recordings.texture_owners.clone();
         Self {
             texture_owners,
+            cpu_api: CpuApi::new(memory.clone()),
             memory,
             commands: Default::default(),
             recordings,
@@ -211,7 +212,6 @@ impl Runtime {
             replayed_submissions: BTreeSet::new(),
             replay_frontier: 0,
             live_textures: HashMap::new(),
-            counter_clock: None,
             virtual_pools: Default::default(),
             asynchronous: Default::default(),
             frame_dump: None,
@@ -223,6 +223,10 @@ impl Runtime {
 
     pub fn procedures() -> &'static [&'static str] {
         PROCEDURES
+    }
+
+    pub fn cpu_api(&self) -> CpuApi {
+        self.cpu_api.clone()
     }
 
     pub fn set_window_extent(&mut self, width: u32, height: u32) -> Result<(), Error> {

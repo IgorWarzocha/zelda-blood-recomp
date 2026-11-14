@@ -173,6 +173,7 @@ impl CompletionWork {
 impl Runtime {
     pub(super) fn replay_facade(&self) -> Runtime {
         let mut runtime = Runtime::new(self.memory.clone());
+        runtime.cpu_api = self.cpu_api.clone();
         runtime.texture_owners = self.texture_owners.clone();
         runtime.programs = self.programs.clone();
         runtime.textures = self.textures.clone();

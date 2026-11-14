@@ -113,7 +113,6 @@ impl Runtime {
             runtime.replay_recording = true;
             runtime.present_hooks = self.present_hooks;
             runtime.window_extent = self.window_extent;
-            runtime.counter_clock = self.counter_clock;
             runtime.replay_ns = self.replay_ns;
             runtime.frame_dump = self.frame_dump.take();
             runtime.renderer = self.renderer.take();

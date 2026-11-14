@@ -14,6 +14,8 @@ mod api;
 mod extents;
 mod mapping;
 mod storage;
+mod values;
+pub(in crate::native) use values::{invoke as invoke_cpu, operand as cpu_operand};
 
 use super::Error;
 use std::collections::BTreeMap;

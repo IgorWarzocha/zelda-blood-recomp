@@ -1,4 +1,7 @@
-use super::super::{Outcome, Runtime, memory::u64_at};
+use super::super::{
+    Outcome, Runtime,
+    memory::{CpuMemory, u64_at},
+};
 use super::mapping::Request;
 use super::*;
 
@@ -8,34 +11,13 @@ impl Runtime {
         name: &str,
         cpu: &mut cpu::Cpu,
     ) -> Result<Option<Outcome>, Error> {
+        if super::values::invoke(&CpuMemory(&self.memory), name, cpu)? {
+            return Ok(Some(Outcome::Done));
+        }
         let x = cpu.x;
         let object = x[0];
         let mut result = None;
         match name {
-            "nvnMemoryPoolBuilderSetDefaults" => {
-                self.write(object, &[0; 32])?;
-            }
-            "nvnMemoryPoolBuilderSetDevice" => self.write(object, &x[1].to_le_bytes())?,
-            "nvnMemoryPoolBuilderSetStorage" => {
-                let mut bytes = [0; 16];
-                bytes[..8].copy_from_slice(&x[1].to_le_bytes());
-                bytes[8..].copy_from_slice(&x[2].to_le_bytes());
-                self.write(object.checked_add(8).ok_or(Error::Argument)?, &bytes)?;
-            }
-            "nvnMemoryPoolBuilderSetFlags" => self.write(
-                object.checked_add(24).ok_or(Error::Argument)?,
-                &(x[1] as u32).to_le_bytes(),
-            )?,
-            "nvnMemoryPoolBuilderGetDevice" => result = Some(u64_at(&self.read(object, 8)?, 0)),
-            "nvnMemoryPoolBuilderGetMemory" => result = Some(u64_at(&self.read(object, 16)?, 8)),
-            "nvnMemoryPoolBuilderGetSize" => result = Some(u64_at(&self.read(object, 24)?, 16)),
-            "nvnMemoryPoolBuilderGetFlags" => {
-                result = Some(u32::from_le_bytes(
-                    self.read(object.checked_add(24).ok_or(Error::Argument)?, 4)?
-                        .try_into()
-                        .unwrap(),
-                ) as u64)
-            }
             "nvnMemoryPoolInitialize" => {
                 self.materialize_pool_textures(object)?;
                 let builder = self.read(x[1], 32)?;
@@ -161,26 +143,6 @@ impl Runtime {
                 } else {
                     self.pool_info(object)?.cpu_base.unwrap_or(0)
                 });
-            }
-            "nvnMemoryPoolGetBufferAddress" => {
-                // The guest probes a zero-initialized embedded pool before
-                // Initialize. Like the reference pool_t.mem accessor, read the
-                // ABI field; only backing operations require a live registry.
-                let address = object.checked_add(8).ok_or(Error::Argument)?;
-                result = Some(u64_at(&self.read(address, 8)?, 0));
-            }
-            "nvnMemoryPoolGetSize" => {
-                result = Some(u64_at(
-                    &self.read(object.checked_add(16).ok_or(Error::Argument)?, 8)?,
-                    0,
-                ));
-            }
-            "nvnMemoryPoolGetFlags" => {
-                result = Some(u64::from(u32::from_le_bytes(
-                    self.read(object.checked_add(4).ok_or(Error::Argument)?, 4)?
-                        .try_into()
-                        .unwrap(),
-                )));
             }
             _ => return Ok(None),
         }

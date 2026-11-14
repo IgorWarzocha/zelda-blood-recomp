@@ -42,9 +42,7 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     // properties. Reuse their owning implementation without waiting for a
     // renderer-wide lock held across physical GPU submissions/fences. They
     // cannot create resources, record commands, publish completion or callback.
-    if active::with_rest(|rest| nvn::native::invoke_cpu(&rest.space, name, cpu))
-        .map_err(&call_error)?
-    {
+    if active::with_rest(|rest| rest.cpu_graphics.invoke(name, cpu)).map_err(&call_error)? {
         return Ok(());
     }
     let mut outcome = frontend_state(cpu, name, &call_error, |state, cpu| {
