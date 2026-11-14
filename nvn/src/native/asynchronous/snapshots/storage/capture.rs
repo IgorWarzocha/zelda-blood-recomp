@@ -42,16 +42,20 @@ impl Runtime {
     pub(in crate::native::asynchronous::snapshots) fn canonical_source_snapshot(
         &self,
         serial: u64,
-    ) -> Result<Versions, Error> {
-        Ok(self
+    ) -> Result<(u64, Versions), Error> {
+        let visibility = self
             .asynchronous
             .visibility
             .lock()
-            .map_err(|_| Error::Argument)?
-            .canonical_sources
-            .get(&serial)
-            .cloned()
-            .unwrap_or_default())
+            .map_err(|_| Error::Argument)?;
+        Ok((
+            visibility.epoch,
+            visibility
+                .canonical_sources
+                .get(&serial)
+                .cloned()
+                .unwrap_or_default(),
+        ))
     }
 
     pub(in crate::native::asynchronous::snapshots) fn capture_storage_sources(
@@ -87,7 +91,7 @@ impl Runtime {
         if pieces.is_empty() {
             return Ok((Vec::new(), 0));
         }
-        let before = self.canonical_source_snapshot(span.serial)?;
+        let (_, before) = self.canonical_source_snapshot(span.serial)?;
         let versions = pieces
             .iter()
             .map(|p| before.version(p.span.offset, p.span.size))
@@ -98,12 +102,12 @@ impl Runtime {
             for (piece, &version) in pieces.iter().zip(&versions) {
                 let valid = match &piece.old {
                     Some(old)
-                        if old.version == version
+                        if version <= old.proof.canonical_epoch
                             && Some(old.proof.address) == piece.span.cpu_address
                             && piece.previous.is_some() =>
                     {
-                        memory
-                            .cpu_write_unchanged_observed(&old.proof.stamp, observation)
+                        old.proof
+                            .unchanged(&mut memory, piece.span.size, observation)
                             .map_err(|e| {
                                 Error::Unsupported(format!(
                                     "queued CPU fragment observation: {e:?}"
@@ -117,7 +121,7 @@ impl Runtime {
         }
         // Never overlap AddressSpace and visibility locks. Equal immutable
         // roots prove the WHOLE backing unchanged; only changes need exact work.
-        let after = self.canonical_source_snapshot(span.serial)?;
+        let (_, after) = self.canonical_source_snapshot(span.serial)?;
         if !before.same_snapshot(&after) {
             for ((piece, &version), valid) in pieces.iter().zip(&versions).zip(&mut reused) {
                 *valid &= after.version(piece.span.offset, piece.span.size)? == version;
@@ -129,10 +133,40 @@ impl Runtime {
             .filter_map(|(piece, reused)| (!reused).then_some(piece.span))
             .collect();
         timing.advance("fresh-canonical-source");
-        let mut captured = self
-            .capture_cpu_source_parts(span.serial, &missing, observation)?
-            .into_iter();
+        let captured = self.capture_cpu_source_parts(span.serial, &missing, observation)?;
         timing.advance("source-validation-and-delta");
+        let mut comparable = Vec::with_capacity(captured.len());
+        if !captured.is_empty() {
+            let mut closing = ::memory::CpuWriteObservation::default();
+            let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
+            for (piece, (_, version, proof)) in pieces
+                .iter()
+                .zip(&reused)
+                .filter_map(|(piece, reused)| (!reused).then_some(piece))
+                .zip(&captured)
+            {
+                let same_canonical = match &piece.old {
+                    Some(old)
+                        if *version <= old.proof.canonical_epoch
+                            && Some(old.proof.address) == piece.span.cpu_address
+                            && piece.previous.is_some()
+                            && proof.is_some() =>
+                    {
+                        // Canonical stores update AddressSpace before their
+                        // NVN metadata. A change in that publication window is
+                        // never a CPU value delta against the original source.
+                        old.proof
+                            .canonical_unchanged(&mut memory, piece.span.size, &mut closing)
+                            .map_err(|e| {
+                                Error::Unsupported(format!("queued CPU delta observation: {e:?}"))
+                            })?
+                    }
+                    _ => false,
+                };
+                comparable.push(same_canonical);
+            }
+        }
+        let mut captured = captured.into_iter().zip(comparable);
         let mut snapshots = Vec::with_capacity(pieces.len());
         let mut read_bytes = 0;
         for ((piece, version), &reused) in pieces.into_iter().zip(versions).zip(&reused) {
@@ -146,9 +180,10 @@ impl Runtime {
                 )
             } else {
                 read_bytes += piece.span.size;
-                let (bytes, version, proof) = captured.next().ok_or(Error::Argument)?;
+                let ((bytes, version, proof), comparable) =
+                    captured.next().ok_or(Error::Argument)?;
                 let changed = match (piece.old.as_ref(), piece.previous.as_ref()) {
-                    (Some(old), Some(previous)) if old.version == version && proof.is_some() => {
+                    (Some(old), Some(previous)) if comparable => {
                         delta::changed(previous, &bytes, &old.changed)
                     }
                     _ => Vec::new(),
@@ -187,7 +222,7 @@ impl Runtime {
         if spans.is_empty() {
             return Ok(Vec::new());
         }
-        let before = self.canonical_source_snapshot(serial)?;
+        let (canonical_epoch, before) = self.canonical_source_snapshot(serial)?;
         let versions = spans
             .iter()
             .map(|span| before.version(span.offset, span.size))
@@ -198,7 +233,7 @@ impl Runtime {
                 .iter()
                 .map(|span| {
                     memory
-                        .cpu_write_stamp_observed(
+                        .cpu_source_stamp_observed(
                             ::memory::GuestAddr::new(span.cpu_address.ok_or(Error::Argument)?),
                             span.size,
                             observation,
@@ -218,7 +253,7 @@ impl Runtime {
                 .iter()
                 .map(|stamp| match stamp {
                     Some(stamp) => memory
-                        .cpu_write_unchanged_observed(stamp, &mut closing)
+                        .cpu_source_unchanged_observed(stamp, &mut closing)
                         .map_err(|e| {
                             Error::Unsupported(format!("queued CPU source validation: {e:?}"))
                         }),
@@ -226,7 +261,7 @@ impl Runtime {
                 })
                 .collect::<Result<Vec<_>, _>>()?
         };
-        let after = self.canonical_source_snapshot(serial)?;
+        let (_, after) = self.canonical_source_snapshot(serial)?;
         let whole_unchanged = before.same_snapshot(&after);
         let mut result = Vec::with_capacity(spans.len());
         let mut offset = 0;
@@ -238,6 +273,7 @@ impl Runtime {
                 stamp.map(|stamp| CpuProof {
                     address: span.cpu_address.unwrap(),
                     stamp,
+                    canonical_epoch,
                 })
             } else {
                 None

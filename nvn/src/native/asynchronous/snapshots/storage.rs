@@ -50,11 +50,10 @@ impl Runtime {
         serial: u64,
         published: Vec<crate::native::virtual_pool::PublishedSource>,
     ) -> Result<(), Error> {
-        let versions = self.canonical_source_snapshot(serial)?;
+        let (canonical_epoch, _) = self.canonical_source_snapshot(serial)?;
         let published = published
             .into_iter()
             .map(|source| {
-                let version = versions.version(source.offset, source.size as u64)?;
                 let bytes = SourceSlice {
                     bytes: source.bytes,
                     offset: source.bytes_offset,
@@ -63,17 +62,11 @@ impl Runtime {
                 let proof = CpuProof {
                     address: source.address,
                     stamp: source.proof,
+                    canonical_epoch,
                 };
-                Ok(Source::new(
-                    serial,
-                    source.offset,
-                    bytes,
-                    proof,
-                    version,
-                    Vec::new(),
-                ))
+                Source::new(serial, source.offset, bytes, proof, Vec::new())
             })
-            .collect::<Result<Vec<_>, Error>>()?;
+            .collect::<Vec<_>>();
         let mut sources = self
             .asynchronous
             .storage_sources
