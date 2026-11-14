@@ -27,19 +27,34 @@ fn same_scratch_slots(export: &[Accumulator], current: &[u32]) -> bool {
 impl Gen {
     pub(in crate::emit) fn native_cooperative_hmma_region(
         &mut self,
-        words: &[Word],
+        guest: &Guest,
+        instructions: &[Inst],
+        start: usize,
+        available: usize,
     ) -> Result<usize, Error> {
         let Some(state) = self.native.as_ref().and_then(|n| n.matrix) else {
             return Ok(0);
         };
-        let count = words
-            .iter()
-            .take_while(|&&word| depth(word).is_some())
-            .count();
+        // Keep original legal-entry and shared-memory boundaries. A matrix
+        // accumulator can survive unrelated scalar work and guest-memory loads,
+        // but no control edge or unknown register effect is crossed.
+        let mut count = 0;
+        for site in start..start + available {
+            if self.shared_branch_barrier.contains(&site)
+                || (site != start && self.shared_load_barrier.contains(&site))
+            {
+                break;
+            }
+            if depth(guest.words[site]).is_some() {
+                count = site + 1 - start;
+            } else if effects::instruction(&instructions[site]).is_none() {
+                break;
+            }
+        }
         if count == 0 {
             return Ok(0);
         }
-        let words = &words[..count];
+        let words = &guest.words[start..start + count];
         let groups = state.groups;
         let mut layout = self.native_matrix_layout(groups);
         let mut live: Vec<Accumulator> = Vec::new();
@@ -47,6 +62,38 @@ impl Gen {
         let mut scratch_reusable = true;
         let mut current = Vec::new();
         while cursor < count {
+            if depth(words[cursor]).is_none() {
+                let site = start + cursor;
+                let effect = effects::instruction(&instructions[site]).unwrap();
+                let capture =
+                    effect.faults && self.native.as_ref().unwrap().fault_capture.is_some();
+                let mut export = Vec::new();
+                live.retain(|value| {
+                    let read = capture || value.registers().any(|r| effect.reads.contains(&r));
+                    let written = value.registers().any(|r| effect.writes.contains(&r));
+                    if read
+                        || (written
+                            && (!effect.unconditional
+                                || !value.registers().all(|r| effect.writes.contains(&r))))
+                    {
+                        export.push(*value);
+                    }
+                    !read && !written
+                });
+                if !export.is_empty() {
+                    if !scratch_reusable && !same_scratch_slots(&export, &current) {
+                        self.native_matrix_barrier();
+                    }
+                    self.native_matrix_export(&export, &layout);
+                    scratch_reusable = true;
+                }
+                let native = self.native.as_mut().unwrap();
+                native.site = site as u32 * 16;
+                native.instruction = Some(words[cursor]);
+                self.inst(guest.stage, &instructions[site])?;
+                cursor += 1;
+                continue;
+            }
             let remaining = &words[cursor..];
             let batch = if groups == 2
                 && remaining.len() >= 4

@@ -3,6 +3,7 @@
 //! hardware summation order need not match the software FMA reference bitwise.
 use super::*;
 use crate::instruction::Word;
+mod effects;
 mod pair;
 mod region;
 mod tiles;
