@@ -1,5 +1,4 @@
 #version 450
-#version 450
 // GPU-visible guest camera, including GPU-written uniforms. No host snapshot
 // can replace this ordered capture. Matrices use the guest's [-W,+W] clip Z.
 layout(local_size_x=1) in;
