@@ -17,7 +17,7 @@ struct Span {
 
 #[derive(Default)]
 pub(in crate::emit) struct Hints {
-    sites: BTreeMap<u32, usize>,
+    sites: BTreeMap<u32, Vec<usize>>,
     requests: Vec<BTreeSet<(u32, u32)>>,
     entries: BTreeMap<(usize, u32, u32), Entry>,
 }
@@ -25,11 +25,15 @@ pub(in crate::emit) struct Hints {
 impl Hints {
     pub(in crate::emit) fn plan(analysis: &Analysis) -> Self {
         let keys = analysis.global_hint_keys();
-        let mut sites = BTreeMap::new();
+        let mut sites = BTreeMap::<u32, Vec<usize>>::new();
         for (instruction, key) in analysis.global_hint_candidates() {
             let slot = keys.binary_search(&key).unwrap();
-            // One candidate suffices: a mismatch retains the authoritative search.
-            sites.entry(instruction).or_insert(slot);
+            let slots = sites.entry(instruction).or_default();
+            // Preserve the prior first candidate and bound live qualification
+            // state at ambiguous joins. Further alternatives use the directory.
+            if slots.len() < 4 && !slots.contains(&slot) {
+                slots.push(slot);
+            }
         }
         let mut requests = vec![BTreeSet::new(); keys.len()];
         for (site, bytes, access) in analysis
@@ -46,11 +50,12 @@ impl Hints {
             if bytes == 0 {
                 continue;
             }
-            let slot = sites[&site];
-            requests[slot].insert((bytes, access));
-            if bytes > 4 && (access == ACCESS_READ || access == ACCESS_WRITE) {
-                // A vector's cold arm retains independent four-byte reads.
-                requests[slot].insert((4, access));
+            for &slot in &sites[&site] {
+                requests[slot].insert((bytes, access));
+                if bytes > 4 && (access == ACCESS_READ || access == ACCESS_WRITE) {
+                    // A vector's cold arm retains independent four-byte reads.
+                    requests[slot].insert((4, access));
+                }
             }
         }
         Self {
@@ -163,36 +168,47 @@ impl Gen {
         site: u32,
     ) -> u32 {
         let hints = &self.native.as_ref().unwrap().root_hints;
-        let Some(&slot) = hints.sites.get(&site) else {
+        let entries: Vec<_> = hints
+            .sites
+            .get(&site)
+            .into_iter()
+            .flatten()
+            .filter_map(|&slot| hints.entries.get(&(slot, bytes, access)).copied())
+            .collect();
+        if entries.is_empty() {
             return self.native_generic_span(guest, bytes, access);
-        };
-        let Some(&entry) = hints.entries.get(&(slot, bytes, access)) else {
-            return self.native_generic_span(guest, bytes, access);
-        };
+        }
         let ty = self.native.as_ref().unwrap().uint64;
-        let after = self
-            .module
-            .with_id(174, self.bool_ty, &[guest, entry.lower]);
-        let before = self
-            .module
-            .with_id(178, self.bool_ty, &[guest, entry.upper]);
-        let valid = self.module.with_id(167, self.bool_ty, &[after, before]);
-        let hit = self.module.id();
-        let miss = self.module.id();
-        let searched = self.module.id();
         let done = self.module.id();
-        self.module.selection_merge(done);
-        self.module.branch_cond(valid, hit, miss);
-        self.module.label_id(hit);
-        let physical = self.native_add(guest, entry.bias);
-        self.module.branch(done);
-        self.module.label_id(miss);
+        let mut incoming = Vec::with_capacity(entries.len() * 2 + 2);
+        for (ordinal, entry) in entries.into_iter().enumerate() {
+            let after = self
+                .module
+                .with_id(174, self.bool_ty, &[guest, entry.lower]);
+            let before = self
+                .module
+                .with_id(178, self.bool_ty, &[guest, entry.upper]);
+            let valid = self.module.with_id(167, self.bool_ty, &[after, before]);
+            let hit = self.module.id();
+            let miss = self.module.id();
+            // Later probes nest inside the first miss. A hit exits directly to
+            // the outer merge, so the common first candidate keeps its short path.
+            self.module
+                .selection_merge(if ordinal == 0 { done } else { miss });
+            self.module.branch_cond(valid, hit, miss);
+            self.module.label_id(hit);
+            let physical = self.native_add(guest, entry.bias);
+            incoming.extend([physical, hit]);
+            self.module.branch(done);
+            self.module.label_id(miss);
+        }
         let fallback = self.native_generic_span(guest, bytes, access);
+        let searched = self.module.id();
         self.module.branch(searched);
         self.module.label_id(searched);
         self.module.branch(done);
         self.module.label_id(done);
-        self.module
-            .with_id(245, ty, &[physical, hit, fallback, searched])
+        incoming.extend([fallback, searched]);
+        self.module.with_id(245, ty, &incoming)
     }
 }
