@@ -68,30 +68,21 @@ impl Executor {
         runtime: &Runtime,
         target: u64,
     ) -> Result<(), Error> {
-        while self.texture_cache.canonical_bytes > target {
-            let candidate = self
-                .texture_cache
-                .inactive
-                .canonical_oldest()
-                .find(|serial| {
-                    let t = &self.textures[serial];
-                    t.canonical_bytes != 0
-                        && !t.progress.pending()
-                        && t.resident.as_ref().is_none_or(|r| !r.unsnapshotted)
-                });
-            let Some(serial) = candidate else {
-                // Dirty, pending and current-operation baselines are live
-                // coherency state, not evictable copies.
-                self.texture_cache.protected_pressure += 1;
-                let n = self.texture_cache.protected_pressure;
-                if n.is_power_of_two() {
-                    eprintln!(
-                        "nvn: canonical shadow pressure protected={n} retained_bytes={} target_bytes={target} native_gpu_bytes={}; dirty/pending/current baselines retained, RAM pressure cannot evict GPU images",
-                        self.texture_cache.canonical_bytes, self.texture_cache.gpu_bytes
-                    );
-                }
+        if self.texture_cache.canonical_bytes <= target {
+            return Ok(());
+        }
+        let candidates: Vec<_> = self.texture_cache.inactive.canonical_oldest().collect();
+        for serial in candidates {
+            if self.texture_cache.canonical_bytes <= target {
                 break;
-            };
+            }
+            let t = &self.textures[&serial];
+            if t.canonical_bytes == 0
+                || t.progress.pending()
+                || t.resident.as_ref().is_some_and(|r| r.unsnapshotted)
+            {
+                continue;
+            }
             if !self.release_published_texture_owner(runtime, serial).map_err(|error| {
                 error.context(format!("reclaim inactive published texture shadow serial={serial}; native GPU allocation retained"))
             })? {
@@ -114,6 +105,16 @@ impl Executor {
             if n.is_power_of_two() {
                 eprintln!(
                     "nvn: published canonical shadows released={n} canonical_bytes={} target_bytes={target} native_gpu_bytes={}; native images retained, later writers reacquire validated baselines",
+                    self.texture_cache.canonical_bytes, self.texture_cache.gpu_bytes
+                );
+            }
+        }
+        if self.texture_cache.canonical_bytes > target {
+            self.texture_cache.protected_pressure += 1;
+            let n = self.texture_cache.protected_pressure;
+            if n.is_power_of_two() {
+                eprintln!(
+                    "nvn: canonical shadow pressure protected={n} retained_bytes={} target_bytes={target} native_gpu_bytes={}; dirty/pending/current baselines retained, RAM pressure cannot evict GPU images",
                     self.texture_cache.canonical_bytes, self.texture_cache.gpu_bytes
                 );
             }

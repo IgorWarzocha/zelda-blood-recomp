@@ -7,6 +7,8 @@ use crate::native::{
 };
 use shader::native as n;
 mod pointers;
+mod recipes;
+pub(super) use recipes::Recipes;
 
 fn receipt(
     value: &Option<crate::native::asynchronous::root_receipt::Receipt>,
@@ -72,6 +74,7 @@ impl Runtime {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn capture_native_roots(
         &self,
+        recipes: &mut Recipes,
         cursor: usize,
         groups: Option<[u32; 3]>,
         stages: &[usize],
@@ -96,67 +99,19 @@ impl Runtime {
             let Ok(analysis) = source.analysis() else {
                 continue;
             };
-            let mut roots = analysis.global_roots.clone();
-            for indexed in &analysis.indexed_global_roots {
-                if indexed.stride == 0 || indexed.byte >= indexed.stride {
-                    return Err(Error::Argument.context("native indexed root congruence"));
+            let expanded = recipes.get(&source, stage, &uniforms[stage])?;
+            for indexed in &expanded.missing {
+                let mut missing =
+                    NativeRoot::unresolved(serial, stage, cursor, groups, indexed.access);
+                if selected {
+                    let mut evidence =
+                        crate::native::asynchronous::root_receipt::Receipt::new(indexed);
+                    evidence.capture = "indexed-bank-has-no-complete-candidate";
+                    missing.receipt = receipt(&Some(evidence), &mut receipt_count);
                 }
-                let bytes = match indexed.bank {
-                    0 if analysis.program.stage == n::Stage::Compute => 0x800,
-                    0 => 0x1000,
-                    1 => u64::from(analysis.program.constants_bytes),
-                    17 if stage != 2 => 256,
-                    3..=17 => uniforms[stage][usize::from(indexed.bank) - 3].size,
-                    _ => 0,
-                };
-                let mut byte = u64::from(indexed.byte);
-                let mut expanded = false;
-                while byte.checked_add(8).is_some_and(|end| end <= bytes) {
-                    expanded = true;
-                    roots.push(n::GlobalRoot {
-                        instruction: indexed.instruction,
-                        bank: indexed.bank,
-                        byte: u32::try_from(byte).map_err(|_| Error::Argument)?,
-                        access: indexed.access,
-                        path: indexed.path,
-                        extent: indexed.extent.clone(),
-                    });
-                    byte = byte
-                        .checked_add(u64::from(indexed.stride))
-                        .ok_or(Error::Argument)?;
-                }
-                if !expanded {
-                    let mut missing =
-                        NativeRoot::unresolved(serial, stage, cursor, groups, indexed.access);
-                    if selected {
-                        let mut evidence = crate::native::asynchronous::root_receipt::Receipt::new(
-                            &n::GlobalRoot {
-                                instruction: indexed.instruction,
-                                bank: indexed.bank,
-                                byte: indexed.byte,
-                                access: indexed.access,
-                                path: indexed.path,
-                                extent: indexed.extent.clone(),
-                            },
-                        );
-                        evidence.capture = "indexed-bank-has-no-complete-candidate";
-                        missing.receipt = receipt(&Some(evidence), &mut receipt_count);
-                    }
-                    captured.push(missing);
-                }
+                captured.push(missing);
             }
-            roots.sort_unstable_by_key(|root| {
-                (
-                    root.instruction,
-                    root.bank,
-                    root.byte,
-                    root.access,
-                    root.path.depth,
-                    root.path.offsets,
-                )
-            });
-            roots.dedup();
-            for root in &roots {
+            for root in &expanded.roots {
                 let mut evidence =
                     selected.then(|| crate::native::asynchronous::root_receipt::Receipt::new(root));
                 let unresolved = || {

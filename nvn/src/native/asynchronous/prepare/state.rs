@@ -60,6 +60,7 @@ impl Runtime {
         let mut storage_ranges = Vec::new();
         let mut fixed = Vec::new();
         let mut roots = Vec::new();
+        let mut recipes = super::native_roots::Recipes::default();
         for (start, action) in commands.actions() {
             match action {
                 Action::Program { serial, stages } => self.capture_program_binding(
@@ -144,6 +145,7 @@ impl Runtime {
                         )?;
                     }
                     self.capture_native_roots(
+                        &mut recipes,
                         start + cursor,
                         *groups,
                         stages,
