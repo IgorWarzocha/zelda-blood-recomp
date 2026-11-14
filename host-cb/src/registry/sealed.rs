@@ -44,7 +44,11 @@ impl Sealed {
     }
 
     pub(super) fn lookup(&self, address: u64) -> Option<HostCallTarget> {
-        self.table.lookup(address)
+        if self.slot(address).is_some() {
+            Some(HostCallTarget::Entry)
+        } else {
+            self.table.lookup(address)
+        }
     }
 
     fn slot(&self, address: u64) -> Option<&Slot> {
@@ -67,19 +71,23 @@ impl Sealed {
     }
 
     pub(super) fn dispatch(&self, cpu: &mut Cpu) -> Result<(), Error> {
-        let function = match self
-            .lookup(cpu.pc)
-            .ok_or(Error::UnregisteredEntry { pc: cpu.pc })?
-        {
-            HostCallTarget::Entry => {
-                let slot = self
-                    .slot(cpu.pc)
-                    .ok_or(Error::UnregisteredEntry { pc: cpu.pc })?;
-                slot.calls.fetch_add(1, Ordering::Relaxed);
-                slot.function
+        // Successful binding installs both records, and seal forbids later
+        // mutations. A dense slot proves Entry without hashing the same PC.
+        let function = if let Some(slot) = self.slot(cpu.pc) {
+            slot.calls.fetch_add(1, Ordering::Relaxed);
+            slot.function
+        } else {
+            match self
+                .table
+                .lookup(cpu.pc)
+                .ok_or(Error::UnregisteredEntry { pc: cpu.pc })?
+            {
+                HostCallTarget::Entry => return Err(Error::UnregisteredEntry { pc: cpu.pc }),
+                HostCallTarget::ReturnSentinel => {
+                    return Err(Error::ReturnSentinel { x0: cpu.x[0] });
+                }
+                HostCallTarget::Direct(function) => function,
             }
-            HostCallTarget::ReturnSentinel => return Err(Error::ReturnSentinel { x0: cpu.x[0] }),
-            HostCallTarget::Direct(function) => function,
         };
         function(cpu);
         Ok(())
