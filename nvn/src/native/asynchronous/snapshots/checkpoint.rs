@@ -261,7 +261,7 @@ impl Runtime {
             return Ok(false);
         }
         packet.ranges.extend(snapshots);
-        packet.index = index::Index::build(&packet.ranges);
+        packet.index.append(&packet.ranges);
         use std::sync::atomic::{AtomicU64, Ordering};
         static CAPTURED: AtomicU64 = AtomicU64::new(0);
         let count = CAPTURED.fetch_add(1, Ordering::Relaxed) + 1;

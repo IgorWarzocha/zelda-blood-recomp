@@ -1,5 +1,5 @@
-//! Immutable packet intervals. Nested/duplicate captures remain distinct;
-//! subtree end maxima avoid scanning unrelated captures behind a long interval.
+//! Packet intervals retain capture order while pointer closure appends ranges.
+//! Sorted augmented runs avoid rebuilding every earlier capture after each leaf.
 use super::Snapshot;
 use std::collections::HashMap;
 
@@ -11,7 +11,16 @@ struct Interval {
 }
 
 #[derive(Default)]
-pub(super) struct Index(HashMap<u64, Vec<Interval>>);
+struct Backing {
+    base: Vec<Interval>,
+    additions: Vec<Vec<Interval>>,
+}
+
+#[derive(Default)]
+pub(super) struct Index {
+    backings: HashMap<u64, Backing>,
+    indexed: usize,
+}
 
 fn augment(ranges: &mut [Interval]) -> u64 {
     if ranges.is_empty() {
@@ -43,29 +52,100 @@ fn query(ranges: &[Interval], start: u64, end: u64, found: &mut Vec<usize>) {
     query(&ranges[mid + 1..], start, end, found);
 }
 
+fn merge(left: Vec<Interval>, right: Vec<Interval>) -> Vec<Interval> {
+    let mut merged = Vec::with_capacity(left.len() + right.len());
+    let mut left = left.into_iter().peekable();
+    let mut right = right.into_iter().peekable();
+    while let (Some(a), Some(b)) = (left.peek(), right.peek()) {
+        if (a.start, a.snapshot) <= (b.start, b.snapshot) {
+            merged.push(left.next().unwrap());
+        } else {
+            merged.push(right.next().unwrap());
+        }
+    }
+    merged.extend(left);
+    merged.extend(right);
+    merged
+}
+
+impl Backing {
+    fn append(&mut self, interval: Interval) {
+        let mut carry = vec![interval];
+        let mut level = 0;
+        loop {
+            if level == self.additions.len() {
+                self.additions.push(Vec::new());
+            }
+            let run = &mut self.additions[level];
+            if run.is_empty() {
+                augment(&mut carry);
+                *run = carry;
+                break;
+            }
+            // Level n contains either zero or 2^n additions. Each capture
+            // participates in at most logarithmically many ordered merges.
+            carry = merge(std::mem::take(run), carry);
+            level += 1;
+        }
+    }
+
+    fn retained_len(&self) -> usize {
+        (self.base.capacity() + self.additions.iter().map(Vec::capacity).sum::<usize>())
+            * std::mem::size_of::<Interval>()
+            + self.additions.capacity() * std::mem::size_of::<Vec<Interval>>()
+    }
+}
+
+fn interval(snapshot: usize, range: &Snapshot) -> Interval {
+    Interval {
+        start: range.offset,
+        end: range.offset + range.bytes.len() as u64,
+        subtree_end: 0,
+        snapshot,
+    }
+}
+
 impl Index {
     pub(super) fn build(snapshots: &[Snapshot]) -> Self {
         let mut index = Self::default();
         for (snapshot, range) in snapshots.iter().enumerate() {
-            index.0.entry(range.serial).or_default().push(Interval {
-                start: range.offset,
-                end: range.offset + range.bytes.len() as u64,
-                subtree_end: 0,
-                snapshot,
-            });
+            index
+                .backings
+                .entry(range.serial)
+                .or_default()
+                .base
+                .push(interval(snapshot, range));
         }
-        for ranges in index.0.values_mut() {
-            ranges.sort_unstable_by_key(|r| (r.start, r.snapshot));
-            augment(ranges);
+        for backing in index.backings.values_mut() {
+            backing.base.sort_unstable_by_key(|r| (r.start, r.snapshot));
+            augment(&mut backing.base);
         }
+        index.indexed = snapshots.len();
         index
+    }
+
+    pub(super) fn append(&mut self, snapshots: &[Snapshot]) {
+        // Renewal can replace or reorder intervals and must use build().
+        // Closure and historical target materialisation only append entries.
+        assert!(self.indexed <= snapshots.len());
+        for (snapshot, range) in snapshots.iter().enumerate().skip(self.indexed) {
+            self.backings
+                .entry(range.serial)
+                .or_default()
+                .append(interval(snapshot, range));
+        }
+        self.indexed = snapshots.len();
     }
 
     pub(super) fn overlapping(&self, serial: u64, start: u64, size: u64) -> Vec<usize> {
         let mut found = Vec::new();
         if size != 0 {
-            if let Some(ranges) = self.0.get(&serial) {
-                query(ranges, start, start.saturating_add(size), &mut found);
+            if let Some(backing) = self.backings.get(&serial) {
+                let end = start.saturating_add(size);
+                query(&backing.base, start, end, &mut found);
+                for run in &backing.additions {
+                    query(run, start, end, &mut found);
+                }
             }
         }
         // Input overlays and provenance retain original capture order, even
@@ -75,9 +155,11 @@ impl Index {
     }
 
     pub(super) fn retained_len(&self) -> usize {
-        self.0
-            .values()
-            .map(|v| v.capacity() * std::mem::size_of::<Interval>())
-            .sum()
+        self.backings.capacity() * std::mem::size_of::<(u64, Backing)>()
+            + self
+                .backings
+                .values()
+                .map(Backing::retained_len)
+                .sum::<usize>()
     }
 }

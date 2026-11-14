@@ -228,7 +228,7 @@ impl Runtime {
         let packet = visibility.active.as_mut().ok_or(Error::Argument)?;
         if !snapshots.is_empty() {
             packet.ranges.extend(snapshots);
-            packet.index = index::Index::build(&packet.ranges);
+            packet.index.append(&packet.ranges);
         }
         let available = spans
             .into_iter()

@@ -1,12 +1,12 @@
 //! Immutable consumer membership, separate from fresh replay root proofs.
 use super::*;
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 type Consumer = (u64, usize, usize);
 
 #[derive(Default)]
 pub(super) struct Roots {
-    entries: Vec<NativeRoot>,
+    entries: Arc<Vec<NativeRoot>>,
     consumers: HashMap<Consumer, Vec<Range<usize>>>,
     retained_bytes: usize,
     deferred_targets: bool,
@@ -40,31 +40,25 @@ impl Roots {
         // Its recipe still needs the original generation of the new object.
         let deferred_targets = entries.iter().any(|root| root.deferred.is_some());
         Self {
-            entries,
+            entries: Arc::new(entries),
             consumers,
             retained_bytes,
             deferred_targets,
         }
     }
 
-    fn for_command(&self, program: u64, stage: usize, cursor: Option<usize>) -> Vec<NativeRoot> {
-        let Some(cursor) = cursor else {
-            // Explicit whole-stage diagnostics retain their original order.
-            return self
-                .entries
-                .iter()
-                .filter(|root| root.program == program && root.stage == stage)
-                .cloned()
-                .collect();
-        };
-        let Some(ranges) = self.consumers.get(&(program, stage, cursor)) else {
-            return Vec::new();
-        };
-        let mut roots = Vec::with_capacity(ranges.iter().map(Range::len).sum());
-        for range in ranges {
-            roots.extend_from_slice(&self.entries[range.clone()]);
+    fn select(&self, program: u64, stage: usize, cursor: Option<usize>) -> Selection {
+        Selection {
+            entries: self.entries.clone(),
+            consumer: cursor.map(|cursor| {
+                self.consumers
+                    .get(&(program, stage, cursor))
+                    .cloned()
+                    .unwrap_or_default()
+            }),
+            program,
+            stage,
         }
-        roots
     }
 
     pub(super) fn retained_len(&self) -> usize {
@@ -73,6 +67,37 @@ impl Roots {
 
     pub(super) fn has_deferred_targets(&self) -> bool {
         self.deferred_targets
+    }
+}
+
+struct Selection {
+    entries: Arc<Vec<NativeRoot>>,
+    consumer: Option<Vec<Range<usize>>>,
+    program: u64,
+    stage: usize,
+}
+
+impl Selection {
+    fn materialise(self) -> Vec<NativeRoot> {
+        let Self {
+            entries,
+            consumer,
+            program,
+            stage,
+        } = self;
+        let Some(ranges) = consumer else {
+            // Explicit whole-stage diagnostics retain their original order.
+            return entries
+                .iter()
+                .filter(|root| root.program == program && root.stage == stage)
+                .cloned()
+                .collect();
+        };
+        let mut roots = Vec::with_capacity(ranges.iter().map(Range::len).sum());
+        for range in ranges {
+            roots.extend_from_slice(&entries[range]);
+        }
+        roots
     }
 }
 
@@ -148,13 +173,19 @@ impl Runtime {
         stage: usize,
         cursor: Option<usize>,
     ) -> Result<Vec<NativeRoot>, Error> {
-        let visibility = self
-            .asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?;
-        Ok(visibility.active.as_ref().map_or_else(Vec::new, |packet| {
-            packet.native_roots.for_command(program, stage, cursor)
-        }))
+        let selected = {
+            let visibility = self
+                .asynchronous
+                .visibility
+                .lock()
+                .map_err(|_| Error::Argument)?;
+            visibility
+                .active
+                .as_ref()
+                .map(|packet| packet.native_roots.select(program, stage, cursor))
+        };
+        // Mutable replay verdicts remain command-local. Materialise their copies
+        // from retained immutable records after releasing the visibility mutex.
+        Ok(selected.map_or_else(Vec::new, Selection::materialise))
     }
 }
