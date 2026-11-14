@@ -288,13 +288,19 @@ fn verify(page: &PublishPage<'_>, current: &[u8], base: u64) -> Result<(), Error
             hi += 1;
         }
         if current[lo..hi] != page.expected[lo..hi] {
+            let sample_end = hi.min(lo + 16);
             return Err(Error::ConcurrentWrite {
                 address: base
                     .checked_add(page.offset)
                     .and_then(|a| a.checked_add(lo as u64))
                     .ok_or(Error::Argument)?,
                 size: hi - lo,
-            });
+            }.context(format!(
+                "canonical GPU delta conflict storage_base={base:#x} fragment_offset={:#x} changed={lo:#x}..{hi:#x} sample_len={} current={:02x?} expected={:02x?} previous_gpu={:02x?} next_gpu={:02x?}",
+                page.offset, sample_end - lo, &current[lo..sample_end],
+                &page.expected[lo..sample_end], &page.previous_gpu[lo..sample_end],
+                &page.gpu[lo..sample_end],
+            )));
         }
         lo = hi;
     }

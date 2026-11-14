@@ -116,7 +116,16 @@ impl Shadow {
         }
         // Existing backing implementation validates every changed page's
         // original proof and all current bytes before any group store.
-        let applied = self.backing.publish_gpu_pages(&pages)?;
+        let applied = self.backing.publish_gpu_pages(&pages).map_err(|error| {
+            let publications: Vec<_> = group.iter().take(4)
+                .map(|item| (item.writer, item.range.clone(), item.seeds.len()))
+                .collect();
+            error.context(format!(
+                "canonical buffer publication backing_serial={} pool_object={:#x} cpu_base={:?} storage_bytes={} publications_first4_id_range_seed_count={publications:x?} omitted_publications={}",
+                self.span.serial, self.span.pool, self.span.cpu_address, self.span.storage_size,
+                group.len().saturating_sub(publications.len()),
+            ))
+        })?;
         drop(pages);
         timing.advance("per-publication-baselines");
         let mut published: Vec<Vec<(u64, u64)>> = (0..group.len()).map(|_| Vec::new()).collect();
