@@ -313,11 +313,11 @@ impl Executor {
             &mut fault_context,
         )?;
         timing.advance("image-resources");
-        let (images, image_writes, map) = self
+        let (images, image_writes) = self
             .native_image_resources(
                 runtime,
                 info.stage,
-                image_plan,
+                &image_plan,
                 &mut uses,
                 &mut written,
                 &mut spans,
@@ -330,6 +330,8 @@ impl Executor {
                     info.stage
                 ))
             })?;
+        (root.image_address, root.image_count) =
+            self.native_image_map(&image_plan, info.stage, &mut uses, transients)?;
         timing.advance("span-map-normalization");
         memory::normalize_spans(&mut spans)?;
         if info.stage == n::Stage::Compute {
@@ -366,16 +368,6 @@ impl Executor {
             )?
             .0
         };
-        let image_offset = if map.is_empty() {
-            0
-        } else {
-            root.image_count = u32::try_from(map.len()).map_err(|_| Error::Argument)?;
-            append_state(
-                &mut arena,
-                &bytes(map.iter().flat_map(|entry| entry.words())),
-            )?
-            .0
-        };
         let state_id = self.id()?;
         let mut fault_words = vec![
             0;
@@ -405,9 +397,6 @@ impl Executor {
                 if root.memory_count != 0 {
                     root.memory_address =
                         base.checked_add(memory_offset).ok_or(vk::Error::Memory)?;
-                }
-                if root.image_count != 0 {
-                    root.image_address = base.checked_add(image_offset).ok_or(vk::Error::Memory)?;
                 }
                 if root.hint_count != 0 {
                     root.hint_address = base.checked_add(hint_offset).ok_or(vk::Error::Memory)?;
