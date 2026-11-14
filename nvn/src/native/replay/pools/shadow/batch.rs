@@ -174,6 +174,9 @@ impl Shadow {
             runtime.note_gpu_write_ranges(self.span.serial, ranges)?;
         }
         runtime.retain_published_cpu_sources(self.span.serial, applied.sources)?;
+        for item in group {
+            self.retain_completed(runtime, state, item.range.clone(), item.bytes)?;
+        }
         timing.advance("writer-retirement-and-page-cleanup");
         let ids: std::collections::HashSet<_> = group.iter().map(|p| p.writer).collect();
         state

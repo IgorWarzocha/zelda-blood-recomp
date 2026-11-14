@@ -20,7 +20,16 @@ impl Executor {
         transients: &mut Vec<u64>,
     ) -> Result<(u64, u64, u64), Error> {
         range.size = binding.2;
-        let inputs = self.queued_pool_cpu_inputs(runtime, range)?;
+        let inputs = self.queued_pool_inputs(runtime, range)?;
+        self.seed_pool_inputs(binding, inputs, transients)
+    }
+
+    pub(in crate::native::replay) fn seed_pool_inputs(
+        &mut self,
+        binding: (u64, u64, u64),
+        inputs: Vec<crate::native::asynchronous::CapturedInputPart>,
+        transients: &mut Vec<u64>,
+    ) -> Result<(u64, u64, u64), Error> {
         // The same pool buffer remains the writable owner. Never privately
         // split a readonly alias from this operation's actual shader stores.
         let shadow = self

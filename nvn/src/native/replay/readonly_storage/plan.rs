@@ -3,7 +3,7 @@ use super::*;
 use std::ops::Range as Interval;
 
 pub(super) struct Plan {
-    pub cpu: Vec<CapturedInputPart>,
+    pub copies: Vec<CapturedInputPart>,
     pub gpu: Vec<Interval<u64>>,
     pub owners: Vec<Interval<u64>>,
 }
@@ -98,6 +98,7 @@ impl Executor {
                         bytes: part.bytes.clone(),
                         offset: part.offset + (start - part.output.start) as usize,
                         cpu_changed: false,
+                        completed_gpu: false,
                     });
                 }
             };
@@ -110,6 +111,46 @@ impl Executor {
             }
             append(at, part.output.end);
         }
+        // Retired output supplies only otherwise missing bytes. Unlike live
+        // ownership it never masks an authoritative queued CPU capture, and
+        // it cannot replace a newer still-pending native producer.
+        let mut covered = owners.clone();
+        covered.extend(cpu.iter().map(|part| part.output.clone()));
+        union(&mut covered);
+        let mut completed = Vec::new();
+        if !matches!(covered.as_slice(), [r] if r.start == 0 && r.end == range.size) {
+            for pool in self.pools.overlapping(&spans) {
+                completed.extend(pool.shadow.completed_inputs(runtime, &spans)?);
+            }
+        }
+        for part in completed {
+            let mut at = part.output.start;
+            let mut pieces = Vec::new();
+            for cut in covered.iter().filter(|cut| cut.start < part.output.end) {
+                if cut.end <= at {
+                    continue;
+                }
+                if at < cut.start {
+                    pieces.push(at..cut.start.min(part.output.end));
+                }
+                at = at.max(cut.end).min(part.output.end);
+            }
+            if at < part.output.end {
+                pieces.push(at..part.output.end);
+            }
+            for output in pieces {
+                cpu.push(CapturedInputPart {
+                    offset: part.offset + (output.start - part.output.start) as usize,
+                    output: output.clone(),
+                    bytes: part.bytes.clone(),
+                    cpu_changed: false,
+                    completed_gpu: true,
+                });
+                covered.push(output);
+            }
+            union(&mut covered);
+        }
+        cpu.sort_unstable_by_key(|part| part.output.start);
         let mut gpu = Vec::new();
         let mut at = 0u64;
         for part in &cpu {
@@ -124,6 +165,10 @@ impl Executor {
         if at < range.size {
             gpu.push(at..range.size);
         }
-        Ok(Plan { cpu, gpu, owners })
+        Ok(Plan {
+            copies: cpu,
+            gpu,
+            owners,
+        })
     }
 }

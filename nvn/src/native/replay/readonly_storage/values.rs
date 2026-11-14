@@ -12,7 +12,12 @@ impl Executor {
         }
         let mut bytes = [0; N];
         let mut copied = 0;
-        for part in self.queued_pool_cpu_inputs(runtime, range)? {
+        for part in self.queued_pool_inputs(runtime, range)? {
+            // Completed native payloads can seed an ordered GPU read, but are
+            // not queue-time CPU authority for handles or scalar evaluation.
+            if part.completed_gpu {
+                return Ok(None);
+            }
             if part.output.start != copied as u64 {
                 return Ok(None);
             }

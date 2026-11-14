@@ -21,7 +21,7 @@ impl Shadow {
             .seeded_inputs
             .iter()
             .filter(|seed| {
-                matches!(seed.authority, SeedAuthority::CpuInput)
+                matches!(seed.authority, SeedAuthority::QueuedCopy)
                     && seed.input_generation == state.input_generation
                     && seed.write_generation == state.write_generation
             })
@@ -99,7 +99,7 @@ impl Shadow {
             offset: part.offset,
             input_generation,
             write_generation,
-            authority: SeedAuthority::CpuInput,
+            authority: SeedAuthority::QueuedCopy,
         }));
         // Frozen publication seeds already live in their immutable tickets.
         // Only unclaimed metadata is replaced by this real body copy batch.

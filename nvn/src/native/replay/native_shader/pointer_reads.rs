@@ -21,6 +21,7 @@ pub(in crate::native::replay) struct Reads {
     commands: HashMap<Command, HashMap<(u64, u64), Read>>,
     requested: u64,
     resolved: u64,
+    unavailable: u64,
 }
 
 impl Reads {
@@ -140,12 +141,14 @@ impl Executor {
     pub(super) fn request_native_pointer_reads(
         &mut self,
         runtime: &Runtime,
+        source: [u8; 32],
         mut ranges: Vec<Range>,
         transients: &mut Vec<u64>,
     ) -> Result<(), Error> {
         let Some(command) = self.command_cursor else {
             return Ok(());
         };
+        let selected = crate::native::asynchronous::root_receipt::selected(source);
         ranges.sort_unstable_by_key(|range| (range.address, range.size));
         ranges.dedup_by_key(|range| (range.address, range.size));
         let mut pending = None;
@@ -163,18 +166,45 @@ impl Executor {
                 continue;
             }
             let Ok(spans) = runtime.gpu_spans(range.address, range.size) else {
+                if selected {
+                    eprintln!(
+                        "nvn: selected ordered scalar source command={command:?} address={:#x} bytes={} outcome=unmapped-queued-source",
+                        range.address, range.size
+                    );
+                }
                 continue;
             };
-            let [span] = spans.as_slice() else { continue };
+            let [span] = spans.as_slice() else {
+                if selected {
+                    eprintln!(
+                        "nvn: selected ordered scalar source command={command:?} address={:#x} bytes={} outcome=multiple-backing-spans count={}",
+                        range.address,
+                        range.size,
+                        spans.len()
+                    );
+                }
+                continue;
+            };
             // Actual image/alias producers transfer their source into this
             // pool at admission. Its pre-transfer Shadow is not their coverage.
             let binding = self.range(runtime, range)?;
             // Never replace missing queued bytes with a later CPU arena.
-            if !self.queued_candidate_available(runtime, range)? {
+            let (available, coverage, inputs) = self.queued_candidate_coverage(runtime, range)?;
+            if !available {
+                self.native_pointer_reads.unavailable += 1;
+                let count = self.native_pointer_reads.unavailable;
+                if selected || count.is_power_of_two() {
+                    eprintln!(
+                        "nvn: ordered native pointer source unavailable count={count} command={command:?} address={:#x} bytes={} backing={} offset={:#x} native_binding={binding:?} queued_cpu_retired_copy_gpu_hole_bytes={coverage:?}; no complete exact queued CPU/live GPU/checked retired-output coverage, read not issued",
+                        range.address, range.size, span.serial, span.offset,
+                    );
+                }
                 continue;
             }
             let pool = runtime.gpu_pool(range.address)?;
-            let binding = self.seed_queued_pool_inputs(runtime, range, binding, transients)?;
+            // Keep the exact admitted immutable sources through their real
+            // copies; another completion must not replace the coverage plan.
+            let binding = self.seed_pool_inputs(binding, inputs, transients)?;
             let version = runtime.texture_source_version(span.serial, span.offset, span.size)?;
             let recorded = self
                 .gpu
@@ -203,6 +233,12 @@ impl Executor {
                     },
                 );
             self.native_pointer_reads.requested += 1;
+            if selected || self.native_pointer_reads.requested.is_power_of_two() {
+                eprintln!(
+                    "nvn: ordered native pointer source admitted command={command:?} address={:#x} bytes={} backing={} offset={:#x} version={version} native_binding={binding:?} queued_cpu_retired_copy_gpu_hole_bytes={coverage:?}; exact queued copy/producer coverage, immutable readback recorded before consumer",
+                    range.address, range.size, span.serial, span.offset,
+                );
+            }
             pending = Some(epoch);
         }
         if let Some(epoch) = pending {

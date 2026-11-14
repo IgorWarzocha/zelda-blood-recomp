@@ -84,7 +84,7 @@ impl Shadow {
                 .ok_or(Error::Argument)?;
             let bytes = seed.bytes.get(seed.offset..end).ok_or(Error::Argument)?;
             let gpu_source = match &seed.authority {
-                SeedAuthority::CpuInput => &seed.bytes,
+                SeedAuthority::QueuedCopy => &seed.bytes,
                 SeedAuthority::ImageProducer(source) => &source.gpu_baseline,
             };
             let mut copied = 0;

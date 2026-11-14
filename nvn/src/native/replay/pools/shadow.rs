@@ -1,6 +1,7 @@
 //! Private GPU storage publishes canonical snapshots behind physical proof.
 mod baseline;
 mod batch;
+mod completed;
 mod inheritance;
 mod inputs;
 mod publication;
@@ -47,7 +48,7 @@ struct Seed {
 
 #[derive(Clone)]
 enum SeedAuthority {
-    CpuInput,
+    QueuedCopy,
     ImageProducer(Arc<ProducerAuthority>),
 }
 
@@ -67,6 +68,7 @@ struct State {
     write_generation: u64,
     writers: Vec<Writer>,
     publications: BTreeMap<u64, Publication>,
+    completed: std::collections::VecDeque<completed::Source>,
     next_publication: u64,
     faulted: bool,
 }
@@ -146,6 +148,7 @@ impl Shadow {
                 write_generation: 0,
                 writers: Vec::new(),
                 publications: BTreeMap::new(),
+                completed: std::collections::VecDeque::new(),
                 next_publication: 0,
                 faulted: false,
             }),

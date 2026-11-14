@@ -27,7 +27,8 @@ impl Executor {
         }
         let (captured, covered) =
             runtime.captured_input_parts_with_coverage(range.address, range.size)?;
-        if captured.is_empty() {
+        let plan = self.queued_input_plan(runtime, range)?;
+        if captured.is_empty() && plan.copies.is_empty() {
             self.readonly_storage.gpu_only += 1;
             return Ok((
                 None,
@@ -38,8 +39,7 @@ impl Executor {
                 },
             ));
         }
-        let plan = self.queued_input_plan(runtime, range)?;
-        if plan.cpu.is_empty() {
+        if plan.copies.is_empty() {
             self.readonly_storage.gpu_only += 1;
             return Ok((None, "pool-queued-cpu-bytes-gpu-owned"));
         }
@@ -66,7 +66,7 @@ impl Executor {
         plan: Plan,
         transients: &mut Vec<u64>,
     ) -> Result<(u64, u64, u64), Error> {
-        if let [part] = plan.cpu.as_slice() {
+        if let [part] = plan.copies.as_slice() {
             if part.output == (0..range.size) {
                 let id = self.queued_source_buffer(part, transients)?;
                 return Ok((id, 0, range.size));
@@ -91,7 +91,7 @@ impl Executor {
             Some(Key::Mixed {
                 address: range.address,
                 size: range.size,
-                cpu: plan.cpu.iter().map(Source::from_part).collect(),
+                cpu: plan.copies.iter().map(Source::from_part).collect(),
                 // Actual buffers/offsets matter after ownership materialization.
                 gpu: sources
                     .iter()
@@ -116,7 +116,7 @@ impl Executor {
         // Every destination byte comes from an exact immutable CPU slice or a
         // real ordered GPU source. No zero-filled holes or canonical recapture.
         let mut pieces = Vec::new();
-        for part in &plan.cpu {
+        for part in &plan.copies {
             for (relative, source, offset, size) in self.queued_source_chunks(part, transients)? {
                 pieces.push((
                     source,
@@ -177,12 +177,12 @@ impl Executor {
         Ok(id)
     }
 
-    pub(super) fn queued_pool_cpu_inputs(
+    pub(super) fn queued_pool_inputs(
         &self,
         runtime: &Runtime,
         range: Range,
     ) -> Result<Vec<CapturedInputPart>, Error> {
-        Ok(self.queued_input_plan(runtime, range)?.cpu)
+        Ok(self.queued_input_plan(runtime, range)?.copies)
     }
 
     pub(super) fn queued_candidate_available(
@@ -191,5 +191,19 @@ impl Executor {
         range: Range,
     ) -> Result<bool, Error> {
         Ok(self.queued_input_plan(runtime, range)?.gpu_fully_owned())
+    }
+
+    pub(super) fn queued_candidate_coverage(
+        &self,
+        runtime: &Runtime,
+        range: Range,
+    ) -> Result<(bool, [u64; 3], Vec<CapturedInputPart>), Error> {
+        let plan = self.queued_input_plan(runtime, range)?;
+        let mut bytes = [0; 3];
+        for part in &plan.copies {
+            bytes[usize::from(part.completed_gpu)] += part.output.end - part.output.start;
+        }
+        bytes[2] = plan.gpu.iter().map(|r| r.end - r.start).sum();
+        Ok((plan.gpu_fully_owned(), bytes, plan.copies))
     }
 }

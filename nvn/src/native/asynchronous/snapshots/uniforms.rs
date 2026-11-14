@@ -201,6 +201,7 @@ impl Runtime {
                                 bytes: snapshot.bytes.bytes.clone(),
                                 offset: snapshot.bytes.offset + lo,
                                 cpu_changed,
+                                completed_gpu: false,
                             });
                         };
                         for changed in &snapshot.cpu_changed {
