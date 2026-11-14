@@ -24,14 +24,17 @@ pub(in crate::native::replay) struct Product {
 pub(super) struct SourcePlan {
     pub analysis: Arc<n::Analysis>,
     pub hint_keys: Vec<n::GlobalHintKey>,
+    pub image_handles: images::HandleRecipe,
 }
 
 impl SourcePlan {
     fn new(analysis: Arc<n::Analysis>) -> Self {
         let hint_keys = analysis.global_hint_keys();
+        let image_handles = images::HandleRecipe::new(&analysis);
         Self {
             analysis,
             hint_keys,
+            image_handles,
         }
     }
 }
@@ -52,6 +55,13 @@ pub(in crate::native::replay) struct Products {
 }
 
 impl Products {
+    pub(super) fn source_plan(&self, identity: &[u8; 32]) -> Option<&SourcePlan> {
+        self.entries
+            .get(identity)?
+            .first()
+            .map(|product| product.source_plan.as_ref())
+    }
+
     pub fn contains(
         &self,
         identity: [u8; 32],

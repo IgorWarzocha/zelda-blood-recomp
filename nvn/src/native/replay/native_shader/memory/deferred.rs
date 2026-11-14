@@ -8,6 +8,7 @@ impl Executor {
         runtime: &Runtime,
         source: &n::Source,
         info: n::ProgramInfo,
+        banks: &mut Banks,
         roots: &mut [NativeRoot],
         transients: &mut Vec<u64>,
     ) -> Result<(), Error> {
@@ -20,6 +21,7 @@ impl Executor {
             runtime,
             source,
             info,
+            banks,
             roots.first().and_then(|root| root.groups),
             cached_bounds,
         );

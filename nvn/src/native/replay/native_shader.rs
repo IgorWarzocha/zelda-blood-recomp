@@ -1,4 +1,5 @@
 //! Original Ampere sources and queue-owned physical resource roots.
+mod banks;
 pub(super) mod compute;
 pub(super) mod constants;
 mod driver;
@@ -8,13 +9,14 @@ mod pointer_reads;
 mod product;
 pub(super) use memory::Bounds as ScalarBounds;
 pub(super) use pointer_reads::Reads as PointerReads;
-pub(super) use product::StageProduct;
+pub(super) use product::{ProductInput, StageProduct};
 pub(super) mod metadata;
 pub(super) mod pipeline;
 pub(super) mod recipes;
 mod state_specialization;
 
 use super::{Error, Executor, Range, Runtime, storage_fault};
+use banks::Banks;
 use shader::native as n;
 use std::sync::Arc;
 use vk::graphics::{self as g, api as v};
@@ -102,7 +104,7 @@ impl Executor {
         runtime: &Runtime,
         serial: u64,
         source: &n::Source,
-        specialization: n::Specialization,
+        input: ProductInput,
         dispatch_groups: Option<[u32; 3]>,
         transients: &mut Vec<u64>,
     ) -> Result<Prepared, Error> {
@@ -111,7 +113,15 @@ impl Executor {
         let StageProduct {
             product,
             image_plan,
-        } = self.native_shader_product(runtime, source, specialization)?;
+            mut banks,
+        } = match input {
+            ProductInput::Fresh(specialization) => {
+                self.native_shader_product(runtime, source, specialization)?
+            }
+            ProductInput::Preflight(prepared) => {
+                self.refresh_native_shader_product(runtime, source, prepared)?
+            }
+        };
         let identity = source.identity();
         let info = product.source_plan.analysis.program;
         let capture_scalars = product.specialization.fault_capture;
@@ -152,7 +162,7 @@ impl Executor {
                 )));
             }
             let data = match bank {
-                0 => self.native_driver_for_dispatch(info, dispatch_groups)?,
+                0 => banks.driver(self, dispatch_groups)?,
                 1 => {
                     let Some(binding) = self.native_constants(source, info, transients)? else {
                         continue;
@@ -170,8 +180,8 @@ impl Executor {
                     );
                     continue;
                 }
-                2 if info.stage != n::Stage::Compute => self.native_texture_bank(stage),
-                17 if stage != 2 => bytes(self.roots[stage][0]),
+                2 if info.stage != n::Stage::Compute => banks.data(self, 2)?,
+                17 if stage != 2 => banks.data(self, 17)?,
                 3..=17 => {
                     let range = self.ubos[stage][bank - 3];
                     if range.size == 0 || range.address == 0 {
@@ -198,10 +208,10 @@ impl Executor {
             if data.is_empty() {
                 continue;
             }
-            let (offset, size) = append_state(&mut arena, &data)?;
+            let (offset, size) = append_state(&mut arena, data)?;
             internal_banks.push((bank, offset, size));
             if bank == 0 {
-                fault_context.driver(&data);
+                fault_context.driver(data);
                 driver = Some((offset, size));
             }
         }
@@ -213,6 +223,7 @@ impl Executor {
             serial,
             source,
             &product.source_plan,
+            &mut banks,
             &mut uses,
             &mut written,
             &mut spans,

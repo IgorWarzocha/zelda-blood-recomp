@@ -5,6 +5,12 @@ use crate::native::replay::world_preparation;
 pub(in crate::native::replay) struct StageProduct {
     pub(super) product: Arc<metadata::Product>,
     pub(super) image_plan: Arc<images::Plan>,
+    pub(super) banks: Banks,
+}
+
+pub(in crate::native::replay) enum ProductInput {
+    Fresh(n::Specialization),
+    Preflight(StageProduct),
 }
 
 impl Executor {
@@ -12,7 +18,50 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         source: &n::Source,
+        specialization: n::Specialization,
+    ) -> Result<StageProduct, Error> {
+        self.native_shader_product_with_plan(runtime, source, specialization, None)
+    }
+
+    pub(super) fn refresh_native_shader_product(
+        &mut self,
+        runtime: &Runtime,
+        source: &n::Source,
+        mut prepared: StageProduct,
+    ) -> Result<StageProduct, Error> {
+        if prepared.product.identity != source.identity() {
+            return Err(Error::Argument);
+        }
+        // Reuse only the compiler product. Queued handles, descriptor counters,
+        // mapping/deletion stamps and null slots pass the ordinary live lookup.
+        let plan = self.native_image_plan(
+            runtime,
+            source,
+            &prepared.product.source_plan.analysis,
+            &mut prepared.banks,
+        )?;
+        if !Arc::ptr_eq(&plan, &prepared.image_plan)
+            && (plan.specializations != prepared.product.specialization.images
+                || plan.samplers != prepared.product.specialization.samplers
+                || plan.declarations != prepared.product.declarations)
+        {
+            return self.native_shader_product_with_plan(
+                runtime,
+                source,
+                prepared.product.specialization.clone(),
+                Some((plan, prepared.banks)),
+            );
+        }
+        prepared.image_plan = plan;
+        Ok(prepared)
+    }
+
+    fn native_shader_product_with_plan(
+        &mut self,
+        runtime: &Runtime,
+        source: &n::Source,
         mut specialization: n::Specialization,
+        prepared: Option<(Arc<images::Plan>, Banks)>,
     ) -> Result<StageProduct, Error> {
         let identity = source.identity();
         self.native_compiler.remember(source).map_err(|error| {
@@ -58,7 +107,13 @@ impl Executor {
                 ));
             }
         }
-        let image_plan = self.native_image_plan(runtime, source, &analysis)?;
+        let (image_plan, banks) = if let Some(prepared) = prepared {
+            prepared
+        } else {
+            let mut banks = Banks::new(info);
+            let plan = self.native_image_plan(runtime, source, &analysis, &mut banks)?;
+            (plan, banks)
+        };
         specialization.images = image_plan.specializations.clone();
         specialization.samplers = image_plan.samplers.clone();
         if !self
@@ -127,6 +182,7 @@ impl Executor {
         Ok(StageProduct {
             product,
             image_plan,
+            banks,
         })
     }
 }

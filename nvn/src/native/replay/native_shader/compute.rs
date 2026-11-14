@@ -25,7 +25,7 @@ impl Executor {
                 runtime,
                 serial,
                 source,
-                n::Specialization::default(),
+                ProductInput::Fresh(n::Specialization::default()),
                 indirect.is_none().then_some(groups),
                 &mut transients,
             )?;
