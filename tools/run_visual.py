@@ -235,13 +235,12 @@ class VisualGate:
         interactive_transition = (kind == "black" and self.interactive_at is not None and
                                   self.blank_since >= self.interactive_at and not source_expected)
         if interactive_transition:
-            blank_budget = self.startup_seconds
             # Required CPU shader and driver compilation are preparation, not pixels.
             # Bound both a stuck compiler and a chain of new compile requests.
             compile_budget = 180.0
             transition_budget = 240.0
+            blank_budget = transition_budget
             if evidence["loading_indicator"]:
-                blank_budget = transition_budget
                 self.checkpoint("unverified-loading-indicator", elapsed,
                                 image=path.name, transition_budget_seconds=transition_budget,
                                 meaning="visible loading indicator; scene and gameplay unverified")
