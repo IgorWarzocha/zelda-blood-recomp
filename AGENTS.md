@@ -62,6 +62,17 @@ serves that goal; local correctness or benchmark wins are not game acceptance.
   dispatch and memory-access overhead; retain useful specialisations and GPU
   residency; replace global waits with real dependencies. Borrow proven upstream
   mechanisms where they fit. AOT and native APIs alone do not guarantee speed.
+- Standing optimisation goal: make checks cheaper and round trips less frequent.
+  Prefer coarse, authoritative identity/generation checks before exact work;
+  reuse valid proofs and batch transfers, queries and synchronisation at real
+  dependency boundaries. Preserve guest semantics, invalidation and visible
+  failures; never trade correctness for fewer checks or conceal failed work.
+- Act on expensive redundant work when you encounter it, without waiting for an
+  optimisation assignment. Briefly establish what the work protects, then remove,
+  amortise or replace the repeated cost in the owning implementation and validate
+  the change. Coordinate shared ownership rather than editing across an active
+  owner. This is encounter-driven maintenance, not permission for an unrelated
+  audit; an unmeasured speedup alone is not a reason to leave obvious waste intact.
 - Use just-in-time compilation and runtime specialisation where they improve
   real-game throughput, startup or responsiveness; combine them with AOT where
   useful rather than forcing either approach everywhere. Reuse compiled results,
