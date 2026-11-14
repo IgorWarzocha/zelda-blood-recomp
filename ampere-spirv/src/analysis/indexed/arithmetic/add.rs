@@ -14,7 +14,7 @@ fn same_root(a: &Origin, b: &Origin) -> bool {
         && a.path == b.path
 }
 
-fn carry_inputs(w: Word, bank: &[Origins; 7]) -> Origins {
+fn carry_inputs(w: Word, bank: &Bank<Origins, 1, 7>) -> Origins {
     let mut result = Origins::empty();
     let mut recognized = false;
     for (bit, other) in [(87, 77), (77, 87)] {
@@ -58,7 +58,7 @@ fn carry_inputs(w: Word, bank: &[Origins; 7]) -> Origins {
     result
 }
 
-pub(super) fn cb_high(w: Word, bank: &[Origins; 7]) -> Origins {
+pub(super) fn cb_high(w: Word, bank: &Bank<Origins, 1, 7>) -> Origins {
     // IMAD.X has one carry input, unlike IADD3.X's two carry predicates.
     let pred = w.bits(87, 3) as usize;
     if pred >= 7 || w.bits(90, 1) != 0 {
@@ -84,9 +84,9 @@ pub(super) fn cb_high(w: Word, bank: &[Origins; 7]) -> Origins {
 
 pub(super) fn transfer(
     w: Word,
-    g: &mut [Origins; 256],
-    u: &mut [Origins; 256],
-    carries: &mut [[Origins; 7]; 2],
+    g: &mut Bank<Origins>,
+    u: &mut Bank<Origins>,
+    carries: &mut [Bank<Origins, 1, 7>; 2],
     scalars: &scalars::State,
 ) {
     let op = w.opcode();

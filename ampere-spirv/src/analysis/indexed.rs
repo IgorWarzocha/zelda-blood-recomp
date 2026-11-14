@@ -3,12 +3,16 @@
 use super::*;
 use crate::instruction::Word;
 mod arithmetic;
+mod banks;
+mod congruences;
 pub(super) mod consumer;
 mod facts;
 mod flow;
 mod scalars;
 mod transfer;
-use facts::{Indices, Origins};
+use banks::Bank;
+use congruences::Indices;
+use facts::Origins;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Congruence {
@@ -50,7 +54,7 @@ pub(super) fn roots(
     (roots, unresolved, covered)
 }
 
-fn pair(origins: &[Origins; 256], register: usize) -> Origins {
+fn pair(origins: &Bank<Origins>, register: usize) -> Origins {
     let mut result = Origins::empty();
     let (Some(lows), Some(highs)) = (origins.get(register), origins.get(register + 1)) else {
         return Origins::default();

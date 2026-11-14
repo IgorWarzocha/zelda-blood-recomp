@@ -3,21 +3,35 @@ use super::*;
 use crate::interface::ScalarExpr;
 use std::collections::BTreeMap;
 
-pub(super) fn rebind(origins: &mut Origins, replacements: &BTreeMap<usize, ScalarExpr>) {
+fn rebound(origins: &Origins, replacements: &BTreeMap<usize, ScalarExpr>) -> Option<Origins> {
     if replacements.is_empty() {
-        return;
+        return None;
     }
-    for origin in &mut origins.0 {
-        if let Some(delta) = &mut origin.delta {
-            for term in &mut delta.terms {
+    let mut result: Option<Origins> = None;
+    for (origin_index, origin) in origins.0.iter().enumerate() {
+        if let Some(delta) = &origin.delta {
+            for (term_index, term) in delta.terms.iter().enumerate() {
                 if term.contains_range()
                     && let Some(rebound) = term.rebound(replacements)
+                    && rebound.runtime_identity() != term.runtime_identity()
                 {
-                    *term = rebound;
+                    let changed = result.get_or_insert_with(|| origins.clone());
+                    changed.0[origin_index].delta.as_mut().unwrap().terms[term_index] = rebound;
                 }
             }
         }
     }
+    result
+}
+
+pub(super) fn merge<const PAGES: usize, const WORDS: usize>(
+    bank: &mut Bank<Origins, PAGES, WORDS>,
+    incoming: &Bank<Origins, PAGES, WORDS>,
+    replacements: &BTreeMap<usize, ScalarExpr>,
+) -> bool {
+    bank.merge(incoming, replacements.is_empty(), |a, b| {
+        a.joined(rebound(b, replacements).as_ref().unwrap_or(b))
+    })
 }
 
 impl State {
@@ -25,13 +39,12 @@ impl State {
         if replacements.is_empty() {
             return;
         }
-        for origins in self
-            .origins
-            .iter_mut()
-            .chain(&mut self.uniform)
-            .chain(self.carries.iter_mut().flatten())
-        {
-            rebind(origins, replacements);
+        self.origins
+            .update(|_, origins| rebound(origins, replacements));
+        self.uniform
+            .update(|_, origins| rebound(origins, replacements));
+        for bank in &mut self.carries {
+            bank.update(|_, origins| rebound(origins, replacements));
         }
     }
 }

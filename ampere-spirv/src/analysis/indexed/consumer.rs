@@ -92,15 +92,15 @@ pub(super) fn load(
     index: usize,
     word: Word,
     input: Origins,
-    indices: &mut [Indices; 256],
-    origins: &mut [Origins; 256],
+    indices: &mut Bank<Indices>,
+    origins: &mut Bank<Origins>,
 ) {
     let kind = word.bits(73, 3);
     let count = if kind < 4 { 1 } else { 1 << (kind - 4) };
     let destination = word.bits(16, 8) as usize;
     for register in destination..(destination + count as usize).min(255) {
-        indices[register] = Indices::default();
-        origins[register] = Origins::default();
+        indices.reset(register);
+        origins.reset(register);
     }
     if !matches!(kind, 5 | 6) {
         return;

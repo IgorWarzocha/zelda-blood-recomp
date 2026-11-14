@@ -5,8 +5,8 @@ mod add;
 
 pub(super) fn address(
     w: Word,
-    g: &[Origins; 256],
-    u: &[Origins; 256],
+    g: &Bank<Origins>,
+    u: &Bank<Origins>,
     scalars: &scalars::State,
 ) -> Origins {
     let op = w.opcode();
@@ -63,9 +63,9 @@ pub(super) fn address(
 pub(super) fn transfer(
     w: Word,
     index: usize,
-    g: &mut [Origins; 256],
-    u: &mut [Origins; 256],
-    carries: &mut [[Origins; 7]; 2],
+    g: &mut Bank<Origins>,
+    u: &mut Bank<Origins>,
+    carries: &mut [Bank<Origins, 1, 7>; 2],
     scalars: &scalars::State,
 ) -> bool {
     let op = w.opcode();
@@ -169,7 +169,7 @@ pub(super) fn transfer(
             g[dst] = value;
             let target = w.bits(81, 3) as usize;
             if target < 7 {
-                carries[0][target].clear();
+                carries[0].reset(target);
             }
         }
         0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 => {

@@ -8,20 +8,20 @@ mod values;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct State {
-    pub indices: [Indices; 256],
-    pub origins: [Origins; 256],
-    pub uniform: [Origins; 256],
-    pub carries: [[Origins; 7]; 2],
+    pub indices: Bank<Indices>,
+    pub origins: Bank<Origins>,
+    pub uniform: Bank<Origins>,
+    pub carries: [Bank<Origins, 1, 7>; 2],
     pub scalars: scalars::State,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
-            indices: std::array::from_fn(|_| Indices::default()),
-            origins: std::array::from_fn(|_| Origins::default()),
-            uniform: std::array::from_fn(|_| Origins::default()),
-            carries: std::array::from_fn(|_| std::array::from_fn(|_| Origins::default())),
+            indices: Bank::default(),
+            origins: Bank::default(),
+            uniform: Bank::default(),
+            carries: std::array::from_fn(|_| Bank::default()),
             scalars: scalars::State::default(),
         }
     }
@@ -36,28 +36,14 @@ impl State {
         self.rebind_origins(&replacements);
         let incoming_values = other.scalars.current_values();
         let incoming_replacements = self.scalars.value_rebindings(&incoming_values);
-        for (a, b) in self.indices.iter_mut().zip(&other.indices) {
-            changed |= a.merge(b);
-        }
-        for (a, b) in self
-            .origins
-            .iter_mut()
-            .zip(&other.origins)
-            .chain(self.uniform.iter_mut().zip(&other.uniform))
-            .chain(
-                self.carries
-                    .iter_mut()
-                    .flatten()
-                    .zip(other.carries.iter().flatten()),
-            )
-        {
-            if incoming_replacements.is_empty() {
-                changed |= a.merge(b);
-            } else {
-                let mut incoming = b.clone();
-                values::rebind(&mut incoming, &incoming_replacements);
-                changed |= a.merge(&incoming);
-            }
+        changed |= self.indices.merge(&other.indices, true, |a, b| {
+            let mut value = *a;
+            value.merge(b).then_some(value)
+        });
+        changed |= values::merge(&mut self.origins, &other.origins, &incoming_replacements);
+        changed |= values::merge(&mut self.uniform, &other.uniform, &incoming_replacements);
+        for (a, b) in self.carries.iter_mut().zip(&other.carries) {
+            changed |= values::merge(a, b, &incoming_replacements);
         }
         changed
     }
@@ -226,12 +212,15 @@ fn run(
             let written = state
                 .scalars
                 .execute(index, words[index], &instructions[index]);
-            state.origins[255].clear();
-            state.indices[255] = Indices::one(Congruence {
-                stride: 1 << 31,
-                byte: 0,
-            });
-            state.uniform[63].clear();
+            state.origins.reset(255);
+            state.indices.set_index(
+                255,
+                Indices::one(Congruence {
+                    stride: 1 << 31,
+                    byte: 0,
+                }),
+            );
+            state.uniform.reset(63);
             index += 1;
             if before.is_none()
                 || index == range.end

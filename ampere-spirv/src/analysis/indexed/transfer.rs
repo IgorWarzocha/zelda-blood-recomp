@@ -46,9 +46,9 @@ pub(super) fn step(
             op,
             0xab9 | 0xabb | 0x290 | 0x890 | 0x3c2 | 0xc82 | 0x2a5 | 0x8a5
         ) {
-            indices[word.bits(16, 8) as usize] = Indices::default();
+            indices.reset(word.bits(16, 8) as usize);
             if matches!(op, 0x225 | 0x825) {
-                indices[(word.bits(16, 8) as usize + 1).min(255)] = Indices::default();
+                indices.reset((word.bits(16, 8) as usize + 1).min(255));
             }
         }
         return;
@@ -88,7 +88,7 @@ pub(super) fn step(
             let uniform_predicate =
                 matches!(op, 0x291 | 0x891 | 0x2a4 | 0x4a4 | 0x8a4 | 0x292 | 0x892);
             if target < 7 {
-                carries[usize::from(uniform_predicate)][target].clear();
+                carries[usize::from(uniform_predicate)].reset(target);
             }
         }
     }
@@ -100,7 +100,7 @@ pub(super) fn step(
                     stride: 1 << 31,
                     byte: 0,
                 });
-                origins[register].clear();
+                origins.reset(register);
             }
         }
         Inst::Native { .. }
@@ -119,7 +119,7 @@ pub(super) fn step(
             };
             let add = if op == 0x811 { word.word(1) } else { 0 };
             indices[destination] = indices[source].shifted(shift, add);
-            origins[destination].clear();
+            origins.reset(destination);
         }
         Inst::Native { .. }
             if op == 0xb82
@@ -135,15 +135,15 @@ pub(super) fn step(
                     byte: 0,
                 })
             } else {
-                indices[source].clone()
+                indices[source]
             };
             let displacement = word.bits(38, 16) as i16 as i32 as u32;
             for part in 0..2 {
                 if destination + part < 255 {
-                    indices[destination + part] = Indices::default();
-                    origins[destination + part].clear();
-                    origins[destination + part].1 = index_value.0.iter().any(|c| c.stride < 8);
-                    for candidate in &index_value.0 {
+                    indices.reset(destination + part);
+                    origins.reset(destination + part);
+                    origins[destination + part].1 = index_value.iter().any(|c| c.stride < 8);
+                    for candidate in index_value.iter() {
                         if candidate.stride >= 8 {
                             origins[destination + part].insert(Origin {
                                 bank: word.bits(54, 5) as u8,
@@ -223,12 +223,12 @@ pub(super) fn step(
             for bit in [81, 84] {
                 let target = word.bits(bit, 3) as usize;
                 if target < 7 {
-                    carries[usize::from(op == 0x89c)][target].clear();
+                    carries[usize::from(op == 0x89c)].reset(target);
                 }
             }
         }
         Inst::Native { .. } if op == 0x3c4 => {
-            uniform[word.bits(16, 6) as usize].clear();
+            uniform.reset(word.bits(16, 6) as usize);
         }
         Inst::Native { .. }
             if matches!(
@@ -236,17 +236,17 @@ pub(super) fn step(
                 0x291 | 0x891 | 0x292 | 0x892 | 0x299 | 0x499 | 0x899 | 0x2a4 | 0x4a4 | 0x8a4
             ) =>
         {
-            uniform[word.bits(16, 6) as usize].clear();
+            uniform.reset(word.bits(16, 6) as usize);
         }
         Inst::Native { .. } if matches!(op, 0x806 | 0x886 | 0x589 | 0x989 | 0xf89) => {
             if op == 0x886 {
-                uniform[word.bits(16, 6) as usize].clear();
+                uniform.reset(word.bits(16, 6) as usize);
             } else {
                 clear(indices, origins, word.bits(16, 8) as usize, 1);
             }
             let predicate = word.bits(81, 3) as usize;
             if predicate < 7 {
-                carries[usize::from(op == 0x886)][predicate].clear();
+                carries[usize::from(op == 0x886)].reset(predicate);
             }
         }
         Inst::SetPred {
@@ -257,14 +257,14 @@ pub(super) fn step(
         } => {
             for predicate in [*dest, *second] {
                 if predicate < 7 {
-                    carries[usize::from(*uniform_predicate)][usize::from(predicate)].clear();
+                    carries[usize::from(*uniform_predicate)].reset(usize::from(predicate));
                 }
             }
         }
         Inst::R2p { mask, .. } => {
             for predicate in 0..7 {
                 if mask & (1 << predicate) != 0 {
-                    carries[0][predicate].clear();
+                    carries[0].reset(predicate);
                 }
             }
         }
@@ -273,7 +273,7 @@ pub(super) fn step(
             uniform: true,
             ..
         } => {
-            uniform[usize::from(*dest)].clear();
+            uniform.reset(usize::from(*dest));
         }
         Inst::P2r { dest, .. }
         | Inst::Prmt { dest, .. }
@@ -298,7 +298,7 @@ pub(super) fn step(
         Inst::Native { .. } if op == 0x927 => {}
         Inst::Plop { dest, .. } => {
             if *dest < 7 {
-                carries[0][usize::from(*dest)].clear();
+                carries[0].reset(usize::from(*dest));
             }
         }
         Inst::Alu {
@@ -325,7 +325,7 @@ pub(super) fn step(
             dest: crate::decode::Dest::Ur(register),
             ..
         } => {
-            uniform[usize::from(*register)].clear();
+            uniform.reset(usize::from(*register));
         }
         Inst::Native { .. }
             if matches!(
@@ -401,7 +401,7 @@ pub(super) fn step(
         Inst::Native { .. } if matches!(op, 0x234 | 0x434 | 0x634) => {
             for bit in [word.bits(81, 3), word.bits(84, 3)] {
                 if bit < 7 {
-                    carries[0][bit as usize].clear();
+                    carries[0].reset(bit as usize);
                 }
             }
         }
@@ -413,19 +413,14 @@ pub(super) fn step(
             indices.fill(Indices::default());
             origins.fill(Origins::default());
             uniform.fill(Origins::default());
-            *carries = std::array::from_fn(|_| std::array::from_fn(|_| Origins::default()));
+            *carries = std::array::from_fn(|_| Bank::default());
         }
     }
 }
 
-fn clear(
-    indices: &mut [Indices; 256],
-    origins: &mut [Origins; 256],
-    register: usize,
-    count: usize,
-) {
+fn clear(indices: &mut Bank<Indices>, origins: &mut Bank<Origins>, register: usize, count: usize) {
     for register in register..register.saturating_add(count).min(255) {
-        indices[register] = Indices::default();
-        origins[register].clear();
+        indices.reset(register);
+        origins.reset(register);
     }
 }
