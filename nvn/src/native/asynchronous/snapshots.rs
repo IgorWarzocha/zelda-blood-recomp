@@ -1,6 +1,7 @@
 //! Shared visibility state and exact GPU mutation/source-version publication.
 mod checkpoint;
 mod closure;
+mod content;
 mod event_metadata;
 mod events;
 mod index;
@@ -27,6 +28,9 @@ pub(super) struct Visibility {
     // Current GPU mutation intervals per live physical backing. Disjoint
     // neighbours do not invalidate a source; this is not mutation history.
     texture_sources: HashMap<u64, crate::native::range_versions::Versions>,
+    // Native bytes change at producers, not when the same buffer result is
+    // copied into canonical RAM by its checked completion.
+    native_content: HashMap<u64, crate::native::range_versions::Versions>,
     // Only physical canonical publication changes a CPU source baseline.
     // Recording GPU ownership must not erase CPU delta comparison history.
     canonical_sources: HashMap<u64, crate::native::range_versions::Versions>,
@@ -133,12 +137,28 @@ impl Visibility {
         source_ticket: Option<u64>,
         kind: &'static str,
     ) -> Result<(), Error> {
+        self.published(aliases, source_ticket, kind, true)
+    }
+
+    fn published(
+        &mut self,
+        aliases: &[crate::native::virtual_pool::Span],
+        source_ticket: Option<u64>,
+        kind: &'static str,
+        changes_native_content: bool,
+    ) -> Result<(), Error> {
         // Canonical completion can run while another job records. It is NOT
         // that active job's producer. Its already-recorded GPU results cannot
         // supersede proven newer CPU deltas simply because publication is late.
         // Missing provenance retains ordinary invalidation, never an invented
         // "older producer" permission to keep CPU overwrite authority.
-        self.invalidated_by(aliases, source_ticket.unwrap_or(u64::MAX), kind, None)?;
+        self.invalidated_by(
+            aliases,
+            source_ticket.unwrap_or(u64::MAX),
+            kind,
+            None,
+            changes_native_content,
+        )?;
         for alias in aliases {
             self.canonical_sources
                 .entry(alias.serial)
@@ -157,7 +177,13 @@ impl Visibility {
     ) -> Result<(), Error> {
         let ticket = self.active.as_ref().map_or(u64::MAX, |p| p.ticket);
         self.record_producer(aliases, producer.clone(), "buffer-declared-write", &[]);
-        self.invalidated_by(aliases, ticket, "recorded-buffer-write", Some(producer))
+        self.invalidated_by(
+            aliases,
+            ticket,
+            "recorded-buffer-write",
+            Some(producer),
+            true,
+        )
     }
 
     fn invalidated_by(
@@ -166,10 +192,18 @@ impl Visibility {
         ticket: u64,
         kind: &'static str,
         producer: Option<std::sync::Arc<crate::native::provenance::Producer>>,
+        changes_native_content: bool,
     ) -> Result<(), Error> {
         self.epoch = self.epoch.checked_add(1).ok_or(Error::Argument)?;
         let epoch = self.epoch;
         for alias in aliases {
+            if changes_native_content {
+                self.native_content.entry(alias.serial).or_default().write(
+                    alias.offset,
+                    alias.size,
+                    epoch,
+                )?;
+            }
             self.texture_sources
                 .entry(alias.serial)
                 .or_default()
@@ -204,6 +238,15 @@ impl Runtime {
         serial: u64,
         ranges: &[(u64, u64)],
     ) -> Result<(), Error> {
+        self.note_write_ranges(serial, ranges, true)
+    }
+
+    fn note_write_ranges(
+        &self,
+        serial: u64,
+        ranges: &[(u64, u64)],
+        changes_native_content: bool,
+    ) -> Result<(), Error> {
         let aliases = self.gpu_write_range_aliases(serial, ranges)?;
         if aliases.is_empty() {
             return Ok(());
@@ -212,7 +255,7 @@ impl Runtime {
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
-            .written(
+            .published(
                 &aliases,
                 self.canonical_source_ticket,
                 if self.canonical_completion {
@@ -222,6 +265,7 @@ impl Runtime {
                 } else {
                     "canonical-host-write"
                 },
+                changes_native_content,
             )
     }
 
@@ -349,6 +393,7 @@ impl Runtime {
             .lock()
             .map_err(|_| Error::Argument)?;
         visibility.texture_sources.remove(&serial);
+        visibility.native_content.remove(&serial);
         visibility.canonical_sources.remove(&serial);
         visibility.producers.remove(&serial);
         Ok(())

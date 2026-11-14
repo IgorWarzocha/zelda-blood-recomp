@@ -76,6 +76,7 @@ impl Executor {
 
     pub(super) fn snapshot_buffer_writes(
         &mut self,
+        runtime: &Runtime,
         include_device_only: bool,
     ) -> Result<(), Error> {
         let mut pending = Vec::new();
@@ -111,11 +112,12 @@ impl Executor {
                 pending.push((pool.id, pool.shadow.clone(), range));
             }
         }
-        self.record_buffer_publications(pending)
+        self.record_buffer_publications(runtime, pending)
     }
 
     fn record_buffer_snapshot(
         &mut self,
+        runtime: &Runtime,
         pending: Vec<(u64, Arc<Shadow>, std::ops::Range<usize>)>,
         bytes: u64,
     ) -> Result<(), Error> {
@@ -135,7 +137,7 @@ impl Executor {
         let destinations = pending
             .into_iter()
             .map(|(_, shadow, range)| {
-                let writer = shadow.freeze(range, recorded)?;
+                let writer = shadow.freeze(runtime, range, recorded)?;
                 Ok(writeback::Destination { shadow, writer })
             })
             .collect::<Result<_, Error>>()?;

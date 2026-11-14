@@ -34,6 +34,7 @@ struct Publication {
     recorded: vk::Recorded,
     submitted: bool,
     seeded_inputs: Vec<Seed>,
+    output_versions: Vec<(Range<usize>, u64)>,
 }
 
 #[derive(Clone)]

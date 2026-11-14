@@ -96,7 +96,7 @@ impl Executor {
         if !runtime
             .gpu_pool(range.address)
             .is_ok_and(|pool| pool.serial == read.pool_serial && pool.generation == read.generation)
-            || runtime.texture_source_version(read.span.serial, read.span.offset, read.span.size)?
+            || runtime.native_content_version(read.span.serial, read.span.offset, read.span.size)?
                 != read.version
         {
             return Ok(None);
@@ -205,7 +205,7 @@ impl Executor {
             // Keep the exact admitted immutable sources through their real
             // copies; another completion must not replace the coverage plan.
             let binding = self.seed_pool_inputs(binding, inputs, transients)?;
-            let version = runtime.texture_source_version(span.serial, span.offset, span.size)?;
+            let version = runtime.native_content_version(span.serial, span.offset, span.size)?;
             let recorded = self
                 .gpu
                 .record_buffer_readbacks(&[vk::BufferReadback {

@@ -17,36 +17,32 @@ pub(super) struct Source {
 impl Shadow {
     pub(super) fn retain_completed(
         &self,
-        runtime: &Runtime,
         state: &mut State,
+        writer: u64,
         range: Range<usize>,
         bytes: &[u8],
     ) -> Result<(), Error> {
         let mut fragments = Vec::new();
-        let mut at = range.start;
-        while at < range.end {
-            let page = self.page_start(at);
+        let output_versions = &state
+            .publications
+            .get(&writer)
+            .ok_or(Error::Argument)?
+            .output_versions;
+        for (output, version) in output_versions {
+            let page = self.page_start(output.start);
             let baseline = state.pages.get(&page).ok_or(Error::Argument)?;
-            let end = range.end.min(page + baseline.canonical.len());
-            if end <= at {
+            if output.start < range.start
+                || output.end > range.end
+                || output.is_empty()
+                || output.end > page + baseline.canonical.len()
+            {
                 return Err(Error::Argument);
             }
             fragments.push(Fragment {
-                range: at..end,
-                version: 0,
+                range: output.clone(),
+                version: *version,
                 proof: baseline.ownership_proof.clone(),
             });
-            at = end;
-        }
-        let ranges: Vec<_> = fragments
-            .iter()
-            .map(|f| (f.range.start as u64, f.range.len() as u64))
-            .collect();
-        for (fragment, version) in fragments
-            .iter_mut()
-            .zip(runtime.texture_source_versions(self.span.serial, &ranges)?)
-        {
-            fragment.version = version;
         }
         if let BackingLease::Guest { memory, base, .. } = &self.backing {
             let mut memory = memory.lock().map_err(|_| Error::Argument)?;
@@ -150,16 +146,23 @@ impl Shadow {
                             fragment.version,
                             lo - source_base,
                             hi - source_base,
+                            fragment.range.clone(),
                         ));
                     }
                 }
             }
             base += span.size;
         }
-        let ranges: Vec<_> = parts.iter().map(|p| (p.3, p.4 - p.3)).collect();
+        // A version is the maximum epoch over its queried interval, not a
+        // uniform per-byte token. Validate the ORIGINAL fragment both times:
+        // a clipped scalar can have a smaller maximum without any mutation.
+        let ranges: Vec<_> = parts
+            .iter()
+            .map(|p| (p.5.start as u64, p.5.len() as u64))
+            .collect();
         parts = parts
             .into_iter()
-            .zip(runtime.texture_source_versions(self.span.serial, &ranges)?)
+            .zip(runtime.native_content_versions(self.span.serial, &ranges)?)
             .filter_map(|(part, version)| (part.2 == version).then_some(part))
             .collect();
         // Event handling takes visibility before AddressSpace. Never hold the
@@ -190,11 +193,14 @@ impl Shadow {
             }
             parts = validated;
         }
-        let ranges: Vec<_> = parts.iter().map(|p| (p.3, p.4 - p.3)).collect();
+        let ranges: Vec<_> = parts
+            .iter()
+            .map(|p| (p.5.start as u64, p.5.len() as u64))
+            .collect();
         let mut valid: Vec<CapturedInputPart> = Vec::new();
-        for ((part, _, version, _, _), current) in parts
+        for ((part, _, version, _, _, _), current) in parts
             .into_iter()
-            .zip(runtime.texture_source_versions(self.span.serial, &ranges)?)
+            .zip(runtime.native_content_versions(self.span.serial, &ranges)?)
         {
             if current == version {
                 if let Some(last) = valid.last_mut()

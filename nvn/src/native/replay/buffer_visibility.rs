@@ -16,7 +16,7 @@ impl Executor {
         runtime: &Runtime,
         include_device_only: bool,
     ) -> Result<(), Error> {
-        self.snapshot_buffer_writes(include_device_only)?;
+        self.snapshot_buffer_writes(runtime, include_device_only)?;
         self.snapshot_mapped_textures(runtime)?;
         Ok(())
     }
@@ -95,7 +95,7 @@ impl Executor {
     ) -> Result<(), Error> {
         // Unguarded CPU access and lifecycle releases cannot leave mutable
         // native guest backing behind a deferred buffer owner.
-        self.snapshot_buffer_writes(true)?;
+        self.snapshot_buffer_writes(runtime, true)?;
         if !self.recorded_publications.has_buffers()
             && !self.publications.iter().any(|write| write.is_buffer())
         {
@@ -113,7 +113,7 @@ impl Executor {
             return self.publish_buffer_prefix(runtime);
         }
         self.pools.ensure_healthy(runtime)?;
-        self.snapshot_buffer_cpu_ranges(ranges)?;
+        self.snapshot_buffer_cpu_ranges(runtime, ranges)?;
         if !self.recorded_publications.has_buffers()
             && !self.publications.iter().any(|write| write.is_buffer())
         {

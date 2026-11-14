@@ -7,6 +7,7 @@ type Pending = (u64, Arc<Shadow>, std::ops::Range<usize>);
 impl Executor {
     pub(in crate::native::replay) fn snapshot_buffer_cpu_ranges(
         &mut self,
+        runtime: &Runtime,
         ranges: &[(u64, u64)],
     ) -> Result<(), Error> {
         let mut pending = Vec::new();
@@ -48,7 +49,7 @@ impl Executor {
                 deferred += dirty.len() as u64 - kept;
             }
         }
-        self.record_buffer_publications(pending)?;
+        self.record_buffer_publications(runtime, pending)?;
         report(selected, deferred);
         Ok(())
     }
@@ -56,6 +57,7 @@ impl Executor {
     /// All release scopes share the same immutable ticket size and ownership cut.
     pub(super) fn record_buffer_publications(
         &mut self,
+        runtime: &Runtime,
         pending: Vec<Pending>,
     ) -> Result<(), Error> {
         let mut batch = Vec::new();
@@ -66,7 +68,7 @@ impl Executor {
                 let hi = range.end.min(lo.saturating_add(SNAPSHOT_BYTES));
                 let size = hi - lo;
                 if !batch.is_empty() && bytes + size > SNAPSHOT_BYTES {
-                    self.record_buffer_snapshot(std::mem::take(&mut batch), bytes as u64)?;
+                    self.record_buffer_snapshot(runtime, std::mem::take(&mut batch), bytes as u64)?;
                     bytes = 0;
                 }
                 batch.push((id, shadow.clone(), lo..hi));
@@ -75,7 +77,7 @@ impl Executor {
             }
         }
         if !batch.is_empty() {
-            self.record_buffer_snapshot(batch, bytes as u64)?;
+            self.record_buffer_snapshot(runtime, batch, bytes as u64)?;
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 //! Resident GPU dirtiness outlives a physical prefix. Only a frozen publication
 //! acquires immutable staging and may later release canonical ownership.
-use super::{Error, Publication, Shadow, State, Writer, union};
+use super::{Error, Publication, Runtime, Shadow, State, Writer, union};
 use std::ops::Range;
 
 impl Shadow {
@@ -42,6 +42,7 @@ impl Shadow {
 
     pub(in crate::native::replay::pools) fn freeze(
         &self,
+        runtime: &Runtime,
         range: Range<usize>,
         recorded: vk::Recorded,
     ) -> Result<u64, Error> {
@@ -54,6 +55,25 @@ impl Shadow {
             .checked_add(1)
             .ok_or(Error::Argument)?;
         let id = state.next_publication;
+        // Capture content lineage at the ordered readback, not completion:
+        // another job may record a newer producer before this payload retires.
+        let mut output_ranges = Vec::new();
+        let mut at = range.start;
+        while at < range.end {
+            let remaining = ::memory::PAGE_SIZE as usize
+                - (self.span.cpu_address.unwrap_or(0) as usize + at) % ::memory::PAGE_SIZE as usize;
+            let end = range.end.min(at + remaining);
+            output_ranges.push(at..end);
+            at = end;
+        }
+        let queries: Vec<_> = output_ranges
+            .iter()
+            .map(|r| (r.start as u64, r.len() as u64))
+            .collect();
+        let output_versions = output_ranges
+            .into_iter()
+            .zip(runtime.native_content_versions(self.span.serial, &queries)?)
+            .collect();
         let mut writers = Vec::new();
         let mut covered = false;
         for writer in std::mem::take(&mut state.writers) {
@@ -96,6 +116,7 @@ impl Shadow {
                 recorded,
                 submitted: false,
                 seeded_inputs,
+                output_versions,
             },
         );
         Ok(id)
