@@ -56,6 +56,8 @@ pub(super) struct Writers {
     fault_checks: std::collections::BTreeMap<u64, u64>,
     failure: Option<Error>,
     intervals: intervals::Intervals,
+    // Semantic byte destinations differ from page-rounded PTE admission.
+    destinations: intervals::Intervals,
     publications: aliases::Publications,
     accesses: HashMap<u64, Access>,
     // Resident ownership survives renderer loans and released epochs.
@@ -228,8 +230,10 @@ impl Runtime {
         writers.active = Some(epoch);
         writers.active_fault_limit = None;
         writers.intervals.begin(epoch.0);
+        writers.destinations.begin(epoch.0);
         for &(start, end) in intervals {
             writers.insert(epoch, start, end);
+            writers.destinations.insert(epoch.0, start, end);
         }
         Ok(Some(epoch))
     }
@@ -249,6 +253,7 @@ impl Runtime {
             ));
         }
         writers.intervals.release_through(epoch.0);
+        writers.destinations.release_through(epoch.0);
         writers
             .counter_producers
             .retain(|(producer, _)| producer.0 > epoch.0);

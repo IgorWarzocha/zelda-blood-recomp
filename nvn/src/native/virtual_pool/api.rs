@@ -57,6 +57,7 @@ impl Runtime {
                     }
                 }
                 let info = pool.info;
+                self.prepare_native_pool_generations(info)?;
                 let mut bytes = [0; 56];
                 bytes[..4].copy_from_slice(b"POOL");
                 bytes[4..8].copy_from_slice(&flags.to_le_bytes());

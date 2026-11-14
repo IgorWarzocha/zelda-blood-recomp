@@ -140,40 +140,9 @@ impl Executor {
             })
             .collect::<Result<_, Error>>()?;
         self.recorded_publications.buffer(writeback::Writeback {
-            ticket: writeback::RecordedTicket::Snapshot(ticket),
+            ticket,
             destinations,
             bytes,
-        })?;
-        Ok(())
-    }
-
-    fn record_canonical_buffer_release(
-        &mut self,
-        pending: Vec<(u64, Arc<Shadow>, std::ops::Range<usize>)>,
-    ) -> Result<(), Error> {
-        let requests: Vec<_> = pending
-            .iter()
-            .map(|(id, _, range)| vk::BufferReadback {
-                buffer: *id,
-                offset: range.start as u64,
-                size: range.len() as u64,
-            })
-            .collect();
-        let recorded = self
-            .gpu
-            .record_host_buffer_release(&requests)
-            .map_err(Error::Renderer)?;
-        let destinations = pending
-            .into_iter()
-            .map(|(_, shadow, range)| {
-                let writer = shadow.freeze(range, recorded)?;
-                Ok(writeback::Destination { shadow, writer })
-            })
-            .collect::<Result<_, Error>>()?;
-        self.recorded_publications.buffer(writeback::Writeback {
-            ticket: writeback::RecordedTicket::Canonical(recorded),
-            destinations,
-            bytes: 0,
         })?;
         Ok(())
     }

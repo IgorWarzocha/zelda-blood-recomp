@@ -1,4 +1,5 @@
 //! Queue generations for exact CPU leaves selected later by real GPU pointers.
+mod history;
 use super::*;
 use crate::native::{
     replay::Range,
@@ -7,15 +8,31 @@ use crate::native::{
 use std::sync::Arc;
 
 pub(super) struct Checkpoint {
-    native: ::memory::CpuWriteCheckpoint,
+    capture: Capture,
+    canonical: HashMap<u64, crate::native::range_versions::Versions>,
     pools: Vec<PoolInfo>,
     epoch: u64,
+}
+
+enum Capture {
+    History(::memory::CpuReadGeneration),
+    Unchanged(::memory::CpuWriteCheckpoint),
 }
 
 impl Checkpoint {
     pub(super) fn retained_len(&self) -> usize {
         std::mem::size_of::<Self>()
-            + self.native.retained_len()
+            + match &self.capture {
+                Capture::History(generation) => generation.retained_len(),
+                Capture::Unchanged(native) => native.retained_len(),
+            }
+            + self
+                .canonical
+                .values()
+                .map(crate::native::range_versions::Versions::retained_len)
+                .sum::<usize>()
+            + self.canonical.capacity()
+                * std::mem::size_of::<(u64, crate::native::range_versions::Versions)>()
             + self.pools.capacity() * std::mem::size_of::<PoolInfo>()
     }
 
@@ -82,7 +99,11 @@ impl Runtime {
         {
             return Ok(());
         }
-        self.capture_mapped_cpu_releases(packet)?;
+        self.checkpoint_native_packet(packet)
+    }
+
+    pub(super) fn checkpoint_native_packet(&self, packet: &mut Packet) -> Result<(), Error> {
+        packet.target_checkpoint = None;
         let mut timing = crate::native::replay::phase_profile::Span::begin(
             "cpu-pointer-checkpoint",
             "native-import-generations",
@@ -94,6 +115,45 @@ impl Runtime {
             .iter()
             .map(|pool| (::memory::GuestAddr::new(pool.cpu_base.unwrap()), pool.size))
             .collect();
+        let scopes = self.cpu_generation_scopes(&pools)?;
+        let canonical = {
+            let visibility = self
+                .asynchronous
+                .visibility
+                .lock()
+                .map_err(|_| Error::Argument)?;
+            pools
+                .iter()
+                .map(|pool| {
+                    (
+                        pool.serial,
+                        visibility
+                            .canonical_sources
+                            .get(&pool.serial)
+                            .cloned()
+                            .unwrap_or_default(),
+                    )
+                })
+                .collect()
+        };
+        let generation = ::memory::CpuReadGeneration::new(self.memory.clone(), &scopes);
+        match generation {
+            Ok(generation) => {
+                packet.target_checkpoint = Some(Arc::new(Checkpoint {
+                    capture: Capture::History(generation),
+                    canonical,
+                    pools,
+                    epoch,
+                }));
+                return Ok(());
+            }
+            Err(error) => {
+                static REPORTED: std::sync::Once = std::sync::Once::new();
+                REPORTED.call_once(|| eprintln!(
+                    "nvn: scoped native CPU generation history unavailable: {error:?}; late-selected leaves require unchanged native checkpoint proof"
+                ));
+            }
+        }
         let native = self
             .memory
             .lock()
@@ -102,7 +162,8 @@ impl Runtime {
         match native {
             Ok(native) => {
                 packet.target_checkpoint = Some(Arc::new(Checkpoint {
-                    native,
+                    capture: Capture::Unchanged(native),
+                    canonical: HashMap::new(),
                     pools,
                     epoch,
                 }))
@@ -121,8 +182,8 @@ impl Runtime {
         &self,
         range: Range,
     ) -> Result<bool, Error> {
-        if self.capture_released_queued_target(range)? {
-            return Ok(true);
+        if let Some(available) = self.capture_historical_queued_target(range)? {
+            return Ok(available);
         }
         let pool = self.gpu_pool(range.address)?;
         let spans = self.gpu_spans(range.address, range.size)?;
@@ -258,17 +319,16 @@ impl Runtime {
                 return Ok(false);
             }
         }
+        let Capture::Unchanged(native) = &checkpoint.capture else {
+            return Ok(false);
+        };
         let mut memory = self.memory.lock().map_err(|_| Error::Argument)?;
         for span in spans {
             let Some(address) = span.cpu_address else {
                 return Ok(false);
             };
             if !memory
-                .cpu_write_unchanged_since(
-                    &checkpoint.native,
-                    ::memory::GuestAddr::new(address),
-                    span.size,
-                )
+                .cpu_write_unchanged_since(native, ::memory::GuestAddr::new(address), span.size)
                 .map_err(|error| {
                     Error::Unsupported(format!("queued native target generation: {error:?}"))
                 })?

@@ -8,6 +8,10 @@ pub(super) struct Publications {
 }
 
 impl Publications {
+    pub(super) fn extend_cpu_ranges(&self, output: &mut Vec<(u64, u64)>) {
+        self.cpu.extend_ranges(output);
+    }
+
     pub(super) fn begin(&mut self, epoch: u64) {
         self.cpu.begin(epoch);
     }

@@ -64,13 +64,13 @@ impl Executor {
             // snapshots were invalidated in favour of that GPU owner. Keep
             // the actual native owner independent; only checked canonical
             // publication may merge its bytes back into guest memory.
-            let source = Shadow::new(runtime, span, false, self.pools.faulted.clone())?;
+            let source = Shadow::new(runtime, span, self.pools.faulted.clone())?;
             if self.gpu.sparse_buffer_supported() {
                 self.gpu
                     .create_sparse_buffer(id, span.storage_size)
                     .map_err(Error::Renderer)?;
                 static REPORTED: std::sync::Once = std::sync::Once::new();
-                REPORTED.call_once(|| eprintln!("nvn: EXPERIMENT demand-committed native GPU pool backing; stable logical addresses, every admitted view fully backed before execution; private owners and physical/canonical completion gates retained"));
+                REPORTED.call_once(|| eprintln!("nvn: demand-committed native GPU pool backing; stable logical addresses, every admitted view fully backed before execution; private owners and physical/canonical completion gates retained"));
             } else {
                 self.gpu
                     .create_buffer(id, span.storage_size)

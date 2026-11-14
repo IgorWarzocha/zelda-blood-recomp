@@ -1,0 +1,193 @@
+//! Unknown GPU-selected CPU targets consume their retained page generation.
+use super::*;
+
+impl Runtime {
+    pub(in crate::native) fn prepare_native_pool_generations(
+        &self,
+        pool: PoolInfo,
+    ) -> Result<(), Error> {
+        if pool.flags & 0x309 != 0 {
+            return Ok(());
+        }
+        let Some(base) = pool.cpu_base else {
+            return Ok(());
+        };
+        if let Err(error) = self
+            .memory
+            .lock()
+            .map_err(|_| Error::Argument)?
+            .prepare_read_generations(&[(::memory::GuestAddr::new(base), pool.size)])
+        {
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| eprintln!(
+                "nvn: imported-pool native generation tracking unavailable: {error:?}; deferred CPU targets retain checked checkpoint/GPU alternatives and executed guards"
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn cpu_generation_scopes(
+        &self,
+        pools: &[PoolInfo],
+    ) -> Result<Vec<(::memory::GuestAddr, u64)>, Error> {
+        let owned = self.captured_gpu_cpu_ownership()?;
+        let mut scopes = Vec::new();
+        for pool in pools {
+            let base = pool.cpu_base.ok_or(Error::Argument)?;
+            let end = base.checked_add(pool.size).ok_or(Error::Argument)?;
+            let mut at = base;
+            let first = owned.partition_point(|range| range.1 <= base);
+            for &(lo, hi) in &owned[first..] {
+                if lo >= end {
+                    break;
+                }
+                if at < lo {
+                    scopes.push((::memory::GuestAddr::new(at), lo.min(end) - at));
+                }
+                at = at.max(hi).min(end);
+            }
+            if at < end {
+                scopes.push((::memory::GuestAddr::new(at), end - at));
+            }
+        }
+        Ok(scopes)
+    }
+
+    pub(in crate::native::asynchronous::snapshots) fn capture_historical_queued_target(
+        &self,
+        range: Range,
+    ) -> Result<Option<bool>, Error> {
+        let pool = self.gpu_pool(range.address)?;
+        let spans = self.gpu_spans(range.address, range.size)?;
+        let (ticket, cpu_epoch, layout, checkpoint, gaps) = {
+            let visibility = self
+                .asynchronous
+                .visibility
+                .lock()
+                .map_err(|_| Error::Argument)?;
+            let Some(packet) = &visibility.active else {
+                return Ok(None);
+            };
+            let Some(checkpoint) = packet.target_checkpoint.clone() else {
+                return Ok(None);
+            };
+            if !matches!(&checkpoint.capture, Capture::History(_)) {
+                return Ok(None);
+            }
+            if !checkpoint.contains(pool) {
+                return Ok(Some(false));
+            }
+            let mut gaps = Vec::new();
+            for &span in &spans {
+                for (offset, size) in packet.target_gaps(span) {
+                    gaps.push(Span {
+                        offset,
+                        size,
+                        cpu_address: span.cpu_address.map(|base| base + offset - span.offset),
+                        ..span
+                    });
+                }
+            }
+            (
+                packet.ticket,
+                packet.cpu_epoch,
+                packet.ranges.len(),
+                checkpoint,
+                gaps,
+            )
+        };
+        if gaps.is_empty() {
+            return Ok(Some(true));
+        }
+        if !self.pointer_capture_cpu_owned(&gaps)? {
+            return Ok(Some(false));
+        }
+        let Capture::History(generation) = &checkpoint.capture else {
+            return Err(Error::Argument);
+        };
+        let mut snapshots = Vec::new();
+        for span in &gaps {
+            let address = span.cpu_address.ok_or(Error::Argument)?;
+            let Some(bytes) = generation
+                .read_at_capture(::memory::GuestAddr::new(address), span.size)
+                .map_err(|error| {
+                    Error::Unsupported(format!("selected CPU generation: {error:?}"))
+                })?
+            else {
+                return Ok(Some(false));
+            };
+            if bytes.len() as u64 != span.size {
+                return Err(Error::Argument);
+            }
+            snapshots.push(Snapshot {
+                serial: span.serial,
+                offset: span.offset,
+                bytes: SourceSlice::whole(bytes),
+                invalid: Vec::new(),
+                cpu_changed: Vec::new(),
+                canonical_version: checkpoint
+                    .canonical
+                    .get(&span.serial)
+                    .map_or(Ok(0), |versions| versions.version(span.offset, span.size))?,
+                // Historical bytes are immutable input, not a reusable stamp
+                // of current CPU memory or authority to override a GPU writer.
+                cpu_proof: None,
+                last_invalidation: None,
+                first_full_invalidation: None,
+            });
+        }
+        if !self
+            .gpu_pool(pool.base)
+            .is_ok_and(|live| checkpoint.contains(live))
+            || !self.pointer_capture_cpu_owned(&gaps)?
+        {
+            return Ok(Some(false));
+        }
+        let mut visibility = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?;
+        let Some(packet) = &visibility.active else {
+            return Ok(Some(false));
+        };
+        if packet.ticket != ticket
+            || packet.cpu_epoch != cpu_epoch
+            || packet.ranges.len() != layout
+            || !packet
+                .target_checkpoint
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &checkpoint))
+        {
+            return Ok(Some(false));
+        }
+        let first = visibility
+            .writes
+            .partition_point(|event| event.epoch <= checkpoint.epoch);
+        for snapshot in &mut snapshots {
+            for event in &visibility.writes[first..] {
+                if event.serial == snapshot.serial {
+                    snapshot.invalidate(event.offset, event.size, false, event.facts());
+                }
+            }
+        }
+        let packet = visibility.active.as_mut().ok_or(Error::Argument)?;
+        packet.ranges.extend(snapshots);
+        packet.index = index::Index::build(&packet.ranges);
+        let available = spans
+            .into_iter()
+            .all(|span| packet.target_gaps(span).is_empty());
+        if available {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static RESOLVED: AtomicU64 = AtomicU64::new(0);
+            let count = RESOLVED.fetch_add(1, Ordering::Relaxed) + 1;
+            if count.is_power_of_two() {
+                eprintln!(
+                    "nvn: retained native CPU generations resolved_targets={count} ticket={ticket} address={:#x} bytes={}; original pool, CPU-owned capture scope and ordered GPU/canonical mutation proof retained",
+                    range.address, range.size
+                );
+            }
+        }
+        Ok(Some(available))
+    }
+}

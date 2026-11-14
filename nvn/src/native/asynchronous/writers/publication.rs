@@ -139,6 +139,13 @@ impl Runtime {
 
     pub(in crate::native) fn pending_gpu_spans(&self, spans: &[Span]) -> Result<(), Error> {
         let guarded = self.native_gpu_guard_active();
+        let destinations = spans
+            .iter()
+            .filter_map(|span| {
+                span.cpu_address
+                    .map(|base| Ok((base, base.checked_add(span.size).ok_or(Error::Argument)?)))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
         let ranges: Vec<_> = spans
             .iter()
             .filter_map(|span| {
@@ -163,7 +170,7 @@ impl Runtime {
         let Some(epoch) = writers.active else {
             return Ok(());
         };
-        // The experiment's CPU consumer may need this renderer to materialize
+        // A CPU consumer may need this renderer to materialize
         // retained images even after its writer epoch was released. Yield the
         // loan before a conflicting new destination, rather than waiting for
         // a reservation whose owner is itself waiting for this loan.
@@ -190,6 +197,9 @@ impl Runtime {
             // canonical CPU coordinates, with their actual slice offsets.
             // Device-only spans have no CPU destination or invented RAM.
             writers.insert(epoch, base, end);
+        }
+        for (base, end) in destinations {
+            writers.destinations.insert(epoch.0, base, end);
         }
         // Publish BEFORE waiting: a later CPU access must queue behind this
         // epoch, not starve it. Condvar drops the metadata lock; this runs only

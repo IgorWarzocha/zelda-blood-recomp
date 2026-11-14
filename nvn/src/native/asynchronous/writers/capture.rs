@@ -3,6 +3,41 @@ use super::*;
 use crate::native::replay::pools::BufferOwner;
 
 impl Runtime {
+    pub(in crate::native::asynchronous) fn captured_gpu_cpu_ownership(
+        &self,
+    ) -> Result<Vec<(u64, u64)>, Error> {
+        let mut ranges = Vec::new();
+        {
+            let state = self.asynchronous.writers.lock()?;
+            state.healthy()?;
+            state.destinations.extend_ranges(&mut ranges);
+            state.publications.extend_cpu_ranges(&mut ranges);
+            ranges.extend(state.resident_textures.values().copied());
+        }
+        // Shadow completion can publish through the coordinator. Snapshot its
+        // identities first, then consult real retained owners without that lock.
+        let owners = self
+            .asynchronous
+            .writers
+            .buffer_owners
+            .lock()
+            .map_err(|_| poisoned())?
+            .clone();
+        for owner in owners {
+            ranges.extend(owner.cpu_ranges()?);
+        }
+        ranges.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::new();
+        for (start, end) in ranges {
+            if let Some(last) = merged.last_mut().filter(|last| start <= last.1) {
+                last.1 = last.1.max(end);
+            } else if start < end {
+                merged.push((start, end));
+            }
+        }
+        Ok(merged)
+    }
+
     pub(in crate::native) fn register_buffer_owner(&self, owner: BufferOwner) -> Result<(), Error> {
         let mut owners = self
             .asynchronous

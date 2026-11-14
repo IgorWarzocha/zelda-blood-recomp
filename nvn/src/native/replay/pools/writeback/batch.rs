@@ -9,25 +9,11 @@ impl BufferWriteback {
     ) -> Result<(), Error> {
         let mut at = 0;
         while at < writes.len() {
-            if let SubmittedTicket::Canonical(submitted) = writes[at].ticket {
-                if !completed.covers(submitted) {
-                    return Err(Error::Renderer(vk::Error::Phase));
-                }
-                for destination in &writes[at].destinations {
-                    destination
-                        .shadow
-                        .apply_canonical(runtime, destination.writer)?;
-                }
-                at += 1;
-                continue;
-            }
             let begin = at;
             let mut tickets = Vec::new();
             let mut bytes = 0u64;
             while at < writes.len() && tickets.len() < vk::BufferReadbackTicket::MAX_BATCH_TICKETS {
-                let SubmittedTicket::Snapshot(ticket) = &writes[at].ticket else {
-                    break;
-                };
+                let ticket = &writes[at].ticket;
                 if !tickets.is_empty() && bytes.saturating_add(writes[at].bytes) > 32 * 1024 * 1024
                 {
                     break;

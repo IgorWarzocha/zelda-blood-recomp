@@ -9,6 +9,14 @@ pub(super) struct Intervals {
 }
 
 impl Intervals {
+    pub(super) fn extend_ranges(&self, output: &mut Vec<(u64, u64)>) {
+        output.extend(
+            self.epochs
+                .values()
+                .flat_map(|ranges| ranges.iter().copied()),
+        );
+    }
+
     pub(super) fn begin(&mut self, epoch: u64) {
         self.epochs.entry(epoch).or_default();
     }

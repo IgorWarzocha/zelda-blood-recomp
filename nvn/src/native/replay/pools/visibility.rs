@@ -58,15 +58,9 @@ impl Executor {
         &mut self,
         pending: Vec<Pending>,
     ) -> Result<(), Error> {
-        let (canonical, snapshots): (Vec<_>, Vec<_>) = pending
-            .into_iter()
-            .partition(|(_, shadow, _)| shadow.canonical);
-        if !canonical.is_empty() {
-            self.record_canonical_buffer_release(canonical)?;
-        }
         let mut batch = Vec::new();
         let mut bytes = 0usize;
-        for (id, shadow, range) in snapshots {
+        for (id, shadow, range) in pending {
             let mut lo = range.start;
             while lo < range.end {
                 let hi = range.end.min(lo.saturating_add(SNAPSHOT_BYTES));

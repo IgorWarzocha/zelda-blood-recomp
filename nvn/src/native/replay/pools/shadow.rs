@@ -1,8 +1,6 @@
-//! Separate coherent GPU storage, canonical ownership, and CPU publication.
-//! Imported canonical host buffers bypass shadow byte storage only.
+//! Private GPU storage publishes canonical snapshots behind physical proof.
 mod baseline;
 mod batch;
-mod completion;
 mod inputs;
 mod publication;
 mod reclaim;
@@ -70,7 +68,6 @@ struct Baseline {
 
 pub(in crate::native::replay) struct Shadow {
     pub span: Span,
-    pub(super) canonical: bool,
     backing: BackingLease,
     state: Mutex<State>,
     faulted: Arc<std::sync::atomic::AtomicBool>,
@@ -114,7 +111,6 @@ impl Shadow {
     pub(super) fn new(
         runtime: &Runtime,
         span: Span,
-        canonical: bool,
         faulted: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<Arc<Self>, Error> {
         let span = runtime
@@ -124,7 +120,6 @@ impl Shadow {
         usize::try_from(span.size).map_err(|_| Error::Argument)?;
         let shadow = Arc::new(Self {
             span,
-            canonical,
             backing,
             faulted,
             state: Mutex::new(State {
