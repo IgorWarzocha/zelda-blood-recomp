@@ -14,6 +14,7 @@ mod global_memory;
 mod half;
 mod image_access;
 mod images;
+mod integer_words;
 mod matrix;
 mod matrix_load;
 mod memory;

@@ -182,22 +182,20 @@ impl Gen {
             !immediate && word.bits(63, 1) != 0,
             word.bits(75, 1) != 0,
         ];
-        // A discarded carry cannot affect the low word. Keep this common
-        // address/index operation in the host's native 32-bit arithmetic.
+        // Track the exact number of 32-bit overflows when either carry is live.
+        // The two outputs distinguish a carry of one from a carry of two or more.
         let carry_live = word.bits(81, 3) < 7 || word.bits(84, 3) < 7;
-        let ty = if carry_live {
-            self.native.as_ref().unwrap().uint64
-        } else {
-            self.uint_ty
-        };
-        let widen = |this: &mut Self, value| {
+        let add = |this: &mut Self, sum: u32, source: u32, carries: &mut u32| {
             if carry_live {
-                this.native_widen(value)
-            } else {
+                let [value, carry] = this.native_add_carry(sum, source);
+                *carries = this.module.with_id(128, this.uint_ty, &[*carries, carry]);
                 value
+            } else {
+                this.module.with_id(128, this.uint_ty, &[sum, source])
             }
         };
         let mut sum = None;
+        let mut carry_count = self.zero;
         let mut correction = 0;
         for (source, negate) in sources.into_iter().zip(negations) {
             let source = if negate {
@@ -206,9 +204,8 @@ impl Gen {
             } else {
                 source
             };
-            let source = widen(self, source);
             sum = Some(match sum {
-                Some(sum) => self.module.with_id(128, ty, &[sum, source]),
+                Some(sum) => add(self, sum, source, &mut carry_count),
                 None => source,
             });
         }
@@ -219,28 +216,19 @@ impl Gen {
                 let carry =
                     self.module
                         .with_id(169, self.uint_ty, &[predicate, self.one, self.zero]);
-                let carry = widen(self, carry);
-                sum = self.module.with_id(128, ty, &[sum, carry]);
+                sum = add(self, sum, carry, &mut carry_count);
             }
         } else if correction != 0 {
             let correction = self.uconst(correction);
-            let correction = widen(self, correction);
-            sum = self.module.with_id(128, ty, &[sum, correction]);
+            sum = add(self, sum, correction, &mut carry_count);
         }
-        let value = if carry_live {
-            self.module.with_id(113, self.uint_ty, &[sum])
-        } else {
-            sum
-        };
         // Snapshot all source predicates before writing either output.
         let carries = if carry_live {
-            let shift = self.native_u64(32);
-            let carry = self.module.with_id(194, ty, &[sum, shift]);
-            let one = self.native_u64(1);
-            let two = self.native_u64(2);
+            let two = self.uconst(2);
             [
-                self.module.with_id(174, self.bool_ty, &[carry, one]),
-                self.module.with_id(174, self.bool_ty, &[carry, two]),
+                self.module
+                    .with_id(174, self.bool_ty, &[carry_count, self.one]),
+                self.module.with_id(174, self.bool_ty, &[carry_count, two]),
             ]
         } else {
             [self.false_id; 2]
@@ -251,7 +239,7 @@ impl Gen {
             } else {
                 Dest::Reg(word.bits(16, 8) as u8)
             },
-            value,
+            sum,
             Guard::always(),
         );
         for (bit, value) in [81, 84].into_iter().zip(carries) {

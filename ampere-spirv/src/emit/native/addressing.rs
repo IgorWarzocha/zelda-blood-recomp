@@ -86,32 +86,36 @@ impl Gen {
             } else {
                 self.native_address_register(word.bits(64, 8), uniform)?
             };
-            let pair = self.native_pair(a, upper);
-            let shift = self.native_u64(u64::from(shift));
-            let ty = self.native.as_ref().unwrap().uint64;
-            let value = self.module.with_id(196, ty, &[pair, shift]);
-            let shift = self.native_u64(32);
-            let value = self.module.with_id(194, ty, &[value, shift]);
-            self.module.with_id(113, self.uint_ty, &[value])
+            if shift == 0 {
+                upper
+            } else {
+                let remaining = self.uconst(32 - shift);
+                let lower = self.module.with_id(194, self.uint_ty, &[a, remaining]);
+                let shift = self.uconst(shift);
+                let upper = self.module.with_id(196, self.uint_ty, &[upper, shift]);
+                self.module.with_id(197, self.uint_ty, &[upper, lower])
+            }
         } else {
             let shift = self.uconst(shift);
             self.module.with_id(196, self.uint_ty, &[a, shift])
         };
-        let a = self.native_widen(shifted);
-        let b = self.native_widen(b);
-        let ty = self.native.as_ref().unwrap().uint64;
-        let mut sum = self.module.with_id(128, ty, &[a, b]);
+        let (mut value, carry) = if target < 7 {
+            let [value, carry] = self.native_add_carry(shifted, b);
+            let carry = self.module.with_id(171, self.bool_ty, &[carry, self.zero]);
+            (value, carry)
+        } else {
+            (
+                self.module.with_id(128, self.uint_ty, &[shifted, b]),
+                self.false_id,
+            )
+        };
         if extended {
             let predicate = self.native_address_predicate(word, uniform);
             let carry = self
                 .module
                 .with_id(169, self.uint_ty, &[predicate, self.one, self.zero]);
-            let carry = self.native_widen(carry);
-            sum = self.module.with_id(128, ty, &[sum, carry]);
+            value = self.module.with_id(128, self.uint_ty, &[value, carry]);
         }
-        let value = self.module.with_id(113, self.uint_ty, &[sum]);
-        let threshold = self.native_u64(1u64 << 32);
-        let carry = self.module.with_id(174, self.bool_ty, &[sum, threshold]);
         self.native_address_write(word.bits(16, 8), uniform, value);
         self.native_address_carry(target, uniform, carry);
         Ok(())
@@ -181,27 +185,9 @@ impl Gen {
             if signed && word.bits(81, 3) != 7 {
                 return Err(self.native_mode(word));
             }
-            let ty = self.native.as_ref().unwrap().uint64;
-            let widen = |this: &mut Self, value| {
-                if signed {
-                    let signed = this.bitcast(this.int_ty, value);
-                    let sint64 = this.module.type_int(64, 1);
-                    let signed = this.module.with_id(114, sint64, &[signed]);
-                    this.bitcast(ty, signed)
-                } else {
-                    this.native_widen(value)
-                }
-            };
-            let a = widen(self, a);
-            let b = widen(self, b);
-            let product = self.module.with_id(132, ty, &[a, b]);
-            let addend = self.native_pair(c, c_high);
-            let sum = self.module.with_id(128, ty, &[product, addend]);
-            let carry = self.module.with_id(176, self.bool_ty, &[sum, product]);
-            let low = self.module.with_id(113, self.uint_ty, &[sum]);
-            let shift = self.native_u64(32);
-            let high_value = self.module.with_id(194, ty, &[sum, shift]);
-            let high_value = self.module.with_id(113, self.uint_ty, &[high_value]);
+            let product = self.native_multiply_words(a, b, signed);
+            let ([low, high_value], carry) =
+                self.native_add_words(product, [c, c_high], word.bits(81, 3) < 7);
             self.native_address_write(destination, uniform, if high { high_value } else { low });
             if wide {
                 self.native_address_write(destination + 1, uniform, high_value);
