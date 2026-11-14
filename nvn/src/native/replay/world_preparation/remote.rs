@@ -22,6 +22,8 @@ pub(in crate::native::replay) struct Session {
     pending: Vec<u8>,
     optimize: bool,
     completed: bool,
+    admitted: usize,
+    acknowledged: usize,
 }
 
 impl Session {
@@ -73,6 +75,8 @@ impl Session {
             pending: Vec::new(),
             optimize,
             completed: false,
+            admitted: 0,
+            acknowledged: 0,
         };
         let scope = if plan.warm { "warm" } else { "known" };
         let files = plan
@@ -135,6 +139,19 @@ impl Session {
         header_at(&self.directory, name)
     }
 
+    fn flush_ack(&mut self) -> Result<(), Error> {
+        // Credit names this live session's checked driver admission, not a
+        // durable artifact or completion receipt. Stale sessions cannot resume.
+        publish_at(
+            &self.directory,
+            "ack",
+            format!("{}\n", self.admitted).as_bytes(),
+            false,
+        )?;
+        self.acknowledged = self.admitted;
+        Ok(())
+    }
+
     fn next_line(&mut self) -> Result<Option<String>, Error> {
         if self.stream.is_none() {
             match File::open(self.directory.join("ready.tsv")) {
@@ -171,6 +188,11 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if self.admitted != self.acknowledged {
+            if let Err(error) = self.flush_ack() {
+                eprintln!("nvn: remote admitted-credit publication failed: {error:?}");
+            }
+        }
         if !self.completed {
             if let Err(error) = self.atomic(
                 "cancelled",
@@ -240,6 +262,10 @@ fn io_error(error: std::io::Error) -> Error {
 }
 
 fn atomic_at(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
+    publish_at(directory, name, bytes, true)
+}
+
+fn publish_at(directory: &Path, name: &str, bytes: &[u8], durable: bool) -> Result<(), Error> {
     let temporary = directory.join(format!(".{name}.{}.tmp", std::process::id()));
     let mut file = OpenOptions::new()
         .create_new(true)
@@ -247,11 +273,16 @@ fn atomic_at(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
         .open(&temporary)
         .map_err(io_error)?;
     file.write_all(bytes).map_err(io_error)?;
-    file.sync_all().map_err(io_error)?;
+    if durable {
+        file.sync_all().map_err(io_error)?;
+    }
     fs::rename(&temporary, directory.join(name)).map_err(io_error)?;
-    File::open(directory)
-        .and_then(|file| file.sync_all())
-        .map_err(io_error)
+    if durable {
+        File::open(directory)
+            .and_then(|file| file.sync_all())
+            .map_err(io_error)?;
+    }
+    Ok(())
 }
 
 fn check_failure_at(directory: &Path) -> Result<(), Error> {

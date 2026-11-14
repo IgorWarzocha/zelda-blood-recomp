@@ -9,6 +9,10 @@ enum Local {
     Finished(Result<sources::Sources, Error>),
 }
 
+// The producer permits 32 unacknowledged outcomes. Return credit before that
+// window fills, and flush partial batches whenever the input stream goes idle.
+const ACK_BATCH: usize = 16;
+
 impl Session {
     pub(in crate::native::replay::world_preparation) fn consume(
         mut self,
@@ -100,11 +104,12 @@ impl Session {
         let mut compiler = executor.native_compiler.fork_worker();
         let mut driver = install::Session::begin(executor, dependency)?;
         let (mut local_finished, mut remote_finished) = (false, false);
-        self.acknowledge(0)?;
+        self.flush_ack()?;
         while !local_finished || !remote_finished {
             self.check_failure()?;
             work.refresh(false)?;
             let mut received = false;
+            let mut remote_idle = false;
             if !local_finished {
                 match local.try_recv() {
                     Ok(Local::Event(event)) => {
@@ -143,17 +148,27 @@ impl Session {
                         executor.native_fault_source,
                     )?;
                     arrivals::admit(event, Node::Server, work, &mut driver, executor)?;
-                    self.acknowledge(work.remote.events)?;
+                    self.admitted = work.remote.events;
                     received = true;
-                } else if let Some(done) = self.header("done.tsv")? {
-                    self.check_work(&done, work_id, work.digests.len(), work.recipes.len())?;
-                    work.check_remote(&done)?;
-                    if !self.pending.is_empty() {
-                        return Err(failure("truncated server outcome at completion"));
+                } else {
+                    remote_idle = true;
+                    if let Some(done) = self.header("done.tsv")? {
+                        self.check_work(&done, work_id, work.digests.len(), work.recipes.len())?;
+                        work.check_remote(&done)?;
+                        if !self.pending.is_empty() {
+                            return Err(failure("truncated server outcome at completion"));
+                        }
+                        remote_finished = true;
+                        received = true;
                     }
-                    remote_finished = true;
-                    received = true;
                 }
+            }
+            if self.admitted != self.acknowledged
+                && (self.admitted - self.acknowledged >= ACK_BATCH
+                    || remote_idle
+                    || remote_finished)
+            {
+                self.flush_ack()?;
             }
             driver.poll(executor)?;
             executor.hybrid_preparation_progress(work.snapshot())?;
@@ -182,10 +197,6 @@ impl Session {
             ));
         }
         Ok(())
-    }
-
-    fn acknowledge(&self, processed: usize) -> Result<(), Error> {
-        self.atomic("ack", format!("{processed}\n").as_bytes())
     }
 }
 
