@@ -1,7 +1,9 @@
 use super::{Fail, HostMap, Mapping};
 use crate::PAGE_SIZE;
 use std::sync::Arc;
+mod checkpoint;
 mod epochs;
+pub use checkpoint::CpuWriteCheckpoint;
 pub(super) use epochs::PageEpochs;
 
 /// Page-level observation, not a lock or permission to defer CPU visibility.

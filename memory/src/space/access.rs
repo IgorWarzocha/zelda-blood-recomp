@@ -167,6 +167,44 @@ impl super::AddressSpace {
             })
     }
 
+    /// Retain queue-time write history for exactly these native mapping ranges,
+    /// without copying their bytes or authorizing future GPU/CPU ownership.
+    pub fn cpu_write_checkpoint(
+        &mut self,
+        ranges: &[(GuestAddr, u64)],
+    ) -> Result<crate::CpuWriteCheckpoint, Error> {
+        self.ready()?;
+        let ranges: Vec<_> = ranges
+            .iter()
+            .map(|(addr, size)| (addr.get(), *size))
+            .collect();
+        self.host
+            .cpu_write_checkpoint(&ranges)
+            .map_err(|failure| Error::Host {
+                what: "CPU write checkpoint harvest",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+
+    /// Freshly observe an exact checkpoint-covered range. Mapping changes,
+    /// page-level ABA stores and bytes outside the original scope reject it.
+    pub fn cpu_write_unchanged_since(
+        &mut self,
+        checkpoint: &crate::CpuWriteCheckpoint,
+        addr: GuestAddr,
+        size: u64,
+    ) -> Result<bool, Error> {
+        self.ready()?;
+        self.host
+            .cpu_write_unchanged_since(checkpoint, addr.get(), size)
+            .map_err(|failure| Error::Host {
+                what: "CPU write checkpoint comparison",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+
     /// Begin a bounded, caller-owned CPU source observation period. Native
     /// stores are harvested on first touch of each requested page, not here.
     /// Discard at CPU publication, acquire, mutation or ownership boundaries.

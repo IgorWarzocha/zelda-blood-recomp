@@ -17,6 +17,7 @@ struct Block {
 #[derive(Default)]
 pub(in crate::host) struct PageEpochs {
     blocks: HashMap<usize, Box<Block>>,
+    clock: u64,
 }
 
 struct Snapshot {
@@ -32,18 +33,45 @@ pub(super) struct Stamp(Arc<Snapshot>);
 
 impl PageEpochs {
     pub(super) fn written(&mut self, page: usize) {
+        self.clock = self
+            .clock
+            .checked_add(1)
+            .expect("CPU write clock exhausted");
         let block = self.blocks.entry(page / BLOCK_PAGES).or_insert_with(|| {
             Box::new(Block {
                 generation: 0,
                 pages: [0; BLOCK_PAGES],
             })
         });
-        let epoch = &mut block.pages[page % BLOCK_PAGES];
-        *epoch = epoch.checked_add(1).expect("CPU write epoch exhausted");
-        block.generation = block
-            .generation
-            .checked_add(1)
-            .expect("CPU write block generation exhausted");
+        block.pages[page % BLOCK_PAGES] = self.clock;
+        block.generation = self.clock;
+    }
+
+    pub(super) fn checkpoint(&self) -> u64 {
+        self.clock
+    }
+
+    /// Native writes in the exact requested pages must already be harvested.
+    pub(super) fn unchanged_since(&self, first: usize, count: usize, clock: u64) -> bool {
+        if clock > self.clock {
+            return false;
+        }
+        let mut page = first;
+        let mut left = count;
+        while left != 0 {
+            let offset = page % BLOCK_PAGES;
+            let len = left.min(BLOCK_PAGES - offset);
+            if self.blocks.get(&(page / BLOCK_PAGES)).is_some_and(|block| {
+                block.pages[offset..offset + len]
+                    .iter()
+                    .any(|&written| written > clock)
+            }) {
+                return false;
+            }
+            page += len;
+            left -= len;
+        }
+        true
     }
 
     pub(super) fn stamp(&self, first: usize, count: usize) -> Stamp {
