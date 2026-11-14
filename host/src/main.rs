@@ -171,7 +171,7 @@ fn run(
     let fsr_enabled = scene.is_some();
     graphics.runtime.configure_scene(scene).map_err(|error| {
         Error::Boot(fault::BootFault::Native {
-            detail: error.to_string(),
+            detail: format!("{error:?}"),
         })
     })?;
     if fsr_enabled {
