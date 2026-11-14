@@ -197,6 +197,50 @@ fn region(
                     at = target;
                     continue;
                 }
+                // A forward conditional plus a trailing forward jump is an
+                // if/else diamond. Its arms must be closed intervals so no
+                // legal guest entry disappears when the PC edge is removed.
+                if target > at + 1
+                    && target < end
+                    && let Inst::Branch {
+                        target: join,
+                        guard: jump_guard,
+                    } = instructions[target - 1]
+                    && jump_guard.is_always()
+                    && !calls.contains_key(&(target - 1))
+                    && join > target
+                    && join <= end
+                    && edges.iter().all(|(&source, next)| {
+                        (at..join).contains(&source)
+                            || next.iter().all(|&dest| dest <= at || dest >= join)
+                    })
+                {
+                    let (left, left_falls) = region(
+                        instructions,
+                        edges,
+                        loops,
+                        calls,
+                        at + 1,
+                        target - 1,
+                        active,
+                    )?;
+                    let (right, right_falls) =
+                        region(instructions, edges, loops, calls, target, join, active)?;
+                    nodes.push(Node::Diamond {
+                        index: at,
+                        guard,
+                        jump: target - 1,
+                        left,
+                        left_falls,
+                        right,
+                        right_falls,
+                    });
+                    if !left_falls && !right_falls {
+                        return Some((nodes, false));
+                    }
+                    at = join;
+                    continue;
+                }
                 let (body, falls) =
                     region(instructions, edges, loops, calls, at + 1, target, active)?;
                 nodes.push(Node::Skip {

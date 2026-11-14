@@ -12,6 +12,15 @@ pub(super) enum Node {
         body: Vec<Node>,
         falls: bool,
     },
+    Diamond {
+        index: usize,
+        guard: Guard,
+        jump: usize,
+        left: Vec<Node>,
+        left_falls: bool,
+        right: Vec<Node>,
+        right_falls: bool,
+    },
     Exit {
         index: usize,
         guard: Guard,
@@ -107,6 +116,42 @@ impl Gen {
                 }
                 Node::Loop { latch, body, falls } => {
                     self.natural_loop(guest, instructions, entries, *latch, body, *falls)?;
+                }
+                Node::Diamond {
+                    index,
+                    guard,
+                    jump,
+                    left,
+                    left_falls,
+                    right,
+                    right_falls,
+                } => {
+                    if self.shared_branch_barrier.contains(index) {
+                        self.subgroup_shared_barrier();
+                    }
+                    let condition = self.guard(*guard);
+                    let left_label = self.module.id();
+                    let right_label = self.module.id();
+                    let merge = self.module.id();
+                    self.module.selection_merge(merge);
+                    self.module.branch_cond(condition, right_label, left_label);
+                    self.module.label_id(left_label);
+                    self.forward_nodes(guest, instructions, left, entries, loop_merge)?;
+                    if *left_falls {
+                        if self.shared_branch_barrier.contains(jump) {
+                            self.subgroup_shared_barrier();
+                        }
+                        self.module.branch(merge);
+                    }
+                    self.module.label_id(right_label);
+                    self.forward_nodes(guest, instructions, right, entries, loop_merge)?;
+                    if *right_falls {
+                        self.module.branch(merge);
+                    }
+                    self.module.label_id(merge);
+                    if !left_falls && !right_falls {
+                        self.module.code(255, &[]);
+                    }
                 }
                 Node::Break { index, guard } => {
                     let target = loop_merge.ok_or(Error::Code)?;
