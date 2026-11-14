@@ -6,30 +6,33 @@ pub struct PreparationWork {
     runtime: Runtime,
     id: u64,
     preparation: Preparation,
-    inputs: state::Inputs,
 }
 
 #[must_use = "commit the captured packet and release frontend admission"]
 pub struct PreparationCompletion {
     id: u64,
     preparation: Preparation,
-    result: Result<snapshots::Packet, Error>,
+    result: Result<(snapshots::Packet, state::QueueState), Error>,
 }
 
 impl PreparationWork {
     pub fn execute(mut self) -> PreparationCompletion {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut packet = self.runtime.capture_uniforms(
-                self.inputs.uniforms,
-                self.inputs.storage,
-                self.inputs.fixed,
-            )?;
+            let mut inputs = self
+                .runtime
+                .prepare_inputs(self.preparation.queue, &self.preparation.commands)?;
+            let mut packet =
+                self.runtime
+                    .capture_uniforms(inputs.uniforms, inputs.storage, inputs.fixed)?;
             self.runtime
-                .complete_native_root_capture(&mut packet, &mut self.inputs.roots)?;
+                .complete_native_root_capture(&mut packet, &mut inputs.roots)?;
             self.runtime
-                .checkpoint_native_targets(&mut packet, &self.inputs.roots)?;
-            packet.set_native_roots(self.inputs.roots);
-            Ok(packet)
+                .checkpoint_native_targets(&mut packet, &inputs.roots)?;
+            packet.set_native_roots(inputs.roots);
+            Ok((
+                packet,
+                state::QueueState::capture(&self.runtime, self.preparation.queue),
+            ))
         }))
         .unwrap_or_else(|_| Err(Error::Unsupported("CPU input capture panicked".into())));
         PreparationCompletion {
@@ -55,22 +58,25 @@ impl Runtime {
         }
         let result = (|| {
             self.ensure_replay_healthy()?;
-            let preparation = analyzed.preparation?;
-            let inputs = self.prepare_inputs(preparation.queue, &preparation.commands)?;
-            Ok((preparation, inputs))
+            analyzed.preparation
         })();
-        let (preparation, inputs) = match result {
+        let preparation = match result {
             Ok(values) => values,
             Err(error) => {
                 self.asynchronous.capturing = None;
                 return Err(error);
             }
         };
+        let mut runtime = self.replay_facade();
+        // The capture lease excludes frontend binding/lifecycle changes while
+        // recording and canonical completion remain independent. Root expansion
+        // and pointer collection belong to the loan, not the State mutex.
+        state::QueueState::capture(self, preparation.queue)
+            .install(&mut runtime, preparation.queue);
         Ok(PreparationWork {
-            runtime: self.replay_facade(),
+            runtime,
             id,
             preparation,
-            inputs,
         })
     }
 
@@ -82,7 +88,7 @@ impl Runtime {
         if id != completion.id {
             return Err(Error::Argument);
         }
-        let packet = completion.result?;
+        let (packet, bindings) = completion.result?;
         self.ensure_replay_healthy()?;
         if self.asynchronous.stopped {
             return Err(Error::Unsupported(
@@ -90,6 +96,7 @@ impl Runtime {
             ));
         }
         let p = completion.preparation;
+        bindings.install(self, p.queue);
         let sequence = self.recordings.issue_owned();
         self.issue(
             p.queue,

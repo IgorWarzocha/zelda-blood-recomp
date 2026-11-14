@@ -4,6 +4,8 @@ use crate::{
     native::replay::Range,
     recording::{Commands, PreparationAction as Action},
 };
+mod queue;
+pub(super) use queue::QueueState;
 
 pub(super) struct Inputs {
     pub(super) uniforms: Vec<Range>,

@@ -10,7 +10,7 @@ pub struct PreparationAnalysis {
     sources: Vec<Arc<shader::native::Source>>,
 }
 
-#[must_use = "finish ordered input collection under frontend State"]
+#[must_use = "take inherited queue inputs, then finish the owned capture outside State"]
 pub struct PreparationAnalyzed {
     pub(super) id: u64,
     pub(super) preparation: Result<Preparation, Error>,
