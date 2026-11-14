@@ -58,7 +58,30 @@ impl<'a> Words<'a> {
         std::mem::take(&mut self.missing)
     }
 
-    pub(super) fn discovered_range(&self, pointer: u64) -> Result<Option<Range>, Error> {
+    pub(super) fn discovered_range(
+        &mut self,
+        pointer: u64,
+        origin: &n::GlobalRoot,
+    ) -> Result<Option<Range>, Error> {
+        if let Some(displacement) = &origin.extent.displacement
+            && origin.extent.bytes != 0
+        {
+            if let Some(offsets) = self.displacement_bounds(displacement)? {
+                let start = pointer.checked_add_signed(offsets.min);
+                let end = pointer
+                    .checked_add_signed(offsets.max)
+                    .and_then(|last| last.checked_add(u64::from(origin.extent.bytes)));
+                let Some((address, end)) = start.zip(end).filter(|(start, end)| start < end) else {
+                    return Ok(None);
+                };
+                // Coverage belongs to this consumer's bytes, not unrelated
+                // holes between its leaf and the end of the allocation.
+                return self.available_range(Range {
+                    address,
+                    size: end - address,
+                });
+            }
+        }
         let stage = self.info.stage.nvn_index();
         let declared = self.executor.ubos[stage]
             .iter()
@@ -81,10 +104,18 @@ impl<'a> Words<'a> {
                 size: span.size,
             }
         };
-        Ok(self
+        self.available_range(range)
+    }
+
+    fn available_range(&self, range: Range) -> Result<Option<Range>, Error> {
+        match self
             .executor
-            .queued_candidate_available(self.runtime, range)?
-            .then_some(range))
+            .queued_candidate_available(self.runtime, range)
+        {
+            Ok(available) => Ok(available.then_some(range)),
+            Err(error) if unavailable_memory(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     fn scalar_bytes<const N: usize>(&mut self, range: Range) -> Result<Option<[u8; N]>, Error> {
@@ -281,6 +312,24 @@ impl<'a> Words<'a> {
         Ok(bounds)
     }
 
+    fn displacement_bounds(
+        &mut self,
+        displacement: &n::GlobalDisplacement,
+    ) -> Result<Option<n::OffsetRange>, Error> {
+        let mut failure = None;
+        let offsets = displacement.evaluate_with(|expression| match self.bounds(expression) {
+            Ok(value) => value,
+            Err(error) => {
+                failure = Some(error);
+                None
+            }
+        });
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        Ok(offsets)
+    }
+
     pub(super) fn check(&mut self, proof: &NativeRootProof, range: Range) -> Result<Proof, Error> {
         let extent = &proof.origin.extent;
         let Some(displacement) = &extent.displacement else {
@@ -294,18 +343,7 @@ impl<'a> Words<'a> {
             Some(pointer) if pointer != proof.pointer => return Ok(Proof::PointerChanged),
             Some(_) => {}
         }
-        let mut failure = None;
-        let offsets = displacement.evaluate_with(|expression| match self.bounds(expression) {
-            Ok(value) => value,
-            Err(error) => {
-                failure = Some(error);
-                None
-            }
-        });
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        let Some(offsets) = offsets else {
+        let Some(offsets) = self.displacement_bounds(displacement)? else {
             return Ok(Proof::MissingInputs);
         };
         let start = proof.pointer.checked_add_signed(offsets.min);

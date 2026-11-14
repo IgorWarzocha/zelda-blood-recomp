@@ -29,15 +29,13 @@ impl Executor {
                 continue;
             };
             if let Some(pointer) = values.pointer_origin(origin)? {
-                if root
-                    .proof
-                    .as_ref()
-                    .is_some_and(|proof| proof.pointer == pointer)
-                    && root.range.is_some()
+                if let (Some(proof), Some(range)) = (&root.proof, root.range)
+                    && proof.pointer == pointer
+                    && values.candidate_available(proof, range)?
                 {
                     continue;
                 }
-                if let Some(range) = values.discovered_range(pointer)? {
+                if let Some(range) = values.discovered_range(pointer, origin)? {
                     root.range = Some(range);
                     root.ordered_gpu = true;
                     root.proof = None;
