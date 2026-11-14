@@ -3,19 +3,30 @@ use super::*;
 use crate::instruction::Word;
 
 impl Gen {
+    fn native_warp32(&self) -> bool {
+        self.native.as_ref().is_some_and(|native| native.warp32)
+    }
+
     pub(in crate::emit) fn native_lane(&mut self) -> u32 {
         let lane = self.builtin_uint(41);
+        if self.native_warp32() {
+            return lane;
+        }
         let mask = self.uconst(31);
         self.module.with_id(199, self.uint_ty, &[lane, mask])
     }
 
     pub(in crate::emit) fn native_shuffle(&mut self, value: u32, lane: u32) -> u32 {
-        let actual = self.builtin_uint(41);
-        let mask = self.uconst(!31);
-        let base = self.module.with_id(199, self.uint_ty, &[actual, mask]);
         let mask = self.uconst(31);
         let lane = self.module.with_id(199, self.uint_ty, &[lane, mask]);
-        let lane = self.module.with_id(197, self.uint_ty, &[base, lane]);
+        let lane = if self.native_warp32() {
+            lane
+        } else {
+            let actual = self.builtin_uint(41);
+            let mask = self.uconst(!31);
+            let base = self.module.with_id(199, self.uint_ty, &[actual, mask]);
+            self.module.with_id(197, self.uint_ty, &[base, lane])
+        };
         let scope = self.uconst(3);
         self.module
             .with_id(345, self.uint_ty, &[scope, value, lane])
@@ -24,6 +35,9 @@ impl Gen {
     pub(in crate::emit) fn native_ballot(&mut self, condition: u32) -> u32 {
         let scope = self.uconst(3);
         let ballot = self.module.with_id(339, self.vec4u, &[scope, condition]);
+        if self.native_warp32() {
+            return self.module.with_id(81, self.uint_ty, &[ballot, 0]);
+        }
         let actual = self.builtin_uint(41);
         let shift = self.uconst(5);
         let warp = self.module.with_id(194, self.uint_ty, &[actual, shift]);
@@ -40,17 +54,14 @@ impl Gen {
             negate: word.bits(90, 1) != 0,
             uniform: false,
         });
-        let votes = self.native_ballot(flag);
-        let active = self.native_ballot(self.true_id);
-        let all = self.module.with_id(170, self.bool_ty, &[votes, active]);
-        let none = self.module.with_id(170, self.bool_ty, &[votes, self.zero]);
-        let predicate = match mode {
-            0 => all,
-            1 => self.module.with_id(168, self.bool_ty, &[none]),
-            _ => self.module.with_id(166, self.bool_ty, &[all, none]),
-        };
         let uniform = word.opcode() == 0x886;
         let dest = word.bits(16, 8) as u8;
+        let output = word.bits(81, 3) as usize;
+        let votes = if dest < if uniform { 63 } else { 255 } || !self.native_warp32() {
+            self.native_ballot(flag)
+        } else {
+            self.zero
+        };
         self.write(
             if uniform {
                 Dest::Ur(dest)
@@ -60,8 +71,25 @@ impl Gen {
             votes,
             guard,
         );
-        let output = word.bits(81, 3) as usize;
         if output != 7 {
+            let predicate = if self.native_warp32() {
+                let scope = self.uconst(3);
+                let opcode = match mode {
+                    0 => 334, // OpGroupNonUniformAll
+                    1 => 335, // OpGroupNonUniformAny
+                    _ => 336, // OpGroupNonUniformAllEqual
+                };
+                self.module.with_id(opcode, self.bool_ty, &[scope, flag])
+            } else {
+                let active = self.native_ballot(self.true_id);
+                let all = self.module.with_id(170, self.bool_ty, &[votes, active]);
+                let none = self.module.with_id(170, self.bool_ty, &[votes, self.zero]);
+                match mode {
+                    0 => all,
+                    1 => self.module.with_id(168, self.bool_ty, &[none]),
+                    _ => self.module.with_id(166, self.bool_ty, &[all, none]),
+                }
+            };
             let pointer = if uniform {
                 self.upreds[output]
             } else {
@@ -126,6 +154,21 @@ impl Gen {
     }
 
     pub(super) fn native_match(&mut self, word: Word) -> Result<(), Error> {
+        if self.native_warp32() {
+            let scope = self.uconst(3);
+            let source = word.bits(24, 8) as u8;
+            let mut all = self.true_id;
+            for component in 0..if word.bits(73, 1) != 0 { 2 } else { 1 } {
+                let value = self.reg(source + component);
+                let same = self.module.with_id(336, self.bool_ty, &[scope, value]);
+                all = self.module.with_id(167, self.bool_ty, &[all, same]);
+            }
+            let dest = word.bits(81, 3) as usize;
+            if dest != 7 {
+                self.store(self.preds[dest], all);
+            }
+            return Ok(());
+        }
         let active = self.native_ballot(self.true_id);
         let first = self.module.ext(self.int_ty, self.glsl, 73, &[active]);
         let first = self.bitcast(self.uint_ty, first);
@@ -177,8 +220,12 @@ impl Gen {
         };
         let ty = if signed { self.int_ty } else { self.uint_ty };
         let scope = self.uconst(3);
-        let cluster = self.uconst(32);
-        let result = self.module.with_id(opcode, ty, &[scope, 3, value, cluster]);
+        let result = if self.native_warp32() {
+            self.module.with_id(opcode, ty, &[scope, 0, value])
+        } else {
+            let cluster = self.uconst(32);
+            self.module.with_id(opcode, ty, &[scope, 3, value, cluster])
+        };
         let result = if signed {
             self.bitcast(self.uint_ty, result)
         } else {
@@ -189,6 +236,13 @@ impl Gen {
     }
 
     pub(super) fn native_r2ur(&mut self, word: Word, guard: Guard) -> Result<(), Error> {
+        if self.native_warp32() && guard.is_always() {
+            let source = self.reg(word.bits(24, 8) as u8);
+            let scope = self.uconst(3);
+            let value = self.module.with_id(338, self.uint_ty, &[scope, source]);
+            self.write(Dest::Ur(word.bits(16, 8) as u8), value, Guard::always());
+            return Ok(());
+        }
         let enabled = self.guard(guard);
         let participants = self.native_ballot(enabled);
         let first = self.module.ext(self.int_ty, self.glsl, 73, &[participants]);
