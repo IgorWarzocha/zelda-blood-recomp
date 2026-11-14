@@ -76,9 +76,9 @@ impl Synchronous {
         Ok(promoted)
     }
 
-    /// Preserve before removing write protection. The generation registry lock
-    /// excludes capture/re-arm while the old page is copied and shared.
-    pub(super) fn before_write(&mut self, fd: i32, addr: u64, size: u64) -> io::Result<()> {
+    /// Preserving history is not a CPU store. GPU arming/publication must not
+    /// remove WP or manufacture native dirty epochs before real CPU access.
+    fn preserve(&mut self, addr: u64, size: u64) -> io::Result<()> {
         if size == 0 {
             return Ok(());
         }
@@ -112,10 +112,26 @@ impl Synchronous {
                         generation.save(page, bytes.clone())?;
                     }
                 }
-                // A later stamp must re-arm this page even for host stores,
-                // which can remove WP without generating a native WP event.
-                self.dirty.insert(page);
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn before_write(&mut self, fd: i32, addr: u64, size: u64) -> io::Result<()> {
+        self.preserve(addr, size)?;
+        if size == 0 {
+            return Ok(());
+        }
+        let end = addr
+            .checked_add(size)
+            .ok_or_else(|| io::Error::other("COW write overflow"))?;
+        for (lo, hi, sync) in self.spans(addr & !(PAGE_SIZE - 1), round_end(end)?) {
+            if !sync {
+                continue;
+            }
+            // Only an admitted native/host CPU write removes WP. Record its
+            // watch reset so the next observation re-arms these exact pages.
+            self.dirty.extend((lo..hi).step_by(PAGE_SIZE as usize));
             native_watch::write_protect(fd, lo, hi - lo, false)?;
         }
         Ok(())
@@ -156,7 +172,7 @@ impl CpuGuard {
     }
 
     pub(super) fn preserve_generations(&self, addr: u64, size: u64) -> io::Result<()> {
-        self.state()?.sync.before_write(self.fd(true), addr, size)
+        self.state()?.sync.preserve(addr, size)
     }
 
     pub(super) fn prepare_generations(&self, ranges: &[(u64, u64)]) -> io::Result<Vec<(u64, u64)>> {
