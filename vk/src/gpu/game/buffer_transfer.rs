@@ -37,7 +37,8 @@ impl GameRenderer {
             return Err(Error::Unsupported);
         }
         let mut groups: Vec<(vk::Buffer, Vec<vk::BufferCopy>)> = Vec::new();
-        let mut touched = Vec::with_capacity(pieces.len() * 2);
+        let mut reads = Vec::with_capacity(pieces.len());
+        let mut overwrites = Vec::with_capacity(pieces.len());
         // Scatter destinations may physically alias through distinct imported
         // wrappers. Keep their original order with a dependency in that case.
         let mut ordered = false;
@@ -66,7 +67,13 @@ impl GameRenderer {
                     .or_default()
                     .push((offset, offset + size));
             }
-            touched.extend([(id, offset, size), (packed, at, size)]);
+            let (source, destination) = if to_packed {
+                ((id, offset, size), (packed, at, size))
+            } else {
+                ((packed, at, size), (id, offset, size))
+            };
+            reads.push(source);
+            overwrites.push(destination);
             let region = vk::BufferCopy::default()
                 .src_offset(if to_packed { offset } else { at })
                 .dst_offset(if to_packed { at } else { offset })
@@ -89,7 +96,13 @@ impl GameRenderer {
         }
         let storage = self.buffers[&packed].buffer;
         let command = self.begin_graphics()?;
-        self.note_buffer_ranges(touched)?;
+        self.note_buffer_ranges(reads)?;
+        // Admit and retain every destination before recording, without
+        // declaring its old bytes as input. Copy coverage is reported below.
+        for &(id, offset, size) in &overwrites {
+            self.ensure_buffer_resident(id, offset, size)?;
+            self.note_buffer_uses([id]);
+        }
         let accesses = pieces
             .iter()
             .filter(|piece| piece.3 != 0)
@@ -138,7 +151,15 @@ impl GameRenderer {
                 };
             }
         }
-        self.finish_graphics()
+        self.finish_graphics()?;
+        // Only successful recording establishes an overwrite. Keep the real
+        // ordered scatter and source dependencies above, including aliases.
+        for (id, offset, size) in overwrites {
+            if let Some(source) = self.buffer_publications.get(&id) {
+                source.overwrite(offset, size)?;
+            }
+        }
+        Ok(())
     }
 
     fn transfer_buffer(&self, id: u64, offset: u64, size: u64) -> Result<vk::Buffer, Error> {
