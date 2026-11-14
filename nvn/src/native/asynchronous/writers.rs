@@ -1,6 +1,7 @@
 //! Pending canonical writers are not completed write/version history. Each
 //! recording loan publishes destinations before GPU use; independent physical
 //! and canonical completion releases only that epoch's ownership.
+mod aliases;
 mod capture;
 mod cpu;
 mod intervals;
@@ -55,7 +56,7 @@ pub(super) struct Writers {
     fault_checks: std::collections::BTreeMap<u64, u64>,
     failure: Option<Error>,
     intervals: intervals::Intervals,
-    publications: intervals::Intervals,
+    publications: aliases::Publications,
     accesses: HashMap<u64, Access>,
     // Resident ownership survives renderer loans and released epochs.
     resident_textures: HashMap<u64, (u64, u64)>,

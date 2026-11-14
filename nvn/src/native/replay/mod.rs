@@ -9,6 +9,7 @@ mod bindless;
 mod blit;
 mod buffer_transfer;
 mod buffer_visibility;
+pub(in crate::native) mod canonical;
 mod compute;
 mod compute_source;
 pub(in crate::native) mod counter;
@@ -131,10 +132,8 @@ pub(super) struct Executor {
     recording_mode: u32,
     reported_draw: bool,
     reported_dispatch: bool,
-    recorded_buffer_writebacks: Vec<pools::RecordedBufferWriteback>,
-    image_writebacks: Vec<textures::ImageWriteback>,
-    recorded_image_writebacks: Vec<textures::RecordedImageWriteback>,
-    buffer_writebacks: Vec<pools::BufferWriteback>,
+    recorded_publications: canonical::Recorded,
+    publications: Vec<canonical::Publication>,
     recorded_storage_faults: Vec<storage_fault::Recorded>,
     storage_faults: Vec<storage_fault::Submitted>,
     operation_textures: operation_textures::OperationTextures,

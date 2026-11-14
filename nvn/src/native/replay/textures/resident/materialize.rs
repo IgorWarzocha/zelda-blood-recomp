@@ -86,16 +86,9 @@ impl Executor {
     pub(in crate::native) fn pending_readback_bytes(&self) -> u64 {
         // Resident dirtiness is not host staging. Internal recording budgets
         // must not force every GPU result through RAM merely because it is big.
-        let images = self
-            .recorded_image_writebacks
+        self.publications
             .iter()
             .map(|w| w.retained_bytes())
-            .chain(self.image_writebacks.iter().map(|w| w.retained_bytes()))
-            .fold(0, u64::saturating_add);
-        self.recorded_buffer_writebacks
-            .iter()
-            .map(|w| w.bytes)
-            .chain(self.buffer_writebacks.iter().map(|w| w.retained_bytes()))
             .chain(self.storage_faults.iter().map(|w| w.retained_bytes()))
             .chain(
                 self.recorded_storage_faults
@@ -103,7 +96,9 @@ impl Executor {
                     .map(|w| w.retained_bytes()),
             )
             .fold(
-                images.saturating_add(self.bridge_scratch.bytes()),
+                self.recorded_publications
+                    .retained_bytes()
+                    .saturating_add(self.bridge_scratch.bytes()),
                 u64::saturating_add,
             )
     }
@@ -277,7 +272,7 @@ impl Executor {
                 .pending_writes
                 .clone();
             let task = self.queue_texture_writeback(runtime, serial, &writes)?;
-            self.recorded_image_writebacks.push(task);
+            self.recorded_publications.image(task)?;
             self.textures
                 .get_mut(&serial)
                 .unwrap()

@@ -72,29 +72,20 @@ pub(in crate::native) struct Writeback<T> {
     subresources: std::collections::BTreeSet<(u32, u32)>,
     sample_planes: Vec<(u32, v::ImageAspectFlags, g::SamplePlaneLayout)>,
     storage: u64,
+    backing: std::sync::Arc<[crate::native::virtual_pool::Span]>,
     serial: u64,
     gpu: u64,
     retained_bytes: u64,
     world: Option<crate::native::replay::audit::WorldReadback>,
 }
 
-impl ImageWriteback {
-    pub(in crate::native) fn cpu_publication_ranges(
+impl<T> Writeback<T> {
+    pub(in crate::native::replay) fn publication_spans(
         &self,
-        runtime: &Runtime,
-    ) -> Result<Vec<(u64, u64)>, Error> {
-        let mut ranges = Vec::new();
+    ) -> &[crate::native::virtual_pool::Span] {
         // CanonicalProgress orders this image's generations even for disjoint
         // texels. This is a publication dependency envelope, not byte ownership
         // or permission to overwrite the padding in written_ranges.
-        let size = layout::layout(&self.description)
-            .map_err(texture_error)?
-            .size;
-        for span in runtime.gpu_spans(self.storage, size)? {
-            if let Some(base) = span.cpu_address {
-                ranges.push((base, base.checked_add(span.size).ok_or(Error::Argument)?));
-            }
-        }
-        Ok(ranges)
+        &self.backing
     }
 }

@@ -139,11 +139,11 @@ impl Executor {
                 Ok(writeback::Destination { shadow, writer })
             })
             .collect::<Result<_, Error>>()?;
-        self.recorded_buffer_writebacks.push(writeback::Writeback {
+        self.recorded_publications.buffer(writeback::Writeback {
             ticket: writeback::RecordedTicket::Snapshot(ticket),
             destinations,
             bytes,
-        });
+        })?;
         Ok(())
     }
 
@@ -170,11 +170,11 @@ impl Executor {
                 Ok(writeback::Destination { shadow, writer })
             })
             .collect::<Result<_, Error>>()?;
-        self.recorded_buffer_writebacks.push(writeback::Writeback {
+        self.recorded_publications.buffer(writeback::Writeback {
             ticket: writeback::RecordedTicket::Canonical(recorded),
             destinations,
             bytes: 0,
-        });
+        })?;
         Ok(())
     }
 

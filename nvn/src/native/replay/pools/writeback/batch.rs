@@ -3,7 +3,7 @@ use super::*;
 
 impl BufferWriteback {
     pub(in crate::native) fn apply_completed_prefix(
-        writes: &[Self],
+        writes: &[&Self],
         runtime: &Runtime,
         completed: &vk::Completed,
     ) -> Result<(), Error> {

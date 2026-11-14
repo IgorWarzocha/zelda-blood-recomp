@@ -4,13 +4,10 @@ use super::{Error, Publication, Shadow, State, Writer, union};
 use std::ops::Range;
 
 impl Shadow {
-    pub(in crate::native::replay::pools) fn publication_cpu_range(
+    pub(in crate::native::replay::pools) fn publication_span(
         &self,
         writer: u64,
-    ) -> Result<Option<(u64, u64)>, Error> {
-        let Some(base) = self.span.cpu_address else {
-            return Ok(None);
-        };
+    ) -> Result<crate::native::virtual_pool::Span, Error> {
         let state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
@@ -20,11 +17,12 @@ impl Shadow {
             .get(&writer)
             .ok_or(Error::Argument)?
             .range;
-        Ok(Some((
-            base.checked_add(range.start as u64)
-                .ok_or(Error::Argument)?,
-            base.checked_add(range.end as u64).ok_or(Error::Argument)?,
-        )))
+        Ok(crate::native::virtual_pool::Span {
+            offset: range.start as u64,
+            size: range.len() as u64,
+            cpu_address: self.span.cpu_address.map(|base| base + range.start as u64),
+            ..self.span
+        })
     }
 
     pub(in crate::native::replay) fn dirty_ranges(&self) -> Result<Vec<Range<usize>>, Error> {

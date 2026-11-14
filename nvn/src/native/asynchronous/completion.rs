@@ -9,8 +9,7 @@ pub(super) struct SubmittedReplay {
     pub present: bool,
     pub token: Option<vk::Submitted>,
     pub waiter: vk::CompletionWaiter,
-    pub writes: Vec<crate::native::replay::pools::BufferWriteback>,
-    pub images: Vec<crate::native::replay::textures::ImageWriteback>,
+    pub publications: Vec<crate::native::replay::canonical::Publication>,
     pub faults: Vec<crate::native::replay::storage_fault::Submitted>,
     pub counters: Vec<crate::native::replay::counter::Submitted>,
     pub events: Vec<crate::record::SignalEvent>,
@@ -75,8 +74,7 @@ impl CompletionWork {
             self.runtime.ensure_replay_healthy()?;
             timing.advance("canonical-validation");
             if !self.submitted.canonical
-                && (!self.submitted.writes.is_empty()
-                    || !self.submitted.images.is_empty()
+                && (!self.submitted.publications.is_empty()
                     || !self.submitted.events.is_empty()
                     || self.submitted.job.is_some()
                     || self.submitted.presentation.is_some())
@@ -84,9 +82,7 @@ impl CompletionWork {
                 return Err(Error::Argument);
             }
             if completed.is_none()
-                && (!self.submitted.writes.is_empty()
-                    || !self.submitted.images.is_empty()
-                    || !self.submitted.faults.is_empty())
+                && (!self.submitted.publications.is_empty() || !self.submitted.faults.is_empty())
             {
                 return Err(Error::Argument);
             }
@@ -101,16 +97,12 @@ impl CompletionWork {
                 // does not publish canonical bytes or advance any guest epoch.
                 self.runtime
                     .complete_fault_checks(self.submitted.epoch, count)?;
-                timing.advance("buffer-canonical");
-                crate::native::replay::pools::BufferWriteback::apply_completed_prefix(
-                    &self.submitted.writes,
+                timing.advance("ordered-canonical-publication");
+                crate::native::replay::canonical::apply_prefix(
+                    &self.submitted.publications,
                     &self.runtime,
                     &completed,
                 )?;
-                timing.advance("image-canonical");
-                for image in &self.submitted.images {
-                    image.apply(&self.runtime, &completed)?;
-                }
                 crate::native::replay::textures::traffic::completed(completed);
             }
             timing.advance("counter-events");

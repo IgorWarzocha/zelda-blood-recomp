@@ -5,18 +5,15 @@ impl Runtime {
     pub(in crate::native::asynchronous) fn record_submitted_cpu_publications(
         &self,
         epoch: ReplayEpoch,
-        writes: &[crate::native::replay::pools::BufferWriteback],
-        images: &[crate::native::replay::textures::ImageWriteback],
+        publications: &[crate::native::replay::canonical::Publication],
         counters: &[crate::native::replay::counter::Submitted],
         events: &[crate::record::SignalEvent],
         present_window: Option<u64>,
     ) -> Result<(), Error> {
         let mut ranges = Vec::new();
-        for write in writes {
-            ranges.extend(write.cpu_publication_ranges()?);
-        }
-        for image in images {
-            ranges.extend(image.cpu_publication_ranges(self)?);
+        let mut spans = Vec::new();
+        for publication in publications {
+            spans.extend_from_slice(publication.spans());
         }
         for counters in counters {
             for report in &counters.reports {
@@ -24,6 +21,7 @@ impl Runtime {
                     if let Some(base) = span.cpu_address {
                         ranges.push((base, base.checked_add(span.size).ok_or(Error::Argument)?));
                     }
+                    spans.push(span);
                 }
             }
         }
@@ -35,6 +33,7 @@ impl Runtime {
             let address = window.checked_add(80).ok_or(Error::Argument)?;
             ranges.push((address, address.checked_add(8).ok_or(Error::Argument)?));
         }
+        self.register_canonical_publications(epoch, &spans)?;
         self.register_cpu_publications(epoch, &ranges)
     }
 }

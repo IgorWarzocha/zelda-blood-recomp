@@ -26,8 +26,7 @@ impl Executor {
         let staged = self.detach_recording(false)?;
         self.flush_staged_replays()?;
         let parts = staged.bind(self)?;
-        self.buffer_writebacks = parts.writes;
-        self.image_writebacks = parts.images;
+        self.publications = parts.publications;
         self.storage_faults = parts.faults;
         self.submitted_counters = parts.counters;
         self.release_events = parts.events;
@@ -61,6 +60,7 @@ impl Executor {
             }
         }
         self.buffer_alias_dependency(runtime, spans, None)?;
+        runtime.canonical_consumer_boundary(spans, runtime.replay_recording)?;
         if runtime.previous_span_epoch(spans)?.is_some() {
             if runtime.replay_recording {
                 self.cpu_materialization_required = true;
@@ -96,7 +96,9 @@ impl Executor {
         // Unguarded CPU access and lifecycle releases cannot leave mutable
         // native guest backing behind a deferred buffer owner.
         self.snapshot_buffer_writes(true)?;
-        if self.recorded_buffer_writebacks.is_empty() && self.buffer_writebacks.is_empty() {
+        if !self.recorded_publications.has_buffers()
+            && !self.publications.iter().any(|write| write.is_buffer())
+        {
             return Ok(());
         }
         self.complete_recorded_prefix(runtime)
@@ -112,34 +114,35 @@ impl Executor {
         }
         self.pools.ensure_healthy(runtime)?;
         self.snapshot_buffer_cpu_ranges(ranges)?;
-        if self.recorded_buffer_writebacks.is_empty() && self.buffer_writebacks.is_empty() {
+        if !self.recorded_publications.has_buffers()
+            && !self.publications.iter().any(|write| write.is_buffer())
+        {
             return Ok(());
         }
         self.complete_recorded_prefix(runtime)
     }
 
-    fn complete_recorded_prefix(&mut self, runtime: &Runtime) -> Result<(), Error> {
+    pub(super) fn complete_recorded_prefix(&mut self, runtime: &Runtime) -> Result<(), Error> {
+        let mut spans = self.recorded_publications.spans()?;
+        for publication in &self.publications {
+            spans.extend_from_slice(publication.spans());
+        }
+        runtime.canonical_consumer_boundary(&spans, self.can_suspend_image_consumer(runtime))?;
         self.finish_replay_recording()?;
         if let Some(token) = self.gpu.submitted() {
             let completed = self.gpu.wait_submitted(token).map_err(Error::Renderer)?;
             self.validate_storage_faults(runtime, &completed)?;
-            super::pools::BufferWriteback::apply_completed_prefix(
-                &self.buffer_writebacks,
+            super::canonical::apply_audited_prefix(
+                &self.publications,
                 runtime,
                 &completed,
+                &mut self.audit,
             )?;
-            for image in &self.image_writebacks {
-                image.apply(runtime, &completed)?;
-            }
             super::textures::traffic::completed(completed);
-        } else if !self.buffer_writebacks.is_empty()
-            || !self.image_writebacks.is_empty()
-            || !self.storage_faults.is_empty()
-        {
+        } else if !self.publications.is_empty() || !self.storage_faults.is_empty() {
             return Err(Error::Argument);
         }
-        self.buffer_writebacks.clear();
-        self.image_writebacks.clear();
+        self.publications.clear();
         Ok(())
     }
 }

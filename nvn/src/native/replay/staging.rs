@@ -1,5 +1,7 @@
 //! Per-job immutable recording ownership, independent of physical submit groups.
-use super::{Error, Executor, ReplayProgress, Runtime, counter, pools, storage_fault, textures};
+use super::{
+    Error, Executor, ReplayProgress, Runtime, canonical, counter, storage_fault, textures,
+};
 use std::sync::{Arc, Mutex};
 mod faults;
 pub(in crate::native) use faults::RecordedFaults;
@@ -7,8 +9,7 @@ pub(in crate::native) use faults::RecordedFaults;
 pub(in crate::native) struct SubmittedReplayParts {
     pub token: Option<vk::Submitted>,
     pub waiter: vk::CompletionWaiter,
-    pub writes: Vec<pools::BufferWriteback>,
-    pub images: Vec<textures::ImageWriteback>,
+    pub publications: Vec<canonical::Publication>,
     pub faults: Vec<storage_fault::Submitted>,
     pub counters: Vec<counter::Submitted>,
     pub events: Vec<crate::record::SignalEvent>,
@@ -17,8 +18,7 @@ pub(in crate::native) struct SubmittedReplayParts {
 
 pub(in crate::native) struct RecordedReplay {
     receipt: Option<vk::SealedBatch>,
-    writes: Vec<pools::RecordedBufferWriteback>,
-    images: Vec<textures::RecordedImageWriteback>,
+    publications: canonical::Recorded,
     faults: Arc<Mutex<RecordedFaults>>,
     fault_bytes: u64,
     counters: Option<vk::RecordedCounters>,
@@ -29,13 +29,15 @@ pub(in crate::native) struct RecordedReplay {
 
 impl RecordedReplay {
     pub(in crate::native) fn retained_bytes(&self) -> u64 {
-        self.writes
+        self.parts
+            .publications
             .iter()
-            .map(|write| write.bytes)
-            .chain(self.images.iter().map(|image| image.retained_bytes()))
-            .chain(self.parts.writes.iter().map(|write| write.retained_bytes()))
-            .chain(self.parts.images.iter().map(|image| image.retained_bytes()))
-            .fold(self.fault_bytes, u64::saturating_add)
+            .map(|write| write.retained_bytes())
+            .fold(
+                self.fault_bytes
+                    .saturating_add(self.publications.retained_bytes()),
+                u64::saturating_add,
+            )
     }
 
     pub(in crate::native) fn continue_allowed(&self) -> bool {
@@ -59,12 +61,7 @@ impl RecordedReplay {
             renderer.bridge_scratch.bind(batch)?;
             textures::traffic::submitted(batch);
             self.parts.token = Some(batch.submitted());
-            for recorded in self.writes {
-                self.parts.writes.push(recorded.bind(batch)?);
-            }
-            for recorded in self.images {
-                self.parts.images.push(recorded.bind(batch)?);
-            }
+            canonical::append(&mut self.parts.publications, self.publications.bind(batch)?)?;
             if let Some(recorded) = self.counters {
                 self.parts.counters.push(counter::Submitted {
                     queries: batch.bind_counters(recorded).map_err(Error::Renderer)?,
@@ -73,8 +70,7 @@ impl RecordedReplay {
             } else if !self.reports.is_empty() {
                 return Err(Error::Argument);
             }
-        } else if !self.writes.is_empty()
-            || !self.images.is_empty()
+        } else if !self.publications.is_empty()
             || self.counters.is_some()
             || !self.reports.is_empty()
         {
@@ -115,8 +111,7 @@ impl Executor {
         let fault_bytes = faults.retained_bytes();
         Ok(RecordedReplay {
             receipt,
-            writes: std::mem::take(&mut self.recorded_buffer_writebacks),
-            images: std::mem::take(&mut self.recorded_image_writebacks),
+            publications: std::mem::take(&mut self.recorded_publications),
             faults: Arc::new(Mutex::new(faults)),
             fault_bytes,
             counters: self.gpu.take_recorded_counters(),
@@ -130,8 +125,7 @@ impl Executor {
         SubmittedReplayParts {
             token: self.gpu.submitted(),
             waiter: self.gpu.completion_waiter(),
-            writes: std::mem::take(&mut self.buffer_writebacks),
-            images: std::mem::take(&mut self.image_writebacks),
+            publications: std::mem::take(&mut self.publications),
             faults: std::mem::take(&mut self.storage_faults),
             counters: std::mem::take(&mut self.submitted_counters),
             events: std::mem::take(&mut self.release_events),
@@ -147,7 +141,8 @@ impl Runtime {
     ) -> Result<RecordedReplay, Error> {
         let mut renderer = self.renderer.take().ok_or(Error::Argument)?;
         let result = (|| {
-            let continue_allowed = matches!(progress, ReplayProgress::Complete)
+            let epoch = self.active_replay_epoch()?;
+            let mut continue_allowed = matches!(progress, ReplayProgress::Complete)
                 && renderer.release_events.is_empty()
                 && renderer.counter_reports.is_empty()
                 && renderer
@@ -160,7 +155,17 @@ impl Runtime {
             if release {
                 renderer.record_canonical_release(self, false)?;
             }
+            // An actual canonical result is a CPU publication boundary. Accept
+            // this body before another job can require its non-restartable
+            // canonical consumer; GPU-resident jobs still share submit groups.
+            continue_allowed &=
+                renderer.recorded_publications.is_empty() && renderer.publications.is_empty();
             renderer.canonical_release_pending = release;
+            let mut spans = renderer.recorded_publications.spans()?;
+            for publication in &renderer.publications {
+                spans.extend_from_slice(publication.spans());
+            }
+            self.register_canonical_publications(epoch, &spans)?;
             let staged = renderer.detach_recording(continue_allowed)?;
             staged
                 .faults

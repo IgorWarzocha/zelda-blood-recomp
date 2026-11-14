@@ -1,6 +1,13 @@
 //! Bind immutable readback tickets and publish physically completed bytes.
 use super::*;
 impl RecordedImageWriteback {
+    pub(in crate::native::replay) fn recorded(&self) -> vk::Recorded {
+        match &self.ticket {
+            RecordedTicket::Linear(ticket) => ticket.recorded(),
+            RecordedTicket::Tiled(ticket) | RecordedTicket::Samples(ticket) => ticket.recorded(),
+        }
+    }
+
     pub(in crate::native::replay) fn generation(&self) -> u64 {
         self.generation
     }
@@ -40,6 +47,7 @@ impl RecordedImageWriteback {
             subresources: self.subresources,
             sample_planes: self.sample_planes,
             storage: self.storage,
+            backing: self.backing,
             serial: self.serial,
             gpu: self.gpu,
             retained_bytes: self.retained_bytes,
@@ -59,14 +67,7 @@ impl ImageWriteback {
             Ticket::Samples(ticket) => ticket.submitted(),
         }
     }
-    pub(in crate::native) fn apply(
-        &self,
-        runtime: &Runtime,
-        completed: &vk::Completed,
-    ) -> Result<(), Error> {
-        self.apply_audited(runtime, completed, None)
-    }
-    pub(in crate::native::replay::textures) fn apply_audited(
+    pub(in crate::native::replay) fn apply_audited(
         &self,
         runtime: &Runtime,
         completed: &vk::Completed,
@@ -259,6 +260,22 @@ impl ImageWriteback {
         self.progress.validate(self.generation)?;
         if !std::sync::Arc::ptr_eq(&state.bytes, expected) {
             return Err(Error::Argument);
+        }
+        let current = runtime.gpu_spans(self.storage, storage.len() as u64)?;
+        if current.len() != self.backing.len()
+            || current
+                .iter()
+                .zip(self.backing.iter())
+                .any(|(current, original)| {
+                    current.serial != original.serial
+                        || current.offset != original.offset
+                        || current.size != original.size
+                        || current.cpu_address != original.cpu_address
+                })
+        {
+            return Err(Error::Unsupported(
+                "image canonical publication backing changed after recording".into(),
+            ));
         }
         runtime.gpu_write_ranges_if_unchanged(
             self.storage,

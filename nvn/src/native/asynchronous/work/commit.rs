@@ -75,17 +75,15 @@ impl Runtime {
             let SubmittedReplayParts {
                 token,
                 waiter,
-                writes,
-                images,
+                publications,
                 faults,
                 counters,
                 events,
                 canonical,
             } = done.parts;
-            let retained_bytes = images
+            let retained_bytes = publications
                 .iter()
-                .map(|image| image.retained_bytes())
-                .chain(writes.iter().map(|write| write.retained_bytes()))
+                .map(|write| write.retained_bytes())
                 .chain(faults.iter().map(|fault| fault.retained_bytes()))
                 .fold(0, u64::saturating_add);
             self.asynchronous.submitted_bytes = self
@@ -101,8 +99,7 @@ impl Runtime {
                     present,
                     token,
                     waiter,
-                    writes,
-                    images,
+                    publications,
                     faults,
                     counters,
                     events,
@@ -132,8 +129,7 @@ impl Runtime {
         };
         self.record_submitted_cpu_publications(
             epoch,
-            &done.parts.writes,
-            &done.parts.images,
+            &done.parts.publications,
             &done.parts.counters,
             &done.parts.events,
             present_window,

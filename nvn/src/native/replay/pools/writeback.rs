@@ -25,6 +25,13 @@ pub(in crate::native) type RecordedBufferWriteback = Writeback<RecordedTicket>;
 pub(in crate::native) type BufferWriteback = Writeback<SubmittedTicket>;
 
 impl RecordedBufferWriteback {
+    pub(in crate::native::replay) fn recorded(&self) -> vk::Recorded {
+        match &self.ticket {
+            RecordedTicket::Snapshot(ticket) => ticket.recorded(),
+            RecordedTicket::Canonical(recorded) => *recorded,
+        }
+    }
+
     pub(in crate::native::replay) fn bind(
         self,
         batch: vk::SubmittedBatch,
@@ -49,15 +56,21 @@ impl RecordedBufferWriteback {
     }
 }
 impl BufferWriteback {
-    pub(in crate::native) fn cpu_publication_ranges(&self) -> Result<Vec<(u64, u64)>, Error> {
+    pub(in crate::native::replay) fn submitted(&self) -> vk::Submitted {
+        match &self.ticket {
+            SubmittedTicket::Snapshot(ticket) => ticket.submitted(),
+            SubmittedTicket::Canonical(submitted) => *submitted,
+        }
+    }
+}
+
+impl<T> Writeback<T> {
+    pub(in crate::native::replay) fn publication_spans(
+        &self,
+    ) -> Result<Vec<crate::native::virtual_pool::Span>, Error> {
         self.destinations
             .iter()
-            .filter_map(|destination| {
-                destination
-                    .shadow
-                    .publication_cpu_range(destination.writer)
-                    .transpose()
-            })
+            .map(|destination| destination.shadow.publication_span(destination.writer))
             .collect()
     }
 

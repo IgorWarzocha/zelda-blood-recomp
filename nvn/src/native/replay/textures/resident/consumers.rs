@@ -109,7 +109,7 @@ impl Executor {
             "record-snapshots",
         );
         self.begin_source_observation(runtime);
-        let mut tasks = Vec::with_capacity(owners.len());
+        let mut retained = 0u64;
         for &serial in owners {
             let writes = self.textures[&serial]
                 .resident
@@ -117,27 +117,13 @@ impl Executor {
                 .ok_or(Error::Argument)?
                 .pending_writes
                 .clone();
-            tasks.push(self.queue_texture_writeback(runtime, serial, &writes)?);
+            let task = self.queue_texture_writeback(runtime, serial, &writes)?;
+            retained = retained.saturating_add(task.retained_bytes());
+            self.recorded_publications.image(task)?;
         }
-        let retained = tasks.iter().map(|task| task.retained_bytes()).sum::<u64>();
         timing.resource(owners.len() as u64, retained);
-        timing.advance("submit-snapshots");
-        self.finish_replay_recording()?;
-        let batch = self.gpu.submitted_batch().ok_or(Error::Argument)?;
-        let tasks = tasks
-            .into_iter()
-            .map(|task| task.bind(batch))
-            .collect::<Result<Vec<_>, _>>()?;
-        timing.advance("physical-and-fault-proof");
-        let completed = self
-            .gpu
-            .wait_submitted(tasks.last().ok_or(Error::Argument)?.submitted())
-            .map_err(Error::Renderer)?;
-        self.validate_storage_faults(runtime, &completed)?;
-        timing.advance("canonical-publication");
-        for task in &tasks {
-            task.apply_audited(runtime, &completed, Some(&mut self.audit))?;
-        }
+        timing.advance("ordered-canonical-consumer");
+        self.complete_recorded_prefix(runtime)?;
         // Keep every owner dirty until the entire batch has passed publication.
         // No submitted or completed token alone establishes canonical visibility.
         for &serial in owners {
@@ -151,7 +137,7 @@ impl Executor {
         let count = BATCHES.fetch_add(1, Ordering::Relaxed) + 1;
         if count.is_power_of_two() {
             eprintln!(
-                "nvn: EXPERIMENT typed-stage device-image consumers batches={count} images={} retained_bytes={} serial_fences_avoided={}; exact alias/texel consumers, physical/fault/canonical proofs retained",
+                "nvn: typed-stage device-image consumers batches={count} images={} retained_bytes={} serial_fences_avoided={}; exact alias/texel consumers, physical/fault/canonical proofs retained",
                 IMAGES.load(Ordering::Relaxed),
                 BYTES.load(Ordering::Relaxed),
                 IMAGES.load(Ordering::Relaxed).saturating_sub(count),

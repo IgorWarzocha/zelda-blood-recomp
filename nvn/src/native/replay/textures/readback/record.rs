@@ -126,17 +126,9 @@ impl Executor {
         }
         timing.advance("record-snapshot");
         let task = self.queue_texture_writeback(runtime, serial, writes)?;
-        timing.advance("submit-snapshot");
-        self.finish_replay_recording()?;
-        let task = task.bind(self.gpu.submitted_batch().ok_or(Error::Argument)?)?;
-        timing.advance("physical-completion");
-        let completed = self
-            .gpu
-            .wait_submitted(task.submitted())
-            .map_err(Error::Renderer)?;
-        self.validate_storage_faults(runtime, &completed)?;
-        timing.advance("canonical-publication");
-        task.apply_audited(runtime, &completed, Some(&mut self.audit))
+        self.recorded_publications.image(task)?;
+        timing.advance("ordered-canonical-consumer");
+        self.complete_recorded_prefix(runtime)
     }
 
     pub(in crate::native::replay::textures) fn queue_texture_writeback(
@@ -160,6 +152,7 @@ impl Executor {
             info.format
         };
         let allocation = layout::layout(&description).map_err(texture_error)?;
+        let backing = runtime.gpu_spans(texture.storage, allocation.size)?.into();
         timing.resource(serial, allocation.size);
         timing.advance("write-coverage");
         let specs = write_specs(description, writes)?;
@@ -254,6 +247,7 @@ impl Executor {
             ),
             sample_planes,
             storage: texture.storage,
+            backing,
             serial,
             gpu: gpu_id,
             world,

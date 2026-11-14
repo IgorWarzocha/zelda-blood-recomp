@@ -99,7 +99,9 @@ impl Executor {
         }
         // The ordinary prefix path seals/binds exactly once and hands these
         // immutable tickets to FIFO fault-checked canonical completion.
-        self.recorded_image_writebacks.extend(tasks);
+        for task in tasks {
+            self.recorded_publications.image(task)?;
+        }
         for owner in &owners {
             self.image_consumers
                 .owners
