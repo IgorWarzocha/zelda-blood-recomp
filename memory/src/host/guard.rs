@@ -59,6 +59,13 @@ impl CpuGuard {
             .map_err(|_| io::Error::other("native CPU guard poisoned"))
     }
 
+    pub(super) fn check_healthy(&self) -> io::Result<()> {
+        if self.0.state.is_poisoned() {
+            return Err(io::Error::other("native CPU guard poisoned"));
+        }
+        Ok(())
+    }
+
     pub(super) fn fd(&self, synchronous: bool) -> std::os::fd::RawFd {
         if synchronous {
             self.0.sync_fd.as_raw_fd()

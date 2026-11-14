@@ -50,15 +50,40 @@ impl CpuReadGeneration {
         addr: GuestAddr,
         size: u64,
     ) -> Result<Option<Arc<Vec<u8>>>, Error> {
-        let memory = self.space.lock().map_err(|_| lock_failure())?;
-        memory
-            .host
+        let failure = || Error::Host {
+            what: "CPU read generation bytes",
+            addr: addr.get(),
+            size,
+        };
+        let guard = {
+            let memory = self.space.lock().map_err(|_| lock_failure())?;
+            if !memory
+                .host
+                .generation_read_valid(&self.captured, addr.get(), size)
+            {
+                return Ok(None);
+            }
+            memory.host.cpu_guard().ok_or_else(failure)?
+        };
+        // This token retains the address-space owner and its canonical maps.
+        // Decommit and every writer preserve this generation under history
+        // before changing bytes. No AddressSpace lock is needed for the copy.
+        let bytes = guard
             .read_generation(&self.captured, addr.get(), size)
-            .map_err(|failure| Error::Host {
-                what: "CPU read generation bytes",
-                addr: failure.addr,
-                size: failure.size,
-            })
+            .map_err(|error| {
+                eprintln!("memory: CPU read generation access failed: {error}");
+                failure()
+            })?;
+        // Recheck after releasing history, preserving AddressSpace -> history
+        // lock order and rejecting a watch failure during the unlocked copy.
+        let memory = self.space.lock().map_err(|_| lock_failure())?;
+        if !memory
+            .host
+            .generation_read_valid(&self.captured, addr.get(), size)
+        {
+            return Ok(None);
+        }
+        Ok(bytes)
     }
 
     /// Exact immutable CPU capture coverage clipped to this object interval,
