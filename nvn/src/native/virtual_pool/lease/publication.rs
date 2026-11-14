@@ -23,7 +23,7 @@ pub(in crate::native) struct PublishedSource {
     pub bytes: std::sync::Arc<Vec<u8>>,
     pub bytes_offset: usize,
     pub size: usize,
-    pub proof: ::memory::CpuWriteStamp,
+    pub proof: ::memory::CpuSourceStamp,
 }
 
 impl PublishedSource {
@@ -218,7 +218,7 @@ impl BackingLease {
                         let size = (bytes.len() - start).min(PublishedSource::MAX_BYTES);
                         let at = address.checked_add(start as u64).ok_or(Error::Argument)?;
                         let proof = memory
-                            .cpu_write_stamp_observed(
+                            .cpu_source_stamp_observed(
                                 ::memory::GuestAddr::new(at),
                                 size as u64,
                                 &mut after,

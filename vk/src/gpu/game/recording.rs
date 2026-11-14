@@ -74,7 +74,7 @@ pub(super) struct RecordingBatch {
     pub descriptor_pages: HashMap<vk::DescriptorSetLayout, super::descriptor_arena::Page>,
     pub rendering: Option<super::rendering_scope::Scope>,
     pub draw_state: super::graphics::DrawState,
-    pub readbacks: super::buffer_readback::DeferredReadbacks,
+    pub readbacks: super::buffer_readback::RecordingReadbacks,
     pub trace: Option<super::causal_trace::Mark>,
 }
 
