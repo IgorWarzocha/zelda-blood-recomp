@@ -128,19 +128,27 @@ impl Gen {
                 self.module.selection_merge(merge);
                 self.module.branch_cond(valid, body, merge);
                 self.module.label_id(body);
-                let image_id =
-                    self.native_descriptor(image.variable, image.pointer, image.image, element);
+                let image_id = self.native_descriptor(
+                    image.variable,
+                    image.pointer,
+                    image.image,
+                    element,
+                    image.binding.count,
+                );
                 let sampler_id = self.native_descriptor(
                     sampler.variable,
                     sampler.pointer,
                     sampler.ty,
                     sampler_element,
+                    sampler.binding.count,
                 );
                 let sampled_type = self.module.type_sampled_image(image.image);
                 let sampled = self
                     .module
                     .with_id(86, sampled_type, &[image_id, sampler_id]);
-                self.module.decorate(sampled, 5300, &[]);
+                if image.binding.count != 1 || sampler.binding.count != 1 {
+                    self.module.decorate(sampled, 5300, &[]);
+                }
                 match word.opcode() {
                     0xb63 | 0xf63 => self.native_gather(
                         word,

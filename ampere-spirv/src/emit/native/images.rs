@@ -1,6 +1,8 @@
 //! Typed native descriptor declarations and guest-handle directory access.
 use super::*;
+mod cache;
 mod lookup;
+pub(super) use cache::Cache;
 
 #[derive(Clone)]
 pub(in crate::emit::native) struct Declaration {
@@ -162,12 +164,22 @@ impl Gen {
         pointer: u32,
         ty: u32,
         element: u32,
+        count: u32,
     ) -> u32 {
-        self.module.decorate(element, 5300, &[]);
+        // The caller has already checked element < count. A singleton can
+        // therefore use a literal index without a non-uniform descriptor path.
+        let element = if count == 1 { self.zero } else { element };
+        if count != 1 {
+            self.module.decorate(element, 5300, &[]);
+        }
         let pointer = self.module.access_chain(pointer, variable, &[element]);
-        self.module.decorate(pointer, 5300, &[]);
+        if count != 1 {
+            self.module.decorate(pointer, 5300, &[]);
+        }
         let descriptor = self.module.load(ty, pointer);
-        self.module.decorate(descriptor, 5300, &[]);
+        if count != 1 {
+            self.module.decorate(descriptor, 5300, &[]);
+        }
         descriptor
     }
 

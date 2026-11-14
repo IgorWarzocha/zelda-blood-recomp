@@ -3,10 +3,10 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub(in crate::emit::native) struct Range {
-    binding: u32,
-    first: u32,
-    end: u32,
-    total: u32,
+    pub(super) binding: u32,
+    pub(super) first: u32,
+    pub(super) end: u32,
+    pub(super) total: u32,
 }
 
 pub(super) fn ranges(spec: &Specialization) -> Result<BTreeMap<u32, Range>, Error> {
@@ -52,21 +52,11 @@ impl Gen {
     /// The map has exactly one entry per declared descriptor, including nulls.
     /// Each group is sorted by handle; element order remains runtime-owned.
     /// This lookup remains speculative. Only its executed caller may fault.
-    pub(in crate::emit::native) fn native_image_element(
-        &mut self,
-        range: Range,
-        handle: u32,
-    ) -> u32 {
+    pub(super) fn native_image_element_uncached(&mut self, range: Range, handle: u32) -> u32 {
         let result = self.native.as_ref().unwrap().cb_result;
         let absent = self.uconst(u32::MAX);
         self.module.store(result, absent);
-        let count = self.native_root32(2);
-        let expected = self.uconst(range.total);
-        let shape = self.module.with_id(170, self.bool_ty, &[count, expected]);
-        let directory = self.native_root64(ROOT_IMAGES_WORD);
-        let zero = self.native_u64(0);
-        let present = self.module.with_id(171, self.bool_ty, &[directory, zero]);
-        let valid = self.module.with_id(167, self.bool_ty, &[shape, present]);
+        let (directory, valid) = self.native_image_directory(range);
         let body = self.module.id();
         let done = self.module.id();
         self.module.selection_merge(done);
@@ -94,7 +84,18 @@ impl Gen {
         self.module.load(self.uint_ty, result)
     }
 
-    fn native_selected_image_element(&mut self, address: u32, binding: u32) -> u32 {
+    pub(super) fn native_image_directory(&mut self, range: Range) -> (u32, u32) {
+        let count = self.native_root32(2);
+        let expected = self.uconst(range.total);
+        let shape = self.module.with_id(170, self.bool_ty, &[count, expected]);
+        let directory = self.native_root64(ROOT_IMAGES_WORD);
+        let zero = self.native_u64(0);
+        let present = self.module.with_id(171, self.bool_ty, &[directory, zero]);
+        let valid = self.module.with_id(167, self.bool_ty, &[shape, present]);
+        (directory, valid)
+    }
+
+    pub(super) fn native_selected_image_element(&mut self, address: u32, binding: u32) -> u32 {
         let four = self.native_u64(4);
         let at = self.native_add(address, four);
         let group = self.native_metadata32(at);
