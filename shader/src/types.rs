@@ -1,12 +1,9 @@
-//! Request, identity, and reflection types for the shader service.
-//!
-//! Discriminants match `runtime/gfx.h`. Packed answer bytes stay the cache
-//! contract: texture slots use [`TextureAnswer`], and this module does not
-//! lower Ampere programs or speak to the translator.
+//! Stable shader metadata used by native resource and Vulkan interface adapters.
+//! Discriminants preserve the inherited descriptor ABI.
 
 use std::fmt;
 
-/// NVN control section size (`CONTROL_SIZE` in `runtime/gfx_shader.c`).
+/// Historical portable control size, retained by captured metadata readers.
 pub const CONTROL_BYTES: usize = 0x880;
 
 pub const TEX_SLOTS: usize = 32;
@@ -34,7 +31,7 @@ pub const C0_ROOT_TABLES: usize = 8;
 pub const C0_ROOT_WORDS: u8 = 64;
 
 /// `GFX_STAGE_*`. Task and mesh stay in the stage set so that contract is named
-/// here even though this crate does not lower those programs.
+/// here and converted explicitly at the direct compiler boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Stage {
@@ -181,7 +178,7 @@ pub enum GeometryOutput {
     TriangleStrip = 3,
 }
 
-/// Translator answers that select a translation (`GfxShaderAnswers`).
+/// Descriptor and interface facts in the inherited metadata ABI.
 ///
 /// `img_format` is a Ryujinx texture-format code. `img_type` stays a raw byte:
 /// only `tex` has the documented shape-and-sample packing.
@@ -215,40 +212,11 @@ impl Default for Answers {
     }
 }
 
-/// One shader request. `control` is the `0x880`-byte NVN control section.
-/// `c1` is empty when those constants live inside `code`, as with the async get.
-#[derive(Clone, Copy, Debug)]
-pub struct ShaderRequest<'a> {
-    pub stage: Stage,
-    pub control: &'a [u8],
-    pub code: &'a [u8],
-    pub c1: &'a [u8],
-    pub answers: &'a Answers,
-}
-
-/// Subgroup sizes for vertex, fragment, and compute. Geometry is set separately.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SubgroupSizes {
-    pub vertex: u32,
-    pub fragment: u32,
-    pub compute: u32,
-}
-
-/// Device facts the service must see before a translation request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HostCaps {
-    pub physical_storage: bool,
-    pub float64: bool,
-    pub storage_align: u32,
-    pub subgroup: SubgroupSizes,
-    pub gather_bits: u32,
-}
-
-/// 32-byte input id. Stable across translators.
+/// 32-byte source input identity.
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub struct InputId([u8; 32]);
 
-/// 32-byte cache key. Stable only while the translator identity is unchanged.
+/// 32-byte shader product identity.
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub struct CacheKey([u8; 32]);
 
@@ -323,7 +291,7 @@ impl Resource {
     /// Numeric sampled component type emitted by the native translator.
     /// Unknown format is floating point, matching its TextureFormat contract.
     pub fn sampled_class(&self) -> SampleClass {
-        let name = crate::request::FMT_NAMES
+        let name = crate::formats::FMT_NAMES
             .get(usize::from(self.format))
             .copied()
             .unwrap_or("");
@@ -426,10 +394,7 @@ pub struct C0Layout {
     pub roots: [u8; C0_ROOT_TABLES],
 }
 
-/// Snapshot a caller can read after a translation.
-///
-/// The C cache owns the canonical object. This record is the data that crosses
-/// the service boundary: identities, SPIR-V words, and reflection.
+/// Native compiler metadata adapted for shared descriptor, interface and audit helpers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TranslatedShader {
     pub cache_key: CacheKey,

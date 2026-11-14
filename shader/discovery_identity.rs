@@ -21,8 +21,6 @@ pub fn identity() -> String {
         "Cargo.toml",
         "../Cargo.lock",
         "src/ampere/mod.rs",
-        "src/ampere/disk.rs",
-        "src/ampere/mesh.rs",
         "src/ampere/provenance.rs",
         "src/identity/mod.rs",
         "src/sha256.rs",

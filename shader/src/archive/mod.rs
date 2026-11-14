@@ -3,13 +3,12 @@
 //! Formats: Nintendo SARC/SFAT/SFNT, dictionary-backed zstd, embedded BNSH
 //! (`grsc` variations), and agl BAHS native-code records. Layouts are documented
 //! by nxnative's `dm/gfx/tools/shader_split.py`; all extracted ranges are checked
-//! here and lowered by this crate, never by a reference runtime/tool.
+//! here and retained as original Ampere inputs for the direct compiler.
 
 mod bahs;
 mod bnsh;
 mod container;
 mod inventory;
-mod lowering;
 mod receipt;
 pub use inventory::{SourceInventory, SourceProgram, SourceStage};
 
@@ -37,42 +36,25 @@ pub const RUNTIME_SPECIALIZATION: &str = "texture shape/sample type; storage-ima
 
 pub struct Discovery {
     dictionaries: HashMap<u32, Vec<u8>>,
-    lowering: Option<lowering::Pool>,
     seen: HashSet<[u8; 32]>,
     progress: Progress,
     started: Instant,
     root: PathBuf,
     inventory: SourceInventory,
-    archive_cache: Option<receipt::Cache>,
+    archive_cache: receipt::Cache,
 }
 
 impl Discovery {
-    pub fn new(native_source_directory: &Path) -> Self {
-        let lowering = lowering::Pool::new(native_source_directory);
-        Self {
-            dictionaries: HashMap::new(),
-            lowering: Some(lowering),
-            seen: HashSet::new(),
-            progress: Progress::default(),
-            started: Instant::now(),
-            root: native_source_directory.to_path_buf(),
-            inventory: SourceInventory::default(),
-            archive_cache: None,
-        }
-    }
-
-    /// Discover and retain native originals without constructing Maxwell or
-    /// starting the legacy translator. Specialization consumes these sources.
+    /// Discover and retain original source with its declared task/mesh ownership.
     pub fn new_native(native_source_directory: &Path) -> Self {
         Self {
             dictionaries: HashMap::new(),
-            lowering: None,
             seen: HashSet::new(),
             progress: Progress::default(),
             started: Instant::now(),
             root: native_source_directory.to_path_buf(),
             inventory: SourceInventory::default(),
-            archive_cache: Some(receipt::Cache::default()),
+            archive_cache: receipt::Cache::default(),
         }
     }
 
@@ -86,9 +68,7 @@ impl Discovery {
             }
         }
         eprintln!("shader: discovery dictionaries={}", self.dictionaries.len());
-        if let Some(cache) = &mut self.archive_cache {
-            cache.dictionary(bytes);
-        }
+        self.archive_cache.dictionary(bytes);
         Ok(())
     }
 
@@ -107,9 +87,6 @@ impl Discovery {
         let result = self.ingest_archive(name, bytes, pulse);
         if let Err(err) = result {
             return Err(Error(format!("{name}: {}", err.0)));
-        }
-        if let Some(lowering) = &mut self.lowering {
-            lowering.poll(&mut self.progress)?;
         }
         self.progress.archives += 1;
         eprintln!(
@@ -131,18 +108,12 @@ impl Discovery {
     }
 
     pub fn finish_with_progress(
-        mut self,
+        self,
         pulse: &mut dyn FnMut() -> Result<(), Error>,
     ) -> Result<Progress, Error> {
-        if let Some(lowering) = &mut self.lowering {
-            lowering.finish(&mut self.progress, pulse)?;
-            self.inventory.save(&self.root)?;
-        } else {
-            self.inventory.save_native(&self.root)?;
-        }
-        if let Some(cache) = &self.archive_cache {
-            cache.report();
-        }
+        pulse()?;
+        self.inventory.save_native(&self.root)?;
+        self.archive_cache.report();
         eprintln!(
             "shader: static sources prepared archives={} programs={} unique_stages={} compute={} graphics={} elapsed_ms={}; runtime specialization still requires {RUNTIME_SPECIALIZATION}",
             self.progress.archives,
@@ -208,9 +179,6 @@ impl Discovery {
     ) -> Result<(), Error> {
         self.progress.programs += 1;
         if self.progress.programs % 128 == 0 {
-            if let Some(lowering) = &mut self.lowering {
-                lowering.poll(&mut self.progress)?;
-            }
             pulse()?;
         }
         let task = stages
@@ -239,33 +207,19 @@ impl Discovery {
             if !self.seen.insert(digest) {
                 continue;
             }
-            if let Some(lowering) = &mut self.lowering {
-                lowering.submit(
-                    lowering::Job {
-                        label: label.to_owned(),
-                        stage: stage.stage,
-                        control: stage.control.to_vec(),
-                        code: stage.code.to_vec(),
-                        task: pairing.map(|(control, id)| (control.to_vec(), id)),
-                    },
-                    &mut self.progress,
-                    pulse,
-                )?;
+            ampere::provenance::remember_original(
+                &self.root,
+                &digest,
+                stage.control,
+                stage.code,
+                pairing,
+            )
+            .map_err(|error| Error(format!("{label}: retain native original: {error}")))?;
+            self.progress.unique_stages += 1;
+            if stage.stage == crate::Stage::Compute {
+                self.progress.compute_stages += 1;
             } else {
-                ampere::provenance::remember_original(
-                    &self.root,
-                    &digest,
-                    stage.control,
-                    stage.code,
-                    pairing,
-                )
-                .map_err(|error| Error(format!("{label}: retain native original: {error}")))?;
-                self.progress.unique_stages += 1;
-                if stage.stage == crate::Stage::Compute {
-                    self.progress.compute_stages += 1;
-                } else {
-                    self.progress.graphics_stages += 1;
-                }
+                self.progress.graphics_stages += 1;
             }
         }
         if !program_stages.is_empty() {

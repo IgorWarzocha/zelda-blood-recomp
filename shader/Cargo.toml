@@ -4,7 +4,8 @@ version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Narrow shader-service interface for the Zelda recompilation."
+license = "GPL-3.0-or-later"
+description = "Original Ampere source discovery and direct native SPIR-V compilation."
 
 [dependencies]
 ampere-spirv = { path = "../ampere-spirv" }

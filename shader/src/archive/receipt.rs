@@ -46,9 +46,7 @@ impl Discovery {
         bytes: &[u8],
         pulse: &mut dyn FnMut() -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let Some(cache) = &mut self.archive_cache else {
-            return self.scan(name, bytes, 0, pulse);
-        };
+        let cache = &mut self.archive_cache;
         let start = Instant::now();
         let mut identity = MAGIC.to_vec();
         identity.extend_from_slice(env!("ZELDA_ARCHIVE_DISCOVERY_ID").as_bytes());
@@ -62,7 +60,7 @@ impl Discovery {
         match load(&self.root, name, &key, &self.seen) {
             Ok(Some(receipt)) => {
                 self.restore_archive(receipt, pulse)?;
-                let cache = self.archive_cache.as_mut().unwrap();
+                let cache = &mut self.archive_cache;
                 cache.hits += 1;
                 cache.reuse_time += start.elapsed();
                 return Ok(());
@@ -73,7 +71,7 @@ impl Discovery {
                 error.0
             ),
         }
-        let cache = self.archive_cache.as_mut().unwrap();
+        let cache = &mut self.archive_cache;
         cache.reuse_time += start.elapsed();
         cache.misses += 1;
         let first = self.inventory.programs.len();
@@ -87,7 +85,7 @@ impl Discovery {
             self.progress.programs - visited,
             &self.inventory.programs[first..],
         )?;
-        self.archive_cache.as_mut().unwrap().rebuild_time += start.elapsed();
+        self.archive_cache.rebuild_time += start.elapsed();
         Ok(())
     }
 

@@ -1,28 +1,25 @@
 # Shader compilation
 
-The Rust host lowers native Ampere shaders with the bundled Eglantine headers,
-then translates them to SPIR-V with the project's `totk_xlate` tool. Neither
-build step needs the old C checkout.
+The host compiles original Ampere shaders directly to SPIR-V with
+[`ampere-spirv`](../ampere-spirv). It retains the original task and mesh pairing,
+specialises against the execution device and queued resource types, and validates
+optimised modules with SPIRV-Tools. No Maxwell conversion, external shader
+translator or .NET SDK is required.
 
-Build the translator on x86-64 Linux with Python 3, Git, the .NET 10.0.403 SDK
-or a later patch, the native Clang toolchain and `spirv-opt`:
+Build with the Rust toolchain, a C++ toolchain, `pkg-config` and the maintained
+SPIRV-Tools libraries and command-line tools:
 
 ```sh
-python3 shader/tools/build_translator.py
 cargo build --release -p host
 ```
 
-The translator builder validates the vendored source and patches a disposable
-copy under `build/xlate`. It produces `build/xlate/totk_xlate` and its matching
-`.id`. Keep those two files together. The identity covers the source, optimiser
-and executable so a compiler change invalidates the shader cache.
-
-The .NET SDK is needed only to build the NativeAOT tool. The game machine does
-not need a .NET runtime. Native cooperative-matrix translation requires the
-same `spirv-opt` executable used at build time.
+Archive discovery preserves checked original sources and program ownership.
+Live requests retain their complete native specialisation for cold compilation
+and later preparation. The compiler and optimiser identities qualify reusable
+artifacts. Historical Maxwell outputs are not native source inputs.
 
 The host still needs the private game inputs and a matching compiled guest
 library. Building the compiler does not establish rendering or gameplay.
 
-See [third-party notices](THIRD_PARTY_NOTICES.md) for source pins and licences.
-Eglantine is GPL-3.0-or-later, including when linked into the host.
+See [third-party notices](THIRD_PARTY_NOTICES.md) for the inherited interfaces
+and upstream compiler mechanisms retained in this GPL-3.0-or-later project.

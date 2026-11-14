@@ -1,4 +1,4 @@
-//! Portable static program grouping. This is not a native pipeline recipe:
+//! Original native program grouping. This is not a native pipeline recipe:
 //! texture/attribute answers and render state are intentionally absent.
 
 use std::fs;
@@ -8,7 +8,6 @@ use super::{Error, container};
 use crate::{Stage, ampere};
 
 const MAGIC: &[u8; 8] = b"TKASI001";
-const FILE: &str = "static-programs.inventory";
 
 #[derive(Clone, Debug)]
 pub struct SourceStage {
@@ -28,11 +27,6 @@ pub struct SourceInventory {
 }
 
 impl SourceInventory {
-    pub fn load(native_source_root: &Path) -> Result<Self, Error> {
-        let path = ampere::source_directory(native_source_root).join(FILE);
-        Self::load_path(&path)
-    }
-
     pub fn load_native(native_source_root: &Path) -> Result<Self, Error> {
         Self::load_path(&native_source_root.join("native-programs.inventory"))
     }
@@ -90,25 +84,6 @@ impl SourceInventory {
             return Err(Error("static inventory trailing data".into()));
         }
         Ok(Self { programs })
-    }
-
-    /// Get reusable portable source with this build's actual lowering identity.
-    /// Missing/corrupt lowered code is an error, not a ready specialization.
-    pub fn stage(
-        native_source_root: &Path,
-        source: &SourceStage,
-    ) -> Result<ampere::Program, Error> {
-        ampere::prepared_source(native_source_root, &source.source).ok_or_else(|| {
-            Error(format!(
-                "missing/malformed prepared source {}",
-                crate::identity::hex_encode(&source.source)
-            ))
-        })
-    }
-
-    pub(super) fn save(&self, native_source_root: &Path) -> Result<(), Error> {
-        let directory = ampere::source_directory(native_source_root);
-        self.save_path(&directory.join(FILE))
     }
 
     pub(super) fn save_native(&self, native_source_root: &Path) -> Result<(), Error> {
