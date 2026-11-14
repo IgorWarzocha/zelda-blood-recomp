@@ -129,6 +129,8 @@ fn run_admitted(
     // jobs exceeded the former 300–700 MiB ceilings despite ample host RAM.
     // Credits cover both the worker and its optimizer, not just guest decoding.
     let estimate = CompilationPermit::cold_estimate(code_bytes);
+    let initial = CompilationPermit::cold_initial_estimate(code_bytes);
+    let retry_budget = estimate.saturating_mul(4);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let args = [
         kind.to_owned(),
@@ -151,7 +153,7 @@ fn run_admitted(
     use crate::native::replay::preparation::jobs::{self, Stage};
     for attempt in 0..2 {
         jobs::stage(Stage::CreditWait);
-        let requested = estimate.saturating_mul(if attempt == 0 { 1 } else { 4 });
+        let requested = if attempt == 0 { initial } else { retry_budget };
         let permit = if live {
             CompilationPermit::try_acquire_isolated(requested, cancel)
         } else {
@@ -176,7 +178,7 @@ fn run_admitted(
             .env_remove("ZELDA_NATIVE_PREP_STREAM");
         platform::host::configure_compiler(&mut command, Some(address_limit), true);
         eprintln!(
-            "nvn: native CPU isolated begin kind={kind} token={token} attempt={attempt} credits={} address_limit={} live={live} parent_cache={}",
+            "nvn: native CPU isolated begin kind={kind} token={token} attempt={attempt} requested={requested} initial_budget={initial} retry_budget={retry_budget} credits={} address_limit={} live={live} parent_cache={}",
             permit.bytes(),
             address_limit,
             if live { "bounded-live" } else { "weak" },
@@ -225,7 +227,7 @@ fn run_admitted(
         if attempt == 0 && retryable {
             eprintln!(
                 "nvn: native CPU job terminated/allocator failure kind={kind} token={token} status={status}; retry=1 requested_credits={} completed artifacts retained; signal alone does not establish OOM",
-                estimate.saturating_mul(4)
+                retry_budget
             );
             continue;
         }

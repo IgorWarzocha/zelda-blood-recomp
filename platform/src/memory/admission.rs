@@ -49,14 +49,26 @@ impl CompilationPermit {
         Self::driver_estimate(words).saturating_add(system_reserve())
     }
 
+    /// Conservative expansion basis retained for the one allocation-failure
+    /// retry. Reserving it up front strands unused whole-job ceilings.
     pub fn cold_estimate(code_bytes: usize) -> u64 {
         (512u64 << 20)
             .saturating_add((code_bytes as u64).saturating_mul(131072))
             .max(2u64 << 30)
     }
 
+    /// First-pass whole-job ceiling, enforced by worker/tool RLIMIT_AS rather
+    /// than inferred from an optimizer's temporarily small resident set.
+    /// Large expansions may exhaust this class and use the existing retry.
+    pub fn cold_initial_estimate(code_bytes: usize) -> u64 {
+        (512u64 << 20)
+            .saturating_add((code_bytes as u64).saturating_mul(8192))
+            .max(1u64 << 30)
+            .min(Self::cold_estimate(code_bytes))
+    }
+
     pub fn cold_headroom(code_bytes: usize) -> u64 {
-        Self::cold_estimate(code_bytes).saturating_add(system_reserve())
+        Self::cold_initial_estimate(code_bytes).saturating_add(system_reserve())
     }
 
     /// Replay can hold unsubmitted work and resources needed by that work.
