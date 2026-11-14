@@ -35,8 +35,20 @@ pub(super) struct Scalars {
     ur_0_62: [u32; n::FAULT_CAPTURE_URS],
     p_0_6: [u32; 7],
     up_0_6: [u32; 7],
-    local_id_xyz: [u32; 3],
-    workgroup_id_xyz: [u32; 3],
+    invocation: Invocation,
+}
+
+#[derive(Debug)]
+enum Invocation {
+    Compute {
+        local_id_xyz: [u32; 3],
+        workgroup_id_xyz: [u32; 3],
+    },
+    Fragment {
+        frag_coord_f32_bits: [u32; 4],
+        front_facing: u32,
+        helper_invocation: u32,
+    },
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Scalars, String> {
@@ -47,10 +59,14 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Scalars, String> {
         .chunks_exact(4)
         .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
         .collect();
-    if words[0] != n::FAULT_CAPTURE_MAGIC {
+    if !matches!(
+        words[0],
+        n::FAULT_CAPTURE_MAGIC | n::FAULT_CAPTURE_FRAGMENT_MAGIC
+    ) {
         return Err(format!(
-            "scalar tail magic/version mismatch: expected={:#x} observed={:#x}",
+            "scalar tail magic/version mismatch: expected compute={:#x} or fragment={:#x} observed={:#x}",
             n::FAULT_CAPTURE_MAGIC,
+            n::FAULT_CAPTURE_FRAGMENT_MAGIC,
             words[0]
         ));
     }
@@ -61,8 +77,23 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Scalars, String> {
         ur_0_62: take(&mut input)?,
         p_0_6: take(&mut input)?,
         up_0_6: take(&mut input)?,
-        local_id_xyz: take(&mut input)?,
-        workgroup_id_xyz: take(&mut input)?,
+        invocation: if words[0] == n::FAULT_CAPTURE_MAGIC {
+            Invocation::Compute {
+                local_id_xyz: take(&mut input)?,
+                workgroup_id_xyz: take(&mut input)?,
+            }
+        } else {
+            let frag_coord_f32_bits = take(&mut input)?;
+            let [front_facing, helper_invocation] = take(&mut input)?;
+            if front_facing > 1 || helper_invocation != 0 {
+                return Err("invalid fragment first-fault invocation flags".into());
+            }
+            Invocation::Fragment {
+                frag_coord_f32_bits,
+                front_facing,
+                helper_invocation,
+            }
+        },
     };
     if !input.is_empty() {
         return Err("scalar tail has trailing words".into());

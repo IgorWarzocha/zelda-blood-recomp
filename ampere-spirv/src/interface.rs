@@ -400,7 +400,7 @@ pub struct TessEval {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Specialization {
-    /// Selected real compute-source first-fault operands; requires an extended verdict
+    /// Selected real compute/fragment first-fault operands; requires an extended verdict
     /// allocation. This never changes execution guards or resource admission.
     pub fault_capture: bool,
     /// Host-qualified F16 16x16x16 cooperative matrix, complete compute wave32.
@@ -430,7 +430,11 @@ pub const FAULT_WORDS: usize = 8;
 pub const FAULT_CAPTURE_GPRS: usize = 255;
 pub const FAULT_CAPTURE_URS: usize = 63;
 /// Optional same-first-fault tail: magic, instruction[4], all architectural
-/// GPR/UR words, P[7], UP[7], LocalInvocationId[3], WorkgroupId[3]. Zero-register
-/// sentinels are implicit. The ordinary eight-word header/cookie is unchanged.
+/// GPR/UR words, P[7], UP[7], then six stage-specific words. Compute uses
+/// LocalInvocationId[3], WorkgroupId[3]; fragment uses FragCoord[4] (F32 bits),
+/// FrontFacing, HelperInvocation (always zero: helpers cannot elect a fault).
+/// Distinct magic tags identify these layouts. Zero-register sentinels are
+/// implicit. The ordinary eight-word header/cookie is unchanged.
 pub const FAULT_CAPTURE_WORDS: usize = 1 + 4 + FAULT_CAPTURE_GPRS + FAULT_CAPTURE_URS + 14 + 6;
 pub const FAULT_CAPTURE_MAGIC: u32 = 0x4e565332;
+pub const FAULT_CAPTURE_FRAGMENT_MAGIC: u32 = 0x4e564631;

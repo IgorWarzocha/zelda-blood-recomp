@@ -57,8 +57,25 @@ impl Gen {
         let mut outputs = BTreeMap::new();
         let mut builtins = BTreeMap::new();
         if specialization.is_some_and(|spec| spec.fault_capture) {
-            for id in [33, 37] {
-                declare_builtin(module, &mut builtins, uint_ty, vec3u, bool_ty, id, false);
+            if guest.stage == Stage::Fragment {
+                declare_builtin(module, &mut builtins, uint_ty, vec3u, bool_ty, 19, true);
+                for (name, builtin, width) in [("frag", 15, 4), ("front", 17, 0)] {
+                    builtin_var(
+                        module,
+                        &mut inputs,
+                        name,
+                        uint_ty,
+                        bool_ty,
+                        vec2,
+                        vec4,
+                        builtin,
+                        width,
+                    );
+                }
+            } else {
+                for id in [33, 37] {
+                    declare_builtin(module, &mut builtins, uint_ty, vec3u, bool_ty, id, false);
+                }
             }
         }
         let mut position = None;

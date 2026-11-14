@@ -71,7 +71,11 @@ impl Gen {
         let offset = self.native_u64((FAULT_WORDS * 4) as u64);
         let at = self.native_add(address, offset);
         let pointer = self.module.with_id(120, physical_pointer, &[at]);
-        let marker = self.uconst(FAULT_CAPTURE_MAGIC);
+        let marker = self.uconst(if self.stage == Stage::Fragment {
+            FAULT_CAPTURE_FRAGMENT_MAGIC
+        } else {
+            FAULT_CAPTURE_MAGIC
+        });
         self.module.store_aligned(pointer, marker, 4);
         self.module.ret();
         self.module.function_end();

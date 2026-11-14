@@ -89,7 +89,7 @@ impl State {
         spec: &Specialization,
         uint: u32,
     ) -> Result<Self, Error> {
-        if spec.fault_capture && guest.stage != Stage::Compute {
+        if spec.fault_capture && !matches!(guest.stage, Stage::Compute | Stage::Fragment) {
             return Err(Error::Mode {
                 index: 0,
                 opcode: 0,

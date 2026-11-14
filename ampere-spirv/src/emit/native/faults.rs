@@ -5,6 +5,21 @@ impl Gen {
     /// Keep a physical failure attached to this command's completion verdict.
     /// First-address fields are written only by the invocation winning count0.
     pub(in crate::emit) fn native_fault(&mut self, guest: u32, bytes: u32, access: u32, site: u32) {
+        let helper_merge = if self.stage == Stage::Fragment
+            && self.native.as_ref().unwrap().fault_capture.is_some()
+        {
+            // Vulkan suppresses helper stores/atomics; their atomic result is
+            // undefined and must not participate in first-fault election.
+            let helper = self.module.load(self.bool_ty, self.builtins[&23]);
+            let write = self.module.id();
+            let merge = self.module.id();
+            self.module.selection_merge(merge);
+            self.module.branch_cond(helper, merge, write);
+            self.module.label_id(write);
+            Some(merge)
+        } else {
+            None
+        };
         let address = self.native_root64(ROOT_FAULT_WORD);
         let four = self.native_u64(4);
         let count_address = self.native_add(address, four);
@@ -41,6 +56,10 @@ impl Gen {
         self.native_capture_fault(address);
         self.module.branch(merge);
         self.module.label_id(merge);
+        if let Some(merge) = helper_merge {
+            self.module.branch(merge);
+            self.module.label_id(merge);
+        }
     }
 
     pub(super) fn native_capture_fault(&mut self, address: u32) {
@@ -73,11 +92,29 @@ impl Gen {
                 );
             }
         }
-        for builtin in [27, 26] {
-            let pointer = self.builtins[&builtin];
-            let vector = self.module.load(self.vec3u, pointer);
-            for component in 0..3 {
-                values.push(self.module.with_id(81, self.uint_ty, &[vector, component]));
+        if self.stage == Stage::Fragment {
+            let vector = self
+                .module
+                .load(self.vec4, self.inputs[&Slot::FragCoord(0)]);
+            for component in 0..4 {
+                let value = self.module.with_id(81, self.float_ty, &[vector, component]);
+                values.push(self.module.with_id(124, self.uint_ty, &[value]));
+            }
+            let front = self
+                .module
+                .load(self.bool_ty, self.inputs[&Slot::FrontFacing]);
+            values.push(
+                self.module
+                    .with_id(169, self.uint_ty, &[front, self.one, self.zero]),
+            );
+            values.push(self.zero);
+        } else {
+            for builtin in [27, 26] {
+                let pointer = self.builtins[&builtin];
+                let vector = self.module.load(self.vec3u, pointer);
+                for component in 0..3 {
+                    values.push(self.module.with_id(81, self.uint_ty, &[vector, component]));
+                }
             }
         }
         debug_assert_eq!(values.len() + 1, FAULT_CAPTURE_WORDS);

@@ -134,10 +134,19 @@ impl Executor {
         };
         specialization.cooperative_matrix = caps.cooperative_matrix;
         specialization.fault_capture = self.native_fault_source == Some(identity);
-        if specialization.fault_capture && info.stage != n::Stage::Compute {
-            return Err(Error::Unsupported(
-                "selected native scalar capture requires a compute source".into(),
-            ));
+        if specialization.fault_capture {
+            if !matches!(info.stage, n::Stage::Compute | n::Stage::Fragment) {
+                return Err(Error::Unsupported(
+                    "selected native scalar capture requires a compute or fragment source".into(),
+                ));
+            }
+            if info.stage == n::Stage::Fragment && !self.gpu.fragment_stores_and_atomics_supported()
+            {
+                return Err(Error::Unsupported(
+                    "selected fragment scalar capture requires enabled fragmentStoresAndAtomics"
+                        .into(),
+                ));
+            }
         }
         let capture_scalars = specialization.fault_capture;
         timing.advance("image-plan");
