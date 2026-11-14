@@ -71,6 +71,7 @@ pub struct NativeCapabilities {
     pub storage_image_extended_formats: bool,
     pub shader_float16: bool,
     pub preserved_float16: bool,
+    pub denorm_flush_32: bool,
     pub shader_int8: bool,
     pub shader_int16: bool,
     pub storage_buffer8: bool,
@@ -156,6 +157,7 @@ pub(super) fn validate_hardware(
     options: &NativePipelineOptions,
     cooperative_matrix: bool,
     preserved_float16: bool,
+    denorm_flush_32: bool,
 ) -> Result<(), Error> {
     let mut at = 5;
     while at < words.len() {
@@ -171,6 +173,23 @@ pub(super) fn validate_hardware(
         {
             eprintln!(
                 "vk.native_shader: preserved F16 execution modes require the enabled independent ALU contract; recompile with preserved_float16 disabled"
+            );
+            return Err(Error::Unsupported);
+        }
+        if words[at] & 0xffff == 16
+            && count == 4
+            && words[at + 2] == 4460
+            && words[at + 3] == 32
+            && !denorm_flush_32
+        {
+            eprintln!(
+                "vk.native_shader: DenormFlushToZero 32 requires the device's independent 32-bit flush; recompile with denorm_flush_32 disabled"
+            );
+            return Err(Error::Unsupported);
+        }
+        if words[at] & 0xffff == 17 && count == 2 && words[at + 1] == 4465 && !denorm_flush_32 {
+            eprintln!(
+                "vk.native_shader: DenormFlushToZero requires shaderDenormFlushToZeroFloat32; recompile with denorm_flush_32 disabled"
             );
             return Err(Error::Unsupported);
         }
@@ -237,6 +256,7 @@ impl GameRenderer {
                 != 0,
             shader_float16: self.logical.shader_float16,
             preserved_float16: self.logical.preserved_float16,
+            denorm_flush_32: self.logical.denorm_flush_32,
             shader_int8: self.logical.shader_int8,
             shader_int16: self.logical.core_features.shader_int16 != 0,
             storage_buffer8: self.logical.storage_buffer8,

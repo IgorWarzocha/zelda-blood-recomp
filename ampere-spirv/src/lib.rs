@@ -85,6 +85,7 @@ fn compile_using(
     let (inputs, outputs, writes_shading_rate) = interface_reflect::reflect(&spirv)?;
     let mut cooperative_matrix = false;
     let mut preserved_float16 = false;
+    let mut denorm_flush_32 = false;
     let mut at = 5;
     while at < spirv.len() {
         let count = (spirv[at] >> 16) as usize;
@@ -93,6 +94,7 @@ fn compile_using(
         }
         cooperative_matrix |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&6022);
         preserved_float16 |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&4464);
+        denorm_flush_32 |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&4465);
         at += count;
     }
     let warps = guest.words.iter().any(|word| {
@@ -124,6 +126,7 @@ fn compile_using(
             required_features: RequiredFeatures {
                 cooperative_matrix,
                 preserved_float16,
+                denorm_flush_32,
                 storage8: true,
                 storage16: true,
                 buffer_int64_atomics: guest.words.iter().any(|word| {

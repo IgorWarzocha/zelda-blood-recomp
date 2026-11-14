@@ -209,6 +209,7 @@ record!(ImageUse {
 record!(RequiredFeatures {
     cooperative_matrix,
     preserved_float16,
+    denorm_flush_32,
     storage8,
     storage16,
     buffer_int64_atomics,
@@ -281,7 +282,8 @@ record!(Specialization {
     geometry_input,
     patch_vertices,
     tess_eval,
-    preserved_float16
+    preserved_float16,
+    denorm_flush_32
 });
 
 /// Graphics request schema 1 never enabled packed F16 outside compute. Decode
@@ -300,5 +302,6 @@ pub(super) fn graphics_specialization_v1(input: &mut &[u8]) -> ReadResult<Specia
         patch_vertices: Codec::get(input)?,
         tess_eval: Codec::get(input)?,
         preserved_float16: false,
+        denorm_flush_32: false,
     })
 }

@@ -22,8 +22,8 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             .copied()
             .ok_or_else(|| format!("missing preparation request {key}"))
     };
-    if fields.len() != 12
-        || value("version")? != "4"
+    if fields.len() != 13
+        || value("version")? != "5"
         || value("compiler")? != shader::native::compiler_identity()
     {
         return Err("preparation request schema/compiler identity mismatch".into());
@@ -43,6 +43,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         dynamic_texture_offsets: boolean(value("dynamic_offsets")?)?,
         cooperative_matrix: boolean(value("cooperative_matrix")?)?,
         preserved_float16: boolean(value("preserved_float16")?)?,
+        denorm_flush_32: boolean(value("denorm_flush_32")?)?,
     };
     if !target.compute_subgroup_size.is_power_of_two() || target.compute_subgroup_size > 128 {
         return Err("invalid preparation compute subgroup".into());

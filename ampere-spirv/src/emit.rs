@@ -251,6 +251,7 @@ fn module_inner(
     }
     code.native_mesh_modes(function);
     code.native_packed_half_modes(function);
+    code.native_denorm_flush_mode(function);
     code.native_vertex_modes(function);
     Ok((code.module.finish(), control_flow))
 }

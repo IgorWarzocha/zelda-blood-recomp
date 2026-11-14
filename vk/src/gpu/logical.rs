@@ -128,8 +128,7 @@ impl Logical {
                 .get_physical_device_features2(adapter.physical, &mut query)
         };
         let queried_core = query.features;
-        let preserved_float16 =
-            float_controls::preserved_float16(loaded, adapter, supported12.shader_float16 != 0);
+        let floats = float_controls::contracts(loaded, adapter, supported12.shader_float16 != 0);
         let shader_int64 = queried_core.shader_int64 != 0;
         let maintenance5_enabled = has_maintenance5 && maintenance5_query.maintenance5 != 0;
         let properties::Properties {
@@ -416,7 +415,8 @@ impl Logical {
             core_features: supported,
             device_fault,
             shader_float16: supported12.shader_float16 != 0,
-            preserved_float16,
+            preserved_float16: floats.preserved_float16,
+            denorm_flush_32: floats.denorm_flush_32,
             shader_int8: supported12.shader_int8 != 0,
             storage_buffer8: supported12.storage_buffer8_bit_access != 0,
             storage_buffer16: supported11.storage_buffer16_bit_access != 0,

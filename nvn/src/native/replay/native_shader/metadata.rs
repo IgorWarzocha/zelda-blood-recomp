@@ -154,6 +154,7 @@ fn validate(artifact: &n::Artifact, caps: vk::NativeCapabilities) -> Result<(), 
         || (required.shared_int64_atomics && !caps.shared_int64_atomics)
         || (required.cooperative_matrix && !caps.cooperative_matrix)
         || (required.preserved_float16 && !caps.preserved_float16)
+        || (required.denorm_flush_32 && !caps.denorm_flush_32)
         || (required.storage_image_read_without_format && !caps.storage_image_read_without_format)
         || (required.storage_image_write_without_format && !caps.storage_image_write_without_format)
     {
