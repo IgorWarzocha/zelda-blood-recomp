@@ -34,14 +34,26 @@ impl Gen {
             self.module.selection_merge(merge);
             self.module.branch_cond(valid, body, merge);
             self.module.label_id(body);
-            let descriptor =
-                self.native_descriptor(image.variable, image.pointer, image.image, element);
+            let descriptor = self.native_descriptor(
+                image.variable,
+                image.pointer,
+                image.image,
+                element,
+                image.binding.count,
+            );
             match word.opcode() {
                 0x593 | 0x59f => {
+                    let element = if image.binding.count == 1 {
+                        self.zero
+                    } else {
+                        element
+                    };
                     let pointer =
                         self.module
                             .access_chain(image.pointer, image.variable, &[element]);
-                    self.module.decorate(pointer, 5300, &[]);
+                    if image.binding.count != 1 {
+                        self.module.decorate(pointer, 5300, &[]);
+                    }
                     self.native_surface_atomic(word, &image, pointer)?;
                 }
                 0xb6f | 0x370 => self.native_image_query(word, &image, descriptor)?,

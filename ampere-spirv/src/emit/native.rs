@@ -80,6 +80,7 @@ pub(super) struct State {
     pub(super) vertex_stage: Option<vertex_stages::State>,
     images: Vec<images::Declaration>,
     samplers: Vec<images::Sampler>,
+    image_cache: images::Cache,
     fault_capture: Option<fault_capture::Writer>,
     dynamic_texture_offsets: bool,
 }
@@ -151,6 +152,7 @@ impl State {
         let (fragment_outputs, fragment_depth, fragment_mask) =
             stages::fragment_declarations(module, guest, spec);
         let (images, samplers) = images::declare(module, spec, uint)?;
+        let image_cache = images::Cache::plan(guest, &images, &samplers);
         let mesh = guest
             .mesh
             .as_ref()
@@ -214,6 +216,7 @@ impl State {
             fragment_alpha: guest.info.fragment_mask & 8 != 0,
             images,
             samplers,
+            image_cache,
             mesh,
             matrix,
             vertex_stage,
@@ -256,6 +259,7 @@ impl State {
         self.cb_result = module.fn_var(p32);
         self.cas_seen = module.fn_var(p32);
         self.cas_seen64 = module.fn_var(p64);
+        self.image_cache.function_variables(module, uint);
         if let Some(lookup) = &mut self.outlined_spans {
             lookup.function_variables(module);
         }
@@ -331,6 +335,7 @@ impl Gen {
         let root = self.module.load(ty, pointer);
         self.native.as_mut().unwrap().root = root;
         self.native_root_snapshot_open();
+        self.native_image_cache_open();
         self.native_root_hints_open();
         self.native_outlined_cache_open();
     }
