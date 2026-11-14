@@ -65,16 +65,22 @@ impl<'a> Words<'a> {
     fn scalar_bytes<const N: usize>(&mut self, range: Range) -> Result<Option<[u8; N]>, Error> {
         let cpu = match self.executor.queued_cpu_bytes::<N>(self.runtime, range) {
             Ok(bytes) => bytes,
-            Err(error) if unavailable_memory(&error) => return Ok(None),
+            Err(error) if unavailable_memory(&error) => None,
             Err(error) => return Err(error),
         };
         if cpu.is_some() {
             return Ok(cpu);
         }
-        if self.complete_queued_range(range)?
-            && let Some(bytes) = self.executor.queued_cpu_bytes::<N>(self.runtime, range)?
-        {
-            return Ok(Some(bytes));
+        match self.complete_queued_range(range) {
+            Ok(true) => match self.executor.queued_cpu_bytes::<N>(self.runtime, range) {
+                Ok(Some(bytes)) => return Ok(Some(bytes)),
+                Ok(None) => {}
+                Err(error) if unavailable_memory(&error) => {}
+                Err(error) => return Err(error),
+            },
+            Ok(false) => {}
+            Err(error) if unavailable_memory(&error) => {}
+            Err(error) => return Err(error),
         }
         let gpu = self
             .executor

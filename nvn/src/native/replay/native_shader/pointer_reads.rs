@@ -166,12 +166,15 @@ impl Executor {
                 continue;
             };
             let [span] = spans.as_slice() else { continue };
+            // Actual image/alias producers transfer their source into this
+            // pool at admission. Its pre-transfer Shadow is not their coverage.
+            let binding = self.range(runtime, range)?;
             // Never replace missing queued bytes with a later CPU arena.
             if !self.queued_candidate_available(runtime, range)? {
                 continue;
             }
             let pool = runtime.gpu_pool(range.address)?;
-            let binding = self.range_with_queued_inputs(runtime, range, transients)?;
+            let binding = self.seed_queued_pool_inputs(runtime, range, binding, transients)?;
             let version = runtime.texture_source_version(span.serial, span.offset, span.size)?;
             let recorded = self
                 .gpu

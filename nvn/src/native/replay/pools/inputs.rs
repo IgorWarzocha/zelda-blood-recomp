@@ -5,10 +5,20 @@ impl Executor {
     pub(in crate::native::replay) fn range_with_queued_inputs(
         &mut self,
         runtime: &Runtime,
-        mut range: Range,
+        range: Range,
         transients: &mut Vec<u64>,
     ) -> Result<(u64, u64, u64), Error> {
         let binding = self.range(runtime, range)?;
+        self.seed_queued_pool_inputs(runtime, range, binding, transients)
+    }
+
+    pub(in crate::native::replay) fn seed_queued_pool_inputs(
+        &mut self,
+        runtime: &Runtime,
+        mut range: Range,
+        binding: (u64, u64, u64),
+        transients: &mut Vec<u64>,
+    ) -> Result<(u64, u64, u64), Error> {
         range.size = binding.2;
         let inputs = self.queued_pool_cpu_inputs(runtime, range)?;
         // The same pool buffer remains the writable owner. Never privately
