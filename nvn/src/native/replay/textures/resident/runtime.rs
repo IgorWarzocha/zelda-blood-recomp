@@ -2,25 +2,6 @@
 use super::*;
 
 impl Runtime {
-    pub(in crate::native) fn submit_replay_prefix(
-        &mut self,
-        progress: &crate::native::replay::ReplayProgress,
-    ) -> Result<(), Error> {
-        let mut renderer = self.renderer.take().ok_or(Error::Argument)?;
-        let release = renderer.cpu_release_required(progress);
-        let result = (|| {
-            if release {
-                renderer.record_canonical_release(self, false)?;
-            }
-            renderer.finish_replay_recording()?;
-            renderer.canonical_release_pending = release;
-            renderer.cpu_materialization_required = false;
-            renderer.cpu_buffer_reads.clear();
-            Ok(())
-        })();
-        self.renderer = Some(renderer);
-        result
-    }
     pub(in crate::native) fn materialize_gpu_textures(
         &mut self,
         address: u64,

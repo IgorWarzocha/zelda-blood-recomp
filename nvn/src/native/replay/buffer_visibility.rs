@@ -21,31 +21,6 @@ impl Executor {
         Ok(())
     }
 
-    pub(in crate::native) fn submitted_replay(
-        &mut self,
-    ) -> (
-        Option<vk::Submitted>,
-        vk::CompletionWaiter,
-        Vec<super::pools::BufferWriteback>,
-        Vec<super::textures::ImageWriteback>,
-        Vec<super::storage_fault::Submitted>,
-        Vec<super::counter::Submitted>,
-        Vec<crate::record::SignalEvent>,
-        bool,
-    ) {
-        let writes = std::mem::take(&mut self.buffer_writebacks);
-        (
-            self.gpu.submitted(),
-            self.gpu.completion_waiter(),
-            writes,
-            std::mem::take(&mut self.image_writebacks),
-            std::mem::take(&mut self.storage_faults),
-            std::mem::take(&mut self.submitted_counters),
-            std::mem::take(&mut self.release_events),
-            std::mem::take(&mut self.canonical_release_pending),
-        )
-    }
-
     /// All driver submission/binding happens in the owned loan, never State.
     pub(in crate::native) fn finish_replay_recording(&mut self) -> Result<(), Error> {
         let staged = self.detach_recording(false)?;

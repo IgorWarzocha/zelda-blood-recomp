@@ -32,8 +32,8 @@ mod queue_state;
 mod readonly_storage;
 mod retire;
 mod source_variants;
-mod startup;
 mod staging;
+mod startup;
 mod storage;
 pub(in crate::native) mod storage_fault;
 mod texels;
@@ -43,7 +43,7 @@ mod workload;
 mod world_preparation;
 pub use benchmark::{CapturedPreparation, prepare_captured_pipelines};
 pub use progress::ReplayProgress;
-pub(in crate::native) use staging::{RecordedFaults, RecordedReplay, SubmittedReplayParts};
+pub(in crate::native) use staging::{RecordedFaults, SubmittedReplayParts};
 pub use world_preparation::{
     CpuPreparationReport, CpuPreparationTarget, NativePreparationScope, native_preparation_worker,
     prepare_native_cpu, stream_native_cpu,
