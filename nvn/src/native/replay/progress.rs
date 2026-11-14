@@ -257,7 +257,10 @@ impl Executor {
                         return Ok(ReplayProgress::Waiting(wait));
                     }
                     EventStep::Done => {}
-                    EventStep::NotEvent => self.command(runtime, command).map_err(context)?,
+                    EventStep::NotEvent => {
+                        self.command(runtime, command).map_err(context)?;
+                        self.note_guest_command(command);
+                    }
                 }
                 self.native_pointer_reads
                     .finish((queue, sequence, pending.cursor));

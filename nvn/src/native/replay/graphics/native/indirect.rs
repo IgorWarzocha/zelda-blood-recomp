@@ -105,6 +105,7 @@ impl Executor {
                         }),
                     )?;
                 }
+                self.note_guest_launch();
                 self.graphics.mesh_indirect = Some((*draw, index + 1, max));
                 if self.recording_slice_reached((index - first + 1) as usize) {
                     self.recording_budget_yield = true;

@@ -94,6 +94,7 @@ impl Executor {
 
     pub(in crate::native) fn flush_staged_replays(&mut self) -> Result<(), Error> {
         self.gpu.flush_recorded().map_err(Error::Renderer)?;
+        self.workload.observe_submission(self.gpu.submitted());
         Ok(())
     }
 

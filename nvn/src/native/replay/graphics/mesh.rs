@@ -312,6 +312,7 @@ impl Executor {
                 }
             };
             self.graphics_mesh(runtime, &launch)?;
+            self.note_guest_launch();
             self.graphics.mesh_indirect = Some((*draw, index + 1, count));
             if self.recording_slice_reached((index - first + 1) as usize) {
                 self.recording_budget_yield = true;
