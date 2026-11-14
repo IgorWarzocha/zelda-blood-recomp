@@ -251,17 +251,7 @@ impl GameRenderer {
 
         // Vulkan 1.3 is required by this renderer. Bound the complete aligned
         // cover before creating any buffer, not just each individual image.
-        let mut maintenance3 = vk::PhysicalDeviceMaintenance3Properties::default();
-        let mut maintenance4 = vk::PhysicalDeviceMaintenance4Properties::default();
-        let mut properties = vk::PhysicalDeviceProperties2::default()
-            .push_next(&mut maintenance3)
-            .push_next(&mut maintenance4);
-        unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_properties2(self.adapter.physical, &mut properties)
-        };
-        if total > maintenance4.max_buffer_size || total > maintenance3.max_memory_allocation_size {
+        if total > self.logical.max_readback_size {
             return Err(Error::Memory);
         }
         let staging = self.pooled_buffer(Kind::Readback, total)?;

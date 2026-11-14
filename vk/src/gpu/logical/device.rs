@@ -3,6 +3,10 @@ use crate::Error;
 use ash::vk;
 pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) limits: vk::PhysicalDeviceLimits,
+    pub(in crate::gpu) formats: super::formats::Formats,
+    pub(in crate::gpu) mesh_limits: Option<super::properties::MeshLimits>,
+    pub(in crate::gpu) max_readback_size: u64,
+    pub(in crate::gpu) max_compute_subgroups: u32,
     pub(in crate::gpu) core_features: vk::PhysicalDeviceFeatures,
     pub(in crate::gpu) shader_float16: bool,
     pub(in crate::gpu) preserved_float16: bool,

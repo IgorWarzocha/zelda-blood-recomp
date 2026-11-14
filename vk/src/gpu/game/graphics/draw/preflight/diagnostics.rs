@@ -20,12 +20,7 @@ impl GameRenderer {
         error: Error,
         validation: &mut Validation,
     ) {
-        let limits = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_properties(self.adapter.physical)
-        }
-        .limits;
+        let limits = self.adapter.limits;
         validation.require(false, error, format_args!("operation_failed stage={stage}"));
         self.log_draw_failure(packet, mesh, stage, error, validation, &limits);
     }

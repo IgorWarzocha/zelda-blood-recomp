@@ -47,12 +47,7 @@ impl GameRenderer {
         {
             return Err(Error::Memory);
         }
-        let features = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_format_properties(self.adapter.physical, format)
-        }
-        .buffer_features;
+        let features = self.logical.formats.format(format).buffer_features;
         let uniform = features.contains(vk::FormatFeatureFlags::UNIFORM_TEXEL_BUFFER);
         let storage = features.contains(vk::FormatFeatureFlags::STORAGE_TEXEL_BUFFER);
         if !uniform && !storage {

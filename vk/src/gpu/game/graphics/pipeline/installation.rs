@@ -61,9 +61,7 @@ impl GameRenderer {
 
     pub(in crate::gpu::game::graphics) fn compiler(&self) -> GraphicsCompiler {
         GraphicsCompiler {
-            loaded: self.loaded.clone(),
             logical: self.logical.clone(),
-            physical: self.adapter.physical,
             lifetime: self.lifetime.clone(),
         }
     }

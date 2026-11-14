@@ -63,9 +63,7 @@ pub(super) fn supported_descriptor(kind: vk::DescriptorType) -> bool {
 /// Immutable device/compiler ownership, with no queue or renderer maps shared
 /// across compiler threads. All installed objects remain owned by GameRenderer.
 pub(super) struct GraphicsCompiler {
-    loaded: std::sync::Arc<crate::gpu::instance::Loaded>,
     pub(super) logical: std::sync::Arc<crate::gpu::logical::Logical>,
-    physical: vk::PhysicalDevice,
     lifetime: std::sync::Arc<super::super::submission::DeviceLifetime>,
 }
 

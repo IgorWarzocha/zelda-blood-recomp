@@ -1,4 +1,6 @@
 Device capabilities describe enabled features and their qualified semantics.
 
+- Physical limits and format-query results belong to the selected Logical device. Runtime validation reuses those immutable facts, including exact image format/type/tiling/usage/create-flag keys. Only success and `ERROR_FORMAT_NOT_SUPPORTED` are retained. Surface state, memory budgets, device faults and guest resource generations are dynamic and must not enter this cache. Extended startup properties retain values, never their temporary `pNext` links.
+
 - `float_controls.rs` qualifies ordinary preserved F16 ALU independently of cooperative matrices and subgroup width. Require enabled `shaderFloat16`, `shaderDenormPreserveFloat16`, `shaderRoundingModeRTEFloat16` and denorm/rounding independence other than `NONE`. Native packed arithmetic changes only F16 execution modes; F32 FTZ remains instruction-local. `32_BIT_ONLY` is sufficient while the native emitter has no F64. Extending F64 emission requires revisiting that coupling.
 - Propagate preserved F16 through `NativeCapabilities` and the complete compiler specialization. Pipeline creation rejects F16 preservation/rounding execution modes without that device contract. Matrix tile qualification remains separate, including its compute/wave32 and memory-model requirements.

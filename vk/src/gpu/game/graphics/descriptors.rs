@@ -44,12 +44,7 @@ impl GameRenderer {
         if self.is_faulted() {
             return Err(Error::Device);
         }
-        let limits = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_properties(self.adapter.physical)
-        }
-        .limits;
+        let limits = self.adapter.limits;
         let mut validation = Validation::default();
         let resolved = self.validate_descriptors(
             declared,

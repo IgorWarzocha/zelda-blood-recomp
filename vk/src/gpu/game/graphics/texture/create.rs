@@ -132,12 +132,7 @@ impl GameRenderer {
         let attachment_slices = spec.kind == vk::ImageType::TYPE_3D
             && spec.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT);
         if attachment_slices {
-            let version = unsafe {
-                self.loaded
-                    .instance()
-                    .get_physical_device_properties(self.adapter.physical)
-            }
-            .api_version;
+            let version = self.adapter.api_version;
             if version < vk::API_VERSION_1_1 {
                 texture_failure(spec, "3d-attachment-slices-require-vulkan-1.1", &[]);
                 eprintln!("vk.texture_failure api_version={version:#x}");

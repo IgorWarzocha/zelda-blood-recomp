@@ -17,6 +17,7 @@ pub(super) struct Adapter {
     pub(super) sparse_queue: bool,
     pub(super) memory: vk::PhysicalDeviceMemoryProperties,
     pub(super) limits: vk::PhysicalDeviceLimits,
+    pub(super) api_version: u32,
     pub(super) view_2d: bool,
 }
 
@@ -95,6 +96,7 @@ fn consider(
         sparse_queue: queue_flags.contains(vk::QueueFlags::SPARSE_BINDING),
         memory,
         limits,
+        api_version,
         view_2d,
     })
 }

@@ -155,12 +155,11 @@ impl GraphicsCompiler {
                 Error::Pipeline,
                 "vertex attribute references a declared binding"
             );
-            let features = unsafe {
-                self.loaded
-                    .instance()
-                    .get_physical_device_format_properties(self.physical, attribute.format)
-            }
-            .buffer_features;
+            let features = self
+                .logical
+                .formats
+                .format(attribute.format)
+                .buffer_features;
             if !features.contains(vk::FormatFeatureFlags::VERTEX_BUFFER) {
                 reject!(
                     true,

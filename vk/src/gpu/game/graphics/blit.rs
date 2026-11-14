@@ -42,18 +42,16 @@ impl GameRenderer {
         }
         validate_offsets(source_offsets, si.extent, src.base_level, si.kind)?;
         validate_offsets(destination_offsets, di.extent, dst.base_level, di.kind)?;
-        let src_features = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_format_properties(self.adapter.physical, si.format)
-        }
-        .optimal_tiling_features;
-        let dst_features = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_format_properties(self.adapter.physical, di.format)
-        }
-        .optimal_tiling_features;
+        let src_features = self
+            .logical
+            .formats
+            .format(si.format)
+            .optimal_tiling_features;
+        let dst_features = self
+            .logical
+            .formats
+            .format(di.format)
+            .optimal_tiling_features;
         if !src_features.contains(vk::FormatFeatureFlags::BLIT_SRC)
             || !dst_features.contains(vk::FormatFeatureFlags::BLIT_DST)
             || (linear

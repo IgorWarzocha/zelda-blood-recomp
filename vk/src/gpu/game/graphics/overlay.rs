@@ -48,12 +48,7 @@ impl GameRenderer {
             .checked_mul(u64::from(pixels.height))
             .and_then(|n| n.checked_mul(4))
             .ok_or(Error::Memory)?;
-        let limits = unsafe {
-            self.loaded
-                .instance()
-                .get_physical_device_properties(self.adapter.physical)
-        }
-        .limits;
+        let limits = self.adapter.limits;
         if size == 0
             || size != pixels.rgba.len() as u64
             || pixels.width > limits.max_image_dimension2_d
