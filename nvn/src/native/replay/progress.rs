@@ -304,6 +304,10 @@ impl Executor {
                 if release {
                     self.release_epoch = Some(runtime.active_replay_epoch()?);
                 }
+                if let Some(epoch) = self.canonical_pause.take() {
+                    pending.blocked = Some(epoch);
+                    return Ok(ReplayProgress::Blocked(epoch));
+                }
                 if self.finish_queued_input_operation()
                     || release
                     || self.recording_slice_reached(pending.cursor - first)

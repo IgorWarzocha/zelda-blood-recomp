@@ -1,8 +1,10 @@
 //! SDK visibility is an owned renderer loan, never a device wait under State.
 use super::*;
 use crate::native::{memory::u64_at, texture, texture_layout};
+mod deferred;
 mod native_guard;
 mod publications;
+pub(super) use deferred::CpuVisibilityFollowup;
 
 enum Scope {
     All,
@@ -28,6 +30,10 @@ pub struct VisibilityWork {
     access: Option<CpuAccess>,
     cpu_publication: Option<writers::CpuPublication>,
     guards: Vec<(::memory::CpuGuard, u64, u64)>,
+    deferred: Option<crate::native::replay::SubmittedReplayParts>,
+    texture_serials: Vec<u64>,
+    release_only: bool,
+    access_id: u64,
 }
 #[must_use]
 pub struct VisibilityCompletion {
@@ -37,6 +43,19 @@ pub struct VisibilityCompletion {
 
 impl VisibilityWork {
     pub fn execute(mut self) -> VisibilityCompletion {
+        if self.release_only {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.release_deferred()))
+                    .unwrap_or_else(|_| {
+                        Err(Error::Unsupported(
+                            "GPU visibility materialization panicked".into(),
+                        ))
+                    });
+            if let Err(error) = &result {
+                self.runtime.fault_pending_writes(error.clone());
+            }
+            return VisibilityCompletion { work: self, result };
+        }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             match &self.scope {
                 Scope::All => self.runtime.materialize_canonical_prefix(true),
@@ -47,26 +66,22 @@ impl VisibilityWork {
                 Scope::Range(address, size) => {
                     self.runtime.materialize_range_visibility(*address, *size)
                 }
-                Scope::CpuRanges(ranges) => self
-                    .runtime
-                    .wait_previous_fault_checks()
-                    .and_then(|_| self.runtime.materialize_native_buffer_visibility(ranges))
-                    .and_then(|_| {
-                        ranges.iter().try_for_each(|&(address, size)| {
-                            self.runtime.materialize_cpu_textures(address, size)
-                        })
-                    }),
+                Scope::CpuRanges(ranges) => {
+                    let ranges = ranges.clone();
+                    self.stage_cpu_ranges(&ranges)
+                }
             }?;
             self.runtime.ensure_replay_healthy()?;
-            // Physical, fault and canonical publication succeeded. Restore
-            // only these captured generations outside the frontend lock; the
-            // original CPU reservation still excludes overlapping producers.
-            for (guard, page, generation) in &self.guards {
-                guard
-                    .release(*page, ::memory::PAGE_SIZE, *generation)
-                    .map_err(|e| {
-                        Error::Unsupported(format!("native CPU visibility release: {e}"))
-                    })?;
+            // Applied prefixes release PTEs here. A deferred CPU prefix keeps
+            // the guards until the completion worker has published its bytes.
+            if self.deferred.is_none() {
+                for (guard, page, generation) in &self.guards {
+                    guard
+                        .release(*page, ::memory::PAGE_SIZE, *generation)
+                        .map_err(|e| {
+                            Error::Unsupported(format!("native CPU visibility release: {e}"))
+                        })?;
+                }
             }
             Ok(())
         }))
@@ -100,6 +115,9 @@ impl Runtime {
         access: &CpuAccess,
     ) -> Result<CpuVisibilityAdmission, Error> {
         self.ensure_replay_healthy()?;
+        if let Some(admission) = self.poll_deferred_cpu_visibility(access)? {
+            return Ok(admission);
+        }
         // The live reservation excludes newer overlapping GPU producers. This
         // check is valid even when another renderer loan is waiting for it.
         if !self.cpu_access_needs_visibility(access)? {
@@ -131,6 +149,7 @@ impl Runtime {
         // actual access. Its captured canonical dependency is precisely what
         // this loan publishes; a fresh reservation would wait on this loan.
         let mut work = self.loan_visibility_work(Scope::CpuRanges(pages))?;
+        work.access_id = access.id();
         if let Some(publication) = publication {
             self.begin_cpu_publication(work.epoch, &publication)?;
             work.cpu_publication = Some(publication);
@@ -211,6 +230,10 @@ impl Runtime {
             access: None,
             cpu_publication: None,
             guards: Vec::new(),
+            deferred: None,
+            texture_serials: Vec::new(),
+            release_only: false,
+            access_id: 0,
         })
     }
 
@@ -325,6 +348,21 @@ impl Runtime {
         if let Err(error) = result {
             self.fault_replay_with(&error);
             return Err(error);
+        }
+        if work.release_only {
+            drop(work.access.take());
+            self.asynchronous.reclamation_generation =
+                self.asynchronous.reclamation_generation.wrapping_add(1);
+            return Ok(());
+        }
+        if let Some(parts) = work.deferred.take() {
+            self.finish_recording_writes(work.epoch)?;
+            if let Err(error) = self.enqueue_deferred_cpu_visibility(&mut work, parts) {
+                self.fault_replay_with(&error);
+                return Err(error);
+            }
+            drop(work.access.take());
+            return Ok(());
         }
         self.finish_recording_writes(work.epoch)?;
         if let Some(publication) = work.cpu_publication.take() {

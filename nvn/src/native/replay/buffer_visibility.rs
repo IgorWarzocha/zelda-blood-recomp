@@ -157,6 +157,11 @@ impl Executor {
     }
 
     pub(super) fn complete_recorded_prefix(&mut self, runtime: &Runtime) -> Result<(), Error> {
+        // CPU visibility seals this prefix and returns the renderer. The
+        // completion worker performs the hardware wait and canonical apply.
+        if runtime.defer_canonical_publication {
+            return Ok(());
+        }
         let mut spans = self.recorded_publications.spans()?;
         for publication in &self.publications {
             spans.extend_from_slice(publication.spans());
@@ -178,6 +183,36 @@ impl Executor {
         }
         self.publications.clear();
         Ok(())
+    }
+
+    /// Seal recorded canonical snapshots without waiting for the device.
+    pub(in crate::native) fn take_deferred_prefix(
+        &mut self,
+    ) -> Result<(Option<super::staging::SubmittedReplayParts>, Vec<u64>), Error> {
+        let serials = std::mem::take(&mut self.deferred_texture_serials);
+        if self.recorded_publications.is_empty()
+            && self.publications.is_empty()
+            && self.recorded_storage_faults.is_empty()
+            && self.storage_faults.is_empty()
+        {
+            if !serials.is_empty() {
+                return Err(Error::Argument.context("deferred texture snapshots were not recorded"));
+            }
+            return Ok((None, Vec::new()));
+        }
+        let staged = self.detach_recording(false)?;
+        self.flush_staged_replays()?;
+        let parts = staged.bind(self)?;
+        if parts.token.is_none() && (!parts.publications.is_empty() || !parts.faults.is_empty()) {
+            return Err(Error::Argument);
+        }
+        if parts.publications.is_empty() && parts.faults.is_empty() {
+            if !serials.is_empty() {
+                return Err(Error::Argument.context("deferred texture snapshots were not sealed"));
+            }
+            return Ok((None, Vec::new()));
+        }
+        Ok((Some(parts), serials))
     }
 }
 

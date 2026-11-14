@@ -1,6 +1,7 @@
 //! CPU publication retires exact bytes while unrelated epochs remain pending.
 use super::*;
 
+#[derive(Clone)]
 pub(in crate::native::asynchronous) struct CpuPublication {
     id: u64,
     prerequisite: Option<ReplayEpoch>,
@@ -9,7 +10,7 @@ pub(in crate::native::asynchronous) struct CpuPublication {
 }
 
 impl Writers {
-    fn cpu_publication_dependencies(&self, ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    pub(super) fn cpu_publication_dependencies(&self, ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
         let mut dependencies = ranges.to_vec();
         // Image CPU materialization publishes that retained owner's texels,
         // not just the faulting word. Order every older canonical alias copy
@@ -179,6 +180,23 @@ impl Runtime {
         access.visibility_requested = false;
         self.asynchronous.writers.released.notify_all();
         Ok(())
+    }
+
+    pub(in crate::native::asynchronous) fn register_cpu_visibility_dependencies(
+        &self,
+        epoch: ReplayEpoch,
+        publication: Option<&CpuPublication>,
+        fallback: &[(u64, u64)],
+    ) -> Result<(), Error> {
+        let dependencies = {
+            let writers = self.asynchronous.writers.lock()?;
+            writers.healthy()?;
+            let seed = publication
+                .map(|item| item.ranges.as_slice())
+                .unwrap_or(fallback);
+            writers.cpu_publication_dependencies(seed)
+        };
+        self.register_cpu_publications(epoch, &dependencies)
     }
 
     pub(in crate::native::asynchronous) fn register_cpu_publications(

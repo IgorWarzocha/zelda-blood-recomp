@@ -101,7 +101,7 @@ impl Executor {
         if !self.healthy() {
             return Err(Error::Renderer(vk::Error::Device));
         }
-        if self.can_suspend_image_consumer(runtime) {
+        if self.replay_can_retry(runtime) {
             return self.suspend_image_consumer(runtime, owners);
         }
         let mut timing = crate::native::replay::phase_profile::Span::begin(

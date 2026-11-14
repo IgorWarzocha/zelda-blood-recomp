@@ -16,6 +16,8 @@ pub(super) struct SubmittedReplay {
     pub presentation: Option<crate::native::present::Pending>,
     pub retained_bytes: u64,
     pub canonical: bool,
+    pub cpu_publication: Option<super::writers::CpuPublication>,
+    pub followup_access: Option<u64>,
 }
 
 #[must_use]
@@ -244,7 +246,15 @@ impl Runtime {
         }
         // A sticky failure from recording must never be laundered by a later
         // successful physical wait. It retains all writer/frontier ownership.
-        if submitted.canonical {
+        // Guarded CPU visibility keeps holes in the contiguous frontier.
+        let followup_access = submitted.followup_access;
+        if let Some(publication) = submitted.cpu_publication.clone() {
+            if let Err(error) = self.complete_cpu_publication(submitted.epoch, publication) {
+                self.asynchronous.submitted.push_front(submitted);
+                self.fault_replay_with(&error);
+                return Err(error);
+            }
+        } else if submitted.canonical {
             if let Err(error) = self.complete_pending_writes_through(submitted.epoch) {
                 self.asynchronous.submitted.push_front(submitted);
                 self.fault_replay_with(&error);
@@ -278,8 +288,15 @@ impl Runtime {
                 self.asynchronous.frontier += 1;
             }
         }
-        if submitted.canonical {
+        if submitted.cpu_publication.is_some() {
+            self.asynchronous.complete_visibility_epoch(submitted.epoch);
+        } else if submitted.canonical {
             self.asynchronous.complete_replay_through(submitted.epoch);
+        }
+        if let Some(access) = followup_access {
+            if let Some(followup) = self.asynchronous.cpu_visibility_followup.get_mut(&access) {
+                followup.published = true;
+            }
         }
         // Catalog reclamation needs the renderer. The replay worker performs
         // it at admission, never from this independent completion path.

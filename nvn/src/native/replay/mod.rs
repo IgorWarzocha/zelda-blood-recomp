@@ -129,6 +129,13 @@ pub(super) struct Executor {
     cpu_buffer_reads: Vec<crate::native::virtual_pool::Span>,
     canonical_release_pending: bool,
     recording_budget_yield: bool,
+    /// Set once this command has recorded its guest GPU operation. Later
+    /// materialize must not suspend, or the operation would be issued again.
+    guest_operation_recorded: bool,
+    /// Post-operation canonical snapshots block the queue after this command
+    /// commits, instead of waiting for hardware on the recording thread.
+    canonical_pause: Option<crate::native::ReplayEpoch>,
+    deferred_texture_serials: Vec<u64>,
     workload: workload::Workload,
 }
 
@@ -175,6 +182,8 @@ impl Executor {
     }
 
     fn command(&mut self, runtime: &Runtime, command: &Body) -> Result<(), Error> {
+        self.guest_operation_recorded = false;
+        self.canonical_pause = None;
         self.clear_operation_textures();
         if matches!(
             command,

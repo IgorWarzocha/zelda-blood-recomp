@@ -1,0 +1,171 @@
+//! CPU visibility seals its prefix and returns the renderer. Hardware wait and
+//! canonical apply belong to the completion worker, so replay can continue.
+use super::super::{CpuAccess, Error, ReplayEpoch, Runtime};
+use super::{CpuVisibilityAdmission, Scope, VisibilityWork};
+
+pub(in crate::native::asynchronous) struct CpuVisibilityFollowup {
+    pub epoch: ReplayEpoch,
+    pub guards: Vec<(::memory::CpuGuard, u64, u64)>,
+    pub serials: Vec<u64>,
+    pub published: bool,
+}
+
+impl VisibilityWork {
+    pub(super) fn stage_cpu_ranges(&mut self, ranges: &[(u64, u64)]) -> Result<(), Error> {
+        self.runtime.defer_canonical_publication = true;
+        self.runtime.wait_previous_fault_checks()?;
+        self.runtime.materialize_native_buffer_visibility(ranges)?;
+        for &(address, size) in ranges {
+            self.runtime.materialize_cpu_textures(address, size)?;
+        }
+        let mut renderer = self.runtime.renderer.take().ok_or(Error::Argument)?;
+        let taken = renderer.take_deferred_prefix();
+        self.runtime.renderer = Some(renderer);
+        let (parts, serials) = taken?;
+        self.texture_serials = serials;
+        self.deferred = parts;
+        Ok(())
+    }
+
+    pub(super) fn release_deferred(&mut self) -> Result<(), Error> {
+        let mut renderer = self.runtime.renderer.take().ok_or(Error::Argument)?;
+        let retired = renderer.retire_deferred_textures(&self.runtime, &self.texture_serials);
+        self.runtime.renderer = Some(renderer);
+        retired?;
+        for (guard, page, generation) in &self.guards {
+            guard
+                .release(*page, ::memory::PAGE_SIZE, *generation)
+                .map_err(|error| {
+                    Error::Unsupported(format!("native CPU visibility release: {error}"))
+                })?;
+        }
+        Ok(())
+    }
+}
+
+impl Runtime {
+    pub(super) fn poll_deferred_cpu_visibility(
+        &mut self,
+        access: &CpuAccess,
+    ) -> Result<Option<CpuVisibilityAdmission>, Error> {
+        if !self
+            .asynchronous
+            .cpu_visibility_followup
+            .contains_key(&access.id())
+        {
+            return Ok(None);
+        }
+        let published = self
+            .asynchronous
+            .cpu_visibility_followup
+            .get(&access.id())
+            .is_some_and(|followup| followup.published);
+        if !published || self.replay_in_flight() || self.renderer.is_none() {
+            return Ok(Some(CpuVisibilityAdmission::Busy));
+        }
+        let followup = self
+            .asynchronous
+            .cpu_visibility_followup
+            .remove(&access.id())
+            .ok_or(Error::Argument)?;
+        let mut runtime = self.replay_facade();
+        runtime.canonical_completion = true;
+        runtime.renderer = self.renderer.take();
+        self.asynchronous.in_flight = Some(followup.epoch);
+        Ok(Some(CpuVisibilityAdmission::Work(VisibilityWork {
+            runtime,
+            epoch: followup.epoch,
+            scope: Scope::CpuRanges(Vec::new()),
+            access: None,
+            cpu_publication: None,
+            guards: followup.guards,
+            deferred: None,
+            texture_serials: followup.serials,
+            release_only: true,
+            access_id: access.id(),
+        })))
+    }
+
+    pub(super) fn enqueue_deferred_cpu_visibility(
+        &mut self,
+        work: &mut VisibilityWork,
+        parts: crate::native::replay::SubmittedReplayParts,
+    ) -> Result<(), Error> {
+        if work.access_id == 0
+            || self
+                .asynchronous
+                .cpu_visibility_followup
+                .contains_key(&work.access_id)
+        {
+            return Err(Error::Argument);
+        }
+        let fallback = match &work.scope {
+            Scope::CpuRanges(pages) => pages.clone(),
+            _ => Vec::new(),
+        };
+        self.register_cpu_visibility_dependencies(
+            work.epoch,
+            work.cpu_publication.as_ref(),
+            &fallback,
+        )?;
+        let crate::native::replay::SubmittedReplayParts {
+            token,
+            waiter,
+            publications,
+            faults,
+            counters,
+            events,
+            canonical: _,
+        } = parts;
+        let retained_bytes = publications
+            .iter()
+            .map(|write| write.retained_bytes())
+            .chain(faults.iter().map(|fault| fault.retained_bytes()))
+            .fold(0, u64::saturating_add);
+        self.asynchronous.submitted_bytes = self
+            .asynchronous
+            .submitted_bytes
+            .saturating_add(retained_bytes);
+        self.asynchronous
+            .submitted
+            .push_back(super::super::completion::SubmittedReplay {
+                epoch: work.epoch,
+                source_ticket: work.epoch.0,
+                job: None,
+                present: false,
+                token,
+                waiter,
+                publications,
+                faults,
+                counters,
+                events,
+                presentation: None,
+                retained_bytes,
+                canonical: true,
+                cpu_publication: work.cpu_publication.take(),
+                followup_access: Some(work.access_id),
+            });
+        self.asynchronous.cpu_visibility_followup.insert(
+            work.access_id,
+            CpuVisibilityFollowup {
+                epoch: work.epoch,
+                guards: std::mem::take(&mut work.guards),
+                serials: std::mem::take(&mut work.texture_serials),
+                published: false,
+            },
+        );
+        note_deferred_visibility();
+        Ok(())
+    }
+}
+
+fn note_deferred_visibility() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static DEFERRED: AtomicU64 = AtomicU64::new(0);
+    let count = DEFERRED.fetch_add(1, Relaxed) + 1;
+    if count.is_power_of_two() {
+        eprintln!(
+            "nvn: CPU visibility prefixes deferred={count}; completion worker waits and publishes, renderer returned for replay"
+        );
+    }
+}
