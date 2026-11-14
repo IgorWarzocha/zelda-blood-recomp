@@ -1,5 +1,6 @@
 //! Sampled texture dispatch and ordinary TEX sampling with native LOD operands.
 use super::images::Declaration;
+use super::sampling::Policy;
 use super::*;
 use crate::instruction::Word;
 
@@ -87,7 +88,8 @@ impl Gen {
                 let element = self.native_image_element(sampler.lookup, sampler_handle);
                 let count = self.uconst(sampler.binding.count);
                 let valid = self.module.with_id(176, self.bool_ty, &[element, count]);
-                (sampler, element, valid)
+                let policy = self.native_sampler_policy(&sampler.binding, element);
+                (sampler, element, valid, policy)
             })
             .collect();
         let mut matched = self.false_id;
@@ -95,7 +97,7 @@ impl Gen {
             let element = self.native_image_element(image.lookup, texture);
             let count = self.uconst(image.binding.count);
             let image_valid = self.module.with_id(176, self.bool_ty, &[element, count]);
-            for (sampler, sampler_element, sampler_valid) in &samplers {
+            for (sampler, sampler_element, sampler_valid, policy) in &samplers {
                 let (sampler_element, sampler_valid) = (*sampler_element, *sampler_valid);
                 let offset = if matches!(word.opcode(), 0xb63 | 0xf63) {
                     word.bits(76, 2) != 0
@@ -111,8 +113,7 @@ impl Gen {
                 let supported = self.native_sampler_supported(
                     word,
                     &image,
-                    &sampler.binding,
-                    sampler_element,
+                    *policy,
                     offset,
                     directory_valid,
                     sampler_handle,
@@ -150,30 +151,12 @@ impl Gen {
                     self.module.decorate(sampled, 5300, &[]);
                 }
                 match word.opcode() {
-                    0xb63 | 0xf63 => self.native_gather(
-                        word,
-                        &image,
-                        sampled,
-                        &sampler.binding,
-                        sampler_element,
-                    )?,
+                    0xb63 | 0xf63 => self.native_gather(word, &image, sampled, *policy)?,
                     0xb69 | 0xf69 | 0x36a => self.native_query_lod(word, &image, sampled)?,
-                    0xb6c | 0xf6c => self.native_gradient(
-                        word,
-                        &image,
-                        sampled,
-                        &sampler.binding,
-                        sampler_element,
-                    )?,
-                    _ => self.native_sample(
-                        word,
-                        &operands,
-                        &image,
-                        sampled,
-                        gradients,
-                        &sampler.binding,
-                        sampler_element,
-                    )?,
+                    0xb6c | 0xf6c => self.native_gradient(word, &image, sampled, *policy)?,
+                    _ => {
+                        self.native_sample(word, &operands, &image, sampled, gradients, *policy)?
+                    }
                 }
                 self.module.branch(merge);
                 self.module.label_id(merge);
@@ -197,8 +180,7 @@ impl Gen {
         image: &Declaration,
         sampled: u32,
         mut gradients: Option<(u32, u32)>,
-        sampler: &SamplerBinding,
-        sampler_element: u32,
+        policy: Policy,
     ) -> Result<(), Error> {
         let mut coordinates: Vec<_> = operands
             .coordinates
@@ -215,13 +197,7 @@ impl Gen {
             coordinates.remove(0);
             coordinates.push(layer);
         }
-        self.native_sampler_coordinates(
-            &mut coordinates,
-            image,
-            sampler,
-            sampler_element,
-            &mut gradients,
-        );
+        self.native_sampler_coordinates(&mut coordinates, image, policy, &mut gradients);
         let coordinate = if coordinates.len() == 1 {
             coordinates[0]
         } else {

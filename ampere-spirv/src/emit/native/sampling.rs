@@ -2,133 +2,11 @@
 use super::images::Declaration;
 use super::*;
 use crate::instruction::Word;
+mod policy;
+mod wrap;
+pub(super) use policy::Policy;
 
 impl Gen {
-    pub(super) fn native_sampler_supported(
-        &mut self,
-        word: Word,
-        image: &Declaration,
-        sampler: &SamplerBinding,
-        element: u32,
-        offset: bool,
-        directory_valid: u32,
-        sampler_handle: u32,
-    ) -> u32 {
-        if image.binding.shape == ImageShape::Cube || matches!(word.opcode(), 0xb69 | 0xf69 | 0x36a)
-        {
-            return self.true_id;
-        }
-        let dimensions = match image.binding.shape {
-            ImageShape::D1 => 1,
-            ImageShape::D2 => 2,
-            _ => 3,
-        };
-        let mut supported = self.true_id;
-        for (index, modes) in sampler.address_modes.iter().enumerate() {
-            if modes[..dimensions]
-                .iter()
-                .any(|&mode| matches!(mode, 0 | 2) || (mode == 4 && offset))
-            {
-                // Legacy clamp needs filter-aware edge selection, and mirror
-                // offsets precede wrapping. Neither has a Vulkan sampler mode.
-                let index = self.uconst(index as u32);
-                let other = self.module.with_id(171, self.bool_ty, &[element, index]);
-                supported = self.module.with_id(167, self.bool_ty, &[supported, other]);
-                let selected = self.module.with_id(170, self.bool_ty, &[element, index]);
-                let executed = self
-                    .module
-                    .with_id(167, self.bool_ty, &[directory_valid, selected]);
-                let fault = self.module.id();
-                let merge = self.module.id();
-                self.module.selection_merge(merge);
-                self.module.branch_cond(executed, fault, merge);
-                self.module.label_id(fault);
-                let raw =
-                    u32::from(modes[0]) | (u32::from(modes[1]) << 3) | (u32::from(modes[2]) << 6);
-                let access =
-                    ACCESS_READ | ACCESS_IMAGE | ACCESS_SAMPLER_WRAP | (raw << SAMPLER_WRAP_SHIFT);
-                let address = self.native_widen(sampler_handle);
-                let site = self.native.as_ref().unwrap().site;
-                self.native_fault(address, 4, access, site);
-                self.module.branch(merge);
-                self.module.label_id(merge);
-            }
-        }
-        supported
-    }
-
-    pub(super) fn native_sampler_coordinates(
-        &mut self,
-        coordinates: &mut [u32],
-        image: &Declaration,
-        sampler: &SamplerBinding,
-        element: u32,
-        gradients: &mut Option<(u32, u32)>,
-    ) {
-        // Cube addressing is face selection, not S/T/R sampler wrapping.
-        let dimensions = match image.binding.shape {
-            ImageShape::D1 => 1,
-            ImageShape::D2 => 2,
-            ImageShape::D3 => 3,
-            ImageShape::Cube | ImageShape::Buffer => return,
-        };
-        for (axis, coordinate) in coordinates[..dimensions].iter_mut().enumerate() {
-            let mut mirror = self.false_id;
-            let mut has_mirror = false;
-            for (index, modes) in sampler.address_modes.iter().enumerate() {
-                let mode = modes[axis];
-                if mode != 4 {
-                    continue;
-                }
-                let index = self.uconst(index as u32);
-                let selected = self.module.with_id(170, self.bool_ty, &[element, index]);
-                mirror = self.module.with_id(166, self.bool_ty, &[mirror, selected]);
-                has_mirror = true;
-            }
-            // LOD derivatives must come from the original guest coordinates.
-            // Border filtering remains in the host sampler after this transform.
-            if has_mirror {
-                if let Some((dx, dy)) = gradients {
-                    let zero = self.fconst(0f32.to_bits());
-                    let negative = self.module.with_id(184, self.bool_ty, &[*coordinate, zero]);
-                    let reflect = self.module.with_id(167, self.bool_ty, &[mirror, negative]);
-                    *dx = self.native_reflect_gradient(*dx, dimensions, axis, reflect);
-                    *dy = self.native_reflect_gradient(*dy, dimensions, axis, reflect);
-                }
-                let absolute = self.module.ext(self.float_ty, self.glsl, 4, &[*coordinate]);
-                *coordinate =
-                    self.module
-                        .with_id(169, self.float_ty, &[mirror, absolute, *coordinate]);
-            }
-        }
-    }
-
-    fn native_reflect_gradient(
-        &mut self,
-        gradient: u32,
-        dimensions: usize,
-        axis: usize,
-        reflect: u32,
-    ) -> u32 {
-        let component = if dimensions == 1 {
-            gradient
-        } else {
-            self.module
-                .with_id(81, self.float_ty, &[gradient, axis as u32])
-        };
-        let negative = self.module.with_id(127, self.float_ty, &[component]);
-        let component = self
-            .module
-            .with_id(169, self.float_ty, &[reflect, negative, component]);
-        if dimensions == 1 {
-            component
-        } else {
-            let ty = self.module.type_vector(self.float_ty, dimensions as u32);
-            self.module
-                .with_id(82, ty, &[component, gradient, axis as u32])
-        }
-    }
-
     fn native_float_register(&mut self, register: u32) -> u32 {
         let value = self.reg(register.min(255) as u8);
         self.bitcast(self.float_ty, value)
@@ -148,8 +26,7 @@ impl Gen {
         word: Word,
         image: &Declaration,
         sampled: u32,
-        sampler: &SamplerBinding,
-        sampler_element: u32,
+        policy: Policy,
     ) -> Result<(), Error> {
         let array = word.bits(61, 3) == 5;
         if !matches!(word.bits(61, 3), 1 | 5)
@@ -183,13 +60,7 @@ impl Gen {
         let dx = self.native_float_coordinate(&x);
         let dy = self.native_float_coordinate(&y);
         let mut gradients = Some((dx, dy));
-        self.native_sampler_coordinates(
-            &mut values,
-            image,
-            sampler,
-            sampler_element,
-            &mut gradients,
-        );
+        self.native_sampler_coordinates(&mut values, image, policy, &mut gradients);
         let (dx, dy) = gradients.unwrap();
         let coordinate = self.native_float_coordinate(&values);
         let ty = self.module.type_vector(image.scalar, 4);
@@ -251,8 +122,7 @@ impl Gen {
         word: Word,
         image: &Declaration,
         sampled: u32,
-        sampler: &SamplerBinding,
-        sampler_element: u32,
+        policy: Policy,
     ) -> Result<(), Error> {
         let array = word.bits(61, 3) == 5;
         let offset_mode = word.bits(76, 2);
@@ -284,13 +154,7 @@ impl Gen {
                 layer,
             ];
         }
-        self.native_sampler_coordinates(
-            &mut coordinate,
-            image,
-            sampler,
-            sampler_element,
-            &mut None,
-        );
+        self.native_sampler_coordinates(&mut coordinate, image, policy, &mut None);
         let coordinate = self.native_float_coordinate(&coordinate);
         let component = self.uconst(word.bits(87, 2));
         let reference = if depth {
