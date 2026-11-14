@@ -11,6 +11,7 @@ mod pipeline;
 pub(super) mod recipe;
 mod resources;
 mod sources;
+mod stages;
 
 #[derive(Clone, Copy)]
 pub(super) struct MeshLaunch {
@@ -87,72 +88,14 @@ impl Executor {
                 7
             };
             timing.advance("prepare-stages");
-            let mut stages = Vec::new();
-            for bound in &sources {
-                let source = &bound.source;
-                let info = source.info().map_err(|error| {
-                    Error::Unsupported(format!("native graphics source: {error:?}"))
-                })?;
-                let mut spec = n::Specialization::default();
-                if info.stage == n::Stage::TessControl {
-                    spec.patch_vertices = state.patch_size;
-                }
-                if info.stage == n::Stage::TessEval {
-                    spec.patch_vertices = sources
-                        .iter()
-                        .filter_map(|bound| bound.source.info().ok())
-                        .find(|info| info.stage == n::Stage::TessControl)
-                        .map_or(state.patch_size, |info| info.max_output_vertices);
-                    return Err(Error::Unsupported(
-                        "native tessellation evaluation requires SDK domain/spacing/output state; no inferred defaults".into(),
-                    ));
-                }
-                if info.stage == n::Stage::Geometry {
-                    spec.geometry_input = Some(match draw.primitive {
-                        0 => n::GeometryInput::Points,
-                        1 | 3 => n::GeometryInput::Lines,
-                        4..=6 => n::GeometryInput::Triangles,
-                        10 | 11 => n::GeometryInput::LinesAdjacency,
-                        12 | 13 => n::GeometryInput::TrianglesAdjacency,
-                        primitive => {
-                            return Err(Error::Unsupported(format!(
-                                "native geometry input topology {primitive} requires actual preceding-stage output state"
-                            )));
-                        }
-                    });
-                }
-                if info.stage == n::Stage::Vertex {
-                    for (location, &attribute) in state.attributes.iter().enumerate() {
-                        let scalar = if attribute & 255 == 0 {
-                            n::Scalar::Float
-                        } else {
-                            native_scalar(vertex::format(attribute & 255)?.1)
-                        };
-                        for component in 0..4 {
-                            spec.inputs.push(n::Io {
-                                location: location as u32,
-                                component,
-                                scalar,
-                                flat: false,
-                                per_primitive: false,
-                            });
-                        }
-                    }
-                }
-                spec.fragment_outputs = targets
-                    .color_formats
-                    .iter()
-                    .map(|&format| native_scalar(vertex::scalar(format)))
-                    .collect();
-                stages.push(self.prepare_native_shader(
-                    runtime,
-                    bound.serial,
-                    source,
-                    spec,
-                    None,
-                    &mut transients,
-                )?);
-            }
+            let stages = self.prepare_native_graphics_stages(
+                runtime,
+                state,
+                draw,
+                &sources,
+                &targets.color_formats,
+                &mut transients,
+            )?;
             timing.advance("vertex-index");
             let recipe = self.native_draw_recipes.get(&stages);
             let inputs = recipe.inputs.clone()?;

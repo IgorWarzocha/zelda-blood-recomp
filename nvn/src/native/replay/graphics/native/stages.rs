@@ -1,0 +1,92 @@
+//! All original stage artifacts must be ready before live resource uploads.
+use super::*;
+
+impl Executor {
+    pub(super) fn prepare_native_graphics_stages(
+        &mut self,
+        runtime: &Runtime,
+        state: &Snapshot,
+        draw: &Draw,
+        sources: &[BoundSource],
+        color_formats: &[v::Format],
+        transients: &mut Vec<u64>,
+    ) -> Result<Vec<Prepared>, Error> {
+        let mut specifications = Vec::with_capacity(sources.len());
+        for bound in sources {
+            let source = &bound.source;
+            let info = source.info().map_err(|error| {
+                Error::Unsupported(format!("native graphics source: {error:?}"))
+            })?;
+            let mut spec = n::Specialization::default();
+            if info.stage == n::Stage::TessControl {
+                spec.patch_vertices = state.patch_size;
+            }
+            if info.stage == n::Stage::TessEval {
+                spec.patch_vertices = sources
+                    .iter()
+                    .filter_map(|bound| bound.source.info().ok())
+                    .find(|info| info.stage == n::Stage::TessControl)
+                    .map_or(state.patch_size, |info| info.max_output_vertices);
+                return Err(Error::Unsupported(
+                        "native tessellation evaluation requires SDK domain/spacing/output state; no inferred defaults".into(),
+                    ));
+            }
+            if info.stage == n::Stage::Geometry {
+                spec.geometry_input = Some(match draw.primitive {
+                    0 => n::GeometryInput::Points,
+                    1 | 3 => n::GeometryInput::Lines,
+                    4..=6 => n::GeometryInput::Triangles,
+                    10 | 11 => n::GeometryInput::LinesAdjacency,
+                    12 | 13 => n::GeometryInput::TrianglesAdjacency,
+                    primitive => {
+                        return Err(Error::Unsupported(format!(
+                            "native geometry input topology {primitive} requires actual preceding-stage output state"
+                        )));
+                    }
+                });
+            }
+            if info.stage == n::Stage::Vertex {
+                for (location, &attribute) in state.attributes.iter().enumerate() {
+                    let scalar = if attribute & 255 == 0 {
+                        n::Scalar::Float
+                    } else {
+                        native_scalar(vertex::format(attribute & 255)?.1)
+                    };
+                    for component in 0..4 {
+                        spec.inputs.push(n::Io {
+                            location: location as u32,
+                            component,
+                            scalar,
+                            flat: false,
+                            per_primitive: false,
+                        });
+                    }
+                }
+            }
+            spec.fragment_outputs = color_formats
+                .iter()
+                .map(|&format| native_scalar(vertex::scalar(format)))
+                .collect();
+            specifications.push(spec);
+        }
+        // A cold later stage used to discard earlier stages' prepared roots
+        // and repeat their image uploads at the same unchanged command cursor.
+        // Only immutable compiler products are reused here. Live handle plans,
+        // queued sources, ownership and fault roots are rebuilt below as usual.
+        for (bound, spec) in sources.iter().zip(&specifications) {
+            self.native_shader_product(runtime, &bound.source, spec.clone())?;
+        }
+        let mut stages = Vec::with_capacity(sources.len());
+        for (bound, spec) in sources.iter().zip(specifications) {
+            stages.push(self.prepare_native_shader(
+                runtime,
+                bound.serial,
+                &bound.source,
+                spec,
+                None,
+                transients,
+            )?);
+        }
+        Ok(stages)
+    }
+}
