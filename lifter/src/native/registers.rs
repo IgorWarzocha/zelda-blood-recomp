@@ -11,25 +11,15 @@ use std::{
 
 pub(super) struct Registers {
     vars: BTreeMap<usize, Variable>,
-    written: BTreeSet<usize>,
 }
 
 impl Registers {
     pub fn new(b: &mut FunctionBuilder<'_>, cpu: Value, insns: &BTreeMap<u64, Insn>) -> Self {
         let mut used = BTreeSet::new();
-        let mut written = BTreeSet::new();
         for insn in insns.values() {
             for stmt in &insn.stmts {
-                let write = match stmt {
-                    Stmt::SetReg(n, _) => Some(offset_of!(cpu::Cpu, x) + *n as usize * 8),
-                    Stmt::SetSp(_) => Some(offset_of!(cpu::Cpu, sp)),
-                    Stmt::SetNzcv(_) => Some(offset_of!(cpu::Cpu, nzcv)),
-                    Stmt::SetV { reg, hi, .. } => Some(vector_offset(*reg, *hi)),
-                    _ => None,
-                };
-                if let Some(off) = write {
+                if let Some(off) = written_field(stmt) {
                     used.insert(off);
-                    written.insert(off);
                 }
                 match stmt {
                     Stmt::Let(_, e)
@@ -53,7 +43,7 @@ impl Registers {
             .into_iter()
             .map(|off| (off, b.declare_var(types::I64)))
             .collect();
-        let cache = Self { vars, written };
+        let cache = Self { vars };
         cache.reload(b, cpu);
         cache
     }
@@ -71,8 +61,8 @@ impl Registers {
         }
     }
 
-    pub fn flush(&self, b: &mut FunctionBuilder<'_>, cpu: Value) {
-        for off in &self.written {
+    pub fn flush(&self, b: &mut FunctionBuilder<'_>, cpu: Value, dirty: &BTreeSet<usize>) {
+        for off in dirty {
             let value = b.use_var(self.vars[off]);
             b.ins()
                 .store(MemFlagsData::trusted(), value, cpu, *off as i32);
@@ -88,6 +78,16 @@ impl Registers {
                 .load(types::I64, MemFlagsData::trusted(), cpu, *off as i32);
             b.def_var(*var, value);
         }
+    }
+}
+
+pub(super) fn written_field(stmt: &Stmt) -> Option<usize> {
+    match stmt {
+        Stmt::SetReg(n, _) => Some(offset_of!(cpu::Cpu, x) + *n as usize * 8),
+        Stmt::SetSp(_) => Some(offset_of!(cpu::Cpu, sp)),
+        Stmt::SetNzcv(_) => Some(offset_of!(cpu::Cpu, nzcv)),
+        Stmt::SetV { reg, hi, .. } => Some(vector_offset(*reg, *hi)),
+        _ => None,
     }
 }
 
