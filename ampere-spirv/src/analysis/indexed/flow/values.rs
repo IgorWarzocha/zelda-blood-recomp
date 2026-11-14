@@ -16,7 +16,12 @@ fn rebound(origins: &Origins, replacements: &BTreeMap<usize, ScalarExpr>) -> Opt
                     && rebound.runtime_identity() != term.runtime_identity()
                 {
                     let changed = result.get_or_insert_with(|| origins.clone());
-                    changed.0[origin_index].delta.as_mut().unwrap().terms[term_index] = rebound;
+                    changed.0[origin_index]
+                        .delta
+                        .as_mut()
+                        .unwrap()
+                        .terms
+                        .replace(term_index, rebound);
                 }
             }
         }
