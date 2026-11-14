@@ -1,0 +1,199 @@
+//! Guest matrix-fragment loads with exact shared-memory admission.
+use super::*;
+use crate::instruction::Word;
+
+impl Gen {
+    pub(super) fn native_matrix_load(&mut self, word: Word) -> Result<(), Error> {
+        let count_bits = word.bits(72, 2);
+        if count_bits == 3 || word.predicate() != 7 || word.word(2) & !0x0800_4300 != 0 {
+            return Err(self.native_mode(word));
+        }
+        let count = 1 << count_bits;
+        let destination = word.bits(16, 8);
+        if destination % count != 0 || destination + count > 255 {
+            return Err(self.native_mode(word));
+        }
+        let mut base = self.reg(word.bits(24, 8) as u8);
+        if word.bits(91, 1) != 0 {
+            let uniform = self.native_uniform(word.bits(32, 6));
+            base = self.module.with_id(128, self.uint_ty, &[base, uniform]);
+        } else if word.bits(32, 8) != 0 {
+            return Err(self.native_mode(word));
+        }
+        let lane = self.native_lane();
+        let three = self.uconst(3);
+        let two = self.uconst(2);
+        let row = self.module.with_id(194, self.uint_ty, &[lane, two]);
+        let column = self.module.with_id(199, self.uint_ty, &[lane, three]);
+        let offset = self.uconst(word.bits(40, 24));
+        let transposed = word.bits(78, 1) != 0;
+        let mut addresses = Vec::new();
+        for matrix in 0..count {
+            if transposed {
+                let first_row = self.module.with_id(196, self.uint_ty, &[column, self.one]);
+                let column_byte = self.module.with_id(196, self.uint_ty, &[row, self.one]);
+                for half in 0..2 {
+                    let bump = self.uconst(matrix * 8 + half);
+                    let source_lane = self.module.with_id(128, self.uint_ty, &[first_row, bump]);
+                    let address = self.native_shuffle(base, source_lane);
+                    let address = self
+                        .module
+                        .with_id(128, self.uint_ty, &[address, column_byte]);
+                    let address = self.module.with_id(128, self.uint_ty, &[address, offset]);
+                    addresses.push(address);
+                }
+            } else {
+                let bump = self.uconst(matrix * 8);
+                let source_lane = self.module.with_id(128, self.uint_ty, &[row, bump]);
+                let address = self.native_shuffle(base, source_lane);
+                let column_byte = self.module.with_id(196, self.uint_ty, &[column, two]);
+                let address = self
+                    .module
+                    .with_id(128, self.uint_ty, &[address, column_byte]);
+                let address = self.module.with_id(128, self.uint_ty, &[address, offset]);
+                addresses.push(address);
+            }
+        }
+        let n = self.native.as_ref().unwrap();
+        if n.shared == 0 {
+            return Err(Error::Code);
+        }
+        if addresses.len() == 1 {
+            return self.native_matrix_load_results(&addresses, destination, transposed, true);
+        }
+        // Max proves every complete extent without assuming any row layout.
+        // OR retains every low address bit, so its alignment proves them all.
+        let bytes = if transposed { 2 } else { 4 };
+        let size = n.shared_bytes;
+        let mut ranges: Vec<_> = addresses
+            .iter()
+            .map(|&address| (address, address))
+            .collect();
+        while ranges.len() > 1 {
+            ranges = ranges
+                .chunks(2)
+                .map(|pair| {
+                    let [(a_max, a_bits), (b_max, b_bits)] = pair else {
+                        return pair[0];
+                    };
+                    (
+                        self.module
+                            .ext(self.uint_ty, self.glsl, 41, &[*a_max, *b_max]),
+                        self.module.with_id(197, self.uint_ty, &[*a_bits, *b_bits]),
+                    )
+                })
+                .collect();
+        }
+        let (maximum, bits) = ranges[0];
+        let mask = self.uconst(bytes - 1);
+        let alignment = self.module.with_id(199, self.uint_ty, &[bits, mask]);
+        let aligned = self
+            .module
+            .with_id(170, self.bool_ty, &[alignment, self.zero]);
+        let bounded = if size >= bytes {
+            let limit = self.uconst(size - bytes);
+            self.module.with_id(178, self.bool_ty, &[maximum, limit])
+        } else {
+            self.false_id
+        };
+        let valid = self.module.with_id(167, self.bool_ty, &[aligned, bounded]);
+        let fast = self.module.id();
+        let slow = self.module.id();
+        let done = self.module.id();
+        self.module.selection_merge(done);
+        self.module.branch_cond(valid, fast, slow);
+        self.module.label_id(fast);
+        self.native_matrix_load_results(&addresses, destination, transposed, false)?;
+        self.module.branch(done);
+        self.module.label_id(slow);
+        self.native_matrix_load_results(&addresses, destination, transposed, true)?;
+        self.module.branch(done);
+        self.module.label_id(done);
+        Ok(())
+    }
+
+    fn native_matrix_load_results(
+        &mut self,
+        addresses: &[u32],
+        destination: u32,
+        transposed: bool,
+        checked: bool,
+    ) -> Result<(), Error> {
+        let width = if transposed { 2 } else { 4 };
+        for (matrix, parts) in addresses.chunks(if transposed { 2 } else { 1 }).enumerate() {
+            let mut words = Vec::new();
+            for &address in parts {
+                words.push(if checked {
+                    self.native_matrix_shared_read(address, width)?
+                } else {
+                    self.native_matrix_shared_word(address, width)
+                });
+            }
+            let value = if transposed {
+                let shift = self.uconst(16);
+                let high = self.module.with_id(196, self.uint_ty, &[words[1], shift]);
+                self.module.with_id(197, self.uint_ty, &[words[0], high])
+            } else {
+                words[0]
+            };
+            // Keep the original per-matrix write order in the checked arm:
+            // a later fault capture must see earlier completed destinations.
+            self.module
+                .store(self.regs[destination as usize + matrix], value);
+        }
+        Ok(())
+    }
+
+    fn native_matrix_shared_read(&mut self, address: u32, bytes: u32) -> Result<u32, Error> {
+        let n = self.native.as_ref().unwrap();
+        let (size, result, site) = (n.shared_bytes, n.cb_result, n.site);
+        let mask = self.uconst(bytes - 1);
+        let alignment = self.module.with_id(199, self.uint_ty, &[address, mask]);
+        let aligned = self
+            .module
+            .with_id(170, self.bool_ty, &[alignment, self.zero]);
+        let bounded = if size >= bytes {
+            let limit = self.uconst(size - bytes);
+            self.module.with_id(178, self.bool_ty, &[address, limit])
+        } else {
+            self.false_id
+        };
+        let valid = self.module.with_id(167, self.bool_ty, &[aligned, bounded]);
+        let body = self.module.id();
+        let fault = self.module.id();
+        let done = self.module.id();
+        self.module.store(result, self.zero);
+        self.module.selection_merge(done);
+        self.module.branch_cond(valid, body, fault);
+        self.module.label_id(fault);
+        let guest = self.native_widen(address);
+        self.native_fault(guest, bytes, ACCESS_READ | ACCESS_SHARED, site);
+        self.module.branch(done);
+        self.module.label_id(body);
+        let value = self.native_matrix_shared_word(address, bytes);
+        self.module.store(result, value);
+        self.module.branch(done);
+        self.module.label_id(done);
+        Ok(self.module.load(self.uint_ty, result))
+    }
+
+    fn native_matrix_shared_word(&mut self, address: u32, bytes: u32) -> u32 {
+        let n = self.native.as_ref().unwrap();
+        let (space, pointer) = (n.shared, n.shared_pointer);
+        let two = self.uconst(2);
+        let index = self.module.with_id(194, self.uint_ty, &[address, two]);
+        let pointer = self.module.access_chain(pointer, space, &[index]);
+        let value = self.module.load(self.uint_ty, pointer);
+        if bytes == 2 {
+            let mask = self.uconst(2);
+            let lane = self.module.with_id(199, self.uint_ty, &[address, mask]);
+            let three = self.uconst(3);
+            let shift = self.module.with_id(196, self.uint_ty, &[lane, three]);
+            let value = self.module.with_id(194, self.uint_ty, &[value, shift]);
+            let mask = self.uconst(0xffff);
+            self.module.with_id(199, self.uint_ty, &[value, mask])
+        } else {
+            value
+        }
+    }
+}

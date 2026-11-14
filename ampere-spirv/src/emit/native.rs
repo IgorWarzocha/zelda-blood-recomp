@@ -14,6 +14,7 @@ mod half;
 mod image_access;
 mod images;
 mod matrix;
+mod matrix_load;
 mod memory;
 mod mesh;
 mod metadata;
