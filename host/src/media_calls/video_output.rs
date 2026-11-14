@@ -1,0 +1,174 @@
+//! A retained decoded picture, independent of decoder registry ownership.
+
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use super::video::{fault, write};
+use super::video_audit::{self, Phase};
+use super::video_progress::{Pictures, Region};
+use crate::fault::BootFault;
+
+pub(super) struct Output {
+    pub decoder: u64,
+    pub index: usize,
+    pub slot: audio::codec::Slot,
+    pub pictures: Arc<Mutex<Pictures>>,
+    pub audit: Option<video_audit::Shared>,
+}
+
+impl Output {
+    pub(super) fn copy(&self, a: &[u64]) -> Result<u64, BootFault> {
+        let Self {
+            decoder,
+            index,
+            slot,
+            pictures,
+            audit,
+        } = self;
+        let decoder = *decoder;
+        // Serialise deliveries only for this decoder incarnation. Metadata
+        // and other decoders never need this output owner.
+        let mut pictures = pictures
+            .lock()
+            .map_err(|_| fault("video picture progress lock poisoned"))?;
+        let width = slot.width as usize;
+        let height = slot.height as usize;
+        let x = (a[2] as u16 as usize).min(width);
+        let y = (a[3] as u16 as usize).min(height);
+        let cols = (a[4] as u16 as usize).min(width - x);
+        let rows = (a[5] as u16 as usize).min(height - y);
+        let sample = video_audit::begin(audit, Phase::CopyNv12, decoder)?;
+        let timing = sample.map(|_| Instant::now());
+        let mut luma = (0usize, 0usize);
+        let mut chroma = (0usize, 0usize);
+        let copied = (|| {
+            let _trace = platform::frame_trace::Span::begin(
+                "video_plane_copy",
+                format_args!(
+                    "decoder={decoder} sequence={} pts_ns={} width={cols} height={rows}",
+                    slot.sequence, slot.pts_ns
+                ),
+            );
+            luma = copy_rows(
+                &slot.nv12,
+                y * width + x,
+                width,
+                cols,
+                rows,
+                a[6],
+                a[7],
+                a[8],
+            )?;
+            let chroma_stride = 2 * width.div_ceil(2);
+            chroma = copy_rows(
+                &slot.nv12,
+                width * height + (y / 2) * chroma_stride + 2 * (x / 2),
+                chroma_stride,
+                2 * cols.div_ceil(2),
+                rows.div_ceil(2),
+                a[9],
+                a[10],
+                a[11],
+            )?;
+            Ok(())
+        })();
+        // Stop before private-file IO, progress classification or audit waits.
+        let elapsed = timing.map(|started| started.elapsed());
+        if let (Some(audit), Some(sample), Some(elapsed)) = (audit, sample, elapsed) {
+            video_audit::lock(audit)?.copied(sample, elapsed, decoder, *index, slot, a, &copied)?;
+        }
+        copied?;
+        let delivered_cols = luma.0.min((chroma.0 / 2 * 2).saturating_sub(x % 2));
+        let delivered_rows = luma.1.min((chroma.1 * 2).saturating_sub(y % 2));
+        let mut nonblank = false;
+        if delivered_cols > 0 && delivered_rows > 0 {
+            platform::frame_trace::event(
+                "video_delivered",
+                format_args!(
+                    "decoder={decoder} sequence={} pts_ns={} width={delivered_cols} height={delivered_rows}",
+                    slot.sequence, slot.pts_ns
+                ),
+            );
+            player::movie_picture(decoder, u64::from(slot.sequence), slot.pts_ns);
+            let capture_pending = audit
+                .as_ref()
+                .map(|audit| Ok::<_, BootFault>(video_audit::lock(audit)?.wants_frame()))
+                .transpose()?
+                .unwrap_or(false);
+            nonblank = pictures.delivered(
+                decoder,
+                slot,
+                Region {
+                    x,
+                    y,
+                    cols: delivered_cols,
+                    rows: delivered_rows,
+                },
+                [a[6], a[9]],
+                capture_pending,
+            )?;
+        }
+        if let Some(audit) = audit {
+            video_audit::lock(audit)?.observe(decoder, slot, a, nonblank)?;
+        }
+        Ok(0)
+    }
+}
+
+fn copy_rows(
+    source: &[u8],
+    offset: usize,
+    stride: usize,
+    cols: usize,
+    rows: usize,
+    destination: u64,
+    pitch: u64,
+    size: u64,
+) -> Result<(usize, usize), BootFault> {
+    if destination == 0 {
+        return Ok((0, 0));
+    }
+    let count = (cols as u64).min(pitch) as usize;
+    if rows == 0 || count == 0 {
+        return Ok((0, 0));
+    }
+    if stride == count && pitch == count as u64 {
+        // Whole packed rows are one actual guest write, not thousands of
+        // address-space lock/store calls. Do not include padding or a partial
+        // row beyond the supplied plane size; strided crops keep the row path.
+        let complete_rows = (rows as u64).min(size / count as u64) as usize;
+        if complete_rows == 0 {
+            return Ok((0, 0));
+        }
+        let length = complete_rows
+            .checked_mul(count)
+            .ok_or_else(|| fault("codec plane copy size wraps"))?;
+        let end = offset
+            .checked_add(length)
+            .ok_or_else(|| fault("codec plane source range wraps"))?;
+        let bytes = source
+            .get(offset..end)
+            .ok_or_else(|| fault("codec: decoded NV12 plane is truncated"))?;
+        write(destination, bytes)?;
+        return Ok((count, complete_rows));
+    }
+    let mut copied_rows = 0;
+    for row in 0..rows {
+        let at = (row as u64)
+            .checked_mul(pitch)
+            .ok_or_else(|| fault("codec plane offset wraps"))?;
+        if at.checked_add(count as u64).is_none_or(|end| end > size) {
+            break;
+        }
+        let address = destination
+            .checked_add(at)
+            .ok_or_else(|| fault("codec plane address wraps"))?;
+        let src = offset + row * stride;
+        let bytes = source
+            .get(src..src + count)
+            .ok_or_else(|| fault("codec: decoded NV12 plane is truncated"))?;
+        write(address, bytes)?;
+        copied_rows += 1;
+    }
+    Ok((count, copied_rows))
+}
