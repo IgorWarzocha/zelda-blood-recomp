@@ -54,10 +54,10 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     }
     let registers = cpu.x;
     let call_error = |detail: nvn::native::Error| invocation_error(name, &registers, detail);
-    // These APIs touch only guest-owned value structs or fixed NVN ABI
-    // properties. Reuse their owning implementation without waiting for a
-    // renderer-wide lock held across physical GPU submissions/fences. They
-    // cannot create resources, record commands, publish completion or callback.
+    // CPU value APIs retain their admitted operands. Register-only recording
+    // emits the same typed Body under Runtime's shared command-store lock,
+    // without frontend/capture admission. Neither class owns resource lifecycle,
+    // callbacks or completion; recording reads no guest pointers.
     if active::with_rest(|rest| rest.cpu_graphics.invoke(name, cpu)).map_err(&call_error)? {
         return Ok(());
     }

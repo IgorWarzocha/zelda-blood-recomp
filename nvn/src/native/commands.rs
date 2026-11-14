@@ -17,7 +17,7 @@ impl Runtime {
             let mut command = CommandBuffer::new();
             command.set_texture_owners(self.texture_owners.clone());
             command.initialize(GuestAddr::new(x[1]));
-            self.commands.insert(address, command);
+            self.commands.insert(address, command)?;
             cpu.x[0] = 1;
             return Ok(Outcome::Done);
         }
@@ -28,13 +28,37 @@ impl Runtime {
         };
         // Record decoding can read guest pointers, so it runs before lending
         // the command buffer mutably to the dispatcher.
-        if self.record_hints(name, cpu)?
+        if self.cpu_api.record(name, cpu)?
+            || self.record_hints(name, cpu)?
             || self.record_arrays(name, &x)?
-            || self.record_float(name, cpu)?
             || self.record_multi(name, &x)?
             || self.record_stream(name, &x)?
             || self.record_command(name, &x)?
         {
+            return Ok(Outcome::Done);
+        }
+        if matches!(
+            name,
+            "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands"
+        ) {
+            let count = usize::try_from(x[1] as i32).map_err(|_| Error::Argument)?;
+            if count > 65536 {
+                return Err(Error::Argument);
+            }
+            let bytes = self.read(x[2], count * 8)?;
+            let handles: Vec<_> = bytes
+                .chunks_exact(8)
+                .map(|b| crate::CommandHandle::new(u64::from_le_bytes(b.try_into().unwrap())))
+                .collect();
+            let mut command = self.commands.get_mut(&address)?;
+            let recorded = if name == "nvnCommandBufferCallCommands" {
+                command.call_commands(&self.recordings, &handles)
+            } else {
+                command.copy_commands(&self.recordings, &handles)
+            };
+            recorded.map_err(Error::Recording)?;
+            drop(command);
+            self.retire_texture_candidates()?;
             return Ok(Outcome::Done);
         }
         if name == "nvnCommandBufferBeginRecording" {
@@ -55,10 +79,7 @@ impl Runtime {
                 &x[1].to_le_bytes(),
             )?;
         }
-        let command = self
-            .commands
-            .get_mut(&address)
-            .ok_or(Error::Object(address))?;
+        let mut command = self.commands.get_mut(&address)?;
         let mut result = None;
         match name {
             "nvnCommandBufferFinalize" => command.finalize(),
@@ -96,7 +117,7 @@ impl Runtime {
                 command.begin_recording(|_, needed| request = Some(needed));
                 if let Some(request) = request {
                     return Ok(callback(
-                        command,
+                        &command,
                         address,
                         request.kind,
                         request.min_size,
@@ -107,35 +128,19 @@ impl Runtime {
             "nvnCommandBufferEndRecording" => {
                 if let Some(request) = command.missing_control_memory() {
                     return Ok(callback(
-                        command,
+                        &command,
                         address,
                         request.kind,
                         request.min_size,
                         Resume::EndRecording(address),
                     ));
                 }
+                drop(command);
                 return self.resume(Resume::EndRecording(address), cpu);
-            }
-            "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands" => {
-                let count = usize::try_from(x[1] as i32).map_err(|_| Error::Argument)?;
-                if count > 65536 {
-                    return Err(Error::Argument);
-                }
-                let bytes = self.read(x[2], count * 8)?;
-                let handles: Vec<_> = bytes
-                    .chunks_exact(8)
-                    .map(|b| crate::CommandHandle::new(u64::from_le_bytes(b.try_into().unwrap())))
-                    .collect();
-                let command = self.commands.get_mut(&address).unwrap();
-                let recorded = if name == "nvnCommandBufferCallCommands" {
-                    command.call_commands(&self.recordings, &handles)
-                } else {
-                    command.copy_commands(&self.recordings, &handles)
-                };
-                recorded.map_err(Error::Recording)?;
             }
             _ => return Err(Error::Unsupported(name.into())),
         }
+        drop(command);
         self.retire_texture_candidates()?;
         if let Some(result) = result {
             cpu.x[0] = result;

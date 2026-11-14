@@ -5,6 +5,7 @@
 mod admin;
 mod asynchronous;
 mod command_mode;
+mod command_store;
 mod commands;
 mod cpu_calls;
 mod descriptor;
@@ -32,6 +33,7 @@ mod record_counter;
 mod record_event;
 mod record_float;
 mod record_hints;
+mod record_immediate;
 mod record_multi;
 mod record_state;
 mod record_stream;
@@ -63,7 +65,7 @@ pub use replay::{
 pub mod astc;
 pub mod texture_layout;
 
-use crate::{CommandBuffer, Recordings};
+use crate::Recordings;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
@@ -164,7 +166,7 @@ pub enum Outcome {
 
 pub struct Runtime {
     memory: Arc<Mutex<::memory::AddressSpace>>,
-    commands: fast_map::FastMap<u64, CommandBuffer>,
+    commands: command_store::CommandStore,
     recordings: Recordings,
     objects: HashMap<u64, objects::Object>,
     programs: replay_catalog::Catalog<u64, program::Program>,
@@ -193,11 +195,12 @@ impl Runtime {
     pub fn new(memory: Arc<Mutex<::memory::AddressSpace>>) -> Self {
         let recordings = Recordings::new();
         let texture_owners = recordings.texture_owners.clone();
+        let commands = command_store::CommandStore::default();
         Self {
             texture_owners,
-            cpu_api: CpuApi::new(memory.clone()),
+            cpu_api: CpuApi::new(memory.clone(), commands.clone()),
             memory,
-            commands: Default::default(),
+            commands,
             recordings,
             objects: HashMap::new(),
             programs: Default::default(),
@@ -345,13 +348,11 @@ impl Runtime {
         match resume {
             Resume::Done => Ok(Outcome::Done),
             Resume::EndRecording(address) => {
-                let command = self
-                    .commands
-                    .get_mut(&address)
-                    .ok_or(Error::Object(address))?;
+                let mut command = self.commands.get_mut(&address)?;
                 let handle = command
                     .end_recording(&self.recordings, |_, _| {})
                     .map_err(Error::Recording)?;
+                drop(command);
                 self.write(
                     address.checked_add(4).ok_or(Error::Argument)?,
                     &0u32.to_le_bytes(),

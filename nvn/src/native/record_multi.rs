@@ -25,7 +25,7 @@ impl Runtime {
         } else {
             self.read(x[4], count * 16)?
         };
-        let command = self.commands.get_mut(&x[0]).ok_or(Error::Object(x[0]))?;
+        let mut command = self.commands.get_mut(&x[0])?;
         if !command.is_recording() {
             return Err(Error::Recording(ErrorRecord::NotRecording));
         }

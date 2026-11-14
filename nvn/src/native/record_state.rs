@@ -10,25 +10,6 @@ impl Runtime {
                 .ok_or(Error::Argument)
         };
         let body = match name {
-            "nvnCommandBufferSetPatchSize" => {
-                if !(1..=32).contains(&(x[1] as u32)) {
-                    return Err(Error::Argument);
-                }
-                let mut bytes = [0; 0x18];
-                bytes[..4].copy_from_slice(&(x[1] as u32).to_le_bytes());
-                Body::BindState(BindState {
-                    kind: BindStateKind::PatchSize,
-                    bytes,
-                })
-            }
-            "nvnCommandBufferSetSampleMask" => {
-                let mut bytes = [0; 0x18];
-                bytes[..4].copy_from_slice(&(x[1] as u32).to_le_bytes());
-                Body::BindState(BindState {
-                    kind: BindStateKind::SampleMask,
-                    bytes,
-                })
-            }
             "nvnCommandBufferBindBlendState"
             | "nvnCommandBufferBindColorState"
             | "nvnCommandBufferBindChannelMaskState"
@@ -106,43 +87,6 @@ impl Runtime {
                     ranges,
                 })
             }
-            "nvnCommandBufferSetViewport" => {
-                let mut viewports = [Viewport {
-                    x: 0.,
-                    y: 0.,
-                    width: 0.,
-                    height: 0.,
-                    near: 0.,
-                    far: 1.,
-                }; 16];
-                viewports[0] = Viewport {
-                    x: x[1] as i32 as f32,
-                    y: x[2] as i32 as f32,
-                    width: x[3] as i32 as f32,
-                    height: x[4] as i32 as f32,
-                    near: 0.,
-                    far: 1.,
-                };
-                Body::Viewports(Viewports {
-                    first: 0,
-                    count: 1,
-                    viewports,
-                })
-            }
-            "nvnCommandBufferSetScissor" => Body::Scissor(Scissor {
-                x: x[1] as i32,
-                y: x[2] as i32,
-                width: x[3] as i32,
-                height: x[4] as i32,
-            }),
-            "nvnCommandBufferDiscardColor" => {
-                let index = x[1] as i32;
-                if !(0..8).contains(&index) {
-                    return Err(Error::Argument);
-                }
-                Body::DiscardColor(index)
-            }
-            "nvnCommandBufferDiscardDepthStencil" => Body::DiscardDs,
             "nvnCommandBufferClearColor" => {
                 let bytes = self.read(x[2], 16)?;
                 let mut rgba = [0.; 4];
@@ -163,19 +107,6 @@ impl Runtime {
                 }
                 Body::BlendColor(BlendColor { rgba })
             }
-            "nvnCommandBufferSetDepthClamp" => Body::DepthClamp(Flag {
-                enabled: x[1] & 255 != 0,
-            }),
-            "nvnCommandBufferSetRenderEnable" => Body::RenderEnable(Flag {
-                enabled: x[1] & 255 != 0,
-            }),
-            "nvnCommandBufferSetRasterizerDiscard" => Body::RasterDiscard(Flag {
-                enabled: x[1] & 255 != 0,
-            }),
-            "nvnCommandBufferSetPrimitiveRestart" => Body::PrimRestart(PrimitiveRestart {
-                enabled: x[1] & 255 != 0,
-                index: x[2] as u32,
-            }),
             _ => return Ok(None),
         };
         Ok(Some(body))

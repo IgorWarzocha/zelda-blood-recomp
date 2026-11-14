@@ -14,10 +14,11 @@ impl Runtime {
         if first.checked_add(count).is_none_or(|end| end > 16) {
             return Err(Error::Argument);
         }
-        let command = self.commands.get(&x[0]).ok_or(Error::Object(x[0]))?;
+        let command = self.commands.get(&x[0])?;
         if !command.is_recording() {
             return Err(Error::Recording(crate::RecordError::NotRecording));
         }
+        drop(command);
         if count == 0 {
             return Ok(true);
         }
@@ -64,7 +65,7 @@ impl Runtime {
                 })
             }
         };
-        self.commands.get_mut(&x[0]).unwrap().emit(body);
+        self.commands.get_mut(&x[0])?.emit(body);
         Ok(true)
     }
 }

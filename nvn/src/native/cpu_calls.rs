@@ -1,5 +1,5 @@
-//! Guest-owned NVN value structs and fixed ABI properties need no GPU runtime
-//! lock. The same implementation serves both direct CPU and Runtime callers.
+//! CPU value operations and register-only command emission share their owning
+//! implementation with Runtime without borrowing renderer/frontend admission.
 use super::{Error, memory::CpuMemory};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -11,13 +11,18 @@ pub(super) type CounterClock = (fn() -> u64, u64);
 pub struct CpuApi {
     memory: Arc<Mutex<::memory::AddressSpace>>,
     clock: Arc<RwLock<Option<CounterClock>>>,
+    commands: super::command_store::CommandStore,
 }
 
 impl CpuApi {
-    pub(super) fn new(memory: Arc<Mutex<::memory::AddressSpace>>) -> Self {
+    pub(super) fn new(
+        memory: Arc<Mutex<::memory::AddressSpace>>,
+        commands: super::command_store::CommandStore,
+    ) -> Self {
         Self {
             memory,
             clock: Default::default(),
+            commands,
         }
     }
 
@@ -52,6 +57,9 @@ impl CpuApi {
     /// The caller retains `cpu_operand_ranges` admission through this operation.
     /// CPU dispatch itself establishes neither visibility nor GPU completion.
     pub fn invoke(&self, name: &str, cpu: &mut cpu::Cpu) -> Result<bool, Error> {
+        if self.record(name, cpu)? || invoke_handle(name, cpu)? {
+            return Ok(true);
+        }
         if matches!(
             name,
             "nvnDeviceGetCurrentTimestampInNanoseconds" | "nvnDeviceGetTimestampInNanoseconds"
@@ -68,6 +76,52 @@ impl CpuApi {
         }
         invoke_cpu(&self.memory, name, cpu)
     }
+
+    /// Decode only register operands, then emit under the same lock used by
+    /// begin/end/finalize and ordinary pointer-bearing recording. No guest
+    /// memory, renderer, capture gate or callback is entered with this lock.
+    pub(super) fn record(&self, name: &str, cpu: &cpu::Cpu) -> Result<bool, Error> {
+        if !name.starts_with("nvnCommandBuffer") {
+            return Ok(false);
+        }
+        use super::record_immediate::Decoded;
+        let decoded = match super::record_immediate::decode(name, &cpu.x)? {
+            Some(decoded) => decoded,
+            None => match super::record_float::decode(name, cpu)? {
+                Some(body) => Decoded::Body(body),
+                None => return Ok(false),
+            },
+        };
+        // Zero-instance draws have always been ignored before object validation.
+        let Decoded::Body(body) = decoded else {
+            return Ok(true);
+        };
+        let mut command = self.commands.get_mut(&cpu.x[0])?;
+        if !command.is_recording() {
+            return Err(Error::Recording(crate::RecordError::NotRecording));
+        }
+        command.emit(body);
+        Ok(true)
+    }
+}
+
+pub(super) fn invoke_handle(name: &str, cpu: &mut cpu::Cpu) -> Result<bool, Error> {
+    match name {
+        "nvnDeviceGetTextureHandle" => {
+            if cpu.x[1] >= 1 << 20 || cpu.x[2] >= 1 << 12 {
+                return Err(Error::Argument);
+            }
+            cpu.x[0] = cpu.x[1] | cpu.x[2] << 20;
+        }
+        "nvnDeviceGetImageHandle" | "nvnDeviceGetTexelFetchHandle" => {
+            if cpu.x[1] >= 1 << 20 {
+                return Err(Error::Argument);
+            }
+            cpu.x[0] = cpu.x[1];
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
 }
 
 fn counter_ns(ticks: u64, frequency: u64) -> u64 {
