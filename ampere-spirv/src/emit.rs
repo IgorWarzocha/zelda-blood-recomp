@@ -73,8 +73,8 @@ struct Gen {
     one: u32,
     index0: u32,
     native: Option<native::State>,
-    shared_load_barrier: BTreeSet<usize>,
-    shared_branch_barrier: BTreeSet<usize>,
+    shared_load_barrier: crate::blocks::BarrierSites,
+    shared_branch_barrier: crate::blocks::BarrierSites,
     guard_region: Option<Guard>,
     /// Cooperative-matrix modules use the Vulkan memory model. Plain workgroup
     /// accesses are then private, and barriers without availability do not
@@ -115,7 +115,7 @@ fn module_inner(
         module.memory_model();
     }
     let function = module.id();
-    let mut code = Gen::prepare(&mut module, glsl, guest, insts, specialization)?;
+    let mut code = Gen::prepare(&mut module, glsl, guest, prepared, specialization)?;
     if let Some(native) = code.native.as_mut() {
         native.root_hints = native::root_hints::Hints::plan(analysis);
     }

@@ -6,9 +6,10 @@ impl Gen {
         module: &mut Module,
         glsl: u32,
         guest: &Guest,
-        insts: &[Inst],
+        prepared: &crate::source::Prepared,
         specialization: Option<&crate::interface::Specialization>,
     ) -> Result<Self, Error> {
+        let insts = &prepared.instructions;
         let bool_ty = module.type_bool();
         let uint_ty = module.type_int(32, 0);
         let int_ty = module.type_int(32, 1);
@@ -210,8 +211,7 @@ impl Gen {
             }
         }
         let _ = (vec2, vec3f, int_ty);
-        let (shared_load_barrier, shared_branch_barrier) =
-            crate::blocks::barriers(&guest.words, insts);
+        let (shared_load_barrier, shared_branch_barrier) = prepared.shared_barriers.clone();
         if guest.stage == Stage::Vertex && position.is_none() {
             position = Some(position_var(module, float_ty, vec4));
         }

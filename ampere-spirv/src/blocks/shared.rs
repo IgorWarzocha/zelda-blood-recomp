@@ -5,11 +5,29 @@
 //! control barrier. Pending stores move across branch edges and loop
 //! backedges. A divergent split hoists the barrier to the point every lane
 //! still reaches when the arms only consume that earlier store.
-use super::returns::targets;
-use super::{Term, plan};
-use crate::decode::Inst;
+use super::{Call, Plan, Term};
 use crate::instruction::Word;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub(crate) struct BarrierSites(Arc<[usize]>);
+
+impl BarrierSites {
+    pub(crate) fn contains(&self, index: &usize) -> bool {
+        self.0.binary_search(index).is_ok()
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        (self.0.len() + 2).saturating_mul(std::mem::size_of::<usize>())
+    }
+}
+
+impl From<BTreeSet<usize>> for BarrierSites {
+    fn from(sites: BTreeSet<usize>) -> Self {
+        Self(sites.into_iter().collect())
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Touch {
@@ -27,12 +45,15 @@ enum Edges {
 
 /// Load sites that need a barrier immediately before them, and divergent
 /// terminators that need one immediately before the split.
-pub(crate) fn barriers(words: &[Word], insts: &[Inst]) -> (BTreeSet<usize>, BTreeSet<usize>) {
-    if words.len() != insts.len() || insts.is_empty() {
-        return (BTreeSet::new(), BTreeSet::new());
+pub(crate) fn barriers(
+    words: &[Word],
+    planned: &Plan,
+    calls: Option<&BTreeMap<usize, Call>>,
+) -> (BarrierSites, BarrierSites) {
+    if words.is_empty() {
+        return (BTreeSet::new().into(), BTreeSet::new().into());
     }
-    let planned = plan(words, insts);
-    let proven = targets(words, insts);
+    let proven = calls.map(|calls| calls.keys().map(|call| call + 1).collect());
     let blocks: Vec<_> = planned
         .steps
         .iter()
@@ -64,7 +85,7 @@ pub(crate) fn barriers(words: &[Word], insts: &[Inst]) -> (BTreeSet<usize>, BTre
             splits.insert(end);
         }
     }
-    (loads, splits)
+    (loads.into(), splits.into())
 }
 
 fn touch(word: Word) -> Touch {
@@ -204,7 +225,9 @@ fn propagate(
 fn splits_lanes(term: Term, edges: &Edges) -> bool {
     let many = match edges {
         Edges::All => true,
-        Edges::Some(next) => next.iter().collect::<BTreeSet<_>>().len() > 1,
+        Edges::Some(next) => next
+            .first()
+            .is_some_and(|first| next.iter().any(|target| target != first)),
     };
     match term {
         Term::Fall(_) => false,

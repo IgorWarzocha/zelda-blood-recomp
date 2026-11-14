@@ -20,6 +20,7 @@ pub(crate) struct Prepared {
     pub analysis: Arc<Analysis>,
     pub dispatch: crate::blocks::Plan,
     pub flow: crate::emit::SourceFlow,
+    pub shared_barriers: (crate::blocks::BarrierSites, crate::blocks::BarrierSites),
     retained_bytes: usize,
 }
 
@@ -29,6 +30,7 @@ impl Prepared {
         let instructions = decode::decode(&guest.words)?;
         let calls = crate::blocks::calls(&guest.words, &instructions);
         let dispatch = crate::blocks::plan(&instructions, calls.as_ref());
+        let shared_barriers = crate::blocks::barriers(&guest.words, &dispatch, calls.as_ref());
         let analysis = Arc::new(analysis::analyze_program(
             &guest,
             &instructions,
@@ -42,6 +44,7 @@ impl Prepared {
             analysis,
             dispatch,
             flow,
+            shared_barriers,
             retained_bytes: 0,
         };
         prepared.retained_bytes = prepared.retained_bytes();
@@ -54,6 +57,8 @@ impl Prepared {
         bytes = bytes.saturating_add(vector_bytes(&self.instructions));
         bytes = bytes.saturating_add(vector_bytes(&self.dispatch.steps));
         bytes = bytes.saturating_add(self.flow.retained_bytes());
+        bytes = bytes.saturating_add(self.shared_barriers.0.retained_bytes());
+        bytes = bytes.saturating_add(self.shared_barriers.1.retained_bytes());
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.constants));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.images));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.global_roots));

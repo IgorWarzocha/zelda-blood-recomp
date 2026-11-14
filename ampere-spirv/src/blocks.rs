@@ -3,7 +3,7 @@ mod returns;
 pub(crate) use returns::{Call, calls};
 pub(crate) mod edges;
 mod shared;
-pub(crate) use shared::barriers;
+pub(crate) use shared::{BarrierSites, barriers};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Term {
