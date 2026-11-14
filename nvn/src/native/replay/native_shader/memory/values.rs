@@ -108,6 +108,17 @@ impl<'a> Words<'a> {
     }
 
     fn available_range(&self, range: Range) -> Result<Option<Range>, Error> {
+        let Ok(pool) = self.runtime.gpu_pool(range.address) else {
+            return Ok(None);
+        };
+        if range
+            .address
+            .checked_sub(pool.base)
+            .and_then(|offset| offset.checked_add(range.size))
+            .is_none_or(|end| end > pool.size)
+        {
+            return Ok(None);
+        }
         match self
             .executor
             .queued_candidate_available(self.runtime, range)

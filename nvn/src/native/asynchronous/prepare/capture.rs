@@ -24,6 +24,8 @@ impl PreparationWork {
                 self.inputs.storage,
                 self.inputs.fixed,
             )?;
+            self.runtime
+                .complete_native_root_capture(&mut packet, &mut self.inputs.roots)?;
             packet.set_native_roots(self.inputs.roots);
             Ok(packet)
         }))

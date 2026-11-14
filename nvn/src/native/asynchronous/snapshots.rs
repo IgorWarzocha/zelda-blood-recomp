@@ -1,4 +1,5 @@
 //! Shared visibility state and exact GPU mutation/source-version publication.
+mod closure;
 mod event_metadata;
 mod events;
 mod index;
