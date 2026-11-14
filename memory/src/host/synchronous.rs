@@ -6,15 +6,16 @@ use super::{
     native_watch,
 };
 use std::{
-    collections::BTreeSet,
     io,
     sync::{Arc, Weak},
 };
 
+mod dirty;
+
 #[derive(Default)]
 pub(super) struct Synchronous {
     ranges: Vec<(u64, u64)>,
-    dirty: BTreeSet<u64>,
+    dirty: dirty::DirtyRanges,
     generations: Vec<Weak<ReadGeneration>>,
 }
 
@@ -165,7 +166,7 @@ impl Synchronous {
             }
             // Only an admitted native/host CPU write removes WP. Record its
             // watch reset so the next observation re-arms these exact pages.
-            self.dirty.extend((lo..hi).step_by(PAGE_SIZE as usize));
+            self.dirty.insert(lo, hi);
             native_watch::write_protect(fd, lo, hi - lo, false)?;
         }
         Ok(())
@@ -191,17 +192,13 @@ impl CpuGuard {
         Ok(())
     }
 
-    pub(super) fn harvest_sync(&self, start: u64, end: u64) -> io::Result<Vec<u64>> {
+    pub(super) fn harvest_sync(&self, start: u64, end: u64) -> io::Result<Vec<(u64, u64)>> {
         let mut state = self.state()?;
-        let dirty: Vec<_> = state.sync.dirty.range(start..end).copied().collect();
-        let mut runs: Vec<_> = dirty.iter().map(|&page| (page, page + PAGE_SIZE)).collect();
-        merge(&mut runs);
-        for (lo, hi) in runs {
+        let dirty = state.sync.dirty.intersections(start, end);
+        for &(lo, hi) in &dirty {
             native_watch::write_protect(self.fd(true), lo, hi - lo, true)?;
         }
-        for page in &dirty {
-            state.sync.dirty.remove(page);
-        }
+        state.sync.dirty.remove(start, end);
         Ok(dirty)
     }
 

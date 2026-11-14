@@ -246,10 +246,10 @@ impl NativeWatch {
     pub fn harvest(&self, addr: u64, len: u64, mut record: impl FnMut(Region)) -> io::Result<()> {
         for (start, end, sync) in self.guard.watch_spans(addr, len)? {
             if sync {
-                for page in self.guard.harvest_sync(start, end)? {
+                for (start, end) in self.guard.harvest_sync(start, end)? {
                     record(Region {
-                        start: page,
-                        end: page + super::PAGE_SIZE,
+                        start,
+                        end,
                         categories: WRITTEN,
                     });
                 }
