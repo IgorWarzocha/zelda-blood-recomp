@@ -261,6 +261,7 @@ impl Gen {
             native,
             shared_load_barrier,
             shared_branch_barrier,
+            guard_region: None,
         };
         generator.configure_interpolation(insts);
         Ok(generator)

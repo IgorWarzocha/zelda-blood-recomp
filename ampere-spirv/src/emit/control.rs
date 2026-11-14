@@ -109,7 +109,11 @@ impl Gen {
         }
         let mut instruction = *inst;
         let guard = instruction.take_guard();
-        if guard.is_always() {
+        if guard.is_always()
+            || self
+                .guard_region
+                .is_some_and(|active| predication::same_guard(active, guard))
+        {
             return self.unconditional_inst(stage, &instruction);
         }
         let condition = self.guard(guard);
