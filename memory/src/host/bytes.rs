@@ -219,22 +219,21 @@ impl super::HostMap {
             (last - first + 1) as u64 * PAGE_SIZE,
         )?;
         let mut pages = Vec::new();
-        for page in first..=last {
-            let dirty = {
-                let mapping = &self.maps[index];
-                let bit = 1u64 << (page % 64);
-                mapping.dirty[page / 64] & bit != 0
-            };
-            if !dirty {
-                continue;
-            }
-            if pages.len() == max {
-                break;
-            }
-            pages.push(base + page as u64 * PAGE_SIZE);
-            if reset {
-                let mapping = &mut self.maps[index];
-                mapping.dirty[page / 64] &= !(1u64 << (page % 64));
+        let mapping = &mut self.maps[index];
+        'words: for word in first / 64..=last / 64 {
+            let lo = if word == first / 64 { first % 64 } else { 0 };
+            let hi = if word == last / 64 { last % 64 + 1 } else { 64 };
+            let mut bits = mapping.dirty[word] & (u64::MAX << lo) & (u64::MAX >> (64 - hi));
+            while bits != 0 {
+                if pages.len() == max {
+                    break 'words;
+                }
+                let bit = bits.trailing_zeros() as usize;
+                pages.push(base + (word * 64 + bit) as u64 * PAGE_SIZE);
+                if reset {
+                    mapping.dirty[word] &= !(1u64 << bit);
+                }
+                bits &= bits - 1;
             }
         }
         Ok(Some(pages))
@@ -279,22 +278,17 @@ impl super::HostMap {
         if len == 0 {
             return;
         }
-        let Some(last) = addr.checked_add(len - 1) else {
+        let Some(end) = addr.checked_add(len) else {
             return;
         };
-        let mut page = addr & !(PAGE_SIZE - 1);
-        let end_page = last & !(PAGE_SIZE - 1);
-        loop {
-            if let Some((index, slot)) = self.locate(page) {
-                let mapping = &mut self.maps[index];
-                if mapping.watch {
-                    mapping.dirty[slot / 64] |= 1u64 << (slot % 64);
-                }
+        for mapping in &mut self.maps {
+            let lo = addr.max(mapping.addr);
+            let hi = end.min(mapping.addr + mapping.len);
+            if lo < hi {
+                let first = ((lo - mapping.addr) / PAGE_SIZE) as usize;
+                let last = (hi - mapping.addr).div_ceil(PAGE_SIZE) as usize;
+                mapping.set_dirty(first, last - first, true);
             }
-            if page == end_page {
-                break;
-            }
-            page += PAGE_SIZE;
         }
     }
 }

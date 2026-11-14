@@ -33,19 +33,32 @@ struct Snapshot {
 pub(super) struct Stamp(Arc<Snapshot>);
 
 impl PageEpochs {
-    pub(super) fn written(&mut self, page: usize) {
+    /// One locked write boundary can advance every touched page together.
+    /// Exact page epochs remain independent of untouched neighbours.
+    pub(super) fn written_range(&mut self, first: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
         self.clock = self
             .clock
             .checked_add(1)
             .expect("CPU write clock exhausted");
-        let block = self.blocks.entry(page / BLOCK_PAGES).or_insert_with(|| {
-            Box::new(Block {
-                generation: 0,
-                pages: [0; BLOCK_PAGES],
-            })
-        });
-        block.pages[page % BLOCK_PAGES] = self.clock;
-        block.generation = self.clock;
+        let mut page = first;
+        let mut left = count;
+        while left != 0 {
+            let offset = page % BLOCK_PAGES;
+            let len = left.min(BLOCK_PAGES - offset);
+            let block = self.blocks.entry(page / BLOCK_PAGES).or_insert_with(|| {
+                Box::new(Block {
+                    generation: 0,
+                    pages: [0; BLOCK_PAGES],
+                })
+            });
+            block.pages[offset..offset + len].fill(self.clock);
+            block.generation = self.clock;
+            page += len;
+            left -= len;
+        }
     }
 
     pub(super) fn checkpoint(&self) -> u64 {

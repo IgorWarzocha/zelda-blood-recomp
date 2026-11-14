@@ -45,9 +45,33 @@ impl Mapping {
     }
 
     pub(super) fn cpu_written(&mut self, page: usize) {
+        self.cpu_written_range(page, 1);
+    }
+
+    pub(super) fn cpu_written_range(&mut self, first: usize, count: usize) {
         if self.native {
-            self.cpu_epochs.written(page);
-            self.source_epochs.written(page);
+            self.cpu_epochs.written_range(first, count);
+            self.source_epochs.written_range(first, count);
+        }
+    }
+
+    pub(super) fn set_dirty(&mut self, first: usize, count: usize, dirty: bool) {
+        if !self.watch {
+            return;
+        }
+        let mut page = first;
+        let mut left = count;
+        while left != 0 {
+            let offset = page % 64;
+            let len = left.min(64 - offset);
+            let mask = (u64::MAX >> (64 - len)) << offset;
+            if dirty {
+                self.dirty[page / 64] |= mask;
+            } else {
+                self.dirty[page / 64] &= !mask;
+            }
+            page += len;
+            left -= len;
         }
     }
 }
@@ -68,11 +92,10 @@ impl HostMap {
         let mapping = &mut self.maps[index];
         watcher
             .harvest(addr, len, |region| {
-                for at in (region.start..region.end).step_by(PAGE_SIZE as usize) {
-                    let page = ((at - mapping.addr) / PAGE_SIZE) as usize;
-                    mapping.cpu_written(page);
-                    mapping.dirty[page / 64] |= 1 << (page % 64);
-                }
+                let first = ((region.start - mapping.addr) / PAGE_SIZE) as usize;
+                let count = ((region.end - region.start) / PAGE_SIZE) as usize;
+                mapping.cpu_written_range(first, count);
+                mapping.set_dirty(first, count, true);
             })
             .map_err(|error| {
                 // Never turn a live kernel I/O failure into an assumed-clean stamp.
@@ -284,17 +307,20 @@ impl HostMap {
     }
 
     fn record_write_pages(&mut self, addr: u64, end: u64, canonical: bool) {
-        for at in ((addr & !(PAGE_SIZE - 1))..end).step_by(PAGE_SIZE as usize) {
-            if let Some((index, page)) = self.locate(at) {
-                let mapping = &mut self.maps[index];
-                if mapping.watch {
-                    mapping.dirty[page / 64] |= 1 << (page % 64);
-                }
-                if canonical {
-                    mapping.cpu_epochs.written(page);
-                } else {
-                    mapping.cpu_written(page);
-                }
+        for mapping in &mut self.maps {
+            let lo = addr.max(mapping.addr);
+            let hi = end.min(mapping.addr + mapping.len);
+            if lo >= hi {
+                continue;
+            }
+            let first = ((lo - mapping.addr) / PAGE_SIZE) as usize;
+            let last = (hi - mapping.addr).div_ceil(PAGE_SIZE) as usize;
+            let count = last - first;
+            mapping.set_dirty(first, count, true);
+            if canonical {
+                mapping.cpu_epochs.written_range(first, count);
+            } else {
+                mapping.cpu_written_range(first, count);
             }
         }
     }

@@ -25,9 +25,7 @@ impl super::HostMap {
         self.harvest(index, addr, len)?;
         // MADV_DONTNEED can discard bytes even if the following mprotect
         // fails. Invalidate observations before that first destructive call.
-        for page in start..start + count {
-            self.maps[index].cpu_written(page);
-        }
+        self.maps[index].cpu_written_range(start, count);
         let ptr = addr as *mut c_void;
         let bytes = len as usize;
         if let Some(backing) = &self.maps[index].shared {
@@ -42,11 +40,7 @@ impl super::HostMap {
         }
         let mapping = &mut self.maps[index];
         mapping.state.set(start, count, ST_RESERVED);
-        if mapping.watch {
-            for page in start..start + count {
-                mapping.dirty[page / 64] &= !(1u64 << (page % 64));
-            }
-        }
+        mapping.set_dirty(start, count, false);
         Ok(())
     }
 
