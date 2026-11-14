@@ -1,5 +1,5 @@
 //! Mapping lifetime for device imports and unlocked CPU operations.
-use super::{Fail, HostMap, ST_RW};
+use super::{Fail, HostMap};
 
 impl HostMap {
     /// CPU operation lifetime, independent of canonical GPU import views.
@@ -19,11 +19,7 @@ impl HostMap {
 
     pub(crate) fn pin(&mut self, addr: u64, len: u64) -> Result<u64, Fail> {
         let (index, first, count) = self.find_span(addr, len)?;
-        if len == 0
-            || self.maps[index].state[first..first + count]
-                .iter()
-                .any(|&state| state != ST_RW)
-        {
+        if len == 0 || !self.maps[index].state.allow(first, count, true) {
             return Err(Fail { addr, size: len });
         }
         self.insert_pin(addr, len)

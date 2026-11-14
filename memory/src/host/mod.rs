@@ -16,6 +16,7 @@ mod cpu_watch;
 mod guard;
 mod guard_linux;
 mod native_watch;
+mod page_states;
 mod pinned;
 mod protect;
 mod shared;
@@ -111,7 +112,7 @@ struct Mapping {
     addr: u64,
     len: u64,
     watch: bool,
-    state: Vec<u8>,
+    state: page_states::PageStates,
     dirty: Vec<u64>,
     native: bool,
     watch_failed: bool,
@@ -232,7 +233,7 @@ impl HostMap {
             addr,
             len,
             watch,
-            state: vec![ST_RESERVED; pages],
+            state: page_states::PageStates::new(pages, ST_RESERVED),
             dirty: vec![0; dirty_words],
             native,
             watch_failed: false,
