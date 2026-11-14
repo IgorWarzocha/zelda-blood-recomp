@@ -182,8 +182,22 @@ impl Gen {
             !immediate && word.bits(63, 1) != 0,
             word.bits(75, 1) != 0,
         ];
-        let ty = self.native.as_ref().unwrap().uint64;
-        let mut sum = self.native_u64(0);
+        // A discarded carry cannot affect the low word. Keep this common
+        // address/index operation in the host's native 32-bit arithmetic.
+        let carry_live = word.bits(81, 3) < 7 || word.bits(84, 3) < 7;
+        let ty = if carry_live {
+            self.native.as_ref().unwrap().uint64
+        } else {
+            self.uint_ty
+        };
+        let widen = |this: &mut Self, value| {
+            if carry_live {
+                this.native_widen(value)
+            } else {
+                value
+            }
+        };
+        let mut sum = None;
         let mut correction = 0;
         for (source, negate) in sources.into_iter().zip(negations) {
             let source = if negate {
@@ -192,30 +206,45 @@ impl Gen {
             } else {
                 source
             };
-            let source = self.native_widen(source);
-            sum = self.module.with_id(128, ty, &[sum, source]);
+            let source = widen(self, source);
+            sum = Some(match sum {
+                Some(sum) => self.module.with_id(128, ty, &[sum, source]),
+                None => source,
+            });
         }
+        let mut sum = sum.ok_or(Error::Code)?;
         if extended {
             for bit in [87, 77] {
                 let predicate = self.native_predicate_field(word, bit, uniform);
                 let carry =
                     self.module
                         .with_id(169, self.uint_ty, &[predicate, self.one, self.zero]);
-                let carry = self.native_widen(carry);
+                let carry = widen(self, carry);
                 sum = self.module.with_id(128, ty, &[sum, carry]);
             }
-        } else {
-            let correction = self.native_u64(u64::from(correction));
+        } else if correction != 0 {
+            let correction = self.uconst(correction);
+            let correction = widen(self, correction);
             sum = self.module.with_id(128, ty, &[sum, correction]);
         }
-        let value = self.module.with_id(113, self.uint_ty, &[sum]);
-        let shift = self.native_u64(32);
-        let carry = self.module.with_id(194, ty, &[sum, shift]);
-        // Compute both outputs before writing either (an input can alias one).
-        let one = self.native_u64(1);
-        let two = self.native_u64(2);
-        let first = self.module.with_id(174, self.bool_ty, &[carry, one]);
-        let second = self.module.with_id(174, self.bool_ty, &[carry, two]);
+        let value = if carry_live {
+            self.module.with_id(113, self.uint_ty, &[sum])
+        } else {
+            sum
+        };
+        // Snapshot all source predicates before writing either output.
+        let carries = if carry_live {
+            let shift = self.native_u64(32);
+            let carry = self.module.with_id(194, ty, &[sum, shift]);
+            let one = self.native_u64(1);
+            let two = self.native_u64(2);
+            [
+                self.module.with_id(174, self.bool_ty, &[carry, one]),
+                self.module.with_id(174, self.bool_ty, &[carry, two]),
+            ]
+        } else {
+            [self.false_id; 2]
+        };
         self.write(
             if uniform {
                 Dest::Ur(word.bits(16, 6) as u8)
@@ -225,7 +254,7 @@ impl Gen {
             value,
             Guard::always(),
         );
-        for (bit, value) in [(81, first), (84, second)] {
+        for (bit, value) in [81, 84].into_iter().zip(carries) {
             let target = word.bits(bit, 3) as usize;
             if target < 7 {
                 let pointer = if uniform {
@@ -245,18 +274,7 @@ impl Gen {
             return Err(self.native_mode(word));
         }
         let [a, b, c] = self.native_integer_sources(word, uniform)?;
-        let lut = word.bits(72, 8);
-        let ones = self.uconst(u32::MAX);
-        let mut value = self.zero;
-        for entry in 0..8 {
-            if lut & (1 << entry) == 0 {
-                continue;
-            }
-            let mut term = self.mask(ones, a, entry & 4 != 0);
-            term = self.mask(term, b, entry & 2 != 0);
-            term = self.mask(term, c, entry & 1 != 0);
-            value = self.module.with_id(197, self.uint_ty, &[value, term]);
-        }
+        let value = self.logic3([a, b, c], word.bits(72, 8) as u8, false);
         self.write(
             if uniform {
                 Dest::Ur(word.bits(16, 6) as u8)
@@ -281,30 +299,18 @@ impl Gen {
 
     pub(super) fn native_plop3(&mut self, word: Word) -> Result<(), Error> {
         let uniform = word.opcode() == 0x89c;
-        let mut index = self.zero;
-        for (bit, shift) in [(87, 2), (77, 1), (68, 0)] {
-            let flag = self.native_predicate_field(
-                word,
-                bit,
-                uniform || (bit == 68 && word.bits(67, 1) != 0),
-            );
-            let value = self
-                .module
-                .with_id(169, self.uint_ty, &[flag, self.one, self.zero]);
-            let shift = self.uconst(shift);
-            let value = self.module.with_id(196, self.uint_ty, &[value, shift]);
-            index = self.module.with_id(197, self.uint_ty, &[index, value]);
-        }
+        // Both outputs read the same original predicate tuple even when a
+        // destination aliases an input of the other output.
+        let inputs = [87, 77, 68].map(|bit| {
+            self.native_predicate_field(word, bit, uniform || (bit == 68 && word.bits(67, 1) != 0))
+        });
         let first = word.bits(64, 3) | (word.bits(72, 5) << 3);
         for (target_bit, table) in [(81, first), (84, word.bits(16, 8))] {
             let target = word.bits(target_bit, 3) as usize;
             if target == 7 {
                 continue;
             }
-            let table = self.uconst(table);
-            let value = self.module.with_id(194, self.uint_ty, &[table, index]);
-            let value = self.module.with_id(199, self.uint_ty, &[value, self.one]);
-            let value = self.module.with_id(171, self.bool_ty, &[value, self.zero]);
+            let value = self.logic3(inputs, table as u8, true);
             let pointer = if uniform {
                 self.upreds[target]
             } else {

@@ -1,5 +1,6 @@
 //! Scalar arithmetic, comparisons and bitwise arithmetic lowering.
 use super::*;
+mod logic;
 
 pub(super) fn scale_bits(scale: u32) -> u32 {
     match scale {
@@ -255,28 +256,7 @@ impl Gen {
         let a = self.operand(a, false)?;
         let b = self.operand(b, false)?;
         let c = self.operand(c, false)?;
-        let ones = self.uconst(u32::MAX);
-        let mut acc = self.zero;
-        for bit in 0..8 {
-            if lut & (1 << bit) == 0 {
-                continue;
-            }
-            let mut term = ones;
-            term = self.mask(term, a, bit & 4 != 0);
-            term = self.mask(term, b, bit & 2 != 0);
-            term = self.mask(term, c, bit & 1 != 0);
-            acc = self.module.with_id(197, self.uint_ty, &[acc, term]);
-        }
-        Ok(acc)
-    }
-
-    pub(super) fn mask(&mut self, term: u32, value: u32, positive: bool) -> u32 {
-        let value = if positive {
-            value
-        } else {
-            self.module.with_id(200, self.uint_ty, &[value])
-        };
-        self.module.with_id(199, self.uint_ty, &[term, value])
+        Ok(self.logic3([a, b, c], lut, false))
     }
 
     pub(super) fn imnmx(

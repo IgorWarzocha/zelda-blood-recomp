@@ -58,7 +58,7 @@ pub(in crate::emit) fn plan(instructions: &[Inst]) -> Option<(Vec<Node>, bool)> 
     let mut loops = BTreeMap::new();
     for (&latch, next) in &edges {
         for &header in next.iter().filter(|&&target| target <= latch) {
-            if !matches!(instructions[latch], Inst::Branch { guard, .. } if guard.is_always())
+            if !matches!(instructions[latch], Inst::Branch { .. })
                 || loops.insert(header, Loop { header, latch }).is_some()
             {
                 return None;
