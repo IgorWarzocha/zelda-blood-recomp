@@ -20,10 +20,28 @@ def pixels(path):
         count = image.width * image.height
         black = sum(high[:4]) / count
         white = sum(low[240:]) / count
+        # Zelda's loading triangle is outside the scene crop, below the HUD.
+        corner = source.convert("RGB").crop((width * 9 // 10, height * 9 // 10,
+                                              width, height))
+        red, green, blue = corner.split()
+        bright = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        marker = bright.point(lambda value: 255 if value >= 32 else 0)
+        box = marker.getbbox()
+        loading_indicator = False
+        if black >= 0.9995 and box is not None:
+            left, top, right, bottom = box
+            marker_width, marker_height = right - left, bottom - top
+            fill = marker.histogram()[255] / (marker_width * marker_height)
+            loading_indicator = (left > corner.width // 3 and top > 0 and
+                                 right < corner.width and bottom < corner.height and
+                                 8 <= marker_width < corner.width // 2 and
+                                 8 <= marker_height < corner.height // 2 and
+                                 0.2 <= fill <= 0.7)
         return dict(classification="black" if black >= 0.9995 else
                     "white" if white >= 0.995 else "nonblank",
                     black_fraction=black, white_fraction=white,
-                    maximum_rgb=maximum.getextrema()[1], pixels=count)
+                    maximum_rgb=maximum.getextrema()[1], pixels=count,
+                    loading_indicator=loading_indicator)
 
 
 class VisualGate:
@@ -220,6 +238,11 @@ class VisualGate:
             # Bound both a stuck compiler and a chain of new compile requests.
             compile_budget = 180.0
             transition_budget = 240.0
+            if evidence["loading_indicator"]:
+                blank_budget = transition_budget
+                self.checkpoint("unverified-loading-indicator", elapsed,
+                                image=path.name, transition_budget_seconds=transition_budget,
+                                meaning="visible loading indicator; scene and gameplay unverified")
             compile_starts = [*self.required_compiles.values(),
                               *(job["started"] for job in self.artifact_compiles.values()),
                               *(job["started"] for job in self.remote_compiles.values())]
