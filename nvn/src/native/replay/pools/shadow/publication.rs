@@ -1,4 +1,4 @@
-//! Touched CPU pages are staged before the body; only submitted writers block inputs.
+//! Touched CPU pages seed this body without overwriting earlier sealed producers.
 use super::{BackingLease, Baseline, Error, Shadow, State, union};
 use std::ops::Range;
 
@@ -44,7 +44,7 @@ impl Shadow {
         let mut owned: Vec<_> = state
             .writers
             .iter()
-            .filter(|w| w.submitted)
+            .filter(|w| w.sealed || w.submitted)
             .map(|w| w.range.clone())
             .collect();
         union(&mut owned);
@@ -238,7 +238,7 @@ fn copy_changed(
     let part = range.start - base..range.end - base;
     let bytes = &current[part.clone()];
     if bytes != &baseline.canonical[part.clone()] {
-        // Unowned bytes may be copied together; bytes belonging to submitted
+        // Unowned bytes may be copied together; bytes belonging to sealed
         // producers were subtracted before this, including partial words.
         append_upload(uploads, range.start as u64, bytes);
         baseline.canonical[part.clone()].copy_from_slice(bytes);
@@ -272,7 +272,7 @@ fn report_owned_pages(bytes: usize) {
     let calls = CALLS.fetch_add(1, Relaxed) + 1;
     if calls.is_power_of_two() {
         eprintln!(
-            "nvn: GPU-owned buffer prologues={calls} cpu_observation_bytes_avoided={}; fully covered submitted pages keep original CPU conflict proofs, no CPU input consumed",
+            "nvn: GPU-owned buffer prologues={calls} cpu_observation_bytes_avoided={}; fully covered sealed/accepted pages keep original CPU conflict proofs, no CPU input consumed",
             BYTES.load(Relaxed),
         );
     }
@@ -305,6 +305,18 @@ impl vk::BufferPublication for Shadow {
             ));
         }
         Ok(uploads)
+    }
+    fn sealed(&self, last: vk::Recorded) -> Result<(), vk::Error> {
+        let mut state = self.state.lock().map_err(|_| vk::Error::Device)?;
+        if state.faulted {
+            return Err(vk::Error::Device);
+        }
+        for writer in &mut state.writers {
+            if last.covers(writer.recorded) {
+                writer.sealed = true;
+            }
+        }
+        Ok(())
     }
     fn submitted(&self, batch: vk::SubmittedBatch) -> Result<(), vk::Error> {
         let mut state = self.state.lock().map_err(|_| vk::Error::Device)?;

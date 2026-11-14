@@ -24,6 +24,7 @@ struct Writer {
     range: Range<usize>,
     recorded: vk::Recorded,
     epoch: ReplayEpoch,
+    sealed: bool,
     submitted: bool,
     publication: Option<u64>,
 }
@@ -187,6 +188,7 @@ impl Shadow {
             range,
             recorded,
             epoch,
+            sealed: false,
             submitted: false,
             publication: None,
         });

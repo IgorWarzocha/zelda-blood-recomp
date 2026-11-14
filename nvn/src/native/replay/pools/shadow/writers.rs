@@ -88,7 +88,7 @@ impl Shadow {
         if !covered {
             return Err(Error::Argument);
         }
-        // Keep each old producer's submitted flag: freezing a copy must not
+        // Keep each old producer's seal/submit phase: freezing a copy must not
         // turn already GPU-owned bytes into CPU-upload inputs in its prologue.
         let seeded_inputs = Self::take_seeded_inputs(&mut state, &range);
         state.publications.insert(
