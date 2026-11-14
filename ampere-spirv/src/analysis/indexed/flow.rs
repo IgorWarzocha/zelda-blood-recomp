@@ -2,7 +2,8 @@
 //! Joins retain possible producers from every incoming edge; resource expressions
 //! remain candidates, not proof of executed accesses or complete coverage.
 use super::*;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
+mod graph;
 mod values;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -70,47 +71,20 @@ pub(super) fn analyze(
     if instructions.is_empty() {
         return (0, Vec::new());
     }
-    let mut leaders = BTreeSet::from([0, instructions.len()]);
-    let indirect = instructions
-        .iter()
-        .any(|i| matches!(i, Inst::Indirect { .. }));
-    if indirect {
-        leaders.extend(0..instructions.len());
-    }
-    for (index, instruction) in instructions.iter().enumerate() {
-        match instruction {
-            Inst::Branch { target, .. } => {
-                leaders.insert(*target);
-                leaders.insert(index + 1);
-            }
-            Inst::Indirect { .. } | Inst::Exit { .. } | Inst::Kill { .. } => {
-                leaders.insert(index + 1);
-            }
-            _ => {}
-        }
-    }
-    let starts: Vec<_> = leaders.into_iter().collect();
+    let graph = graph::Graph::new(words, instructions);
+    let starts = &graph.starts;
     let count = starts.len() - 1;
-    let mut block_at = vec![0; instructions.len()];
-    for block in 0..count {
-        block_at[starts[block]..starts[block + 1]].fill(block);
-    }
-    let mut incoming = propagate(words, instructions, &starts, &block_at, indirect, &[]);
+    let mut incoming = propagate(words, instructions, &graph, &[]);
     let mut bounds = vec![None; count];
-    if !indirect {
-        for (index, instruction) in instructions.iter().enumerate() {
-            if let Inst::Branch { target, .. } = instruction
-                && *target <= index
-            {
-                let block = block_at[*target];
-                bounds[block] = Some(incoming[block].as_ref().unwrap().scalars.clone());
-            }
+    for (index, instruction) in instructions.iter().enumerate() {
+        if let Some(block) = graph.loop_header(index, instruction) {
+            bounds[block] = Some(incoming[block].as_ref().unwrap().scalars.clone());
         }
     }
     if bounds.iter().any(Option::is_some) {
         // Replay from source entries with the proved loop domains. First-pass
         // transient singleton counters must not poison later address phis.
-        incoming = propagate(words, instructions, &starts, &block_at, indirect, &bounds);
+        incoming = propagate(words, instructions, &graph, &bounds);
     }
     let mut unresolved = 0;
     let mut covered = Vec::new();
@@ -137,18 +111,17 @@ pub(super) fn analyze(
 fn propagate(
     words: &[Word],
     instructions: &[Inst],
-    starts: &[usize],
-    block_at: &[usize],
-    indirect: bool,
+    graph: &graph::Graph,
     bounds: &[Option<scalars::State>],
 ) -> Vec<Option<Box<State>>> {
+    let starts = &graph.starts;
     let count = starts.len() - 1;
     let mut incoming: Vec<Option<Box<State>>> = vec![None; count];
     let mut pending = VecDeque::new();
     let mut queued = vec![false; count];
     // An unmodelled indirect target may enter any instruction with unknown
     // producers, including a block also reached by an ordinary known edge.
-    if indirect {
+    if graph.unknown_indirect {
         for block in 0..count {
             incoming[block] = Some(Box::default());
             pending.push_back(block);
@@ -186,36 +159,7 @@ fn propagate(
                 &mut Vec::new(),
             );
             let end = starts[block + 1] - 1;
-            let mut successors = Vec::with_capacity(2);
-            match instructions[end] {
-                Inst::Branch { target, guard } => {
-                    successors.push((block_at[target], Some((guard, true))));
-                    if !guard.is_always() && block + 1 < count {
-                        successors.push((block + 1, Some((guard, false))));
-                    }
-                }
-                Inst::Exit { guard, condition } if !condition.is_always() => {
-                    if block + 1 < count {
-                        successors.push((
-                            block + 1,
-                            if guard.is_always() {
-                                Some((condition, false))
-                            } else {
-                                None
-                            },
-                        ));
-                    }
-                }
-                Inst::Exit { guard, .. } | Inst::Kill { guard } => {
-                    if !guard.is_always() && block + 1 < count {
-                        successors.push((block + 1, Some((guard, false))));
-                    }
-                }
-                // Unknown indirect targets cannot establish provenance there.
-                Inst::Indirect { guard, .. } if guard.is_always() => {}
-                _ if block + 1 < count => successors.push((block + 1, None)),
-                _ => {}
-            }
+            let successors = graph.successors(block, &instructions[end]);
             // Only a split needs two output states. Move the output into the
             // final edge without changing successor/merge order.
             let mut output = Some(state);
