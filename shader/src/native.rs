@@ -31,6 +31,7 @@ pub struct Source {
     task: Option<Arc<Source>>,
     task_identity: Option<u64>,
     identity: OnceLock<[u8; 32]>,
+    original_identity: OnceLock<Result<u64, Error>>,
     decoded: OnceLock<Result<ampere_spirv::DecodedSource, Error>>,
     info: OnceLock<Result<ProgramInfo, Error>>,
 }
@@ -60,6 +61,7 @@ impl Source {
             task,
             task_identity,
             identity: OnceLock::new(),
+            original_identity: OnceLock::new(),
             decoded: OnceLock::new(),
             info: OnceLock::new(),
         }
@@ -103,6 +105,29 @@ impl Source {
 
     pub fn analysis(&self) -> Result<Arc<Analysis>, Error> {
         Ok(self.decoded()?.analysis())
+    }
+
+    /// Cached NVN2 origin FNV64 over declared original control/code spans.
+    /// Unlike identity(), this excludes paired-task decoration and is not an
+    /// artifact/cache key. Missing or invalid original bytes remain an error.
+    pub fn original_identity(&self) -> Result<u64, Error> {
+        *self.original_identity.get_or_init(|| {
+            self.info()?;
+            let (control, code) = crate::ampere::source_parts(&self.control, &self.code).map_err(
+                |error| match error {
+                    crate::ampere::Error::Control => Error::Control,
+                    crate::ampere::Error::Code => Error::Code,
+                },
+            )?;
+            if control.len() > 0x10000 {
+                return Err(Error::Control);
+            }
+            let instructions = u32::from_le_bytes(control[0x38..0x3c].try_into().unwrap()) as usize;
+            if code.len() > 0x400000 || code.len().saturating_sub(instructions) > 0x10000 {
+                return Err(Error::Code);
+            }
+            crate::ampere::identity(control, code).map_err(|_| Error::Code)
+        })
     }
 
     /// Instruction-only proof for an exact normalised D2 TEX at base LOD zero.
