@@ -26,6 +26,7 @@ struct Snapshot {
     // A positive exact comparison may be shared by clones of this same
     // immutable snapshot. It never replaces native-range observation.
     validated: Vec<AtomicU64>,
+    validated_clock: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -56,15 +57,19 @@ impl PageEpochs {
         if clock > self.clock {
             return false;
         }
+        if clock == self.clock {
+            return true;
+        }
         let mut page = first;
         let mut left = count;
         while left != 0 {
             let offset = page % BLOCK_PAGES;
             let len = left.min(BLOCK_PAGES - offset);
             if self.blocks.get(&(page / BLOCK_PAGES)).is_some_and(|block| {
-                block.pages[offset..offset + len]
-                    .iter()
-                    .any(|&written| written > clock)
+                block.generation > clock
+                    && block.pages[offset..offset + len]
+                        .iter()
+                        .any(|&written| written > clock)
             }) {
                 return false;
             }
@@ -97,6 +102,7 @@ impl PageEpochs {
             first,
             pages,
             validated,
+            validated_clock: AtomicU64::new(self.clock),
         }))
     }
 
@@ -112,43 +118,47 @@ impl PageEpochs {
         else {
             return false;
         };
-        for (index, &old) in snapshot.pages[offset..end].iter().enumerate() {
-            let page = first + index;
-            let current = self
-                .blocks
-                .get(&(page / BLOCK_PAGES))
-                .map_or(0, |block| block.pages[page % BLOCK_PAGES]);
-            if current != old {
-                return false;
+        if snapshot.validated_clock.load(Ordering::Relaxed) == self.clock {
+            return true;
+        }
+        let mut page = first;
+        let mut copied = offset;
+        while copied != end {
+            let block_index = page / BLOCK_PAGES;
+            let block_offset = page % BLOCK_PAGES;
+            let len = (end - copied).min(BLOCK_PAGES - block_offset);
+            let block = self.blocks.get(&block_index);
+            let generation = block.map_or(0, |block| block.generation);
+            let validated = &snapshot.validated[block_index - snapshot.first / BLOCK_PAGES];
+            if validated.load(Ordering::Relaxed) != generation {
+                let Some(block) = block else { return false };
+                if block.pages[block_offset..block_offset + len]
+                    != snapshot.pages[copied..copied + len]
+                {
+                    return false;
+                }
+                let original_lo = snapshot.first.max(block_index * BLOCK_PAGES);
+                let original_hi =
+                    (snapshot.first + snapshot.pages.len()).min((block_index + 1) * BLOCK_PAGES);
+                // A clipped comparison cannot certify the rest of the
+                // original stamp's block. Share only complete positive proofs.
+                if page == original_lo && page + len == original_hi {
+                    validated.store(generation, Ordering::Relaxed);
+                }
             }
+            page += len;
+            copied += len;
+        }
+        if offset == 0 && end == snapshot.pages.len() {
+            snapshot
+                .validated_clock
+                .store(self.clock, Ordering::Relaxed);
         }
         true
     }
 
     /// The caller must validate the mapping and observe native writes first.
     pub(super) fn unchanged(&self, stamp: &Stamp) -> bool {
-        let snapshot = &stamp.0;
-        let mut page = snapshot.first;
-        let mut copied = 0;
-        for validated in &snapshot.validated {
-            let offset = page % BLOCK_PAGES;
-            let len = (snapshot.pages.len() - copied).min(BLOCK_PAGES - offset);
-            let block = self.blocks.get(&(page / BLOCK_PAGES));
-            let generation = block.map_or(0, |block| block.generation);
-            if validated.load(Ordering::Relaxed) != generation {
-                let Some(block) = block else { return false };
-                // Writes outside a partial stamp do not invalidate it. Never
-                // turn a changed block into a widened CPU overwrite claim.
-                if block.pages[offset..offset + len] != snapshot.pages[copied..copied + len] {
-                    return false;
-                }
-                // HostMap mutations are exclusive. The atomic only allows
-                // immutable stamp clones to share this positive check safely.
-                validated.store(generation, Ordering::Relaxed);
-            }
-            page += len;
-            copied += len;
-        }
-        copied == snapshot.pages.len()
+        self.unchanged_subset(stamp, stamp.0.first, stamp.0.pages.len())
     }
 }

@@ -1,6 +1,7 @@
 //! Permanent scoped synchronous-WP promotion and sparse pre-write retention.
 use super::{
     CpuGuard, HostMap, PAGE_SIZE,
+    cpu_io::READ_BATCH_LIMIT,
     cpu_watch::{GenerationMapping, ReadGeneration},
     native_watch,
 };
@@ -15,6 +16,32 @@ pub(super) struct Synchronous {
     ranges: Vec<(u64, u64)>,
     dirty: BTreeSet<u64>,
     generations: Vec<Weak<ReadGeneration>>,
+}
+
+struct PreservedPage<'a> {
+    page: u64,
+    source: u64,
+    bytes: Vec<u8>,
+    owners: Vec<&'a Arc<ReadGeneration>>,
+}
+
+fn preserve_batch(pages: &mut Vec<PreservedPage<'_>>) -> io::Result<()> {
+    {
+        let mut copies: Vec<_> = pages
+            .iter_mut()
+            .map(|page| (page.source, page.bytes.as_mut_slice()))
+            .collect();
+        HostMap::read_many(&mut copies)?;
+    }
+    // No partial read becomes retained history. Preserve original ownership
+    // and publish every saved page only after the complete copy succeeded.
+    for page in pages.drain(..) {
+        let bytes = Arc::new(page.bytes);
+        for owner in page.owners {
+            owner.save(page.page, bytes.clone())?;
+        }
+    }
+    Ok(())
 }
 
 impl Synchronous {
@@ -92,6 +119,7 @@ impl Synchronous {
         if generations.is_empty() {
             return Ok(());
         }
+        let mut copies = Vec::with_capacity(READ_BATCH_LIMIT);
         for (lo, hi, sync) in self.spans(addr & !(PAGE_SIZE - 1), round_end(end)?) {
             if !sync {
                 continue;
@@ -108,18 +136,19 @@ impl Synchronous {
                     }
                 }
                 if let Some(source) = source {
-                    let mut bytes = vec![0; PAGE_SIZE as usize];
-                    if !HostMap::read(source, &mut bytes) {
-                        return Err(io::Error::other("COW canonical pre-write read failed"));
-                    }
-                    let bytes = Arc::new(bytes);
-                    for generation in pending {
-                        generation.save(page, bytes.clone())?;
+                    copies.push(PreservedPage {
+                        page,
+                        source,
+                        bytes: vec![0; PAGE_SIZE as usize],
+                        owners: pending,
+                    });
+                    if copies.len() == READ_BATCH_LIMIT {
+                        preserve_batch(&mut copies)?;
                     }
                 }
             }
         }
-        Ok(())
+        preserve_batch(&mut copies)
     }
 
     pub(super) fn before_write(&mut self, fd: i32, addr: u64, size: u64) -> io::Result<()> {

@@ -2,7 +2,67 @@
 use super::{Fail, HostMap, IoVec, process_vm_readv, process_vm_writev};
 use std::{ffi::c_void, os::raw::c_int};
 
+// Below Linux IOV_MAX, with bounded temporary metadata and retained pages.
+pub(super) const READ_BATCH_LIMIT: usize = 64;
+
 impl HostMap {
+    /// Read caller-owned canonical sources without granting CPU admission.
+    /// The caller retains history ownership and COW protection for the batch.
+    pub(super) fn read_many(parts: &mut [(u64, &mut [u8])]) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        if parts.is_empty() {
+            return Ok(());
+        }
+        if parts.len() > READ_BATCH_LIMIT {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "canonical read batch size",
+            ));
+        }
+        let bytes = parts
+            .iter()
+            .try_fold(0usize, |total, (_, out)| {
+                total
+                    .checked_add(out.len())
+                    .filter(|&sum| sum <= isize::MAX as usize)
+            })
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "canonical read batch overflow"))?;
+        let local: Vec<_> = parts
+            .iter_mut()
+            .map(|(_, out)| IoVec {
+                iov_base: out.as_mut_ptr().cast(),
+                iov_len: out.len(),
+            })
+            .collect();
+        let remote: Vec<_> = parts
+            .iter()
+            .map(|(addr, out)| IoVec {
+                iov_base: *addr as *mut c_void,
+                iov_len: out.len(),
+            })
+            .collect();
+        let copied = unsafe {
+            process_vm_readv(
+                std::process::id() as c_int,
+                local.as_ptr(),
+                local.len() as _,
+                remote.as_ptr(),
+                remote.len() as _,
+                0,
+            )
+        };
+        if copied < 0 {
+            return Err(Error::last_os_error());
+        }
+        if copied as usize != bytes {
+            return Err(Error::new(
+                ErrorKind::UnexpectedEof,
+                format!("canonical read batch copied {copied} of {bytes} bytes"),
+            ));
+        }
+        Ok(())
+    }
+
     /// USER_MODE_ONLY turns an unresolved kernel access into a short copy,
     /// never a broker wait while the caller owns the address-space lock.
     /// Permission/ownership checks and dirty accounting belong to the caller.

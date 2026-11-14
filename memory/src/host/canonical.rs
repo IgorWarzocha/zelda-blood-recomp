@@ -49,8 +49,6 @@ impl HostMap {
         data: &[u8],
         ranges: &[std::ops::Range<usize>],
     ) -> Result<(), Fail> {
-        // Require one owned contiguous backing before any masked stores.
-        self.canonical_address(addr, data.len() as u64)?;
         self.write_ranges_impl(addr, data, ranges, true)
     }
 
