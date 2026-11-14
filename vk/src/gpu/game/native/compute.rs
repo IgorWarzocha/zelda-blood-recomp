@@ -191,11 +191,14 @@ impl GameRenderer {
             .as_ref()
             .map(|plan| self.native_heap_descriptors(id, plan, &declared, buffers, images))
             .transpose()?;
-        let (pool, set) = if heap.is_some() || declared.is_empty() {
-            (vk::DescriptorPool::null(), vk::DescriptorSet::null())
+        let lease = if heap.is_some() || declared.is_empty() {
+            None
         } else {
-            self.resource_descriptors(set_layout, &declared, buffers, images)?
+            Some(self.resource_descriptors(set_layout, &declared, buffers, images)?)
         };
+        let set = lease
+            .as_ref()
+            .map_or(vk::DescriptorSet::null(), |lease| lease.set);
         let result = (|| {
             accesses.extend(self.descriptor_accesses(&declared, buffers, images));
             let command = self.begin_graphics()?;
@@ -255,8 +258,8 @@ impl GameRenderer {
         if let Some(heap) = heap {
             self.defer_release(move |_| drop(heap));
         }
-        if pool != vk::DescriptorPool::null() {
-            self.defer_release(move |device| unsafe { device.destroy_descriptor_pool(pool, None) });
+        if let Some(lease) = lease {
+            self.retain_descriptor_set(lease);
         }
         result?;
         self.note_texel_bindings(images, &declared)?;

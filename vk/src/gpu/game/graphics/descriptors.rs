@@ -35,12 +35,12 @@ impl ResolvedDescriptors {
 
 impl GameRenderer {
     pub(in super::super) fn resource_descriptors(
-        &self,
+        &mut self,
         set_layout: vk::DescriptorSetLayout,
         declared: &[DescriptorBinding],
         bound_buffers: &[BufferBinding],
         bound_images: &[ImageBinding],
-    ) -> Result<(vk::DescriptorPool, vk::DescriptorSet), Error> {
+    ) -> Result<super::super::descriptor_arena::Lease, Error> {
         if self.is_faulted() {
             return Err(Error::Device);
         }

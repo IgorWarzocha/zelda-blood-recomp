@@ -2,10 +2,10 @@ use super::*;
 
 impl GameRenderer {
     pub(in super::super) fn allocate_descriptors(
-        &self,
+        &mut self,
         set_layout: vk::DescriptorSetLayout,
         resolved: ResolvedDescriptors,
-    ) -> Result<(vk::DescriptorPool, vk::DescriptorSet), Error> {
+    ) -> Result<super::super::super::descriptor_arena::Lease, Error> {
         let ResolvedDescriptors {
             buffers,
             images,
@@ -15,30 +15,9 @@ impl GameRenderer {
             sizes,
             ..
         } = resolved;
+        let lease = self.allocate_descriptor_set(set_layout, &sizes)?;
+        let set = lease.set;
         let device = &self.logical.device;
-        let pool = unsafe {
-            device.create_descriptor_pool(
-                &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(1)
-                    .pool_sizes(&sizes),
-                None,
-            )
-        }
-        .map_err(|_| Error::Memory)?;
-        let sets = match unsafe {
-            device.allocate_descriptor_sets(
-                &vk::DescriptorSetAllocateInfo::default()
-                    .descriptor_pool(pool)
-                    .set_layouts(&[set_layout]),
-            )
-        } {
-            Ok(sets) => sets,
-            Err(_) => {
-                unsafe { device.destroy_descriptor_pool(pool, None) };
-                return Err(Error::Memory);
-            }
-        };
-        let set = sets[0];
         let mut writes = Vec::new();
         let mut start = 0;
         while start < buffer_keys.len() {
@@ -81,6 +60,6 @@ impl GameRenderer {
             start = end;
         }
         unsafe { device.update_descriptor_sets(&writes, &[]) };
-        Ok((pool, set))
+        Ok(lease)
     }
 }

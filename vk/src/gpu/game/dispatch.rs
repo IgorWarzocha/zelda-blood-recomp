@@ -77,11 +77,12 @@ impl GameRenderer {
             return Err(Error::Unsupported);
         }
         let declarations = program.bindings.clone();
-        let (pool, set) =
+        let lease =
             self.resource_descriptors(program.set_layout, &declarations, buffers, images)?;
+        let set = lease.set;
         let accesses = self.descriptor_accesses(&declarations, buffers, images);
         let result = self.record_dispatch(program_id, groups, indirect, set, accesses);
-        self.defer_release(move |device| unsafe { device.destroy_descriptor_pool(pool, None) });
+        self.retain_descriptor_set(lease);
         result?;
         self.note_texel_bindings(images, &declarations)?;
         self.note_buffer_ranges(

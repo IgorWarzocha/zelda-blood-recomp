@@ -37,6 +37,11 @@ pub enum Error {
     DeviceReset { flags: u64 },
     /// Device memory could not be allocated.
     Memory,
+    /// Transient descriptor allocation failed with this original Vulkan result.
+    DescriptorAllocation {
+        operation: &'static str,
+        result: i32,
+    },
     /// A shader module could not be created.
     Shader,
     /// A pipeline could not be created.

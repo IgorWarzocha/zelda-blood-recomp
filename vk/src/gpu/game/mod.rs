@@ -23,6 +23,7 @@ pub use counter::{
     CounterClock, CounterCommand, CounterResult, RecordedCounters, SubmittedCounters,
 };
 mod dependencies;
+mod descriptor_arena;
 mod dispatch;
 mod native;
 pub use native::{

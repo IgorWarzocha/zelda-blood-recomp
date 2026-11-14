@@ -160,26 +160,14 @@ impl GameRenderer {
         let detiler = &self.graphics.detiler;
         let (pipeline, layout, descriptors) =
             (detiler.pipeline, detiler.layout, detiler.descriptors);
-        let pool = unsafe {
-            device.create_descriptor_pool(
-                &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(1)
-                    .pool_sizes(&[vk::DescriptorPoolSize::default()
-                        .ty(vk::DescriptorType::STORAGE_BUFFER)
-                        .descriptor_count(2)]),
-                None,
-            )
-        }
-        .map_err(|_| Error::Memory)?;
+        let lease = self.allocate_descriptor_set(
+            descriptors,
+            &[vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_count(2)],
+        )?;
         let result = (|| {
-            let set = unsafe {
-                device.allocate_descriptor_sets(
-                    &vk::DescriptorSetAllocateInfo::default()
-                        .descriptor_pool(pool)
-                        .set_layouts(&[descriptors]),
-                )
-            }
-            .map_err(|_| Error::Memory)?[0];
+            let set = lease.set;
             let infos = [
                 vk::DescriptorBufferInfo::default()
                     .buffer(handles[0])
@@ -271,9 +259,7 @@ impl GameRenderer {
             }
             self.finish_graphics()
         })();
-        self.defer_release(move |device| unsafe {
-            device.destroy_descriptor_pool(pool, None);
-        });
+        self.retain_descriptor_set(lease);
         result
     }
 }
