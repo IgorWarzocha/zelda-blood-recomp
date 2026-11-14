@@ -1,0 +1,1 @@
+- `local_proof_misses.missing` counts image wrappers without a retained proof, not invalidated sources or redundant canonical reads. Use `shared_misses` and `metadata_evictions` to distinguish absent shared entries, changed proofs and reclaimed payloads before changing capture or upload admission.

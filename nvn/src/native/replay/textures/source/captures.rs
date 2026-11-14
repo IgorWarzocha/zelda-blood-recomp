@@ -1,10 +1,10 @@
 //! One immutable canonical capture per physical source, shared by TIC views.
 //! Weak metadata never pins payloads after canonical-shadow reclamation.
 use super::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 
-#[derive(Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 struct Key(u64, u64, u64, u64, Option<u64>);
 impl From<Span> for Key {
     fn from(s: Span) -> Self {
@@ -16,16 +16,22 @@ impl From<Span> for Key {
 struct Entry {
     proof: Proof,
     bytes: Weak<Vec<u8>>,
+    last_use: u64,
 }
 
 #[derive(Default)]
 pub(in crate::native::replay::textures) struct Captures {
     entries: HashMap<Key, Entry>,
+    oldest: BTreeMap<u64, Key>,
     uses: u64,
     reused: u64,
     reads: u64,
     read_bytes: u64,
     equal_refreshes: u64,
+    shared_absent: u64,
+    shared_changed: u64,
+    shared_expired: u64,
+    evictions: u64,
     proof_missing: u64,
     proof_mapping: u64,
     proof_gpu: u64,
@@ -40,6 +46,27 @@ pub(in crate::native::replay::textures) struct Snapshot {
 }
 
 impl Captures {
+    fn remember(&mut self, key: Key, proof: Proof, bytes: &Arc<Vec<u8>>) {
+        if let Some(previous) = self.entries.remove(&key) {
+            self.oldest.remove(&previous.last_use);
+        }
+        // Bound weak metadata without scanning every live entry or dropping
+        // the entire working set when all 4096 payloads remain resident.
+        if self.entries.len() >= 4096 {
+            let (_, victim) = self.oldest.pop_first().expect("capture recency index");
+            self.entries.remove(&victim);
+            self.evictions += 1;
+        }
+        self.oldest.insert(self.uses, key);
+        self.entries.insert(
+            key,
+            Entry {
+                proof,
+                bytes: Arc::downgrade(bytes),
+                last_use: self.uses,
+            },
+        );
+    }
     pub(super) fn proof_miss(&mut self, previous: Option<&Proof>, backing: Span, version: u64) {
         match previous {
             None => self.proof_missing += 1,
@@ -66,7 +93,7 @@ impl Captures {
         self.equal_refreshes += u64::from(equal);
         if self.uses.is_power_of_two() {
             eprintln!(
-                "nvn: immutable texture captures uses={} reused={} reads={} read_bytes={} equal_refreshes={} entries={} local_proof_misses=[missing:{},mapping:{},gpu:{},cpu:{}]; physical/CPU/GPU proofs retained, weak payload ownership, changed sources still uploaded",
+                "nvn: immutable texture captures uses={} reused={} reads={} read_bytes={} equal_refreshes={} entries={} local_proof_misses=[missing:{},mapping:{},gpu:{},cpu:{}] shared_misses=[absent:{},changed:{},expired:{}] metadata_evictions={}; physical/CPU/GPU proofs retained, weak payload ownership, changed sources still uploaded",
                 self.uses,
                 self.reused,
                 self.reads,
@@ -76,7 +103,11 @@ impl Captures {
                 self.proof_missing,
                 self.proof_mapping,
                 self.proof_gpu,
-                self.proof_cpu
+                self.proof_cpu,
+                self.shared_absent,
+                self.shared_changed,
+                self.shared_expired,
+                self.evictions
             );
         }
     }
@@ -104,17 +135,27 @@ impl Executor {
             runtime.texture_source_version(backing.serial, backing.offset, backing.size)?;
         let key = Key::from(*backing);
         let previous = self.texture_cache.captures.entries.get(&key).cloned();
-        if let Some(previous) = &previous
-            && previous
+        if let Some(previous) = &previous {
+            if previous
                 .proof
                 .unchanged(runtime, *backing, version, &mut self.source_observation)?
-            && let Some(bytes) = previous.bytes.upgrade()
-        {
-            self.texture_cache.captures.record(true, size, false);
-            return Ok(Snapshot {
-                proof: Some(previous.proof.clone()),
-                bytes,
-            });
+            {
+                if let Some(bytes) = previous.bytes.upgrade() {
+                    self.texture_cache
+                        .captures
+                        .remember(key, previous.proof.clone(), &bytes);
+                    self.texture_cache.captures.record(true, size, false);
+                    return Ok(Snapshot {
+                        proof: Some(previous.proof.clone()),
+                        bytes,
+                    });
+                }
+                self.texture_cache.captures.shared_expired += 1;
+            } else {
+                self.texture_cache.captures.shared_changed += 1;
+            }
+        } else {
+            self.texture_cache.captures.shared_absent += 1;
         }
         // Reuse may consult the period's first-touch observation. A NEW read
         // needs a fresh acquisition stamp: earlier CPU stores are input, not
@@ -160,22 +201,9 @@ impl Executor {
             (Arc::new(bytes), false)
         };
         if let Some(proof) = &proof {
-            let captures = &mut self.texture_cache.captures;
-            if captures.entries.len() >= 4096 {
-                captures
-                    .entries
-                    .retain(|_, entry| entry.bytes.strong_count() != 0);
-            }
-            if captures.entries.len() >= 4096 {
-                captures.entries.clear();
-            }
-            captures.entries.insert(
-                key,
-                Entry {
-                    proof: proof.clone(),
-                    bytes: Arc::downgrade(&bytes),
-                },
-            );
+            self.texture_cache
+                .captures
+                .remember(key, proof.clone(), &bytes);
         }
         self.texture_cache.captures.record(false, size, equal);
         Ok(Snapshot { proof, bytes })
