@@ -18,8 +18,20 @@ forest gameplay has been established. Black loading frames and presentation
 counters are not gameplay acceptance.
 
 The latest combined run selected FSR Quality and reached forest loading, but
-scene admission rejected a texture swizzle. No FSR reconstruction was recorded.
+exited on a depth texture view with an unresolved zero mip count. The preceding
+run rejected a texture swizzle. No FSR reconstruction was recorded in either.
 Enabling the device features and selecting a preset do not establish working FSR.
+
+The latest eight-frame intro trace contains 23.74 to 45.59 ms present intervals
+and 11 to 15 ms CPU replay envelopes. Queue gaps include periods before a replay
+job or packet is ready; GPU queue envelopes are not measurements of GPU busy
+time. The 505 GPU-operation samples over 60 seconds are sparse, not per-frame
+operation totals. Neither low utilisation nor their summed duration identifies
+the whole frame bottleneck.
+
+Subsequent commits resolve zero-count views to remaining subresources and copy
+changed 256-byte upload sectors instead of whole 4 KiB pages. Their game
+correctness and performance benefit await a combined run.
 
 The desktop has a Ryzen 7 5800X3D with 16 logical CPUs and about 32 GiB RAM.
 Runs use an aggregate allowance of 12 logical CPU equivalents, not a single-core
@@ -30,6 +42,7 @@ Low aggregate CPU and GPU utilisation does not identify the frame-critical wait.
 
 | Run ID | Runtime revision | Result |
 | --- | --- | --- |
+| `20261114T223446.973550Z-load` | `88bbaee46a61ebaf3c5ec01e5b0e62d2f8909a6f` | Release build passed in 39.58 seconds. Warm preparation finished at 3.28 seconds; first guest present at 12.70 seconds. Inspected load menu at about 19 FPS; additional confirmation reached forest loading. Process exited with code 1 on a zero-mip depth view. No FSR reconstruction or gameplay; no OOM events. |
 | `20261114T221438.901273Z-load` | `61ac152b60ca7bc4cc5241ad8c3cb4577809e6dc` | Correct title rendering at 41.5 FPS with FSR Quality selected. Forest loading began, but no gameplay or FSR reconstruction appeared. Deliberate budget `SIGINT` at 380 seconds while required shader work was still progressing. |
 | `20261114T205159.675995Z-load` | `7035c6b538a45de747e057bde181b7dbbdbdd30f` | Correct 1920x1080 title rendering at about 40 to 42 FPS, with manual fullscreen confirmation. Deliberate budget `SIGINT` at 78 seconds. No forest attempt or FSR. |
 | `20261114T204421.939065Z-load` | `ddcd336147275b29667b78ed967be08d4fcb5919` | Guest output changed to 1920x1080, but sustained black output triggered stack capture at 27 seconds. Most WSI acquisitions were unavailable. Foreground state during the failure was not recorded. |
