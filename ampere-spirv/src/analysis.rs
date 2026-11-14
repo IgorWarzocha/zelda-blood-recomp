@@ -9,7 +9,10 @@ use crate::{
 };
 
 pub fn analyze(control: &[u8], code: &[u8]) -> Result<Analysis, Error> {
-    Ok(crate::source::prepare(control, code)?.analysis.clone())
+    Ok(crate::source::prepare(control, code)?
+        .analysis
+        .as_ref()
+        .clone())
 }
 
 pub(crate) fn analyze_program(guest: &program::Guest, instructions: &[Inst]) -> Analysis {
