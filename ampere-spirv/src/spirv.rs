@@ -11,6 +11,7 @@ pub(crate) struct Module {
     types: Vec<u32>,
     code: Vec<u32>,
     type_ids: HashMap<(u32, Vec<u32>), u32>,
+    constant_ids: HashMap<(u32, u64, bool), u32>,
     specialization_ids: HashMap<u32, (u32, u32, u32)>,
     decoration_ids: HashSet<Vec<u32>>,
 }
@@ -27,6 +28,7 @@ impl Module {
             types: Vec::new(),
             code: Vec::new(),
             type_ids: HashMap::new(),
+            constant_ids: HashMap::new(),
             specialization_ids: HashMap::new(),
             decoration_ids: HashSet::new(),
         }
@@ -158,18 +160,22 @@ impl Module {
     }
 
     pub(crate) fn constant(&mut self, ty: u32, bits: u32) -> u32 {
-        let id = self.id();
-        put(&mut self.types, 43, &[ty, id, bits]);
-        id
+        self.scalar_constant(ty, u64::from(bits), false)
     }
 
     pub(crate) fn constant64(&mut self, ty: u32, bits: u64) -> u32 {
+        self.scalar_constant(ty, bits, true)
+    }
+
+    fn scalar_constant(&mut self, ty: u32, bits: u64, wide: bool) -> u32 {
+        let key = (ty, bits, wide);
+        if let Some(&id) = self.constant_ids.get(&key) {
+            return id;
+        }
         let id = self.id();
-        put(
-            &mut self.types,
-            43,
-            &[ty, id, bits as u32, (bits >> 32) as u32],
-        );
+        let operands = [ty, id, bits as u32, (bits >> 32) as u32];
+        put(&mut self.types, 43, &operands[..if wide { 4 } else { 3 }]);
+        self.constant_ids.insert(key, id);
         id
     }
 
