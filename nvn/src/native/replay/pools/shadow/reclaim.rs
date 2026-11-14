@@ -28,6 +28,7 @@ impl Shadow {
             )
             .chain(state.seeded_inputs.iter().map(|seed| seed.range.clone()))
             .chain(state.gpu_inputs.iter().cloned())
+            .chain(state.queued_inputs.ranges().iter().cloned())
             .chain(state.touched.iter().cloned())
             .collect();
         union(&mut protected);

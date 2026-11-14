@@ -10,6 +10,7 @@ mod shadow;
 mod storage;
 mod visibility;
 mod writeback;
+pub(super) use shadow::InputScope;
 use shadow::Shadow;
 pub(in crate::native) use writeback::{BufferWriteback, RecordedBufferWriteback};
 

@@ -5,6 +5,7 @@ mod completed;
 mod inheritance;
 mod inputs;
 mod publication;
+mod queued;
 mod reclaim;
 mod seed_batch;
 mod transfer;
@@ -15,6 +16,7 @@ use crate::native::{
     virtual_pool::{BackingLease, Span},
 };
 use baseline::GpuBaseline;
+pub(in crate::native::replay) use queued::InputScope;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
@@ -64,6 +66,7 @@ struct State {
     touched: Vec<Range<usize>>,
     seeded_inputs: Vec<Seed>,
     gpu_inputs: Vec<Range<usize>>,
+    queued_inputs: queued::Protection,
     prepared_uploads: Vec<(vk::Recorded, u64, u64)>,
     input_generation: u64,
     write_generation: u64,
@@ -144,6 +147,7 @@ impl Shadow {
                 touched: Vec::new(),
                 seeded_inputs: Vec::new(),
                 gpu_inputs: Vec::new(),
+                queued_inputs: Default::default(),
                 prepared_uploads: Vec::new(),
                 input_generation: 0,
                 write_generation: 0,

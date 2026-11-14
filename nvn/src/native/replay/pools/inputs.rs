@@ -2,6 +2,21 @@
 use super::*;
 
 impl Executor {
+    pub(in crate::native::replay) fn finish_queued_input_operation(&mut self) -> bool {
+        if self
+            .queued_input_scope
+            .as_ref()
+            .is_some_and(InputScope::crossed_prefix)
+        {
+            // The consumer is now recorded, but its prologue must still preserve
+            // copies in earlier prefixes. Seal this tail before another command.
+            true
+        } else {
+            self.queued_input_scope = None;
+            false
+        }
+    }
+
     pub(in crate::native::replay) fn range_with_queued_inputs(
         &mut self,
         runtime: &Runtime,
@@ -78,7 +93,8 @@ impl Executor {
                     self.native_pointer_reads
                         .invalidate_inputs(self.command_cursor, span, bytes);
             }
-            shadow.seed_inputs(seeds)?;
+            let scope = self.queued_input_scope.get_or_insert_with(Default::default);
+            shadow.seed_inputs(seeds, scope)?;
             if restart {
                 // An earlier prepared stage may already contain roots derived
                 // from this scalar. Seal the real copies and restart the WHOLE

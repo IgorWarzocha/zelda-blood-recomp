@@ -264,7 +264,10 @@ impl Executor {
                 if release {
                     self.release_epoch = Some(runtime.active_replay_epoch()?);
                 }
-                if release || self.recording_slice_reached(pending.cursor - first) {
+                if self.finish_queued_input_operation()
+                    || release
+                    || self.recording_slice_reached(pending.cursor - first)
+                {
                     return Ok(ReplayProgress::Yielded);
                 }
             }

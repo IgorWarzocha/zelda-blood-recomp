@@ -55,6 +55,7 @@ impl Shadow {
     pub(in crate::native::replay) fn seed_inputs(
         &self,
         inputs: Vec<(u64, CapturedInputPart)>,
+        scope: &InputScope,
     ) -> Result<(), Error> {
         let mut prepared = Vec::with_capacity(inputs.len());
         for (offset, part) in inputs {
@@ -81,6 +82,7 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
+        state.queued_inputs.protect(scope, &cuts)?;
         let mut retained = Vec::new();
         for old in std::mem::take(&mut state.seeded_inputs) {
             if matches!(old.authority, SeedAuthority::ImageProducer(_)) {

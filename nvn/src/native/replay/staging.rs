@@ -171,6 +171,9 @@ impl Runtime {
             }
             self.register_canonical_publications(epoch, &spans, &images)?;
             let staged = renderer.detach_recording(continue_allowed)?;
+            // Unlike an inline physical flush, this ends the preparation loan.
+            // Its tail prologue is frozen; a retry must seed its inputs afresh.
+            renderer.queued_input_scope = None;
             staged
                 .faults
                 .lock()

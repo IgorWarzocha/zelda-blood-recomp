@@ -64,6 +64,7 @@ impl Shadow {
         // stores, including ABA. Queued CPU copies retain their own seeds.
         let mut blocked = owned;
         blocked.extend(std::mem::take(&mut state.gpu_inputs));
+        state.queued_inputs.block_prologue(&mut blocked);
         union(&mut blocked);
         timing.advance("CPU-page-observation");
         let mut observation = ::memory::CpuWriteObservation::default();
@@ -156,6 +157,19 @@ impl Shadow {
                     }
                     lo = (page + baseline.canonical.len()).min(range.end);
                 }
+            }
+        }
+        // Protected queued bytes did not consume this observation's CPU value.
+        // Do not acknowledge it for a later command after protection expires.
+        // Writer ownership proofs above remain frozen independently.
+        let State {
+            pages,
+            queued_inputs,
+            ..
+        } = state;
+        for range in queued_inputs.ranges() {
+            for (_, baseline) in pages.range_mut(self.page_start(range.start)..range.end) {
+                baseline.proof = None;
             }
         }
         Ok(uploads)

@@ -266,6 +266,7 @@ impl Executor {
             recording_budget_yield: false,
             image_consumers: Default::default(),
             command_cursor: None,
+            queued_input_scope: None,
             preparing_image_consumer: false,
             workload: workload::Workload::from_env()?,
         };

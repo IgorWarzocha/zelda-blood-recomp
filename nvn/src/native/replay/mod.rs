@@ -123,6 +123,7 @@ pub(super) struct Executor {
     pending: HashMap<u64, progress::Pending>,
     image_consumers: image_consumer::Consumers,
     command_cursor: Option<image_consumer::CommandKey>,
+    queued_input_scope: Option<pools::InputScope>,
     preparing_image_consumer: bool,
     copy_strides: [u64; 2],
     counter_reports: std::collections::VecDeque<counter::Report>,
