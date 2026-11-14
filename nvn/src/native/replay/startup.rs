@@ -154,6 +154,7 @@ impl Executor {
             texture_residents: Default::default(),
             bridge_scratch: Default::default(),
             graphics: graphics::State::default(),
+            scene: Default::default(),
             images: images::Images::default(),
             window_origin_upper: false,
             depth_minus_w: true,

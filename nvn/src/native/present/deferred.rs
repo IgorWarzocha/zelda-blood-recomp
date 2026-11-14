@@ -46,11 +46,19 @@ impl Runtime {
             return Ok(Some(progress));
         }
         if self.frame_dump.is_some() {
+            self.renderer
+                .as_mut()
+                .ok_or(Error::Argument)?
+                .scene_present_source(queue)?;
             return Ok(None);
         }
         let mut renderer = self.renderer.take().ok_or(Error::Argument)?;
-        let source =
-            renderer.capture_present_source(self, present.texture, present.crop, present.extent);
+        let source = renderer
+            .capture_present_source(self, present.texture, present.crop, present.extent)
+            .and_then(|source| {
+                renderer.scene_present_source(queue)?;
+                Ok(source)
+            });
         self.renderer = Some(renderer);
         let (source, timing_valid) = source?;
         present.retained = Some(Retained {

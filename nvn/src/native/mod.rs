@@ -62,6 +62,7 @@ pub use replay::{
     CpuPreparationReport, CpuPreparationTarget, NativePreparationScope, native_preparation_worker,
     prepare_native_cpu, stream_native_cpu,
 };
+pub use vk::SceneSettings;
 pub mod astc;
 pub mod texture_layout;
 

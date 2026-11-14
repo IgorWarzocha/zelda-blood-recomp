@@ -27,6 +27,7 @@ mod provenance;
 mod queue_state;
 mod readonly_storage;
 mod retire;
+mod scene;
 mod staging;
 mod startup;
 mod storage;
@@ -100,6 +101,7 @@ pub(super) struct Executor {
     texture_residents: backing_index::BackingIndex,
     bridge_scratch: textures::resident::Scratch,
     graphics: graphics::State,
+    scene: scene::State,
     images: images::Images,
     window_origin_upper: bool,
     depth_minus_w: bool,

@@ -39,6 +39,10 @@ pub(super) struct Texture {
 }
 
 impl Texture {
+    pub(super) fn generation(&self) -> u64 {
+        self.image_generation
+    }
+
     fn next_image_generation(&mut self) -> Result<u64, Error> {
         self.gpu_source = None;
         self.image_generation = self

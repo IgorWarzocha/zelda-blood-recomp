@@ -284,6 +284,7 @@ impl Executor {
                 serial: owner,
                 overwritten: (unsnapshotted && !remaining.is_empty()).then_some(overwritten),
                 retire_native: !self.image_consumers.pinned(owner)
+                    && !self.scene.protects(owner)
                     && !self.operation_textures.residency_pinned(owner),
             });
         }

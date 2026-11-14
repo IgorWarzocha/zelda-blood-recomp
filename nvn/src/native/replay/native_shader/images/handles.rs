@@ -16,6 +16,22 @@ fn immediate(info: n::ProgramInfo, bank: u8, byte: u32) -> bool {
 }
 
 impl Executor {
+    pub(in crate::native::replay) fn known_native_image_handles(
+        &self,
+        runtime: &Runtime,
+        source: &n::Source,
+        analysis: &n::Analysis,
+    ) -> Result<Vec<Option<u32>>, Error> {
+        Ok(self
+            .native_image_handle_words(runtime, source, analysis)?
+            .into_iter()
+            .map(|word| match word {
+                Word::Known(handle) => Some(handle),
+                Word::Unavailable | Word::Opaque => None,
+            })
+            .collect())
+    }
+
     pub(super) fn native_image_handle_words(
         &self,
         runtime: &Runtime,

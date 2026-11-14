@@ -58,23 +58,28 @@ impl Executor {
     pub(super) fn finish_texture_command(&mut self, command: (u64, u64, usize)) {
         let released = self.operation_textures.continuations.finish(command);
         for serial in released {
-            self.texture_cache.inactive.unpin(serial);
+            if !self.scene.protects(serial) {
+                self.texture_cache.inactive.unpin(serial);
+            }
         }
     }
 
     pub(super) fn abort_texture_commands(&mut self) {
         let released = self.operation_textures.continuations.clear();
         for serial in released {
-            self.texture_cache.inactive.unpin(serial);
+            if !self.scene.protects(serial) {
+                self.texture_cache.inactive.unpin(serial);
+            }
         }
     }
 
     pub(super) fn transfer_texture_residency(&mut self, owner: u64, target: u64) {
+        self.scene.transfer(owner, target, &self.texture_owners);
         self.operation_textures
             .continuations
             .transfer(owner, target);
         self.texture_cache.inactive.unpin(owner);
-        if self.operation_textures.continuations.contains(target) {
+        if self.operation_textures.continuations.contains(target) || self.scene.protects(target) {
             self.texture_cache.inactive.pin(target);
         }
     }

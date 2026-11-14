@@ -86,6 +86,7 @@ impl Executor {
                 ticket,
                 checks,
                 evidence_required,
+                scene_receipt: None,
             });
         } else {
             // Explicit non-recording consumers keep their synchronous contract.

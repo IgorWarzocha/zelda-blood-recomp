@@ -45,12 +45,21 @@ impl RecordedFaults {
 
     fn bind(&mut self) -> Result<(), Error> {
         if !self.recorded.is_empty() {
-            let batch = self
-                .receipt
-                .as_ref()
-                .ok_or(Error::Argument)?
-                .submitted()
-                .map_err(Error::Renderer)?;
+            let batch = if self
+                .recorded
+                .iter()
+                .any(|fault| fault.needs_parent_receipt())
+            {
+                Some(
+                    self.receipt
+                        .as_ref()
+                        .ok_or(Error::Argument)?
+                        .submitted()
+                        .map_err(Error::Renderer)?,
+                )
+            } else {
+                None
+            };
             for fault in std::mem::take(&mut self.recorded) {
                 self.submitted.push(fault.bind(batch)?);
             }

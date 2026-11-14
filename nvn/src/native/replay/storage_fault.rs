@@ -7,6 +7,7 @@ mod ledger;
 mod native;
 mod recording;
 mod scalars;
+mod scene;
 mod validation;
 pub(super) use ledger::GraphicsLaunch;
 pub(in crate::native) use ledger::{Pending, PendingSources};
@@ -239,24 +240,35 @@ pub(in crate::native) struct Readback<T> {
     ticket: T,
     checks: Vec<Check>,
     evidence_required: bool,
+    scene_receipt: Option<vk::SealedBatch>,
 }
 pub(in crate::native) type Recorded = Readback<vk::RecordedBufferReadback>;
 pub(in crate::native) type Submitted = Readback<vk::BufferReadbackTicket>;
 
 impl Recorded {
-    pub(super) fn retained_bytes(&self) -> u64 {
-        self.checks
-            .iter()
-            .map(|check| {
-                check.fault_bytes()
-                    + check
-                        .capture
-                        .as_ref()
-                        .map_or(0, |inputs| inputs.bytes() * 2)
-            })
-            .sum()
+    pub(super) fn needs_parent_receipt(&self) -> bool {
+        self.scene_receipt.is_none()
     }
-    pub(super) fn bind(self, batch: vk::SubmittedBatch) -> Result<Submitted, Error> {
+
+    pub(super) fn retained_bytes(&self) -> u64 {
+        u64::from(self.scene_receipt.is_some()) * 4
+            + self
+                .checks
+                .iter()
+                .map(|check| {
+                    check.fault_bytes()
+                        + check
+                            .capture
+                            .as_ref()
+                            .map_or(0, |inputs| inputs.bytes() * 2)
+                })
+                .sum::<u64>()
+    }
+    pub(super) fn bind(self, batch: Option<vk::SubmittedBatch>) -> Result<Submitted, Error> {
+        let batch = match &self.scene_receipt {
+            Some(receipt) => receipt.submitted().map_err(Error::Renderer)?,
+            None => batch.ok_or(Error::Argument)?,
+        };
         let ticket = batch
             .bind_buffer_readback(self.ticket)
             .map_err(Error::Renderer)?;
@@ -271,6 +283,7 @@ impl Recorded {
             ticket,
             checks: self.checks,
             evidence_required: self.evidence_required,
+            scene_receipt: self.scene_receipt,
         })
     }
 }
@@ -292,7 +305,7 @@ impl Submitted {
     }
 
     pub(in crate::native) fn count(&self) -> u64 {
-        self.checks.len() as u64
+        self.checks.len() as u64 + u64::from(self.scene_receipt.is_some())
     }
     pub(in crate::native) fn submitted(&self) -> vk::Submitted {
         self.ticket.submitted()
@@ -310,6 +323,9 @@ impl Submitted {
         let result = self
             .ticket
             .with_ranges(completed, |ranges| {
+                if self.scene_receipt.is_some() {
+                    return scene::validate(ranges);
+                }
                 if ranges.len() != self.checks.iter().map(Check::range_count).sum::<usize>() {
                     return Err(Error::Argument);
                 }

@@ -54,6 +54,20 @@ impl Executor {
                 samples = Some(count);
             }
             let samples = samples.unwrap_or(1);
+            let fragment = if self.gpu.scene_enabled() {
+                sources
+                    .iter()
+                    .find(|bound| {
+                        bound
+                            .source
+                            .info()
+                            .is_ok_and(|info| info.stage == n::Stage::Fragment)
+                    })
+                    .map(|bound| bound.source.as_ref())
+            } else {
+                None
+            };
+            self.capture_scene_before_draw(runtime, state, fragment, &mut transients)?;
             let viewport = state.viewport.unwrap_or(crate::record::Viewport {
                 x: 0.,
                 y: 0.,
@@ -295,6 +309,13 @@ impl Executor {
             timing.advance("render-state");
             let scissor = self.device_scissor(state, targets.area)?;
             let shading_rate = self.graphics_shading_rate_selected(runtime, state, selected)?;
+            self.resolve_scene_for_draw(
+                runtime,
+                state,
+                fragment,
+                targets.area.extent,
+                &mut images,
+            )?;
             let packet = g::DrawPacket {
                 shading_rate,
                 pipeline,
@@ -389,6 +410,7 @@ impl Executor {
             self.textures_written(runtime, &targets.written)?;
             self.finish_visual_operation_capture(runtime)?;
             self.note_draw_recorded(mesh.is_some());
+            self.scene_draw_complete();
             Ok(())
         })();
         timing.advance("transient-retirement");
