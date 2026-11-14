@@ -12,9 +12,13 @@ use crate::fault::BootFault;
 pub(crate) use focus::bind_system;
 pub(crate) use vsync::{Vsync, event_id};
 
-pub(crate) fn install(profile: &Path, fsr_assets: &Path) -> Result<(), BootFault> {
+pub(crate) fn install(
+    settings: cfg::Settings,
+    profile: &Path,
+    fsr_assets: &Path,
+) -> Result<(), BootFault> {
     let _ = now_ns();
-    player::install(profile, fsr_assets).map_err(|error| BootFault::Media {
+    player::install(settings, profile, fsr_assets).map_err(|error| BootFault::Media {
         detail: error.to_string(),
     })
 }

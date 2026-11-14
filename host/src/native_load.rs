@@ -1,7 +1,6 @@
 //! Refuse compiled tables from a different module layout or ExeFS.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use compiled_guest::NativeGuest;
 use rt_module::LayoutEntry;
@@ -12,7 +11,7 @@ pub(crate) fn open(
     path: &Path,
     exefs: &Path,
     layout: &[LayoutEntry],
-) -> Result<Arc<NativeGuest>, Error> {
+) -> Result<NativeGuest, Error> {
     // SAFETY: this CLI input is trusted native code built by the compiled-guest
     // builder, not a sandboxed plugin. ABI validation follows dlopen.
     let guest = unsafe { NativeGuest::load(path) }.map_err(|error| fault(error.to_string()))?;
@@ -64,7 +63,7 @@ pub(crate) fn open(
             .map(|module| module.function_count)
             .sum::<u64>()
     );
-    Ok(Arc::new(guest))
+    Ok(guest)
 }
 
 fn fault(detail: impl Into<String>) -> Error {

@@ -47,6 +47,7 @@ mod presentation;
 mod query_svc;
 mod quiet_yield;
 mod report;
+mod resolution;
 mod schedule;
 #[allow(unsafe_code)]
 mod svc;
@@ -111,8 +112,10 @@ fn run(
     let modules = exefs::prepared(exefs)?;
     npdm::check(exefs)?;
     let layout = place::layout(&modules)?;
-    let native = native_load::open(native, exefs, &layout)?;
-    presentation::install(profile, fsr_assets).map_err(Error::Boot)?;
+    let mut native = native_load::open(native, exefs, &layout)?;
+    let settings = resolution::configure(&mut native, profile)?;
+    let native = Arc::new(native);
+    presentation::install(settings, profile, fsr_assets).map_err(Error::Boot)?;
     let audio = audio::host::Host::uninitialized().init().map_err(|error| {
         Error::Boot(fault::BootFault::Media {
             detail: error.to_string(),

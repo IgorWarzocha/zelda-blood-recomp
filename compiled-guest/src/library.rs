@@ -23,7 +23,7 @@ pub struct FileHash {
 /// One generated-code library. Shared tables are immutable; active execution
 /// state is C thread-local, not stored in this handle.
 pub struct NativeGuest {
-    handle: *mut c_void,
+    pub(crate) handle: *mut c_void,
     enter: abi::Enter,
     modules: Vec<Module>,
     hashes: Vec<FileHash>,

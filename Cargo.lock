@@ -361,6 +361,7 @@ name = "host"
 version = "0.0.0"
 dependencies = [
  "audio",
+ "cfg",
  "compiled-guest",
  "cpu",
  "fs",

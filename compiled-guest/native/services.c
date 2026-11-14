@@ -6,6 +6,33 @@
 volatile int g_fnprof;
 uint8_t rt_patch_on[RT_PATCH_COUNT > 0 ? RT_PATCH_COUNT : 1];
 
+typedef struct { const char *name, *env; uint32_t default_on; } CgPatchSet;
+typedef struct {
+    uint32_t version, count;
+    const CgPatchSet *sets;
+    uint64_t page;
+} CgPatchTable;
+#define PATCH_SET(i, name, env, on) {#name, env, on},
+static const CgPatchSet patch_sets[] = {
+#if RT_PATCH_COUNT
+    RT_PATCH_SETS(PATCH_SET)
+#else
+    {0, 0, 0}
+#endif
+};
+#undef PATCH_SET
+static const CgPatchTable patch_table = {1, RT_PATCH_COUNT, patch_sets, RT_PATCH_PAGE};
+
+CG_EXPORT const CgPatchTable *cg_patch_table(void) { return &patch_table; }
+
+// Called by the exclusive library owner before any guest worker enters.
+CG_EXPORT int cg_configure_patches(const uint8_t *flags, size_t count) {
+    if (count != RT_PATCH_COUNT || (count && !flags)) return 0;
+    for (size_t i = 0; i < count; ++i) if (flags[i] > 1) return 0;
+    for (size_t i = 0; i < count; ++i) rt_patch_on[i] = flags[i];
+    return 1;
+}
+
 void fnprof_hit(uint64_t address, uint64_t lr, uint64_t x0) {
     (void)address; (void)lr; (void)x0;
     cg_fault(cg_frame->call->cpu, "unexpected generated-code profiler entry");

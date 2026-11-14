@@ -10,6 +10,7 @@ description = "Native compiled guest host with Rust services and Vulkan renderin
 
 [dependencies]
 cpu = { path = "../cpu" }
+cfg = { path = "../cfg" }
 compiled-guest = { path = "../compiled-guest" }
 audio = { path = "../audio" }
 fs = { path = "../fs" }

@@ -161,6 +161,7 @@ def main():
         objects.append(obj)
     exports = work / 'exports.map'
     exports.write_text('{ global: cg_enter; cg_describe; cg_fiber_new; cg_fiber_finalize; '
+                       'cg_patch_table; cg_configure_patches; '
                        'cg_fiber_unref; cg_fiber_claim; cg_fiber_release; '
                        'cg_fiber_status; cg_fiber_current; local: *; };\n')
     response = work / 'link.rsp'
