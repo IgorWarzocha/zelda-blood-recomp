@@ -8,16 +8,23 @@ pub(super) fn float_bin(
     guard: Guard,
     mode: Error,
 ) -> Result<Inst, Error> {
-    // Scalar floating SAT is bit 77; bit 80 selects denormal/FTZ behaviour.
+    // SAT is bit 77. Bit 76 is FMUL.DNZ. Bit 80 is FTZ, which plain F32
+    // emission already leaves to the host flush. Bits 78-79 are rounding;
+    // DNZ is accepted only for round-nearest, the form Mesa lowers to fmulz.
     let scale = word.bits(84, 3);
+    let dnz = scaled && word.bits(76, 1) != 0;
     if scaled
-        && (word.bits(76, 1) != 0 || scale == 0 || word.bits(81, 3) != 0 || word.bits(87, 4) != 0)
+        && (scale == 0
+            || word.bits(81, 3) != 0
+            || word.bits(87, 4) != 0
+            || (dnz && word.bits(78, 2) != 0))
     {
         return Err(mode);
     }
     if !scaled && word.bits(81, 10) != 0 {
         return Err(mode);
     }
+    let op = if dnz { Alu::FMulDnz } else { op };
     let which_b = if matches!(word.bits(9, 3), 2 | 3 | 7) {
         2
     } else {
@@ -36,12 +43,15 @@ pub(super) fn float_bin(
 }
 
 pub(super) fn float_tri(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
-    if word.bits(76, 1) != 0 {
+    // Bit 76 is FFMA.DNZ. Rounding in bits 78-79 stays rejected: ffmaz is
+    // the round-nearest shape.
+    let dnz = word.bits(76, 1) != 0;
+    if dnz && word.bits(78, 2) != 0 {
         return Err(mode);
     }
     Ok(Inst::Alu {
         dest: Dest::Reg(word.bits(16, 8) as u8),
-        op: Alu::FFma,
+        op: if dnz { Alu::FFmaDnz } else { Alu::FFma },
         a: source(word, 0, true).map_err(|()| mode)?,
         b: source(word, 1, true).map_err(|()| mode)?,
         c: source(word, 2, true).map_err(|()| mode)?,

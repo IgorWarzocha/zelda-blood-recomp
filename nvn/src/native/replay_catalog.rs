@@ -1,13 +1,13 @@
 //! Published definitions are immutable. Readers retain only the definition
 //! they use, never a producer lock or a copy of the complete catalog.
-use std::collections::HashMap;
+use super::fast_map::FastMap;
 use std::hash::Hash;
 use std::sync::{Arc, RwLock};
 mod epochs;
 use epochs::TrackedKey;
 
 struct Definitions<K, V> {
-    entries: HashMap<K, Arc<V>>,
+    entries: FastMap<K, Arc<V>>,
     generation: u64,
     mutations: epochs::Epochs,
 }
@@ -30,7 +30,7 @@ impl<K, V> Clone for Catalog<K, V> {
 impl<K, V> Default for Catalog<K, V> {
     fn default() -> Self {
         Self(Arc::new(RwLock::new(Definitions {
-            entries: HashMap::new(),
+            entries: FastMap::default(),
             generation: 0,
             mutations: Default::default(),
         })))

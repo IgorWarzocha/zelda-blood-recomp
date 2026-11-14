@@ -1,13 +1,13 @@
 //! Pool identity, native ID and full backing aliases change together.
 use super::{Error, Pool};
+use crate::native::fast_map::FastMap;
 use crate::native::replay::backing_index::BackingIndex;
 use crate::native::virtual_pool::Span;
-use std::collections::HashMap;
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Registry {
-    pools: HashMap<u64, Pool>,
-    ids: HashMap<u64, u64>,
+    pools: FastMap<u64, Pool>,
+    ids: FastMap<u64, u64>,
     backings: BackingIndex,
     retirement_generation: Option<u64>,
     pub(super) faulted: std::sync::Arc<std::sync::atomic::AtomicBool>,
