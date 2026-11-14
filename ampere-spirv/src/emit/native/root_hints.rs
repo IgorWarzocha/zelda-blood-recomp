@@ -179,9 +179,8 @@ impl Gen {
             return self.native_generic_span(guest, bytes, access);
         }
         let ty = self.native.as_ref().unwrap().uint64;
-        let done = self.module.id();
-        let mut incoming = Vec::with_capacity(entries.len() * 2 + 2);
-        for (ordinal, entry) in entries.into_iter().enumerate() {
+        let mut joins = Vec::with_capacity(entries.len());
+        for entry in entries {
             let after = self
                 .module
                 .with_id(174, self.bool_ty, &[guest, entry.lower]);
@@ -191,24 +190,29 @@ impl Gen {
             let valid = self.module.with_id(167, self.bool_ty, &[after, before]);
             let hit = self.module.id();
             let miss = self.module.id();
-            // Later probes nest inside the first miss. A hit exits directly to
-            // the outer merge, so the common first candidate keeps its short path.
-            self.module
-                .selection_merge(if ordinal == 0 { done } else { miss });
+            let merge = self.module.id();
+            self.module.selection_merge(merge);
             self.module.branch_cond(valid, hit, miss);
             self.module.label_id(hit);
             let physical = self.native_add(guest, entry.bias);
-            incoming.extend([physical, hit]);
-            self.module.branch(done);
+            self.module.branch(merge);
             self.module.label_id(miss);
+            joins.push((merge, hit, physical));
         }
-        let fallback = self.native_generic_span(guest, bytes, access);
-        let searched = self.module.id();
-        self.module.branch(searched);
-        self.module.label_id(searched);
-        self.module.branch(done);
-        self.module.label_id(done);
-        incoming.extend([fallback, searched]);
-        self.module.with_id(245, ty, &incoming)
+        let mut physical = self.native_generic_span(guest, bytes, access);
+        let mut predecessor = self.module.id();
+        self.module.branch(predecessor);
+        self.module.label_id(predecessor);
+        // Each nested selection must exit through its own merge. Propagate
+        // its resolved address outward without evaluating any later probes.
+        for (merge, hit, admitted) in joins.into_iter().rev() {
+            self.module.branch(merge);
+            self.module.label_id(merge);
+            physical = self
+                .module
+                .with_id(245, ty, &[admitted, hit, physical, predecessor]);
+            predecessor = merge;
+        }
+        physical
     }
 }
