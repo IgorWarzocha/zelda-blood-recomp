@@ -107,6 +107,13 @@ impl Executor {
             roots[n::Stage::Compute.native_index()] = shader.root;
             self.refresh_gpu_texture_sources(runtime)?;
             self.begin_visual_compute_capture(runtime, &shader, id, groups, indirect)?;
+            let scene_graph = self.snapshot_scene_operation(
+                runtime,
+                super::super::scene::Launch::Compute { groups, indirect },
+                std::slice::from_ref(&shader),
+                &shader.images,
+                &[],
+            );
             self.gpu
                 .dispatch_native_resources(
                     id,
@@ -127,6 +134,7 @@ impl Executor {
                 &shader.images,
                 &shader.image_writes,
             );
+            self.trace_scene_operation(scene_graph);
             self.record_buffer_writes(runtime, &shader.written)?;
             self.record_storage_fault_checks(runtime, &[shader.fault])?;
             for attached in shader.image_writes {

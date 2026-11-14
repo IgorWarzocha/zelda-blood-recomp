@@ -73,6 +73,12 @@ pub(in crate::native::replay) struct Plans {
 }
 
 impl Plans {
+    pub(super) fn scene_key(&self, plan: &Arc<Plan>, source: [u8; 32]) -> Option<&Key> {
+        self.entries.iter().find_map(|(key, entry)| {
+            (key.source == source && Arc::ptr_eq(plan, &entry.plan)).then_some(key)
+        })
+    }
+
     fn get(&mut self, key: &Key) -> Option<(Arc<Plan>, Generation, Arc<[diagnostics::Admission]>)> {
         let entry = self.entries.get_mut(key)?;
         entry.used_at = self.uses;

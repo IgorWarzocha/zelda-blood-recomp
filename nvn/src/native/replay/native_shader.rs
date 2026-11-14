@@ -33,6 +33,7 @@ pub(super) struct Prepared {
     pub fault: storage_fault::Check,
     pub driver: Option<(u64, u64, u64)>,
     pub diagnostic_constants: crate::native::frame_dump::physical::Constants,
+    pub scene_graph: Option<String>,
 }
 
 impl std::ops::Deref for Prepared {
@@ -347,6 +348,13 @@ impl Executor {
         let state_specialization = state_specialization::snapshot(info.stage, &root);
         let root = address;
         let driver = driver.map(|(offset, size)| (state_id, offset, u64::from(size)));
+        let scene_graph = self.scene_graph_active().then(|| {
+            self.native_image_plans.scene_receipt(
+                &image_plan,
+                source,
+                &product.source_plan.analysis,
+            )
+        });
         Ok(Prepared {
             product,
             root,
@@ -366,6 +374,7 @@ impl Executor {
             ),
             driver,
             diagnostic_constants,
+            scene_graph,
         })
     }
 }

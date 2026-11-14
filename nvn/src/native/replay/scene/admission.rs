@@ -127,6 +127,7 @@ impl Executor {
             ],
         });
         self.texture_cache.inactive.pin(owner);
+        self.scene.trace.begin(self.scene.frame, image);
         eprintln!(
             "nvn: FSR HDR scene captured frame={} queue={:?} image={image} extent={size:?}; immutable GPU depth/camera, original pre-composite draw retained",
             self.scene.frame,

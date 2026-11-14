@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Word {
     Known(u32),
     Unavailable,

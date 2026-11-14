@@ -310,6 +310,17 @@ impl Executor {
                 draw.primitive,
                 mesh.map(|launch| launch.dispatch),
             ));
+            let scene_graph = self.snapshot_scene_operation(
+                runtime,
+                super::super::scene::Launch::Draw {
+                    area: packet.area,
+                    viewport: packet.viewport,
+                    scissor: packet.scissor,
+                },
+                &stages,
+                &images,
+                &targets.written,
+            );
             if let Some(launch) = mesh {
                 self.gpu
                     .draw_mesh_native(
@@ -335,6 +346,7 @@ impl Executor {
                 .map(|stage| (stage.artifact.stage, stage.identity))
                 .collect();
             self.capture_native_pipeline(runtime, pipeline, &stages, &images, &targets.written);
+            self.trace_scene_operation(scene_graph);
             self.record_buffer_writes(runtime, &written)?;
             let faults: Vec<_> = stages
                 .iter()

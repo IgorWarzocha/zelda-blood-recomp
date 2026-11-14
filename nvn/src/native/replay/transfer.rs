@@ -10,6 +10,15 @@ impl Executor {
         runtime: &Runtime,
         body: &Body,
     ) -> Result<bool, Error> {
+        let scene_graph = self.snapshot_scene_transfer(runtime, body);
+        let recorded = self.transfer_command_inner(runtime, body)?;
+        if recorded {
+            self.trace_scene_operation(scene_graph);
+        }
+        Ok(recorded)
+    }
+
+    fn transfer_command_inner(&mut self, runtime: &Runtime, body: &Body) -> Result<bool, Error> {
         match body {
             Body::CopyStride(stride) => {
                 *self

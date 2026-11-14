@@ -1,7 +1,9 @@
 //! Scene reconstruction follows guest resources and logical present sources.
 mod admission;
 mod consumer;
+mod graph;
 mod views;
+pub(in crate::native::replay) use graph::Launch;
 
 use super::{Error, Executor, Runtime};
 use crate::record::AttachedTexture;
@@ -15,6 +17,7 @@ pub(super) struct State {
     captured: Option<Captured>,
     resolved: Option<Resolved>,
     rejected: HashSet<&'static str>,
+    trace: graph::Trace,
 }
 
 struct Captured {
@@ -88,6 +91,11 @@ impl Executor {
         if self.scene.output.is_none() {
             return Ok(());
         }
+        self.scene.trace.finish(
+            self.scene.frame,
+            queue,
+            self.scene.resolved.as_ref().is_some_and(|r| r.consumed),
+        );
         if self.scene.captured.is_some()
             && !self.scene.resolved.as_ref().is_some_and(|r| r.consumed)
         {

@@ -14,6 +14,7 @@ mod plan;
 mod resources;
 pub(in crate::native::replay) use resources::declarations;
 mod samplers;
+mod trace;
 mod types;
 pub(in crate::native::replay) use cache::Plans;
 pub(super) use diagnostics::compile_failure_facts;
