@@ -12,68 +12,101 @@ const K: [u32; 64] = [
 ];
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
+    sha256_parts([data])
+}
+
+/// Hash the exact concatenation without allocating a second complete input.
+/// Boundaries between parts have no effect on the SHA-256 byte stream.
+pub fn sha256_parts<I, B>(parts: I) -> [u8; 32]
+where
+    I: IntoIterator<Item = B>,
+    B: AsRef<[u8]>,
+{
     let mut hash: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
     ];
-    let mut msg = Vec::with_capacity(data.len() + 72);
-    msg.extend_from_slice(data);
-    let bits = (data.len() as u64).wrapping_mul(8);
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bits.to_be_bytes());
+    let mut tail = [0u8; 64];
+    let mut used = 0;
+    let mut bytes = 0u64;
     let mut words = [0u32; 64];
-    for chunk in msg.chunks_exact(64) {
-        for i in 0..16 {
-            words[i] = u32::from_be_bytes([
-                chunk[i * 4],
-                chunk[i * 4 + 1],
-                chunk[i * 4 + 2],
-                chunk[i * 4 + 3],
-            ]);
+    for part in parts {
+        let mut data = part.as_ref();
+        bytes = bytes.wrapping_add(data.len() as u64);
+        if used != 0 {
+            let count = (64 - used).min(data.len());
+            tail[used..used + count].copy_from_slice(&data[..count]);
+            used += count;
+            data = &data[count..];
+            if used < 64 {
+                continue;
+            }
+            compress(&mut hash, &mut words, &tail);
         }
-        for i in 16..64 {
-            let s0 = words[i - 15].rotate_right(7)
-                ^ words[i - 15].rotate_right(18)
-                ^ (words[i - 15] >> 3);
-            let s1 = words[i - 2].rotate_right(17)
-                ^ words[i - 2].rotate_right(19)
-                ^ (words[i - 2] >> 10);
-            words[i] = words[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(words[i - 7])
-                .wrapping_add(s1);
+        let mut chunks = data.chunks_exact(64);
+        for chunk in &mut chunks {
+            compress(&mut hash, &mut words, chunk);
         }
-        let mut v = hash;
-        for i in 0..64 {
-            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
-            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
-            let t1 = v[7]
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(words[i]);
-            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
-            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
-            let t2 = s0.wrapping_add(maj);
-            v[7] = v[6];
-            v[6] = v[5];
-            v[5] = v[4];
-            v[4] = v[3].wrapping_add(t1);
-            v[3] = v[2];
-            v[2] = v[1];
-            v[1] = v[0];
-            v[0] = t1.wrapping_add(t2);
-        }
-        for i in 0..8 {
-            hash[i] = hash[i].wrapping_add(v[i]);
-        }
+        let remainder = chunks.remainder();
+        tail[..remainder.len()].copy_from_slice(remainder);
+        used = remainder.len();
     }
+    tail[used] = 0x80;
+    tail[used + 1..].fill(0);
+    if used >= 56 {
+        compress(&mut hash, &mut words, &tail);
+        tail.fill(0);
+    }
+    tail[56..].copy_from_slice(&bytes.wrapping_mul(8).to_be_bytes());
+    compress(&mut hash, &mut words, &tail);
     let mut out = [0u8; 32];
     for i in 0..8 {
         out[i * 4..i * 4 + 4].copy_from_slice(&hash[i].to_be_bytes());
     }
     out
+}
+
+fn compress(hash: &mut [u32; 8], words: &mut [u32; 64], chunk: &[u8]) {
+    for i in 0..16 {
+        words[i] = u32::from_be_bytes([
+            chunk[i * 4],
+            chunk[i * 4 + 1],
+            chunk[i * 4 + 2],
+            chunk[i * 4 + 3],
+        ]);
+    }
+    for i in 16..64 {
+        let s0 =
+            words[i - 15].rotate_right(7) ^ words[i - 15].rotate_right(18) ^ (words[i - 15] >> 3);
+        let s1 =
+            words[i - 2].rotate_right(17) ^ words[i - 2].rotate_right(19) ^ (words[i - 2] >> 10);
+        words[i] = words[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(words[i - 7])
+            .wrapping_add(s1);
+    }
+    let mut v = *hash;
+    for i in 0..64 {
+        let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+        let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+        let t1 = v[7]
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(K[i])
+            .wrapping_add(words[i]);
+        let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+        let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+        let t2 = s0.wrapping_add(maj);
+        v[7] = v[6];
+        v[6] = v[5];
+        v[5] = v[4];
+        v[4] = v[3].wrapping_add(t1);
+        v[3] = v[2];
+        v[2] = v[1];
+        v[1] = v[0];
+        v[0] = t1.wrapping_add(t2);
+    }
+    for i in 0..8 {
+        hash[i] = hash[i].wrapping_add(v[i]);
+    }
 }

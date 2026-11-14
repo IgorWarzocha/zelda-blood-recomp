@@ -355,6 +355,16 @@ pub struct Artifact {
     pub program: ProgramInfo,
 }
 
+impl Artifact {
+    /// Recompute the complete content identity directly from its stored words.
+    pub fn content_fingerprint(&self) -> [u8; 32] {
+        crate::sha256_parts(self.spirv.iter().map(|word| word.to_le_bytes()).chain([
+            self.abi_version.to_le_bytes(),
+            (self.stage.native_index() as u32).to_le_bytes(),
+        ]))
+    }
+}
+
 /// Actual host specialization facts, never inferred from a successful emit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GeometryInput {

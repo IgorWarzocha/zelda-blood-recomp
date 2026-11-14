@@ -67,16 +67,23 @@ impl Source {
 
     pub fn identity(&self) -> [u8; 32] {
         *self.identity.get_or_init(|| {
-            let mut bytes = b"NATIVE-AMPERE-SOURCE-1".to_vec();
-            for part in [&*self.control, &*self.code] {
-                bytes.extend_from_slice(&(part.len() as u64).to_le_bytes());
-                bytes.extend_from_slice(part);
-            }
+            let control_len = (self.control.len() as u64).to_le_bytes();
+            let code_len = (self.code.len() as u64).to_le_bytes();
+            let parts = [
+                b"NATIVE-AMPERE-SOURCE-1".as_slice(),
+                &control_len,
+                &self.control,
+                &code_len,
+                &self.code,
+            ];
             if let Some(task) = &self.task {
-                bytes.extend_from_slice(&task.identity());
-                bytes.extend_from_slice(&self.task_identity.unwrap_or(0).to_le_bytes());
+                ampere_spirv::sha256_parts(parts.into_iter().chain([
+                    task.identity().as_slice(),
+                    &self.task_identity.unwrap_or(0).to_le_bytes(),
+                ]))
+            } else {
+                ampere_spirv::sha256_parts(parts)
             }
-            crate::sha256::sha256(&bytes)
         })
     }
 
