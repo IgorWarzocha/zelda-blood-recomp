@@ -31,7 +31,7 @@ pub struct Source {
     task: Option<Arc<Source>>,
     task_identity: Option<u64>,
     identity: OnceLock<[u8; 32]>,
-    analysis: OnceLock<Result<Arc<Analysis>, Error>>,
+    decoded: OnceLock<Result<ampere_spirv::DecodedSource, Error>>,
     info: OnceLock<Result<ProgramInfo, Error>>,
 }
 
@@ -60,7 +60,7 @@ impl Source {
             task,
             task_identity,
             identity: OnceLock::new(),
-            analysis: OnceLock::new(),
+            decoded: OnceLock::new(),
             info: OnceLock::new(),
         }
     }
@@ -95,9 +95,16 @@ impl Source {
     }
 
     pub fn analysis(&self) -> Result<Arc<Analysis>, Error> {
-        self.analysis
-            .get_or_init(|| analyze(&self.control, &self.code).map(Arc::new))
-            .clone()
+        Ok(self.decoded()?.analysis())
+    }
+
+    fn decoded(&self) -> Result<&ampere_spirv::DecodedSource, Error> {
+        self.decoded
+            .get_or_init(|| {
+                ampere_spirv::DecodedSource::new(Arc::clone(&self.control), Arc::clone(&self.code))
+            })
+            .as_ref()
+            .map_err(|error| *error)
     }
 
     pub fn load_original(root: &std::path::Path, identity: &[u8; 32]) -> Result<Self, String> {
@@ -138,9 +145,7 @@ fn emit(
     specialization: &Specialization,
     optimize: bool,
 ) -> Result<(Artifact, bool), CompileFailure> {
-    let mut artifact = ampere_spirv::compile(
-        &source.control,
-        &source.code,
+    let mut artifact = source.decoded()?.compile(
         source
             .task
             .as_ref()

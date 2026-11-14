@@ -26,6 +26,7 @@ pub use analysis::analyze;
 pub use error::Error;
 pub use program::Stage;
 pub use program::inspect;
+pub use source::DecodedSource;
 
 /// Compile the original native source against actual resident resource types.
 /// Descriptor counts and scalar classes belong to the specialization identity.
@@ -34,6 +35,18 @@ pub fn compile(
     code: &[u8],
     task: Option<(&[u8], &[u8])>,
     specialization: &interface::Specialization,
+) -> Result<interface::Artifact, Error> {
+    compile_using(control, code, task, specialization, || {
+        source::prepare(control, code)
+    })
+}
+
+fn compile_using(
+    control: &[u8],
+    code: &[u8],
+    task: Option<(&[u8], &[u8])>,
+    specialization: &interface::Specialization,
+    prepare: impl FnOnce() -> Result<std::sync::Arc<source::Prepared>, Error>,
 ) -> Result<interface::Artifact, Error> {
     use interface::*;
     for sampler in &specialization.samplers {
@@ -51,7 +64,7 @@ pub fn compile(
     } else {
         None
     };
-    let prepared = source::prepare(control, code)?;
+    let prepared = prepare()?;
     let mut guest = std::borrow::Cow::Borrowed(&prepared.guest);
     // Source analysis is task-independent. Paired payload/output layout belongs
     // to this compile call and must never decorate the shared source snapshot.

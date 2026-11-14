@@ -6,6 +6,8 @@ use std::{
 };
 
 use crate::{Error, analysis, decode, interface::Analysis, program, sha256};
+mod owner;
+pub use owner::DecodedSource;
 
 const MAX_RECENT_SOURCES: usize = 128;
 const MAX_RECENT_BYTES: usize = 256 * 1024 * 1024;
@@ -15,7 +17,7 @@ type Result = std::result::Result<Arc<Prepared>, Error>;
 pub(crate) struct Prepared {
     pub guest: program::Guest,
     pub instructions: Vec<decode::Inst>,
-    pub analysis: Analysis,
+    pub analysis: Arc<Analysis>,
     retained_bytes: usize,
 }
 
@@ -23,7 +25,7 @@ impl Prepared {
     fn decode(control: &[u8], code: &[u8]) -> std::result::Result<Self, Error> {
         let guest = program::decode(control, code)?;
         let instructions = decode::decode(&guest.words)?;
-        let analysis = analysis::analyze_program(&guest, &instructions);
+        let analysis = Arc::new(analysis::analyze_program(&guest, &instructions));
         let mut prepared = Self {
             guest,
             instructions,
@@ -35,7 +37,7 @@ impl Prepared {
     }
 
     fn retained_bytes(&self) -> usize {
-        let mut bytes = size_of::<Self>() + 2 * size_of::<usize>();
+        let mut bytes = size_of::<Self>() + size_of::<Analysis>() + 4 * size_of::<usize>();
         bytes = bytes.saturating_add(vector_bytes(&self.guest.words));
         bytes = bytes.saturating_add(vector_bytes(&self.instructions));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.constants));
@@ -132,6 +134,10 @@ impl Cache {
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::default()));
 
 pub(crate) fn prepare(control: &[u8], code: &[u8]) -> Result {
+    acquire(control, code)?.prepared.get().unwrap().clone()
+}
+
+fn acquire(control: &[u8], code: &[u8]) -> std::result::Result<Arc<Entry>, Error> {
     // Hash the two complete immutable inputs separately, preserving their
     // boundaries without retaining the source archive or a caller's owner.
     let key = (sha256(control), sha256(code));
@@ -141,9 +147,12 @@ pub(crate) fn prepare(control: &[u8], code: &[u8]) -> Result {
     let result = entry
         .prepared
         .get_or_init(|| Prepared::decode(control, code).map(Arc::new))
-        .clone();
+        .as_ref()
+        .map(|_| ())
+        .map_err(|error| *error);
     let retired = CACHE.lock().unwrap().remember(&entry);
     // Releasing a large scalar DAG can be expensive too.
     drop(retired);
-    result
+    result?;
+    Ok(entry)
 }
