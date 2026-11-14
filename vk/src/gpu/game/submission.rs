@@ -10,7 +10,7 @@ use ash::vk;
 pub use observation::CompletionWaiter;
 pub(super) use sealed::Sealed;
 pub use sealed::SealedBatch;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
@@ -153,6 +153,7 @@ pub(super) struct Slot {
     pub value: u64,
     pub command: vk::CommandBuffer,
     pub queries: Vec<Arc<super::counter::query::Query>>,
+    pub images: HashSet<vk::Image>,
 }
 pub(super) struct Submissions {
     accepted: u64,

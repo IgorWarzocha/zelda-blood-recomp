@@ -121,7 +121,7 @@ impl GameRenderer {
                 prologue: sealed.prologue.map(|command| command.as_raw()),
             };
             let batch = sealed.batch;
-            for image in batch.images {
+            for &image in &batch.images {
                 self.submissions.image_uses.insert(image, submitted);
             }
             for buffer in batch.buffers {
@@ -134,12 +134,14 @@ impl GameRenderer {
                     value,
                     command,
                     queries: Vec::new(),
+                    images: Default::default(),
                 });
             }
             self.submissions.slots.push_back(Slot {
                 value,
                 command: batch.command,
                 queries: batch.queries,
+                images: batch.images,
             });
             self.submissions
                 .releases

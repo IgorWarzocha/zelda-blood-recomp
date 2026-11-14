@@ -40,12 +40,20 @@ impl GameRenderer {
                 }
             }
             let slot = self.submissions.slots.pop_front().unwrap();
+            for image in slot.images {
+                // A later accepted body can already own this image's latest use.
+                if self
+                    .submissions
+                    .image_uses
+                    .get(&image)
+                    .is_some_and(|token| token.value() <= slot.value)
+                {
+                    self.submissions.image_uses.remove(&image);
+                }
+            }
             self.submissions.free_commands.push(slot.command);
         }
         self.submissions.completed = value.min(self.submissions.accepted);
-        self.submissions
-            .image_uses
-            .retain(|_, token| token.value() > value);
         crate::gpu::buffer::address_ledger::completed(
             self.lifetime.owner,
             self.submissions.completed,

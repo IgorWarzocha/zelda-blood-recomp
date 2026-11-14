@@ -16,6 +16,7 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let view = self.graphics.views.remove(&id).ok_or(Error::Missing)?;
+        self.graphics.image_view_owners.remove(view.image);
         let image = self.graphics.images[&view.image].handle;
         self.defer_image_release(image, move |device| unsafe {
             device.destroy_image_view(view.handle, None)
@@ -26,7 +27,7 @@ impl GameRenderer {
         if self.is_faulted() {
             return Err(Error::Device);
         }
-        if self.graphics.views.values().any(|view| view.image == id) {
+        if self.graphics.image_view_owners.contains(id) {
             return Err(Error::Phase);
         }
         let image = self.graphics.images.remove(&id).ok_or(Error::Missing)?;

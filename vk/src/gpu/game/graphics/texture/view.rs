@@ -211,6 +211,7 @@ impl GameRenderer {
                 heap,
             },
         );
+        self.graphics.image_view_owners.insert(image_id);
         Ok(())
     }
 }

@@ -32,6 +32,7 @@ pub(in crate::gpu::game) mod texture;
 pub use texture::{PreparedTexture, compatible_texture_view_formats};
 mod upload;
 mod vertex;
+mod view_owners;
 
 pub use super::{PresentOverlay, PresentTimings};
 pub use ash::vk as api;
@@ -50,7 +51,9 @@ pub struct Graphics {
     detiler: detile::Detiler,
     pub(super) images: HashMap<u64, texture::Texture>,
     views: HashMap<u64, texture::View>,
+    image_view_owners: view_owners::ViewOwners,
     texels: HashMap<u64, texel::View>,
+    texel_view_owners: view_owners::ViewOwners,
     samplers: HashMap<u64, texture::sampler::Sampler>,
     pipelines: HashMap<u64, pipeline::Pipeline>,
     overlays: [Option<overlay::Overlay>; super::present::PRESENT_SLOTS],
@@ -76,6 +79,7 @@ impl Graphics {
                 device.destroy_buffer_view(view.handle, None);
             }
         }
+        self.texel_view_owners.clear();
         if let Some(present) = self.present.take() {
             present.destroy(device);
         }
@@ -91,6 +95,7 @@ impl Graphics {
         for (_, view) in self.views.drain() {
             unsafe { device.destroy_image_view(view.handle, None) };
         }
+        self.image_view_owners.clear();
         for (_, image) in self.images.drain() {
             image.destroy(device);
         }

@@ -148,6 +148,7 @@ impl GameRenderer {
                 heap_storage,
             },
         );
+        self.graphics.texel_view_owners.insert(buffer);
         Ok(())
     }
 
@@ -156,15 +157,13 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let view = self.graphics.texels.remove(&id).ok_or(Error::Missing)?;
+        self.graphics.texel_view_owners.remove(view.buffer);
         self.defer_release(move |device| unsafe { device.destroy_buffer_view(view.handle, None) });
         Ok(())
     }
 
     pub(in crate::gpu::game) fn has_texel_buffer_views(&self, buffer: u64) -> bool {
-        self.graphics
-            .texels
-            .values()
-            .any(|view| view.buffer == buffer)
+        self.graphics.texel_view_owners.contains(buffer)
     }
 
     pub(in crate::gpu::game) fn texel_buffer_range(
