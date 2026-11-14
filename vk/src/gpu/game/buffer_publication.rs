@@ -3,12 +3,50 @@ use super::buffer_pool::Kind;
 use super::{GameRenderer, Recorded, SubmittedBatch};
 use crate::Error;
 use ash::vk;
+use std::ops::Range;
 use std::sync::Arc;
 mod barriers;
 
 pub struct BufferUpload {
     pub offset: u64,
-    pub bytes: Vec<u8>,
+    source: Arc<Vec<u8>>,
+    range: Range<usize>,
+}
+
+impl BufferUpload {
+    /// Own the original immutable capture, not a guest mapping or a mutable
+    /// comparison baseline. Only this checked slice is a publication payload.
+    pub fn from_shared(
+        offset: u64,
+        source: Arc<Vec<u8>>,
+        range: Range<usize>,
+    ) -> Result<Self, Error> {
+        if source.get(range.clone()).is_none() {
+            return Err(Error::Memory);
+        }
+        Ok(Self {
+            offset,
+            source,
+            range,
+        })
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.source[self.range.clone()]
+    }
+
+    /// Joining needs adjacency in both coordinate systems and one original
+    /// capture. Destination adjacency alone would bridge independent owners.
+    pub fn try_join(&mut self, next: &Self) -> bool {
+        if self.offset.checked_add(self.range.len() as u64) != Some(next.offset)
+            || self.range.end != next.range.start
+            || !Arc::ptr_eq(&self.source, &next.source)
+        {
+            return false;
+        }
+        self.range.end = next.range.end;
+        true
+    }
 }
 
 /// The source retains its canonical lifetime and its recorded/submitted ranges.
@@ -37,7 +75,7 @@ struct UploadBatch {
     target: vk::Buffer,
     imported: bool,
     regions: Vec<vk::BufferCopy>,
-    payloads: Vec<Vec<u8>>,
+    payloads: Vec<BufferUpload>,
 }
 
 impl GameRenderer {
@@ -87,10 +125,10 @@ impl GameRenderer {
             let mut regions = Vec::new();
             let mut payloads = Vec::new();
             for upload in source.prepare(last)? {
-                if upload.bytes.is_empty() {
+                if upload.bytes().is_empty() {
                     continue;
                 }
-                let copy_size = upload.bytes.len() as u64;
+                let copy_size = upload.bytes().len() as u64;
                 if upload
                     .offset
                     .checked_add(copy_size)
@@ -107,7 +145,7 @@ impl GameRenderer {
                         .dst_offset(upload.offset)
                         .size(copy_size),
                 );
-                payloads.push(upload.bytes);
+                payloads.push(upload);
             }
             if !regions.is_empty() {
                 batches.push(UploadBatch {
@@ -130,7 +168,7 @@ impl GameRenderer {
             // directly into disjoint mapped slices, not another full-size Vec.
             for batch in &mut batches {
                 for (region, payload) in batch.regions.iter().zip(&batch.payloads) {
-                    staging.upload(&self.logical.device, region.src_offset, payload)?;
+                    staging.upload(&self.logical.device, region.src_offset, payload.bytes())?;
                 }
                 batch.payloads.clear();
             }

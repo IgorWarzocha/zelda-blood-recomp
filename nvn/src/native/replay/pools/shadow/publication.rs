@@ -1,5 +1,5 @@
 //! Touched CPU pages seed this body without overwriting earlier sealed producers.
-use super::{BackingLease, Baseline, Error, Shadow, State, union};
+use super::{Arc, BackingLease, Baseline, Error, Shadow, State, union};
 use std::ops::Range;
 
 struct ReadPage {
@@ -101,7 +101,7 @@ impl Shadow {
                 end = pages[at].range.end;
                 at += 1;
             }
-            let bytes = self.backing.read(start as u64, end - start)?;
+            let bytes = Arc::new(self.backing.read(start as u64, end - start)?);
             for page in &mut pages[first..at] {
                 let next_proof = page.proof.take();
                 let range = &page.range;
@@ -122,14 +122,15 @@ impl Shadow {
                         append_upload(
                             &mut uploads,
                             part.start as u64,
-                            &current[part.start - range.start..part.end - range.start],
-                        );
+                            &bytes,
+                            part.start - start..part.end - start,
+                        )?;
                     }
                     continue;
                 };
                 baseline.proof = next_proof;
                 for part in uncovered(range.clone(), &blocked) {
-                    copy_changed(baseline, current, range.start, part, &mut uploads)?;
+                    copy_changed(baseline, &bytes, start, range.start, part, &mut uploads)?;
                 }
             }
         }
@@ -245,35 +246,40 @@ pub(super) fn uncovered(
 
 fn copy_changed(
     baseline: &mut Baseline,
-    current: &[u8],
+    current: &Arc<Vec<u8>>,
+    captured_base: usize,
     base: usize,
     range: Range<usize>,
     uploads: &mut Vec<vk::BufferUpload>,
 ) -> Result<(), Error> {
     let part = range.start - base..range.end - base;
-    let bytes = &current[part.clone()];
+    let source = range.start - captured_base..range.end - captured_base;
+    let bytes = &current[source.clone()];
     if bytes != &baseline.canonical[part.clone()] {
         // Unowned bytes may be copied together; bytes belonging to sealed
         // producers were subtracted before this, including partial words.
-        append_upload(uploads, range.start as u64, bytes);
+        append_upload(uploads, range.start as u64, current, source)?;
         baseline.canonical[part.clone()].copy_from_slice(bytes);
         baseline.gpu.write(part, bytes)?;
     }
     Ok(())
 }
 
-fn append_upload(uploads: &mut Vec<vk::BufferUpload>, offset: u64, bytes: &[u8]) {
-    if let Some(last) = uploads
+fn append_upload(
+    uploads: &mut Vec<vk::BufferUpload>,
+    offset: u64,
+    bytes: &Arc<Vec<u8>>,
+    range: Range<usize>,
+) -> Result<(), Error> {
+    let upload =
+        vk::BufferUpload::from_shared(offset, bytes.clone(), range).map_err(Error::Renderer)?;
+    if !uploads
         .last_mut()
-        .filter(|last| last.offset + last.bytes.len() as u64 == offset)
+        .is_some_and(|last| last.try_join(&upload))
     {
-        last.bytes.extend_from_slice(bytes);
-    } else {
-        uploads.push(vk::BufferUpload {
-            offset,
-            bytes: bytes.to_vec(),
-        });
+        uploads.push(upload);
     }
+    Ok(())
 }
 
 fn report_owned_pages(bytes: usize) {
@@ -315,7 +321,7 @@ impl vk::BufferPublication for Shadow {
         if !uploads.is_empty() {
             let cuts: Vec<_> = uploads
                 .iter()
-                .map(|upload| upload.offset as usize..upload.offset as usize + upload.bytes.len())
+                .map(|upload| upload.offset as usize..upload.offset as usize + upload.bytes().len())
                 .collect();
             state.copies.record(&cuts).map_err(|_| vk::Error::Memory)?;
             self.note_source_change().map_err(|_| vk::Error::Memory)?;
@@ -323,7 +329,7 @@ impl vk::BufferPublication for Shadow {
             state.prepared_uploads.push((
                 last,
                 uploads.len() as u64,
-                uploads.iter().map(|u| u.bytes.len() as u64).sum(),
+                uploads.iter().map(|u| u.bytes().len() as u64).sum(),
             ));
         }
         Ok(uploads)
