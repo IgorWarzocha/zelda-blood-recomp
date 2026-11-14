@@ -1,4 +1,4 @@
-//! Disjoint memory leases; VkBuffer coordinates and completion owners stay local.
+//! Mapped snapshot/upload slabs; disjoint leases keep VkBuffer coordinates local.
 use super::{accounting, memory};
 use crate::Error;
 use ash::vk;
@@ -7,8 +7,36 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-const PAGE_BYTES: u64 = 16 * 1024 * 1024;
 pub(in crate::gpu) const MAX_SLICE: u64 = 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Snapshot,
+    Upload,
+}
+
+impl Kind {
+    fn page_bytes(self) -> u64 {
+        match self {
+            Self::Snapshot => 16 * 1024 * 1024,
+            Self::Upload => 64 * 1024 * 1024,
+        }
+    }
+
+    fn role(self) -> accounting::Role {
+        match self {
+            Self::Snapshot => accounting::Role::Snapshot,
+            Self::Upload => accounting::Role::Upload,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Snapshot => "snapshot",
+            Self::Upload => "upload",
+        }
+    }
+}
 
 #[derive(Default)]
 pub(in crate::gpu) struct Arena {
@@ -23,6 +51,7 @@ struct Page {
     memory: vk::DeviceMemory,
     pointer: usize,
     memory_type: u32,
+    kind: Kind,
     addressable: bool,
     free: Mutex<BTreeMap<u64, u64>>,
     accounting: accounting::Allocation,
@@ -43,8 +72,70 @@ impl Arena {
         addressable: bool,
         dedicated_buffer: Option<vk::Buffer>,
     ) -> Result<Lease, Error> {
+        self.allocate_kind(
+            device,
+            props,
+            requirements,
+            addressable,
+            dedicated_buffer,
+            Kind::Snapshot,
+        )
+    }
+
+    pub(in crate::gpu) fn allocate_upload(
+        &mut self,
+        device: &ash::Device,
+        props: &vk::PhysicalDeviceMemoryProperties,
+        requirements: vk::MemoryRequirements,
+        dedicated_buffer: Option<vk::Buffer>,
+    ) -> Result<Lease, Error> {
+        self.allocate_kind(
+            device,
+            props,
+            requirements,
+            false,
+            dedicated_buffer,
+            Kind::Upload,
+        )
+    }
+
+    fn allocate_kind(
+        &mut self,
+        device: &ash::Device,
+        props: &vk::PhysicalDeviceMemoryProperties,
+        requirements: vk::MemoryRequirements,
+        addressable: bool,
+        dedicated_buffer: Option<vk::Buffer>,
+        kind: Kind,
+    ) -> Result<Lease, Error> {
         if !requirements.alignment.is_power_of_two() || requirements.size == 0 {
             return Err(Error::Memory);
+        }
+        let flags = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let flags = match kind {
+            Kind::Snapshot => flags | vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            Kind::Upload => flags,
+        };
+        let compatible = |i: u32| {
+            requirements.memory_type_bits & (1 << i) != 0
+                && props.memory_types[i as usize]
+                    .property_flags
+                    .contains(flags)
+        };
+        let index = if kind == Kind::Upload {
+            (0..props.memory_type_count.min(32)).find(|&i| {
+                compatible(i)
+                    && !props.memory_types[i as usize]
+                        .property_flags
+                        .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+            })
+        } else {
+            None
+        }
+        .or_else(|| (0..props.memory_type_count.min(32)).find(|&i| compatible(i)))
+        .ok_or(Error::Memory)?;
+        if kind == Kind::Upload {
+            report_upload_type(props, index);
         }
         self.pages.retain(|page| page.strong_count() != 0);
         self.requests += 1;
@@ -54,7 +145,8 @@ impl Arena {
             .filter_map(Weak::upgrade)
             .find_map(|page| {
                 if dedicated_buffer.is_some()
-                    || requirements.memory_type_bits & (1 << page.memory_type) == 0
+                    || page.kind != kind
+                    || page.memory_type != index
                     || (addressable && !page.addressable)
                 {
                     return None;
@@ -64,21 +156,10 @@ impl Arena {
         let lease = if let Some(lease) = existing {
             lease
         } else {
-            let flags = vk::MemoryPropertyFlags::DEVICE_LOCAL
-                | vk::MemoryPropertyFlags::HOST_VISIBLE
-                | vk::MemoryPropertyFlags::HOST_COHERENT;
-            let index = (0..props.memory_type_count.min(32))
-                .find(|&i| {
-                    requirements.memory_type_bits & (1 << i) != 0
-                        && props.memory_types[i as usize]
-                            .property_flags
-                            .contains(flags)
-                })
-                .ok_or(Error::Memory)?;
             let size = if dedicated_buffer.is_some() {
                 requirements.size
             } else {
-                PAGE_BYTES.max(requirements.size)
+                kind.page_bytes().max(requirements.size)
             };
             let memory = memory::allocate_bound(
                 device,
@@ -99,7 +180,7 @@ impl Arena {
                     Ok(pointer) => pointer as usize,
                     Err(error) => {
                         unsafe { device.free_memory(memory, None) };
-                        eprintln!("vk snapshot arena map: {error:?}");
+                        eprintln!("vk {} arena map: {error:?}", kind.name());
                         return Err(Error::Memory);
                     }
                 };
@@ -108,24 +189,30 @@ impl Arena {
                 memory,
                 pointer,
                 memory_type: index,
+                kind,
                 addressable,
                 free: Mutex::new(BTreeMap::from([(0, size)])),
-                accounting: accounting::Allocation::snapshot_page(size),
+                accounting: accounting::Allocation::mapped_page(kind.role(), size),
             });
             let lease = page.allocate(requirements).ok_or(Error::Memory)?;
             if dedicated_buffer.is_none() {
                 self.pages.push(Arc::downgrade(&page));
-                self.warm = Some(page);
+                // Retain at most one nominal slab, never an oversized request.
+                if size <= kind.page_bytes() {
+                    self.warm = Some(page);
+                }
             }
             self.allocations += 1;
             lease
         };
         if self.requests.is_power_of_two() || self.requests % 65536 == 0 {
             eprintln!(
-                "vk.snapshot arena slices={} memory_allocations={} live_pages={} page_bytes={PAGE_BYTES}; distinct VkBuffers, aligned immutable memory leases, completion-owned reuse",
+                "vk.{} arena slices={} memory_allocations={} live_pages={} page_bytes={}; distinct VkBuffers, aligned memory leases, completion-owned reuse",
+                kind.name(),
                 self.requests,
                 self.allocations,
-                self.pages.len()
+                self.pages.len(),
+                kind.page_bytes()
             );
         }
         Ok(lease)
@@ -188,7 +275,7 @@ impl Drop for Lease {
         }
         assert!(
             free.insert(base, size).is_none(),
-            "snapshot lease returned twice"
+            "mapped lease returned twice"
         );
     }
 }
@@ -201,4 +288,20 @@ impl Drop for Page {
         }
         self.accounting.release();
     }
+}
+
+fn report_upload_type(props: &vk::PhysicalDeviceMemoryProperties, index: u32) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEEN: AtomicU32 = AtomicU32::new(0);
+    if SEEN.fetch_or(1 << index, Ordering::Relaxed) & (1 << index) != 0 {
+        return;
+    }
+    let kind = props.memory_types[index as usize];
+    let local = kind
+        .property_flags
+        .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL);
+    eprintln!(
+        "vk upload arena memory: type={index} heap={} flags={:?} system_memory={} capability_fallback={local}; fallback only when no compatible non-device-local coherent type exists",
+        kind.heap_index, kind.property_flags, !local
+    );
 }

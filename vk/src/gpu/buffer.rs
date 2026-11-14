@@ -19,12 +19,12 @@ pub(super) struct Buffer {
     pub(super) capacity: vk::DeviceSize,
     pub(super) allocation_size: vk::DeviceSize,
     host_access: bool,
-    // Private snapshots and readback allocations retain their mappings through
-    // pool reuse. Imported guest pages keep PinnedHostRange's watched access.
+    // Mapped slabs and readback allocations retain their mappings through pool
+    // reuse. Imported guest pages keep PinnedHostRange's watched access.
     host_mapping: Option<usize>,
     snapshot: bool,
-    // Explicit destruction alone releases a slice. Failed-idle Buffer drops
-    // intentionally retain the page just as they retain dedicated allocations.
+    // Explicit destruction alone releases snapshot/upload leases. Failed-idle
+    // Buffer drops retain the page just as they retain dedicated allocations.
     shared_snapshot: std::mem::ManuallyDrop<Option<snapshot_arena::Lease>>,
     // Released only after destroy has freed both Vulkan handles.
     imported: Option<::memory::PinnedHostRange>,

@@ -49,9 +49,9 @@ impl Allocation {
         allocation
     }
 
-    pub(in crate::gpu) fn snapshot_page(bytes: u64) -> Self {
+    pub(in crate::gpu) fn mapped_page(role: Role, bytes: u64) -> Self {
         let mut allocation = Self {
-            role: Role::Snapshot,
+            role,
             bytes: 0,
             blocks: 0,
             buffer: false,
