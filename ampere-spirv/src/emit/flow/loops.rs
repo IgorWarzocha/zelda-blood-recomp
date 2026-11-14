@@ -28,7 +28,17 @@ impl Gen {
         if self.shared_branch_barrier.contains(&latch) {
             self.subgroup_shared_barrier();
         }
-        self.module.branch(header);
+        // A predicated backedge is a do/while latch. Read its predicate after
+        // the body and the original shared-memory barrier, just as the guest
+        // does. Its untaken edge is the validated interval end.
+        match instructions[latch] {
+            Inst::Branch { guard, .. } if !guard.is_always() => {
+                let condition = self.guard(guard);
+                self.module.branch_cond(condition, header, merge);
+            }
+            Inst::Branch { .. } => self.module.branch(header),
+            _ => return Err(Error::Code),
+        }
         self.module.label_id(merge);
         Ok(())
     }

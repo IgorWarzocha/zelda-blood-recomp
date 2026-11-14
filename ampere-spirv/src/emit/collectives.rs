@@ -12,24 +12,8 @@ impl Gen {
         if dest >= 7 {
             return Ok(());
         }
-        let mut index = self.zero;
-        for (lane, source) in sources.into_iter().enumerate() {
-            let bit = self.guard(source);
-            let one = self
-                .module
-                .with_id(169, self.uint_ty, &[bit, self.one, self.zero]);
-            let shifted = if lane == 2 {
-                one
-            } else {
-                let amount = self.uconst(2 - lane as u32);
-                self.module.with_id(196, self.uint_ty, &[one, amount])
-            };
-            index = self.module.with_id(197, self.uint_ty, &[index, shifted]);
-        }
-        let table = self.uconst(u32::from(lut));
-        let shifted = self.module.with_id(194, self.uint_ty, &[table, index]);
-        let bit = self.module.with_id(199, self.uint_ty, &[shifted, self.one]);
-        let flag = self.module.with_id(171, self.bool_ty, &[bit, self.zero]);
+        let inputs = sources.map(|source| self.guard(source));
+        let flag = self.logic3(inputs, lut, true);
         let flag = if guard.is_always() {
             flag
         } else {
