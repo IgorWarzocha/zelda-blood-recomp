@@ -2,6 +2,7 @@ use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 mod gpu;
 mod plan;
+mod snapshot;
 pub(super) mod workspace;
 pub(in crate::native::replay) use gpu::GpuSourceData;
 
@@ -75,95 +76,73 @@ impl Executor {
             return Ok(());
         }
         let result = (|| {
-            // Decode the exact canonical snapshot used by the comparisons and
-            // source proof below. Reading a live pool instead would defer its
-            // publication until submission, potentially decode newer bytes,
-            // then acknowledge the older snapshot as uploaded. It also turns
-            // texture-only pools into persistent buffer aliases. The existing
-            // canonical consumer already materialized any earlier GPU writer;
-            // stage those raw tiled bytes, not a second read of live backing.
-            // Detiling, format conversion and ASTC decoding stay on the GPU.
-            // Queue barriers preserve every earlier detile and image-copy
-            // consumer while the shared buffers serve the next exact snapshot.
-            let first = layout::level_geometry(&desc, 0, 0).map_err(texture_error)?;
-            let capacity = u64::from(first.row_bytes)
-                * u64::from(first.rows)
-                * u64::from(first.slices)
-                * if info.expand_rgb { 2 } else { 1 };
-            let (source, scratch) =
-                self.texture_upload_workspace((geometry.size + 3) & !3, (capacity + 3) & !3)?;
-            self.gpu
-                .upload(source, 0, &bytes)
-                .map_err(Error::Renderer)?;
-            if let Some(recorded) = self.gpu.recorded() {
-                super::traffic::uploaded(recorded, bytes.len() as u64, provenance);
-            }
-            let mut canonical = shadow.lock().map_err(|_| Error::Argument)?;
-            for layer in 0..geometry.layers {
-                for level in 0..desc.level_count() {
-                    let geometry =
-                        layout::level_geometry(&desc, level, layer).map_err(texture_error)?;
-                    if canonical.image_generation.checked_add(1) == Some(image_generation)
-                        && canonical.bytes.len() == bytes.len()
-                    {
-                        // A source epoch covers the allocation, not a mip or
-                        // layer. Compare the exact tiled texel ranges so a
-                        // changed neighbour (or padding) does not detile and
-                        // upload every otherwise unchanged subresource.
-                        let coverage =
-                            self.texture_coverage(serial, desc, layer, level, 0..geometry.slices)?;
-                        if coverage
-                            .iter()
-                            .all(|range| canonical.bytes[range.clone()] == bytes[range.clone()])
-                        {
-                            continue;
-                        }
+            let canonical = shadow.lock().map_err(|_| Error::Argument)?;
+            let selected = self.select_snapshot_upload(
+                serial,
+                desc,
+                geometry,
+                extent,
+                info,
+                &bytes,
+                &canonical,
+                image_generation,
+            )?;
+            drop(canonical);
+            if !selected.parts.is_empty() {
+                // Stage only the immutable source envelopes consumed below.
+                // Re-reading live backing would lose this capture's queued
+                // generation; mapped scratch overwrites would race older work.
+                let (source, scratch) = self
+                    .texture_upload_workspace((geometry.size + 3) & !3, selected.scratch_bytes)?;
+                for range in &selected.ranges {
+                    self.gpu
+                        .upload(source, range.start as u64, &bytes[range.clone()])
+                        .map_err(Error::Renderer)?;
+                    if let Some(recorded) = self.gpu.recorded() {
+                        // Only a complete capture upload can pair with the
+                        // whole-content readback provenance in traffic receipts.
+                        let proof = (range.start == 0 && range.end == bytes.len())
+                            .then_some(provenance)
+                            .flatten();
+                        super::traffic::uploaded(recorded, range.len() as u64, proof);
                     }
-                    let extent = v::Extent3D {
-                        width: (extent.width >> level).max(1),
-                        height: (extent.height >> level).max(1),
-                        depth: (extent.depth >> level).max(1),
-                    };
-                    for &aspect in plan::aspects(info) {
-                        let part = plan::Part {
-                            level,
-                            layer,
-                            extent,
-                            aspect,
-                            detile: plan::parameters(desc, geometry, info, aspect)?,
-                        };
-                        self.upload_texture_part(
-                            serial,
-                            id,
-                            desc,
-                            info,
-                            astc,
-                            GpuSourceData {
-                                buffer: source,
-                                offset: 0,
-                                size: bytes.len() as u64,
-                            },
-                            scratch,
-                            &part,
-                        )?;
-                    }
+                }
+                for part in &selected.parts {
+                    self.upload_texture_part(
+                        serial,
+                        id,
+                        desc,
+                        info,
+                        astc,
+                        GpuSourceData {
+                            buffer: source,
+                            offset: 0,
+                            size: bytes.len() as u64,
+                        },
+                        scratch,
+                        part,
+                    )?;
+                }
+                for &size in &selected.texel_bytes {
                     observed(
                         astc,
                         desc.is_linear(),
                         info.expand_rgb
                             || info.depth && info.stencil
                             || info.conversion != layout::Conversion::None,
-                        u64::from(geometry.row_bytes)
-                            * u64::from(geometry.rows)
-                            * u64::from(geometry.slices),
+                        size,
                     );
                 }
             }
+            snapshot::report(bytes.len(), &selected);
             let native = self.textures.get_mut(&serial).unwrap();
             self.texture_cache.canonical_bytes -= native.canonical_bytes;
             native.canonical_bytes = bytes.len() as u64;
             self.texture_cache.canonical_bytes += native.canonical_bytes;
-            canonical.replace(bytes, image_generation);
+            shadow
+                .lock()
+                .map_err(|_| Error::Argument)?
+                .replace(bytes, image_generation);
             Ok(())
         })();
         result
