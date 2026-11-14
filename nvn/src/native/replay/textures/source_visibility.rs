@@ -21,9 +21,14 @@ impl Executor {
             }
             let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
             let geometry = layout::layout(&texture.desc).map_err(texture_error)?;
-            if self.reuse_sampled_source(runtime, serial, geometry.size)?
-                || self.shared_texture_owner(runtime, serial)?.is_some()
-            {
+            if self.reuse_sampled_source(runtime, serial, geometry.size)? {
+                continue;
+            }
+            if let Some(owner) = self.shared_texture_owner(runtime, serial)? {
+                // Protect the actual reusable allocation before any directory
+                // destination can evict it. This is not an alias binding or a
+                // content proof retained across suspension; views revalidate.
+                self.protect_texture(owner);
                 continue;
             }
             // Planning must not transfer authority among opaque alternatives.

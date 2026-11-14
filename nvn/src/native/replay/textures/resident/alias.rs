@@ -75,7 +75,9 @@ impl Executor {
         let [backing] = spans.as_slice() else {
             return Ok(None);
         };
-        if self.reuse_sampled_source(runtime, serial, size)? {
+        self.pools.ensure_healthy(runtime)?;
+        let mut search = super::super::source::AliasSource::new(&spans);
+        if self.reuse_sampled_source_spans(runtime, serial, &mut search)? {
             return Ok(None);
         }
         let mut candidates: Vec<_> = self.texture_residents.exact_physical(*backing).collect();
@@ -116,7 +118,35 @@ impl Executor {
                 continue;
             }
             let resident = texture.resident.is_some();
-            if resident || self.reuse_sampled_source(runtime, owner, size)? {
+            if resident {
+                return Ok(Some(owner));
+            }
+            // Equal guest addresses share the target's live mapping lookup.
+            // Other addresses still resolve independently: view preparation
+            // uses the owner's definition, not merely its historical proof.
+            if source.storage != target.storage {
+                let current = runtime.gpu_spans(source.storage, size)?;
+                runtime.counter_span_dependency(&current)?;
+                let [current] = current.as_slice() else {
+                    continue;
+                };
+                if (
+                    current.serial,
+                    current.offset,
+                    current.size,
+                    current.storage_size,
+                    current.cpu_address,
+                ) != (
+                    backing.serial,
+                    backing.offset,
+                    backing.size,
+                    backing.storage_size,
+                    backing.cpu_address,
+                ) {
+                    continue;
+                }
+            }
+            if self.reuse_sampled_source_spans(runtime, owner, &mut search)? {
                 return Ok(Some(owner));
             }
         }

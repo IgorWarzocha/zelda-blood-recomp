@@ -61,17 +61,36 @@ impl Executor {
         let Some(texture) = self.textures.get(&serial) else {
             return Ok(false);
         };
-        let Some(proof) = &texture.gpu_source else {
-            return Ok(false);
-        };
-        if texture.progress.pending() || texture.resident.is_some() {
+        if texture.gpu_source.is_none() || texture.progress.pending() || texture.resident.is_some()
+        {
             return Ok(false);
         }
         self.pools.ensure_healthy(runtime)?;
         let definition = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let spans = runtime.gpu_spans(definition.storage, size)?;
         runtime.counter_span_dependency(&spans)?;
-        let [backing] = spans.as_slice() else {
+        self.reuse_gpu_texture_source_spans(runtime, serial, &spans)
+    }
+
+    pub(in crate::native::replay::textures) fn reuse_gpu_texture_source_spans(
+        &self,
+        runtime: &Runtime,
+        serial: u64,
+        spans: &[Span],
+    ) -> Result<bool, Error> {
+        if self.audit.enabled() || runtime.frame_dump.is_some() {
+            return Ok(false);
+        }
+        let Some(texture) = self.textures.get(&serial) else {
+            return Ok(false);
+        };
+        let Some(proof) = &texture.gpu_source else {
+            return Ok(false);
+        };
+        if texture.progress.pending() || texture.resident.is_some() {
+            return Ok(false);
+        }
+        let [backing] = spans else {
             return Ok(false);
         };
         let old = proof.backing;
@@ -101,7 +120,7 @@ impl Executor {
         // publication advances native versions. Do not sample an older copy.
         if self
             .texture_residents
-            .overlapping(&spans)
+            .overlapping(spans)
             .iter()
             .any(|owner| {
                 self.textures[owner]
@@ -130,7 +149,7 @@ impl Executor {
             == proof.native_version
             && self.gpu_source_copies(old)? == proof.input_copies;
         if valid {
-            report(true, serial, size);
+            report(true, serial, backing.size);
         }
         Ok(valid)
     }

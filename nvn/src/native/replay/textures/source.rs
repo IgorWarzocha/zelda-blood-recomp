@@ -133,6 +133,22 @@ pub(super) struct Prepared {
     pub(super) bytes: Option<std::sync::Arc<Vec<u8>>>,
 }
 
+/// One alias search has one immutable physical consumer boundary. Its canonical
+/// writer gates do not depend on which historical image supplies the pixels.
+pub(super) struct AliasSource<'a> {
+    spans: &'a [Span],
+    canonical: Option<bool>,
+}
+
+impl<'a> AliasSource<'a> {
+    pub(super) fn new(spans: &'a [Span]) -> Self {
+        Self {
+            spans,
+            canonical: None,
+        }
+    }
+}
+
 impl Executor {
     /// A read-only native image with no image-owner transition can reuse its
     /// source before canonical preparation, but only after every live writer
@@ -143,7 +159,30 @@ impl Executor {
         serial: u64,
         size: u64,
     ) -> Result<bool, Error> {
-        if self.reuse_gpu_texture_source(runtime, serial, size)? {
+        let Some(native) = self.textures.get(&serial) else {
+            return Ok(false);
+        };
+        if (native.source.is_none() && native.gpu_source.is_none())
+            || native.resident.is_some()
+            || native.progress.pending()
+        {
+            return Ok(false);
+        }
+        self.pools.ensure_healthy(runtime)?;
+        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let spans = runtime.gpu_spans(texture.storage, size)?;
+        runtime.counter_span_dependency(&spans)?;
+        self.reuse_sampled_source_spans(runtime, serial, &mut AliasSource::new(&spans))
+    }
+
+    pub(super) fn reuse_sampled_source_spans(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+        search: &mut AliasSource<'_>,
+    ) -> Result<bool, Error> {
+        let spans = search.spans;
+        if self.reuse_gpu_texture_source_spans(runtime, serial, spans)? {
             return Ok(true);
         }
         let Some(native) = self.textures.get(&serial) else {
@@ -152,19 +191,21 @@ impl Executor {
         if native.source.is_none() || native.resident.is_some() || native.progress.pending() {
             return Ok(false);
         }
-        self.pools.ensure_healthy(runtime)?;
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let spans = runtime.gpu_spans(texture.storage, size)?;
-        runtime.counter_span_dependency(&spans)?;
-        let [backing] = spans.as_slice() else {
+        let [backing] = spans else {
             return Ok(false);
         };
         // Canonical versions alone cannot describe recorded, unpublished image
         // writes. Consult the real reservation, buffer and resident registries.
-        if runtime.previous_span_epoch(&spans)?.is_some()
-            || self.pools.pending_epoch(&spans, None)?.is_some()
-            || !self.texture_residents.overlapping(&spans).is_empty()
-        {
+        let canonical = if let Some(canonical) = search.canonical {
+            canonical
+        } else {
+            let canonical = runtime.previous_span_epoch(spans)?.is_none()
+                && self.pools.pending_epoch(spans, None)?.is_none()
+                && self.texture_residents.overlapping(spans).is_empty();
+            search.canonical = Some(canonical);
+            canonical
+        };
+        if !canonical {
             return Ok(false);
         }
         self.sync_source_observation(runtime);
