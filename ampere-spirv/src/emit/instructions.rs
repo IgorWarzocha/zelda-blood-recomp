@@ -2,7 +2,7 @@
 use super::*;
 
 impl Gen {
-    /// Emit one instruction or an independent HMMA batch. The caller supplies
+    /// Emit one instruction or a native HMMA region. The caller supplies
     /// the contiguous instruction count within the same legal-entry region.
     pub(super) fn guest_instruction(
         &mut self,
@@ -18,22 +18,19 @@ impl Gen {
         if self.shared_load_barrier.contains(&index) {
             self.subgroup_shared_barrier();
         }
-        let quartet_clear = available >= 4
-            && (index..index + 4).all(|site| {
+        let matrix_count = (index..index + available)
+            .take_while(|&site| {
                 !self.shared_branch_barrier.contains(&site)
                     && (site == index || !self.shared_load_barrier.contains(&site))
-            });
-        if quartet_clear && self.native_cooperative_hmma_quartet(&guest.words[index..index + 4])? {
-            return Ok(4);
-        }
-        let next = index + 1;
-        if available >= 2
-            && !self.shared_load_barrier.contains(&next)
-            && !self.shared_branch_barrier.contains(&index)
-            && !self.shared_branch_barrier.contains(&next)
-            && self.native_cooperative_hmma_pair(guest.words[index], guest.words[next])?
-        {
-            return Ok(2);
+                    && guest.words[site].opcode() == 0x23c
+            })
+            .count();
+        if matrix_count != 0 {
+            let consumed =
+                self.native_cooperative_hmma_region(&guest.words[index..index + matrix_count])?;
+            if consumed != 0 {
+                return Ok(consumed);
+            }
         }
         self.inst(guest.stage, &instructions[index])?;
         Ok(1)

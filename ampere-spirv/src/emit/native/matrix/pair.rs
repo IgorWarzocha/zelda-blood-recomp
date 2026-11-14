@@ -5,7 +5,7 @@ fn overlaps(start: u32, count: u32, other: u32, other_count: u32) -> bool {
     start < other + other_count && other < start + count
 }
 
-fn compatible(first: Word, second: Word) -> Option<u8> {
+pub(super) fn compatible(first: Word, second: Word) -> Option<u8> {
     let depth = depth(first)?;
     if super::depth(second)? != depth || first.bits(24, 8) != second.bits(24, 8) {
         return None;
@@ -37,43 +37,4 @@ pub(super) fn quartet(words: &[Word]) -> Option<u8> {
         }
     }
     Some(depth)
-}
-
-impl Gen {
-    pub(in crate::emit) fn native_cooperative_hmma_pair(
-        &mut self,
-        first: Word,
-        second: Word,
-    ) -> Result<bool, Error> {
-        if !self
-            .native
-            .as_ref()
-            .is_some_and(|native| native.matrix.is_some())
-        {
-            return Ok(false);
-        }
-        let Some(depth) = compatible(first, second) else {
-            return Ok(false);
-        };
-        self.native_cooperative_hmma_tiles(&[first, second], depth)?;
-        Ok(true)
-    }
-
-    pub(in crate::emit) fn native_cooperative_hmma_quartet(
-        &mut self,
-        words: &[Word],
-    ) -> Result<bool, Error> {
-        if !self
-            .native
-            .as_ref()
-            .is_some_and(|n| n.matrix.is_some_and(|matrix| matrix.tile_words >= 1280))
-        {
-            return Ok(false);
-        }
-        let Some(depth) = quartet(words) else {
-            return Ok(false);
-        };
-        self.native_cooperative_hmma_tiles(words, depth)?;
-        Ok(true)
-    }
 }
