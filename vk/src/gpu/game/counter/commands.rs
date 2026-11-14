@@ -167,16 +167,21 @@ impl GameRenderer {
     }
 
     pub fn record_counter(&mut self, command: CounterCommand) -> Result<Recorded, Error> {
-        self.finish_counter_segment("guest-counter")?;
         let selector = match command {
             CounterCommand::Reset { selector } | CounterCommand::Report { selector, .. } => {
                 selector
             }
         };
+        // Timestamp reports do not observe graphics totals, and timestamp
+        // resets do not change them. Keep the graphics interval open while
+        // preserving the timestamp command's original queue position.
+        if selector != 0 && selector != 16 {
+            self.finish_counter_segment("guest-counter")?;
+        }
         self.validate_counter_selector(selector)?;
         match command {
             CounterCommand::Reset { selector } => {
-                self.begin_graphics()?;
+                self.draw_recording_command()?;
                 self.finish_graphics()?;
                 self.append_counter_action(Action::Reset(selector))
             }
@@ -196,7 +201,15 @@ impl GameRenderer {
                 };
                 let query = Query::new(Pools::Timestamp(pool), self.lifetime.clone());
                 let started = (clock.now)();
-                let command = self.begin_graphics()?;
+                // Retired timestamp pools have no outstanding GPU users.
+                // Host reset lets the timestamp stay inside rendering;
+                // vkCmdResetQueryPool itself requires being outside it.
+                let command = if self.logical.host_query_reset {
+                    unsafe { self.logical.device.reset_query_pool(pool, 0, 1) };
+                    self.draw_recording_command()?
+                } else {
+                    self.begin_graphics()?
+                };
                 self.submissions
                     .recording
                     .as_mut()
@@ -204,9 +217,11 @@ impl GameRenderer {
                     .queries
                     .push(query.clone());
                 unsafe {
-                    self.logical
-                        .device
-                        .cmd_reset_query_pool(command, pool, 0, 1);
+                    if !self.logical.host_query_reset {
+                        self.logical
+                            .device
+                            .cmd_reset_query_pool(command, pool, 0, 1);
+                    }
                     self.logical.device.cmd_write_timestamp2(
                         command,
                         if selector == 16 {

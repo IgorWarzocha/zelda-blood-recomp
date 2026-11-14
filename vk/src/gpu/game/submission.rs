@@ -1,9 +1,11 @@
 //! Queue submission and hardware completion are deliberately separate states.
+mod observation;
 mod retirement;
 use super::super::{fence::Timeline, instance::Loaded, logical::Logical};
 use super::GameRenderer;
 use crate::Error;
 use ash::vk;
+pub use observation::CompletionWaiter;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
@@ -15,6 +17,7 @@ pub(super) struct DeviceLifetime {
     surface: Mutex<Option<vk::SurfaceKHR>>,
     pub faulted: AtomicBool,
     accepted: AtomicU64,
+    observed: AtomicU64,
     pub owner: u64,
     pub idle_proven: AtomicBool,
     pub(super) buffer_pool: Mutex<super::buffer_pool::BufferPool>,
@@ -50,6 +53,7 @@ impl DeviceLifetime {
             surface: Mutex::new(Some(surface)),
             faulted: AtomicBool::new(false),
             accepted: AtomicU64::new(0),
+            observed: AtomicU64::new(0),
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             idle_proven: AtomicBool::new(false),
             buffer_pool: Mutex::new(Default::default()),
@@ -111,56 +115,6 @@ impl Drop for DeviceLifetime {
         self.logical.destroy();
         self.destroy_surface();
         unsafe { self.loaded.instance().destroy_instance(None) };
-    }
-}
-
-/// Hardware observation requires no renderer/replay/frontend mutex.
-#[derive(Clone)]
-pub struct CompletionWaiter {
-    lifetime: Arc<DeviceLifetime>,
-}
-impl CompletionWaiter {
-    pub fn poll(&self) -> Result<Option<Completed>, Error> {
-        let owner = &self.lifetime;
-        if owner.faulted.load(Ordering::Acquire) {
-            return owner.check_device_faults().and(Err(Error::Device));
-        }
-        let value = owner
-            .timeline
-            .completed(&owner.logical.device)
-            .map_err(|error| {
-                let error = owner.check_device_faults().err().unwrap_or(error);
-                owner.faulted.store(true, Ordering::Release);
-                error
-            })?;
-        owner.check_device_faults()?;
-        let value = value.min(owner.accepted.load(Ordering::Acquire));
-        Ok((value != 0).then_some(Completed {
-            owner: owner.owner,
-            value,
-        }))
-    }
-    pub fn wait(&self, submitted: Submitted) -> Result<Completed, Error> {
-        let owner = &self.lifetime;
-        if owner.faulted.load(Ordering::Acquire) {
-            return Err(Error::Device);
-        }
-        if submitted.owner != owner.owner
-            || submitted.value > owner.accepted.load(Ordering::Acquire)
-        {
-            return Err(Error::Phase);
-        }
-        owner
-            .timeline
-            .wait_value(&owner.logical.device, submitted.value)
-            .map_err(|error| {
-                let error = owner.check_device_faults().err().unwrap_or(error);
-                owner.faulted.store(true, Ordering::Release);
-                error
-            })?;
-        self.poll()?
-            .filter(|done| done.covers(submitted))
-            .ok_or(Error::Fence)
     }
 }
 
@@ -324,12 +278,8 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let result = self
-            .timeline
-            .completed(&self.logical.device)
-            .and_then(|value| {
-                self.lifetime.check_device_faults()?;
-                self.retire_submissions(value)
-            })
+            .observe_completed()
+            .and_then(|value| self.retire_submissions(value))
             .map_err(|error| self.lifetime.check_device_faults().err().unwrap_or(error));
         if result.is_err() {
             self.lifetime
@@ -351,15 +301,7 @@ impl GameRenderer {
         if submitted.owner != self.lifetime.owner || submitted.value > self.submissions.accepted {
             return Err(Error::Phase);
         }
-        if let Err(error) = self
-            .timeline
-            .wait_value(&self.logical.device, submitted.value)
-        {
-            self.lifetime
-                .faulted
-                .store(true, std::sync::atomic::Ordering::Release);
-            return Err(error);
-        }
+        self.completion_waiter().wait(submitted)?;
         self.poll_completed()?
             .filter(|done| done.covers(submitted))
             .ok_or(Error::Fence)
