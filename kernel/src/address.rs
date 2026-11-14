@@ -121,16 +121,7 @@ impl crate::Kernel {
             regs.x[0] = u64::from(KernelResult::InvalidEnum.code());
             return Ok(Exec::Done(SvcHandled::Kernel));
         }
-        let waiting = self
-            .threads
-            .threads
-            .iter()
-            .filter(|thread| {
-                thread.phase == crate::phase::Phase::Blocked
-                    && thread.wait.kind == WaitKind::Address
-                    && thread.wait.address == addr
-            })
-            .count();
+        let waiting = self.address_waiters.len(addr);
         let mut failed = false;
         if kind != 0 {
             let next = signal_value(kind, value, count, waiting);
@@ -138,13 +129,29 @@ impl crate::Kernel {
             failed = !self.words.cas_u32(addr, &mut expected, next as u32)?;
         }
         if !failed {
-            let mut woken = 0;
-            while count <= 0 || woken < count {
-                let Some(id) = self.pick(WaitKind::Address, addr) else {
-                    break;
-                };
-                self.wake(id, 0)?;
-                woken += 1;
+            if count == 1 {
+                let mut best: Option<(u8, u64, ThreadId)> = None;
+                for id in self.address_waiters.ids(addr) {
+                    let thread = self.thread(id)?;
+                    let candidate = (thread.priority.raw(), thread.wait.seq, id);
+                    if best.is_none_or(|old| (candidate.0, candidate.1) < (old.0, old.1)) {
+                        best = Some(candidate);
+                    }
+                }
+                if let Some((_, _, id)) = best {
+                    self.wake(id, 0)?;
+                }
+            } else {
+                let mut candidates = Vec::with_capacity(waiting);
+                for id in self.address_waiters.ids(addr) {
+                    let thread = self.thread(id)?;
+                    candidates.push((thread.priority.raw(), thread.wait.seq, id));
+                }
+                candidates.sort_unstable_by_key(|&(priority, seq, _)| (priority, seq));
+                let limit = if count <= 0 { waiting } else { count as usize };
+                for (_, _, id) in candidates.into_iter().take(limit) {
+                    self.wake(id, 0)?;
+                }
             }
         }
         platform::frame_trace::event(

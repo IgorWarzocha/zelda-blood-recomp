@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod address;
+mod address_queue;
 mod away;
 mod buffer;
 mod close;
@@ -75,6 +76,7 @@ pub struct Kernel {
     pub(crate) now_ns: u64,
     pub(crate) native_wakes: Vec<ThreadId>,
     pub(crate) timers: timers::Timers,
+    pub(crate) address_waiters: address_queue::AddressQueue,
     pub(crate) seq: u64,
     pub(crate) acting: Option<ThreadId>,
     pub(crate) host_track: bool,
@@ -103,6 +105,7 @@ impl Kernel {
             now_ns: 0,
             native_wakes: Vec::new(),
             timers: timers::Timers::default(),
+            address_waiters: address_queue::AddressQueue::default(),
             seq: 0,
             acting: None,
             host_track: false,

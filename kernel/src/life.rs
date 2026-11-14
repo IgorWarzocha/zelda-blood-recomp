@@ -181,6 +181,7 @@ impl crate::Kernel {
     }
 
     pub(crate) fn thread_finish(&mut self, id: ThreadId) -> Result<(), KernelError> {
+        self.remove_address_waiter(id)?;
         self.timers.cancel(id);
         self.native_wake(id);
         self.cores.dequeue(id);
