@@ -136,6 +136,17 @@ impl Module {
         self.ty(30, members)
     }
 
+    pub(crate) fn type_readonly_physical_block(&mut self, member: u32) -> u32 {
+        // Access decorations distinguish this type from an otherwise identical
+        // mutable aggregate. Do not intern it solely by its member types.
+        let structure = self.id();
+        put(&mut self.types, 30, &[structure, member]);
+        self.decorate(structure, 2, &[]); // Block
+        self.member_decorate(structure, 0, 35, 0); // Offset
+        self.annotation(72, &[structure, 0, 24]); // NonWritable has no operands.
+        self.type_pointer(5349, structure)
+    }
+
     pub(crate) fn type_function(&mut self, result: u32) -> u32 {
         self.type_function_params(result, &[])
     }

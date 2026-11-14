@@ -25,7 +25,7 @@ impl Gen {
             .collect();
         let mut matched = self.false_id;
         for image in candidates {
-            let element = self.native_image_element(image.binding.binding, key);
+            let element = self.native_image_element(image.lookup, key);
             let count = self.uconst(image.binding.count);
             let valid = self.module.with_id(176, self.bool_ty, &[element, count]);
             matched = self.module.with_id(166, self.bool_ty, &[matched, valid]);

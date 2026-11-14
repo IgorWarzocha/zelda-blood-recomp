@@ -44,7 +44,7 @@ impl Gen {
         }
         let offset = self.native_u64(u64::from(word) * 4);
         let address = self.native_add(self.native.as_ref().unwrap().root, offset);
-        let raw = self.native_read32(address);
+        let raw = self.native_metadata32(address);
         self.native_specialize_root32(word, raw)
     }
 
@@ -61,7 +61,7 @@ impl Gen {
         }
         let offset = self.native_u64(u64::from(word) * 4);
         let address = self.native_add(self.native.as_ref().unwrap().root, offset);
-        self.native_read64(address)
+        self.native_metadata64(address)
     }
 
     pub(super) fn native_cbuf_descriptor(&mut self, bank: u32) -> (u32, u32) {
@@ -78,9 +78,9 @@ impl Gen {
         let offset = self.module.with_id(128, self.uint_ty, &[offset, header]);
         let offset = self.native_widen(offset);
         let entry = self.native_add(self.native.as_ref().unwrap().root, offset);
-        let physical = self.native_read64(entry);
+        let physical = self.native_metadata64(entry);
         let eight = self.native_u64(8);
         let size_at = self.native_add(entry, eight);
-        (physical, self.native_read32(size_at))
+        (physical, self.native_metadata32(size_at))
     }
 }

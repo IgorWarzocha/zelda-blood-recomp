@@ -11,6 +11,8 @@ pub enum Error {
     NotVertex,
     /// Sampler wrap metadata must describe every descriptor element.
     Sampler { binding: u32 },
+    /// Typed descriptor bindings must own unique, nonempty directory intervals.
+    ImageBinding { binding: u32 },
     /// Dynamic TEX offsets require the consuming device's maintenance8 feature.
     DynamicTextureOffset { index: usize },
     /// Opcode `opcode` at captured instruction `index` is outside this slice.
@@ -31,6 +33,12 @@ impl fmt::Display for Error {
             Self::NotVertex => write!(f, "shader header is not a vertex stage"),
             Self::Sampler { binding } => {
                 write!(f, "invalid sampler wrap metadata for binding {binding}")
+            }
+            Self::ImageBinding { binding } => {
+                write!(
+                    f,
+                    "invalid typed descriptor directory layout at binding {binding}"
+                )
             }
             Self::DynamicTextureOffset { index } => write!(
                 f,
