@@ -50,7 +50,7 @@ impl Cache {
     pub(in crate::native::replay::pools::shadow) fn renew(
         &mut self,
         requests: Renewals,
-        renewed: Vec<(usize, ::memory::CpuWriteStamp)>,
+        renewed: Vec<(usize, ::memory::CpuSourceStamp)>,
     ) -> Result<(), Error> {
         if !requests.keys.is_empty() {
             report(requests.keys.len(), renewed.len());

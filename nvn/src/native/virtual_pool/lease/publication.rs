@@ -33,13 +33,13 @@ impl PublishedSource {
 pub(in crate::native) struct PublishedPages {
     pub pages: Vec<PublishedPage>,
     pub sources: Vec<PublishedSource>,
-    pub renewed: Vec<(usize, ::memory::CpuWriteStamp)>,
+    pub renewed: Vec<(usize, ::memory::CpuSourceStamp)>,
 }
 
 pub(in crate::native) struct PublishRenewal {
     pub offset: u64,
     pub size: u64,
-    pub proof: ::memory::CpuWriteStamp,
+    pub proof: ::memory::CpuSourceStamp,
 }
 
 impl BackingLease {
@@ -122,7 +122,7 @@ impl BackingLease {
                 let mut valid_renewals = Vec::new();
                 for (index, source) in renewals.iter().enumerate() {
                     if memory
-                        .cpu_write_unchanged_observed(&source.proof, &mut before)
+                        .cpu_source_unchanged_observed(&source.proof, &mut before)
                         .map_err(|e| observation_error("retained-output", e))?
                     {
                         valid_renewals.push(index);
@@ -192,7 +192,7 @@ impl BackingLease {
                     let source = &renewals[index];
                     let address = base.checked_add(source.offset).ok_or(Error::Argument)?;
                     if let Some(proof) = memory
-                        .cpu_write_stamp_observed(
+                        .cpu_source_stamp_observed(
                             ::memory::GuestAddr::new(address),
                             source.size,
                             &mut after,

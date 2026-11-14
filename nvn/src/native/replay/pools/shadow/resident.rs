@@ -62,7 +62,7 @@ impl Lineage {
     pub(super) fn renew(
         &mut self,
         index: usize,
-        proof: ::memory::CpuWriteStamp,
+        proof: ::memory::CpuSourceStamp,
     ) -> Result<(), Error> {
         self.0.get_mut(index).ok_or(Error::Argument)?.proof = Some(proof);
         Ok(())
@@ -142,7 +142,7 @@ impl Shadow {
             for part in result {
                 if let Some(proof) = &part.1
                     && memory
-                        .cpu_write_unchanged_observed(proof, &mut observation)
+                        .cpu_source_unchanged_observed(proof, &mut observation)
                         .map_err(|_| Error::Argument)?
                 {
                     valid.push(part);

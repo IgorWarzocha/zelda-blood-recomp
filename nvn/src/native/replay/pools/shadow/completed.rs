@@ -9,7 +9,7 @@ pub(super) use store::Cache;
 pub(super) struct Fragment {
     pub(super) range: Range<usize>,
     pub(super) version: u64,
-    pub(super) proof: Option<::memory::CpuWriteStamp>,
+    pub(super) proof: Option<::memory::CpuSourceStamp>,
 }
 
 pub(super) struct Source {
@@ -45,7 +45,7 @@ impl Shadow {
             fragments.push(Fragment {
                 range: output.clone(),
                 version: *version,
-                proof: baseline.ownership_proof.clone(),
+                proof: None,
             });
         }
         if let BackingLease::Guest { memory, base, .. } = &self.backing {
@@ -59,17 +59,35 @@ impl Shadow {
                 )
                 .map_err(|_| Error::Argument)?;
             let mut validated = Vec::new();
-            for fragment in fragments {
+            for mut fragment in fragments {
                 // Changed pages carry the checked post-store proof. Unchanged
                 // pages must still validate their ORIGINAL producer proof: a fresh
-                // stamp here would acknowledge an intervening native CPU store.
-                let valid = match &fragment.proof {
+                // source stamp without that validation would acknowledge an
+                // intervening native CPU store. Source stamps distinguish exact
+                // canonical intervals from page-granular native/host stores.
+                let page = self.page_start(fragment.range.start);
+                let original = &state
+                    .pages
+                    .get(&page)
+                    .ok_or(Error::Argument)?
+                    .ownership_proof;
+                let valid = match original {
                     Some(proof) => memory
                         .cpu_write_unchanged_observed(proof, &mut observation)
                         .map_err(|_| Error::Argument)?,
                     None => false,
                 };
                 if valid {
+                    fragment.proof = memory
+                        .cpu_source_stamp_observed(
+                            ::memory::GuestAddr::new(*base + fragment.range.start as u64),
+                            fragment.range.len() as u64,
+                            &mut observation,
+                        )
+                        .map_err(|_| Error::Argument)?;
+                    if fragment.proof.is_none() {
+                        continue;
+                    }
                     validated.push(fragment);
                 }
             }
@@ -194,7 +212,7 @@ impl Shadow {
             for part in parts {
                 if let Some(proof) = &part.1
                     && memory
-                        .cpu_write_unchanged_observed(proof, &mut observation)
+                        .cpu_source_unchanged_observed(proof, &mut observation)
                         .map_err(|_| Error::Argument)?
                 {
                     validated.push(part);
