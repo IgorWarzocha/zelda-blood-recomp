@@ -1,7 +1,22 @@
-//! Long-lived foreign-device access to owned committed pages.
+//! Mapping lifetime for device imports and unlocked CPU operations.
 use super::{Fail, HostMap, ST_RW};
 
 impl HostMap {
+    /// CPU operation lifetime, independent of canonical GPU import views.
+    /// Sources may be read-only and either range may cross mapping boundaries.
+    pub(crate) fn pin_cpu(&mut self, addr: u64, len: u64, write: bool) -> Result<u64, Fail> {
+        if len == 0
+            || if write {
+                !self.is_writable(addr, len)
+            } else {
+                !self.is_readable(addr, len)
+            }
+        {
+            return Err(Fail { addr, size: len });
+        }
+        self.insert_pin(addr, len)
+    }
+
     pub(crate) fn pin(&mut self, addr: u64, len: u64) -> Result<u64, Fail> {
         let (index, first, count) = self.find_span(addr, len)?;
         if len == 0
@@ -11,6 +26,10 @@ impl HostMap {
         {
             return Err(Fail { addr, size: len });
         }
+        self.insert_pin(addr, len)
+    }
+
+    fn insert_pin(&mut self, addr: u64, len: u64) -> Result<u64, Fail> {
         let id = self
             .next_pin
             .checked_add(1)

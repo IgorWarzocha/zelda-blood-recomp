@@ -25,9 +25,9 @@ extern "C" fn copy(cpu: *mut cpu::Cpu) {
         let access = crate::graphics::reserve_cpu_access(cpu, &[(src, size), (dst, size)])?;
         access
             .run(|| {
-                active::with_space(|space| {
-                    space.move_bytes(GuestAddr::new(dst), GuestAddr::new(src), size)
-                })
+                let space = active::with_rest(|rest| rest.space.clone());
+                memory::CpuMemoryCopy::new(space, GuestAddr::new(dst), GuestAddr::new(src), size)?
+                    .execute()
             })
             .map_err(|detail| BootFault::Graphics {
                 detail: format!("{detail:?}"),

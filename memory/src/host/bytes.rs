@@ -1,76 +1,11 @@
-use std::ffi::c_void;
-use std::os::raw::c_int;
-
-use super::{Fail, IoVec, ST_READ, ST_RW, process_vm_readv};
+use super::{Fail, ST_READ, ST_RW};
 use crate::PAGE_SIZE;
 
 impl super::HostMap {
-    /// A kernel copy cannot service USER_MODE_ONLY minor faults. Retry that
-    /// copy after installing only unguarded guest PTEs, never through an alias.
-    pub(crate) fn read_cpu(
-        guard: Option<&super::CpuGuard>,
-        addr: u64,
-        out: &mut [u8],
-    ) -> Result<(), crate::Error> {
-        let size = out.len() as u64;
-        if out.is_empty() {
-            return Ok(());
-        }
-        if guard.is_some_and(|guard| guard.overlaps(addr, size)) {
-            return Err(crate::Error::Host {
-                what: "CPU read requires GPU page admission",
-                addr,
-                size,
-            });
-        }
-        if Self::read(addr, out) {
-            return Ok(());
-        }
-        if let Some(guard) = guard {
-            guard
-                .prepare_cpu_read(addr, size)
-                .map_err(|error| crate::Error::Host {
-                    what: if error.kind() == std::io::ErrorKind::WouldBlock {
-                        "CPU read raced GPU page admission"
-                    } else {
-                        "CPU read guest PTE preparation"
-                    },
-                    addr,
-                    size,
-                })?;
-            if Self::read(addr, out) {
-                return Ok(());
-            }
-        }
-        Err(crate::Error::Host {
-            what: "CPU read process_vm_readv copy",
-            addr,
-            size,
-        })
-    }
-
-    /// `plat_mem_read`: copy `out.len()` bytes, or fail without faulting.
-    pub fn read(addr: u64, out: &mut [u8]) -> bool {
-        if out.is_empty() {
-            return true;
-        }
-        let local = IoVec {
-            iov_base: out.as_mut_ptr().cast(),
-            iov_len: out.len(),
-        };
-        let remote = IoVec {
-            iov_base: addr as *mut c_void,
-            iov_len: out.len(),
-        };
-        let copied =
-            unsafe { process_vm_readv(std::process::id() as c_int, &local, 1, &remote, 1, 0) };
-        copied == out.len() as isize
-    }
-
     /// Store `data` at `addr` when every touched page is committed read-write.
     ///
-    /// The copy is the host store used by `ST*` and by `memcpy` in `mem_map`.
-    /// A range that would fault returns [`Fail`] and is left untouched.
+    /// Unresolvable guest PTEs return failure rather than waiting on the GPU
+    /// broker under the map lock. Kernel I/O failure can leave a written prefix.
     pub fn write(&mut self, addr: u64, data: &[u8]) -> Result<(), Fail> {
         if data.is_empty() {
             return Ok(());
@@ -82,11 +17,8 @@ impl super::HostMap {
         if self.guarded(addr, len) {
             return Err(Fail { addr, size: len });
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), addr as *mut u8, data.len());
-        }
         self.mark_cpu_dirty(addr, len);
-        Ok(())
+        self.store_cpu(addr, data)
     }
 
     /// Publish sorted, disjoint byte runs without charging each small run as
@@ -140,6 +72,10 @@ impl super::HostMap {
                 return Err(failure());
             }
         }
+        // Account every potentially partial kernel store before issuing it.
+        for &(lo, hi) in &pages {
+            self.mark_cpu_dirty(lo, hi - lo);
+        }
         for range in ranges {
             // SAFETY: all destinations were checked while the caller owns the
             // address-space guard; only the requested bytes are overwritten.
@@ -148,18 +84,17 @@ impl super::HostMap {
             } else {
                 addr + range.start as u64
             };
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    data.as_ptr().add(range.start),
-                    destination as *mut u8,
-                    range.len(),
-                );
+            if canonical {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        data.as_ptr().add(range.start),
+                        destination as *mut u8,
+                        range.len(),
+                    );
+                }
+            } else {
+                self.store_cpu(destination, &data[range.clone()])?;
             }
-        }
-        // Merge page coverage, not byte coverage. Holes retain their bytes;
-        // the existing write watch already has page-granular precision.
-        for (lo, hi) in pages {
-            self.mark_cpu_dirty(lo, hi - lo);
         }
         Ok(())
     }
@@ -195,12 +130,28 @@ impl super::HostMap {
                 size: len,
             });
         }
-        // SAFETY: both spans are committed with the checked permissions. The
-        // address-space guard prevents unmapping; `copy` permits overlap.
-        unsafe {
-            std::ptr::copy(src as *const u8, dst as *mut u8, len as usize);
-        }
         self.mark_cpu_dirty(dst, len);
+        // This locked mapping-operation path cannot wait on guest PTE faults.
+        // Stage bounded chunks in memmove order; imported libc copies instead
+        // retain mapping pins and run directly outside this mutex.
+        let mut bytes = vec![0; len.min(64 * 1024) as usize];
+        let backward = dst > src && dst - src < len;
+        let mut remaining = len;
+        while remaining != 0 {
+            let count = remaining.min(bytes.len() as u64);
+            let offset = if backward {
+                remaining - count
+            } else {
+                len - remaining
+            };
+            let part = &mut bytes[..count as usize];
+            Self::read_cpu(self.cpu_guard().as_ref(), src + offset, part).map_err(|_| Fail {
+                addr: src + offset,
+                size: count,
+            })?;
+            self.store_cpu(dst + offset, part)?;
+            remaining -= count;
+        }
         Ok(())
     }
 
@@ -214,10 +165,14 @@ impl super::HostMap {
         if self.guarded(addr, len) {
             return Err(Fail { addr, size: len });
         }
-        unsafe {
-            std::ptr::write_bytes(addr as *mut u8, 0, len as usize);
-        }
         self.mark_cpu_dirty(addr, len);
+        let zeros = [0; 64 * 1024];
+        let mut offset = 0;
+        while offset < len {
+            let count = (len - offset).min(zeros.len() as u64);
+            self.store_cpu(addr + offset, &zeros[..count as usize])?;
+            offset += count;
+        }
         Ok(())
     }
 

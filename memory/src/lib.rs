@@ -23,7 +23,7 @@ pub use host::{
     CpuGuard, CpuGuardBroker, CpuGuardFault, CpuWriteCheckpoint, CpuWriteObservation,
     CpuWriteSnapshot, CpuWriteStamp,
 };
-pub use space::{AddressSpace, PinnedHostRange};
+pub use space::{AddressSpace, CpuMemoryCopy, PinnedHostRange};
 
 /// Every guest-visible region lies below this (`RT_ADDRESS_LIMIT`, 2^39).
 pub const ADDRESS_LIMIT: u64 = 1 << 39;

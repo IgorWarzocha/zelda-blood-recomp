@@ -11,6 +11,7 @@
 mod atomic;
 mod bytes;
 mod canonical;
+mod cpu_io;
 mod cpu_watch;
 mod guard;
 mod guard_linux;
@@ -59,6 +60,14 @@ unsafe extern "C" {
     fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
     fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
     fn process_vm_readv(
+        pid: c_int,
+        local_iov: *const IoVec,
+        liovcnt: c_ulong,
+        remote_iov: *const IoVec,
+        riovcnt: c_ulong,
+        flags: c_ulong,
+    ) -> isize;
+    fn process_vm_writev(
         pid: c_int,
         local_iov: *const IoVec,
         liovcnt: c_ulong,

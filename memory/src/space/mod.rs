@@ -9,6 +9,7 @@ mod access;
 mod atomic;
 mod backing;
 mod canonical;
+mod cpu_copy;
 mod freeze;
 mod heap;
 mod image;
@@ -19,6 +20,7 @@ mod place;
 mod query;
 mod stack;
 
+pub use cpu_copy::CpuMemoryCopy;
 pub use pinned::PinnedHostRange;
 
 use std::collections::{HashMap, HashSet};
