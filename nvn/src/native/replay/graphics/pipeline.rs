@@ -277,7 +277,7 @@ impl Executor {
                     shader::Stage::Mesh => v::ShaderStageFlags::MESH_EXT,
                     _ => v::ShaderStageFlags::empty(),
                 },
-                spirv: code,
+                spirv: code.into(),
             })
             .collect();
         let shading_rate = state

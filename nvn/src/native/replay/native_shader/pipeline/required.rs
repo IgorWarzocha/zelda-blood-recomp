@@ -16,7 +16,6 @@ enum Program {
     },
     Graphics {
         recipe: g::GraphicsPipelinePreparation,
-        _products: Vec<Arc<metadata::Product>>,
     },
 }
 
@@ -145,17 +144,8 @@ impl Pipelines {
         key: Key,
         recipe: g::GraphicsPipelinePreparation,
         options: vk::NativePipelineOptions,
-        products: Vec<Arc<metadata::Product>>,
     ) -> Result<Arc<AtomicBool>, Error> {
-        self.submit_required_program(
-            permit,
-            key,
-            Program::Graphics {
-                recipe,
-                _products: products,
-            },
-            options,
-        )
+        self.submit_required_program(permit, key, Program::Graphics { recipe }, options)
     }
 
     pub(in crate::native::replay) fn submit_required_compute(
