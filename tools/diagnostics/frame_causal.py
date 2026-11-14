@@ -2,6 +2,9 @@
 """Read one private eight-frame capture; envelopes are not GPU busy time."""
 import argparse
 import collections
+import contextlib
+import io
+import json
 import re
 from pathlib import Path
 
@@ -64,7 +67,11 @@ def analyze(path):
             if begin:
                 spans[begin[2]].append((begin[0], time, begin[1], begin[3]))
                 if begin[2] == "native_enqueue":
-                    enqueue[(number(begin[3], "owner"), number(begin[3], "token"))] = (begin[0], time, begin[3])
+                    owner, last = number(begin[3], "owner"), number(begin[3], "token")
+                    first = number(begin[3], "first_token", last)
+                    # One enqueue can carry several bodies, each with its own signal.
+                    for token in range(first, last + 1):
+                        enqueue[(owner, token)] = (begin[0], time, begin[3])
         elif kind == "native_accept":
             owner, generation = number(detail, "owner"), number(detail, "generation")
             commands[(owner, generation, number(detail, "body"))] = (owner, number(detail, "token"))
@@ -98,6 +105,8 @@ def analyze(path):
             jobs[number(detail, "ticket")] = detail
     if not clocks:
         issues.append("no host/GPU calibration")
+    if len(boundaries) != 9:
+        issues.append(f"present boundaries={len(boundaries)}, expected 9 including capture start")
     envelopes = []
     if clocks:
         for owner, clock in clocks.items():
@@ -159,6 +168,28 @@ def analyze(path):
         print("INCOMPLETE:", issue)
     print("GPU envelopes include queue dependencies, not GPU busy time. Use exact wait-producer/ticket edges in the private trace before claiming a dominant critical path.")
     return 1 if issues else 0
+
+
+def collect(out, phase):
+    if phase == "build":
+        return []
+    run = json.loads((out / "run.json").read_text())
+    configured = run.get("flags", {}).get("ZELDA_FRAME_CAUSAL_TRACE")
+    if not configured:
+        return ["No bounded frame-causal trace requested; critical path unmeasured."]
+    path = Path(configured)
+    if not path.is_file():
+        return [f"Requested frame-causal trace missing: {path}"]
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        analyze(path)
+    lines = output.getvalue().splitlines()
+    # Keep recurring health/frame facts; the standalone entry retains exact edges.
+    summary = [line for line in lines if (
+        line.startswith(("GPU owner", "Per completed", "frame interval", "Observed waits", "INCOMPLETE:", "GPU envelopes"))
+        or re.match(r"^[0-9]+ [0-9.]+ ", line)
+    )]
+    return [f"Private frame-causal evidence: {path}"] + summary
 
 
 if __name__ == "__main__":
