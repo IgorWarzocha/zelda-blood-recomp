@@ -2,9 +2,17 @@
 use super::*;
 use crate::decode::HalfSource;
 
+#[derive(Clone, Copy)]
+pub(super) enum Operation {
+    Add,
+    Multiply,
+    Fma,
+}
+
 impl Gen {
     pub(super) fn native_packed_half(
         &mut self,
+        operation: Operation,
         sources: &[(HalfSource, u32)],
         saturate: bool,
     ) -> Option<u32> {
@@ -41,11 +49,16 @@ impl Gen {
             }
             operands.push(value);
         }
-        let value = if operands.len() == 3 {
-            self.module.ext(pair, self.glsl, 50, &operands)
-        } else {
-            self.module.with_id(129, pair, &operands)
+        let value = match operation {
+            Operation::Add => self.module.with_id(129, pair, &operands),
+            Operation::Multiply => self.module.with_id(133, pair, &operands),
+            Operation::Fma => self.module.ext(pair, self.glsl, 50, &operands),
         };
+        if matches!(operation, Operation::Add | Operation::Multiply) {
+            // Adjacent guest HMUL2/HADD2 instructions each round to half.
+            // Removing their register bitcasts must not fuse that boundary.
+            self.module.decorate(value, 42, &[]); // NoContraction
+        }
         Some(self.bitcast(self.uint_ty, value))
     }
 
