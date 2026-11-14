@@ -4,34 +4,61 @@ use crate::native::{Error, replay::native_shader::metadata};
 use std::{collections::VecDeque, sync::atomic::AtomicBool};
 
 pub(in crate::native::replay) struct Job {
-    recipe: g::GraphicsPipelinePreparation,
+    program: Program,
     options: vk::NativePipelineOptions,
     signal: Arc<AtomicBool>,
-    _products: Vec<Arc<metadata::Product>>,
+}
+
+enum Program {
+    Compute {
+        id: u64,
+        product: Arc<metadata::Product>,
+    },
+    Graphics {
+        recipe: g::GraphicsPipelinePreparation,
+        _products: Vec<Arc<metadata::Product>>,
+    },
 }
 
 impl vk::NativeComputeJob for Job {
     fn id(&self) -> u64 {
-        self.recipe.id
+        match &self.program {
+            Program::Compute { id, .. } => *id,
+            Program::Graphics { recipe, .. } => recipe.id,
+        }
     }
     fn spirv(&self) -> &[u32] {
-        &[]
+        match &self.program {
+            Program::Compute { product, .. } => &product.artifact.spirv,
+            Program::Graphics { .. } => &[],
+        }
     }
     fn bindings(&self) -> &[g::DescriptorBinding] {
-        &self.recipe.bindings
+        match &self.program {
+            Program::Compute { product, .. } => &product.declarations,
+            Program::Graphics { recipe, .. } => &recipe.bindings,
+        }
     }
     fn options(&self) -> vk::NativePipelineOptions {
         self.options.clone()
     }
     fn graphics(&self) -> Option<&g::GraphicsPipelinePreparation> {
-        Some(&self.recipe)
+        match &self.program {
+            Program::Graphics { recipe, .. } => Some(recipe),
+            Program::Compute { .. } => None,
+        }
     }
     fn spirv_words(&self) -> usize {
-        self.recipe
-            .stages
-            .iter()
-            .map(|stage| stage.spirv.len())
-            .sum()
+        self.graphics().map_or_else(
+            || self.spirv().len(),
+            |recipe| recipe.stages.iter().map(|stage| stage.spirv.len()).sum(),
+        )
+    }
+    fn artifact_fingerprint(&self) -> Option<[u8; 32]> {
+        match &self.program {
+            Program::Compute { product, .. } => Some(product.artifact.fingerprint),
+            Program::Graphics { .. } => None,
+        }
     }
     fn completion_signal(&self) -> Option<Arc<AtomicBool>> {
         Some(self.signal.clone())
@@ -54,28 +81,34 @@ impl Pipelines {
     pub(in crate::native::replay) fn poll_required(
         &mut self,
         gpu: &mut vk::GameRenderer,
-    ) -> Result<usize, Error> {
+        counts: &mut [u64; 2],
+    ) -> Result<(), Error> {
         let required = &mut self.required;
         let Some(compiler) = &mut required.compiler else {
-            return Ok(0);
+            return Ok(());
         };
         let pending = &mut required.pending;
         let entries = &mut self.entries;
         let mut invalid = false;
-        let installed = compiler.poll(gpu, |_, id, _, _| {
+        compiler.poll(gpu, |_, id, _, _| {
             let Some(index) = pending.iter().position(|job| job.id == id) else {
                 invalid = true;
                 return false;
             };
             let job = pending.remove(index).unwrap();
+            let (class, slot) = match &job.key {
+                Key::Compute { .. } => ("compute", 0),
+                Key::Graphics(_) => ("graphics", 1),
+            };
             entries.insert(job.key, id);
-            eprintln!("nvn: required native graphics READY id={id} pending={}; owner-installed executable, not gameplay acceptance", pending.len());
+            counts[slot] += 1;
+            eprintln!("nvn: required native {class} READY id={id} pending={}; owner-installed executable, not gameplay acceptance", pending.len());
             true
         }).map_err(Error::Renderer)?;
         if invalid {
             return Err(Error::Argument);
         }
-        Ok(installed)
+        Ok(())
     }
 
     pub(in crate::native::replay) fn reserve_required(
@@ -111,26 +144,58 @@ impl Pipelines {
         permit: vk::NativePreparationPermit<Job>,
         key: Key,
         recipe: g::GraphicsPipelinePreparation,
-        mut options: vk::NativePipelineOptions,
+        options: vk::NativePipelineOptions,
         products: Vec<Arc<metadata::Product>>,
     ) -> Result<Arc<AtomicBool>, Error> {
+        self.submit_required_program(
+            permit,
+            key,
+            Program::Graphics {
+                recipe,
+                _products: products,
+            },
+            options,
+        )
+    }
+
+    pub(in crate::native::replay) fn submit_required_compute(
+        &mut self,
+        permit: vk::NativePreparationPermit<Job>,
+        key: Key,
+        id: u64,
+        product: Arc<metadata::Product>,
+        options: vk::NativePipelineOptions,
+    ) -> Result<Arc<AtomicBool>, Error> {
+        self.submit_required_program(permit, key, Program::Compute { id, product }, options)
+    }
+
+    fn submit_required_program(
+        &mut self,
+        permit: vk::NativePreparationPermit<Job>,
+        key: Key,
+        program: Program,
+        mut options: vk::NativePipelineOptions,
+    ) -> Result<Arc<AtomicBool>, Error> {
+        use vk::NativeComputeJob;
         options.specialization = Arc::from([]);
         options.cache_only = false;
-        let id = recipe.id;
         let signal = Arc::new(AtomicBool::new(false));
+        let job = Job {
+            program,
+            options,
+            signal: signal.clone(),
+        };
+        let id = job.id();
+        let class = if job.graphics().is_some() {
+            "graphics"
+        } else {
+            "compute"
+        };
         self.required
             .compiler
             .as_mut()
             .ok_or(Error::Argument)?
-            .submit_reserved(
-                permit,
-                Job {
-                    recipe,
-                    options,
-                    signal: signal.clone(),
-                    _products: products,
-                },
-            )
+            .submit_reserved(permit, job)
             .map_err(Error::Renderer)?;
         self.required.pending.push_back(Pending {
             id,
@@ -138,7 +203,7 @@ impl Pipelines {
             signal: signal.clone(),
         });
         eprintln!(
-            "nvn: required native graphics QUEUED id={id} pending={}; consuming command not issued",
+            "nvn: required native {class} QUEUED id={id} pending={}; consuming command not issued",
             self.required.pending.len()
         );
         Ok(signal)

@@ -117,8 +117,8 @@ impl Executor {
             .with_specialization(options.specialization.clone());
         let mut generic = None;
         if capture_address.is_none() {
-            self.native_pipeline_counts[1] +=
-                self.native_pipelines.poll_required(&mut self.gpu)? as u64;
+            self.native_pipelines
+                .poll_required(&mut self.gpu, &mut self.native_pipeline_counts)?;
             self.native_pipelines.poll_variants(&mut self.gpu)?;
             if let Some(&id) = self.native_pipelines.get(&key) {
                 return Ok((id, draw_state, None));
