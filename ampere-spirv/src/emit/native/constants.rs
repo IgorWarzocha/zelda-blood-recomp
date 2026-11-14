@@ -1,5 +1,7 @@
 //! Executed constant-bank accesses retain per-load alignment and extent guards.
 use super::*;
+mod load;
+mod vector;
 
 impl Gen {
     pub(in crate::emit) fn native_cbuf(&mut self, bank: u32, byte: u32, site: u32) -> u32 {
