@@ -90,7 +90,7 @@ impl GameRenderer {
         });
         self.prepare_rendering_scope(scope.as_ref(), loads);
         let command = self.draw_recording_command()?;
-        self.counter_prepare(command)?;
+        self.counter_prepare(command, mesh.is_some())?;
         let profile = self.profile_draw_prepare(
             command,
             packet,
@@ -332,7 +332,6 @@ impl GameRenderer {
         let retained = scope.is_some();
         self.begin_rendering_scope(command, &rendering, scope);
         unsafe {
-            self.counter_begin(command, mesh.is_some())?;
             device.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, pipeline);
             if let Some((raster, negative_one, rate)) = &raster {
                 self.logical
@@ -409,13 +408,11 @@ impl GameRenderer {
                 );
             }
             self.profile_end(command, profile);
-            self.counter_end(command, mesh.is_some())?;
             if !retained {
                 device.cmd_end_rendering(command);
             }
         }
         self.transition_feedback(command, feedback, false);
-        self.finish_graphics()?;
-        self.retain_counter_segment()
+        self.finish_graphics()
     }
 }

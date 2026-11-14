@@ -167,6 +167,7 @@ impl GameRenderer {
     }
 
     pub fn record_counter(&mut self, command: CounterCommand) -> Result<Recorded, Error> {
+        self.finish_counter_segment("guest-counter")?;
         let selector = match command {
             CounterCommand::Reset { selector } | CounterCommand::Report { selector, .. } => {
                 selector

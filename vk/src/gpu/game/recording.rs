@@ -200,6 +200,7 @@ impl GameRenderer {
         ready: Option<vk::Semaphore>,
     ) -> Result<Option<SubmittedBatch>, Error> {
         self.lifetime.check_device_faults()?;
+        self.finish_counter_segment("submission")?;
         if self.counters_pending() {
             return Err(Error::Phase);
         }

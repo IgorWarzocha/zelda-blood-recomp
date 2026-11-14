@@ -1,19 +1,31 @@
-use super::{Counters, GameRenderer, STATISTICS};
+use super::{Active, Counters, GameRenderer, STATISTICS};
 use crate::Error;
 use ash::vk;
 
 impl GameRenderer {
-    /// Pools are fresh or physically retired with immutable results captured.
+    /// Begin outside rendering so one query may contain whole rendering
+    /// instances. Ordinary draw, attachment and compute boundaries do not end
+    /// the guest's cumulative counter interval.
     pub(in super::super) fn counter_prepare(
         &mut self,
         command: vk::CommandBuffer,
+        mesh: bool,
     ) -> Result<(), Error> {
-        self.initialize_counters()?;
-        if self.counters.active_graphics.is_some() || self.counters.pending_graphics.is_some() {
-            return Err(Error::Phase);
+        if let Some(active) = &mut self.counters.active_graphics {
+            if active.command != command {
+                return Err(Error::Phase);
+            }
+            if active.mesh == mesh {
+                active.draw_requests += 1;
+                return Ok(());
+            }
         }
-        if !self.logical.host_query_reset {
-            self.end_rendering_scope();
+        // Traditional pipeline-statistic bits must not surround mesh draws.
+        self.finish_counter_segment("mesh-transition")?;
+        self.end_rendering_scope();
+        self.initialize_counters()?;
+        if self.counters.pending_graphics.is_some() {
+            return Err(Error::Phase);
         }
         for pool in [
             self.counters.occlusion,
@@ -33,16 +45,10 @@ impl GameRenderer {
                 }
             };
         }
-        Ok(())
+        self.counter_begin(command, mesh)
     }
 
-    /// Begin/end must be within the SAME rendering instance. Only draws
-    /// contribute to the supported guest statistics and occlusion selectors.
-    pub(in super::super) fn counter_begin(
-        &mut self,
-        command: vk::CommandBuffer,
-        mesh: bool,
-    ) -> Result<(), Error> {
+    fn counter_begin(&mut self, command: vk::CommandBuffer, mesh: bool) -> Result<(), Error> {
         if self.counters.active_graphics.is_some() || self.counters.pending_graphics.is_some() {
             return Err(Error::Phase);
         }
@@ -71,16 +77,50 @@ impl GameRenderer {
                 )
             };
         }
-        self.counters.active_graphics = Some(mesh);
+        self.counters.active_graphics = Some(Active {
+            command,
+            mesh,
+            draw_requests: 1,
+        });
         Ok(())
     }
 
-    pub(in super::super) fn counter_end(
+    /// End outside rendering, before a real observation/reset, queue/mesh
+    /// change, private raster operation or submission. No completion wait.
+    pub(in super::super) fn finish_counter_segment(
         &mut self,
-        command: vk::CommandBuffer,
-        mesh: bool,
+        reason: &'static str,
     ) -> Result<(), Error> {
-        if self.counters.active_graphics != Some(mesh) {
+        let Some(active) = self.counters.active_graphics else {
+            return Ok(());
+        };
+        if self.submissions.recording.as_ref().map(|b| b.command) != Some(active.command) {
+            return Err(Error::Phase);
+        }
+        self.end_rendering_scope();
+        self.counter_end(active.command, active.mesh)?;
+        self.retain_counter_segment()?;
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static SEGMENTS: AtomicU64 = AtomicU64::new(0);
+        static DRAWS: AtomicU64 = AtomicU64::new(0);
+        DRAWS.fetch_add(active.draw_requests, Relaxed);
+        let segments = SEGMENTS.fetch_add(1, Relaxed) + 1;
+        if segments.is_power_of_two() {
+            eprintln!(
+                "vk.counter_segments segments={segments} draw_requests={} latest_draw_requests={} boundary={reason}; cumulative graphics queries, physical result proof unchanged",
+                DRAWS.load(Relaxed),
+                active.draw_requests,
+            );
+        }
+        Ok(())
+    }
+
+    fn counter_end(&mut self, command: vk::CommandBuffer, mesh: bool) -> Result<(), Error> {
+        if !self
+            .counters
+            .active_graphics
+            .is_some_and(|active| active.command == command && active.mesh == mesh)
+        {
             return Err(Error::Phase);
         }
         if let Some(pool) = self.counters.occlusion {

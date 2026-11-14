@@ -211,6 +211,7 @@ impl GameRenderer {
             set_layout,
         )?;
         let result = (|| {
+            self.finish_counter_segment("sample-transfer")?;
             let command = self.begin_graphics()?;
             super::command::memory_barrier(&device, command);
             super::command::image_barrier(

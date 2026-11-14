@@ -1,4 +1,4 @@
-//! Per-command query slots are recycled only after hardware completion.
+//! Semantic counter segments are recycled only after hardware completion.
 mod commands;
 pub(super) mod query;
 mod segment;
@@ -46,6 +46,13 @@ const STATISTICS: [(u64, vk::QueryPipelineStatisticFlags); 9] = [
     ),
 ];
 
+#[derive(Clone, Copy)]
+struct Active {
+    command: vk::CommandBuffer,
+    mesh: bool,
+    draw_requests: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Counters {
     initialized: bool,
@@ -53,7 +60,7 @@ pub(super) struct Counters {
     statistics: Option<vk::QueryPool>,
     mesh_statistics: Option<vk::QueryPool>,
     statistics_mask: vk::QueryPipelineStatisticFlags,
-    active_graphics: Option<bool>,
+    active_graphics: Option<Active>,
     pending_graphics: Option<bool>,
     clock: Option<timestamp::Clock>,
 }
@@ -191,6 +198,7 @@ impl GameRenderer {
     /// queues. The hardware queue itself is shared by independent NVN queues.
     pub fn set_counter_scope(&mut self, queue: u64) -> Result<(), Error> {
         if self.submissions.counter_scope != queue {
+            self.finish_counter_segment("queue-scope")?;
             if !self.counter_actions.is_empty() {
                 return Err(Error::Phase);
             }

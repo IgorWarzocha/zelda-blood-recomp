@@ -87,6 +87,7 @@ impl GameRenderer {
         target: vk::ImageView,
         extent: vk::Extent2D,
     ) -> Result<(), Error> {
+        self.finish_counter_segment("overlay")?;
         let overlay = self.graphics.overlays[slot]
             .as_mut()
             .ok_or(Error::Missing)?;
