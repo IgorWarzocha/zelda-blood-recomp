@@ -100,10 +100,13 @@ impl Commands {
             .last()
             .map_or(0, |s| s.start + s.block.replay.len())
     }
-    pub(crate) fn cpu_writes(&self) -> impl Iterator<Item = &Body> {
-        self.segments.iter().flat_map(|s| {
-            s.block
+    pub(crate) fn cpu_writes(&self, first: usize) -> impl Iterator<Item = &Body> {
+        self.segments.iter().flat_map(move |s| {
+            let remaining = s
+                .block
                 .cpu_writes
+                .partition_point(|&cursor| s.start + cursor < first);
+            s.block.cpu_writes[remaining..]
                 .iter()
                 .map(move |&i| &s.block.records[s.block.replay[i]])
         })

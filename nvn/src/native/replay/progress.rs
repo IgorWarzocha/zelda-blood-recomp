@@ -65,6 +65,20 @@ impl Runtime {
 }
 
 impl Executor {
+    pub(in crate::native) fn submission_cursor(
+        &self,
+        queue: u64,
+        sequence: u64,
+    ) -> Result<usize, Error> {
+        match self.pending.get(&queue) {
+            Some(pending) if pending.sequence == sequence => Ok(pending.cursor),
+            Some(_) => Err(Error::Unsupported(
+                "submission overtakes a waiting queue".into(),
+            )),
+            None => Ok(0),
+        }
+    }
+
     pub(in crate::native) fn submission_ready(
         &self,
         runtime: &Runtime,

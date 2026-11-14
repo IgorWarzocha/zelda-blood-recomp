@@ -2,11 +2,21 @@
 use super::*;
 
 impl Runtime {
-    fn replay_write_intervals(&self, job: &Job) -> Result<Vec<(u64, u64)>, Error> {
+    fn replay_write_intervals(&self, queue: u64, job: &Job) -> Result<Vec<(u64, u64)>, Error> {
         let mut intervals = Vec::new();
         match &job.kind {
-            Kind::Commands { commands, .. } => {
-                for command in commands.cpu_writes() {
+            Kind::Commands {
+                sequence, commands, ..
+            } => {
+                let first = self
+                    .renderer
+                    .as_ref()
+                    .ok_or(Error::Argument)?
+                    .submission_cursor(queue, *sequence)?;
+                // Executed releases retain their original prefix epoch. Giving
+                // them this continuation's epoch would make unrelated long GPU
+                // work block consumers of an already published event word.
+                for command in commands.cpu_writes(first) {
                     match command {
                         Body::SignalEvent(signal) => {
                             let address = signal.storage.value();
@@ -55,7 +65,7 @@ impl Runtime {
                 continue;
             }
             let job = self.asynchronous.replay_head(head)?;
-            let intervals = self.replay_write_intervals(job)?;
+            let intervals = self.replay_write_intervals(head.queue, job)?;
             let Some(epoch) = self.begin_pending_writes(&intervals)? else {
                 continue;
             };
@@ -89,7 +99,7 @@ impl Runtime {
                 if !matches!(job.kind, Kind::Commands { .. }) {
                     break;
                 }
-                let intervals = self.replay_write_intervals(job)?;
+                let intervals = self.replay_write_intervals(head.queue, job)?;
                 let job = self.asynchronous.take_replay_head(head)?;
                 self.observe_gpu_wait_admission(&job);
                 jobs.push(ReplayJob {
