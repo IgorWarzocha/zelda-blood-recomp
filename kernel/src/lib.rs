@@ -29,6 +29,7 @@ mod object_id;
 mod phase;
 mod preempt;
 mod priorities;
+mod progress;
 mod query;
 mod spawn;
 mod step;
@@ -77,6 +78,7 @@ pub struct Kernel {
     pub(crate) native_wakes: Vec<ThreadId>,
     pub(crate) timers: timers::Timers,
     pub(crate) address_waiters: address_queue::AddressQueue,
+    pub(crate) progress: progress::ProgressQueue,
     pub(crate) seq: u64,
     pub(crate) acting: Option<ThreadId>,
     pub(crate) host_track: bool,
@@ -106,6 +108,7 @@ impl Kernel {
             native_wakes: Vec::new(),
             timers: timers::Timers::default(),
             address_waiters: address_queue::AddressQueue::default(),
+            progress: progress::ProgressQueue::default(),
             seq: 0,
             acting: None,
             host_track: false,

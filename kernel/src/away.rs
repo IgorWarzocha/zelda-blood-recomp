@@ -20,6 +20,7 @@ impl crate::Kernel {
         let thread = self.thread_mut(id)?;
         thread.phase = Phase::HostAway;
         thread.sched = SchedState::Host;
+        self.progress.remove(id);
         Ok(true)
     }
 
@@ -28,6 +29,7 @@ impl crate::Kernel {
             return Ok(());
         }
         self.thread_mut(id)?.phase = Phase::NeedsCore;
+        self.refresh_progress(id);
         let _ = self.core_take(id)?;
         self.settle()
     }

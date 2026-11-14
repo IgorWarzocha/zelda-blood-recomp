@@ -87,6 +87,7 @@ impl crate::Kernel {
             thread.phase = Phase::NeedsCore;
             thread.deadline = None;
         }
+        self.refresh_progress(id);
         self.park_result(id, result)
     }
 
@@ -119,6 +120,7 @@ impl crate::Kernel {
             thread.after = After::None;
         }
         self.timers.arm(id, crate::timers::Kind::Wait, deadline);
+        self.progress.remove(id);
         if kind == WaitKind::Address {
             let address = self.thread(id)?.wait.address;
             self.address_waiters.insert(address, id);
@@ -188,6 +190,7 @@ impl crate::Kernel {
             thread.phase = Phase::NeedsCore;
             thread.deadline = None;
         }
+        self.refresh_progress(id);
         self.park_result(id, code)
     }
 

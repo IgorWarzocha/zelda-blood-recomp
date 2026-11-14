@@ -3,7 +3,6 @@
 //! That is the single-threaded form of the C kernel lock: a waiter does not run its
 //! continuation until the waker's SVC returns or itself waits.
 
-use crate::core::CoreGate;
 use crate::id::{Fault, KernelError, ThreadId};
 use crate::phase::{After, Finish, Phase, Ready};
 use crate::step::{Exec, Stop, SvcStep};
@@ -32,21 +31,7 @@ impl crate::Kernel {
 
     pub(crate) fn settle(&mut self) -> Result<(), KernelError> {
         for _ in 0..64 {
-            let ids: Vec<ThreadId> = self
-                .threads
-                .threads
-                .iter()
-                .filter(|thread| {
-                    thread.phase == Phase::NeedsCore
-                        // A gated core waiter cannot progress until core_grant
-                        // assigns it a core. Clock polls need not revisit it.
-                        || (thread.phase == Phase::CoreWait
-                            && (thread.current_core.is_some()
-                                || self.cores.gate != Some(CoreGate::OneThreadPerCore)))
-                        || (thread.phase == Phase::Sleeping && thread.sleep_until <= self.now_ns)
-                })
-                .map(|thread| thread.id)
-                .collect();
+            let ids = self.progress.batch();
             let mut moved = false;
             for id in ids {
                 if self.acting == Some(id) {
@@ -55,6 +40,7 @@ impl crate::Kernel {
                 if self.try_progress(id)? {
                     moved = true;
                 }
+                self.refresh_progress(id);
             }
             if !moved {
                 break;
