@@ -7,6 +7,7 @@ mod inputs;
 mod publication;
 mod queued;
 mod reclaim;
+mod resident;
 mod seed_batch;
 mod transfer;
 mod writers;
@@ -37,6 +38,7 @@ struct Publication {
     submitted: bool,
     seeded_inputs: Vec<Seed>,
     output_versions: Vec<(Range<usize>, u64)>,
+    resident_overwrites: Vec<Range<usize>>,
 }
 
 #[derive(Clone)]
@@ -73,6 +75,7 @@ struct State {
     writers: Vec<Writer>,
     publications: BTreeMap<u64, Publication>,
     completed: completed::Cache,
+    resident: resident::Lineage,
     next_publication: u64,
     faulted: bool,
 }
@@ -154,6 +157,7 @@ impl Shadow {
                 writers: Vec::new(),
                 publications: BTreeMap::new(),
                 completed: completed::Cache::default(),
+                resident: Default::default(),
                 next_publication: 0,
                 faulted: false,
             }),
@@ -201,6 +205,7 @@ impl Shadow {
             .write_generation
             .checked_add(1)
             .ok_or(Error::Argument)?;
+        Self::invalidate_resident(&mut state, std::slice::from_ref(&range));
         state.writers.push(Writer {
             range,
             recorded,

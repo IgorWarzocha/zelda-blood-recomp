@@ -118,6 +118,7 @@ impl Shadow {
                 submitted: false,
                 seeded_inputs,
                 output_versions,
+                resident_overwrites: Vec::new(),
             },
         );
         Ok(id)

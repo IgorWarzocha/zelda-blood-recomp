@@ -305,6 +305,11 @@ impl vk::BufferPublication for Shadow {
             vk::Error::Memory
         })?;
         if !uploads.is_empty() {
+            let cuts: Vec<_> = uploads
+                .iter()
+                .map(|upload| upload.offset as usize..upload.offset as usize + upload.bytes.len())
+                .collect();
+            Self::invalidate_resident(&mut state, &cuts);
             state.prepared_uploads.push((
                 last,
                 uploads.len() as u64,

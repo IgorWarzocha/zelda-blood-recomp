@@ -127,7 +127,20 @@ impl Shadow {
         // Existing backing implementation validates every changed page's
         // original proof and all current bytes before any group store.
         let renewals = state.completed.renewals(self, &pages)?;
-        let applied = self.backing.publish_gpu_pages(&pages, &renewals.sources).map_err(|error| {
+        let resident_renewals = state.resident.renewals(self, &pages);
+        let resident_indices: Vec<_> = resident_renewals.iter().map(|r| r.0).collect();
+        let completed_count = renewals.sources.len();
+        let requests: Vec<_> = renewals
+            .sources
+            .iter()
+            .map(|r| crate::native::virtual_pool::PublishRenewal {
+                offset: r.offset,
+                size: r.size,
+                proof: r.proof.clone(),
+            })
+            .chain(resident_renewals.into_iter().map(|r| r.1))
+            .collect();
+        let applied = self.backing.publish_gpu_pages(&pages, &requests).map_err(|error| {
             let publications: Vec<_> = group.iter().take(4)
                 .map(|item| (item.writer, item.range.clone(), item.seeds.len()))
                 .collect();
@@ -140,7 +153,18 @@ impl Shadow {
             ))
         })?;
         drop(pages);
-        state.completed.renew(renewals, applied.renewed)?;
+        let mut completed_renewed = Vec::new();
+        for (index, proof) in applied.renewed {
+            if index < completed_count {
+                completed_renewed.push((index, proof));
+            } else {
+                let index = *resident_indices
+                    .get(index - completed_count)
+                    .ok_or(Error::Argument)?;
+                state.resident.renew(index, proof)?;
+            }
+        }
+        state.completed.renew(renewals, completed_renewed)?;
         timing.advance("per-publication-baselines");
         let mut published: Vec<Vec<(u64, u64)>> = (0..group.len()).map(|_| Vec::new()).collect();
         for applied in applied.pages {

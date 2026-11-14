@@ -47,6 +47,14 @@ impl Executor {
         // canonical aliases must publish their producer before capturing RAM.
         self.buffer_alias_dependency(runtime, &[span], Some(span.serial))?;
         let pool = &self.pools[&span.serial];
+        if self.command_cursor.is_some() {
+            let resident = pool.shadow.resident_ranges(runtime, &[span])?;
+            if !resident.is_empty() {
+                let scope = self.queued_input_scope.get_or_insert_with(Default::default);
+                pool.shadow
+                    .protect_resident(span.offset, &resident, scope)?;
+            }
+        }
         // The shader's guarded span can cover every byte of this range, not
         // only its queued CPU fragments. Unknown dynamic tails stay fully backed.
         self.gpu

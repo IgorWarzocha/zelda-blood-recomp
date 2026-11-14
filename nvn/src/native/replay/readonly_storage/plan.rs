@@ -151,6 +151,13 @@ impl Executor {
             union(&mut covered);
         }
         cpu.sort_unstable_by_key(|part| part.output.start);
+        // Resident native bytes are a fallback source, NOT live ownership:
+        // every captured CPU interval above keeps priority, including equal
+        // values and captures without a cpu_changed claim.
+        for pool in self.pools.overlapping(&spans) {
+            owners.extend(pool.shadow.resident_ranges(runtime, &spans)?);
+        }
+        union(&mut owners);
         let mut gpu = Vec::new();
         let mut at = 0u64;
         for part in &cpu {

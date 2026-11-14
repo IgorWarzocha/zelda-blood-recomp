@@ -33,6 +33,7 @@ impl Shadow {
             .collect();
         union(&mut protected);
         let mut result = Released::default();
+        let mut released = Vec::new();
         let mut cursor = 0;
         state.pages.retain(|&offset, baseline| {
             let bytes = baseline.canonical.capacity() as u64 + baseline.gpu.capacity() as u64;
@@ -55,9 +56,13 @@ impl Shadow {
                 // Native storage and already-recorded uploads stay owned.
                 result.bytes += bytes;
                 result.pages += 1;
+                released.push(offset..offset + baseline.canonical.len());
                 false
             }
         });
+        // Without the comparison page a later prologue initializes from CPU
+        // canonical bytes, so this buffer's old residency is no longer reusable.
+        state.resident.remove(&released);
         Ok(result)
     }
 }

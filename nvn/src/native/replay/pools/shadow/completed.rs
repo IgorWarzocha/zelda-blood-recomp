@@ -5,10 +5,11 @@ mod renewal;
 mod store;
 pub(super) use store::Cache;
 
-struct Fragment {
-    range: Range<usize>,
-    version: u64,
-    proof: Option<::memory::CpuWriteStamp>,
+#[derive(Clone)]
+pub(super) struct Fragment {
+    pub(super) range: Range<usize>,
+    pub(super) version: u64,
+    pub(super) proof: Option<::memory::CpuWriteStamp>,
 }
 
 pub(super) struct Source {
@@ -77,6 +78,23 @@ impl Shadow {
         if fragments.is_empty() {
             return Ok(());
         }
+        let overwritten = &state
+            .publications
+            .get(&writer)
+            .ok_or(Error::Argument)?
+            .resident_overwrites;
+        let resident: Vec<_> = fragments
+            .iter()
+            .flat_map(|fragment| {
+                super::publication::uncovered(fragment.range.clone(), overwritten)
+                    .into_iter()
+                    .map(|range| Fragment {
+                        range,
+                        ..fragment.clone()
+                    })
+            })
+            .collect();
+        state.resident.retain(&resident);
         let pages: Vec<_> = fragments
             .iter()
             .map(|f| self.page_start(f.range.start))

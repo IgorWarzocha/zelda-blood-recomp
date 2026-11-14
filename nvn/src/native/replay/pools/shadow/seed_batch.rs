@@ -83,6 +83,7 @@ impl Shadow {
             return Err(Error::Renderer(vk::Error::Device));
         }
         state.queued_inputs.protect(scope, &cuts)?;
+        Self::invalidate_resident(&mut state, &cuts);
         let mut retained = Vec::new();
         for old in std::mem::take(&mut state.seeded_inputs) {
             if matches!(old.authority, SeedAuthority::ImageProducer(_)) {

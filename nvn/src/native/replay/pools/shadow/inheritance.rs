@@ -90,6 +90,7 @@ impl Shadow {
     }
 
     pub(super) fn remove_input_ranges(state: &mut State, ranges: &[Range<usize>]) {
+        Self::invalidate_resident(state, ranges);
         let mut retained = Vec::new();
         for seed in std::mem::take(&mut state.seeded_inputs) {
             for part in super::publication::uncovered(seed.range.clone(), ranges) {
