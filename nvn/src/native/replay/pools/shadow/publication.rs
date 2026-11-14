@@ -14,13 +14,6 @@ impl Shadow {
             "owned-page-selection",
         );
         timing.resource(self.span.serial, self.span.size);
-        if self.canonical {
-            // Queue submission publishes host writes to these coherent imported
-            // pages. No snapshots, watch harvesting or RAM-to-itself uploads.
-            // Writer/admission and captured-uniform masks remain authoritative.
-            state.touched.clear();
-            return Ok(Vec::new());
-        }
         let mut touched = std::mem::take(&mut state.touched);
         state.input_generation = state
             .input_generation
