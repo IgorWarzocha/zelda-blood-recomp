@@ -104,9 +104,11 @@ class VisualGate:
             elif finished and self.required_compiles.pop(finished[1], None) is not None:
                 self.compile_completed_at = elapsed
             graphics_started = re.match(
-                r"nvn: original Ampere graphics pipeline create id=(\d+) ", line)
+                r"nvn: (?:original Ampere graphics pipeline create|"
+                r"required native graphics QUEUED) id=(\d+) ", line)
             graphics_finished = re.match(
-                r"nvn: original Ampere graphics pipeline ready id=(\d+) ", line)
+                r"nvn: (?:original Ampere graphics pipeline ready|"
+                r"required native graphics READY) id=(\d+) ", line)
             if graphics_started:
                 self.required_compiles.setdefault("graphics:" + graphics_started[1], elapsed)
             elif graphics_finished and self.required_compiles.pop(
