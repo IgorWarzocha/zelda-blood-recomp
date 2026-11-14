@@ -25,7 +25,8 @@ impl Gen {
         sat: bool,
     ) -> Result<u32, Error> {
         let value = match op {
-            Alu::FMul | Alu::FAdd | Alu::FFma | Alu::FMin | Alu::FMax => {
+            Alu::FMul | Alu::FMulDnz | Alu::FAdd | Alu::FFma | Alu::FFmaDnz | Alu::FMin
+            | Alu::FMax => {
                 let left_bits = self.operand(a, true)?;
                 let right_bits = self.operand(b, true)?;
                 let third_bits = self.operand(c, true)?;
@@ -38,12 +39,17 @@ impl Gen {
                         self.module
                             .ext(self.float_ty, self.glsl, 50, &[left, right, third])
                     }
+                    Alu::FFmaDnz => self.dnz_fma(left, right, third),
                     Alu::FMin => self
                         .module
                         .ext(self.float_ty, self.glsl, 37, &[left, right]),
                     Alu::FMax => self
                         .module
                         .ext(self.float_ty, self.glsl, 40, &[left, right]),
+                    Alu::FMulDnz => {
+                        let product = self.module.fmul(self.float_ty, left, right);
+                        self.dnz_product(left, right, product)
+                    }
                     _ => self.module.fmul(self.float_ty, left, right),
                 };
                 if !matches!(scale, 0 | 4) {
@@ -157,6 +163,34 @@ impl Gen {
             }
         };
         Ok(value)
+    }
+
+    /// FMUL.DNZ in the shape Mesa's nir_opt_algebraic turns into `fmulz`
+    /// (`v_mul_legacy_f32` on RADV): `NMin(|a|, |b|) == 0 ? +0 : a * b`.
+    /// A zero factor yields +0 against infinity and NaN. A subnormal factor
+    /// counts as zero where the host flushes F32, as plain FMUL already does.
+    fn dnz_product(&mut self, a: u32, b: u32, product: u32) -> u32 {
+        let a = self.module.ext(self.float_ty, self.glsl, 4, &[a]);
+        let b = self.module.ext(self.float_ty, self.glsl, 4, &[b]);
+        let smaller = self.module.ext(self.float_ty, self.glsl, 79, &[a, b]);
+        let zero = self.fconst(0);
+        let is_zero = self.module.with_id(180, self.bool_ty, &[smaller, zero]);
+        self.module
+            .with_id(169, self.float_ty, &[is_zero, zero, product])
+    }
+
+    /// FFMA.DNZ in the shape Mesa turns into `ffmaz` (`v_fma_legacy_f32` on
+    /// GFX10.3 and later): `Fma(b == 0 ? 0 : a, a == 0 ? 0 : b, c + 0)`.
+    /// `c + 0` turns a -0 addend into +0, so a zero factor yields +0 + c.
+    fn dnz_fma(&mut self, a: u32, b: u32, c: u32) -> u32 {
+        let zero = self.fconst(0);
+        let a_zero = self.module.with_id(180, self.bool_ty, &[a, zero]);
+        let b_zero = self.module.with_id(180, self.bool_ty, &[b, zero]);
+        let factor_a = self.module.with_id(169, self.float_ty, &[b_zero, zero, a]);
+        let factor_b = self.module.with_id(169, self.float_ty, &[a_zero, zero, b]);
+        let addend = self.module.with_id(129, self.float_ty, &[c, zero]);
+        self.module
+            .ext(self.float_ty, self.glsl, 50, &[factor_a, factor_b, addend])
     }
 
     pub(super) fn compare(
