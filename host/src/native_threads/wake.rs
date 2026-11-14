@@ -1,17 +1,18 @@
 //! Process-owned progress, independent of guest TLS and virtual-core permits.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 #[derive(Default)]
 pub(crate) struct Wake {
+    generation: AtomicU64,
     state: Mutex<State>,
     ready: Condvar,
 }
 
 #[derive(Default)]
 struct State {
-    generation: u64,
     next_subscription: u64,
     subscribers: Vec<(u64, Weak<Wake>)>,
     stop_subscribers: Vec<Weak<Wake>>,
@@ -37,10 +38,7 @@ impl Drop for Subscription {
 impl Wake {
     /// Take this before inspecting the producer's state, not after it.
     pub(crate) fn snapshot(&self) -> u64 {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .generation
+        self.generation.load(Ordering::Acquire)
     }
 
     /// Publish state before calling this. Notification grants no guest result.
@@ -63,8 +61,11 @@ impl Wake {
 
     fn publish(&self, stopping: bool) {
         let subscribers: Vec<_> = {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.generation = state.generation.wrapping_add(1);
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            // Keep publication under the waiter mutex so checking the atomic
+            // predicate and entering the condvar wait cannot lose a wake.
+            let generation = self.generation.load(Ordering::Relaxed).wrapping_add(1);
+            self.generation.store(generation, Ordering::Release);
             self.ready.notify_all();
             let active = state.subscribers.iter().map(|(_, wake)| wake);
             let stopped = state.stop_subscribers.iter().filter(|_| stopping);
@@ -94,22 +95,23 @@ impl Wake {
         // Measure only a sampled callback's eligible condvar wait, not wake
         // mutex contention or a generation that already changed. This span
         // still includes condvar reacquisition and OS scheduling delay.
-        let park =
-            if state.generation == observed && timeout.is_none_or(|timeout| !timeout.is_zero()) {
-                crate::native::statistics::park_enter()
-            } else {
-                None
-            };
+        let park = if self.generation.load(Ordering::Acquire) == observed
+            && timeout.is_none_or(|timeout| !timeout.is_zero())
+        {
+            crate::native::statistics::park_enter()
+        } else {
+            None
+        };
         if let Some(timeout) = timeout {
             drop(
                 self.ready
-                    .wait_timeout_while(state, timeout, |s| s.generation == observed)
+                    .wait_timeout_while(state, timeout, |_| self.snapshot() == observed)
                     .unwrap_or_else(|e| e.into_inner()),
             );
         } else {
             drop(
                 self.ready
-                    .wait_while(state, |s| s.generation == observed)
+                    .wait_while(state, |_| self.snapshot() == observed)
                     .unwrap_or_else(|e| e.into_inner()),
             );
         }

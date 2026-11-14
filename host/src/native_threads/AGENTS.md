@@ -1,0 +1,3 @@
+- Sample Wake generation before inspecting the producer. The Acquire snapshot does not lock subscriber metadata and proves notification history only, never successful producer completion.
+- Publish generation while holding Wake's waiter mutex, then notify. Waiters acquire the same mutex and recheck the atomic predicate before sleeping, so a notification cannot land between predicate checking and condvar registration. Keep subscriber forwarding outside the source lock.
+- Check scheduler wake, stop, callback and graphics progress changes in the integrating owner's combined real-game run. Scoped host builds do not establish scheduling or gameplay acceptance.
