@@ -222,14 +222,14 @@ impl HostMap {
     }
 
     pub(crate) fn mark_cpu_dirty(&mut self, addr: u64, len: u64) {
-        self.mark_dirty(addr, len, false);
+        self.record_write_epochs(addr, len, false);
     }
 
     pub(super) fn mark_canonical_dirty(&mut self, addr: u64, len: u64) {
-        self.mark_dirty(addr, len, true);
+        self.record_write_epochs(addr, len, true);
     }
 
-    fn mark_dirty(&mut self, addr: u64, len: u64, canonical: bool) {
+    fn record_write_epochs(&mut self, addr: u64, len: u64, canonical: bool) {
         let Some(end) = addr.checked_add(len).filter(|_| len != 0) else {
             return;
         };
