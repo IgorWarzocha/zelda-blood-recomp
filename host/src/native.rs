@@ -89,6 +89,19 @@ impl Host for Callbacks {
 
     fn callback(&mut self, event: Event, cpu: &mut cpu::Cpu) -> Result<u64, CallbackError> {
         let _cost = statistics::callback(event, std::ptr::from_ref(cpu) as usize);
+        if matches!(event, Event::Checkpoint) && platform::frame_trace::active() {
+            let thread = active::with_rest(|rest| rest.thread);
+            platform::frame_trace::event(
+                "guest_cpu_checkpoint",
+                format_args!(
+                    "guest={} register_pc={} register_lr={} cpu_ns={:?} registers_not_instruction_sample=true",
+                    thread.raw(),
+                    cpu.pc,
+                    cpu.x[30],
+                    platform::frame_trace::thread_cpu_ns()
+                ),
+            );
+        }
         // These callbacks neither release a virtual core nor mutate scheduler
         // state. Bound cooperative handoff latency instead of taking the global
         // kernel/event locks and scanning threads on every indirect dispatch.

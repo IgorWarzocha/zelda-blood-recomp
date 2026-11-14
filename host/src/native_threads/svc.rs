@@ -22,11 +22,12 @@ impl Workers {
             platform::frame_trace::event(
                 "guest_wait_svc",
                 format_args!(
-                    "guest={} svc={imm} args={:?} pc={} lr={} handle_lists_not_read=true",
+                    "guest={} svc={imm} args={:?} pc={} lr={} cpu_ns={:?} handle_lists_not_read=true",
                     thread.raw(),
                     &regs.x[..4],
                     regs.pc,
-                    regs.x[30]
+                    regs.x[30],
+                    platform::frame_trace::thread_cpu_ns()
                 ),
             );
         }

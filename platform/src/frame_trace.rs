@@ -19,7 +19,7 @@ const DRAINING: u8 = 2;
 const CLOSED: u8 = 3;
 const FRAMES: u64 = 8;
 const CAP: Duration = Duration::from_secs(2);
-const RECORDS: usize = 32768;
+const RECORDS: usize = 131072;
 
 struct Control {
     first: Option<Instant>,
@@ -69,6 +69,11 @@ pub fn now_ns() -> u64 {
 
 pub fn active() -> bool {
     trace().is_some_and(|trace| trace.state.load(Ordering::Acquire) == ACTIVE)
+}
+
+/// Current native worker CPU time; None is a missing observation, not zero work.
+pub fn thread_cpu_ns() -> Option<u64> {
+    crate::os::clock_ns(libc::CLOCK_THREAD_CPUTIME_ID).ok()
 }
 
 fn send(trace: &Trace, kind: &str, detail: Arguments<'_>, tail: bool) {
