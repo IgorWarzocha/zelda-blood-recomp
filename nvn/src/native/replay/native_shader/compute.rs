@@ -36,6 +36,8 @@ impl Executor {
                 .fault
                 .native_launch(self, runtime, groups, indirect, indirect_guest)?;
             let base = shader.compute_key.as_ref().ok_or(Error::Argument)?;
+            self.native_pipelines
+                .poll_required(&mut self.gpu, &mut self.native_pipeline_counts)?;
             self.native_pipelines.poll_variants(&mut self.gpu)?;
             let mut options = pipeline::compute_options(self.gpu.native_capabilities());
             options.specialization = self
@@ -50,30 +52,26 @@ impl Executor {
                 let generic = if let Some(&id) = self.native_pipelines.get(base) {
                     id
                 } else {
+                    let permit = self
+                        .native_pipelines
+                        .reserve_required(&mut self.gpu, base)?;
                     self.reclaim_compute_headroom(runtime, shader.artifact.spirv.len())?;
                     let id = self.id()?;
                     eprintln!(
-                        "nvn: REQUIRED exact generic compute pipeline create id={id} prepared_exact_key=false source={:02x?} words={} local={:?}",
+                        "nvn: REQUIRED exact generic compute pipeline prepare id={id} prepared_exact_key=false source={:02x?} words={} local={:?}",
                         shader.identity,
                         shader.artifact.spirv.len(),
                         shader.artifact.local_size
                     );
                     let generic_options = pipeline::compute_options(self.gpu.native_capabilities());
-                    self.gpu
-                        .install_native_compute(
-                            id,
-                            &shader.artifact.spirv,
-                            &shader.declarations,
-                            generic_options,
-                        )
-                        .map_err(Error::Renderer)?;
-                    self.native_pipelines.insert(base.clone(), id);
-                    self.native_pipeline_counts[0] += 1;
-                    eprintln!(
-                        "nvn: direct Ampere compute pipeline ready id={id} source={:02x?} local={:?}; original instructions, resident resource roots",
-                        shader.identity, shader.artifact.local_size
-                    );
-                    id
+                    let signal = self.native_pipelines.submit_required_compute(
+                        permit,
+                        base.clone(),
+                        id,
+                        shader.product.clone(),
+                        generic_options,
+                    )?;
+                    return Err(Error::NativeCompilationPending(signal));
                 };
                 if let Some(permit) = self.native_pipelines.reserve_variant(&mut self.gpu, &key)? {
                     let id = self.id()?;
