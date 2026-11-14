@@ -1,4 +1,5 @@
 //! Content and media time of pictures actually copied into guest NV12 planes.
+mod content;
 use super::video::fault;
 use crate::fault::BootFault;
 use std::collections::HashMap;
@@ -93,31 +94,12 @@ impl Pictures {
                 slot.nv12.len(),
             )));
         }
-        let mut visible = 0usize;
-        let mut peak = 0i32;
-        let mut y_min = 255u8;
-        let mut y_max = 0u8;
-        for row in region.y..region.y + region.rows {
-            for col in region.x..region.x + region.cols {
-                let y = slot.nv12[row * width + col];
-                let uv = y_len + (row / 2) * chroma_stride + 2 * (col / 2);
-                let c = (i32::from(y) - 16).max(0);
-                let d = i32::from(slot.nv12[uv]) - 128;
-                let e = i32::from(slot.nv12[uv + 1]) - 128;
-                // Content classification only, never a conversion of guest data.
-                // Limited BT.709 preserves the real black Y16/UV127 -> green1.
-                let rgb = [
-                    298 * c + 459 * e + 128,
-                    298 * c - 55 * d - 136 * e + 128,
-                    298 * c + 541 * d + 128,
-                ];
-                let maximum = (rgb[0].max(rgb[1]).max(rgb[2]) >> 8).clamp(0, 255);
-                visible += usize::from(maximum > 3);
-                peak = peak.max(maximum);
-                y_min = y_min.min(y);
-                y_max = y_max.max(y);
-            }
-        }
+        let content::Content {
+            visible,
+            peak,
+            y_min,
+            y_max,
+        } = content::classify(&slot.nv12, width, height, &region);
         let pixels = region.cols * region.rows;
         let nonblank = visible as u128 * 2000 > pixels as u128;
         if nonblank && !progress.nonblank {
