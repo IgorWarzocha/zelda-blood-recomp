@@ -332,23 +332,36 @@ impl GameRenderer {
         let retained = scope.is_some();
         self.begin_rendering_scope(command, &rendering, scope);
         unsafe {
-            device.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, pipeline);
+            let driver_state = &mut self
+                .submissions
+                .recording
+                .as_mut()
+                .ok_or(Error::Phase)?
+                .draw_state;
+            driver_state.bind_pipeline(&device, command, pipeline);
             if let Some((raster, negative_one, rate)) = &raster {
-                self.logical
-                    .native_graphics
-                    .as_ref()
-                    .ok_or(Error::Phase)?
-                    .raster(&device, command, raster, *negative_one, rate);
+                driver_state.raster(
+                    self.logical.native_graphics.as_ref().ok_or(Error::Phase)?,
+                    &device,
+                    command,
+                    raster,
+                    *negative_one,
+                    rate,
+                );
             }
             if let Some((depth, mask, coverage)) = &fragment {
-                self.logical
-                    .native_graphics
-                    .as_ref()
-                    .ok_or(Error::Phase)?
-                    .fragment(&device, command, depth, *mask, *coverage, samples);
+                driver_state.fragment(
+                    self.logical.native_graphics.as_ref().ok_or(Error::Phase)?,
+                    &device,
+                    command,
+                    depth,
+                    *mask,
+                    *coverage,
+                    samples,
+                );
             }
             if let Some(state) = current {
-                device.cmd_set_blend_constants(command, &state.blend_constants);
+                driver_state.blend(&device, command, state.blend_constants);
             }
             if set != vk::DescriptorSet::null() {
                 device.cmd_bind_descriptor_sets(
@@ -360,8 +373,8 @@ impl GameRenderer {
                     &[],
                 );
             }
-            device.cmd_set_viewport(command, 0, &[packet.viewport]);
-            device.cmd_set_scissor(command, 0, &[packet.scissor]);
+            driver_state.viewport(&device, command, packet.viewport);
+            driver_state.scissor(&device, command, packet.scissor);
             for vertex in packet.vertices {
                 device.cmd_bind_vertex_buffers(
                     command,

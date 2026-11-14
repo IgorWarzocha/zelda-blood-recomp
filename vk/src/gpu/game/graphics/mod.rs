@@ -15,6 +15,7 @@ pub(super) mod heap;
 pub(in crate::gpu) mod libraries;
 pub use download::{RecordedTextureReadback, RgbaImage, TextureReadback, TextureReadbackTicket};
 mod draw;
+pub(in crate::gpu::game) use draw::state::DrawState;
 mod dynamic;
 mod mesh;
 mod multisample;

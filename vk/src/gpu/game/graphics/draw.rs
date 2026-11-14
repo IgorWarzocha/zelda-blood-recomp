@@ -1,6 +1,7 @@
 mod feedback;
 pub(super) mod preflight;
 mod record;
+pub(in crate::gpu::game) mod state;
 mod target;
 use super::{super::GameRenderer, DrawPacket, MeshDispatch, MeshPacket, texture::View};
 use crate::Error;

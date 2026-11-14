@@ -1,0 +1,193 @@
+//! Driver command state belongs to one command buffer, never to guest resources.
+use super::super::{DepthState, RasterState, ShadingRateState};
+use crate::gpu::native_graphics::Native;
+use ash::vk;
+
+#[derive(Default)]
+pub(in crate::gpu::game) struct DrawState {
+    pipeline: Option<vk::Pipeline>,
+    raster: Option<RasterKey>,
+    fragment: Option<FragmentKey>,
+    viewport: Option<[u32; 6]>,
+    scissor: Option<vk::Rect2D>,
+    blend: Option<[u32; 4]>,
+}
+
+#[derive(PartialEq, Eq)]
+struct RasterKey {
+    polygon: vk::PolygonMode,
+    cull: vk::CullModeFlags,
+    front: vk::FrontFace,
+    depth_clamp: bool,
+    discard: bool,
+    depth_bias: Option<[u32; 3]>,
+    line_width: u32,
+    provoking_last: bool,
+    negative_one: bool,
+    combiner: vk::FragmentShadingRateCombinerOpKHR,
+}
+
+#[derive(PartialEq, Eq)]
+struct StencilKey {
+    fail: vk::StencilOp,
+    pass: vk::StencilOp,
+    depth_fail: vk::StencilOp,
+    compare: vk::CompareOp,
+    compare_mask: u32,
+    write_mask: u32,
+    reference: u32,
+}
+
+impl From<vk::StencilOpState> for StencilKey {
+    fn from(state: vk::StencilOpState) -> Self {
+        Self {
+            fail: state.fail_op,
+            pass: state.pass_op,
+            depth_fail: state.depth_fail_op,
+            compare: state.compare_op,
+            compare_mask: state.compare_mask,
+            write_mask: state.write_mask,
+            reference: state.reference,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct FragmentKey {
+    test: bool,
+    write: bool,
+    compare: vk::CompareOp,
+    stencil: bool,
+    front: StencilKey,
+    back: StencilKey,
+    sample_mask: u32,
+    alpha_to_coverage: bool,
+    samples: vk::SampleCountFlags,
+}
+
+impl DrawState {
+    pub(in crate::gpu::game) fn bind_pipeline(
+        &mut self,
+        device: &ash::Device,
+        command: vk::CommandBuffer,
+        pipeline: vk::Pipeline,
+    ) {
+        if self.pipeline == Some(pipeline) {
+            return;
+        }
+        // A pipeline with static state can invalidate previously set dynamic
+        // values. Restart all keys at a bind, including portable/native changes.
+        *self = Self::default();
+        self.pipeline = Some(pipeline);
+        unsafe { device.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, pipeline) };
+    }
+
+    pub(in crate::gpu::game) fn raster(
+        &mut self,
+        native: &Native,
+        device: &ash::Device,
+        command: vk::CommandBuffer,
+        raster: &RasterState,
+        negative_one: bool,
+        rate: &ShadingRateState,
+    ) {
+        let key = RasterKey {
+            polygon: raster.polygon,
+            cull: raster.cull,
+            front: raster.front,
+            depth_clamp: raster.depth_clamp,
+            discard: raster.discard,
+            depth_bias: raster.depth_bias.map(|bias| bias.map(f32::to_bits)),
+            line_width: raster.line_width.to_bits(),
+            provoking_last: raster.provoking_vertex_last,
+            negative_one,
+            combiner: rate.combiner,
+        };
+        if self.raster.as_ref() != Some(&key) {
+            unsafe { native.raster(device, command, raster, negative_one, rate) };
+            self.raster = Some(key);
+        }
+    }
+
+    pub(in crate::gpu::game) fn fragment(
+        &mut self,
+        native: &Native,
+        device: &ash::Device,
+        command: vk::CommandBuffer,
+        depth: &DepthState,
+        sample_mask: u32,
+        alpha_to_coverage: bool,
+        samples: vk::SampleCountFlags,
+    ) {
+        let key = FragmentKey {
+            test: depth.test,
+            write: depth.write,
+            compare: depth.compare,
+            stencil: depth.stencil,
+            front: depth.front.into(),
+            back: depth.back.into(),
+            sample_mask,
+            alpha_to_coverage,
+            samples,
+        };
+        if self.fragment.as_ref() != Some(&key) {
+            unsafe {
+                native.fragment(
+                    device,
+                    command,
+                    depth,
+                    sample_mask,
+                    alpha_to_coverage,
+                    samples,
+                )
+            };
+            self.fragment = Some(key);
+        }
+    }
+
+    pub(in crate::gpu::game) fn viewport(
+        &mut self,
+        device: &ash::Device,
+        command: vk::CommandBuffer,
+        viewport: vk::Viewport,
+    ) {
+        let key = [
+            viewport.x,
+            viewport.y,
+            viewport.width,
+            viewport.height,
+            viewport.min_depth,
+            viewport.max_depth,
+        ]
+        .map(f32::to_bits);
+        if self.viewport != Some(key) {
+            unsafe { device.cmd_set_viewport(command, 0, &[viewport]) };
+            self.viewport = Some(key);
+        }
+    }
+
+    pub(in crate::gpu::game) fn scissor(
+        &mut self,
+        device: &ash::Device,
+        command: vk::CommandBuffer,
+        scissor: vk::Rect2D,
+    ) {
+        if self.scissor != Some(scissor) {
+            unsafe { device.cmd_set_scissor(command, 0, &[scissor]) };
+            self.scissor = Some(scissor);
+        }
+    }
+
+    pub(in crate::gpu::game) fn blend(
+        &mut self,
+        device: &ash::Device,
+        command: vk::CommandBuffer,
+        constants: [f32; 4],
+    ) {
+        let key = constants.map(f32::to_bits);
+        if self.blend != Some(key) {
+            unsafe { device.cmd_set_blend_constants(command, &constants) };
+            self.blend = Some(key);
+        }
+    }
+}
