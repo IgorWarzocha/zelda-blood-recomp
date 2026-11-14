@@ -129,7 +129,7 @@ impl Publication {
         bytes.saturating_add((self.spans.capacity() * std::mem::size_of::<Span>()) as u64)
     }
 
-    pub(super) fn is_buffer(&self) -> bool {
+    pub(in crate::native) fn is_buffer(&self) -> bool {
         matches!(self.producer, Producer::Buffer(_))
     }
 

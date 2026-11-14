@@ -37,6 +37,10 @@ impl Executor {
             *span
         };
         runtime.counter_span_dependency(&[span])?;
+        // Image publication changes canonical bytes, not this native buffer.
+        // Admit its source before any bridge records copies or transfers ownership.
+        // Buffer publications already have their native queue-ordered owner.
+        runtime.canonical_image_consumer_boundary(&[span], runtime.replay_recording)?;
         self.ensure_pool_storage(runtime, span)?;
         self.admit_texture_buffer_consumer(runtime, span)?;
         // The same shadow consumes prior GPU results in queue order. Distinct

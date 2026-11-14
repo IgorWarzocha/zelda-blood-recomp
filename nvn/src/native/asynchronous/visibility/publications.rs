@@ -12,8 +12,12 @@ impl Runtime {
     ) -> Result<(), Error> {
         let mut ranges = Vec::new();
         let mut spans = Vec::new();
+        let mut images = Vec::new();
         for publication in publications {
             spans.extend_from_slice(publication.spans());
+            if !publication.is_buffer() {
+                images.extend_from_slice(publication.spans());
+            }
         }
         for counters in counters {
             for report in &counters.reports {
@@ -33,7 +37,7 @@ impl Runtime {
             let address = window.checked_add(80).ok_or(Error::Argument)?;
             ranges.push((address, address.checked_add(8).ok_or(Error::Argument)?));
         }
-        self.register_canonical_publications(epoch, &spans)?;
+        self.register_canonical_publications(epoch, &spans, &images)?;
         self.register_cpu_publications(epoch, &ranges)
     }
 }
