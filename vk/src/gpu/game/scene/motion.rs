@@ -3,12 +3,15 @@
 //! Recordings must execute, in order, on one queue. The caller proves fault-checked
 //! physical slot completion before reuse, orders guest images in GENERAL, retains
 //! guest image owners, and retires every recorded use before dropping this owner.
+//! Capture depth at its defining draw; record motion at the final HDR consumer.
+mod depth;
 mod pass;
 mod resources;
 mod sync;
 
 use crate::Error;
 use ash::vk;
+use depth::DepthCaptures;
 use pass::Pass;
 use resources::{Image, Sampler};
 
@@ -29,7 +32,7 @@ pub(super) struct MotionCamera {
 pub(super) struct Motion {
     device: ash::Device,
     color: Image,
-    depth: Image,
+    depth: DepthCaptures,
     motion: Image,
     pyramid: Vec<Vec<Image>>,
     flow: Vec<Image>,
@@ -119,13 +122,7 @@ impl Motion {
             store,
             color_aspect,
         )?;
-        let depth = make(
-            width,
-            height,
-            vk::Format::D32_SFLOAT,
-            vk::ImageUsageFlags::TRANSFER_DST,
-            vk::ImageAspectFlags::DEPTH,
-        )?;
+        let depth = DepthCaptures::new(&device, &memory, width, height)?;
         let motion = make(
             width,
             height,
@@ -182,11 +179,21 @@ impl Motion {
     pub(super) fn color(&self) -> fsr::View {
         self.color.view()
     }
-    pub(super) fn depth(&self) -> fsr::View {
-        self.depth.view()
+    pub(super) fn depth(&self, slot: usize) -> fsr::View {
+        self.depth.view(slot)
     }
     pub(super) fn motion(&self) -> fsr::View {
         self.motion.view()
+    }
+
+    pub(super) fn capture_depth(
+        &mut self,
+        command: vk::CommandBuffer,
+        slot: usize,
+        source_depth: vk::Image,
+    ) -> Result<(), Error> {
+        self.depth
+            .capture(&self.device, command, slot, source_depth)
     }
 
     pub(super) fn record(
@@ -194,14 +201,12 @@ impl Motion {
         command: vk::CommandBuffer,
         slot: usize,
         source_color: vk::Image,
-        source_depth: vk::Image,
         camera: &MotionCamera,
         reset: bool,
     ) -> Result<(), Error> {
         if slot >= SLOTS
             || command == vk::CommandBuffer::null()
             || source_color == vk::Image::null()
-            || source_depth == vk::Image::null()
             || camera.buffer == vk::Buffer::null()
             || camera.stride < 176
             || camera.stride % self.uniform_alignment != 0
@@ -215,6 +220,7 @@ impl Motion {
         {
             return Err(Error::Unsupported);
         }
+        let depth = self.depth.captured(slot)?;
         // The only fallible recording operation precedes every command/state mutation.
         let source = resources::source_view(
             &self.device,
@@ -230,42 +236,11 @@ impl Motion {
         let reset = reset || !self.initialized;
         sync::begin(&self.device, command, self.images(), !self.initialized);
         self.initialized = true;
-        let layers = vk::ImageSubresourceLayers {
-            aspect_mask: vk::ImageAspectFlags::DEPTH,
-            mip_level: 0,
-            base_array_layer: 0,
-            layer_count: 1,
-        };
-        let copy = vk::ImageCopy::default()
-            .src_subresource(layers)
-            .dst_subresource(layers)
-            .extent(vk::Extent3D {
-                width: self.depth.width,
-                height: self.depth.height,
-                depth: 1,
-            });
-        unsafe {
-            self.device.cmd_copy_image(
-                command,
-                source_depth,
-                vk::ImageLayout::GENERAL,
-                self.depth.image,
-                vk::ImageLayout::GENERAL,
-                &[copy],
-            );
-        }
-        sync::publish(
-            &self.device,
-            command,
-            &[&self.depth],
-            vk::PipelineStageFlags2::COPY,
-            vk::AccessFlags2::TRANSFER_WRITE,
-        );
         self.prepare.bind(
             command,
             slot,
             self.sampler.handle,
-            &[source, self.depth.view],
+            &[source, depth.view],
             &[self.color.view, self.pyramid[self.bank][0].view],
             Some(vk::DescriptorBufferInfo {
                 buffer: camera.buffer,
@@ -306,7 +281,7 @@ impl Motion {
                     self.pyramid[self.bank][level].view,
                     self.pyramid[self.bank ^ 1][level].view,
                     self.flow[(level + 1).min(LEVELS - 1)].view,
-                    self.depth.view,
+                    depth.view,
                 ],
                 &[self.flow[level].view, self.motion.view],
                 Some(uniform),
@@ -323,12 +298,13 @@ impl Motion {
             self.dispatch(command, &self.flow[level]);
             sync::compute(&self.device, command, &[&self.flow[level], &self.motion]);
         }
+        self.depth.consume(slot);
         self.bank ^= 1;
         Ok(())
     }
 
     fn images(&self) -> impl Iterator<Item = &Image> {
-        [&self.color, &self.depth, &self.motion]
+        [&self.color, &self.motion]
             .into_iter()
             .chain(self.pyramid.iter().flatten())
             .chain(&self.flow)
