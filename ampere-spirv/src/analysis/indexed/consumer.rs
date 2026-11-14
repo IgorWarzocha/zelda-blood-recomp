@@ -70,8 +70,9 @@ pub(super) fn record(
     for low in &input.0 {
         let mut extent = extent(word, low.delta.clone());
         if let Some(displacement) = &mut extent.displacement {
-            for term in &mut displacement.terms {
-                *term = scalars.consumer_term(
+            for index in 0..displacement.terms.len() {
+                let term = &displacement.terms[index];
+                let filtered = scalars.consumer_term(
                     term.clone(),
                     crate::decode::Guard {
                         slot: word.bits(12, 3) as u8,
@@ -79,6 +80,9 @@ pub(super) fn record(
                         uniform: false,
                     },
                 );
+                if filtered.runtime_identity() != term.runtime_identity() {
+                    displacement.terms.replace(index, filtered);
+                }
             }
         }
         facts.roots.push(IndexedGlobalRoot {

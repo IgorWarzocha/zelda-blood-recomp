@@ -45,6 +45,7 @@ impl Prepared {
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.global_roots));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.indexed_global_roots));
         let mut nodes = HashSet::new();
+        let mut terms = HashSet::new();
         for extent in self
             .analysis
             .global_roots
@@ -58,8 +59,8 @@ impl Prepared {
             )
         {
             if let Some(displacement) = &extent.displacement {
-                bytes = bytes.saturating_add(vector_bytes(&displacement.terms));
-                for term in &displacement.terms {
+                bytes = bytes.saturating_add(displacement.terms.retained_bytes(&mut terms));
+                for term in displacement.terms.iter() {
                     bytes = bytes.saturating_add(term.retained_bytes(&mut nodes));
                 }
             }

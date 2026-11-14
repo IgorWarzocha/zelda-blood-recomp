@@ -1,5 +1,7 @@
 //! Source address facts; runtime validates every candidate against queued owners.
 use super::ScalarExpr;
+mod terms;
+pub use terms::ScalarTerms;
 /// Stable command-local admission slot, independent of consumer displacement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct GlobalHintKey {
@@ -112,14 +114,14 @@ pub struct GlobalExtent {
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct GlobalDisplacement {
     pub constant: i64,
-    pub terms: Vec<ScalarExpr>,
+    pub terms: ScalarTerms,
 }
 
 impl GlobalDisplacement {
     pub fn constant(value: i64) -> Self {
         Self {
             constant: value,
-            terms: Vec::new(),
+            terms: ScalarTerms::default(),
         }
     }
     pub fn shifted(mut self, offset: i64) -> Option<Self> {
@@ -155,7 +157,7 @@ impl GlobalDisplacement {
             min: self.constant,
             max: self.constant,
         };
-        for term in &self.terms {
+        for term in self.terms.iter() {
             let (min, max) = bounds(term)?;
             if min > max {
                 return None;
