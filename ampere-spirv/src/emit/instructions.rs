@@ -52,9 +52,11 @@ impl Gen {
             | Inst::Kill { .. }
             | Inst::Branch { .. }
             | Inst::Indirect { .. } => {}
-            Inst::Barrier => self
-                .module
-                .code(225, &[0x800 | 0x10 | 0x8 | 0x2, 0x8 | 0x2]),
+            Inst::Barrier => {
+                let scope = self.uconst(1);
+                let semantics = self.memory_semantics(0x100 | 0x40 | 0x800 | 0x8);
+                self.module.code(225, &[scope, semantics]);
+            }
             Inst::Alu {
                 dest,
                 op,

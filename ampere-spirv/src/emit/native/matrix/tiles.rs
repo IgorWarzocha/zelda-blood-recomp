@@ -165,19 +165,14 @@ impl Gen {
                 self.native_matrix_barrier();
             }
             let ap = self.native_matrix_pointer(layout.abase[plane]);
-            let a = self
-                .module
-                .with_id(4457, state.types[0], &[ap, self.zero, layout.stride]);
+            let a = self.cooperative_matrix_load(state.types[0], ap, self.zero, layout.stride);
             for (group, accumulator) in accumulators.iter_mut().enumerate() {
                 let tile = &layout.tiles[group];
                 let bp = self.native_matrix_pointer(tile.bbase[plane]);
-                let b = self
-                    .module
-                    .with_id(4457, state.types[1], &[bp, self.one, layout.stride]);
+                let b = self.cooperative_matrix_load(state.types[1], bp, self.one, layout.stride);
                 let c = accumulator.unwrap_or_else(|| {
                     let cp = self.native_matrix_pointer(tile.cbase);
-                    self.module
-                        .with_id(4457, state.types[2], &[cp, self.zero, layout.stride])
+                    self.cooperative_matrix_load(state.types[2], cp, self.zero, layout.stride)
                 });
                 // Separate MMAs preserve both guest K8 F16 rounding boundaries.
                 // Disjoint K planes eliminate only the scratch overwrite edge.
@@ -205,8 +200,7 @@ impl Gen {
         for chunk in values.chunks(layout.tiles.len()) {
             for (value, tile) in chunk.iter().zip(&layout.tiles) {
                 let pointer = self.native_matrix_pointer(tile.cbase);
-                self.module
-                    .code(4458, &[pointer, value.value, self.zero, layout.stride]);
+                self.cooperative_matrix_store(pointer, value.value, layout.stride);
             }
             self.native_matrix_barrier();
             let mut packed = Vec::new();
@@ -218,7 +212,7 @@ impl Gen {
                     for row in 0..2u32 {
                         let index = self.native_matrix_index(tile.ci, row * 64 + column as u32 * 4);
                         let pointer = self.native_matrix_pointer(index);
-                        let value = self.module.load(self.uint_ty, pointer);
+                        let value = self.coherent_load(self.uint_ty, pointer, 4);
                         packed.push((destination + row as u8, value));
                     }
                 }

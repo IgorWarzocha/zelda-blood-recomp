@@ -182,13 +182,14 @@ impl Gen {
     }
     fn mesh_read(&mut self, variable: u32, index: u32, storage: u32) -> u32 {
         let pointer = self.mesh_pointer(variable, index, storage);
-        self.module.load(self.uint_ty, pointer)
+        self.coherent_load(self.uint_ty, pointer, storage)
     }
     fn mesh_barrier(&mut self) {
         let workgroup = self.uconst(2);
         // AcquireRelease | WorkgroupMemory. WorkgroupMemory orders Workgroup
         // and TaskPayloadWorkgroupEXT, so one payload store reaches every lane.
-        let semantics = self.uconst(0x108);
+        // The Vulkan memory model also makes that store available and visible.
+        let semantics = self.memory_semantics(0x108);
         self.module.code(224, &[workgroup, workgroup, semantics]);
     }
     pub(in crate::emit) fn native_mesh_modes(&mut self, function: u32) {
@@ -238,7 +239,7 @@ impl Gen {
         self.module.branch_cond(first, init, merged);
         self.module.label_id(init);
         let pointer = self.mesh_pointer(variable, index, storage);
-        self.module.store(pointer, self.zero);
+        self.coherent_store(pointer, self.zero, storage);
         self.module.branch(merged);
         self.module.label_id(merged);
         self.mesh_barrier();

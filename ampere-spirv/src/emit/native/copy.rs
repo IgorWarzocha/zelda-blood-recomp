@@ -117,7 +117,7 @@ impl Gen {
         let offset = self.uconst(component);
         let index = self.module.with_id(128, self.uint_ty, &[index, offset]);
         let pointer = self.module.access_chain(pointer, shared, &[index]);
-        self.module.store(pointer, value);
+        self.coherent_store(pointer, value, 4);
     }
 
     fn native_copy_scalar(&mut self, guest: u32, address: u32, site: u32) {

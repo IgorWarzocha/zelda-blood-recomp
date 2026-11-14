@@ -5,6 +5,7 @@ mod arithmetic;
 mod sampling;
 use crate::interface::*;
 mod atomic;
+mod coherence;
 mod constants;
 mod copy;
 mod fault_capture;

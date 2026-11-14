@@ -74,6 +74,10 @@ struct Gen {
     shared_load_barrier: BTreeSet<usize>,
     shared_branch_barrier: BTreeSet<usize>,
     guard_region: Option<Guard>,
+    /// Cooperative-matrix modules use the Vulkan memory model. Plain workgroup
+    /// accesses are then private, and barriers without availability do not
+    /// publish them.
+    vulkan_memory_model: bool,
 }
 
 pub(crate) fn native_module(

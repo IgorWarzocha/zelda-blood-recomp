@@ -31,7 +31,7 @@ impl Gen {
                 return Err(self.native_mode(word));
             }
             let workgroup = self.uconst(2);
-            let semantics = self.uconst(0x100 | 0x40 | 0x800 | 0x8);
+            let semantics = self.memory_semantics(0x100 | 0x40 | 0x800 | 0x8);
             self.module.code(224, &[workgroup, workgroup, semantics]);
         } else {
             let scope = if op == 0x992 {
@@ -55,7 +55,7 @@ impl Gen {
         // Subgroup scope: other warps may not reach this load, so a workgroup
         // barrier would wait for invocations that never arrive.
         let scope = self.uconst(3);
-        let semantics = self.uconst(0x108);
+        let semantics = self.memory_semantics(0x108);
         self.module.code(224, &[scope, scope, semantics]);
     }
 
@@ -72,7 +72,7 @@ impl Gen {
             scope
         };
         let scope = self.uconst(scope);
-        let semantics = self.uconst(0x100 | 0x40 | 0x800 | 0x8);
+        let semantics = self.memory_semantics(0x100 | 0x40 | 0x800 | 0x8);
         self.module.code(225, &[scope, semantics]);
     }
 
@@ -158,18 +158,18 @@ impl Gen {
                     self.reg(data + component as u8)
                 };
                 if bytes == 4 {
-                    self.module.store(pointer, value);
+                    self.coherent_store(pointer, value, if shared { 4 } else { 6 });
                 } else {
                     self.native_subword_store(pointer, at, value, bytes, shared);
                 }
             } else if data != 255 {
                 let mut value = if shared && bytes < 4 {
                     let scope = self.uconst(2);
-                    let semantics = self.uconst(0);
+                    let semantics = self.shared_rmw_semantics().0;
                     self.module
                         .with_id(227, self.uint_ty, &[pointer, scope, semantics])
                 } else {
-                    self.module.load(self.uint_ty, pointer)
+                    self.coherent_load(self.uint_ty, pointer, if shared { 4 } else { 6 })
                 };
                 if bytes < 4 {
                     let three = self.uconst(3);
@@ -214,11 +214,11 @@ impl Gen {
             return;
         }
         let scope = self.uconst(2);
-        let semantics = self.uconst(0);
+        let (load_semantics, success_semantics, failure_semantics) = self.shared_rmw_semantics();
         let seen = self.native.as_ref().unwrap().cas_seen;
         let initial = self
             .module
-            .with_id(227, self.uint_ty, &[pointer, scope, semantics]);
+            .with_id(227, self.uint_ty, &[pointer, scope, load_semantics]);
         self.store(seen, initial);
         let head = self.module.id();
         let next = self.module.id();
@@ -231,7 +231,14 @@ impl Gen {
         let observed = self.module.with_id(
             230,
             self.uint_ty,
-            &[pointer, scope, semantics, semantics, value, old],
+            &[
+                pointer,
+                scope,
+                success_semantics,
+                failure_semantics,
+                value,
+                old,
+            ],
         );
         self.store(seen, observed);
         let success = self.module.with_id(170, self.bool_ty, &[observed, old]);
