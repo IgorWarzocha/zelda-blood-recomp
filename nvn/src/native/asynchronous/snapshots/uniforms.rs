@@ -130,6 +130,7 @@ impl Runtime {
             }
         }
         packet.index = index::Index::build(&packet.ranges);
+        self.capture_mapped_cpu_releases(&mut packet)?;
         Ok(packet)
     }
 

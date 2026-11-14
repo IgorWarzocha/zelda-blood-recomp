@@ -3,6 +3,7 @@ mod checkpoint;
 mod closure;
 mod event_metadata;
 mod events;
+mod flushed;
 mod index;
 mod packet;
 mod pending;
@@ -19,6 +20,7 @@ use renewal::CpuProof;
 use source::SourceSlice;
 #[derive(Default)]
 pub(super) struct Visibility {
+    flushed: Vec<flushed::Release>,
     pending_sources: crate::native::replay::storage_fault::PendingSources,
     epoch: u64,
     // Physical publication epoch plus logical guest job which recorded it.

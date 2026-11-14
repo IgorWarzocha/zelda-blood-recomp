@@ -8,6 +8,7 @@ impl Runtime {
         old: super::virtual_pool::PoolInfo,
     ) -> Result<(), Error> {
         self.retire_texture_source_versions(old.serial)?;
+        self.retire_mapped_cpu_releases(old.serial)?;
         let retired: Vec<_> = self
             .descriptors
             .keys()

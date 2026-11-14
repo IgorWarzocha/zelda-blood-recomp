@@ -35,7 +35,7 @@ impl Checkpoint {
 }
 
 impl Packet {
-    fn target_gaps(&self, span: Span) -> Vec<(u64, u64)> {
+    pub(super) fn target_gaps(&self, span: Span) -> Vec<(u64, u64)> {
         let end = span.offset + span.size;
         let mut valid = Vec::new();
         for i in self.index.overlapping(span.serial, span.offset, span.size) {
