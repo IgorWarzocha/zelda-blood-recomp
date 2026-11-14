@@ -26,17 +26,25 @@ impl Runtime {
         // Check all actual ranges under one writer observation, including hits.
         self.counter_span_dependency(&spans)?;
         let versions = |ranges: &[Snapshot]| -> Result<Vec<u64>, Error> {
-            let visibility = self
-                .asynchronous
-                .visibility
-                .lock()
-                .map_err(|_| Error::Argument)?;
+            // Retain one consistent set of immutable roots, then let independent
+            // canonical publication proceed while these interval queries run.
+            let roots: Vec<_> = {
+                let visibility = self
+                    .asynchronous
+                    .visibility
+                    .lock()
+                    .map_err(|_| Error::Argument)?;
+                ranges
+                    .iter()
+                    .map(|r| visibility.canonical_sources.get(&r.serial).cloned())
+                    .collect()
+            };
             ranges
                 .iter()
-                .map(|r| {
-                    visibility
-                        .canonical_sources
-                        .get(&r.serial)
+                .zip(roots)
+                .map(|(r, versions)| {
+                    versions
+                        .as_ref()
                         .map_or(Ok(0), |v| v.version(r.offset, r.bytes.len() as u64))
                 })
                 .collect()
