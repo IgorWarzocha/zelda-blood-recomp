@@ -255,12 +255,38 @@ fn copy_changed(
     let part = range.start - base..range.end - base;
     let source = range.start - captured_base..range.end - captured_base;
     let bytes = &current[source.clone()];
-    if bytes != &baseline.canonical[part.clone()] {
-        // Unowned bytes may be copied together; bytes belonging to sealed
-        // producers were subtracted before this, including partial words.
-        append_upload(uploads, range.start as u64, current, source)?;
-        baseline.canonical[part.clone()].copy_from_slice(bytes);
-        baseline.gpu.write(part, bytes)?;
+    if bytes == &baseline.canonical[part.clone()] {
+        return Ok(());
+    }
+    // Page proofs still cover every observed byte. Transfer only changed
+    // sectors inside this already-unowned range, not an entire page for one
+    // changed uniform. Bound fragmentation to eight runs per 4 KiB page.
+    const SECTOR: usize = 256;
+    let mut at = 0;
+    while at < bytes.len() {
+        let end = (at + SECTOR).min(bytes.len());
+        if bytes[at..end] == baseline.canonical[part.start + at..part.start + end] {
+            at = end;
+            continue;
+        }
+        let first = at;
+        at = end;
+        while at < bytes.len() {
+            let end = (at + SECTOR).min(bytes.len());
+            if bytes[at..end] == baseline.canonical[part.start + at..part.start + end] {
+                break;
+            }
+            at = end;
+        }
+        append_upload(
+            uploads,
+            (range.start + first) as u64,
+            current,
+            source.start + first..source.start + at,
+        )?;
+        let destination = part.start + first..part.start + at;
+        baseline.canonical[destination.clone()].copy_from_slice(&bytes[first..at]);
+        baseline.gpu.write(destination, &bytes[first..at])?;
     }
     Ok(())
 }
