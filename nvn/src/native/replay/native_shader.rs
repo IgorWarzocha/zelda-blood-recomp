@@ -101,6 +101,7 @@ impl Executor {
         serial: u64,
         source: &n::Source,
         mut specialization: n::Specialization,
+        dispatch_groups: Option<[u32; 3]>,
         transients: &mut Vec<u64>,
     ) -> Result<Prepared, Error> {
         let mut timing = super::phase_profile::Span::begin("native-stage", "analysis-capabilities");
@@ -244,7 +245,7 @@ impl Executor {
                 )));
             }
             let data = match bank {
-                0 => self.native_driver(info)?,
+                0 => self.native_driver_for_dispatch(info, dispatch_groups)?,
                 1 => {
                     let Some(binding) = self.native_constants(source, info, transients)? else {
                         continue;

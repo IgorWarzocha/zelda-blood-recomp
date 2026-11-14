@@ -26,6 +26,7 @@ impl Executor {
                 serial,
                 source,
                 n::Specialization::default(),
+                indirect.is_none().then_some(groups),
                 &mut transients,
             )?;
             if shader.artifact.stage != n::Stage::Compute {
@@ -89,16 +90,12 @@ impl Executor {
                 }
                 generic
             };
-            if let Some((buffer, offset, _)) = shader.driver {
-                if let Some(args) = indirect {
-                    self.gpu
-                        .copy_buffer(args.buffer, args.offset, buffer, offset + 4, 12)
-                        .map_err(Error::Renderer)?;
-                } else {
-                    self.gpu
-                        .update_buffer(buffer, offset + 4, &bytes(groups))
-                        .map_err(Error::Renderer)?;
-                }
+            if let Some((buffer, offset, _)) = shader.driver
+                && let Some(args) = indirect
+            {
+                self.gpu
+                    .copy_buffer(args.buffer, args.offset, buffer, offset + 4, 12)
+                    .map_err(Error::Renderer)?;
             }
             self.buffer_operation_aliases(
                 shader
