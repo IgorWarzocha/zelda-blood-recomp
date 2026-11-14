@@ -8,10 +8,11 @@ use ash::vk;
 use ash::vk::Handle;
 use std::sync::{Arc, Mutex};
 
+mod arena;
 mod deferred;
 mod evidence;
 mod scene;
-pub(super) use deferred::DeferredReadbacks;
+pub(super) use arena::RecordingReadbacks;
 pub use evidence::{
     BufferReadbackCookie, BufferReadbackCookieFacts, BufferReadbackEvidence,
     BufferReadbackSourceFacts,
@@ -310,7 +311,14 @@ impl GameRenderer {
         } else {
             total
         };
-        let staging = self.pooled_buffer(Kind::Readback, staging_size)?;
+        let staging = self.reserve_readback(staging_size)?;
+        for (_, region) in &mut copies {
+            region.dst_offset += staging.offset;
+        }
+        for (offset, _) in &mut ranges {
+            *offset += staging.offset;
+        }
+        let marker_offset = marker_offset + staging.offset;
         let result = (|| {
             let command = self.recording_command()?;
             let accesses = requests
@@ -337,24 +345,9 @@ impl GameRenderer {
                     );
                 }
             }
-            // Only the private copy must enter the host domain. Later shader
-            // writes wait on their source's COPY reader through the ledger.
-            let barrier = vk::BufferMemoryBarrier2::default()
-                .src_stage_mask(vk::PipelineStageFlags2::COPY)
-                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                .dst_stage_mask(vk::PipelineStageFlags2::HOST)
-                .dst_access_mask(vk::AccessFlags2::HOST_READ)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .buffer(staging.buffer)
-                .offset(0)
-                .size(staging_size);
-            unsafe {
-                self.logical.device.cmd_pipeline_barrier2(
-                    command,
-                    &vk::DependencyInfo::default().buffer_memory_barriers(&[barrier]),
-                );
-            }
+            // The mutable source is captured HERE. Later writers still follow
+            // its COPY reader in the ledger. Only private staging publication
+            // joins the body's mandatory HOST suffix before its own signal.
             self.record_operation()?;
             self.note_buffer_ranges(requests.iter().map(|r| (r.buffer, r.offset, r.size)))?;
             let recorded = self.recorded().ok_or(Error::Phase)?;
@@ -375,7 +368,7 @@ impl GameRenderer {
                     command_pool: self.logical.pool.as_raw(),
                     staging_buffer: staging.buffer.as_raw(),
                     staging_memory: staging.memory.as_raw(),
-                    staging_policy: "physically-retired-pool",
+                    staging_policy: "completion-owned-recording-page",
                     marker_offset,
                     marker_expected,
                     marker_observed: None,
@@ -384,14 +377,8 @@ impl GameRenderer {
             }
             _ => None,
         };
-        let storage = Arc::new(Storage {
-            buffer: Mutex::new(Some(staging)),
-            lifetime: self.lifetime.clone(),
-        });
-        let retained = storage.clone();
-        self.defer_release(move |_| drop(retained));
         Ok(RecordedBufferReadback {
-            storage,
+            storage: staging.storage,
             recorded: result?.0,
             ranges,
             evidence,
