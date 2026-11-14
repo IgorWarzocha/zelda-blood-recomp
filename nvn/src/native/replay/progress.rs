@@ -284,7 +284,9 @@ impl Executor {
                                 wait.storage.value(),
                                 wait.mode,
                                 wait.value,
-                                runtime.event_read(wait.storage.value())?
+                                runtime
+                                    .canonical_event_snapshot(wait.storage.value())?
+                                    .value
                             );
                         }
                         return Ok(ReplayProgress::Waiting(wait));

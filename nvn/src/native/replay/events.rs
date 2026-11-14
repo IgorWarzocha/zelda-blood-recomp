@@ -21,12 +21,12 @@ impl Executor {
                 Ok(EventStep::Done)
             }
             Body::WaitEvent(wait) => {
-                // Event storage is a canonical CPU word; a report through any
-                // physical/import alias must publish before it is inspected.
+                // Inspect the canonical word after its actual byte producers,
+                // without accessing or releasing neighbouring guest PTE bytes.
                 let spans = runtime.gpu_cpu_word_spans(wait.storage.value(), 4)?;
                 runtime.counter_span_dependency(&spans)?;
-                self.buffer_span_read_barrier(runtime, &spans)?;
-                let snapshot = runtime.event_snapshot(wait.storage.value())?;
+                self.canonical_buffer_span_read_barrier(runtime, &spans)?;
+                let snapshot = runtime.canonical_event_snapshot(wait.storage.value())?;
                 let ready =
                     wait.satisfied(snapshot.value) && runtime.event_producer_done(&snapshot)?;
                 platform::frame_trace::event(

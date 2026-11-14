@@ -30,7 +30,9 @@ impl Runtime {
         if self.pending_counter_epoch(&spans)?.is_some() {
             return Ok(false);
         }
-        let snapshot = self.event_snapshot(wait.storage.value())?;
+        // Readiness is only a scheduling hint. Replay still checks exact
+        // canonical byte producers before consuming this atomic observation.
+        let snapshot = self.canonical_event_snapshot(wait.storage.value())?;
         Ok(wait.satisfied(snapshot.value) && self.event_producer_done(&snapshot)?)
     }
 

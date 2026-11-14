@@ -49,6 +49,32 @@ impl Executor {
         runtime: &Runtime,
         spans: &[crate::native::virtual_pool::Span],
     ) -> Result<(), Error> {
+        self.buffer_span_read_dependencies(runtime, spans)?;
+        if let Some(epoch) = runtime.previous_span_epoch(spans)? {
+            if runtime.replay_recording {
+                return Err(Error::ReplayDependency(epoch));
+            }
+        }
+        if !runtime.replay_recording && !runtime.canonical_completion {
+            runtime.wait_previous_writers(spans)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn canonical_buffer_span_read_barrier(
+        &mut self,
+        runtime: &Runtime,
+        spans: &[crate::native::virtual_pool::Span],
+    ) -> Result<(), Error> {
+        self.buffer_span_read_dependencies(runtime, spans)?;
+        runtime.canonical_byte_consumer_boundary(spans, runtime.replay_recording)
+    }
+
+    fn buffer_span_read_dependencies(
+        &mut self,
+        runtime: &Runtime,
+        spans: &[crate::native::virtual_pool::Span],
+    ) -> Result<(), Error> {
         if runtime.replay_recording {
             self.pools.ensure_healthy(runtime)?;
             let mut snapshot = false;
@@ -78,14 +104,6 @@ impl Executor {
         }
         self.buffer_alias_dependency(runtime, spans, None)?;
         runtime.canonical_consumer_boundary(spans, runtime.replay_recording)?;
-        if let Some(epoch) = runtime.previous_span_epoch(spans)? {
-            if runtime.replay_recording {
-                return Err(Error::ReplayDependency(epoch));
-            }
-        }
-        if !runtime.replay_recording && !runtime.canonical_completion {
-            runtime.wait_previous_writers(spans)?;
-        }
         Ok(())
     }
 

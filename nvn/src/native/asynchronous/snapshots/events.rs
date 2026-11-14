@@ -71,13 +71,34 @@ impl Runtime {
         &self,
         address: u64,
     ) -> Result<crate::native::events::word::Snapshot, Error> {
+        self.snapshot_event_word(address, || self.event_read_atomic(address))
+    }
+
+    pub(in crate::native) fn canonical_event_snapshot(
+        &self,
+        address: u64,
+    ) -> Result<crate::native::events::word::Snapshot, Error> {
+        self.snapshot_event_word(address, || {
+            self.memory
+                .lock()
+                .map_err(|_| Error::Memory { address, size: 4 })?
+                .canonical_atomic_load_u32(::memory::GuestAddr::new(address))
+                .map_err(|_| Error::Memory { address, size: 4 })
+        })
+    }
+
+    fn snapshot_event_word(
+        &self,
+        address: u64,
+        read: impl FnOnce() -> Result<u32, Error>,
+    ) -> Result<crate::native::events::word::Snapshot, Error> {
         let v = self
             .asynchronous
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?;
         Ok(crate::native::events::word::Snapshot {
-            value: self.event_read_atomic(address)?,
+            value: read()?,
             cpu_epoch: v.events.get(&address).copied().unwrap_or(0),
             gpu_epoch: v.gpu_events.get(&address).copied(),
         })
