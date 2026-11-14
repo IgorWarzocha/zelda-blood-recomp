@@ -66,6 +66,7 @@ fn run_admitted(
         target.compute_subgroup_size.to_string(),
         u8::from(target.dynamic_texture_offsets).to_string(),
         u8::from(target.cooperative_matrix).to_string(),
+        u8::from(target.preserved_float16).to_string(),
         fault.map_or_else(|| "-".into(), |sha| hex(&sha)),
     ];
     let mut key = root.as_os_str().as_encoded_bytes().to_vec();

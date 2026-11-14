@@ -37,6 +37,7 @@ pub(super) fn inputs(
     let mut spec = recipe.spec.clone();
     spec.subgroup_size = target.compute_subgroup_size;
     spec.cooperative_matrix = target.cooperative_matrix;
+    spec.preserved_float16 = target.preserved_float16;
     spec.dynamic_texture_offsets = target.dynamic_texture_offsets;
     spec.fault_capture = fault_source == Some(recipe.identity);
     Ok((source, spec))

@@ -17,6 +17,7 @@ pub(super) fn create_program(
         vk::ShaderStageFlags::COMPUTE,
         &options,
         logical.cooperative_matrix,
+        logical.preserved_float16,
     )?;
     if !logical.buffer_device_address
         || logical.limits.max_push_constants_size < NATIVE_ROOT_BYTES

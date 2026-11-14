@@ -67,6 +67,7 @@ pub struct NativeCapabilities {
     pub storage_image_write_without_format: bool,
     pub storage_image_extended_formats: bool,
     pub shader_float16: bool,
+    pub preserved_float16: bool,
     pub shader_int8: bool,
     pub shader_int16: bool,
     pub storage_buffer8: bool,
@@ -151,12 +152,24 @@ pub(super) fn validate_hardware(
     stage: vk::ShaderStageFlags,
     options: &NativePipelineOptions,
     cooperative_matrix: bool,
+    preserved_float16: bool,
 ) -> Result<(), Error> {
     let mut at = 5;
     while at < words.len() {
         let count = (words[at] >> 16) as usize;
         if count == 0 || count > words.len() - at {
             return Err(Error::Shader);
+        }
+        if words[at] & 0xffff == 16
+            && count == 4
+            && words[at + 3] == 16
+            && matches!(words[at + 2], 4459 | 4462)
+            && !preserved_float16
+        {
+            eprintln!(
+                "vk.native_shader: preserved F16 execution modes require the enabled independent ALU contract; recompile with preserved_float16 disabled"
+            );
+            return Err(Error::Unsupported);
         }
         if words[at] & 0xffff == 17 && count == 2 && words[at + 1] == 6022 {
             // The enabled matrix configuration is the qualified compute F16
@@ -220,6 +233,7 @@ impl GameRenderer {
                 .shader_storage_image_extended_formats
                 != 0,
             shader_float16: self.logical.shader_float16,
+            preserved_float16: self.logical.preserved_float16,
             shader_int8: self.logical.shader_int8,
             shader_int16: self.logical.core_features.shader_int16 != 0,
             storage_buffer8: self.logical.storage_buffer8,

@@ -143,6 +143,7 @@ impl GraphicsCompiler {
                     stage.stage,
                     options,
                     self.logical.cooperative_matrix,
+                    self.logical.preserved_float16,
                 )?;
             }
             if !self.logical.buffer_device_address

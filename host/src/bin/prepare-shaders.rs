@@ -34,7 +34,7 @@ fn run() -> Result<(), String> {
     if first == "--stream" {
         return shader_stream::run(args.collect());
     }
-    let usage = "usage: prepare-shaders ROMFS CACHE COMPUTE_SUBGROUP DYNAMIC_OFFSETS COOPERATIVE_MATRIX [FAULT_SOURCE_SHA256]; target facts must come from the execution device; booleans are true/false";
+    let usage = "usage: prepare-shaders ROMFS CACHE COMPUTE_SUBGROUP DYNAMIC_OFFSETS COOPERATIVE_MATRIX PRESERVED_FLOAT16 [FAULT_SOURCE_SHA256]; target facts must come from the execution device; booleans are true/false";
     let romfs = PathBuf::from(first);
     let cache = PathBuf::from(args.next().ok_or(usage)?);
     let subgroup = args
@@ -52,6 +52,11 @@ fn run() -> Result<(), String> {
         .ok_or(usage)?
         .parse::<bool>()
         .map_err(|_| usage)?;
+    let preserved_float16 = args
+        .next()
+        .ok_or(usage)?
+        .parse::<bool>()
+        .map_err(|_| usage)?;
     let fault_source = args.next().map(|value| digest(&value)).transpose()?;
     if args.next().is_some() || !subgroup.is_power_of_two() || subgroup > 128 {
         return Err(usage.into());
@@ -60,6 +65,7 @@ fn run() -> Result<(), String> {
         compute_subgroup_size: subgroup,
         dynamic_texture_offsets: offsets,
         cooperative_matrix: matrix,
+        preserved_float16,
     };
     eprintln!(
         "prepare-shaders: execution_target={target:?} fault_source={fault_source:02x?}; CPU artifacts only, no Vulkan initialization or pipeline readiness"
