@@ -22,19 +22,74 @@ Low aggregate CPU and GPU utilisation does not identify the frame-critical wait.
 
 | Run ID | Runtime revision | Result |
 | --- | --- | --- |
+| `20261114T162257.357697Z-load` | `3e1e714b86af68f988c943928f44e9d53da317cc` | Deliberate runtime-budget `SIGINT` at 612 seconds during forest loading. Required work progressed, but no forest gameplay appeared. |
+| `20261114T160032.396814Z-load` | `0c95fb166fc435be3c78b5c3d9289b945fceb89e` | Process error at 271 seconds from a different fragment source reading the same unresolved address. No signal or OOM kill. |
 | `20261114T153456.024120Z-load` | `d3e0e71059217fa3ed93bc7f1d8bcf0aa6e445ee` | Real `SIGABRT` at the same fragment read during forest loading. Required driver jobs completed; no admission wait was observed. |
 | `20261114T151401.369692Z-load` | `ec8d980b3b988d2ff32aaf892bc250bd590d97c9` | Required driver compilation failed memory admission after a 60-second wait. Process error, no signal or OOM kill. |
 | `20261114T143306.947191Z-load` | `8d045f643dcb24778537032ee73d15185aefadc7` | Real `SIGABRT` in `guest-page-visi` during forest loading, around 740 seconds. |
 | `20261114T145103.429995Z-load` | `de27fa900e7d9009e199df6ecd27543fffbcffd4` | Runner-requested `SIGINT` at 203 seconds after a visual watchdog failure. Not a game crash. |
 
-All four revisions passed the combined release build of `host` and
+These revisions passed the combined release build of `host` and
 `prepare-shaders`. The two older runs used compiler identity
 `7d9a8de6594c977932f3541e8e514b312cdb9ce4bc6bdd5b1e84d2886856a59c`.
-The two newer runs used
+The three intermediate runs used
 `7e148b43117ca7f343d652b5a37285c1fcf990b76891d4c901802fc998839095`
 and include the runner fix `00096cb`.
 
-### Latest run: driver completion, then the original fragment fault
+### Latest run: hardware batch builds, forest loading remains unverified
+
+PRs 53 through 70 are merged. The combined release build of `host`,
+`prepare-shaders` and the native compiler passed in 77 seconds. Compiler identity
+was verified as
+`3f355098f5708f68139c69ce21270540d01953f654818d24c9d440058ed74e0f`.
+The native guest library was rebuilt without execution-object reuse. It retains
+34,052 native entries, rebuilds all 551 generated sources and applies the
+weak/noinline routing boundary to 140 baseline chunks.
+
+This was a changed-compiler preparation run, not a warm-cache comparison.
+All 70 known compute requests were cold. Graphics preparation made 621 artifacts
+ready, with 418 rebuilt and 203 warm. Overall preparation finished at 237.5
+seconds and the first guest image appeared at 247 seconds. The inspected title
+screen ran at 22.5 FPS and save selection at 12.7 FPS. Neither meets the target.
+Maintenance5 inline shader code and qualified preserved-F16 support were enabled
+on this device. Capability activation alone does not establish a speedup.
+
+Continue, the top Kokiri Forest save and Load were selected in the actual UI.
+The loading triangle appeared at 390.3 seconds, followed by black output at
+402 seconds. Exact remote CPU artifacts passed local validation and required
+driver pipelines reached owner-installed `READY`. Submission progress continued
+through the loading interval. No forest gameplay was observed.
+
+The runner interrupted the game at 612 seconds because its gameplay runtime
+budget expired. This was a deliberate `SIGINT`, not a game crash, visual
+watchdog failure or successful exit. The captured replay stack was in texture
+source and alias preparation. Late logs also show repeated immutable-upload
+recordings and 262,144 read-only native image source selections. These identify
+work worth tracing, not a measured bottleneck or proof of redundant execution.
+The aggregate run slice peaked at 22,167,633,920 bytes, with zero OOM or OOM-kill
+events. Device residency reached about 14.47 GiB near 598 seconds.
+
+The previous coherent-resource fault did not recur before interruption. This
+does not establish that its original-generation failure is fixed or that the
+forest would eventually become playable.
+
+### Previous run: retained GPU history, then a different fragment fault
+
+Revision `0c95fb1` passed its release build and used 70 warm compute requests
+and 607 warm graphics artifacts. The first guest image appeared at 13.5 seconds.
+The title remained about 22.6 FPS and save selection about 13 FPS. Packet-scoped
+original GPU-generation history was exercised, including immutable checked
+outputs rather than current CPU authority.
+
+The run ended at about 271 seconds with process exit 1 and no signal. The
+original cause was fragment source
+`f80a2ba936f9b573d2386274cae0ea5548aeca147aafd0fb0fc5b1acdfc84960`,
+a four-byte read at `+0x7a0`, first address `0x1af9c8050` and 765 misses.
+This differs from the older source below while retaining the same first missing
+address. The aggregate slice peaked at 13,004,099,584 bytes with zero OOM events.
+No forest gameplay was observed.
+
+### Earlier run: driver completion, then the original fragment fault
 
 The latest release build passed in 46.20 seconds. This run had 70 warm compute
 requests and 603 warm graphics artifacts, with no graphics rebuilds. The first
@@ -59,7 +114,8 @@ supply immutable bytes to that original packet after producer retirement and
 later CPU writes. This history is distinct from canonical CPU holes and current
 RAM; mapping, native generation, copy lineage and publication checks still
 apply. Existing CPU COW already preserves included CPU-owned ranges and was not
-changed. The fix awaits combined build and game validation.
+changed. Its combined build passed and the subsequent runs exercised retained
+history, but neither established forest gameplay or resolved all source faults.
 
 ### Sweep preparation and the earlier admission failure
 
