@@ -28,7 +28,7 @@ impl Executor {
         self.deferred_textures.owners.push(Owner {
             serial,
             image: texture.id,
-            image_generation: texture.image_generation,
+            image_generation: texture.generation(),
             canonical_generation,
             epoch: runtime.active_replay_epoch()?,
         });

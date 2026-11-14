@@ -1,6 +1,6 @@
 //! Original HDR identity and GPU-visible camera/depth form the scene cut.
 use super::*;
-use crate::native::replay::{Range, graphics::state::Snapshot};
+use crate::native::replay::{Range, graphics::Snapshot};
 use shader::native as n;
 
 const SCENE_ORIGIN: u64 = 0x2407_c9a1_4d62_a1d6;

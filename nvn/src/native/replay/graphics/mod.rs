@@ -18,6 +18,7 @@ use crate::record::Body;
 use vk::graphics::api as v;
 
 pub(super) use native::recipe::Recipes as NativeRecipes;
+pub(super) use state::Snapshot;
 
 pub(super) struct Attachment {
     pub view: u64,

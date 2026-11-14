@@ -1,6 +1,6 @@
 //! Replace one proven scene reader, never a guest reconstruction operation.
 use super::*;
-use crate::native::replay::graphics::state::Snapshot;
+use crate::native::replay::graphics::Snapshot;
 use shader::native as n;
 use vk::graphics as g;
 

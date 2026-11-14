@@ -1,7 +1,7 @@
 use crate::record::*;
 
 #[derive(Clone, Debug)]
-pub(super) struct Snapshot {
+pub(in crate::native::replay) struct Snapshot {
     pub shading_rate: super::shading_rate::State,
     pub sample_mask: u32,
     pub alpha_to_coverage: bool,
