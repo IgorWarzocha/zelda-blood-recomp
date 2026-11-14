@@ -50,6 +50,19 @@ impl crate::Kernel {
 
     pub(crate) fn mark_running(&mut self, id: ThreadId) -> Result<(), KernelError> {
         if self.thread(id)?.phase != Phase::Running {
+            if platform::frame_trace::active() {
+                let thread = self.thread(id)?;
+                platform::frame_trace::event(
+                    "guest_core_running",
+                    format_args!(
+                        "guest={} actor={:?} previous={:?} core={:?}",
+                        id.raw(),
+                        self.acting.map(ThreadId::raw),
+                        thread.phase,
+                        thread.current_core
+                    ),
+                );
+            }
             self.native_wake(id);
         }
         self.cores.dequeue(id);
@@ -96,6 +109,14 @@ impl crate::Kernel {
         self.cores.dequeue(id);
         self.cores.assign(core, id);
         self.thread_mut(id)?.current_core = Some(core);
+        platform::frame_trace::event(
+            "guest_core_grant",
+            format_args!(
+                "guest={} actor={:?} core={core:?}",
+                id.raw(),
+                self.acting.map(ThreadId::raw)
+            ),
+        );
         Ok(())
     }
 

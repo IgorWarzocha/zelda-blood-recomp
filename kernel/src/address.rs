@@ -43,6 +43,17 @@ impl crate::Kernel {
         let addr = regs.x[0];
         let kind = regs.x[1] as i32;
         let value = regs.x[2] as i32;
+        let _trace = platform::frame_trace::Span::begin(
+            "address_compare",
+            format_args!(
+                "guest={} address={addr} kind={kind} value={} timeout={} pc={} lr={}",
+                id.raw(),
+                regs.x[2],
+                regs.x[3] as i64,
+                regs.pc,
+                regs.x[30]
+            ),
+        );
         if addr & (if kind == 3 { 7 } else { 3 }) != 0 {
             regs.x[0] = u64::from(KernelResult::InvalidAddress.code());
             return Ok(Exec::Done(SvcHandled::Kernel));
@@ -136,6 +147,15 @@ impl crate::Kernel {
                 woken += 1;
             }
         }
+        platform::frame_trace::event(
+            "address_signal_result",
+            format_args!(
+                "actor={:?} address={addr} kind={kind} value={value} count={count} waiting={waiting} compare_failed={failed} pc={} lr={}",
+                self.acting.map(ThreadId::raw),
+                regs.pc,
+                regs.x[30]
+            ),
+        );
         regs.x[0] = if failed {
             u64::from(KernelResult::BadState.code())
         } else {

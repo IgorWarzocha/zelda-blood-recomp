@@ -66,7 +66,19 @@ impl Workers {
                 Ok((step, deadline))
             })?;
             match step {
-                SvcStep::Returned(handled) => return Ok(handled),
+                SvcStep::Returned(handled) => {
+                    platform::frame_trace::event(
+                        "guest_gate_resume",
+                        format_args!(
+                            "guest={} pc={} lr={} x0={}",
+                            thread.raw(),
+                            regs.pc,
+                            regs.x[30],
+                            regs.x[0]
+                        ),
+                    );
+                    return Ok(handled);
+                }
                 SvcStep::Stopped(stop) => return Err(BootFault::Stopped { pc: regs.pc, stop }),
                 SvcStep::Parked => self.wait_progress(&wake, observed, deadline, None, None),
             }

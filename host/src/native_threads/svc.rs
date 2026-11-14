@@ -16,13 +16,17 @@ impl Workers {
         regs: &mut Registers,
     ) -> Result<SvcStep, BootFault> {
         let thread = active::with_rest(|rest| rest.thread);
-        if matches!(imm, 0x0b | 0x18 | 0x1a | 0x1c | 0x34 | 0x43 | 0x44) {
+        let traced = platform::frame_trace::active()
+            && matches!(imm, 0x0b | 0x11 | 0x18..=0x1d | 0x34 | 0x35 | 0x43 | 0x44);
+        if traced {
             platform::frame_trace::event(
                 "guest_wait_svc",
                 format_args!(
-                    "guest={} svc={imm} args={:?} handle_lists_not_read=true",
+                    "guest={} svc={imm} args={:?} pc={} lr={} handle_lists_not_read=true",
                     thread.raw(),
-                    &regs.x[..4]
+                    &regs.x[..4],
+                    regs.pc,
+                    regs.x[30]
                 ),
             );
         }
@@ -59,6 +63,18 @@ impl Workers {
                 Ok((Some(step), None))
             })?;
             if let Some(step) = step {
+                if traced {
+                    platform::frame_trace::tail(
+                        "guest_svc_result",
+                        format_args!(
+                            "guest={} svc={imm} step={step:?} x0={} pc={} lr={}",
+                            thread.raw(),
+                            regs.x[0],
+                            regs.pc,
+                            regs.x[30]
+                        ),
+                    );
+                }
                 return Ok(step);
             }
             crate::quiet_yield::disarm();
