@@ -10,6 +10,7 @@ mod registers;
 mod scalar_extra;
 mod shim;
 mod validate;
+mod writeback;
 pub use coverage::RegionCoverage;
 pub use discover::{CodeSpace, discover};
 

@@ -1,7 +1,8 @@
 // Expression lowering adapted from Kirikae clif.rs @ 304a1093114f9ddbe268897e2ddb5576676d9b11.
 // Copyright (c) 2026 The Kirikae authors. MIT; see ../../LICENSE-Kirikae.
 use super::a64::ir::{Control, Expr, Insn, Stmt};
-use super::registers::{Registers, vector_offset};
+use super::registers::{Registers, vector_offset, written_field};
+use super::writeback::{self, Dirty};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, Value, types};
 use cranelift_frontend::FunctionBuilder;
 use std::{collections::BTreeMap, mem::offset_of};
@@ -24,6 +25,7 @@ pub(super) fn function(
     b.switch_to_block(head);
     let cpu = b.block_params(head)[0];
     let registers = Registers::new(b, cpu, insns);
+    let incoming = writeback::incoming(insns);
     let blocks: BTreeMap<_, _> = insns.keys().map(|pc| (*pc, b.create_block())).collect();
     b.ins()
         .jump(blocks[insns.first_key_value().unwrap().0], &[]);
@@ -45,7 +47,11 @@ pub(super) fn function(
     for (pc, insn) in insns {
         e.b.switch_to_block(blocks[pc]);
         let mut temps = [None; 256];
+        let mut dirty = incoming[pc].clone();
         for stmt in &insn.stmts {
+            if let Some(off) = written_field(stmt) {
+                dirty.insert(off);
+            }
             match stmt {
                 Stmt::Let(n, expr) => temps[*n as usize] = Some(e.expr(expr, &temps)),
                 Stmt::SetReg(n, expr) => {
@@ -84,36 +90,39 @@ pub(super) fn function(
                 Stmt::Call(target) => {
                     let target = e.iconst(*target);
                     e.store_cpu(offset_of!(cpu::Cpu, pc), target);
-                    e.registers.flush(e.b, e.cpu);
+                    e.registers.flush(e.b, e.cpu, &dirty);
+                    dirty.clear();
                     e.b.ins().call(dispatch, &[e.cpu]);
                     e.registers.reload(e.b, e.cpu);
                 }
                 Stmt::CallIndirect(target) => {
                     let target = e.expr(target, &temps);
                     e.store_cpu(offset_of!(cpu::Cpu, pc), target);
-                    e.registers.flush(e.b, e.cpu);
+                    e.registers.flush(e.b, e.cpu, &dirty);
+                    dirty.clear();
                     e.b.ins().call(dispatch, &[e.cpu]);
                     e.registers.reload(e.b, e.cpu);
                 }
                 Stmt::Svc(imm) => {
                     let imm = e.b.ins().iconst(types::I32, i64::from(*imm));
                     let at = e.iconst(*pc);
-                    e.registers.flush(e.b, e.cpu);
+                    e.registers.flush(e.b, e.cpu, &dirty);
+                    dirty.clear();
                     e.b.ins().call(svc, &[e.cpu, imm, at]);
                     e.registers.reload(e.b, e.cpu);
                 }
                 Stmt::JumpIndirect(target) => {
                     let target = e.expr(target, &temps);
-                    e.tail_exit(target);
+                    e.tail_exit(target, &dirty);
                 }
                 Stmt::Return(target) => {
                     if matches!(insn.word, 0xd65f_03c0 | 0xd65f_0bff | 0xd65f_0fff) {
-                        e.registers.flush(e.b, e.cpu);
+                        e.registers.flush(e.b, e.cpu, &dirty);
                         let normal = e.b.ins().iconst(types::I32, 0);
                         e.b.ins().return_(&[normal]);
                     } else {
                         let target = e.expr(target, &temps);
-                        e.tail_exit(target);
+                        e.tail_exit(target, &dirty);
                     }
                 }
                 _ => unreachable!("validated native region"),
@@ -131,8 +140,8 @@ pub(super) fn function(
     for (target, block) in edges {
         if !blocks.contains_key(&target) {
             e.b.switch_to_block(block);
-            let target = e.iconst(target);
-            e.tail_exit(target);
+            let value = e.iconst(target);
+            e.tail_exit(value, &incoming[&target]);
         }
     }
 }
@@ -147,8 +156,8 @@ fn int_type(bytes: u8) -> ir::Type {
     }
 }
 impl Emitter<'_, '_> {
-    fn tail_exit(&mut self, target: Value) {
-        self.registers.flush(self.b, self.cpu);
+    fn tail_exit(&mut self, target: Value, dirty: &Dirty) {
+        self.registers.flush(self.b, self.cpu, dirty);
         self.store_cpu(offset_of!(cpu::Cpu, pc), target);
         let tail = self.b.ins().iconst(types::I32, 1);
         self.b.ins().return_(&[tail]);
