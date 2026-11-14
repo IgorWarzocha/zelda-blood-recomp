@@ -123,8 +123,9 @@ impl CpuGuard {
     }
 
     fn finish_event(&self, state: &mut State, event: Event) -> io::Result<()> {
+        let synchronous = state.sync.contains(event.address);
         if event.write_protect {
-            if !state.sync.contains(event.address) {
+            if !synchronous {
                 return Err(io::Error::other(
                     "native WP event outside synchronous mapping",
                 ));
@@ -132,8 +133,11 @@ impl CpuGuard {
             state
                 .sync
                 .before_write(self.fd(true), event.address, PAGE_SIZE)?;
+        } else if event.write && synchronous {
+            state.sync.note_pending_write(event.address, PAGE_SIZE)?;
+            guard_linux::resume_write(self.fd(true), event.address)?;
         } else {
-            guard_linux::resume(self.fd(state.sync.contains(event.address)), event.address)?;
+            guard_linux::resume(self.fd(synchronous), event.address)?;
         }
         state.pages.remove(&event.address);
         Ok(())

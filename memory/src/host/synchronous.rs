@@ -153,6 +153,27 @@ impl Synchronous {
     }
 
     pub(super) fn before_write(&mut self, fd: i32, addr: u64, size: u64) -> io::Result<()> {
+        // Only an admitted native/host CPU write removes WP. The pending
+        // record is what the next observation re-arms.
+        self.note_pending_write(addr, size)?;
+        if size == 0 {
+            return Ok(());
+        }
+        let end = addr
+            .checked_add(size)
+            .ok_or_else(|| io::Error::other("COW write overflow"))?;
+        for (lo, hi, sync) in self.spans(addr & !(PAGE_SIZE - 1), round_end(end)?) {
+            if sync {
+                native_watch::write_protect(fd, lo, hi - lo, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A synchronous minor fault has not retired its store. Preserve history
+    /// and remember the page; the caller installs a writable PTE. Write
+    /// protection here would fault that same store again.
+    pub(super) fn note_pending_write(&mut self, addr: u64, size: u64) -> io::Result<()> {
         self.preserve(addr, size)?;
         if size == 0 {
             return Ok(());
@@ -161,13 +182,9 @@ impl Synchronous {
             .checked_add(size)
             .ok_or_else(|| io::Error::other("COW write overflow"))?;
         for (lo, hi, sync) in self.spans(addr & !(PAGE_SIZE - 1), round_end(end)?) {
-            if !sync {
-                continue;
+            if sync {
+                self.dirty.insert(lo, hi);
             }
-            // Only an admitted native/host CPU write removes WP. Record its
-            // watch reset so the next observation re-arms these exact pages.
-            self.dirty.insert(lo, hi);
-            native_watch::write_protect(fd, lo, hi - lo, false)?;
         }
         Ok(())
     }
