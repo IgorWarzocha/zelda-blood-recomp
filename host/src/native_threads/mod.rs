@@ -13,7 +13,7 @@ mod wake;
 mod worker;
 
 pub(crate) use events::EventNotifier;
-pub(crate) use wake::Wake;
+pub(crate) use wake::{CallbackSubscription, Wake};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
