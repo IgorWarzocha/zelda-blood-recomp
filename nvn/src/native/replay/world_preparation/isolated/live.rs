@@ -91,6 +91,7 @@ impl LiveCompiler {
             dynamic_texture_offsets: spec.dynamic_texture_offsets,
             cooperative_matrix: spec.cooperative_matrix,
             preserved_float16: spec.preserved_float16,
+            denorm_flush_32: spec.denorm_flush_32,
         };
         let code_bytes = n::cold_source_bytes(source);
         let ready = Arc::new(AtomicBool::new(false));

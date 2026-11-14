@@ -119,11 +119,12 @@ pub fn stream_native_cpu(
                     .join("native-preparation-outcomes")
                     .join(n::compiler_identity())
                     .join(format!(
-                        "{work}-{optimize}-{}-{}-{}-{}",
+                        "{work}-{optimize}-{}-{}-{}-{}-{}",
                         target.compute_subgroup_size,
                         u8::from(target.dynamic_texture_offsets),
                         u8::from(target.cooperative_matrix),
-                        u8::from(target.preserved_float16)
+                        u8::from(target.preserved_float16),
+                        u8::from(target.denorm_flush_32)
                     ))
                     .join(format!("{index}.json"));
                 n::publish_preparation_record(&journal, json.as_bytes()).map_err(failure)?;

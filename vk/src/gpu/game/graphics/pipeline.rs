@@ -142,6 +142,7 @@ impl GraphicsCompiler {
                     options,
                     self.logical.cooperative_matrix,
                     self.logical.preserved_float16,
+                    self.logical.denorm_flush_32,
                 )?;
             }
             if !self.logical.buffer_device_address

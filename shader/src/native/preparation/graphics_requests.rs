@@ -3,7 +3,8 @@ use super::*;
 use crate::native::artifact_codec::Codec;
 use std::{fs, io::Read, path::Path};
 
-const MAGIC: &[u8; 8] = b"TKNGFX02";
+const MAGIC: &[u8; 8] = b"TKNGFX03";
+const SCHEMA2_MAGIC: &[u8; 8] = b"TKNGFX02";
 const LEGACY_MAGIC: &[u8; 8] = b"TKNGFX01";
 const MAX_BYTES: u64 = 1024 * 1024;
 
@@ -24,12 +25,14 @@ impl GraphicsRequest {
         dynamic_texture_offsets: bool,
         cooperative_matrix: bool,
         preserved_float16: bool,
+        denorm_flush_32: bool,
     ) -> Specialization {
         let mut spec = self.specialization.clone();
         spec.subgroup_size = subgroup_size;
         spec.dynamic_texture_offsets = dynamic_texture_offsets;
         spec.cooperative_matrix = cooperative_matrix;
         spec.preserved_float16 = preserved_float16;
+        spec.denorm_flush_32 = denorm_flush_32;
         spec.fault_capture = false;
         spec
     }
@@ -75,7 +78,7 @@ impl GraphicsRequest {
             .map_err(|e| e.to_string())?;
         if bytes.len() < 44
             || bytes.len() as u64 > MAX_BYTES
-            || (&bytes[..8] != MAGIC && &bytes[..8] != LEGACY_MAGIC)
+            || (&bytes[..8] != MAGIC && &bytes[..8] != SCHEMA2_MAGIC && &bytes[..8] != LEGACY_MAGIC)
             || crate::sha256::sha256(&bytes) != identity
         {
             return Err(format!(
@@ -90,10 +93,22 @@ impl GraphicsRequest {
         let source = <[u8; 32]>::get(&mut input).map_err(str::to_owned)?;
         let specialization = if &bytes[..8] == LEGACY_MAGIC {
             crate::native::artifact_codec::graphics_specialization_v1(&mut input)
+                .map_err(str::to_owned)?
+        } else if &bytes[..8] == SCHEMA2_MAGIC {
+            // Schema 2 ended at preserved_float16. for_device replaces the
+            // device flush fact, so the missing byte is false here.
+            let mut extended = input.to_vec();
+            extended.push(0);
+            let mut view = extended.as_slice();
+            let spec = Specialization::get(&mut view).map_err(str::to_owned)?;
+            if !view.is_empty() {
+                return Err("graphics request schema 2 trailing bytes".into());
+            }
+            input = &[];
+            spec
         } else {
-            Specialization::get(&mut input)
-        }
-        .map_err(str::to_owned)?;
+            Specialization::get(&mut input).map_err(str::to_owned)?
+        };
         if !input.is_empty() || specialization.fault_capture {
             return Err("graphics request trailing bytes or diagnostic capture".into());
         }

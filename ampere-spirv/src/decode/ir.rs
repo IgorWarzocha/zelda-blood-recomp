@@ -83,12 +83,17 @@ pub(crate) struct IntToFloat {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Alu {
     FMul,
-    /// FMUL.DNZ: a zero factor yields +0, including against infinity and NaN.
-    FMulDnz,
+    /// FMUL.DNZ. `flush` is FTZ: a subnormal factor counts as zero only where
+    /// the module declares a 32-bit denormal flush, otherwise by an explicit test.
+    FMulDnz {
+        flush: bool,
+    },
     FAdd,
     FFma,
-    /// FFMA.DNZ: a zero factor yields +0 plus the addend.
-    FFmaDnz,
+    /// FFMA.DNZ. A zero factor yields +0 added to c.
+    FFmaDnz {
+        flush: bool,
+    },
     FMin,
     FMax,
     IAdd,

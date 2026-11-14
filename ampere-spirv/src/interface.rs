@@ -310,6 +310,8 @@ pub struct RequiredFeatures {
     pub cooperative_matrix: bool,
     /// Binary16 arithmetic with denorm preservation and round-to-nearest-even.
     pub preserved_float16: bool,
+    /// The module declares DenormFlushToZero for 32-bit factors.
+    pub denorm_flush_32: bool,
     pub storage8: bool,
     pub storage16: bool,
     pub buffer_int64_atomics: bool,
@@ -419,6 +421,9 @@ pub struct Specialization {
     /// Both mode families must be independent of F32; no F64 is emitted.
     /// Independent of cooperative matrices, shader stage and subgroup width.
     pub preserved_float16: bool,
+    /// The device flushes 32-bit denormals when a module declares
+    /// DenormFlushToZero 32, independently of the other widths.
+    pub denorm_flush_32: bool,
     /// Vulkan maintenance8 enabled on the consuming device, not just advertised.
     pub dynamic_texture_offsets: bool,
     pub images: Vec<ImageBinding>,

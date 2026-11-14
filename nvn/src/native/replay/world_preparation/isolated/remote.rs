@@ -18,11 +18,12 @@ pub(super) fn run(
         return Err("control character in cold source root".into());
     }
     let mut manifest = format!(
-        "root\t{root_text}\nargs\t{}\t{}\t{}\t{}\nbytes\t{code_bytes}\n",
+        "root\t{root_text}\nargs\t{}\t{}\t{}\t{}\t{}\nbytes\t{code_bytes}\n",
         target.compute_subgroup_size,
         u8::from(target.dynamic_texture_offsets),
         u8::from(target.cooperative_matrix),
         u8::from(target.preserved_float16),
+        u8::from(target.denorm_flush_32),
     );
     for path in files {
         let value = path.to_str().ok_or("cold input path is not UTF-8")?;

@@ -3,7 +3,7 @@ use super::*;
 
 pub(super) fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
-    if args.len() != 8 {
+    if args.len() != 9 {
         return Err("invalid native preparation job arguments".into());
     }
     let root = Path::new(&args[0]);
@@ -18,16 +18,18 @@ pub(super) fn run() -> Result<(), String> {
         dynamic_texture_offsets: args[4].to_str() == Some("1"),
         cooperative_matrix: args[5].to_str() == Some("1"),
         preserved_float16: args[6].to_str() == Some("1"),
+        denorm_flush_32: args[7].to_str() == Some("1"),
     };
     if !target.compute_subgroup_size.is_power_of_two()
         || target.compute_subgroup_size > 128
         || !["0", "1"].contains(&args[4].to_str().unwrap_or(""))
         || !["0", "1"].contains(&args[5].to_str().unwrap_or(""))
         || !["0", "1"].contains(&args[6].to_str().unwrap_or(""))
+        || !["0", "1"].contains(&args[7].to_str().unwrap_or(""))
     {
         return Err("invalid native compiler target".into());
     }
-    let fault = args[7].to_str().ok_or("invalid fault selector")?;
+    let fault = args[8].to_str().ok_or("invalid fault selector")?;
     let fault = if fault == "-" {
         None
     } else {
@@ -81,6 +83,7 @@ pub(super) fn run() -> Result<(), String> {
                 target.dynamic_texture_offsets,
                 target.cooperative_matrix,
                 target.preserved_float16,
+                target.denorm_flush_32,
             );
             let artifact = compiler
                 .compile(&source, &spec)

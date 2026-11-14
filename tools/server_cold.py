@@ -31,7 +31,7 @@ def parse(path, root):
     if set(fields) != {"root", "args", "bytes"} or fields["root"] != str(root):
         raise ValueError("cold request source root/fields differ from session")
     args = fields["args"].split("\t")
-    if (len(args) != 4 or args[0] not in ("1", "2", "4", "8", "16", "32", "64", "128")
+    if (len(args) != 5 or args[0] not in ("1", "2", "4", "8", "16", "32", "64", "128")
             or any(value not in ("0", "1") for value in args[1:])):
         raise ValueError("invalid cold request target")
     size = fields["bytes"]

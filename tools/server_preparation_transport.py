@@ -114,8 +114,9 @@ def parse_request(path, expected):
             raise ValueError("duplicate preparation request key")
         request[key] = value
     required = {"version", "compiler", "source_root", "compute_subgroup_size", "dynamic_offsets",
-                "cooperative_matrix", "preserved_float16", "fault_source", "optimize", "policy", "chunk_size", "scope"}
-    if (set(request) != required or request["version"] != "4" or
+                "cooperative_matrix", "preserved_float16", "denorm_flush_32", "fault_source",
+                "optimize", "policy", "chunk_size", "scope"}
+    if (set(request) != required or request["version"] != "5" or
             request["scope"] not in ("known", "archive", "warm") or
             request["policy"] != "chunks" or request["chunk_size"] != "5000"):
         raise ValueError("unsupported preparation request")
@@ -126,7 +127,7 @@ def parse_request(path, expected):
     subgroup = int(request["compute_subgroup_size"])
     if subgroup < 1 or subgroup > 128 or subgroup & (subgroup - 1):
         raise ValueError("invalid requested subgroup")
-    for key in ("dynamic_offsets", "cooperative_matrix", "preserved_float16", "optimize"):
+    for key in ("dynamic_offsets", "cooperative_matrix", "preserved_float16", "denorm_flush_32", "optimize"):
         if request[key] not in ("0", "1"):
             raise ValueError(f"invalid requested preparation boolean: {key}")
     if request["fault_source"] != "-" and not HEX.fullmatch(request["fault_source"]):

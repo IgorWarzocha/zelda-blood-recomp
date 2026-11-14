@@ -156,6 +156,7 @@ pub(super) fn graphics(
         target.dynamic_texture_offsets,
         target.cooperative_matrix,
         target.preserved_float16,
+        target.denorm_flush_32,
     );
     if compiler
         .load_prepared(&source, &spec)
