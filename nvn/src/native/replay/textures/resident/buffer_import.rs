@@ -74,16 +74,10 @@ impl Executor {
         if backing.cpu_address.is_some() && stamp.is_none() {
             return Ok(false);
         }
-        let (canonical, gpu_baseline) = shadow.transfer_baseline(
+        let (baseline, gpu_baseline) = shadow.transfer_baseline(
             backing.offset,
             runtime.gpu_read(texture.storage, geometry.size as usize)?,
         )?;
-        let baseline = std::sync::Arc::new(canonical);
-        let gpu_baseline = if baseline.as_slice() == gpu_baseline.as_slice() {
-            baseline.clone()
-        } else {
-            std::sync::Arc::new(gpu_baseline)
-        };
         if let Some(stamp) = &stamp
             && !runtime
                 .memory

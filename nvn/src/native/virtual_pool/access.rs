@@ -1,8 +1,10 @@
 use super::super::Runtime;
 use super::*;
+mod delta;
 
 struct PublicationObservation<'a> {
     original: Option<&'a ::memory::CpuWriteStamp>,
+    previous_gpu: &'a [u8],
     after: Option<::memory::CpuWriteStamp>,
 }
 
@@ -168,6 +170,7 @@ impl Runtime {
         &self,
         address: u64,
         expected: &[u8],
+        previous_gpu: &[u8],
         bytes: &[u8],
         ranges: &[std::ops::Range<usize>],
         original_proof: Option<&::memory::CpuWriteStamp>,
@@ -176,11 +179,15 @@ impl Runtime {
         let [span] = spans.as_slice() else {
             return Err(Error::Argument.context("inherited canonical backing split"));
         };
-        if expected.len() != bytes.len() || span.cpu_address.is_some() && original_proof.is_none() {
+        if expected.len() != bytes.len()
+            || previous_gpu.len() != bytes.len()
+            || span.cpu_address.is_some() && original_proof.is_none()
+        {
             return Err(Error::Argument.context("inherited canonical extent/CPU proof"));
         }
         let mut observation = PublicationObservation {
             original: original_proof,
+            previous_gpu,
             after: None,
         };
         self.storage_access_ranges(
@@ -324,7 +331,19 @@ impl Runtime {
             at += length;
         }
         timing.advance("canonical-compare");
-        if let Some(expected) = expected {
+        let inherited_ranges = if let Some(observation) = &observation {
+            Some(delta::merge(
+                address,
+                expected.ok_or(Error::Argument)?,
+                observation.previous_gpu,
+                data.ok_or(Error::Argument)?,
+                &mut current,
+                ranges.ok_or(Error::Argument)?,
+            )?)
+        } else {
+            None
+        };
+        if let Some(expected) = expected.filter(|_| observation.is_none()) {
             if let Some(ranges) = ranges {
                 for range in ranges {
                     if expected[range.clone()] != current[range.clone()] {
@@ -341,6 +360,12 @@ impl Runtime {
             }
         }
         if let Some(data) = data {
+            let data = if observation.is_some() {
+                current.as_slice()
+            } else {
+                data
+            };
+            let ranges = inherited_ranges.as_deref().or(ranges);
             timing.advance("masked-canonical-store");
             let mut at = 0;
             let mut written: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();

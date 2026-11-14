@@ -6,7 +6,9 @@
 //! and key Vulkan allocations by backing serial, not virtual pool identity.
 mod access;
 mod lease;
-pub(in crate::native) use lease::{BackingLease, PublishPage, PublishedSource, merge_gpu_bytes};
+pub(in crate::native) use lease::{
+    BackingLease, PublishPage, PublishedSource, merge_gpu_bytes, verify_gpu_bytes,
+};
 mod api;
 mod mapping;
 mod storage;

@@ -104,9 +104,9 @@ impl Shadow {
         &self,
         offset: u64,
         mut canonical: Vec<u8>,
-    ) -> Result<(Vec<u8>, Vec<u8>), Error> {
+    ) -> Result<(Arc<Vec<u8>>, Arc<Vec<u8>>), Error> {
         let range = self.range(offset, canonical.len() as u64)?;
-        let mut gpu = canonical.clone();
+        let mut gpu = None;
         let state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
@@ -152,30 +152,66 @@ impl Shadow {
                 }
                 canonical[lo - range.start..hi - range.start]
                     .copy_from_slice(&baseline.canonical[lo - page..hi - page]);
-                gpu[lo - range.start..hi - range.start]
-                    .copy_from_slice(&baseline.gpu[lo - page..hi - page]);
+                project_gpu(
+                    &canonical,
+                    &mut gpu,
+                    lo - range.start..hi - range.start,
+                    &baseline.gpu[lo - page..hi - page],
+                );
                 lo = hi;
             }
         }
         for seed in &state.seeded_inputs {
-            for part in &owned {
+            if seed.range.start >= range.end || range.start >= seed.range.end {
+                continue;
+            }
+            let SeedAuthority::ImageProducer(source) = &seed.authority else {
+                // Queued CPU input copies also supply unowned texels of the
+                // view. They change G, not E, even without a buffer writer.
+                let lo = range.start.max(seed.range.start);
+                let hi = range.end.min(seed.range.end);
+                let start = seed.offset + lo - seed.range.start;
+                project_gpu(
+                    &canonical,
+                    &mut gpu,
+                    lo - range.start..hi - range.start,
+                    &seed.bytes[start..start + hi - lo],
+                );
+                continue;
+            };
+            let first = owned.partition_point(|part| part.end <= seed.range.start);
+            for part in owned[first..]
+                .iter()
+                .take_while(|part| part.start < seed.range.end)
+            {
                 let lo = part.start.max(seed.range.start);
                 let hi = part.end.min(seed.range.end);
                 if lo < hi {
                     let start = seed.offset + lo - seed.range.start;
-                    let gpu_source = match &seed.authority {
-                        SeedAuthority::CpuInput => &seed.bytes,
-                        SeedAuthority::ImageProducer(source) => {
-                            canonical[lo - range.start..hi - range.start]
-                                .copy_from_slice(&seed.bytes[start..start + hi - lo]);
-                            &source.gpu_baseline
-                        }
-                    };
-                    gpu[lo - range.start..hi - range.start]
-                        .copy_from_slice(&gpu_source[start..start + hi - lo]);
+                    canonical[lo - range.start..hi - range.start]
+                        .copy_from_slice(&seed.bytes[start..start + hi - lo]);
+                    project_gpu(
+                        &canonical,
+                        &mut gpu,
+                        lo - range.start..hi - range.start,
+                        &source.gpu_baseline[start..start + hi - lo],
+                    );
                 }
             }
         }
+        let canonical = Arc::new(canonical);
+        let gpu = match gpu {
+            Some(gpu) if gpu.as_slice() != canonical.as_slice() => Arc::new(gpu),
+            _ => canonical.clone(),
+        };
         Ok((canonical, gpu))
+    }
+}
+
+/// Equal E/G is the ordinary physical-source case. Allocate a second image
+/// only when a real input copy makes the GPU comparison diverge from E.
+fn project_gpu(canonical: &[u8], gpu: &mut Option<Vec<u8>>, range: Range<usize>, bytes: &[u8]) {
+    if gpu.is_some() || canonical[range.clone()] != *bytes {
+        gpu.get_or_insert_with(|| canonical.to_vec())[range].copy_from_slice(bytes);
     }
 }

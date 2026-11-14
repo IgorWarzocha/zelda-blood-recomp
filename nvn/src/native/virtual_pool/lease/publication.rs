@@ -127,7 +127,7 @@ impl BackingLease {
                         let lo = usize::try_from(page.offset - region.start)
                             .map_err(|_| Error::Argument)?;
                         let current = &mut current[lo..lo + page.gpu.len()];
-                        verify(page, current, *base)?;
+                        verify_gpu_bytes(page, current, *base)?;
                         merge_gpu_bytes(current, page.previous_gpu, page.gpu)?;
                         at += 1;
                     }
@@ -202,7 +202,7 @@ impl BackingLease {
                     let page = &pages[plan.index];
                     let lo = usize::try_from(page.offset).map_err(|_| Error::Argument)?;
                     let hi = lo.checked_add(page.gpu.len()).ok_or(Error::Argument)?;
-                    verify(page, storage.get(lo..hi).ok_or(Error::Argument)?, 0)?;
+                    verify_gpu_bytes(page, storage.get(lo..hi).ok_or(Error::Argument)?, 0)?;
                 }
                 for plan in &plans {
                     let page = &pages[plan.index];
@@ -273,7 +273,17 @@ pub(in crate::native) fn merge_gpu_bytes(
     Ok(())
 }
 
-fn verify(page: &PublishPage<'_>, current: &[u8], base: u64) -> Result<(), Error> {
+pub(in crate::native) fn verify_gpu_bytes(
+    page: &PublishPage<'_>,
+    current: &[u8],
+    base: u64,
+) -> Result<(), Error> {
+    if page.expected.len() != page.gpu.len()
+        || page.previous_gpu.len() != page.gpu.len()
+        || current.len() != page.gpu.len()
+    {
+        return Err(Error::Argument.context("canonical GPU comparison extent"));
+    }
     if current == page.expected {
         return Ok(());
     }

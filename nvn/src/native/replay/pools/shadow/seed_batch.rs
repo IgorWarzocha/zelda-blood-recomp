@@ -12,6 +12,9 @@ impl Shadow {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
+        if inputs.is_empty() {
+            return Ok(inputs);
+        }
         // Generations describe the actual body and GPU stores, independently
         // of submitted writer coalescing and older completion retirement.
         let mut prior = state
