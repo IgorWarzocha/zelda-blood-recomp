@@ -269,7 +269,7 @@ impl Runtime {
                         captured_cpu: cpu,
                         declared,
                         ordered_gpu: false,
-                        deferred: None,
+                        deferred: (hop == depth && depth != 0).then(|| root.clone()),
                         proof: Some(NativeRootProof {
                             origin: {
                                 let mut origin = root.clone();

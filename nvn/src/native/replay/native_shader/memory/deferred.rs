@@ -29,9 +29,20 @@ impl Executor {
                 continue;
             };
             if let Some(pointer) = values.pointer_origin(origin)? {
+                if root
+                    .proof
+                    .as_ref()
+                    .is_some_and(|proof| proof.pointer == pointer)
+                    && root.range.is_some()
+                {
+                    continue;
+                }
                 if let Some(range) = values.discovered_range(pointer)? {
                     root.range = Some(range);
                     root.ordered_gpu = true;
+                    root.proof = None;
+                    root.captured_cpu = false;
+                    root.declared = false;
                     // A physically observed pointer is selection evidence,
                     // not an extent proof. Keep the executed width/access guard.
                     if let Some(receipt) = &mut root.receipt {

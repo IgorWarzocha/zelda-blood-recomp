@@ -59,12 +59,27 @@ impl<'a> Words<'a> {
     }
 
     pub(super) fn discovered_range(&self, pointer: u64) -> Result<Option<Range>, Error> {
-        let Ok(span) = self.runtime.gpu_contiguous(pointer) else {
-            return Ok(None);
-        };
-        let range = Range {
-            address: pointer,
-            size: span.size,
+        let stage = self.info.stage.nvn_index();
+        let declared = self.executor.ubos[stage]
+            .iter()
+            .chain(&self.executor.ssbos[stage])
+            .copied()
+            .filter(|range| {
+                pointer
+                    .checked_sub(range.address)
+                    .is_some_and(|offset| offset < range.size)
+            })
+            .min_by_key(|range| range.size);
+        let range = if let Some(range) = declared {
+            range
+        } else {
+            let Ok(span) = self.runtime.gpu_contiguous(pointer) else {
+                return Ok(None);
+            };
+            Range {
+                address: pointer,
+                size: span.size,
+            }
         };
         Ok(self
             .executor
