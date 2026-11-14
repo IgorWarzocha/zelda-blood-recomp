@@ -40,7 +40,7 @@ impl Gen {
             return Ok(0);
         }
         let words = &words[..count];
-        let groups = if state.tile_words >= 640 { 2 } else { 1 };
+        let groups = state.groups;
         let mut layout = self.native_matrix_layout(groups);
         let mut live: Vec<Accumulator> = Vec::new();
         let mut cursor = 0;

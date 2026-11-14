@@ -38,6 +38,8 @@ pub(super) struct State {
     half: u32,
     types: [u32; 3],
     tile_words: u32,
+    groups: usize,
+    kplanes: usize,
 }
 
 impl State {
@@ -70,12 +72,26 @@ impl State {
             .checked_mul(4)?
             .checked_add(quartet_bytes)?
             <= 32768;
-        let tile_words =
-            if quartet_fits && guest.words.windows(4).any(|w| pair::quartet(w).is_some()) {
-                640
-            } else {
-                384
-            };
+        let groups = if quartet_fits && guest.words.windows(4).any(|w| pair::quartet(w).is_some()) {
+            2
+        } else {
+            1
+        };
+        // Stage both guest K8 slices before either is consumed when the full
+        // workgroup footprint fits the guaranteed shared-memory budget. The
+        // two MMA instructions remain separate F16 rounding boundaries.
+        let double_words = 128 * (2 + groups as u32 * 3);
+        let double_fits = threads
+            .checked_div(32)?
+            .checked_mul(double_words * 4)?
+            .checked_add(guest.info.shared_bytes.div_ceil(4).checked_mul(4)?)?
+            <= 32768;
+        let kplanes = if double_fits && guest.words.iter().any(|&word| depth(word) == Some(16)) {
+            2
+        } else {
+            1
+        };
+        let tile_words = 128 * (kplanes + groups * (kplanes + 1)) as u32;
         let words = threads.checked_div(32)?.checked_mul(tile_words)?;
         module.extension("SPV_KHR_cooperative_matrix");
         module.capability_raw(6022);
@@ -103,6 +119,8 @@ impl State {
             half,
             types,
             tile_words,
+            groups,
+            kplanes,
         })
     }
     pub fn interface(&self) -> [u32; 2] {

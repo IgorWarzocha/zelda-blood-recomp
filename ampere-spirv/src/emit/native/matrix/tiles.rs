@@ -2,21 +2,19 @@
 use super::region::Accumulator;
 use super::*;
 
-#[derive(Clone, Copy)]
 struct Tile {
-    bbase: u32,
+    bbase: Vec<u32>,
+    bi: Vec<u32>,
     cbase: u32,
-    bi: u32,
     ci: u32,
 }
 
 pub(super) struct Layout {
     state: State,
-    abase: u32,
-    ai: u32,
+    abase: Vec<u32>,
+    ai: Vec<u32>,
     stride: u32,
     tiles: Vec<Tile>,
-    padded_groups: usize,
 }
 
 impl Gen {
@@ -33,12 +31,24 @@ impl Gen {
         let subgroup = self.module.load(self.uint_ty, state.subgroup);
         let words = self.uconst(state.tile_words);
         let base = self.module.with_id(132, self.uint_ty, &[subgroup, words]);
-        let ai = self.module.with_id(128, self.uint_ty, &[base, index]);
+        let abase: Vec<_> = (0..state.kplanes)
+            .map(|plane| self.native_matrix_index(base, plane as u32 * 128))
+            .collect();
+        let ai = abase
+            .iter()
+            .map(|&base| self.module.with_id(128, self.uint_ty, &[base, index]))
+            .collect();
         let mut tiles = Vec::with_capacity(groups);
         for group in 0..groups {
-            let bbase = self.native_matrix_index(base, 128 + group as u32 * 256);
-            let cbase = self.native_matrix_index(base, 256 + group as u32 * 256);
-            let bi = self.module.with_id(128, self.uint_ty, &[bbase, index]);
+            let b_offset = 128 * (state.kplanes + group * (state.kplanes + 1)) as u32;
+            let bbase: Vec<_> = (0..state.kplanes)
+                .map(|plane| self.native_matrix_index(base, b_offset + plane as u32 * 128))
+                .collect();
+            let bi = bbase
+                .iter()
+                .map(|&base| self.module.with_id(128, self.uint_ty, &[base, index]))
+                .collect();
+            let cbase = self.native_matrix_index(base, b_offset + state.kplanes as u32 * 128);
             let ci = self.module.with_id(128, self.uint_ty, &[cbase, index]);
             tiles.push(Tile {
                 bbase,
@@ -49,13 +59,53 @@ impl Gen {
         }
         Layout {
             state,
-            abase: base,
+            abase,
             ai,
             // Stride is measured in pointee units, so a 16-half row/column
             // occupies eight u32 words. Every matrix base stays 16-byte aligned.
             stride: eight,
             tiles,
-            padded_groups: 0,
+        }
+    }
+
+    pub(in crate::emit::native) fn native_matrix_open(&mut self) {
+        let Some(state) = self.native.as_ref().and_then(|native| native.matrix) else {
+            return;
+        };
+        let layout = self.native_matrix_layout(state.groups);
+        // Guest code cannot address this separate scratch variable. Only the
+        // live K8 halves are overwritten later, so padding stays zero for the
+        // entire invocation. The first staging barrier publishes these stores.
+        for plane in 0..state.kplanes {
+            for row in 0..2 {
+                self.native_matrix_put(layout.ai[plane], row * 64 + 4, self.zero);
+            }
+            for tile in &layout.tiles {
+                for column in 0..2 {
+                    self.native_matrix_put(tile.bi[plane], column * 64 + 4, self.zero);
+                }
+            }
+        }
+    }
+
+    fn native_matrix_stage(&mut self, words: &[Word], k: usize, plane: usize, layout: &Layout) {
+        let a = words[0].bits(24, 8) as u8;
+        for row in 0..2u8 {
+            let packed = self.reg(a + k as u8 * 2 + row);
+            self.native_matrix_put(layout.ai[plane], u32::from(row) * 64, packed);
+        }
+        for tile in 0..words.len().div_ceil(2) * 2 {
+            let packed = if let Some(source) = words.get(tile) {
+                self.reg(source.bits(32, 8) as u8 + k as u8)
+            } else {
+                self.zero
+            };
+            // B's packed halves occupy adjacent K rows in column-major scratch.
+            self.native_matrix_put(
+                layout.tiles[tile / 2].bi[plane],
+                (tile % 2) as u32 * 64,
+                packed,
+            );
         }
     }
 
@@ -70,16 +120,6 @@ impl Gen {
         let groups = words.len().div_ceil(2);
         let zero = self.fconst(0);
         let zero = self.module.with_id(115, state.half, &[zero]);
-        if layout.padded_groups == 0 {
-            for row in 0..2u32 {
-                self.native_matrix_put(layout.ai, row * 64 + 4, self.zero);
-            }
-        }
-        for tile in layout.padded_groups * 2..groups * 2 {
-            let bi = layout.tiles[tile / 2].bi;
-            self.native_matrix_put(bi, (tile % 2) as u32 * 64 + 4, self.zero);
-        }
-        layout.padded_groups = layout.padded_groups.max(groups);
         let mut accumulators = initial.to_vec();
         for group in 0..groups {
             let first = group * 2;
@@ -110,31 +150,27 @@ impl Gen {
                 }
             }
         }
-        for k in 0..depth / 8 {
-            let a = words[0].bits(24, 8) as u8;
-            for row in 0..2u8 {
-                let packed = self.reg(a + k * 2 + row);
-                self.native_matrix_put(layout.ai, u32::from(row) * 64, packed);
-            }
-            for tile in 0..groups * 2 {
-                let packed = if let Some(source) = words.get(tile) {
-                    let b = source.bits(32, 8) as u8;
-                    self.reg(b + k)
-                } else {
-                    self.zero
-                };
-                // B's two guest halves are adjacent K rows of one column.
-                // Column-major scratch makes one original packed word a store.
-                self.native_matrix_put(layout.tiles[tile / 2].bi, (tile % 2) as u32 * 64, packed);
+        let steps = usize::from(depth / 8);
+        let prestaged = layout.state.kplanes >= steps;
+        if prestaged {
+            for k in 0..steps {
+                self.native_matrix_stage(words, k, k, layout);
             }
             self.native_matrix_barrier();
-            let ap = self.native_matrix_pointer(layout.abase);
+        }
+        for k in 0..steps {
+            let plane = if prestaged { k } else { 0 };
+            if !prestaged {
+                self.native_matrix_stage(words, k, plane, layout);
+                self.native_matrix_barrier();
+            }
+            let ap = self.native_matrix_pointer(layout.abase[plane]);
             let a = self
                 .module
                 .with_id(4457, state.types[0], &[ap, self.zero, layout.stride]);
             for (group, accumulator) in accumulators.iter_mut().enumerate() {
-                let tile = layout.tiles[group];
-                let bp = self.native_matrix_pointer(tile.bbase);
+                let tile = &layout.tiles[group];
+                let bp = self.native_matrix_pointer(tile.bbase[plane]);
                 let b = self
                     .module
                     .with_id(4457, state.types[1], &[bp, self.one, layout.stride]);
@@ -143,11 +179,11 @@ impl Gen {
                     self.module
                         .with_id(4457, state.types[2], &[cp, self.zero, layout.stride])
                 });
-                // Keep every guest K8 F16 accumulation boundary, including the
-                // two boundaries of a guest K16 instruction.
+                // Separate MMAs preserve both guest K8 F16 rounding boundaries.
+                // Disjoint K planes eliminate only the scratch overwrite edge.
                 *accumulator = Some(self.module.with_id(4459, state.types[2], &[a, b, c]));
             }
-            if k + 1 < depth / 8 {
+            if !prestaged && k + 1 < steps {
                 self.native_matrix_barrier();
             }
         }
