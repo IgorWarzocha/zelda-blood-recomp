@@ -1,0 +1,96 @@
+// Estimated image-derived motion, previous minus current in full-render pixels.
+// Camera reprojection seeds the search; patch matching can follow animated objects as well as the camera.
+// Low-confidence/occluded history is explicitly invalidated with an out-of-frame previous coordinate.
+#version 450
+layout(local_size_x=8, local_size_y=8) in;
+layout(set=0, binding=0) uniform sampler2D current_level;
+layout(set=0, binding=1) uniform sampler2D previous_level;
+layout(set=0, binding=2) uniform sampler2D coarse_flow;
+layout(set=0, binding=3) uniform sampler2D current_depth;
+layout(rgba16f, set=0, binding=4) uniform writeonly image2D flow_out;
+layout(rg16f, set=0, binding=5) uniform writeonly image2D motion_out;
+layout(std140, set=0, binding=6) uniform Camera {
+    mat4 inverse_current;
+    mat4 previous_clip;
+    vec4 extent; // full-render width,height; this level; coarsest level
+    vec4 jitter; // previous minus current projection jitter, in render pixels
+    vec4 depth;  // near,far,history-valid
+} camera;
+layout(push_constant) uniform History { uint reset; } history;
+
+float cost(ivec2 xy, vec2 delta, float expected_depth) {
+    vec2 size=vec2(textureSize(current_level,0));
+    vec2 prev=vec2(xy)+delta;
+    if (any(lessThan(prev,vec2(1))) || any(greaterThan(prev,size-2.0))) return 1000.0;
+    float total=0;
+    for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+        ivec2 at=clamp(xy+ivec2(x,y),ivec2(0),ivec2(size)-1);
+        float a=texelFetch(current_level,at,0).r;
+        float b=textureLod(previous_level,(prev+vec2(x,y)+0.5)/size,0).r;
+        total+=min(abs(a-b),0.15);
+    }
+    float old_depth=textureLod(previous_level,(prev+0.5)/size,0).g;
+    return total/9.0+0.015*min(abs(old_depth-expected_depth),2.0);
+}
+void main() {
+    ivec2 xy=ivec2(gl_GlobalInvocationID.xy), size=imageSize(flow_out);
+    if (any(greaterThanEqual(xy,size))) return;
+    vec2 uv=(vec2(xy)+0.5)/vec2(size), scale=camera.extent.xy/vec2(size);
+    vec2 invalid=min(camera.extent.xy*4.0,vec2(60000.0));
+    if(history.reset!=0 || camera.depth.z==0.0) {
+        imageStore(flow_out,xy,vec4(0,0,0,0));
+        if(camera.extent.z==0.0) imageStore(motion_out,xy,vec4(invalid,0,0));
+        return;
+    }
+    float d=textureLod(current_depth,uv,0).r;
+    vec4 world=camera.inverse_current*vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,d*2.0-1.0,1);
+    if(abs(world.w)<1e-8 || any(isnan(world)) || any(isinf(world))) {
+        imageStore(flow_out,xy,vec4(0,0,0,0));
+        if(camera.extent.z==0.0) imageStore(motion_out,xy,vec4(invalid,0,0));
+        return;
+    }
+    world/=world.w;
+    vec4 clip=camera.previous_clip*world;
+    if(clip.w<=1e-8 || any(isnan(clip)) || any(isinf(clip))) {
+        imageStore(flow_out,xy,vec4(0,0,0,0));
+        if(camera.extent.z==0.0) imageStore(motion_out,xy,vec4(invalid,0,0));
+        return;
+    }
+    vec2 projected=vec2(clip.x,-clip.y)/clip.w*0.5+0.5;
+    vec2 prior=(projected-uv)*camera.extent.xy;
+    float old_z=log2(max(clip.w,camera.depth.x));
+    vec2 center=round(prior/scale);
+    if(camera.extent.z<camera.extent.w) {
+        vec4 coarse=textureLod(coarse_flow,uv,0);
+        if(coarse.z>0.5) center=round(coarse.xy/scale);
+    }
+    int radius=camera.extent.z==camera.extent.w ? 4 : camera.extent.z>1.0 ? 2 : 1;
+    vec2 best=center;
+    float best_cost=1000.0, next_cost=1000.0;
+    for(int y=-radius;y<=radius;y++) for(int x=-radius;x<=radius;x++) {
+        vec2 candidate=center+vec2(x,y);
+        float value=cost(xy,candidate,old_z);
+        // A tiny camera prior breaks otherwise identical candidates, but never establishes confidence.
+        float rank=value+0.00001*min(length(candidate-prior/scale),32.0);
+        if(rank<best_cost) { next_cost=best_cost; best_cost=rank; best=candidate; }
+        else next_cost=min(next_cost,rank);
+    }
+    // Fractional-pixel refinement of the measured patch minimum.
+    float c=cost(xy,best,old_z);
+    float l=cost(xy,best-vec2(1,0),old_z), r=cost(xy,best+vec2(1,0),old_z);
+    float t=cost(xy,best-vec2(0,1),old_z), b=cost(xy,best+vec2(0,1),old_z);
+    vec2 curvature=vec2(l+r,t+b)-2.0*c;
+    vec2 subpixel=clamp(0.5*vec2(l-r,t-b)/max(curvature,vec2(0.00001)),vec2(-0.5),vec2(0.5));
+    vec2 motion=(best+subpixel)*scale;
+    float mid=texelFetch(current_level,xy,0).r, energy=0;
+    for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
+        energy+=abs(texelFetch(current_level,clamp(xy+ivec2(x,y),ivec2(0),size-1),0).r-mid);
+    float old_depth=textureLod(previous_level,(vec2(xy)+best+0.5)/vec2(size),0).g;
+    bool confident=clip.w>0.0 && c<0.04 && energy>0.001 && next_cost-best_cost>0.0002 && abs(old_depth-old_z)<0.35;
+    imageStore(flow_out,xy,vec4(motion,confident ? 1.0 : 0.0,c));
+    if(camera.extent.z==0.0) {
+        // Optical flow includes the displacement of real jittered samples. FSR receives unjittered vectors.
+        vec2 output_motion=confident ? motion-camera.jitter.xy : invalid;
+        imageStore(motion_out,xy,vec4(output_motion,0,0));
+    }
+}
