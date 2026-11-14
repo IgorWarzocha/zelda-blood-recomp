@@ -194,24 +194,15 @@ impl Runtime {
     }
 
     fn loan_visibility_work(&mut self, scope: Scope) -> Result<VisibilityWork, Error> {
-        let epoch = ReplayEpoch(
-            self.asynchronous
-                .next_replay_epoch
-                .checked_add(1)
-                .ok_or(Error::Argument)?,
-        );
         if self.renderer.is_none() {
             return Err(Error::Unsupported(
                 "CPU visibility has no renderer owner".into(),
             ));
         }
-        if !self.begin_pending_writes(epoch, &[])? {
-            return Err(Error::Argument);
-        }
+        let epoch = self.begin_pending_writes(&[])?.ok_or(Error::Argument)?;
         let mut runtime = self.replay_facade();
         runtime.canonical_completion = true;
         runtime.renderer = self.renderer.take();
-        self.asynchronous.next_replay_epoch = epoch.0;
         self.asynchronous.in_flight = Some(epoch);
         Ok(VisibilityWork {
             runtime,

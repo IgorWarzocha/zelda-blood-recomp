@@ -7,7 +7,7 @@ impl Runtime {
         epoch: ReplayEpoch,
         writes: &[crate::native::replay::pools::BufferWriteback],
         images: &[crate::native::replay::textures::ImageWriteback],
-        counters: Option<&crate::native::replay::counter::Submitted>,
+        counters: &[crate::native::replay::counter::Submitted],
         events: &[crate::record::SignalEvent],
         present_window: Option<u64>,
     ) -> Result<(), Error> {
@@ -18,7 +18,7 @@ impl Runtime {
         for image in images {
             ranges.extend(image.cpu_publication_ranges(self)?);
         }
-        if let Some(counters) = counters {
+        for counters in counters {
             for report in &counters.reports {
                 for span in self.gpu_spans(report.address, 16)? {
                     if let Some(base) = span.cpu_address {

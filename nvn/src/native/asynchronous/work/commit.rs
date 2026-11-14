@@ -1,0 +1,150 @@
+//! Accepted bodies enter the ordered canonical completion queue per logical job.
+use super::*;
+
+impl Runtime {
+    pub fn commit_replay_work(&mut self, completion: ReplayCompletion) -> Result<bool, Error> {
+        let ReplayCompletion { work, result } = completion;
+        let ReplayWork {
+            mut runtime,
+            first_epoch,
+            mut jobs,
+        } = work;
+        if self.asynchronous.in_flight != Some(first_epoch) {
+            self.fault_pending_writes(Error::Argument);
+            return Err(Error::Argument);
+        }
+        self.renderer = runtime.renderer.take();
+        self.frame_dump = runtime.frame_dump.take();
+        self.replay_ns = runtime.replay_ns;
+        self.asynchronous.in_flight = None;
+        self.asynchronous.in_flight_present = false;
+        self.asynchronous.recording_packet_epoch = None;
+        let finished = match result {
+            Ok(finished) => finished,
+            Err(error) => {
+                self.return_loan_jobs(jobs);
+                self.fault_replay_with(&error);
+                return Err(
+                    error.context(format!("owned replay batch, first epoch {}", first_epoch.0))
+                );
+            }
+        };
+        if finished.is_empty()
+            || finished.len() > jobs.len()
+            || jobs.iter().zip(&finished).any(|(entry, done)| {
+                entry.epoch.is_none()
+                    || done
+                        .parts
+                        .counters
+                        .iter()
+                        .any(|counter| counter.queries.scope() != entry.queue)
+            })
+        {
+            self.return_loan_jobs(jobs);
+            self.fault_replay_with(&Error::Argument);
+            return Err(Error::Argument);
+        }
+        let unused = jobs.split_off(finished.len());
+        self.return_loan_jobs(unused);
+        let mut pending: VecDeque<_> = jobs.into_iter().zip(finished).collect();
+        let mut progress = false;
+        while let Some((entry, done)) = pending.pop_front() {
+            if let Err(error) = self.register_prefix(&entry, &done) {
+                let mut remaining = vec![entry];
+                remaining.extend(pending.into_iter().map(|(entry, _)| entry));
+                self.return_loan_jobs(remaining);
+                self.fault_replay_with(&error);
+                return Err(error);
+            }
+            let complete = matches!(done.progress, ReplayProgress::Complete);
+            progress |= complete || matches!(done.progress, ReplayProgress::Yielded);
+            let epoch = entry.epoch.ok_or(Error::Argument)?;
+            let source_ticket = entry.job.ticket;
+            let present = complete && matches!(entry.job.kind, Kind::Present(_));
+            if complete {
+                // Every receipt was bound only after the whole native group
+                // (or an earlier explicit consumer prefix) was really accepted.
+                self.asynchronous.native_submitted.insert(source_ticket);
+            }
+            let job = if complete {
+                Some(entry.job)
+            } else {
+                self.asynchronous.return_replay_job(entry.queue, entry.job);
+                None
+            };
+            let SubmittedReplayParts {
+                token,
+                waiter,
+                writes,
+                images,
+                faults,
+                counters,
+                events,
+                canonical,
+            } = done.parts;
+            let retained_bytes = images
+                .iter()
+                .map(|image| image.retained_bytes())
+                .chain(writes.iter().map(|write| write.retained_bytes()))
+                .chain(faults.iter().map(|fault| fault.retained_bytes()))
+                .fold(0, u64::saturating_add);
+            self.asynchronous.submitted_bytes = self
+                .asynchronous
+                .submitted_bytes
+                .saturating_add(retained_bytes);
+            self.asynchronous
+                .submitted
+                .push_back(super::super::completion::SubmittedReplay {
+                    epoch,
+                    source_ticket,
+                    job,
+                    present,
+                    token,
+                    waiter,
+                    writes,
+                    images,
+                    faults,
+                    counters,
+                    events,
+                    presentation: done.presentation,
+                    retained_bytes,
+                    canonical,
+                });
+        }
+        Ok(progress)
+    }
+
+    fn return_loan_jobs(&mut self, jobs: Vec<ReplayJob>) {
+        for entry in jobs.into_iter().rev() {
+            self.asynchronous.return_replay_job(entry.queue, entry.job);
+        }
+    }
+
+    fn register_prefix(&self, entry: &ReplayJob, done: &Finished) -> Result<(), Error> {
+        let epoch = entry.epoch.ok_or(Error::Argument)?;
+        let present_window = if done.presentation.is_some() {
+            match &entry.job.kind {
+                Kind::Present(present) => Some(present.window),
+                _ => return Err(Error::Argument),
+            }
+        } else {
+            None
+        };
+        self.record_submitted_cpu_publications(
+            epoch,
+            &done.parts.writes,
+            &done.parts.images,
+            &done.parts.counters,
+            &done.parts.events,
+            present_window,
+        )?;
+        self.observe_submitted_events(
+            entry.queue,
+            &entry.job,
+            epoch,
+            done.parts.token,
+            &done.parts.events,
+        );
+        Ok(())
+    }
+}

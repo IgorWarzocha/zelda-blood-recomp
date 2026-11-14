@@ -92,6 +92,10 @@ impl RecordedReplay {
 }
 
 impl Executor {
+    pub(in crate::native) fn recording_batch_allowed(&self) -> bool {
+        !self.audit.enabled() && self.visual_capture.is_none()
+    }
+
     pub(in crate::native) fn flush_staged_replays(&mut self) -> Result<(), Error> {
         self.gpu.flush_recorded().map_err(Error::Renderer)?;
         Ok(())

@@ -1,0 +1,122 @@
+//! Admit only already-ready heads; batching never waits for a future producer.
+use super::*;
+
+impl Runtime {
+    fn replay_write_intervals(&self, job: &Job) -> Result<Vec<(u64, u64)>, Error> {
+        let mut intervals = Vec::new();
+        match &job.kind {
+            Kind::Commands { commands, .. } => {
+                for command in commands.cpu_writes() {
+                    match command {
+                        Body::SignalEvent(signal) => {
+                            let address = signal.storage.value();
+                            intervals
+                                .push((address, address.checked_add(4).ok_or(Error::Argument)?));
+                        }
+                        Body::ReportCounter(counter) => {
+                            for span in self.gpu_spans(counter.address.value(), 16)? {
+                                if let Some(base) = span.cpu_address {
+                                    intervals.push((
+                                        base,
+                                        base.checked_add(span.size).ok_or(Error::Argument)?,
+                                    ));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Kind::Present(present) if present.retained.is_some() || self.frame_dump.is_some() => {
+                let address = present.window.checked_add(80).ok_or(Error::Argument)?;
+                intervals.push((address, address.checked_add(8).ok_or(Error::Argument)?));
+            }
+            Kind::Present(_) => {}
+        }
+        Ok(intervals)
+    }
+
+    pub fn take_replay_work(&mut self) -> Result<Option<ReplayWork>, Error> {
+        if self.asynchronous.stopped || self.replay_in_flight() {
+            return Ok(None);
+        }
+        self.ensure_replay_healthy()?;
+        if self.cpu_visibility_waiting_for_renderer()? {
+            return Ok(None);
+        }
+        let pending = self.asynchronous.submitted.len()
+            + usize::from(self.asynchronous.completion_in_flight.is_some());
+        if pending >= 32 || self.asynchronous.submitted_bytes >= 64 * 1024 * 1024 {
+            return Ok(None);
+        }
+        self.retire_texture_candidates()?;
+        for head in self.asynchronous.replay_heads() {
+            if !self.replay_head_ready(head)? {
+                continue;
+            }
+            let job = self.asynchronous.replay_head(head)?;
+            let intervals = self.replay_write_intervals(job)?;
+            let Some(epoch) = self.begin_pending_writes(&intervals)? else {
+                continue;
+            };
+            let batchable = matches!(job.kind, Kind::Commands { .. })
+                && self.frame_dump.is_none()
+                && self
+                    .renderer
+                    .as_ref()
+                    .ok_or(Error::Argument)?
+                    .recording_batch_allowed();
+            let job = self.asynchronous.take_replay_head(head)?;
+            self.observe_gpu_wait_admission(&job);
+            let mut jobs = vec![ReplayJob {
+                queue: head.queue,
+                epoch: Some(epoch),
+                job,
+                intervals,
+            }];
+            // Each extra job is only selected, not assigned an epoch or GPU
+            // ownership yet. Its CPU conflicts are checked again at execution.
+            while batchable && jobs.len() < MAX_JOBS.min(32 - pending) {
+                let mut next = None;
+                for head in self.asynchronous.replay_heads() {
+                    if self.replay_head_ready(head)? {
+                        next = Some(head);
+                        break;
+                    }
+                }
+                let Some(head) = next else { break };
+                let job = self.asynchronous.replay_head(head)?;
+                if !matches!(job.kind, Kind::Commands { .. }) {
+                    break;
+                }
+                let intervals = self.replay_write_intervals(job)?;
+                let job = self.asynchronous.take_replay_head(head)?;
+                self.observe_gpu_wait_admission(&job);
+                jobs.push(ReplayJob {
+                    queue: head.queue,
+                    epoch: None,
+                    job,
+                    intervals,
+                });
+            }
+            let mut runtime = self.replay_facade();
+            runtime.replay_recording = true;
+            runtime.present_hooks = self.present_hooks;
+            runtime.window_extent = self.window_extent;
+            runtime.counter_clock = self.counter_clock;
+            runtime.replay_ns = self.replay_ns;
+            runtime.frame_dump = self.frame_dump.take();
+            runtime.renderer = self.renderer.take();
+            self.asynchronous.in_flight = Some(epoch);
+            self.asynchronous.in_flight_present = matches!(jobs[0].job.kind, Kind::Present(_));
+            self.asynchronous.recording_packet_epoch =
+                jobs.iter().map(|entry| entry.job.packet.epoch()).min();
+            return Ok(Some(ReplayWork {
+                runtime,
+                first_epoch: epoch,
+                jobs,
+            }));
+        }
+        Ok(None)
+    }
+}

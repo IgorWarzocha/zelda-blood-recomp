@@ -12,7 +12,7 @@ pub(super) struct SubmittedReplay {
     pub writes: Vec<crate::native::replay::pools::BufferWriteback>,
     pub images: Vec<crate::native::replay::textures::ImageWriteback>,
     pub faults: Vec<crate::native::replay::storage_fault::Submitted>,
-    pub counters: Option<crate::native::replay::counter::Submitted>,
+    pub counters: Vec<crate::native::replay::counter::Submitted>,
     pub events: Vec<crate::record::SignalEvent>,
     pub presentation: Option<crate::native::present::Pending>,
     pub retained_bytes: u64,
@@ -114,7 +114,7 @@ impl CompletionWork {
                 crate::native::replay::textures::traffic::completed(completed);
             }
             timing.advance("counter-events");
-            if let Some(counters) = self.submitted.counters.take() {
+            for counters in std::mem::take(&mut self.submitted.counters) {
                 counters.apply(&self.runtime, &completed.ok_or(Error::Argument)?)?;
             }
             // Release words follow all physical and canonical effects of this

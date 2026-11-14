@@ -44,6 +44,7 @@ fn overlaps(a: (u64, u64), b: (u64, u64)) -> bool {
 
 #[derive(Default)]
 pub(super) struct Writers {
+    next_epoch: u64,
     active: Option<ReplayEpoch>,
     active_fault_limit: Option<ReplayEpoch>,
     completed: u64,
@@ -199,11 +200,16 @@ impl Runtime {
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
+    pub(super) fn latest_replay_epoch(&self) -> Result<ReplayEpoch, Error> {
+        let writers = self.asynchronous.writers.lock()?;
+        writers.healthy()?;
+        Ok(ReplayEpoch(writers.next_epoch))
+    }
+
     pub(super) fn begin_pending_writes(
         &self,
-        epoch: ReplayEpoch,
         intervals: &[(u64, u64)],
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<ReplayEpoch>, Error> {
         let mut writers = self.asynchronous.writers.lock()?;
         writers.healthy()?;
         if writers.active.is_some() {
@@ -211,18 +217,20 @@ impl Runtime {
                 "previous GPU writer loan remains active".into(),
             ));
         }
-        // Taking work holds the frontend lock: defer this head instead of
-        // waiting there for an already admitted CPU copy to finish.
+        let epoch = ReplayEpoch(writers.next_epoch.checked_add(1).ok_or(Error::Argument)?);
+        // A batch reserves each epoch only when that job actually starts.
+        // A conflicting CPU owner parks the job without consuming an epoch.
         if writers.cpu_conflict(epoch, intervals) {
-            return Ok(false);
+            return Ok(None);
         }
+        writers.next_epoch = epoch.0;
         writers.active = Some(epoch);
         writers.active_fault_limit = None;
         writers.intervals.begin(epoch.0);
         for &(start, end) in intervals {
             writers.insert(epoch, start, end);
         }
-        Ok(true)
+        Ok(Some(epoch))
     }
 
     /// Retire checked epoch operations, not native CPU page guards. Guarded

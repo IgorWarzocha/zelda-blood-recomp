@@ -20,7 +20,7 @@ pub use shutdown::{ShutdownCompletion, ShutdownWork};
 pub(in crate::native) use snapshots::root_receipt;
 pub(in crate::native) use snapshots::{CapturedInputPart, NativeRoot, NativeRootProof};
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 pub use visibility::{CpuVisibilityAdmission, VisibilityCompletion, VisibilityWork};
 pub use work::{ReplayCompletion, ReplayEpoch, ReplayWork};
 pub use writers::{CpuAccess, CpuAccessReservations};
@@ -68,7 +68,6 @@ pub(super) struct Scheduler {
     storage_sources: std::sync::Arc<Mutex<snapshots::storage::Sources>>,
     visibility: std::sync::Arc<Mutex<snapshots::Visibility>>,
     queued_bytes: usize,
-    next_replay_epoch: u64,
     completed_replay_epoch: u64,
     completed_visibility: BTreeSet<u64>,
     native_cpu_accesses: HashMap<u64, CpuAccess>,
@@ -76,6 +75,7 @@ pub(super) struct Scheduler {
     in_flight_present: bool,
     recording_packet_epoch: Option<u64>,
     submitted: VecDeque<completion::SubmittedReplay>,
+    pub(in crate::native) recorded_faults: Vec<Arc<Mutex<super::replay::RecordedFaults>>>,
     submitted_bytes: u64,
     event_diagnostics: Mutex<event_diagnostics::State>,
     completion_in_flight: Option<ReplayEpoch>,
