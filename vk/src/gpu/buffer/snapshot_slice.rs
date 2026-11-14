@@ -32,6 +32,19 @@ impl Buffer {
         )
     }
 
+    pub(in crate::gpu) fn descriptor_heap_in(
+        arena: &mut snapshot_arena::Arena,
+        device: &ash::Device,
+        props: &vk::PhysicalDeviceMemoryProperties,
+        size: u64,
+        usage: vk::BufferUsageFlags,
+    ) -> Result<Self, Error> {
+        if size > snapshot_arena::MAX_SLICE {
+            return Self::snapshot(device, props, size, usage);
+        }
+        Self::mapped_slice_in(arena, device, props, size, usage, Kind::DescriptorHeap)
+    }
+
     pub(in crate::gpu) fn readback_in(
         arena: &mut snapshot_arena::Arena,
         device: &ash::Device,
@@ -109,7 +122,7 @@ impl Buffer {
             allocation_size: requirements.size,
             host_access: true,
             host_mapping: Some(lease.pointer()),
-            snapshot: kind == Kind::Snapshot,
+            snapshot: matches!(kind, Kind::Snapshot | Kind::DescriptorHeap),
             shared_snapshot: std::mem::ManuallyDrop::new(Some(lease)),
             imported: None,
             sparse: None,

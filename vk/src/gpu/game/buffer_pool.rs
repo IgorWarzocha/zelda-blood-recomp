@@ -23,6 +23,7 @@ pub(super) struct BufferPool {
     snapshot_arena: super::super::buffer::snapshot_arena::Arena,
     upload_arena: super::super::buffer::snapshot_arena::Arena,
     readback_arena: super::super::buffer::snapshot_arena::Arena,
+    descriptor_heap_arena: super::super::buffer::snapshot_arena::Arena,
     bins: HashMap<(Kind, u64), VecDeque<(u64, Buffer)>>,
     idle_order: BTreeMap<u64, (Kind, u64)>,
     next_age: u64,
@@ -105,6 +106,7 @@ impl BufferPool {
         self.snapshot_arena.clear();
         self.upload_arena.clear();
         self.readback_arena.clear();
+        self.descriptor_heap_arena.clear();
     }
 }
 
@@ -223,7 +225,13 @@ impl GameRenderer {
                     if self.logical.native_graphics.is_none() {
                         return Err(Error::Unsupported);
                     }
-                    Buffer::snapshot(
+                    Buffer::descriptor_heap_in(
+                        &mut self
+                            .lifetime
+                            .buffer_pool
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .descriptor_heap_arena,
                         device,
                         props,
                         capacity,
