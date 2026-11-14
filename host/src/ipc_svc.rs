@@ -2,6 +2,7 @@
 
 use kernel::Registers;
 use memory::{ADDRESS_LIMIT, GuestAddr};
+use std::time::Duration;
 
 use crate::active;
 use crate::fault::BootFault;
@@ -104,11 +105,82 @@ fn send(regs: &mut Registers, addr: u64, handle: ipc::Handle) -> Result<(), Boot
         space.read(GuestAddr::new(addr), &mut message)
     })
     .map_err(|detail| BootFault::Memory { detail })?;
-    let result = with_store(|store, kernel| store.send_sync(handle, &mut message, kernel))?;
+    let result = send_sync(handle, &mut message, regs.pc)?;
     active::with_space(|space| space.write(GuestAddr::new(addr), &message))
         .map_err(|detail| BootFault::Memory { detail })?;
     regs.x[0] = u64::from(result.0);
     Ok(())
+}
+
+fn send_sync(
+    handle: ipc::Handle,
+    message: &mut [u8; ipc::IPC_MSG_BYTES],
+    pc: u64,
+) -> Result<ipc::ResultCode, BootFault> {
+    loop {
+        match with_store(|store, kernel| store.begin_sync(handle, message, kernel))? {
+            ipc::SyncStep::Complete(result) => return Ok(result),
+            ipc::SyncStep::Work(work) => {
+                let away = leave_core(pc);
+                // Accepted work must reach finish even if leaving the core
+                // failed. Completion owns the original service and its refs.
+                let completion = work.execute();
+                let result =
+                    with_store(|store, kernel| store.finish_sync(completion, message, kernel));
+                return return_core(pc, away, result);
+            }
+            ipc::SyncStep::Wait(wait) => {
+                let away = leave_core(pc)?;
+                let workers = active::with_rest(|rest| rest.workers.clone());
+                let result = (|| {
+                    loop {
+                        workers.check_stop(pc)?;
+                        // The endpoint condvar supplies progress. This bound
+                        // only allows foreign stop/window-close checks.
+                        if wait
+                            .wait_timeout(Duration::from_millis(50))
+                            .map_err(|detail| BootFault::Ipc { detail })?
+                        {
+                            return Ok(());
+                        }
+                    }
+                })();
+                return_core(pc, Ok(away), result)?;
+                // Revalidate the original saved request after the prior
+                // endpoint response commits. A wake grants no service result.
+            }
+        }
+    }
+}
+
+fn leave_core(pc: u64) -> Result<bool, BootFault> {
+    let thread = active::with_rest(|rest| rest.thread);
+    active::with_kernel(|kernel| {
+        kernel
+            .core_away(thread)
+            .map_err(|detail| BootFault::Kernel { pc, detail })
+    })
+}
+
+fn return_core<T>(
+    pc: u64,
+    away: Result<bool, BootFault>,
+    result: Result<T, BootFault>,
+) -> Result<T, BootFault> {
+    let resumed = away.and_then(|away| {
+        if !away {
+            return Ok(());
+        }
+        let thread = active::with_rest(|rest| rest.thread);
+        active::with_kernel(|kernel| {
+            kernel
+                .core_back(thread)
+                .map_err(|detail| BootFault::Kernel { pc, detail })
+        })
+    });
+    // Restore ownership on failure too, retaining the original service fault.
+    // The shared SVC exit checkpoint admits guest execution after this returns.
+    result.and_then(|value| resumed.map(|()| value))
 }
 
 fn validate_writable(
@@ -134,6 +206,7 @@ fn with_store<R>(
 ) -> Result<R, BootFault> {
     // Kernel -> IPC is the process-wide lock order. Handlers must not call
     // guest code, acquire another kernel guard, or retain borrowed requests.
+    // Deferred service work and endpoint waits run after both guards drop.
     let store = active::with_rest(|rest| rest.ipc.clone());
     active::with_kernel(|kernel| {
         let mut store = store
