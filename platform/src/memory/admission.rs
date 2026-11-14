@@ -60,6 +60,44 @@ pub enum DriverAdmission {
     Waiting(CompilationWait),
 }
 
+/// One logical driver's admission lifetime, including all owner-attention
+/// polls. It owns no compilation credits until `Granted` returns a permit.
+#[derive(Debug)]
+pub struct DriverAdmissionRequest {
+    estimate: u64,
+    file_reclaimed: bool,
+    finished: bool,
+}
+
+impl DriverAdmissionRequest {
+    pub fn new(words: usize) -> Self {
+        Self {
+            estimate: CompilationPermit::driver_estimate(words),
+            file_reclaimed: false,
+            finished: false,
+        }
+    }
+
+    pub fn poll(&mut self, cancel: &AtomicBool) -> io::Result<DriverAdmission> {
+        if self.finished {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "compiler admission request already finished",
+            ));
+        }
+        let result = CompilationPermit::admit(
+            self.estimate,
+            false,
+            false,
+            false,
+            cancel,
+            &mut self.file_reclaimed,
+        );
+        self.finished = !matches!(&result, Ok(DriverAdmission::Waiting(_)));
+        result
+    }
+}
+
 impl DriverAdmission {
     fn into_permit(self) -> io::Result<CompilationPermit> {
         match self {
@@ -74,7 +112,8 @@ impl DriverAdmission {
 
 impl CompilationPermit {
     pub fn acquire(estimate: u64, exclusive: bool, cancel: &AtomicBool) -> io::Result<Self> {
-        Self::admit(estimate, exclusive, false, true, cancel).and_then(DriverAdmission::into_permit)
+        Self::admit(estimate, exclusive, false, true, cancel, &mut false)
+            .and_then(DriverAdmission::into_permit)
     }
 
     /// Driver IR estimate shared by preparation and live creation, not a hard
@@ -113,13 +152,9 @@ impl CompilationPermit {
     /// Replay can hold unsubmitted work and resources needed by that work.
     /// Fail visibly rather than waiting for its own retirement to free memory.
     pub fn try_acquire_driver(words: usize) -> io::Result<Self> {
-        Self::poll_driver(words, &AtomicBool::new(false)).and_then(DriverAdmission::into_permit)
-    }
-
-    /// Nonblocking live admission. The owner retains the original job and
-    /// dependency while reclaiming/submitting actual earlier work.
-    pub fn poll_driver(words: usize, cancel: &AtomicBool) -> io::Result<DriverAdmission> {
-        Self::admit(Self::driver_estimate(words), false, false, false, cancel)
+        DriverAdmissionRequest::new(words)
+            .poll(&AtomicBool::new(false))
+            .and_then(DriverAdmission::into_permit)
     }
 
     pub fn wake_waiters() {
@@ -134,13 +169,15 @@ impl CompilationPermit {
         exclusive: bool,
         cancel: &AtomicBool,
     ) -> io::Result<Self> {
-        Self::admit(estimate, exclusive, true, true, cancel).and_then(DriverAdmission::into_permit)
+        Self::admit(estimate, exclusive, true, true, cancel, &mut false)
+            .and_then(DriverAdmission::into_permit)
     }
 
     /// A live dependency may use a bounded isolated probe but cannot wait for
     /// memory held by its own unsubmitted replay prefix.
     pub fn try_acquire_isolated(estimate: u64, cancel: &AtomicBool) -> io::Result<Self> {
-        Self::admit(estimate, false, true, false, cancel).and_then(DriverAdmission::into_permit)
+        Self::admit(estimate, false, true, false, cancel, &mut false)
+            .and_then(DriverAdmission::into_permit)
     }
 
     fn admit(
@@ -149,6 +186,7 @@ impl CompilationPermit {
         bounded: bool,
         wait: bool,
         cancel: &AtomicBool,
+        file_reclaimed: &mut bool,
     ) -> io::Result<DriverAdmission> {
         let mut state = STATE
             .lock()
@@ -158,7 +196,6 @@ impl CompilationPermit {
         }
         let started = Instant::now();
         let mut reported: Option<Instant> = None;
-        let mut file_reclaimed = false;
         loop {
             let pressure = super::memory_pressure();
             let available = pressure.map_or(0, |p| p.available_bytes);
@@ -242,11 +279,11 @@ impl CompilationPermit {
                 && ordered
                 && state.active == 0
                 && headroom < estimate
-                && !file_reclaimed
+                && !*file_reclaimed
             {
                 // Each consumer gets one measured reclaim attempt. A previous
                 // job's small deficit must not suppress a later larger one.
-                file_reclaimed = true;
+                *file_reclaimed = true;
                 let required = reserve
                     .saturating_add(state.reserved)
                     .saturating_add(estimate);

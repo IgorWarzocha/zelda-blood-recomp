@@ -16,12 +16,12 @@ pub(super) fn run<J: NativeComputeJob>(
     // installed GPU memory. Shared headroom also covers cold CPU compilation.
     let waiting_since = std::time::Instant::now();
     let mut last_report = None;
+    let mut request = platform::memory::DriverAdmissionRequest::new(job.spirv_words());
     let _permit = loop {
-        let admission = platform::memory::CompilationPermit::poll_driver(job.spirv_words(), cancel)
-            .map_err(|error| {
-                eprintln!("vk: native compilation memory admission failed: {error}");
-                Error::Memory
-            })?;
+        let admission = request.poll(cancel).map_err(|error| {
+            eprintln!("vk: native compilation memory admission failed: {error}");
+            Error::Memory
+        })?;
         match admission {
             platform::memory::DriverAdmission::Granted(permit) => break permit,
             platform::memory::DriverAdmission::Waiting(wait) => {
