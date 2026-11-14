@@ -10,6 +10,7 @@ mod snapshots;
 mod visibility;
 mod work;
 mod writers;
+use super::fast_map::FastMap;
 use super::{Error, Runtime};
 use crate::record::Body;
 pub use completion::{CompletionResult, CompletionWork};
@@ -51,27 +52,27 @@ pub(super) struct Scheduler {
     frontier: u64,
     done: BTreeSet<u64>,
     native_submitted: BTreeSet<u64>,
-    queues: HashMap<u64, VecDeque<Job>>,
+    queues: FastMap<u64, VecDeque<Job>>,
     deferred_presents: VecDeque<(u64, Job)>,
-    queue_present_prerequisites: HashMap<u64, Vec<u64>>,
+    queue_present_prerequisites: FastMap<u64, Vec<u64>>,
     present_prerequisites: std::collections::BTreeMap<u64, Vec<u64>>,
-    last: HashMap<u64, u64>,
-    preparing: HashMap<u64, prepare::Preparation>,
+    last: FastMap<u64, u64>,
+    preparing: FastMap<u64, prepare::Preparation>,
     next_prepare: u64,
     capturing: Option<(u64, u64)>,
-    bindings: HashMap<u64, [[super::replay::Range; 18]; 8]>,
-    storage_bindings: HashMap<u64, [[super::replay::Range; 16]; 8]>,
-    program_bindings: HashMap<u64, [Option<u64>; 8]>,
-    vertex_inputs: HashMap<u64, prepare::VertexInputs>,
-    transfer_inputs: HashMap<u64, prepare::TransferInputs>,
-    native_roots: HashMap<u64, prepare::NativeRootInputs>,
+    bindings: FastMap<u64, [[super::replay::Range; 18]; 8]>,
+    storage_bindings: FastMap<u64, [[super::replay::Range; 16]; 8]>,
+    program_bindings: FastMap<u64, [Option<u64>; 8]>,
+    vertex_inputs: FastMap<u64, prepare::VertexInputs>,
+    transfer_inputs: FastMap<u64, prepare::TransferInputs>,
+    native_roots: FastMap<u64, prepare::NativeRootInputs>,
     storage_sources: std::sync::Arc<Mutex<snapshots::storage::Sources>>,
     visibility: std::sync::Arc<Mutex<snapshots::Visibility>>,
     queued_bytes: usize,
     completed_replay_epoch: u64,
     reclamation_generation: u64,
     completed_visibility: BTreeSet<u64>,
-    native_cpu_accesses: HashMap<u64, CpuAccess>,
+    native_cpu_accesses: FastMap<u64, CpuAccess>,
     in_flight: Option<ReplayEpoch>,
     in_flight_present: bool,
     recording_packet_epoch: Option<u64>,

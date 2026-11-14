@@ -1,8 +1,9 @@
-//! Guest-address maps on the record and replay path.
+//! Guest-address and name maps on the NVN call and GPU replay path.
 //!
-//! Keys are process-local object ids. Multiply-rotate hashing (the same
-//! mix rustc uses for `FxHasher`) avoids SipHash on every lookup. It is
-//! not collision-resistant; these keys do not need that.
+//! Keys are process-local object ids, queue addresses, and pipeline or
+//! descriptor identities looked up per call or per draw. Multiply-rotate
+//! hashing (the same mix rustc uses for `FxHasher`) avoids SipHash on every
+//! lookup. It is not collision-resistant; these keys do not need that.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};

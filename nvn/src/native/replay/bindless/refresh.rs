@@ -1,5 +1,6 @@
 //! Reclassify changed source words without rebuilding unchanged typed entries.
 use super::*;
+use crate::native::fast_map::FastMap;
 
 impl Executor {
     pub(super) fn refresh_bindless_table(
@@ -15,8 +16,8 @@ impl Executor {
         let pool = self.images.texture_pool.ok_or(Error::Argument)?;
         let mut changed = 0u64;
         let mut indices: Option<Vec<u32>> = None;
-        let mut handles: Option<HashMap<u32, Option<u32>>> = None;
-        let mut proofs: Option<HashMap<u32, inventory::HandleProof>> = None;
+        let mut handles: Option<FastMap<u32, Option<u32>>> = None;
+        let mut proofs: Option<FastMap<u32, inventory::HandleProof>> = None;
         let mut prepared_views = HashMap::new();
         let delta = source
             .delta

@@ -1,7 +1,7 @@
 //! One executable cache with bounded, exactly keyed queue-state variants.
 use super::*;
 use crate::native::Error;
-use std::collections::HashMap;
+use crate::native::fast_map::FastMap;
 
 const PER_BASE: usize = 8;
 const BASES: usize = 512;
@@ -17,10 +17,10 @@ struct Observed {
 pub(in crate::native::replay) struct Pipelines {
     pub(super) required: super::required::Required,
     pub(super) compiler: Option<vk::NativeComputePreparationSession<super::variants::Job>>,
-    pub(super) pending: HashMap<u64, Key>,
-    pub(super) entries: HashMap<Key, u64>,
-    pub(super) declined: HashMap<Key, vk::Error>,
-    variants: HashMap<Key, Vec<Observed>>,
+    pub(super) pending: FastMap<u64, Key>,
+    pub(super) entries: FastMap<Key, u64>,
+    pub(super) declined: FastMap<Key, vk::Error>,
+    variants: FastMap<Key, Vec<Observed>>,
     retained: usize,
     requests: u64,
     hits: u64,

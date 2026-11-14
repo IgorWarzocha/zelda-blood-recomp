@@ -6,6 +6,7 @@ mod refresh;
 mod source;
 
 use super::{Error, Executor, Range, Runtime, descriptors::nvn_stage};
+use crate::native::fast_map::FastMap;
 use crate::{
     native::{texture_layout as layout, virtual_pool::Span},
     record::AttachedTexture,
@@ -64,8 +65,8 @@ struct Table {
     map: Arc<NativeMap>,
     entries: Arc<[Entry]>,
     word_indices: Arc<[u32]>,
-    handles: Arc<HashMap<u32, Option<u32>>>,
-    proofs: Arc<HashMap<u32, inventory::HandleProof>>,
+    handles: Arc<FastMap<u32, Option<u32>>>,
+    proofs: Arc<FastMap<u32, inventory::HandleProof>>,
     _leases: crate::texture_lifetime::Leases,
 }
 
@@ -98,8 +99,8 @@ impl TableKey {
 
 #[derive(Default)]
 pub(super) struct Tables {
-    sources: HashMap<(u64, u64), Arc<Source>>,
-    tables: HashMap<TableKey, Arc<Table>>,
+    sources: FastMap<(u64, u64), Arc<Source>>,
+    tables: FastMap<TableKey, Arc<Table>>,
     retired_sources: Vec<Arc<Source>>,
     retired_tables: Vec<Arc<Table>>,
     active: Vec<Arc<Table>>,
@@ -112,9 +113,9 @@ pub(super) struct Tables {
     shared_hits: u64,
     inventory_reuses: u64,
     clock: u64,
-    table_uses: HashMap<TableKey, u64>,
-    source_uses: HashMap<(u64, u64), u64>,
-    prepared: HashMap<(shader::CacheKey, u16), Arc<Table>>,
+    table_uses: FastMap<TableKey, u64>,
+    source_uses: FastMap<(u64, u64), u64>,
+    prepared: FastMap<(shader::CacheKey, u16), Arc<Table>>,
 }
 
 impl Executor {
@@ -189,8 +190,8 @@ impl Executor {
         // Source addresses remain distinct lookup keys, but repeated handles
         // share one typed descriptor. Large guest buffers often contain the
         // same handle at thousands of addresses (including zero-filled data).
-        let mut handles: HashMap<u32, Option<u32>> = HashMap::new();
-        let mut proofs = HashMap::new();
+        let mut handles: FastMap<u32, Option<u32>> = FastMap::default();
+        let mut proofs = FastMap::default();
         let mut candidates = 0u64;
         let mut serials = Vec::new();
         let mut prepared_views: HashMap<u64, Vec<AttachedTexture>> = HashMap::new();

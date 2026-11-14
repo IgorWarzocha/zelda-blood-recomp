@@ -53,7 +53,6 @@ pub use world_preparation::{
 use super::fast_map::FastMap;
 use super::{Error, Runtime};
 use crate::record::Body;
-use std::collections::HashMap;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Range {
@@ -79,14 +78,14 @@ pub(super) struct Executor {
     native_directories: native_shader::images::Directories,
     native_image_plans: native_shader::images::Plans,
     native_constants: native_shader::constants::Constants,
-    native_texel_views: HashMap<(u64, u64, u64, u64, i32), u64>,
+    native_texel_views: FastMap<(u64, u64, u64, u64, i32), u64>,
     native_mesh_pairs:
-        HashMap<([u8; 32], Option<[u8; 32]>), std::sync::Arc<shader::native::Source>>,
+        FastMap<([u8; 32], Option<[u8; 32]>), std::sync::Arc<shader::native::Source>>,
     native_mesh_arguments: Option<u64>,
     compute_sources: compute_source::Sources,
     graphics_sources: graphics_source::Sources,
-    installed: HashMap<shader::CacheKey, u64>,
-    graphics_pipelines: HashMap<Vec<u8>, u64>,
+    installed: FastMap<shader::CacheKey, u64>,
+    graphics_pipelines: FastMap<Vec<u8>, u64>,
     preparation_capture_only: bool,
     pipeline_recipes: graphics::Recipes,
     preparation: Option<preparation::Screen>,
@@ -107,7 +106,7 @@ pub(super) struct Executor {
     faulted: bool,
     textures: FastMap<u64, textures::Texture>,
     texture_cache: textures::TextureCache,
-    texture_coverage: HashMap<[u32; 14], std::sync::Arc<[std::ops::Range<usize>]>>,
+    texture_coverage: FastMap<[u32; 14], std::sync::Arc<[std::ops::Range<usize>]>>,
     // Only eligible physical image owners, so source binds need not scan the
     // entire sampled-texture catalog to resolve deferred aliases.
     texture_residents: backing_index::BackingIndex,
@@ -121,7 +120,7 @@ pub(super) struct Executor {
     window_origin_upper: bool,
     depth_minus_w: bool,
     queues: FastMap<u64, queue_state::QueueState>,
-    pending: HashMap<u64, progress::Pending>,
+    pending: FastMap<u64, progress::Pending>,
     image_consumers: image_consumer::Consumers,
     command_cursor: Option<image_consumer::CommandKey>,
     queued_input_scope: Option<pools::InputScope>,
