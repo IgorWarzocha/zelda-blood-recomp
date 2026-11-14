@@ -1,6 +1,7 @@
 //! Dedicated ASTC LDR decode, independent of guest compute pipelines.
 //! Sources, precompiled shader provenance and MIT terms are in LICENSE.
 mod pipeline;
+mod resources;
 mod tables;
 mod upload;
 

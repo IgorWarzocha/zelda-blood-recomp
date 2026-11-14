@@ -10,6 +10,8 @@ impl GameRenderer {
         overlay: bool,
     ) -> Result<(), Error> {
         let command = self.begin_graphics()?;
+        let source = self.graphics.images.get(&id).ok_or(Error::Missing)?.handle;
+        self.note_image_uses(command, [source]);
         let image = self.graphics.images.get(&id).ok_or(Error::Missing)?;
         let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
         let target = *present.images.get(index as usize).ok_or(Error::Surface)?;

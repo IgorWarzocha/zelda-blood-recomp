@@ -307,6 +307,13 @@ impl GameRenderer {
     }
 
     pub(super) fn order_accesses(&mut self, command: vk::CommandBuffer, accesses: Vec<Access>) {
+        self.note_image_uses(
+            command,
+            accesses.iter().filter_map(|access| match access.resource {
+                Resource::Image(image) => Some(image),
+                _ => None,
+            }),
+        );
         let attachments = self
             .submissions
             .recording

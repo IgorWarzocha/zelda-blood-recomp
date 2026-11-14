@@ -43,6 +43,9 @@ impl GameRenderer {
             self.submissions.free_commands.push(slot.command);
         }
         self.submissions.completed = value.min(self.submissions.accepted);
+        self.submissions
+            .image_uses
+            .retain(|_, token| token.value() > value);
         crate::gpu::buffer::address_ledger::completed(
             self.lifetime.owner,
             self.submissions.completed,

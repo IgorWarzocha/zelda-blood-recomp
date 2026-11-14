@@ -1,3 +1,5 @@
+pub(super) use super::resources::Resources;
+use super::resources::barrier;
 use super::tables::TABLES;
 use crate::{
     Error,
@@ -17,44 +19,6 @@ struct Chunk {
     width: u32,
     height: u32,
     copy: vk::BufferImageCopy,
-}
-
-#[derive(Default)]
-pub(super) struct Resources {
-    buffers: Vec<Buffer>,
-    pool: vk::DescriptorPool,
-    set: vk::DescriptorSet,
-    tables_ready: bool,
-}
-
-impl Resources {
-    pub(super) fn destroy(self, device: &ash::Device) {
-        unsafe { device.destroy_descriptor_pool(self.pool, None) };
-        for buffer in self.buffers {
-            buffer.destroy(device);
-        }
-    }
-}
-
-fn barrier(
-    device: &ash::Device,
-    command: vk::CommandBuffer,
-    src_stage: vk::PipelineStageFlags2,
-    src_access: vk::AccessFlags2,
-    dst_stage: vk::PipelineStageFlags2,
-    dst_access: vk::AccessFlags2,
-) {
-    let memory = vk::MemoryBarrier2::default()
-        .src_stage_mask(src_stage)
-        .src_access_mask(src_access)
-        .dst_stage_mask(dst_stage)
-        .dst_access_mask(dst_access);
-    unsafe {
-        device.cmd_pipeline_barrier2(
-            command,
-            &vk::DependencyInfo::default().memory_barriers(&[memory]),
-        )
-    };
 }
 
 impl GameRenderer {
@@ -373,6 +337,7 @@ impl GameRenderer {
 
         let result = (|| {
             let command = self.begin_graphics()?;
+            self.note_image_uses(command, [handle]);
             if let Some((buffer, offset)) = resident {
                 self.note_buffer_ranges([(buffer, offset, source_size)])?;
             }

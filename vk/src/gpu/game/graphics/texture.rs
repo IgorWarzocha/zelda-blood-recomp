@@ -2,6 +2,8 @@ mod copy;
 mod create;
 mod format_support;
 mod lifetime;
+mod prepared;
+pub use prepared::PreparedTexture;
 pub(in crate::gpu::game) mod pool;
 pub(super) mod sampler;
 mod transfer;

@@ -1,4 +1,5 @@
 //! Queue submission and hardware completion are deliberately separate states.
+mod images;
 mod observation;
 mod retirement;
 mod sealed;
@@ -164,6 +165,7 @@ pub(super) struct Submissions {
     pub releases: VecDeque<(u64, Release)>,
     pub counter_scope: u64,
     pub buffer_uses: HashMap<u64, Submitted>,
+    pub image_uses: HashMap<vk::Image, Submitted>,
     pub free_commands: Vec<vk::CommandBuffer>,
     pub free_queries: Vec<super::counter::Counters>,
     pub free_timestamps: Vec<vk::QueryPool>,
@@ -181,6 +183,7 @@ impl Default for Submissions {
             releases: VecDeque::new(),
             counter_scope: 0,
             buffer_uses: HashMap::new(),
+            image_uses: HashMap::new(),
             free_commands: Vec::new(),
             free_queries: Vec::new(),
             free_timestamps: Vec::new(),

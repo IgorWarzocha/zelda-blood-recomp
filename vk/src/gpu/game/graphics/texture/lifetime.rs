@@ -16,8 +16,10 @@ impl GameRenderer {
             return Err(Error::Device);
         }
         let view = self.graphics.views.remove(&id).ok_or(Error::Missing)?;
-        self.defer_release(move |device| unsafe { device.destroy_image_view(view.handle, None) });
-        Ok(())
+        let image = self.graphics.images[&view.image].handle;
+        self.defer_image_release(image, move |device| unsafe {
+            device.destroy_image_view(view.handle, None)
+        })
     }
 
     pub fn destroy_texture(&mut self, id: u64) -> Result<(), Error> {
@@ -33,13 +35,12 @@ impl GameRenderer {
                 image.handle,
             ));
         let lifetime = self.lifetime.clone();
-        self.defer_release(move |device| {
+        self.defer_image_release(image.handle, move |device| {
             lifetime
                 .image_pool
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .put(device, image);
-        });
-        Ok(())
+        })
     }
 }

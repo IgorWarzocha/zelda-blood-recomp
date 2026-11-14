@@ -11,12 +11,22 @@ impl GameRenderer {
         spec: &TextureSpec<'_>,
         samples: u32,
     ) -> Result<(), Error> {
+        if self.graphics.images.contains_key(&id) || self.graphics.views.contains_key(&id) {
+            return Err(Error::Phase);
+        }
+        let prepared = self.prepare_texture_samples(spec, samples)?;
+        self.create_texture_prepared(id, prepared)
+    }
+
+    /// Query exact native costs without allocating image memory or recording GPU work.
+    pub fn prepare_texture_samples(
+        &mut self,
+        spec: &TextureSpec<'_>,
+        samples: u32,
+    ) -> Result<PreparedTexture, Error> {
         let samples = super::super::super::native::sample_count(samples)?;
         if self.is_faulted() {
             return Err(Error::Device);
-        }
-        if self.graphics.images.contains_key(&id) || self.graphics.views.contains_key(&id) {
-            return Err(Error::Phase);
         }
         let e = spec.extent;
         if samples != vk::SampleCountFlags::TYPE_1
@@ -106,10 +116,9 @@ impl GameRenderer {
             "cube image is square 2D with layers divisible by six"
         );
         if let Some(error) = first_error {
-            texture_failure(id, spec, "validate-image-spec", &failures);
+            texture_failure(spec, "validate-image-spec", &failures);
             return Err(error);
         }
-        let subresources = subresources.map_err(|_| Error::Memory)?;
         let mut flags = vk::ImageCreateFlags::empty();
         let block_views = spec
             .view_formats
@@ -130,7 +139,7 @@ impl GameRenderer {
             }
             .api_version;
             if version < vk::API_VERSION_1_1 {
-                texture_failure(id, spec, "3d-attachment-slices-require-vulkan-1.1", &[]);
+                texture_failure(spec, "3d-attachment-slices-require-vulkan-1.1", &[]);
                 eprintln!("vk.texture_failure api_version={version:#x}");
                 return Err(Error::Unsupported);
             }
@@ -156,7 +165,7 @@ impl GameRenderer {
         }
         let (supported, raw_color) = self.image_format_limits(spec, flags, usage).map_err(
             |error| {
-                texture_failure(id, spec, "get_physical_device_image_format_properties", &[]);
+                texture_failure(spec, "get_physical_device_image_format_properties", &[]);
                 eprintln!(
                     "vk.texture_failure result={error:?} effective_usage={usage:?} flags={flags:?}"
                 );
@@ -170,7 +179,7 @@ impl GameRenderer {
             || spec.levels > supported.max_mip_levels
             || spec.layers > supported.max_array_layers
         {
-            texture_failure(id, spec, "device-image-format-limits", &[]);
+            texture_failure(spec, "device-image-format-limits", &[]);
             eprintln!(
                 "vk.texture_failure supported={supported:?} effective_usage={usage:?} flags={flags:?}"
             );
@@ -199,6 +208,7 @@ impl GameRenderer {
             list_enabled: !spec.view_formats.is_empty() || samples != vk::SampleCountFlags::TYPE_1,
             formats: formats.clone(),
         };
+        self.poll_completed()?;
         let pooled = self
             .lifetime
             .image_pool
@@ -208,7 +218,7 @@ impl GameRenderer {
         if let Some(mut image) = pooled {
             image.initialized.fill(vk::ImageAspectFlags::empty());
             image.generation = 0;
-            return self.install_texture(id, spec, image);
+            return Ok(PreparedTexture::pooled(self.lifetime.clone(), image));
         }
         let mut list = vk::ImageFormatListCreateInfo::default().view_formats(&formats);
         let mut info = vk::ImageCreateInfo::default()
@@ -242,12 +252,12 @@ impl GameRenderer {
             if let Some(mut image) = pooled {
                 image.initialized.fill(vk::ImageAspectFlags::empty());
                 image.generation = 0;
-                return self.install_texture(id, spec, image);
+                return Ok(PreparedTexture::pooled(self.lifetime.clone(), image));
             }
             created = unsafe { device.create_image(&info, None) };
         }
         let handle = created.map_err(|error| {
-            texture_failure(id, spec, "create_image", &[]);
+            texture_failure(spec, "create_image", &[]);
             eprintln!(
                 "vk.texture_failure result={error:?} effective_usage={usage:?} flags={flags:?}"
             );
@@ -255,7 +265,7 @@ impl GameRenderer {
         })?;
         let requirements = unsafe { device.get_image_memory_requirements(handle) };
         if requirements.size == 0 {
-            texture_failure(id, spec, "driver-returned-zero-image-allocation", &[]);
+            texture_failure(spec, "driver-returned-zero-image-allocation", &[]);
             eprintln!("vk.texture_failure effective_usage={usage:?} flags={flags:?}");
             unsafe { device.destroy_image(handle, None) };
             return Err(Error::Unsupported);
@@ -274,90 +284,20 @@ impl GameRenderer {
                 );
             }
         }
-        let memory = match super::super::super::super::memory::allocate(
-            device,
-            &self.adapter.memory,
-            requirements,
-            vk::MemoryPropertyFlags::DEVICE_LOCAL,
-        ) {
-            Ok(memory) => memory,
-            Err(error) => {
-                texture_failure(id, spec, "allocate-image-memory", &[]);
-                eprintln!("vk.texture_failure error={error:?} requirements={requirements:?}");
-                unsafe { device.destroy_image(handle, None) };
-                return Err(error);
-            }
-        };
-        if let Err(error) = unsafe { device.bind_image_memory(handle, memory, 0) } {
-            texture_failure(id, spec, "bind_image_memory", &[]);
-            eprintln!("vk.texture_failure result={error:?} requirements={requirements:?}");
-            unsafe {
-                device.destroy_image(handle, None);
-                device.free_memory(memory, None);
-            }
-            return Err(Error::Memory);
-        }
-        let image = Texture {
+        Ok(PreparedTexture::unbound(
+            self.lifetime.clone(),
             handle,
-            memory,
-            allocation_bytes: requirements.size,
-            allocation_total: self.graphics.texture_allocated.clone(),
-            format: spec.format,
-            extent: e,
-            levels: spec.levels,
-            layers: spec.layers,
-            aspect: aspect(spec.format),
-            usage,
-            initialized: vec![vk::ImageAspectFlags::empty(); subresources],
-            generation: 0,
-            samples,
-            view_formats: formats,
-            kind: spec.kind,
+            requirements,
+            pool_key,
             cube,
             attachment_slices,
-            pool_key,
-        };
-        self.graphics
-            .texture_allocated
-            .fetch_add(requirements.size, std::sync::atomic::Ordering::AcqRel);
-        self.install_texture(id, spec, image)
-    }
-
-    fn install_texture(
-        &mut self,
-        id: u64,
-        spec: &TextureSpec<'_>,
-        image: Texture,
-    ) -> Result<(), Error> {
-        let handle = image.handle;
-        self.graphics.images.insert(id, image);
-        self.note_texture_write(id)?;
-        let command = self.begin_graphics().map_err(|error| {
-            texture_failure(id, spec, "begin-image-layout-command", &[]);
-            eprintln!("vk.texture_failure error={error:?}");
-            error
-        })?;
-        super::super::command::image_barrier(
-            &self.logical.device,
-            command,
-            handle,
-            aspect(spec.format),
-            spec.levels,
-            spec.layers,
-            vk::ImageLayout::UNDEFINED,
-            vk::ImageLayout::GENERAL,
-        );
-        self.finish_graphics().map_err(|error| {
-            texture_failure(id, spec, "submit-image-layout-command", &[]);
-            eprintln!("vk.texture_failure error={error:?}");
-            error
-        })
+        ))
     }
 }
 
-fn texture_failure(id: u64, spec: &TextureSpec<'_>, operation: &str, predicates: &[&str]) {
+fn texture_failure(spec: &TextureSpec<'_>, operation: &str, predicates: &[&str]) {
     eprintln!(
-        "vk.texture_failure operation={operation} id={id} failed_predicates={predicates:?} format={:?} extent={:?} levels={} layers={} kind={:?} view_kind={:?} usage={:?} view_formats={:?}",
+        "vk.texture_failure operation={operation} failed_predicates={predicates:?} format={:?} extent={:?} levels={} layers={} kind={:?} view_kind={:?} usage={:?} view_formats={:?}",
         spec.format,
         spec.extent,
         spec.levels,

@@ -121,6 +121,9 @@ impl GameRenderer {
                 prologue: sealed.prologue.map(|command| command.as_raw()),
             };
             let batch = sealed.batch;
+            for image in batch.images {
+                self.submissions.image_uses.insert(image, submitted);
+            }
             for buffer in batch.buffers {
                 if self.buffers.contains_key(&buffer) {
                     self.submissions.buffer_uses.insert(buffer, submitted);
