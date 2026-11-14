@@ -11,6 +11,7 @@ use ash::vk::Handle;
 use std::collections::HashMap;
 
 mod buffers;
+mod scopes;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Resource {
@@ -83,20 +84,26 @@ struct State {
 struct Barrier {
     source: vk::PipelineStageFlags2,
     destination: vk::PipelineStageFlags2,
+    source_access: vk::AccessFlags2,
+    destination_access: vk::AccessFlags2,
 }
 
 impl Barrier {
     fn include(&mut self, other: Self) {
         self.source |= other.source;
         self.destination |= other.destination;
+        self.source_access |= other.source_access;
+        self.destination_access |= other.destination_access;
     }
 }
 
 impl State {
     fn record(&mut self, stage: vk::PipelineStageFlags2, write: bool) -> Barrier {
         let mut source = vk::PipelineStageFlags2::NONE;
+        let mut writer = vk::PipelineStageFlags2::NONE;
         if write {
             source = self.writer | self.readers;
+            writer = self.writer;
             *self = Self {
                 writer: stage,
                 ..Self::default()
@@ -105,6 +112,7 @@ impl State {
             // Visibility at one consumer stage does not publish to another.
             if !self.writer.is_empty() && !self.visible.contains(stage) {
                 source = self.writer;
+                writer = self.writer;
                 self.visible |= stage;
             }
             self.readers |= stage;
@@ -115,6 +123,19 @@ impl State {
                 vk::PipelineStageFlags2::NONE
             } else {
                 stage
+            },
+            // Earlier readers need execution ordering only. Availability and
+            // visibility belong to actual producers and their consumer classes.
+            source_access: scopes::writes(writer),
+            destination_access: if writer.is_empty() {
+                vk::AccessFlags2::NONE
+            } else {
+                scopes::reads(stage)
+                    | if write {
+                        scopes::writes(stage)
+                    } else {
+                        vk::AccessFlags2::NONE
+                    }
             },
         }
     }
@@ -188,11 +209,9 @@ impl Dependencies {
             barriers.push(
                 vk::MemoryBarrier2::default()
                     .src_stage_mask(barrier.source)
-                    .src_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
+                    .src_access_mask(barrier.source_access)
                     .dst_stage_mask(barrier.destination)
-                    .dst_access_mask(
-                        vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
-                    ),
+                    .dst_access_mask(barrier.destination_access),
             );
         }
         barriers
