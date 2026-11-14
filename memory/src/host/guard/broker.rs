@@ -82,19 +82,18 @@ impl CpuGuard {
         while !stop.load(Ordering::Acquire) {
             prefer_sync = !prefer_sync;
             let fds = [self.fd(prefer_sync), self.fd(!prefer_sync)];
-            let Some(event) = guard_linux::event(fds)? else {
-                continue;
-            };
-            let mut state = self.state()?;
-            if state.pages.contains_key(&event.address) {
-                // An owned GPU page can wait on replay or guest semaphore
-                // producers. Never strand those producers' unrelated WP faults
-                // behind this callback on the one fd dispatcher.
-                drop(state);
-                send.send(event)
-                    .map_err(|_| io::Error::other("native visibility worker stopped"))?;
-            } else {
-                self.finish_event(&mut state, event)?;
+            for event in guard_linux::events(fds)? {
+                let mut state = self.state()?;
+                if state.pages.contains_key(&event.address) {
+                    // An owned GPU page can wait on replay or guest semaphore
+                    // producers. Never strand unrelated WP faults behind this
+                    // callback on the one fd dispatcher.
+                    drop(state);
+                    send.send(event)
+                        .map_err(|_| io::Error::other("native visibility worker stopped"))?;
+                } else {
+                    self.finish_event(&mut state, event)?;
+                }
             }
         }
         Ok(())

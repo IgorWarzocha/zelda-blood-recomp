@@ -30,7 +30,7 @@ pub(super) struct Event {
     pub write_protect: bool,
 }
 
-pub(super) fn event(fds: [RawFd; 2]) -> io::Result<Option<Event>> {
+pub(super) fn events(fds: [RawFd; 2]) -> io::Result<Vec<Event>> {
     let mut pollfds = fds.map(|fd| PollFd {
         fd,
         events: 1,
@@ -39,31 +39,42 @@ pub(super) fn event(fds: [RawFd; 2]) -> io::Result<Option<Event>> {
     if unsafe { poll(pollfds.as_mut_ptr(), pollfds.len(), 50) } < 0 {
         let error = io::Error::last_os_error();
         return if error.kind() == io::ErrorKind::Interrupted {
-            Ok(None)
+            Ok(Vec::new())
         } else {
             Err(error)
         };
     }
-    let Some(pollfd) = pollfds.iter().find(|pollfd| pollfd.revents != 0) else {
-        return Ok(None);
-    };
-    if pollfd.revents & !1 != 0 {
-        return Err(io::Error::other("native CPU guard fd closed or failed"));
+    // Linux read returns complete uffd_msg records. Bound each ready context
+    // independently so a burst of WP faults cannot starve minor/GPU faults.
+    let mut messages = [0u8; 32 * 32];
+    let mut events = Vec::new();
+    for pollfd in pollfds.iter().filter(|entry| entry.revents != 0) {
+        if pollfd.revents & !1 != 0 {
+            return Err(io::Error::other("native CPU guard fd closed or failed"));
+        }
+        let count = unsafe { read(pollfd.fd, messages.as_mut_ptr().cast(), messages.len()) };
+        if count < 0 {
+            let error = io::Error::last_os_error();
+            if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) {
+                continue;
+            }
+            return Err(error);
+        }
+        if count == 0 || count as usize > messages.len() || count % 32 != 0 {
+            return Err(io::Error::other("unexpected native CPU guard event size"));
+        }
+        for message in messages[..count as usize].chunks_exact(32) {
+            events.push(decode_event(message)?);
+        }
     }
-    let mut message = [0u8; 32];
-    let count = unsafe { read(pollfd.fd, message.as_mut_ptr().cast(), message.len()) };
-    if count < 0 {
-        let error = io::Error::last_os_error();
-        return if matches!(
-            error.kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-        ) {
-            Ok(None)
-        } else {
-            Err(error)
-        };
-    }
-    if count != 32 || message[0] != 0x12 {
+    Ok(events)
+}
+
+fn decode_event(message: &[u8]) -> io::Result<Event> {
+    if message[0] != 0x12 {
         return Err(io::Error::other("unexpected native CPU guard event"));
     }
     let flags = u64::from_ne_bytes(message[8..16].try_into().expect("flags"));
@@ -73,11 +84,11 @@ pub(super) fn event(fds: [RawFd; 2]) -> io::Result<Option<Event>> {
             "native CPU guard received unsupported non-minor/non-WP fault",
         ));
     }
-    Ok(Some(Event {
+    Ok(Event {
         address: address & !(super::PAGE_SIZE - 1),
         write: flags & 1 != 0,
         write_protect: flags & 2 != 0,
-    }))
+    })
 }
 
 /// Install the page write-protected *before* waking its faulting instruction.
