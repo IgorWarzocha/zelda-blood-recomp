@@ -1,5 +1,6 @@
 //! Separate buffer handles bound to shared, nonoverlapping physical ranges.
 use super::*;
+use snapshot_arena::Kind;
 
 impl Buffer {
     pub(in crate::gpu) fn snapshot_in(
@@ -12,7 +13,7 @@ impl Buffer {
         if size > snapshot_arena::MAX_SLICE {
             return Self::snapshot(device, props, size, usage);
         }
-        Self::mapped_slice_in(arena, device, props, size, usage, true)
+        Self::mapped_slice_in(arena, device, props, size, usage, Kind::Snapshot)
     }
 
     pub(in crate::gpu) fn upload_staging_in(
@@ -27,7 +28,26 @@ impl Buffer {
             props,
             size,
             vk::BufferUsageFlags::TRANSFER_SRC,
-            false,
+            Kind::Upload,
+        )
+    }
+
+    pub(in crate::gpu) fn readback_in(
+        arena: &mut snapshot_arena::Arena,
+        device: &ash::Device,
+        props: &vk::PhysicalDeviceMemoryProperties,
+        size: u64,
+    ) -> Result<Self, Error> {
+        if size > snapshot_arena::MAX_SLICE {
+            return Self::readback(device, props, size);
+        }
+        Self::mapped_slice_in(
+            arena,
+            device,
+            props,
+            size,
+            vk::BufferUsageFlags::TRANSFER_DST,
+            Kind::Readback,
         )
     }
 
@@ -37,7 +57,7 @@ impl Buffer {
         props: &vk::PhysicalDeviceMemoryProperties,
         size: u64,
         usage: vk::BufferUsageFlags,
-        snapshot: bool,
+        kind: Kind,
     ) -> Result<Self, Error> {
         let info = vk::BufferCreateInfo::default()
             .size(size)
@@ -58,17 +78,14 @@ impl Buffer {
             REPORTED.call_once(|| eprintln!("vk mapped arena: driver requires dedicated allocation; preserving dedicated buffer binding"));
         }
         let dedicated_buffer = (dedicated.requires_dedicated_allocation != 0).then_some(buffer);
-        let allocation = if snapshot {
-            arena.allocate(
-                device,
-                props,
-                requirements,
-                usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS),
-                dedicated_buffer,
-            )
-        } else {
-            arena.allocate_upload(device, props, requirements, dedicated_buffer)
-        };
+        let allocation = arena.allocate(
+            device,
+            props,
+            requirements,
+            usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS),
+            dedicated_buffer,
+            kind,
+        );
         let lease = match allocation {
             Ok(lease) => lease,
             Err(error) => {
@@ -92,18 +109,11 @@ impl Buffer {
             allocation_size: requirements.size,
             host_access: true,
             host_mapping: Some(lease.pointer()),
-            snapshot,
+            snapshot: kind == Kind::Snapshot,
             shared_snapshot: std::mem::ManuallyDrop::new(Some(lease)),
             imported: None,
             sparse: None,
-            accounting: accounting::Allocation::new(
-                if snapshot {
-                    accounting::Role::Snapshot
-                } else {
-                    accounting::Role::Upload
-                },
-                0,
-            ),
+            accounting: accounting::Allocation::new(kind.role(), 0),
         }
         .track_address(device, usage))
     }
