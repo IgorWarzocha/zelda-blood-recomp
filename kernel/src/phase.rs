@@ -1,7 +1,8 @@
 //! Scheduler phase of one guest thread.
 //!
-//! `settle` runs a thread again only from [`Phase::NeedsCore`] or [`Phase::CoreWait`].
-//! A thread inside `block` is [`Phase::Blocked`] and does not hold a core.
+//! `settle` runs a recorded thread again only from [`Phase::NeedsCore`] or a
+//! [`Phase::CoreWait`] that already holds a core. A thread inside `block` is
+//! [`Phase::Blocked`] and does not hold a core.
 
 use crate::svc::{Registers, SvcHandled};
 

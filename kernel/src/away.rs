@@ -28,7 +28,9 @@ impl crate::Kernel {
             return Ok(());
         }
         self.thread_mut(id)?.phase = Phase::NeedsCore;
-        let _ = self.core_take(id)?;
+        let taken = self.core_take(id);
+        self.note_progress(id);
+        taken?;
         self.settle()
     }
 

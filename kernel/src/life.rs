@@ -96,11 +96,14 @@ impl crate::Kernel {
             regs.x[0] = u64::from(KernelResult::BadHandle.code());
             return Ok(Exec::Done(SvcHandled::Kernel));
         };
-        let thread = self.thread_mut(id)?;
-        thread.started = true;
-        if thread.phase == Phase::Created {
-            thread.phase = Phase::NeedsCore;
+        {
+            let thread = self.thread_mut(id)?;
+            thread.started = true;
+            if thread.phase == Phase::Created {
+                thread.phase = Phase::NeedsCore;
+            }
         }
+        self.note_progress(id);
         regs.x[0] = 0;
         Ok(Exec::Done(SvcHandled::Kernel))
     }
@@ -171,17 +174,24 @@ impl crate::Kernel {
             .timers
             .take_due(crate::timers::Kind::Sleep, self.now_ns)
         {
-            if let Some(thread) = self.threads.get_mut(id) {
+            let due = self.threads.get_mut(id).is_some_and(|thread| {
                 if thread.phase == Phase::Sleeping && thread.sleep_until == deadline {
                     thread.phase = Phase::NeedsCore;
+                    true
+                } else {
+                    false
                 }
+            });
+            if due {
+                self.note_progress(id);
+                self.native_wake(id);
             }
         }
         Ok(())
     }
 
     pub(crate) fn thread_finish(&mut self, id: ThreadId) -> Result<(), KernelError> {
-        self.remove_address_waiter(id)?;
+        self.clear_wait_membership(id)?;
         self.timers.cancel(id);
         self.native_wake(id);
         self.cores.dequeue(id);
