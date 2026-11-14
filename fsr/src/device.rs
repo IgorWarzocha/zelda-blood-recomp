@@ -1,9 +1,6 @@
-//! Open a discrete AMD device with the FSR 4.1.1 features enabled.
-//!
-//! Integrated GPUs are skipped from their properties alone. This does not create
-//! a swapchain, submit, or present.
+//! Own a standalone FSR device or borrow the renderer's enabled device.
 
-use std::mem::ManuallyDrop;
+use std::sync::Arc;
 
 use ash::vk;
 
@@ -32,14 +29,19 @@ pub struct Upscaler {
 }
 
 pub(crate) struct Gpu {
-    entry: ManuallyDrop<ash::Entry>,
-    instance: ManuallyDrop<ash::Instance>,
-    device: ManuallyDrop<ash::Device>,
+    ownership: Ownership,
+    instance: ash::Instance,
+    device: ash::Device,
     physical: vk::PhysicalDevice,
     family: u32,
     pub(crate) push: PushFn,
     pub(crate) name: String,
     ubo_align: u64,
+}
+
+enum Ownership {
+    Owned { _entry: ash::Entry },
+    Borrowed { _owner: Arc<dyn Send + Sync> },
 }
 
 pub(crate) struct Built {
@@ -86,10 +88,30 @@ pub(crate) struct GpuBuffer {
 }
 
 impl Upscaler {
-    /// Create the logical device. The next call that needs a presented frame is
-    /// [`Self::build`] plus [`Self::record`], which the desktop runs on the Radeon.
+    /// Create a standalone discrete AMD logical device with FSR prerequisites.
     pub fn open() -> Result<Self, Error> {
         let gpu = Gpu::open()?;
+        Ok(Self { built: None, gpu })
+    }
+
+    /// Attach to the renderer's existing device, without submitting or waiting.
+    ///
+    /// # Safety
+    /// Handles must describe the same live Vulkan 1.3 device and a compute queue
+    /// family enabled at creation. `enabled` must attest features/extensions
+    /// actually enabled, not merely supported. `owner` must keep the instance,
+    /// device and Vulkan loader alive until released. The caller must retire all
+    /// recorded FSR work before rebuilding or dropping this context, and serialize
+    /// access to its resources across frames. This crate never waits on the GPU.
+    pub unsafe fn from_device(
+        instance: ash::Instance,
+        device: ash::Device,
+        physical: vk::PhysicalDevice,
+        family: u32,
+        enabled: crate::Facts,
+        owner: Arc<dyn Send + Sync>,
+    ) -> Result<Self, Error> {
+        let gpu = unsafe { Gpu::borrow(instance, device, physical, family, enabled, owner) }?;
         Ok(Self { built: None, gpu })
     }
 
@@ -102,6 +124,7 @@ impl Upscaler {
         self.gpu.family
     }
 
+    /// The caller must retire all prior recorded FSR work before rebuilding.
     pub fn build(&mut self, request: &Request) -> Result<(), Error> {
         if request.output_width == 0
             || request.output_height == 0
@@ -148,10 +171,11 @@ impl Gpu {
 
 impl Drop for Gpu {
     fn drop(&mut self) {
-        unsafe {
-            ManuallyDrop::drop(&mut self.device);
-            ManuallyDrop::drop(&mut self.instance);
-            ManuallyDrop::drop(&mut self.entry);
+        if matches!(self.ownership, Ownership::Owned { .. }) {
+            unsafe {
+                self.device.destroy_device(None);
+                self.instance.destroy_instance(None);
+            }
         }
     }
 }

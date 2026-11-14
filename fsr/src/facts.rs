@@ -1,9 +1,9 @@
 //! Feature requirements from `vk_device.c` when `TOTK_FSR411` is on.
 //!
-//! The names are the device's, not a guess from the GPU marketing name. An
-//! integrated GPU is never asked.
+//! The names are the device's, not a guess from the GPU marketing name.
 
-/// Reported by the discrete AMD device after the extensions are queried.
+/// Support query results, or an attestation of the same prerequisites enabled
+/// on a logical device. Only the latter may be passed to `Upscaler::from_device`.
 #[derive(Clone, Debug)]
 pub struct Facts {
     pub shader_float16: bool,

@@ -1,0 +1,3 @@
+- Attach game FSR through `Upscaler::from_device` on the renderer's existing device. `Requirements::query` reports physical support only; the unsafe constructor requires facts about features/extensions actually enabled at device creation.
+- The retained owner keeps the loader/instance/device alive, not outstanding GPU work. Retire all recorded FSR consumers before build/drop; serialize history and mapped constant reuse at the renderer's completion boundary. Never add a queue/device wait inside this crate.
+- Ash 0.38 lacks the VALVE mixed-dot binding. Keep its typed ABI in `features.rs`; the NV derivative feature struct is the identical KHR alias. Merge core/1.2/1.3 prerequisites into the caller's existing feature structs, never append duplicate structs.

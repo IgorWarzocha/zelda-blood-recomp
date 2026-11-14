@@ -1,5 +1,7 @@
 Device capabilities describe enabled features and their qualified semantics.
 
+- `Logical.fsr` is `Some` only after all FSR prerequisites are enabled together on this device. Support-only `fsr::features::Requirements` facts are not a borrowed-context enablement certificate. Preserve the single core/1.2/1.3 chain when merging requirements; unavailable FSR must not disable unrelated native capabilities.
+
 - Physical limits and format-query results belong to the selected Logical device. Runtime validation reuses those immutable facts, including exact image format/type/tiling/usage/create-flag keys. Only success and `ERROR_FORMAT_NOT_SUPPORTED` are retained. Surface state, memory budgets, device faults and guest resource generations are dynamic and must not enter this cache. Extended startup properties retain values, never their temporary `pNext` links.
 
 - `float_controls.rs` qualifies ordinary preserved F16 ALU independently of cooperative matrices and subgroup width. Require enabled `shaderFloat16`, `shaderDenormPreserveFloat16`, `shaderRoundingModeRTEFloat16` and denorm/rounding independence other than `NONE`. Native packed arithmetic changes only F16 execution modes. `32_BIT_ONLY` is sufficient while the native emitter has no F64. Extending F64 emission requires revisiting that coupling. The same query sets `denorm_flush_32` when `shaderDenormFlushToZeroFloat32` is set and denorm independence is `32_BIT_ONLY` or `ALL`.

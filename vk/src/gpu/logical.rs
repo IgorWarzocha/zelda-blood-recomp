@@ -29,6 +29,17 @@ impl Logical {
         let has = |name: &std::ffi::CStr| {
             available.iter().any(|extension| unsafe { std::ffi::CStr::from_ptr(extension.extension_name.as_ptr()) } == name)
         };
+        let mut fsr_requirements =
+            unsafe { fsr::features::Requirements::query(loaded.instance(), adapter.physical) }
+                .map_err(|err| {
+                    eprintln!("vk: FSR capability query: {err}");
+                    Error::Device
+                })?;
+        let fsr_enabled = fsr::missing(&fsr_requirements.facts).is_none();
+        eprintln!(
+            "vk: FSR 4.1.1 enabled={fsr_enabled} missing={:?}",
+            fsr::missing(&fsr_requirements.facts)
+        );
         let (mut fault_features, fault_reporting, masked_fault_reporting, lost_on_masked) =
             super::device_fault::query(loaded, adapter.physical, has(super::device_fault::NAME));
         if !masked_fault_reporting {
@@ -37,22 +48,12 @@ impl Logical {
             );
         }
         let capture_request = super::pipeline_capture::Request::from_env()?;
-        let mut capture_features =
-            vk::PhysicalDevicePipelineExecutablePropertiesFeaturesKHR::default();
-        if capture_request.is_some() {
-            if !has(ash::khr::pipeline_executable_properties::NAME) {
-                return Err(Error::Unsupported);
-            }
-            unsafe {
-                loaded.instance().get_physical_device_features2(
-                    adapter.physical,
-                    &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut capture_features),
-                );
-            }
-            if capture_features.pipeline_executable_info == 0 {
-                return Err(Error::Unsupported);
-            }
-        }
+        let mut capture_features = policy::capture_features(
+            loaded.instance(),
+            adapter.physical,
+            capture_request.is_some(),
+            has(ash::khr::pipeline_executable_properties::NAME),
+        )?;
         let mut provoking = vk::PhysicalDeviceProvokingVertexFeaturesEXT::default();
         let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
         let mut clip = vk::PhysicalDeviceDepthClipControlFeaturesEXT::default();
@@ -90,19 +91,11 @@ impl Logical {
         let has_clip = has(ash::ext::depth_clip_control::NAME);
         let calibrated_timestamps = has(ash::ext::calibrated_timestamps::NAME);
         let memory_budget = has(ash::ext::memory_budget::NAME);
-        let host_import_alignment = if has(ash::ext::external_memory_host::NAME) {
-            let mut host = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
-            let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut host);
-            unsafe {
-                loaded
-                    .instance()
-                    .get_physical_device_properties2(adapter.physical, &mut properties)
-            };
-            let alignment = host.min_imported_host_pointer_alignment;
-            (alignment.is_power_of_two() && usize::try_from(alignment).is_ok()).then_some(alignment)
-        } else {
-            None
-        };
+        let host_import_alignment = properties::host_import_alignment(
+            loaded.instance(),
+            adapter.physical,
+            has(ash::ext::external_memory_host::NAME),
+        );
         eprintln!("vk host import: alignment={host_import_alignment:?}");
         if has_provoking {
             query = query.push_next(&mut provoking);
@@ -207,7 +200,7 @@ impl Logical {
                 "vk: native KHR shading-rate attachments unavailable; bound NVN shading-rate images will fail explicitly"
             );
         }
-        let extensions: Vec<_> = [
+        let mut extensions: Vec<_> = [
             (true, ash::khr::swapchain::NAME),
             (dynamic_texture_offsets, maintenance8::NAME),
             (fault_reporting, super::device_fault::NAME),
@@ -250,6 +243,9 @@ impl Logical {
         .into_iter()
         .filter_map(|(enabled, name)| enabled.then_some(name.as_ptr()))
         .collect();
+        if fsr_enabled {
+            extensions.extend(fsr::features::EXTENSIONS.map(|name| name.as_ptr()));
+        }
         let mut rendering = policy::v13(&supported13, native_subgroup32);
         let native_bindless = supported12.runtime_descriptor_array != 0
             && supported12.shader_sampled_image_array_non_uniform_indexing != 0;
@@ -268,7 +264,7 @@ impl Logical {
         let mut view = vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT::default()
             .image2_d_view_of3_d(true)
             .sampler2_d_view_of3_d(true);
-        let supported = unsafe {
+        let mut supported = unsafe {
             loaded
                 .instance()
                 .get_physical_device_features(adapter.physical)
@@ -276,6 +272,11 @@ impl Logical {
         let (sampler_anisotropy, sampler_anisotropy_floor) =
             policy::anisotropy(&supported, adapter.limits.max_sampler_anisotropy)?;
         let mut draw_parameters = policy::v11(&supported11);
+        if fsr_enabled {
+            fsr_requirements
+                .enable(&mut supported, &mut timeline, &mut rendering)
+                .map_err(|_| Error::Unsupported)?;
+        }
         eprintln!(
             "vk: native shader draw parameters enabled={}",
             supported11.shader_draw_parameters != 0
@@ -285,6 +286,11 @@ impl Logical {
             .push_next(&mut draw_parameters)
             .push_next(&mut rendering)
             .push_next(&mut timeline);
+        if fsr_enabled {
+            features = features
+                .push_next(&mut fsr_requirements.mixed)
+                .push_next(&mut fsr_requirements.derivatives);
+        }
         if dynamic_texture_offsets {
             features = features.push_next(&mut maintenance8);
         }
@@ -407,6 +413,7 @@ impl Logical {
             supported12.host_query_reset != 0
         );
         Ok(Self {
+            fsr: fsr_enabled.then_some(fsr_requirements.facts),
             limits: adapter.limits,
             formats: formats::Formats::new(loaded.instance(), adapter.physical),
             mesh_limits,

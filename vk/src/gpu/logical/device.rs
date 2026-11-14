@@ -2,6 +2,8 @@
 use crate::Error;
 use ash::vk;
 pub(in crate::gpu) struct Logical {
+    /// Complete prerequisites actually enabled on this device, not support alone.
+    pub(in crate::gpu) fsr: Option<fsr::Facts>,
     pub(in crate::gpu) limits: vk::PhysicalDeviceLimits,
     pub(in crate::gpu) formats: super::formats::Formats,
     pub(in crate::gpu) mesh_limits: Option<super::properties::MeshLimits>,

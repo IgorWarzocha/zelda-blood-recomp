@@ -2,6 +2,30 @@
 use crate::Error;
 use ash::vk;
 
+pub(super) fn capture_features(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+    requested: bool,
+    available: bool,
+) -> Result<vk::PhysicalDevicePipelineExecutablePropertiesFeaturesKHR<'static>, Error> {
+    let mut features = vk::PhysicalDevicePipelineExecutablePropertiesFeaturesKHR::default();
+    if requested {
+        if !available {
+            return Err(Error::Unsupported);
+        }
+        unsafe {
+            instance.get_physical_device_features2(
+                physical,
+                &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut features),
+            );
+        }
+        if features.pipeline_executable_info == 0 {
+            return Err(Error::Unsupported);
+        }
+    }
+    Ok(features)
+}
+
 pub(super) fn v13(
     supported13: &vk::PhysicalDeviceVulkan13Features<'_>,
     native_subgroup32: bool,
