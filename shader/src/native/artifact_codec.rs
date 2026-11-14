@@ -280,5 +280,25 @@ record!(Specialization {
     subgroup_size,
     geometry_input,
     patch_vertices,
-    tess_eval
+    tess_eval,
+    preserved_float16
 });
+
+/// Graphics request schema 1 never enabled packed F16 outside compute. Decode
+/// that complete old contract explicitly before replacing its device facts.
+pub(super) fn graphics_specialization_v1(input: &mut &[u8]) -> ReadResult<Specialization> {
+    Ok(Specialization {
+        fault_capture: Codec::get(input)?,
+        cooperative_matrix: Codec::get(input)?,
+        dynamic_texture_offsets: Codec::get(input)?,
+        images: Codec::get(input)?,
+        samplers: Codec::get(input)?,
+        inputs: Codec::get(input)?,
+        fragment_outputs: Codec::get(input)?,
+        subgroup_size: Codec::get(input)?,
+        geometry_input: Codec::get(input)?,
+        patch_vertices: Codec::get(input)?,
+        tess_eval: Codec::get(input)?,
+        preserved_float16: false,
+    })
+}

@@ -404,8 +404,11 @@ pub struct Specialization {
     /// allocation. This never changes execution guards or resource admission.
     pub fault_capture: bool,
     /// Host-qualified F16 16x16x16 cooperative matrix, complete compute wave32.
-    /// Also qualifies denorm-preserving, nearest-even packed F16 arithmetic.
     pub cooperative_matrix: bool,
+    /// Enabled F16 ALU with DenormPreserve16 and RoundingModeRTE16.
+    /// Both mode families must be independent of F32; no F64 is emitted.
+    /// Independent of cooperative matrices, shader stage and subgroup width.
+    pub preserved_float16: bool,
     /// Vulkan maintenance8 enabled on the consuming device, not just advertised.
     pub dynamic_texture_offsets: bool,
     pub images: Vec<ImageBinding>,

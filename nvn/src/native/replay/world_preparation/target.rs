@@ -4,6 +4,7 @@
 pub struct CpuPreparationTarget {
     pub dynamic_texture_offsets: bool,
     pub cooperative_matrix: bool,
+    pub preserved_float16: bool,
     pub compute_subgroup_size: u32,
 }
 
@@ -12,6 +13,7 @@ impl CpuPreparationTarget {
         shader::native::Specialization {
             dynamic_texture_offsets: self.dynamic_texture_offsets,
             cooperative_matrix: self.cooperative_matrix,
+            preserved_float16: self.preserved_float16,
             subgroup_size: self.compute_subgroup_size,
             ..Default::default()
         }
@@ -26,6 +28,7 @@ impl From<vk::NativeCapabilities> for CpuPreparationTarget {
         Self {
             dynamic_texture_offsets: caps.dynamic_texture_offsets,
             cooperative_matrix: caps.cooperative_matrix,
+            preserved_float16: caps.preserved_float16,
             compute_subgroup_size: if subgroup32 { 32 } else { caps.subgroup_size },
         }
     }

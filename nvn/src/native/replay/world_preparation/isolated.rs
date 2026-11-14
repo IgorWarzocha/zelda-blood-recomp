@@ -155,6 +155,7 @@ pub(super) fn graphics(
         subgroup_size,
         target.dynamic_texture_offsets,
         target.cooperative_matrix,
+        target.preserved_float16,
     );
     if compiler
         .load_prepared(&source, &spec)

@@ -38,7 +38,7 @@ def available_bytes():
 
 def run():
     executable, root, token, code_bytes, optimize, *target = sys.argv[1:]
-    if len(target) != 3:
+    if len(target) != 4:
         raise ValueError("invalid cold target arguments")
     estimate = max(2048 * MIB, 512 * MIB + int(code_bytes) * 131072)
     previous = 0

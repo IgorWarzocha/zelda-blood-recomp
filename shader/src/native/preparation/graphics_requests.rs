@@ -3,7 +3,8 @@ use super::*;
 use crate::native::artifact_codec::Codec;
 use std::{fs, io::Read, path::Path};
 
-const MAGIC: &[u8; 8] = b"TKNGFX01";
+const MAGIC: &[u8; 8] = b"TKNGFX02";
+const LEGACY_MAGIC: &[u8; 8] = b"TKNGFX01";
 const MAX_BYTES: u64 = 1024 * 1024;
 
 pub struct GraphicsRequest {
@@ -22,11 +23,13 @@ impl GraphicsRequest {
         subgroup_size: u32,
         dynamic_texture_offsets: bool,
         cooperative_matrix: bool,
+        preserved_float16: bool,
     ) -> Specialization {
         let mut spec = self.specialization.clone();
         spec.subgroup_size = subgroup_size;
         spec.dynamic_texture_offsets = dynamic_texture_offsets;
         spec.cooperative_matrix = cooperative_matrix;
+        spec.preserved_float16 = preserved_float16;
         spec.fault_capture = false;
         spec
     }
@@ -72,7 +75,7 @@ impl GraphicsRequest {
             .map_err(|e| e.to_string())?;
         if bytes.len() < 44
             || bytes.len() as u64 > MAX_BYTES
-            || &bytes[..8] != MAGIC
+            || (&bytes[..8] != MAGIC && &bytes[..8] != LEGACY_MAGIC)
             || crate::sha256::sha256(&bytes) != identity
         {
             return Err(format!(
@@ -85,7 +88,12 @@ impl GraphicsRequest {
             return Err("graphics request ABI mismatch".into());
         }
         let source = <[u8; 32]>::get(&mut input).map_err(str::to_owned)?;
-        let specialization = Specialization::get(&mut input).map_err(str::to_owned)?;
+        let specialization = if &bytes[..8] == LEGACY_MAGIC {
+            crate::native::artifact_codec::graphics_specialization_v1(&mut input)
+        } else {
+            Specialization::get(&mut input)
+        }
+        .map_err(str::to_owned)?;
         if !input.is_empty() || specialization.fault_capture {
             return Err("graphics request trailing bytes or diagnostic capture".into());
         }

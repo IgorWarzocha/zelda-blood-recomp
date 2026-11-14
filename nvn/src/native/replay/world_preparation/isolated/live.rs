@@ -90,6 +90,7 @@ impl LiveCompiler {
             compute_subgroup_size: spec.subgroup_size,
             dynamic_texture_offsets: spec.dynamic_texture_offsets,
             cooperative_matrix: spec.cooperative_matrix,
+            preserved_float16: spec.preserved_float16,
         };
         let code_bytes = n::cold_source_bytes(source);
         let ready = Arc::new(AtomicBool::new(false));

@@ -5,6 +5,7 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) limits: vk::PhysicalDeviceLimits,
     pub(in crate::gpu) core_features: vk::PhysicalDeviceFeatures,
     pub(in crate::gpu) shader_float16: bool,
+    pub(in crate::gpu) preserved_float16: bool,
     pub(in crate::gpu) shader_int8: bool,
     pub(in crate::gpu) storage_buffer8: bool,
     pub(in crate::gpu) storage_buffer16: bool,

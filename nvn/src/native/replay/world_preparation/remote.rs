@@ -83,9 +83,10 @@ impl Session {
             .join("\n");
         session.atomic("source-files.tsv", files.as_bytes())?;
         session.atomic("request.tsv", format!(
-            "version\t3\nscope\t{scope}\ncompiler\t{}\nsource_root\t{root}\ncompute_subgroup_size\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\nfault_source\t{fault}\noptimize\t{}\npolicy\tchunks\nchunk_size\t{}\n",
+            "version\t4\nscope\t{scope}\ncompiler\t{}\nsource_root\t{root}\ncompute_subgroup_size\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\npreserved_float16\t{}\nfault_source\t{fault}\noptimize\t{}\npolicy\tchunks\nchunk_size\t{}\n",
             n::compiler_identity(), target.compute_subgroup_size,
             u8::from(target.dynamic_texture_offsets), u8::from(target.cooperative_matrix),
+            u8::from(target.preserved_float16),
             u8::from(optimize),
             sources::CHUNK_SIZE,
         ).as_bytes())?;

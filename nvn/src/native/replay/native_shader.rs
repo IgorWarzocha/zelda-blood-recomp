@@ -133,6 +133,7 @@ impl Executor {
             caps.subgroup_size
         };
         specialization.cooperative_matrix = caps.cooperative_matrix;
+        specialization.preserved_float16 = caps.preserved_float16;
         specialization.fault_capture = self.native_fault_source == Some(identity);
         if specialization.fault_capture {
             if !matches!(info.stage, n::Stage::Compute | n::Stage::Fragment) {
