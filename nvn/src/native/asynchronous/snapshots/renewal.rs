@@ -1,10 +1,6 @@
 //! Event acquire renews CPU generations, not necessarily their immutable payloads.
 use super::*;
-use crate::native::virtual_pool::Span;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone)]
 pub(in crate::native::asynchronous) struct CpuProof {
@@ -13,45 +9,6 @@ pub(in crate::native::asynchronous) struct CpuProof {
 }
 
 impl Runtime {
-    pub(super) fn capture_cpu_source(
-        &self,
-        span: Span,
-        observation: &mut ::memory::CpuWriteObservation,
-    ) -> Result<(SourceSlice, u64, Option<CpuProof>), Error> {
-        let address = span.cpu_address.ok_or(Error::Argument)?;
-        let version = self.canonical_source_version(span.serial, span.offset, span.size)?;
-        let stamp = self
-            .memory
-            .lock()
-            .map_err(|_| Error::Argument)?
-            .cpu_write_stamp_observed(::memory::GuestAddr::new(address), span.size, observation)
-            .map_err(|e| Error::Unsupported(format!("queued CPU source stamp: {e:?}")))?;
-        let bytes = Arc::new(self.gpu_storage_read(
-            span.serial,
-            span.offset,
-            usize::try_from(span.size).map_err(|_| Error::Argument)?,
-        )?);
-        // Close with a fresh observation. A first-touch observation from before
-        // the copy cannot establish that these bytes were read coherently.
-        let stable = if let Some(stamp) = &stamp {
-            self.memory
-                .lock()
-                .map_err(|_| Error::Argument)?
-                .cpu_write_unchanged(stamp)
-                .map_err(|e| Error::Unsupported(format!("queued CPU source validation: {e:?}")))?
-        } else {
-            false
-        };
-        let proof = if stable
-            && self.canonical_source_version(span.serial, span.offset, span.size)? == version
-        {
-            stamp.map(|stamp| CpuProof { address, stamp })
-        } else {
-            None
-        };
-        Ok((SourceSlice::whole(bytes), version, proof))
-    }
-
     pub(super) fn renew_cpu_sources(&self, ranges: &mut Vec<Snapshot>) -> Result<bool, Error> {
         let mut timing =
             crate::native::replay::phase_profile::Span::begin("cpu-input-acquire", "source-proof");
