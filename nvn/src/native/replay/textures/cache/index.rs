@@ -19,6 +19,7 @@ pub(in crate::native::replay) struct Index {
     ghost_order: BTreeSet<(u64, u64)>,
     ghost_bytes: u64,
     ghost_limit: u64,
+    eviction_clock: u64,
 }
 
 impl Index {
@@ -96,12 +97,33 @@ impl Index {
         let Some(entry) = self.entries.get(&serial) else {
             return;
         };
-        let (age, bytes) = (entry.age, entry.bytes);
+        let bytes = entry.bytes;
+        // A cold image can have an old use age when it is evicted NOW. Ghost
+        // survival follows eviction order, not the recency of its former use.
+        self.eviction_clock = self
+            .eviction_clock
+            .checked_add(1)
+            .expect("texture eviction clock");
+        let age = self.eviction_clock;
         self.forget_ghost(serial);
         self.ghosts.insert(serial, (age, bytes));
         self.ghost_order.insert((age, serial));
         self.ghost_bytes += bytes;
         self.trim_ghosts();
+    }
+
+    pub(in crate::native::replay) fn transfer(&mut self, owner: u64, target: u64, inactive: bool) {
+        self.remove(target);
+        self.forget_ghost(target);
+        if let Some(mut entry) = self.entries.remove(&owner) {
+            self.probation.remove(&(entry.age, owner));
+            self.hot.remove(&(entry.age, owner));
+            // The native allocation and its byte weight did not change.
+            entry.inactive = inactive;
+            self.entries.insert(target, entry);
+            self.insert_order(target);
+        }
+        self.forget_ghost(owner);
     }
 
     fn forget_ghost(&mut self, serial: u64) -> bool {
