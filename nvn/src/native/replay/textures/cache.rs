@@ -222,6 +222,7 @@ impl Executor {
                 // uses reconstruct from the current guest backing, not stale
                 // cached pixels. No guest object or command handle is deleted.
                 runtime.track_resident_texture(serial, None)?;
+                self.texture_cache.inactive.evicted(serial);
                 self.retire_texture(serial)?;
                 self.texture_cache.evictions += 1;
                 let n = self.texture_cache.evictions;

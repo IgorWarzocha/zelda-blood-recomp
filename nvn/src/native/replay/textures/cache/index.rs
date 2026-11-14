@@ -15,6 +15,10 @@ pub(in crate::native::replay) struct Index {
     entries: HashMap<u64, Entry>,
     hot_bytes: u64,
     hot_limit: u64,
+    ghosts: HashMap<u64, (u64, u64)>,
+    ghost_order: BTreeSet<(u64, u64)>,
+    ghost_bytes: u64,
+    ghost_limit: u64,
 }
 
 impl Index {
@@ -22,6 +26,8 @@ impl Index {
         // Bound the reused set by bytes, not wrapper count: decoded ASTC images
         // differ wildly in size. Probation still has room to establish reuse.
         self.hot_limit = bytes - bytes / 4;
+        self.ghost_limit = bytes;
+        self.trim_ghosts();
         self.rebalance();
     }
 
@@ -34,10 +40,12 @@ impl Index {
     ) {
         // Restoring command protection is not a second texture use. Only the
         // actual view-resolution clock can promote an existing owner.
-        let hot = self
-            .entries
-            .get(&serial)
-            .is_some_and(|entry| entry.hot || entry.age != age);
+        let returned = self.forget_ghost(serial);
+        let hot = returned
+            || self
+                .entries
+                .get(&serial)
+                .is_some_and(|entry| entry.hot || entry.age != age);
         self.remove(serial);
         self.entries.insert(
             serial,
@@ -70,7 +78,50 @@ impl Index {
             self.rebalance();
         } else {
             // An allocation can precede a suspended view preparation.
-            self.touch(serial, age, bytes, true);
+            // Restoring it is not a use, even when it has eviction history.
+            self.entries.insert(
+                serial,
+                Entry {
+                    age,
+                    bytes,
+                    hot: false,
+                    inactive: true,
+                },
+            );
+            self.insert_order(serial);
+        }
+    }
+
+    pub(in crate::native::replay) fn evicted(&mut self, serial: u64) {
+        let Some(entry) = self.entries.get(&serial) else {
+            return;
+        };
+        let (age, bytes) = (entry.age, entry.bytes);
+        self.forget_ghost(serial);
+        self.ghosts.insert(serial, (age, bytes));
+        self.ghost_order.insert((age, serial));
+        self.ghost_bytes += bytes;
+        self.trim_ghosts();
+    }
+
+    fn forget_ghost(&mut self, serial: u64) -> bool {
+        let Some((age, bytes)) = self.ghosts.remove(&serial) else {
+            return false;
+        };
+        self.ghost_order.remove(&(age, serial));
+        self.ghost_bytes -= bytes;
+        true
+    }
+
+    fn trim_ghosts(&mut self) {
+        // These are identities and byte weights, never retained native images,
+        // shadows, leases or source proofs. Returned current-scene textures can
+        // displace old hot images even after a probation-sized scan evicts them.
+        while self.ghost_bytes > self.ghost_limit || self.ghosts.len() > 16384 {
+            let Some(&(_, serial)) = self.ghost_order.first() else {
+                break;
+            };
+            self.forget_ghost(serial);
         }
     }
 
