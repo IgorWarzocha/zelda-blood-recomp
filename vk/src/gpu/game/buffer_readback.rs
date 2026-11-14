@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 mod deferred;
 mod evidence;
+mod scene;
 pub(super) use deferred::DeferredReadbacks;
 pub use evidence::{
     BufferReadbackCookie, BufferReadbackCookieFacts, BufferReadbackEvidence,

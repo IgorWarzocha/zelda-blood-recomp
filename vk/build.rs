@@ -51,8 +51,12 @@ fn main() {
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
-    for name in ["prepare", "pyramid", "motion"] {
-        let input = PathBuf::from(format!("src/gpu/game/scene/motion/scene_{name}.comp"));
+    for name in ["prepare", "pyramid", "motion", "camera"] {
+        let input = if name == "camera" {
+            PathBuf::from("src/gpu/game/scene/camera.comp")
+        } else {
+            PathBuf::from(format!("src/gpu/game/scene/motion/scene_{name}.comp"))
+        };
         println!("cargo:rerun-if-changed={}", input.display());
         let result = Command::new("glslangValidator")
             .args(["-V", "--target-env", "vulkan1.3", "-Os"])

@@ -1,6 +1,19 @@
 //! Process session ownership; window input and completed-frame callbacks share it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+
+static SCENE_CONSUMER: AtomicBool = AtomicBool::new(false);
+
+/// Publish only after native renderer configuration validated its enabled
+/// device prerequisites and actual FSR assets. Scene admission remains strict.
+pub fn register_scene_consumer() {
+    SCENE_CONSUMER.store(true, Ordering::Release);
+}
+
+pub(crate) fn scene_consumer_registered() -> bool {
+    SCENE_CONSUMER.load(Ordering::Acquire)
+}
 
 use crate::{Error, OverlayFrame, PresentSample, Session};
 

@@ -31,19 +31,21 @@ pub struct Session {
     frame: u64,
     last_present_ns: u64,
     fsr_assets: PathBuf,
+    fsr_preset: cfg::FsrPreset,
     notice: Option<String>,
     last_heartbeat: Option<Instant>,
 }
 
 impl Session {
-    pub fn new(settings: Settings, log_path: PathBuf, fsr_assets: PathBuf) -> Self {
+    pub fn new(settings: Settings, log_path: PathBuf, fsr_assets: PathBuf) -> Result<Self, Error> {
+        let fsr_preset = cfg::FsrPreset::from_settings(&settings)?;
         eprintln!(
             "hud: on-screen HUD is a guest-present snapshot, frozen whenever guest presentation stops; live host-wall-clock progress/ages are emitted independently by the window thread as hud.live for the runner. Guest presents = physically completed guest presents, not scanout; Movie delivery = guest-memory PTS progress, not visible rendered cadence; rates include stalled wall time over a rolling 2s window; age >=2s means stalled. Last GPU span = completed timestamp span including queue idle, not GPU busy. CPU = process share of all logical CPUs; RAM = RSS; VRAM = driver heap use/budget; Pipelines = installed known pipelines, not coverage; F10 cycles full/off/fps"
         );
         let mode = settings
             .value("TOTK_PERF_OVERLAY")
             .unwrap_or_else(|_| "full".into());
-        Self {
+        Ok(Self {
             settings,
             menu: Menu::new(),
             timing: Timing::new(overlay::overlay_mode(&mode)),
@@ -55,9 +57,10 @@ impl Session {
             frame: 0,
             last_present_ns: 0,
             fsr_assets,
+            fsr_preset,
             notice: None,
             last_heartbeat: None,
-        }
+        })
     }
 
     pub fn tick(&mut self) -> Result<(), Error> {
@@ -180,7 +183,7 @@ impl Session {
     }
 
     pub fn validate_consumer(&self) -> Result<(), Error> {
-        if self.settings.boolean("TOTK_FSR411")? {
+        if self.fsr_preset.enabled() && !crate::runtime::scene_consumer_registered() {
             return Err(Error::FsrUnavailable {
                 assets: self.fsr_assets.clone(),
             });

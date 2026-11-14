@@ -18,9 +18,13 @@ pub fn run(
     symbols: &SymbolTable,
     process: enter::Process,
     progress: &mut Progress,
+    parameters: Option<cfg::SceneParams>,
 ) -> Result<(), Error> {
     let plan = Plan::from_loaded(loaded, symbols).map_err(Error::Boot)?;
     map::install(&process.space, loaded)?;
+    if let Some(parameters) = parameters {
+        crate::resolution::publish(&process.space, loaded, parameters)?;
+    }
     progress.mapped = true;
     let scheduled = schedule::schedule(&process.space)?;
     progress.scheduled = true;

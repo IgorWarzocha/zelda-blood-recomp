@@ -37,4 +37,5 @@ pub use game::{
     Recorded, RecordedBufferReadback, RecordedCounters, SealedBatch, Submitted, SubmittedBatch,
     SubmittedCounters, anchor_gpu_operation_profile,
 };
+pub use game::{RecordedScene, SceneCamera, SceneOutput, SceneSettings};
 pub(crate) use session::Session;

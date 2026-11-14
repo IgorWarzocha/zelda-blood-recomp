@@ -14,8 +14,7 @@ pub fn install(settings: cfg::Settings, profile: &Path, fsr_assets: &Path) -> Re
         settings,
         profile.join("perf-log.txt"),
         fsr_assets.to_path_buf(),
-    );
-    session.validate_consumer()?;
+    )?;
     session.mirror_input(true)?;
     session.mirror_audio()?;
     runtime::install(session)?;

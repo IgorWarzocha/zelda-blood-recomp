@@ -17,6 +17,15 @@ pub(in crate::gpu::game::graphics) struct View {
 }
 
 impl GameRenderer {
+    pub(in crate::gpu::game) fn scene_texture_written(&mut self, id: u64) -> Result<(), Error> {
+        self.graphics
+            .images
+            .get_mut(&id)
+            .ok_or(Error::Missing)?
+            .initialized[0] = vk::ImageAspectFlags::COLOR;
+        self.note_texture_write(id)
+    }
+
     pub fn create_texture_view(
         &mut self,
         id: u64,

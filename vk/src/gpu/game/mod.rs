@@ -9,8 +9,10 @@ mod memory_budget;
 mod open;
 mod recording;
 mod rendering_scope;
+mod scene;
 mod snapshot;
 mod sparse;
+pub use scene::{RecordedScene, SceneCamera, SceneOutput, SceneSettings};
 mod submission;
 pub use buffer_publication::{BufferPublication, BufferUpload};
 pub use buffer_readback::{
@@ -132,6 +134,7 @@ pub struct GameRenderer {
     preparation_workers: usize,
     submissions: submission::Submissions,
     dependencies: dependencies::Dependencies,
+    scene: Option<scene::Scene>,
 }
 
 impl GameRenderer {
@@ -461,6 +464,7 @@ impl Drop for GameRenderer {
             return;
         }
         self.frame_timing.destroy(&self.logical.device);
+        drop(self.scene.take());
         self.counters.destroy(&self.logical.device);
         self.graphics.destroy(&self.logical.device);
         for (_, program) in self.programs.drain() {

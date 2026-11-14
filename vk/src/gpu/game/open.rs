@@ -101,6 +101,7 @@ impl GameRenderer {
             preparation_workers: 12,
             submissions: Default::default(),
             dependencies: Default::default(),
+            scene: None,
         })
     }
 }

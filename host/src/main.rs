@@ -113,7 +113,11 @@ fn run(
     npdm::check(exefs)?;
     let layout = place::layout(&modules)?;
     let mut native = native_load::open(native, exefs, &layout)?;
-    let settings = resolution::configure(&mut native, profile)?;
+    let resolution::Configuration {
+        settings,
+        scene,
+        parameters,
+    } = resolution::configure(&mut native, profile, fsr_assets)?;
     let native = Arc::new(native);
     presentation::install(settings, profile, fsr_assets).map_err(Error::Boot)?;
     let audio = audio::host::Host::uninitialized().init().map_err(|error| {
@@ -164,6 +168,20 @@ fn run(
     graphics
         .open_renderer(&profile.join("shader-cache"))
         .map_err(Error::Boot)?;
+    let fsr_enabled = scene.is_some();
+    graphics.runtime.configure_scene(scene).map_err(|error| {
+        Error::Boot(fault::BootFault::Native {
+            detail: error.to_string(),
+        })
+    })?;
+    if fsr_enabled {
+        player::register_scene_consumer();
+    }
+    player::validate_consumer().map_err(|error| {
+        Error::Boot(fault::BootFault::Media {
+            detail: error.to_string(),
+        })
+    })?;
     let cpu_access_reservations = graphics.cpu_access_reservations();
     let graphics = Arc::new(Mutex::new(graphics));
     let patches: Vec<_> = native
@@ -202,7 +220,7 @@ fn run(
         media: media_calls::State::with_symbols(&symbols).map_err(Error::Boot)?,
         network: Arc::new(network_calls::State::with_symbols(&symbols).map_err(Error::Boot)?),
     };
-    let result = boot::run(&loaded, &symbols, process, &mut progress);
+    let result = boot::run(&loaded, &symbols, process, &mut progress, parameters);
     report::write(&mut io::stdout(), exefs, &loaded, &progress)?;
     result
 }

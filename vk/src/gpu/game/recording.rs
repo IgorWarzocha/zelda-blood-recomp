@@ -24,6 +24,12 @@ impl Recorded {
         self.ordinal
     }
 
+    pub fn same_body(self, other: Recorded) -> bool {
+        self.owner == other.owner
+            && self.generation == other.generation
+            && self.command_buffer == other.command_buffer
+    }
+
     /// Recording order only, not queue acceptance or physical completion.
     pub fn covers(self, recorded: Recorded) -> bool {
         recorded.owner == self.owner
