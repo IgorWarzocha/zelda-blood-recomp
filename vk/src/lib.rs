@@ -33,8 +33,8 @@ pub use gpu::{
     NativeComputeJob, NativeComputePreparation, NativeComputePreparationSession,
     NativePipelineOptions, NativePreparationPermit, NativeRoots, NativeStageSpecialization,
     PresentOutcome, PresentOverlay, PresentTimings, PresentUnavailable, Recorded,
-    RecordedBufferReadback, RecordedCounters, Submitted, SubmittedBatch, SubmittedCounters,
-    anchor_gpu_operation_profile,
+    RecordedBufferReadback, RecordedCounters, SealedBatch, Submitted, SubmittedBatch,
+    SubmittedCounters, anchor_gpu_operation_profile,
 };
 pub use ids::{CompletionFence, GuestTicket};
 pub use image::{

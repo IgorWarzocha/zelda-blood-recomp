@@ -17,7 +17,7 @@ pub use buffer_readback::{
     BufferReadbackSourceFacts, BufferReadbackTicket, RecordedBufferReadback,
 };
 pub use recording::{Recorded, SubmittedBatch};
-pub use submission::{Completed, CompletionWaiter, Submitted};
+pub use submission::{Completed, CompletionWaiter, SealedBatch, Submitted};
 mod counter;
 pub use counter::{
     CounterClock, CounterCommand, CounterResult, RecordedCounters, SubmittedCounters,
@@ -149,7 +149,7 @@ impl GameRenderer {
         self.logical.view_2d
     }
     pub(crate) fn wait_idle(&self) -> Result<(), Error> {
-        if self.submissions.recording.is_some() {
+        if self.submissions.recording.is_some() || !self.submissions.sealed.is_empty() {
             return Err(Error::Phase);
         }
         unsafe { self.logical.device.device_wait_idle() }.map_err(|_| {

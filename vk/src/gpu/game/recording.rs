@@ -1,9 +1,5 @@
-//! One bounded mixed-operation recording, followed by one physical submission.
-use super::{
-    GameRenderer, Submitted,
-    counter::query::Query,
-    submission::{Release, Slot},
-};
+//! Logical recordings retain distinct bodies and publication prologues.
+use super::{GameRenderer, Submitted, counter::query::Query, submission::Release};
 use crate::Error;
 use ash::vk;
 use ash::vk::Handle;
@@ -33,9 +29,9 @@ impl Recorded {
 /// recordings from the same renderer. Failed recordings cannot be skipped.
 #[derive(Clone, Copy, Debug)]
 pub struct SubmittedBatch {
-    submitted: Submitted,
-    last: Recorded,
-    prologue: Option<u64>,
+    pub(super) submitted: Submitted,
+    pub(super) last: Recorded,
+    pub(super) prologue: Option<u64>,
 }
 impl SubmittedBatch {
     pub fn submitted(self) -> Submitted {
@@ -99,6 +95,11 @@ impl GameRenderer {
                 .iter()
                 .any(|slot| slot.command == command)
             || self.submissions.free_commands.contains(&command)
+            || self
+                .submissions
+                .sealed
+                .iter()
+                .any(|sealed| sealed.batch.command == command || sealed.prologue == Some(command))
         {
             eprintln!(
                 "vk: command buffer ownership collision before recording: command={command:?} recording={:?} submitted_slots={} free_slots={}",
@@ -199,6 +200,13 @@ impl GameRenderer {
         acquire: Option<vk::Semaphore>,
         ready: Option<vk::Semaphore>,
     ) -> Result<Option<SubmittedBatch>, Error> {
+        self.seal_recorded()?;
+        self.submit_sealed(acquire, ready)
+    }
+
+    /// Freeze this body's CPU publication before adopting another logical job.
+    /// Sealing is not queue acceptance; the renderer retains all native owners.
+    pub fn seal_recorded(&mut self) -> Result<Option<super::SealedBatch>, Error> {
         self.lifetime.check_device_faults()?;
         self.finish_counter_segment("submission")?;
         if self.counters_pending() {
@@ -240,76 +248,15 @@ impl GameRenderer {
             self.lifetime.faulted.store(true, Ordering::Release);
             return Err(Error::Submit);
         }
-        let value = self.timeline.value(0);
-        let commands: Vec<_> = prologue.into_iter().chain(std::iter::once(body)).collect();
-        if let Err(error) = self.timeline.enqueue(
-            &self.logical.device,
-            self.logical.queue,
-            &commands,
-            value,
-            acquire,
-            ready,
-            self.lifetime.sparse_wait()?,
-        ) {
-            let (accepted, completed) = self.submissions.progress_values();
-            eprintln!(
-                "vk submission ownership at failure: accepted={} completed={} recorded={recorded:?} current_releases={} submitted_releases={} command_slots={}",
-                accepted,
-                completed,
-                self.submissions
-                    .recording
-                    .as_ref()
-                    .map_or(0, |batch| batch.releases.len()),
-                self.submissions.releases.len(),
-                self.submissions.slots.len()
-            );
-            self.lifetime.faulted.store(true, Ordering::Release);
-            return Err(error);
-        }
         let batch = self.submissions.recording.take().ok_or(Error::Phase)?;
-        let submitted = self.accept_submission(value);
-        super::super::buffer::address_ledger::submitted(
-            self.lifetime.owner,
-            batch.generation,
-            value,
-        );
-        let result = SubmittedBatch {
-            submitted,
-            last: recorded,
-            prologue: prologue.map(|command| command.as_raw()),
-        };
-        let published = batch
-            .publications
-            .values()
-            .try_for_each(|use_| use_.source.submitted(result));
-        if let Err(error) = published {
-            self.lifetime.faulted.store(true, Ordering::Release);
-            // Queue acceptance already happened. Retain the batch's
-            // resources until device idle even on publication failure.
-            self.submissions.recording = Some(batch);
-            return Err(error);
-        }
-        for buffer in batch.buffers {
-            if self.buffers.contains_key(&buffer) {
-                self.submissions.buffer_uses.insert(buffer, submitted);
-            }
-        }
-        self.submissions.slots.push_back(Slot {
-            value,
-            command: body,
-            queries: batch.queries,
-        });
-        if let Some(command) = prologue {
-            self.submissions.slots.push_back(Slot {
-                value,
-                command,
-                queries: Vec::new(),
-            });
-        }
+        let receipt = super::SealedBatch::new(recorded);
         self.submissions
-            .releases
-            .extend(batch.releases.into_iter().map(|release| (value, release)));
-        self.submissions.last_batch = Some(result);
-        Ok(Some(result))
+            .sealed
+            .push_back(super::submission::Sealed {
+                batch,
+                prologue,
+                receipt: receipt.clone(),
+            });
+        Ok(Some(receipt))
     }
 }

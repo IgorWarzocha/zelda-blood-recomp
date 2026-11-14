@@ -74,7 +74,13 @@ impl GameRenderer {
         for queries in &mut self.submissions.free_queries {
             queries.destroy(&self.logical.device);
         }
-        if let Some(batch) = self.submissions.recording.take() {
+        let batches = self
+            .submissions
+            .recording
+            .take()
+            .into_iter()
+            .chain(self.submissions.sealed.drain(..).map(|sealed| sealed.batch));
+        for batch in batches {
             for page in batch.upload_pages {
                 self.lifetime
                     .recycle_buffer(super::super::buffer_pool::Kind::Upload, page.buffer);

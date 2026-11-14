@@ -1,11 +1,14 @@
 //! Queue submission and hardware completion are deliberately separate states.
 mod observation;
 mod retirement;
+mod sealed;
 use super::super::{fence::Timeline, instance::Loaded, logical::Logical};
 use super::GameRenderer;
 use crate::Error;
 use ash::vk;
 pub use observation::CompletionWaiter;
+pub(super) use sealed::Sealed;
+pub use sealed::SealedBatch;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
@@ -154,6 +157,7 @@ pub(super) struct Submissions {
     accepted: u64,
     completed: u64,
     pub recording: Option<super::recording::RecordingBatch>,
+    pub sealed: VecDeque<Sealed>,
     pub generation: u64,
     pub last_batch: Option<super::SubmittedBatch>,
     pub slots: VecDeque<Slot>,
@@ -170,6 +174,7 @@ impl Default for Submissions {
             accepted: 0,
             completed: 0,
             recording: None,
+            sealed: VecDeque::new(),
             generation: 0,
             last_batch: None,
             slots: VecDeque::new(),
@@ -230,6 +235,11 @@ impl GameRenderer {
             .recording
             .as_ref()
             .is_some_and(|batch| batch.buffers.contains(&id))
+            || self
+                .submissions
+                .sealed
+                .iter()
+                .any(|sealed| sealed.batch.buffers.contains(&id))
     }
     pub(super) fn note_buffer_ranges(
         &mut self,
@@ -255,10 +265,7 @@ impl GameRenderer {
         self.submissions.buffer_uses.remove(&id);
     }
     pub(super) fn buffer_in_flight(&self, id: u64) -> bool {
-        self.submissions
-            .recording
-            .as_ref()
-            .is_some_and(|batch| batch.buffers.contains(&id))
+        self.recording_uses_buffer(id)
             || self
                 .submissions
                 .buffer_uses
@@ -320,6 +327,8 @@ impl GameRenderer {
         // on an error path, even if the last successful prefix is complete.
         if let Some(batch) = self.submissions.recording.as_mut() {
             batch.releases.push(Box::new(release));
+        } else if let Some(sealed) = self.submissions.sealed.back_mut() {
+            sealed.batch.releases.push(Box::new(release));
         } else if !self.is_faulted() && self.submissions.accepted <= self.submissions.completed {
             release(&self.logical.device);
         } else {
@@ -334,10 +343,20 @@ impl GameRenderer {
         id: u64,
         release: impl FnOnce(&ash::Device) + Send + 'static,
     ) -> Result<(), Error> {
-        if self.is_faulted() || self.recording_uses_buffer(id) {
+        if self.is_faulted()
+            || self
+                .submissions
+                .recording
+                .as_ref()
+                .is_some_and(|batch| batch.buffers.contains(&id))
+        {
             self.defer_release(release);
             return Ok(());
         }
+        let release = match self.defer_sealed_buffer_release(id, Box::new(release)) {
+            Ok(()) => return Ok(()),
+            Err(release) => release,
+        };
         let last = self.submissions.buffer_uses.get(&id).copied();
         if last.is_some_and(|last| last.value > self.submissions.completed) {
             // Reclaim an older finished resource without making unrelated
@@ -354,9 +373,7 @@ impl GameRenderer {
                 .iter()
                 .position(|(value, _)| *value > last.value)
                 .unwrap_or(self.submissions.releases.len());
-            self.submissions
-                .releases
-                .insert(at, (last.value, Box::new(release)));
+            self.submissions.releases.insert(at, (last.value, release));
         } else {
             release(&self.logical.device);
         }

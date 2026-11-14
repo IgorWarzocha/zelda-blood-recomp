@@ -202,7 +202,7 @@ impl GameRenderer {
             if !self.counter_actions.is_empty() {
                 return Err(Error::Phase);
             }
-            self.flush_recorded()?;
+            self.seal_recorded()?;
         }
         self.submissions.counter_scope = queue;
         Ok(())
