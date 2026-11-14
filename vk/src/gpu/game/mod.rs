@@ -432,7 +432,7 @@ impl GameRenderer {
             return Err(Error::Phase);
         }
         let program = pipeline::Program::create(
-            &self.logical.device,
+            &self.logical,
             &self.logical.pipeline_cache,
             spirv,
             bindings,

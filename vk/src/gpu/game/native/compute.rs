@@ -57,7 +57,7 @@ pub(super) fn create_program(
         FALLBACK.call_once(|| eprintln!("vk.native_compute: descriptor-set capability path; descriptor heap with 128 push-data bytes unavailable; direct SPIR-V and resident BDA roots retained"));
     }
     Program::create_native(
-        &logical.device,
+        logical,
         cache,
         words,
         bindings,
