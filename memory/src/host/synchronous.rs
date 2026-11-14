@@ -26,7 +26,10 @@ struct PreservedPage<'a> {
     owners: Vec<&'a Arc<ReadGeneration>>,
 }
 
-fn preserve_batch(pages: &mut Vec<PreservedPage<'_>>) -> io::Result<()> {
+fn preserve_batch(
+    pages: &mut Vec<PreservedPage<'_>>,
+    preserved: &mut Vec<(u64, u64)>,
+) -> io::Result<()> {
     {
         let mut copies: Vec<_> = pages
             .iter_mut()
@@ -40,6 +43,11 @@ fn preserve_batch(pages: &mut Vec<PreservedPage<'_>>) -> io::Result<()> {
         let bytes = Arc::new(page.bytes);
         for owner in page.owners {
             owner.save(page.page, bytes.clone())?;
+        }
+        if let Some((_, end)) = preserved.last_mut().filter(|(_, end)| *end == page.page) {
+            *end += PAGE_SIZE;
+        } else {
+            preserved.push((page.page, page.page + PAGE_SIZE));
         }
     }
     Ok(())
@@ -108,9 +116,9 @@ impl Synchronous {
 
     /// Preserving history is not a CPU store. GPU arming/publication must not
     /// remove WP or manufacture native dirty epochs before real CPU access.
-    fn preserve(&mut self, addr: u64, size: u64) -> io::Result<()> {
+    fn preserve(&mut self, addr: u64, size: u64) -> io::Result<Vec<(u64, u64)>> {
         if size == 0 {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let end = addr
             .checked_add(size)
@@ -118,9 +126,10 @@ impl Synchronous {
         self.generations.retain(|entry| entry.strong_count() != 0);
         let generations: Vec<_> = self.generations.iter().filter_map(Weak::upgrade).collect();
         if generations.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let mut copies = Vec::with_capacity(READ_BATCH_LIMIT);
+        let mut preserved = Vec::new();
         for (lo, hi, sync) in self.spans(addr & !(PAGE_SIZE - 1), round_end(end)?) {
             if !sync {
                 continue;
@@ -144,12 +153,13 @@ impl Synchronous {
                         owners: pending,
                     });
                     if copies.len() == READ_BATCH_LIMIT {
-                        preserve_batch(&mut copies)?;
+                        preserve_batch(&mut copies, &mut preserved)?;
                     }
                 }
             }
         }
-        preserve_batch(&mut copies)
+        preserve_batch(&mut copies, &mut preserved)?;
+        Ok(preserved)
     }
 
     pub(super) fn before_write(&mut self, fd: i32, addr: u64, size: u64) -> io::Result<()> {
@@ -220,7 +230,42 @@ impl CpuGuard {
     }
 
     pub(super) fn preserve_generations(&self, addr: u64, size: u64) -> io::Result<()> {
-        self.state()?.sync.preserve(addr, size)
+        self.state()?.sync.preserve(addr, size).map(|_| ())
+    }
+
+    /// A pinned host copy will store through guest PTEs after releasing
+    /// AddressSpace. Preserve in batches, then avoid a second WP fault for
+    /// precisely the pages this call saved. Other callers keep preservation
+    /// independent of CPU write admission.
+    pub(super) fn preserve_copy_write(&self, addr: u64, size: u64) -> io::Result<()> {
+        let mut state = self.state()?;
+        let preserved = state.sync.preserve(addr, size)?;
+        let mut writable = Vec::new();
+        for (start, end) in preserved {
+            let mut at = start;
+            for (&page, _) in state.pages.range(start..end) {
+                if at < page {
+                    writable.push((at, page));
+                }
+                at = page + PAGE_SIZE;
+            }
+            if at < end {
+                writable.push((at, end));
+            }
+        }
+        // Capture re-arms WP under this same lock before publishing its new
+        // generation. Every existing WP-release path first preserves history.
+        // Newly saved pages therefore select real COW work, while ordinary
+        // copies add no permission ioctl. Dirtiness alone is not that proof:
+        // older dirty records can survive a newer capture's WP re-arming.
+        for (start, end) in writable {
+            // Account stores before WP release, including any partially
+            // successful ioctl. Retain history and dirtiness on failure; no
+            // copy executes and no GPU guard or missing PTE is released here.
+            state.sync.dirty.insert(start, end);
+            native_watch::write_protect(self.fd(true), start, end - start, false)?;
+        }
+        Ok(())
     }
 
     pub(super) fn prepare_generations(&self, ranges: &[(u64, u64)]) -> io::Result<Vec<(u64, u64)>> {
