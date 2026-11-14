@@ -1,5 +1,6 @@
 Keep native shader subsets distinct from executable PSOs and GPU/frame progress.
 
+- Owned driver recipes retain immutable `ShaderWords` owners through compilation. Compiler-backed recipes borrow the complete module from the retained product; portable or instrumented modules own their actual generated words. Never copy an immutable module merely to cross the preparation queue, and never retain guest resource proofs inside the code owner.
 - `libraries.rs` reuses the native preparation scheduler and driver caches. Its retained GPL objects outlive every linked pipeline through physical completion; destroy only after proven device idle, never from a library `Drop` on failed-idle teardown.
 - Native per-stage specialization values belong in both executable and shader-library keys and creation `SpecializationInfo`. Keep payload storage alive through the driver call; a source-only library key cannot reuse differently specialized code.
 - Ordinary clears, uploads, blits and buffer transfers join `../dependencies.rs` before recording. Track both sides and imported aliases; do not restore queue-wide post-transfer barriers. The separate CPU-publication prologue precedes an already-recorded body, so its physical boundary cannot mutate that body's chronological hazard ledger.

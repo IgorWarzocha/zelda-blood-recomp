@@ -9,6 +9,14 @@ mod output_capture;
 
 type CapturedModules = (Arc<[u32]>, Arc<[u32]>);
 
+struct ProductWords(Arc<native_shader::metadata::Product>);
+
+impl g::ShaderWordSource for ProductWords {
+    fn words(&self) -> &[u32] {
+        &self.0.artifact.spirv
+    }
+}
+
 pub(super) fn glyph_capture_selected(stages: &[Prepared]) -> bool {
     const VERTEX: [u8; 32] = [
         0xe1, 0x61, 0x8e, 0x54, 0x5e, 0xe1, 0x7f, 0x86, 0x54, 0xce, 0xec, 0x43, 0x06, 0xca, 0xac,
@@ -130,7 +138,7 @@ impl Executor {
                 }
             }
         }
-        // Reserve real scheduler capacity before cloning any stage words.
+        // Reserve real scheduler capacity before retaining any stage products.
         // A permit is released automatically if recipe construction fails.
         let required = if capture_address.is_none() && generic.is_none() {
             Some(
@@ -161,19 +169,21 @@ impl Executor {
             .map(|stage| {
                 let spirv = match (capture_address, stage.artifact.stage) {
                     (Some(address), n::Stage::Vertex) => {
-                        let words = output_capture::instrument(&stage.artifact.spirv, address)?;
-                        captured_vertex = Some(Arc::<[u32]>::from(words.clone()));
-                        words
+                        let words: Arc<[u32]> =
+                            output_capture::instrument(&stage.artifact.spirv, address)?.into();
+                        captured_vertex = Some(words.clone());
+                        words.into()
                     }
                     (Some(address), n::Stage::Fragment) => {
                         let address = address
                             .checked_add(output_capture::BUFFER_BYTES)
                             .ok_or(Error::Argument)?;
-                        let words = fragment_capture::instrument(&stage.artifact.spirv, address)?;
-                        captured_fragment = Some(Arc::<[u32]>::from(words.clone()));
-                        words
+                        let words: Arc<[u32]> =
+                            fragment_capture::instrument(&stage.artifact.spirv, address)?.into();
+                        captured_fragment = Some(words.clone());
+                        words.into()
                     }
-                    _ => stage.artifact.spirv.clone(),
+                    _ => g::ShaderWords::retain(ProductWords(stage.product.clone())),
                 };
                 Ok(g::PreparationShaderStage {
                     stage: native_shader::flags(stage.artifact.stage),
@@ -219,13 +229,9 @@ impl Executor {
                 runtime,
                 platform::memory::CompilationPermit::driver_headroom(words),
             )?;
-            let signal = self.native_pipelines.submit_required(
-                permit,
-                base,
-                job,
-                options,
-                stages.iter().map(|stage| stage.product.clone()).collect(),
-            )?;
+            let signal = self
+                .native_pipelines
+                .submit_required(permit, base, job, options)?;
             return Err(Error::NativeCompilationPending(signal));
         }
         if generic.is_none() {

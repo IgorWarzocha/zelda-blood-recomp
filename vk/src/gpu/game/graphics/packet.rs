@@ -110,7 +110,7 @@ pub struct GraphicsPipeline<'a> {
 
 pub struct PreparationShaderStage {
     pub stage: vk::ShaderStageFlags,
-    pub spirv: Vec<u32>,
+    pub spirv: super::ShaderWords,
 }
 
 /// Native graphics shader subset, not an executable pipeline. Descriptor
