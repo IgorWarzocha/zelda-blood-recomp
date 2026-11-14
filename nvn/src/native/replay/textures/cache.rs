@@ -156,6 +156,15 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
     ) -> Result<(), Error> {
+        self.trim_texture_cache_projected(runtime, 0, 0)
+    }
+
+    pub(in crate::native::replay::textures) fn trim_texture_cache_projected(
+        &mut self,
+        runtime: &Runtime,
+        logical_bytes: u64,
+        new_physical_bytes: u64,
+    ) -> Result<(), Error> {
         if !self.texture_cache.gpu_budget_initialized {
             self.texture_cache.gpu_budget_initialized = true;
             self.texture_cache.gpu_budget = self.gpu.texture_cache_budget_bytes();
@@ -170,7 +179,7 @@ impl Executor {
             self.release_texture_heap("first-live-resource-after-preparation");
         }
         self.update_texture_memory_budget()?;
-        let budget = self.gpu.texture_cache_budget_bytes();
+        let budget = self.gpu.texture_cache_budget_bytes_for(new_physical_bytes);
         if self.texture_cache.gpu_budget.abs_diff(budget) >= 64 * 1024 * 1024 {
             eprintln!(
                 "nvn: native texture residency budget adjusted previous={} current={budget} logical_bytes={} physical_bytes={}; actual device heap headroom, CPU shadow budget independent",
@@ -201,8 +210,10 @@ impl Executor {
         // Enter the native LRU only for actual device-residency pressure, with
         // a low-water mark to avoid reallocating around one allocation boundary.
         let gpu_target = budget.saturating_sub((budget / 8).min(512 * 1024 * 1024));
-        let gpu_pressure = self.texture_cache.gpu_bytes > budget;
-        while gpu_pressure && self.texture_cache.gpu_bytes > gpu_target {
+        let gpu_pressure = self.texture_cache.gpu_bytes.saturating_add(logical_bytes) > budget;
+        while gpu_pressure
+            && self.texture_cache.gpu_bytes.saturating_add(logical_bytes) > gpu_target
+        {
             let candidates = || {
                 self.texture_cache
                     .inactive
@@ -263,7 +274,7 @@ impl Executor {
                 break;
             }
             static OVERSIZE: std::sync::Once = std::sync::Once::new();
-            OVERSIZE.call_once(|| eprintln!("nvn: one active draw/dispatch exceeds native texture cache budget; current resources remain owned, not dropped"));
+            OVERSIZE.call_once(|| eprintln!("nvn: prepared command working sets exceed native texture cache budget; current and suspended resources remain owned, not dropped"));
             break;
         }
         if canonical_before.saturating_sub(self.texture_cache.canonical_bytes) >= 128 * 1024 * 1024
@@ -281,19 +292,28 @@ impl Executor {
         // before continuing expensive preparation while retired images still
         // exceed the device budget. One active operation may overshoot.
         if runtime.replay_recording
-            && self.texture_cache.gpu_bytes <= budget
-            && self.gpu.allocated_texture_bytes() > budget
+            && self.texture_cache.gpu_bytes.saturating_add(logical_bytes) <= budget
+            && self
+                .gpu
+                .allocated_texture_bytes()
+                .saturating_add(new_physical_bytes)
+                > budget
         {
             // Completion waiters observe hardware independently, but only the
             // renderer reclaims its deferred image destruction callbacks.
             // A cache-hit retry may record no Vulkan operation of its own.
             self.gpu.poll_completed().map_err(Error::Renderer)?;
-            if self.gpu.allocated_texture_bytes() > budget {
+            if self
+                .gpu
+                .allocated_texture_bytes()
+                .saturating_add(new_physical_bytes)
+                > budget
+            {
                 static YIELDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 let n = YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 if n.is_power_of_two() {
                     eprintln!(
-                        "nvn: physical image retirement yields={n} logical_bytes={} physical_bytes={} budget_bytes={budget}; submit real recording prefix before retry, pending users retained",
+                        "nvn: physical image retirement yields={n} logical_bytes={} physical_bytes={} next_logical_bytes={logical_bytes} next_physical_bytes={new_physical_bytes} budget_bytes={budget}; submit real recording prefix before retry/allocation, pending users retained",
                         self.texture_cache.gpu_bytes,
                         self.gpu.allocated_texture_bytes()
                     );

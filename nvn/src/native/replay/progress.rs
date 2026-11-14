@@ -45,6 +45,7 @@ impl Runtime {
             .replay_ns
             .saturating_add(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
         if result.is_err() {
+            executor.abort_texture_commands();
             executor.faulted = true;
         }
         self.renderer = Some(executor);
@@ -260,6 +261,7 @@ impl Executor {
                 }
                 self.native_pointer_reads
                     .finish((queue, sequence, pending.cursor));
+                self.finish_texture_command((queue, sequence, pending.cursor));
                 pending.cursor += 1;
                 if release {
                     self.release_epoch = Some(runtime.active_replay_epoch()?);

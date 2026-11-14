@@ -3,6 +3,7 @@ use super::*;
 impl Executor {
     pub(super) fn ensure_texture_allocation(
         &mut self,
+        runtime: &Runtime,
         serial: u64,
         desc: layout::TexDesc,
         geometry: layout::Layout,
@@ -30,9 +31,9 @@ impl Executor {
                     _ => return Err(Error::Unsupported("compressed block byte size".into())),
                 });
             }
-            self.gpu
-                .create_texture_samples(
-                    id,
+            let prepared = self
+                .gpu
+                .prepare_texture_samples(
                     &g::TextureSpec {
                         format: backend_format,
                         extent,
@@ -45,6 +46,16 @@ impl Executor {
                     },
                     desc.samples.max(1),
                 )
+                .map_err(Error::Renderer)?;
+            // Query exact native requirements and completed-pool reuse before
+            // spending device memory or staging this image's source bytes.
+            self.trim_texture_cache_projected(
+                runtime,
+                prepared.allocation_bytes(),
+                prepared.new_allocation_bytes(),
+            )?;
+            self.gpu
+                .create_texture_prepared(id, prepared)
                 .map_err(Error::Renderer)?;
             let allocation_bytes = self
                 .gpu

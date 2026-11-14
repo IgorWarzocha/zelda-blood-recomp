@@ -1,6 +1,7 @@
 //! Insertion-ordered alias ownership with indexed residency protection.
 use super::Executor;
 use std::collections::{HashMap, HashSet};
+mod continuation;
 
 #[derive(Default)]
 pub(super) struct OperationTextures {
@@ -8,6 +9,7 @@ pub(super) struct OperationTextures {
     members: HashSet<u64>,
     prepared_views: HashSet<u64>,
     aliases: HashMap<u64, u64>,
+    continuations: continuation::Continuations,
 }
 
 impl OperationTextures {
@@ -49,12 +51,40 @@ impl<'a> IntoIterator for &'a OperationTextures {
 }
 
 impl Executor {
+    pub(super) fn finish_texture_command(&mut self, command: (u64, u64, usize)) {
+        let released = self.operation_textures.continuations.finish(command);
+        for serial in released {
+            self.texture_cache.inactive.unpin(serial);
+        }
+    }
+
+    pub(super) fn abort_texture_commands(&mut self) {
+        let released = self.operation_textures.continuations.clear();
+        for serial in released {
+            self.texture_cache.inactive.unpin(serial);
+        }
+    }
+
+    pub(super) fn transfer_texture_residency(&mut self, owner: u64, target: u64) {
+        self.operation_textures
+            .continuations
+            .transfer(owner, target);
+        self.texture_cache.inactive.unpin(owner);
+        if self.operation_textures.continuations.contains(target) {
+            self.texture_cache.inactive.pin(target);
+        }
+    }
+
     pub(super) fn protect_texture_view(&mut self, serial: u64) {
         self.protect_texture(serial);
         self.operation_textures.prepared_views.insert(serial);
     }
 
     pub(super) fn protect_texture(&mut self, serial: u64) {
+        if let Some(command) = self.command_cursor {
+            self.operation_textures.continuations.pin(command, serial);
+            self.texture_cache.inactive.pin(serial);
+        }
         if self.operation_textures.members.insert(serial) {
             self.operation_textures.order.push(serial);
             self.texture_cache.inactive.protect(serial);
@@ -77,13 +107,11 @@ impl Executor {
     }
 
     pub(super) fn touch_texture(&mut self, serial: u64, used_at: u64) {
+        let inactive = !self.operation_textures.contains(&serial);
         let texture = self.textures.get_mut(&serial).unwrap();
         texture.used_at = used_at;
-        self.texture_cache.inactive.touch(
-            serial,
-            used_at,
-            texture.allocation_bytes,
-            !self.operation_textures.contains(&serial),
-        );
+        self.texture_cache
+            .inactive
+            .touch(serial, used_at, texture.allocation_bytes, inactive);
     }
 }

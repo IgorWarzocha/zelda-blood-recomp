@@ -1,5 +1,5 @@
 //! Scan-resistant residency: one-touch streams yield before reused images.
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 struct Entry {
     age: u64,
@@ -12,6 +12,8 @@ struct Entry {
 pub(in crate::native::replay) struct Index {
     probation: BTreeSet<(u64, u64)>,
     hot: BTreeSet<(u64, u64)>,
+    canonical: BTreeSet<(u64, u64)>,
+    residency_pins: HashSet<u64>,
     entries: HashMap<u64, Entry>,
     hot_bytes: u64,
     hot_limit: u64,
@@ -68,7 +70,23 @@ impl Index {
         if let Some(entry) = self.entries.get_mut(&serial) {
             self.probation.remove(&(entry.age, serial));
             self.hot.remove(&(entry.age, serial));
+            self.canonical.remove(&(entry.age, serial));
             entry.inactive = false;
+        }
+    }
+
+    pub(in crate::native::replay) fn pin(&mut self, serial: u64) {
+        self.residency_pins.insert(serial);
+        if let Some(entry) = self.entries.get(&serial) {
+            self.probation.remove(&(entry.age, serial));
+            self.hot.remove(&(entry.age, serial));
+        }
+    }
+
+    pub(in crate::native::replay) fn unpin(&mut self, serial: u64) {
+        if self.residency_pins.remove(&serial) && self.entries.contains_key(&serial) {
+            self.insert_order(serial);
+            self.rebalance();
         }
     }
 
@@ -118,6 +136,7 @@ impl Index {
         if let Some(mut entry) = self.entries.remove(&owner) {
             self.probation.remove(&(entry.age, owner));
             self.hot.remove(&(entry.age, owner));
+            self.canonical.remove(&(entry.age, owner));
             // The native allocation and its byte weight did not change.
             entry.inactive = inactive;
             self.entries.insert(target, entry);
@@ -151,6 +170,7 @@ impl Index {
         if let Some(entry) = self.entries.remove(&serial) {
             self.probation.remove(&(entry.age, serial));
             self.hot.remove(&(entry.age, serial));
+            self.canonical.remove(&(entry.age, serial));
             if entry.hot {
                 self.hot_bytes -= entry.bytes;
             }
@@ -164,9 +184,19 @@ impl Index {
             .map(|&(_, serial)| serial)
     }
 
+    pub(in crate::native::replay) fn canonical_oldest(&self) -> impl Iterator<Item = u64> + '_ {
+        self.canonical.iter().map(|&(_, serial)| serial)
+    }
+
     fn insert_order(&mut self, serial: u64) {
         let entry = &self.entries[&serial];
         if entry.inactive {
+            // Keeping a native image for a suspended command does not pin its
+            // published CPU duplicate. Host pressure retains its own gate.
+            self.canonical.insert((entry.age, serial));
+            if self.residency_pins.contains(&serial) {
+                return;
+            }
             let order = if entry.hot {
                 &mut self.hot
             } else {

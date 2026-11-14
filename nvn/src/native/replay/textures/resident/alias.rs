@@ -203,6 +203,7 @@ impl Executor {
         runtime.track_resident_texture(serial, dirty.then_some(*backing))?;
         runtime.track_resident_texture(owner, None)?;
         let mut texture = self.textures.remove(&owner).ok_or(Error::Object(owner))?;
+        self.transfer_texture_residency(owner, serial);
         self.texture_cache.inactive.transfer(
             owner,
             serial,

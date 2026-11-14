@@ -251,6 +251,7 @@ impl Executor {
             // Allocate before choosing CPU or native-buffer source; both paths
             // use the same image and immutable conversion plan.
             self.ensure_texture_allocation(
+                runtime,
                 serial,
                 desc,
                 geometry,

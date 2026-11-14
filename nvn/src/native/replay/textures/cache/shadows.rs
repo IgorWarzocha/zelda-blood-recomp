@@ -69,12 +69,16 @@ impl Executor {
         target: u64,
     ) -> Result<(), Error> {
         while self.texture_cache.canonical_bytes > target {
-            let candidate = self.texture_cache.inactive.oldest().find(|serial| {
-                let t = &self.textures[serial];
-                t.canonical_bytes != 0
-                    && !t.progress.pending()
-                    && t.resident.as_ref().is_none_or(|r| !r.unsnapshotted)
-            });
+            let candidate = self
+                .texture_cache
+                .inactive
+                .canonical_oldest()
+                .find(|serial| {
+                    let t = &self.textures[serial];
+                    t.canonical_bytes != 0
+                        && !t.progress.pending()
+                        && t.resident.as_ref().is_none_or(|r| !r.unsnapshotted)
+                });
             let Some(serial) = candidate else {
                 // Dirty, pending and current-operation baselines are live
                 // coherency state, not evictable copies.
