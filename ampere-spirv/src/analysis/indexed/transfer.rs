@@ -6,9 +6,7 @@ pub(super) fn step(
     words: &[Word],
     instructions: &[Inst],
     state: &mut flow::State,
-    roots: &mut Vec<IndexedGlobalRoot>,
-    unresolved: &mut u32,
-    covered: &mut Vec<u32>,
+    mut facts: Option<&mut consumer::Facts>,
 ) {
     let instruction = &instructions[index];
     let flow::State {
@@ -20,10 +18,14 @@ pub(super) fn step(
     } = state;
     let word = words[index];
     let op = word.opcode();
-    match instruction {
-        Inst::Mem { store, .. } => *unresolved |= if *store { ACCESS_WRITE } else { ACCESS_READ },
-        Inst::Atom { .. } => *unresolved |= ACCESS_READ | ACCESS_WRITE,
-        _ => {}
+    if let Some(facts) = facts.as_deref_mut() {
+        match instruction {
+            Inst::Mem { store, .. } => {
+                facts.unresolved |= if *store { ACCESS_WRITE } else { ACCESS_READ }
+            }
+            Inst::Atom { .. } => facts.unresolved |= ACCESS_READ | ACCESS_WRITE,
+            _ => {}
+        }
     }
     if super::image_use(word, index as u32 * 16).is_some() {
         let count = word.bits(72, 4).count_ones() as usize;
@@ -39,8 +41,16 @@ pub(super) fn step(
         }
         return;
     }
-    let input = arithmetic::address(word, origins, uniform, scalars);
-    consumer::record(index, word, &input, scalars, roots, unresolved, covered);
+    // Loads still need their address origins to transfer nested pointer facts.
+    // Stores/atomics need consumer addresses only in the final collection pass.
+    let input = if facts.is_some() || matches!(op, 0x381 | 0x981) {
+        arithmetic::address(word, origins, uniform, scalars)
+    } else {
+        Origins::default()
+    };
+    if let Some(facts) = facts {
+        consumer::record(index, word, &input, scalars, facts);
+    }
     if arithmetic::transfer(word, index, origins, uniform, carries, scalars) {
         if !matches!(
             op,

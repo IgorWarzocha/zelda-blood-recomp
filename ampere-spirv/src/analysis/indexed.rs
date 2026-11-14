@@ -47,8 +47,11 @@ pub(super) fn roots(
     {
         return (Vec::new(), 0, Vec::new());
     }
-    let mut roots = Vec::new();
-    let (unresolved, covered) = flow::analyze(words, instructions, &mut roots);
+    let consumer::Facts {
+        mut roots,
+        unresolved,
+        covered,
+    } = flow::analyze(words, instructions);
     roots.sort_by_key(|r| (r.instruction, r.bank, r.byte, r.stride, r.access, r.path));
     roots.dedup();
     (roots, unresolved, covered)

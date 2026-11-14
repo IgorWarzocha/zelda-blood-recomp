@@ -1,6 +1,13 @@
 //! Complete consumer addresses, distinct from candidate discovery and transfer.
 use super::*;
 
+#[derive(Default)]
+pub(super) struct Facts {
+    pub roots: Vec<IndexedGlobalRoot>,
+    pub unresolved: u32,
+    pub covered: Vec<u32>,
+}
+
 pub(in super::super) fn extent(word: Word, delta: Option<GlobalDisplacement>) -> GlobalExtent {
     let op = word.opcode();
     let offset = if op == 0xfae {
@@ -35,9 +42,7 @@ pub(super) fn record(
     word: Word,
     input: &Origins,
     scalars: &scalars::State,
-    roots: &mut Vec<IndexedGlobalRoot>,
-    unresolved: &mut u32,
-    covered: &mut Vec<u32>,
+    facts: &mut Facts,
 ) {
     let op = word.opcode();
     if !matches!(
@@ -58,9 +63,9 @@ pub(super) fn record(
             .iter()
             .any(|o| extent(word, o.delta.clone()).displacement.is_none())
     {
-        *unresolved |= access;
+        facts.unresolved |= access;
     } else {
-        covered.push(index as u32 * 16);
+        facts.covered.push(index as u32 * 16);
     }
     for low in &input.0 {
         let mut extent = extent(word, low.delta.clone());
@@ -76,7 +81,7 @@ pub(super) fn record(
                 );
             }
         }
-        roots.push(IndexedGlobalRoot {
+        facts.roots.push(IndexedGlobalRoot {
             instruction: index as u32 * 16,
             bank: low.bank,
             byte: low.byte,

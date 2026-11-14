@@ -49,13 +49,9 @@ impl State {
     }
 }
 
-pub(super) fn analyze(
-    words: &[Word],
-    instructions: &[Inst],
-    roots: &mut Vec<IndexedGlobalRoot>,
-) -> (u32, Vec<u32>) {
+pub(super) fn analyze(words: &[Word], instructions: &[Inst]) -> consumer::Facts {
     if instructions.is_empty() {
-        return (0, Vec::new());
+        return consumer::Facts::default();
     }
     let graph = graph::Graph::new(words, instructions);
     let starts = &graph.starts;
@@ -72,8 +68,7 @@ pub(super) fn analyze(
         // transient singleton counters must not poison later address phis.
         incoming = propagate(words, instructions, &graph, &bounds);
     }
-    let mut unresolved = 0;
-    let mut covered = Vec::new();
+    let mut facts = consumer::Facts::default();
     for (block, state) in incoming.into_iter().enumerate() {
         let mut state = state.unwrap();
         if let Some(bound) = &bounds[block] {
@@ -86,12 +81,10 @@ pub(super) fn analyze(
             instructions,
             &mut state,
             starts[block]..starts[block + 1],
-            roots,
-            &mut unresolved,
-            &mut covered,
+            Some(&mut facts),
         );
     }
-    (unresolved, covered)
+    facts
 }
 
 fn propagate(
@@ -133,16 +126,14 @@ fn propagate(
                 state.scalars.pin_bounds(bound);
                 state.rebind_origins(&state.scalars.value_rebindings(&before));
             }
-            // Transient iterations are not coverage evidence. Collect only
-            // after incoming facts from every predecessor have converged.
+            // Transfer all facts, but do not materialise transient consumers or
+            // their scalar extent DAGs. Only converged states supply coverage.
             run(
                 words,
                 instructions,
                 &mut state,
                 starts[block]..starts[block + 1],
-                &mut Vec::new(),
-                &mut 0,
-                &mut Vec::new(),
+                None,
             );
             let end = starts[block + 1] - 1;
             let successors = graph.successors(block, &instructions[end]);
@@ -182,9 +173,7 @@ fn run(
     instructions: &[Inst],
     state: &mut State,
     range: std::ops::Range<usize>,
-    roots: &mut Vec<IndexedGlobalRoot>,
-    unresolved: &mut u32,
-    covered: &mut Vec<u32>,
+    mut facts: Option<&mut consumer::Facts>,
 ) {
     let before = state.scalars.current_values();
     state.scalars.enter_block();
@@ -200,15 +189,7 @@ fn run(
             state.rebind_origins(&state.scalars.value_rebindings(&values));
         }
         loop {
-            transfer::step(
-                index,
-                words,
-                instructions,
-                state,
-                roots,
-                unresolved,
-                covered,
-            );
+            transfer::step(index, words, instructions, state, facts.as_deref_mut());
             let written = state
                 .scalars
                 .execute(index, words[index], &instructions[index]);
