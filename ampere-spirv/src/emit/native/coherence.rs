@@ -2,11 +2,15 @@
 use super::*;
 
 impl Gen {
-    /// Workgroup and task-payload load. GLSL450 leaves the access plain. The
-    /// Vulkan memory model makes a plain access private, so it is non-private
-    /// and visible to the workgroup.
+    /// Task payload forbids NonPrivatePointer operands. Its U32 atomic accesses
+    /// are explicitly permitted by EXT_mesh_shader and inherently non-private.
     pub(in crate::emit) fn coherent_load(&mut self, ty: u32, pointer: u32, storage: u32) -> u32 {
-        if self.vulkan_memory_model && matches!(storage, 4 | 5402) {
+        if self.vulkan_memory_model && storage == 5402 {
+            assert_eq!(ty, self.uint_ty, "task payload words must be U32");
+            let scope = self.uconst(2);
+            let semantics = self.memory_semantics(0x102);
+            self.module.with_id(227, ty, &[pointer, scope, semantics])
+        } else if self.vulkan_memory_model && storage == 4 {
             let scope = self.uconst(2);
             self.module.load_visible(ty, pointer, scope)
         } else {
@@ -14,10 +18,14 @@ impl Gen {
         }
     }
 
-    /// Workgroup and task-payload store. Available to the workgroup under the
-    /// Vulkan memory model.
+    /// Match the load's storage-class boundary, retaining payload publication
+    /// without attaching illegal pointer operands to TaskPayloadWorkgroupEXT.
     pub(in crate::emit) fn coherent_store(&mut self, pointer: u32, value: u32, storage: u32) {
-        if self.vulkan_memory_model && matches!(storage, 4 | 5402) {
+        if self.vulkan_memory_model && storage == 5402 {
+            let scope = self.uconst(2);
+            let semantics = self.memory_semantics(0x104);
+            self.module.code(228, &[pointer, scope, semantics, value]);
+        } else if self.vulkan_memory_model && storage == 4 {
             let scope = self.uconst(2);
             self.module.store_available(pointer, value, scope)
         } else {
