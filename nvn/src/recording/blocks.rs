@@ -1,6 +1,9 @@
 //! Published structural recipes; dynamic CPU operands belong to each invocation.
 use crate::record::{Body, Operand};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
 pub(super) struct Block {
     records: Arc<[Body]>,
@@ -8,6 +11,7 @@ pub(super) struct Block {
     waits: Vec<usize>,
     deferred: Vec<usize>,
     actions: Vec<super::PreparationAction>,
+    registers: Vec<OnceLock<Option<Box<super::registers::Run>>>>,
     cpu_writes: Vec<usize>,
     leases: crate::texture_lifetime::Leases,
 }
@@ -21,6 +25,7 @@ impl Block {
             waits: Vec::new(),
             deferred: Vec::new(),
             actions: Vec::new(),
+            registers: Vec::new(),
             cpu_writes: Vec::new(),
         };
         for (index, body) in block.records.iter().enumerate() {
@@ -48,6 +53,9 @@ impl Block {
             }
             super::PreparationAction::compile(body, cursor, &mut block.actions);
         }
+        block.registers = std::iter::repeat_with(OnceLock::new)
+            .take(block.replay.len())
+            .collect();
         block
     }
 }
@@ -99,6 +107,36 @@ impl Commands {
         self.segments
             .last()
             .map_or(0, |s| s.start + s.block.replay.len())
+    }
+    pub(crate) fn register_run(
+        &self,
+        cursor: usize,
+        budget: usize,
+    ) -> Option<(&super::Registers, usize, &'static str)> {
+        let index = self
+            .segments
+            .partition_point(|s| s.start <= cursor)
+            .checked_sub(1)?;
+        let segment = &self.segments[index];
+        let relative = cursor - segment.start;
+        let block = &segment.block;
+        // End-record/publish only allocates empty cells. Compile the next
+        // bounded run on its replay owner, not the guest producer's path.
+        let run = block
+            .registers
+            .get(relative)?
+            .get_or_init(|| super::registers::compile_at(&block.records, &block.replay, relative))
+            .as_deref()?;
+        if run.commands > budget
+            || self
+                .patches
+                .range(cursor..cursor + run.commands)
+                .next()
+                .is_some()
+        {
+            return None;
+        }
+        Some((&run.registers, run.commands, run.operation))
     }
     pub(crate) fn cpu_writes(&self, first: usize) -> impl Iterator<Item = &Body> {
         self.segments.iter().flat_map(move |s| {

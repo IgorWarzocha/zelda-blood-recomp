@@ -22,7 +22,6 @@ pub(super) struct Source {
     start: usize,
     pub size: usize,
     pub proof: CpuProof,
-    pub version: u64,
     pub changed: Vec<std::ops::Range<usize>>,
 }
 
@@ -32,7 +31,6 @@ impl Source {
         offset: u64,
         bytes: SourceSlice,
         proof: CpuProof,
-        version: u64,
         changed: Vec<std::ops::Range<usize>>,
     ) -> Self {
         let payload = if bytes.bytes.len() <= SOURCE_BYTES {
@@ -47,7 +45,6 @@ impl Source {
             start: bytes.offset,
             size: bytes.size,
             proof,
-            version,
             changed,
         }
     }
@@ -67,6 +64,8 @@ impl Source {
     fn clip(&self, start: u64, end: u64) -> Self {
         let lo = (start - self.offset) as usize;
         let hi = (end - self.offset) as usize;
+        // Selection narrows; the captured native/canonical witness and its
+        // mutation watermark stay original, including after repeated splits.
         let mut proof = self.proof.clone();
         proof.address += lo as u64;
         let changed = self
@@ -85,7 +84,6 @@ impl Source {
             start: self.start + lo,
             size: hi - lo,
             proof,
-            version: self.version,
             changed,
         }
     }
@@ -117,7 +115,6 @@ impl Sources {
                 snapshot.offset,
                 snapshot.bytes.clone(),
                 proof.clone(),
-                snapshot.canonical_version,
                 snapshot.cpu_changed.clone(),
             ));
         }

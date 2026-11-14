@@ -3,6 +3,7 @@ mod baseline;
 mod batch;
 mod completed;
 mod content;
+mod entry_inputs;
 mod generations;
 pub(in crate::native) use generations::GpuGeneration;
 mod inheritance;
@@ -73,6 +74,7 @@ struct ProducerAuthority {
 struct State {
     pages: BTreeMap<usize, Baseline>,
     touched: Vec<Range<usize>>,
+    entry_inputs: entry_inputs::Inputs,
     seeded_inputs: seed_store::Seeds,
     gpu_inputs: Vec<Range<usize>>,
     queued_inputs: queued::Protection,
@@ -168,6 +170,7 @@ impl Shadow {
             state: Mutex::new(State {
                 pages: BTreeMap::new(),
                 touched: Vec::new(),
+                entry_inputs: Default::default(),
                 seeded_inputs: Default::default(),
                 gpu_inputs: Vec::new(),
                 queued_inputs: Default::default(),
@@ -187,20 +190,6 @@ impl Shadow {
         });
         runtime.register_buffer_owner(super::BufferOwner::new(&shadow))?;
         Ok(shadow)
-    }
-
-    pub(super) fn touch(&self, offset: u64, size: u64) -> Result<(), Error> {
-        let range = self.range(offset, size)?;
-        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
-        if state.faulted {
-            return Err(Error::Renderer(vk::Error::Device));
-        }
-        state.touched.push(range);
-        // A descriptor-heavy draw must not create an unbounded touch list.
-        if state.touched.len() >= 64 {
-            union(&mut state.touched);
-        }
-        Ok(())
     }
 
     fn range(&self, offset: u64, size: u64) -> Result<Range<usize>, Error> {

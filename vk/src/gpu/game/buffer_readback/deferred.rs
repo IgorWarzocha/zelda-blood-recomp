@@ -1,24 +1,6 @@
-//! Per-operation immutable sources share staging pages and a prefix copy phase.
+//! Immutable copies and all private HOST publication precede their body's signal.
+use super::arena::PENDING_BYTES;
 use super::*;
-
-const PAGE_BYTES: u64 = 64 * 1024;
-const PENDING_BYTES: u64 = 4 * 1024 * 1024;
-
-struct Page {
-    storage: Arc<Storage>,
-    buffer: vk::Buffer,
-    capacity: u64,
-    used: u64,
-    copies: Vec<(vk::Buffer, vk::BufferCopy)>,
-}
-
-#[derive(Default)]
-pub(in crate::gpu::game) struct DeferredReadbacks {
-    pages: Vec<Page>,
-    bytes: u64,
-    source: vk::PipelineStageFlags2,
-    destination: vk::PipelineStageFlags2,
-}
 
 impl GameRenderer {
     /// Reserve a distinct verdict ticket without breaking the current draw scope.
@@ -63,58 +45,9 @@ impl GameRenderer {
         // This API requires an actual producer in the current recording. It
         // cannot attach a future copy to a prefix that was already submitted.
         self.recorded().ok_or(Error::Phase)?;
-        if self
-            .submissions
-            .recording
-            .as_ref()
-            .ok_or(Error::Phase)?
-            .readbacks
-            .bytes
-            + total
-            > PENDING_BYTES
-        {
-            self.flush_deferred_readbacks()?;
-        }
+        let staging = self.reserve_readback(total)?;
         self.note_buffer_ranges(requests.iter().map(|r| (r.buffer, r.offset, r.size)))?;
         let recorded = self.recorded().ok_or(Error::Phase)?;
-        let fits = self
-            .submissions
-            .recording
-            .as_ref()
-            .ok_or(Error::Phase)?
-            .readbacks
-            .pages
-            .last()
-            .is_some_and(|p| {
-                let aligned = (p.used + 3) & !3;
-                p.capacity
-                    .checked_sub(aligned)
-                    .is_some_and(|available| total <= available)
-            });
-        if !fits {
-            let buffer = self.pooled_buffer(Kind::Readback, total.max(PAGE_BYTES))?;
-            let handle = buffer.buffer;
-            let capacity = buffer.size;
-            let storage = Arc::new(Storage {
-                buffer: Mutex::new(Some(buffer)),
-                lifetime: self.lifetime.clone(),
-            });
-            let retained = storage.clone();
-            self.defer_release(move |_| drop(retained));
-            self.submissions
-                .recording
-                .as_mut()
-                .ok_or(Error::Phase)?
-                .readbacks
-                .pages
-                .push(Page {
-                    storage,
-                    buffer: handle,
-                    capacity,
-                    used: 0,
-                    copies: Vec::new(),
-                });
-        }
         // Declare the logical copy at the producer boundary but defer its
         // physical commands. Immutability forbids intervening source writers.
         // Save the real producer stages now: destroying a transient ID can
@@ -142,18 +75,16 @@ impl GameRenderer {
             pending.source |= barrier.src_stage_mask;
             pending.destination |= barrier.dst_stage_mask;
         }
-        let page = pending.pages.last_mut().ok_or(Error::Phase)?;
-        let offset = (page.used + 3) & !3;
+        let page = pending.pages.get_mut(staging.page).ok_or(Error::Phase)?;
         let mut ranges = Vec::with_capacity(copies.len());
         for (source, mut region) in copies {
-            region.dst_offset += offset;
+            region.dst_offset += staging.offset;
             ranges.push((region.dst_offset, region.size));
             page.copies.push((source, region));
         }
-        page.used = offset + total;
-        pending.bytes += total;
+        pending.immutable_bytes += total;
         Ok(RecordedBufferReadback {
-            storage: page.storage.clone(),
+            storage: staging.storage,
             recorded,
             ranges,
             evidence: None,
@@ -168,6 +99,9 @@ impl GameRenderer {
             return Ok(());
         }
         let command = batch.command;
+        // The arena is detached here, including pages holding immediate
+        // snapshots. Later tickets never append GPU writes to these pages.
+        // Sealing always visits this suffix before ending/signalling its body.
         let pending = std::mem::take(&mut batch.readbacks);
         self.end_rendering_scope();
         let device = &self.logical.device;
@@ -209,6 +143,9 @@ impl GameRenderer {
             );
         }
         self.record_operation()?;
+        if copies == 0 {
+            return Ok(());
+        }
         use std::sync::atomic::{AtomicU64, Ordering};
         static BATCHES: AtomicU64 = AtomicU64::new(0);
         let batch = BATCHES.fetch_add(1, Ordering::Relaxed) + 1;
@@ -216,7 +153,7 @@ impl GameRenderer {
             eprintln!(
                 "vk.immutable_readback batches={batch} last_copies={copies} last_pages={} last_bytes={}",
                 pending.pages.len(),
-                pending.bytes
+                pending.immutable_bytes
             );
         }
         Ok(())

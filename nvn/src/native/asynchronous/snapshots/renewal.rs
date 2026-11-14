@@ -5,7 +5,50 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Clone)]
 pub(in crate::native::asynchronous) struct CpuProof {
     pub(super) address: u64,
-    pub(super) stamp: ::memory::CpuWriteStamp,
+    pub(super) stamp: ::memory::CpuSourceStamp,
+    // Actual visibility mutation clock at the checked handoff, not the
+    // producer's ticket. Every later canonical publication gets a larger epoch.
+    pub(super) canonical_epoch: u64,
+}
+
+impl CpuProof {
+    fn status(
+        &self,
+        memory: &mut ::memory::AddressSpace,
+        size: u64,
+        observation: &mut ::memory::CpuWriteObservation,
+    ) -> Result<::memory::CpuSourceStatus, ::memory::Error> {
+        memory.cpu_source_status_observed(
+            &self.stamp,
+            ::memory::GuestAddr::new(self.address),
+            size,
+            observation,
+        )
+    }
+
+    pub(super) fn unchanged(
+        &self,
+        memory: &mut ::memory::AddressSpace,
+        size: u64,
+        observation: &mut ::memory::CpuWriteObservation,
+    ) -> Result<bool, ::memory::Error> {
+        // Cached slices retain the ORIGINAL stamp. Other native pages and
+        // canonical bytes outside this interval cannot reject it; a native
+        // store on any selected page still does, including same-value/ABA.
+        Ok(self.status(memory, size, observation)? == ::memory::CpuSourceStatus::Unchanged)
+    }
+
+    pub(super) fn canonical_unchanged(
+        &self,
+        memory: &mut ::memory::AddressSpace,
+        size: u64,
+        observation: &mut ::memory::CpuWriteObservation,
+    ) -> Result<bool, ::memory::Error> {
+        Ok(matches!(
+            self.status(memory, size, observation)?,
+            ::memory::CpuSourceStatus::Unchanged | ::memory::CpuSourceStatus::NativeWrite
+        ))
+    }
 }
 
 impl Runtime {
@@ -61,8 +104,8 @@ impl Runtime {
                         if span.cpu_address == Some(proof.address)
                             && *version == r.canonical_version =>
                     {
-                        memory
-                            .cpu_write_unchanged_observed(&proof.stamp, &mut observation)
+                        proof
+                            .unchanged(&mut memory, span.size, &mut observation)
                             .map_err(|e| {
                                 Error::Unsupported(format!(
                                     "acquired CPU source observation: {e:?}"

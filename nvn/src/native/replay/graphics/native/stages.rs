@@ -69,20 +69,20 @@ impl Executor {
                 .collect();
             specifications.push(spec);
         }
-        // A cold later stage used to discard earlier stages' prepared roots
-        // and repeat their image uploads at the same unchanged command cursor.
-        // Only immutable compiler products are reused here. Live handle plans,
-        // queued sources, ownership and fault roots are rebuilt below as usual.
-        for (bound, spec) in sources.iter().zip(&specifications) {
-            self.native_shader_product(runtime, &bound.source, spec.clone())?;
+        // Admit every compiler product before any stage uploads live resources.
+        // Carry the actual result into preparation instead of repeating source
+        // persistence, capability specialization and the same product lookup.
+        let mut products = Vec::with_capacity(sources.len());
+        for (bound, spec) in sources.iter().zip(specifications) {
+            products.push(self.native_shader_product(runtime, &bound.source, spec)?);
         }
         let mut stages = Vec::with_capacity(sources.len());
-        for (bound, spec) in sources.iter().zip(specifications) {
+        for (bound, product) in sources.iter().zip(products) {
             stages.push(self.prepare_native_shader(
                 runtime,
                 bound.serial,
                 &bound.source,
-                spec,
+                native_shader::ProductInput::Preflight(product),
                 None,
                 transients,
             )?);

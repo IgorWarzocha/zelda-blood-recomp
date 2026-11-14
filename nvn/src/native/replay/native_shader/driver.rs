@@ -2,26 +2,6 @@
 use super::*;
 
 impl Executor {
-    pub(super) fn native_driver_for_dispatch(
-        &self,
-        info: n::ProgramInfo,
-        groups: Option<[u32; 3]>,
-    ) -> Result<Vec<u8>, Error> {
-        let mut data = self.native_driver(info)?;
-        if let Some(groups) = groups {
-            if info.stage != n::Stage::Compute {
-                return Err(Error::Argument);
-            }
-            // Direct launch geometry is immutable CPU input to this arena.
-            // Indirect dispatches retain their ordered GPU argument copy.
-            for (index, group) in groups.into_iter().enumerate() {
-                let at = 4 + index * 4;
-                data[at..at + 4].copy_from_slice(&group.to_le_bytes());
-            }
-        }
-        Ok(data)
-    }
-
     pub(super) fn native_driver(&self, info: n::ProgramInfo) -> Result<Vec<u8>, Error> {
         // Fixed native graphics C0 offsets are read directly by original SASS
         // (fragment SSBO roots at 0x510, UBO roots at 0x210). Only compute uses

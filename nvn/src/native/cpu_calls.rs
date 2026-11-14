@@ -1,5 +1,5 @@
-//! CPU value operations and register-only command emission share their owning
-//! implementation with Runtime without borrowing renderer/frontend admission.
+//! CPU values and admitted command operands share their owning implementation
+//! with Runtime without borrowing renderer/frontend admission.
 use super::{Error, memory::CpuMemory};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -77,9 +77,9 @@ impl CpuApi {
         invoke_cpu(&self.memory, name, cpu)
     }
 
-    /// Decode only register operands, then emit under the same lock used by
-    /// begin/end/finalize and ordinary pointer-bearing recording. No guest
-    /// memory, renderer, capture gate or callback is entered with this lock.
+    /// Register operands and bounded CPU captures share the command-buffer
+    /// owner used by lifecycle operations. Pointer captures require the caller's
+    /// complete `cpu_operand_ranges` admission before taking that owner.
     pub(super) fn record(&self, name: &str, cpu: &cpu::Cpu) -> Result<bool, Error> {
         if !name.starts_with("nvnCommandBuffer") {
             return Ok(false);
@@ -89,19 +89,27 @@ impl CpuApi {
             Some(decoded) => decoded,
             None => match super::record_float::decode(name, cpu)? {
                 Some(body) => Decoded::Body(body),
-                None => return Ok(false),
+                None => {
+                    return super::record_memory::record(
+                        &self.commands,
+                        &CpuMemory(&self.memory),
+                        name,
+                        &cpu.x,
+                    );
+                }
             },
         };
         // Zero-instance draws have always been ignored before object validation.
         let Decoded::Body(body) = decoded else {
             return Ok(true);
         };
-        let mut command = self.commands.get_mut(&cpu.x[0])?;
-        if !command.is_recording() {
-            return Err(Error::Recording(crate::RecordError::NotRecording));
-        }
-        command.emit(body);
-        Ok(true)
+        self.commands.with(cpu.x[0], |command| {
+            if !command.is_recording() {
+                return Err(Error::Recording(crate::RecordError::NotRecording));
+            }
+            command.emit(body);
+            Ok(true)
+        })
     }
 }
 
@@ -132,9 +140,18 @@ fn clock_poisoned() -> Error {
     Error::Unsupported("NVN guest counter clock lock poisoned".into())
 }
 
-/// Direct CPU-value operands, shared by host admission and the lock-free
-/// dispatch class. These are ABI spans, not pointer guesses from registers.
+/// Direct CPU operands shared by host admission and dispatch outside frontend
+/// State. These are validated ABI spans, not pointer guesses from registers.
 pub fn cpu_operand_ranges(name: &str, cpu: &cpu::Cpu) -> Vec<(u64, u64)> {
+    if let Ok(Some(plan)) = super::record_operands::prepare(name, &cpu.x) {
+        // Invalid scalar plans stay on the decoder's original rejection path.
+        // Zero reads and address overflow are checked by the actual memory
+        // operation, never widened into a different visibility dependency.
+        return plan
+            .source
+            .filter(|&(address, size)| size != 0 && address.checked_add(size as u64).is_some())
+            .map_or_else(Vec::new, |(address, size)| vec![(address, size as u64)]);
+    }
     if let Some((offset, size)) = super::virtual_pool::cpu_operand(name) {
         // Overflow is rejected by the shared implementation before any access.
         return cpu.x[0]

@@ -3,11 +3,12 @@ use super::{Body, Error, Executor};
 use std::time::{Duration, Instant};
 
 const RECORDING_SLICE: Duration = Duration::from_millis(2);
+pub(super) const COMMAND_LIMIT: usize = 2048;
 
 impl Executor {
     pub(super) fn recording_slice_reached(&mut self, commands: usize) -> bool {
         self.workload.observe_submission(self.gpu.submitted());
-        commands >= 2048
+        commands >= COMMAND_LIMIT
             || self.pending_readback_bytes() >= 32 * 1024 * 1024
             || self.workload.reached(self.gpu.recorded())
     }

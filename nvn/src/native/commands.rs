@@ -31,8 +31,6 @@ impl Runtime {
         if self.cpu_api.record(name, cpu)?
             || self.record_hints(name, cpu)?
             || self.record_arrays(name, &x)?
-            || self.record_multi(name, &x)?
-            || self.record_stream(name, &x)?
             || self.record_command(name, &x)?
         {
             return Ok(Outcome::Done);
@@ -50,14 +48,14 @@ impl Runtime {
                 .chunks_exact(8)
                 .map(|b| crate::CommandHandle::new(u64::from_le_bytes(b.try_into().unwrap())))
                 .collect();
-            let mut command = self.commands.get_mut(&address)?;
-            let recorded = if name == "nvnCommandBufferCallCommands" {
-                command.call_commands(&self.recordings, &handles)
-            } else {
-                command.copy_commands(&self.recordings, &handles)
-            };
-            recorded.map_err(Error::Recording)?;
-            drop(command);
+            self.commands.with(address, |command| {
+                let recorded = if name == "nvnCommandBufferCallCommands" {
+                    command.call_commands(&self.recordings, &handles)
+                } else {
+                    command.copy_commands(&self.recordings, &handles)
+                };
+                recorded.map_err(Error::Recording)
+            })?;
             self.retire_texture_candidates()?;
             return Ok(Outcome::Done);
         }
@@ -79,74 +77,100 @@ impl Runtime {
                 &x[1].to_le_bytes(),
             )?;
         }
-        let mut command = self.commands.get_mut(&address)?;
-        let mut result = None;
-        match name {
-            "nvnCommandBufferFinalize" => command.finalize(),
-            "nvnCommandBufferSetMemoryCallback" => {
-                command.set_memory_callback((x[1] != 0).then(|| GuestAddr::new(x[1])))
-            }
-            "nvnCommandBufferSetMemoryCallbackData" => {
-                command.set_memory_callback_data((x[1] != 0).then(|| GuestAddr::new(x[1])))
-            }
-            "nvnCommandBufferGetMemoryCallback" => {
-                result = Some(command.memory_callback().map_or(0, GuestAddr::value))
-            }
-            "nvnCommandBufferGetMemoryCallbackData" => {
-                result = Some(command.memory_callback_data().map_or(0, GuestAddr::value))
-            }
-            "nvnCommandBufferSetCommandMemoryCallbackEnabled" => {
-                command.set_command_memory_callback_enabled(x[1] & 0xff != 0)
-            }
-            "nvnCommandBufferSetControlMemoryCallbackEnabled" => {
-                command.set_control_memory_callback_enabled(x[1] & 0xff != 0)
-            }
-            "nvnCommandBufferAddCommandMemory" => command.add_command_memory(pool, x[2], x[3]),
-            "nvnCommandBufferAddControlMemory" => {
-                command.add_control_memory(&self.recordings, GuestAddr::new(x[1]), x[2])
-            }
-            "nvnCommandBufferGetCommandMemorySize" => result = Some(command.command_memory_size()),
-            "nvnCommandBufferGetCommandMemoryUsed" => result = Some(command.command_memory_used()),
-            "nvnCommandBufferGetCommandMemoryFree" => result = Some(command.command_memory_free()),
-            "nvnCommandBufferGetControlMemorySize" => result = Some(command.control_memory_size()),
-            "nvnCommandBufferGetControlMemoryUsed" => result = Some(command.control_memory_used()),
-            "nvnCommandBufferGetControlMemoryFree" => result = Some(command.control_memory_free()),
-            "nvnCommandBufferIsRecording" => result = Some(u64::from(command.is_recording())),
-            "nvnCommandBufferBeginRecording" => {
-                let mut request = None;
-                command.begin_recording(|_, needed| request = Some(needed));
-                if let Some(request) = request {
-                    return Ok(callback(
-                        &command,
-                        address,
-                        request.kind,
-                        request.min_size,
-                        Resume::Done,
-                    ));
+        let finish = self.commands.with(address, |command| {
+            let mut result = None;
+            match name {
+                "nvnCommandBufferFinalize" => command.finalize(),
+                "nvnCommandBufferSetMemoryCallback" => {
+                    command.set_memory_callback((x[1] != 0).then(|| GuestAddr::new(x[1])))
                 }
-            }
-            "nvnCommandBufferEndRecording" => {
-                if let Some(request) = command.missing_control_memory() {
-                    return Ok(callback(
-                        &command,
-                        address,
-                        request.kind,
-                        request.min_size,
-                        Resume::EndRecording(address),
-                    ));
+                "nvnCommandBufferSetMemoryCallbackData" => {
+                    command.set_memory_callback_data((x[1] != 0).then(|| GuestAddr::new(x[1])))
                 }
-                drop(command);
-                return self.resume(Resume::EndRecording(address), cpu);
+                "nvnCommandBufferGetMemoryCallback" => {
+                    result = Some(command.memory_callback().map_or(0, GuestAddr::value))
+                }
+                "nvnCommandBufferGetMemoryCallbackData" => {
+                    result = Some(command.memory_callback_data().map_or(0, GuestAddr::value))
+                }
+                "nvnCommandBufferSetCommandMemoryCallbackEnabled" => {
+                    command.set_command_memory_callback_enabled(x[1] & 0xff != 0)
+                }
+                "nvnCommandBufferSetControlMemoryCallbackEnabled" => {
+                    command.set_control_memory_callback_enabled(x[1] & 0xff != 0)
+                }
+                "nvnCommandBufferAddCommandMemory" => command.add_command_memory(pool, x[2], x[3]),
+                "nvnCommandBufferAddControlMemory" => {
+                    command.add_control_memory(&self.recordings, GuestAddr::new(x[1]), x[2])
+                }
+                "nvnCommandBufferGetCommandMemorySize" => {
+                    result = Some(command.command_memory_size())
+                }
+                "nvnCommandBufferGetCommandMemoryUsed" => {
+                    result = Some(command.command_memory_used())
+                }
+                "nvnCommandBufferGetCommandMemoryFree" => {
+                    result = Some(command.command_memory_free())
+                }
+                "nvnCommandBufferGetControlMemorySize" => {
+                    result = Some(command.control_memory_size())
+                }
+                "nvnCommandBufferGetControlMemoryUsed" => {
+                    result = Some(command.control_memory_used())
+                }
+                "nvnCommandBufferGetControlMemoryFree" => {
+                    result = Some(command.control_memory_free())
+                }
+                "nvnCommandBufferIsRecording" => result = Some(u64::from(command.is_recording())),
+                "nvnCommandBufferBeginRecording" => {
+                    let mut request = None;
+                    command.begin_recording(|_, needed| request = Some(needed));
+                    if let Some(request) = request {
+                        return Ok(Finish::Callback(callback(
+                            command,
+                            address,
+                            request.kind,
+                            request.min_size,
+                            Resume::Done,
+                        )));
+                    }
+                }
+                "nvnCommandBufferEndRecording" => {
+                    if let Some(request) = command.missing_control_memory() {
+                        return Ok(Finish::Callback(callback(
+                            command,
+                            address,
+                            request.kind,
+                            request.min_size,
+                            Resume::EndRecording(address),
+                        )));
+                    }
+                    return Ok(Finish::EndRecording);
+                }
+                _ => return Err(Error::Unsupported(name.into())),
             }
-            _ => return Err(Error::Unsupported(name.into())),
+            Ok(Finish::Value(result))
+        })?;
+        // A memory callback can add capacity to this same buffer. Resume and
+        // retirement may borrow frontend/memory owners, so neither lock escapes.
+        match finish {
+            Finish::Callback(outcome) => Ok(outcome),
+            Finish::EndRecording => self.resume(Resume::EndRecording(address), cpu),
+            Finish::Value(result) => {
+                self.retire_texture_candidates()?;
+                if let Some(result) = result {
+                    cpu.x[0] = result;
+                }
+                Ok(Outcome::Done)
+            }
         }
-        drop(command);
-        self.retire_texture_candidates()?;
-        if let Some(result) = result {
-            cpu.x[0] = result;
-        }
-        Ok(Outcome::Done)
     }
+}
+
+enum Finish {
+    Value(Option<u64>),
+    Callback(Outcome),
+    EndRecording,
 }
 
 fn callback(

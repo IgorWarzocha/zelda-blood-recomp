@@ -75,15 +75,18 @@ impl CpuMemoryCopy {
                 .space
                 .lock()
                 .map_err(|_| failure(self.dst, self.size as u64))?;
+            // Host epochs precede any permission release. The history owner
+            // preserves full batches and admits only newly saved, unguarded
+            // destination pages; ordinary copies add no permission ioctl.
+            memory.host.mark_cpu_dirty(self.dst.get(), self.size as u64);
             memory
                 .host
-                .preserve_cpu_generations(self.dst.get(), self.size as u64)
+                .prepare_cpu_copy_write(self.dst.get(), self.size as u64)
                 .map_err(|failure| Error::Host {
-                    what: "CPU copy generation preservation",
+                    what: "CPU copy write admission",
                     addr: failure.addr,
                     size: failure.size,
                 })?;
-            memory.host.mark_cpu_dirty(self.dst.get(), self.size as u64);
         }
         self.started = true;
         // SAFETY: pins retain both mappings and their permissions through this

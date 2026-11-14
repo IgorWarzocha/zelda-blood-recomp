@@ -12,12 +12,13 @@ impl Runtime {
                 if mode > 4 {
                     return Err(Error::Unsupported(format!("NVN recording mode {mode}")));
                 }
-                let mut command = self.commands.get_mut(&x[0])?;
-                if command.magic() != crate::record::COMMAND_BUFFER_MAGIC {
-                    return Err(Error::Object(x[0]));
-                }
-                command.set_recording_mode(mode);
-                Ok(true)
+                self.commands.with(x[0], |command| {
+                    if command.magic() != crate::record::COMMAND_BUFFER_MAGIC {
+                        return Err(Error::Object(x[0]));
+                    }
+                    command.set_recording_mode(mode);
+                    Ok(true)
+                })
             }
             "nvnCommandBufferBeginDeviceCommands"
             | "nvnCommandBufferEndDeviceCommands"

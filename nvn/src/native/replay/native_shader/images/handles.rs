@@ -1,11 +1,40 @@
 //! Resolve handles from immutable source/queue values, never later CPU arenas.
 use super::*;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum Word {
     Known(u32),
     Unavailable,
     Opaque,
+}
+
+// Source-only operand sharing is retained with the existing compiler product.
+// Every invocation still resolves each unique operand from current queued input.
+pub(in crate::native::replay::native_shader) struct Recipe {
+    operands: Vec<(n::ImageHandle, u32)>,
+    slots: Vec<usize>,
+}
+
+impl Recipe {
+    pub(in crate::native::replay::native_shader) fn new(analysis: &n::Analysis) -> Self {
+        let mut operands = Vec::new();
+        let mut slots = Vec::with_capacity(analysis.images.len());
+        let mut indices = HashMap::new();
+        for usage in &analysis.images {
+            let key = match usage.handle {
+                n::ImageHandle::Constant { bank, byte } => (0, bank, byte),
+                n::ImageHandle::Register { index, uniform } => (1, index, u32::from(uniform)),
+            };
+            let slot = *indices.entry(key).or_insert_with(|| {
+                let slot = operands.len();
+                operands.push((usage.handle, usage.instruction));
+                slot
+            });
+            slots.push(slot);
+        }
+        Self { operands, slots }
+    }
 }
 
 fn immediate(info: n::ProgramInfo, bank: u8, byte: u32) -> bool {
@@ -22,8 +51,9 @@ impl Executor {
         source: &n::Source,
         analysis: &n::Analysis,
     ) -> Result<Vec<Option<u32>>, Error> {
+        let mut banks = Banks::new(analysis.program);
         Ok(self
-            .native_image_handle_words(runtime, source, analysis)?
+            .native_image_handle_words(runtime, source, analysis, &mut banks)?
             .into_iter()
             .map(|word| match word {
                 Word::Known(handle) => Some(handle),
@@ -37,28 +67,30 @@ impl Executor {
         runtime: &Runtime,
         source: &n::Source,
         analysis: &n::Analysis,
+        banks: &mut Banks,
     ) -> Result<Vec<Word>, Error> {
-        let mut resolved: Vec<(n::ImageHandle, Word)> = Vec::new();
-        let mut words = Vec::with_capacity(analysis.images.len());
-        for usage in &analysis.images {
-            let word = if let Some((_, word)) =
-                resolved.iter().find(|(handle, _)| *handle == usage.handle)
-            {
-                *word
-            } else {
-                let word = self.native_image_handle_word(
+        let cold;
+        let recipe = if let Some(plan) = self.native_products.source_plan(&source.identity()) {
+            &plan.image_handles
+        } else {
+            cold = Recipe::new(analysis);
+            &cold
+        };
+        let resolved = recipe
+            .operands
+            .iter()
+            .map(|&(handle, instruction)| {
+                self.native_image_handle_word(
                     runtime,
                     source,
                     analysis.program,
-                    usage.handle,
-                    usage.instruction,
-                )?;
-                resolved.push((usage.handle, word));
-                word
-            };
-            words.push(word);
-        }
-        Ok(words)
+                    handle,
+                    instruction,
+                    banks,
+                )
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok(recipe.slots.iter().map(|&slot| resolved[slot]).collect())
     }
 
     pub(super) fn native_image_handle_word(
@@ -68,14 +100,16 @@ impl Executor {
         info: n::ProgramInfo,
         handle: n::ImageHandle,
         instruction: u32,
+        banks: &mut Banks,
     ) -> Result<Word, Error> {
         let n::ImageHandle::Constant { bank, byte } = handle else {
             return Ok(Word::Opaque);
         };
         if immediate(info, bank, byte) {
-            return self
-                .native_constant_word(source, info, bank, byte)
-                .map(Word::Known);
+            return banks
+                .word(self, source, bank, byte)?
+                .map(Word::Known)
+                .ok_or(Error::Argument);
         }
         if !(3..=17).contains(&bank) {
             return Ok(Word::Opaque);
@@ -111,45 +145,5 @@ impl Executor {
             Err(error) if unavailable_memory(&error) => Ok(Word::Unavailable),
             Err(error) => Err(error),
         }
-    }
-
-    fn native_constant_word(
-        &self,
-        source: &n::Source,
-        info: n::ProgramInfo,
-        bank: u8,
-        byte: u32,
-    ) -> Result<u32, Error> {
-        let stage = info.stage.nvn_index();
-        let at = byte as usize;
-        if bank == 1 {
-            let offset = info.constants_offset as usize;
-            let end = offset
-                .checked_add(info.constants_bytes as usize)
-                .ok_or(Error::Argument)?;
-            let at = offset.checked_add(at).ok_or(Error::Argument)?;
-            let data = source
-                .code()
-                .get(..end)
-                .and_then(|data| data.get(at..at + 4))
-                .ok_or(Error::Argument)?;
-            return Ok(u32::from_le_bytes(data.try_into().unwrap()));
-        }
-        let data = match bank {
-            0 => self.native_driver(info)?,
-            2 if info.stage != n::Stage::Compute => self.native_texture_bank(stage),
-            17 if stage != 2 => bytes(self.roots[stage][0]),
-            _ => {
-                return Err(Error::Unsupported(format!(
-                    "native image handle bank {bank}"
-                )));
-            }
-        };
-        Ok(u32::from_le_bytes(
-            data.get(at..at + 4)
-                .ok_or(Error::Argument)?
-                .try_into()
-                .unwrap(),
-        ))
     }
 }

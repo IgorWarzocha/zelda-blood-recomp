@@ -18,7 +18,6 @@ impl Runtime {
             }
             _ => match self
                 .record_counter(name, x)?
-                .or(self.record_state(name, x)?)
                 .or(self.record_transfer(name, x)?)
                 .or(self.record_texture(name, x)?)
                 .or(self.event_record(name, x)?)
@@ -27,12 +26,13 @@ impl Runtime {
                 None => return Ok(false),
             },
         };
-        let mut command = self.commands.get_mut(&x[0])?;
-        if !command.is_recording() {
-            return Err(Error::Recording(crate::RecordError::NotRecording));
-        }
-        command.emit(body);
-        Ok(true)
+        self.commands.with(x[0], |command| {
+            if !command.is_recording() {
+                return Err(Error::Recording(crate::RecordError::NotRecording));
+            }
+            command.emit(body);
+            Ok(true)
+        })
     }
 
     pub(super) fn submit(&mut self, cpu: &cpu::Cpu) -> Result<Outcome, Error> {

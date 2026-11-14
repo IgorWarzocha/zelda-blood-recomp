@@ -26,6 +26,7 @@ mod progress;
 mod provenance;
 mod queue_state;
 mod readonly_storage;
+mod registers;
 mod retire;
 mod scene;
 mod staging;

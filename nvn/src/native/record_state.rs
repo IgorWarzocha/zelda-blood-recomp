@@ -1,114 +1,97 @@
-use super::{Error, Runtime};
+//! State records decoded from the exact input admitted by record_operands.
 use crate::record::*;
 
-impl Runtime {
-    pub(super) fn record_state(&self, name: &str, x: &[u64; 32]) -> Result<Option<Body>, Error> {
-        let count = |raw: u64| {
-            usize::try_from(raw as i32)
-                .ok()
-                .filter(|&n| n <= 16)
-                .ok_or(Error::Argument)
-        };
-        let body = match name {
-            "nvnCommandBufferBindBlendState"
-            | "nvnCommandBufferBindColorState"
-            | "nvnCommandBufferBindChannelMaskState"
-            | "nvnCommandBufferBindMultisampleState"
-            | "nvnCommandBufferBindPolygonState"
-            | "nvnCommandBufferBindDepthStencilState" => {
-                let (kind, size) = match name {
-                    "nvnCommandBufferBindBlendState" => (BindStateKind::Blend, 8),
-                    "nvnCommandBufferBindColorState" => (BindStateKind::Color, 4),
-                    "nvnCommandBufferBindChannelMaskState" => (BindStateKind::ChannelMask, 4),
-                    "nvnCommandBufferBindMultisampleState" => (BindStateKind::Multisample, 10),
-                    "nvnCommandBufferBindPolygonState" => (BindStateKind::Polygon, 4),
-                    _ => (BindStateKind::DepthStencil, 8),
+pub(super) fn decode(name: &str, x: &[u64; 32], bytes: &[u8]) -> Body {
+    match name {
+        "nvnCommandBufferBindBlendState"
+        | "nvnCommandBufferBindColorState"
+        | "nvnCommandBufferBindChannelMaskState"
+        | "nvnCommandBufferBindMultisampleState"
+        | "nvnCommandBufferBindPolygonState"
+        | "nvnCommandBufferBindDepthStencilState" => {
+            let (kind, size) = match name {
+                "nvnCommandBufferBindBlendState" => (BindStateKind::Blend, 8),
+                "nvnCommandBufferBindColorState" => (BindStateKind::Color, 4),
+                "nvnCommandBufferBindChannelMaskState" => (BindStateKind::ChannelMask, 4),
+                "nvnCommandBufferBindMultisampleState" => (BindStateKind::Multisample, 10),
+                "nvnCommandBufferBindPolygonState" => (BindStateKind::Polygon, 4),
+                _ => (BindStateKind::DepthStencil, 8),
+            };
+            let mut state = [0; 0x18];
+            state[..size].copy_from_slice(bytes);
+            Body::BindState(BindState { kind, bytes: state })
+        }
+        "nvnCommandBufferBindVertexAttribState" => {
+            let count = bytes.len() / 4;
+            let mut state = [0; 16];
+            for (word, bytes) in state.iter_mut().zip(bytes.chunks_exact(4)) {
+                *word = u32::from_le_bytes(bytes.try_into().unwrap());
+            }
+            Body::BindVattr(BindVertexAttrib {
+                first: 0,
+                count: count as i32,
+                state,
+            })
+        }
+        "nvnCommandBufferBindVertexStreamState" => {
+            let count = bytes.len() / 8;
+            let mut streams = [VertexStream {
+                stride: 0,
+                divisor: 0,
+            }; 16];
+            for (stream, bytes) in streams.iter_mut().zip(bytes.chunks_exact(8)) {
+                stream.stride = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+                stream.divisor = u32::from_le_bytes(bytes[4..].try_into().unwrap());
+            }
+            Body::BindVstream(BindVertexStream {
+                first: 0,
+                count: count as i32,
+                streams,
+            })
+        }
+        "nvnCommandBufferBindVertexBuffer" | "nvnCommandBufferBindVertexBuffers" => {
+            let first = x[1] as i32;
+            let multiple = name.ends_with("Buffers");
+            let n = if multiple { x[2] as i32 } else { 1 };
+            let mut ranges = [BufferRange {
+                address: GuestAddr::new(0),
+                size: 0,
+            }; 16];
+            if multiple {
+                for (range, bytes) in ranges.iter_mut().zip(bytes.chunks_exact(16)) {
+                    range.address = GuestAddr::new(super::memory::u64_at(bytes, 0));
+                    range.size = super::memory::u64_at(bytes, 8);
+                }
+            } else {
+                ranges[0] = BufferRange {
+                    address: GuestAddr::new(x[2]),
+                    size: x[3],
                 };
-                let mut bytes = [0; 0x18];
-                bytes[..size].copy_from_slice(&self.read(x[1], size)?);
-                Body::BindState(BindState { kind, bytes })
             }
-            "nvnCommandBufferBindVertexAttribState" => {
-                let count = count(x[1])?;
-                let bytes = self.read(x[2], count * 4)?;
-                let mut state = [0; 16];
-                for (word, bytes) in state.iter_mut().zip(bytes.chunks_exact(4)) {
-                    *word = u32::from_le_bytes(bytes.try_into().unwrap());
-                }
-                Body::BindVattr(BindVertexAttrib {
-                    first: 0,
-                    count: count as i32,
-                    state,
-                })
+            Body::BindVbuf(BindVertexBuffer {
+                first,
+                count: n,
+                ranges,
+            })
+        }
+        "nvnCommandBufferClearColor" => {
+            let mut rgba = [0.; 4];
+            for (value, bytes) in rgba.iter_mut().zip(bytes.chunks_exact(4)) {
+                *value = f32::from_le_bytes(bytes.try_into().unwrap());
             }
-            "nvnCommandBufferBindVertexStreamState" => {
-                let count = count(x[1])?;
-                let bytes = self.read(x[2], count * 8)?;
-                let mut streams = [VertexStream {
-                    stride: 0,
-                    divisor: 0,
-                }; 16];
-                for (stream, bytes) in streams.iter_mut().zip(bytes.chunks_exact(8)) {
-                    stream.stride = u32::from_le_bytes(bytes[..4].try_into().unwrap());
-                    stream.divisor = u32::from_le_bytes(bytes[4..].try_into().unwrap());
-                }
-                Body::BindVstream(BindVertexStream {
-                    first: 0,
-                    count: count as i32,
-                    streams,
-                })
+            Body::ClearColor(ClearColor {
+                index: x[1] as i32,
+                mask: x[3] as i32,
+                rgba,
+            })
+        }
+        "nvnCommandBufferSetBlendColor" => {
+            let mut rgba = [0.; 4];
+            for (value, bytes) in rgba.iter_mut().zip(bytes.chunks_exact(4)) {
+                *value = f32::from_le_bytes(bytes.try_into().unwrap());
             }
-            "nvnCommandBufferBindVertexBuffer" | "nvnCommandBufferBindVertexBuffers" => {
-                let first = count(x[1])?;
-                let multiple = name.ends_with("Buffers");
-                let n = if multiple { count(x[2])? } else { 1 };
-                if first + n > 16 {
-                    return Err(Error::Argument);
-                }
-                let mut ranges = [BufferRange {
-                    address: GuestAddr::new(0),
-                    size: 0,
-                }; 16];
-                if multiple {
-                    let bytes = self.read(x[3], n * 16)?;
-                    for (range, bytes) in ranges.iter_mut().zip(bytes.chunks_exact(16)) {
-                        range.address = GuestAddr::new(super::memory::u64_at(bytes, 0));
-                        range.size = super::memory::u64_at(bytes, 8);
-                    }
-                } else {
-                    ranges[0] = BufferRange {
-                        address: GuestAddr::new(x[2]),
-                        size: x[3],
-                    };
-                }
-                Body::BindVbuf(BindVertexBuffer {
-                    first: first as i32,
-                    count: n as i32,
-                    ranges,
-                })
-            }
-            "nvnCommandBufferClearColor" => {
-                let bytes = self.read(x[2], 16)?;
-                let mut rgba = [0.; 4];
-                for (value, bytes) in rgba.iter_mut().zip(bytes.chunks_exact(4)) {
-                    *value = f32::from_le_bytes(bytes.try_into().unwrap());
-                }
-                Body::ClearColor(ClearColor {
-                    index: x[1] as i32,
-                    mask: x[3] as i32,
-                    rgba,
-                })
-            }
-            "nvnCommandBufferSetBlendColor" => {
-                let bytes = self.read(x[1], 16)?;
-                let mut rgba = [0.; 4];
-                for (value, bytes) in rgba.iter_mut().zip(bytes.chunks_exact(4)) {
-                    *value = f32::from_le_bytes(bytes.try_into().unwrap());
-                }
-                Body::BlendColor(BlendColor { rgba })
-            }
-            _ => return Ok(None),
-        };
-        Ok(Some(body))
+            Body::BlendColor(BlendColor { rgba })
+        }
+        _ => unreachable!("validated CPU state record"),
     }
 }

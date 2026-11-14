@@ -55,6 +55,12 @@ pub trait BufferPublication: Send + Sync {
     /// Declared by the renderer at actual GPU use, not descriptor preparation:
     /// an internal flush while resolving other resources cannot consume it.
     fn touch(&self, offset: u64, size: u64) -> Result<(), Error>;
+    /// An unconditional copy has recorded every destination byte. This does
+    /// not read its previous value, claim guest-writer ownership or prove
+    /// submission/completion. Earlier source touches remain independently valid.
+    fn overwrite(&self, offset: u64, size: u64) -> Result<(), Error> {
+        self.touch(offset, size)
+    }
     fn prepare(&self, last: Recorded) -> Result<Vec<BufferUpload>, Error>;
     /// The body's own CPU prologue is frozen. Later recordings follow it in
     /// command order; this conveys neither queue acceptance nor completion.

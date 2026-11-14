@@ -14,6 +14,7 @@ impl Executor {
         serial: u64,
         source: &n::Source,
         source_plan: &'a metadata::SourcePlan,
+        banks: &mut Banks,
         uses: &mut Vec<vk::NativeBufferUse>,
         written: &mut Vec<(u64, u64, u64)>,
         spans: &mut Vec<n::MemorySpan>,
@@ -34,7 +35,7 @@ impl Executor {
             });
         let cursor = self.command_cursor.map(|(_, _, cursor)| cursor);
         let mut roots = runtime.queued_native_roots_at(serial, stage, cursor)?;
-        self.resolve_deferred_native_roots(runtime, source, info, &mut roots, transients)?;
+        self.resolve_deferred_native_roots(runtime, source, info, banks, &mut roots, transients)?;
         let candidates = roots.len() as u64;
         let mut hints = Hints::new(&source_plan.hint_keys);
         let mut proof_counts = [0u64; 6];
@@ -48,6 +49,7 @@ impl Executor {
             runtime,
             source,
             info,
+            banks,
             roots.first().and_then(|root| root.groups),
             cached_bounds,
         );

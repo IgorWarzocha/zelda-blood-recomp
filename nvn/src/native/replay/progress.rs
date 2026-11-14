@@ -2,6 +2,7 @@
 use super::{Body, Error, Executor, Runtime, events::EventStep};
 use crate::record::WaitEvent;
 mod profile;
+mod registers;
 
 #[derive(Debug)]
 pub enum ReplayProgress {
@@ -186,9 +187,25 @@ impl Executor {
                 pending.compilation = None;
             }
             let first = pending.cursor;
-            while let Some(command) = pending.commands.get(pending.cursor) {
+            while pending.cursor < pending.commands.len() {
                 self.profile_progress(runtime, queue, &pending);
                 runtime.ensure_replay_healthy()?;
+                let budget = super::workload::COMMAND_LIMIT - (pending.cursor - first);
+                if self.replay_register_run(queue, &mut pending, budget) {
+                    // Register programs are bounded to 64 original commands.
+                    // Keep the actual command budget and useful-work clock;
+                    // every GPU operation/event remains its own replay boundary.
+                    if self.finish_queued_input_operation()
+                        || self.recording_slice_reached(pending.cursor - first)
+                    {
+                        return Ok(ReplayProgress::Yielded);
+                    }
+                    continue;
+                }
+                let command = pending
+                    .commands
+                    .get(pending.cursor)
+                    .ok_or(Error::Argument)?;
                 if Self::bridge_scratch_consumer(command) && !self.admit_bridge_scratch(queue)? {
                     return Ok(ReplayProgress::Yielded);
                 }

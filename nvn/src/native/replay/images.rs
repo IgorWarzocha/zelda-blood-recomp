@@ -56,15 +56,8 @@ impl Executor {
         image: bool,
         sampler: bool,
     ) -> Result<(), Error> {
-        let stage = usize::try_from(binding.stage)
-            .ok()
-            .filter(|&n| n < 8)
-            .ok_or(Error::Argument)?;
-        let first = usize::try_from(binding.first).map_err(|_| Error::Argument)?;
-        let count = usize::try_from(binding.count)
-            .ok()
-            .filter(|&n| n <= 32)
-            .ok_or(Error::Argument)?;
+        let (stage, first, count) =
+            crate::recording::handle_slots(binding).ok_or(Error::Argument)?;
         let Operand::Immediate(handles) = &binding.handles else {
             return Err(Error::Unsupported("unprepared deferred handle bind".into()));
         };

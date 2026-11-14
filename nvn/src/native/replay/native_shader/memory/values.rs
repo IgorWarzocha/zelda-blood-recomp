@@ -19,7 +19,7 @@ pub(super) struct Words<'a> {
     source: &'a n::Source,
     info: n::ProgramInfo,
     groups: Option<[u32; 3]>,
-    driver: Option<Vec<u8>>,
+    banks: &'a mut Banks,
     cached: HashMap<(u8, u32), Option<u32>>,
     ranges: HashMap<usize, Option<(u32, u32)>>,
     // Operation-local attempts, never a coverage or cross-command reuse proof.
@@ -35,6 +35,7 @@ impl<'a> Words<'a> {
         runtime: &'a Runtime,
         source: &'a n::Source,
         info: n::ProgramInfo,
+        banks: &'a mut Banks,
         groups: Option<[u32; 3]>,
         bounds: bounds::Bounds,
     ) -> Self {
@@ -44,7 +45,7 @@ impl<'a> Words<'a> {
             source,
             info,
             groups,
-            driver: None,
+            banks,
             cached: HashMap::new(),
             ranges: HashMap::new(),
             generation_attempts: HashSet::new(),
@@ -123,36 +124,16 @@ impl<'a> Words<'a> {
 
     fn read(&mut self, bank: u8, byte: u32) -> Result<Option<u32>, Error> {
         let at = byte as usize;
-        let scalar = |data: &[u8], at: usize| {
-            data.get(at..at.checked_add(4)?)
-                .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
-        };
         let stage = self.info.stage.nvn_index();
         match bank {
             0 if self.info.stage == n::Stage::Compute && (4..16).contains(&byte) => Ok(self
                 .groups
                 .and_then(|groups| groups.get((at - 4) / 4).copied())),
-            0 => {
-                if self.driver.is_none() {
-                    self.driver = Some(self.executor.native_driver(self.info)?);
-                }
-                Ok(scalar(self.driver.as_ref().unwrap(), at))
-            }
-            1 => {
-                if byte
-                    .checked_add(4)
-                    .is_none_or(|end| end > self.info.constants_bytes)
-                {
-                    return Ok(None);
-                }
-                Ok((self.info.constants_offset as usize)
-                    .checked_add(at)
-                    .and_then(|at| scalar(self.source.code(), at)))
-            }
+            0 | 1 => self.banks.word(self.executor, self.source, bank, byte),
             2 if self.info.stage != n::Stage::Compute => {
-                Ok(scalar(&self.executor.native_texture_bank(stage), at))
+                self.banks.word(self.executor, self.source, bank, byte)
             }
-            17 if stage != 2 => Ok(scalar(&bytes(self.executor.roots[stage][0]), at)),
+            17 if stage != 2 => self.banks.word(self.executor, self.source, bank, byte),
             3..=17 => {
                 let range = self.executor.ubos[stage][usize::from(bank) - 3];
                 if range.address == 0

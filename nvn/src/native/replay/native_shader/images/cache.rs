@@ -154,7 +154,8 @@ impl Executor {
             let analysis = source.analysis().map_err(|error| {
                 Error::Unsupported(format!("native graphics image analysis: {error:?}"))
             })?;
-            plans.push(self.native_image_plan(runtime, source, &analysis)?);
+            let mut banks = Banks::new(analysis.program);
+            plans.push(self.native_image_plan(runtime, source, &analysis, &mut banks)?);
         }
         let candidates = plans.iter().flat_map(|plan| {
             plan.specializations
@@ -175,13 +176,14 @@ impl Executor {
         runtime: &Runtime,
         source: &n::Source,
         analysis: &n::Analysis,
+        banks: &mut Banks,
     ) -> Result<Arc<Plan>, Error> {
         if analysis.images.is_empty() || self.images.texture_pool.is_none() {
             return Ok(Arc::new(Plan::default()));
         }
         // These words are resolved afresh from authoritative queued inputs.
         // GPU-owned words remain opaque, not later CPU-value guesses.
-        let words = self.native_image_handle_words(runtime, source, analysis)?;
+        let words = self.native_image_handle_words(runtime, source, analysis, banks)?;
         let generation = Generation::read(runtime)?;
         let key = Key::new(self, source, words);
         let mut miss = Miss::Cold;
