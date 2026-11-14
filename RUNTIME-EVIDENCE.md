@@ -22,6 +22,7 @@ Low aggregate CPU and GPU utilisation does not identify the frame-critical wait.
 
 | Run ID | Runtime revision | Result |
 | --- | --- | --- |
+| `20261114T173027.381681Z-load` | `4fb7e7ba5bcb5abb9881b56cd65795ad7aaee53e` | Integrator-requested `SIGINT` after the first-present capture. Title remained 22.4 FPS. Forest was deliberately not attempted. |
 | `20261114T162257.357697Z-load` | `3e1e714b86af68f988c943928f44e9d53da317cc` | Deliberate runtime-budget `SIGINT` at 612 seconds during forest loading. Required work progressed, but no forest gameplay appeared. |
 | `20261114T160032.396814Z-load` | `0c95fb166fc435be3c78b5c3d9289b945fceb89e` | Process error at 271 seconds from a different fragment source reading the same unresolved address. No signal or OOM kill. |
 | `20261114T153456.024120Z-load` | `d3e0e71059217fa3ed93bc7f1d8bcf0aa6e445ee` | Real `SIGABRT` at the same fragment read during forest loading. Required driver jobs completed; no admission wait was observed. |
@@ -32,11 +33,39 @@ Low aggregate CPU and GPU utilisation does not identify the frame-critical wait.
 These revisions passed the combined release build of `host` and
 `prepare-shaders`. The two older runs used compiler identity
 `7d9a8de6594c977932f3541e8e514b312cdb9ce4bc6bdd5b1e84d2886856a59c`.
-The three intermediate runs used
+The three runs between the two older runs and the hardware batch used
 `7e148b43117ca7f343d652b5a37285c1fcf990b76891d4c901802fc998839095`
 and include the runner fix `00096cb`.
 
-### Latest run: hardware batch builds, forest loading remains unverified
+### Latest run: intro throughput remains below target
+
+The release build passed in 48.58 seconds with compiler identity
+`1cb52599ac9bb31674cddecdbc6ad6bc550839ce45c35ea3a58767acc6fc1dbd`.
+This includes mutation-free physical-source proof sharing (`2d514f1`), scoped
+publication-copy barriers (`21c03f7`), Origin PR102's guest-object hashing and
+PR103's DNZ emission. The native guest library is unchanged from the hardware
+batch below.
+
+All 70 known compute requests were cold under the new compiler identity.
+Graphics preparation made 635 artifacts ready, with 431 rebuilt and 204 warm.
+Preparation finished at 191.2 seconds and the first guest image appeared at
+201 seconds. The inspected title at 260 seconds ran at 22.4 FPS, with a reported
+29.7 ms GPU span. That span alone does not separate useful GPU work, queue gaps
+and dependency waits. No gameplay speedup is established by these observations.
+
+The first-present 60-second capture retained 508 sparse GPU operation samples
+and the CPU evidence. The integrator then deliberately sent `SIGINT` to the
+game to investigate intro throughput instead of waiting through forest loading.
+The runner labels this external signal as a crash because it did not issue the
+signal itself. The private `manual-stop.json` records the actual intentional
+stop. It was not a spontaneous game crash. The aggregate slice peaked at
+7,233,363,968 bytes with zero OOM events. No input or forest attempt was made.
+
+Next work targets the frame-critical dependency behind the slow intro, rather
+than treating a longer loading allowance as an optimisation. Reaching the
+forest and 60 FPS movies are checkpoints, not whole-game acceptance.
+
+### Hardware batch builds, forest loading remains unverified
 
 PRs 53 through 70 are merged. The combined release build of `host`,
 `prepare-shaders` and the native compiler passed in 77 seconds. Compiler identity
