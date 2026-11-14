@@ -3,7 +3,7 @@ use super::Buffer;
 use crate::gpu::resource_identity::Identity;
 use ash::vk::{self, Handle};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt::Write,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -50,6 +50,7 @@ struct Submission {
 #[derive(Default)]
 struct Ledger {
     live: BTreeMap<u64, Arc<Entry>>,
+    recordings: BTreeMap<(u64, u64), BTreeSet<u64>>,
     retired: VecDeque<Arc<Entry>>,
     submissions: VecDeque<Submission>,
     omitted_live: u64,
@@ -57,6 +58,45 @@ struct Ledger {
     evicted_submissions: u64,
     omitted_submissions: u64,
     zero_addresses: u64,
+}
+
+impl Ledger {
+    fn unindex(&mut self, key: (u64, u64), identity: u64) {
+        let members = self.recordings.get_mut(&key).expect("live recording index");
+        assert!(members.remove(&identity), "live recording member");
+        if members.is_empty() {
+            self.recordings.remove(&key);
+        }
+    }
+
+    fn insert(&mut self, entry: Entry) {
+        let identity = entry.identity;
+        let key = (entry.owner, entry.recording);
+        if let Some(old) = self.live.insert(identity, Arc::new(entry)) {
+            self.unindex((old.owner, old.recording), identity);
+        }
+        self.recordings.entry(key).or_default().insert(identity);
+    }
+
+    fn record(&mut self, identity: u64, id: u64, owner: u64, recording: u64) {
+        let Some(entry) = self.live.get(&identity) else {
+            return;
+        };
+        let old = (entry.owner, entry.recording);
+        let key = (owner, recording);
+        if old == key && entry.id == Some(id) && entry.state == "recorded" {
+            return;
+        }
+        if old != key {
+            self.unindex(old, identity);
+            self.recordings.entry(key).or_default().insert(identity);
+        }
+        let entry = Arc::make_mut(self.live.get_mut(&identity).unwrap());
+        entry.id = Some(id);
+        entry.owner = owner;
+        entry.recording = recording;
+        entry.state = "recorded";
+    }
 }
 
 fn ledger() -> Option<&'static Mutex<Ledger>> {
@@ -125,7 +165,7 @@ impl Buffer {
         };
         let mut ledger = ledger.lock().unwrap_or_else(|p| p.into_inner());
         if ledger.live.len() < LIVE_LIMIT {
-            ledger.live.insert(entry.identity, Arc::new(entry));
+            ledger.insert(entry);
         } else {
             ledger.omitted_live += 1;
         }
@@ -162,6 +202,7 @@ pub(in crate::gpu) fn state(identity: Identity, state: &'static str) {
     let mut ledger = ledger.lock().unwrap_or_else(|p| p.into_inner());
     if state == "destroyed" {
         if let Some(mut entry) = ledger.live.remove(&identity.value()) {
+            ledger.unindex((entry.owner, entry.recording), identity.value());
             Arc::make_mut(&mut entry).state = state;
             if ledger.retired.len() == RETIRED_LIMIT {
                 ledger.retired.pop_front();
@@ -177,13 +218,7 @@ pub(in crate::gpu) fn state(identity: Identity, state: &'static str) {
 pub(in crate::gpu) fn used(buffer: &Buffer, id: u64, owner: u64, recording: u64) {
     let Some(ledger) = ledger() else { return };
     let mut ledger = ledger.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(entry) = ledger.live.get_mut(&buffer.identity.value()) {
-        let entry = Arc::make_mut(entry);
-        entry.id = Some(id);
-        entry.owner = owner;
-        entry.recording = recording;
-        entry.state = "recorded";
-    }
+    ledger.record(buffer.identity.value(), id, owner, recording);
 }
 
 pub(in crate::gpu) fn submitted(owner: u64, recording: u64, value: u64) {
@@ -197,14 +232,19 @@ pub(in crate::gpu) fn submitted(owner: u64, recording: u64, value: u64) {
         completed: false,
         buffers: Vec::new(),
     };
-    for entry in ledger.live.values_mut() {
-        if entry.owner == owner && entry.recording == recording {
-            Arc::make_mut(entry).submitted = value;
-            if submission.buffers.len() < SUBMISSION_BUFFERS {
-                submission.buffers.push(entry.clone());
-            } else {
-                submission.omitted += 1;
-            }
+    let Ledger {
+        live, recordings, ..
+    } = &mut *ledger;
+    // Match the live map's identity order, including which rows hit the bound.
+    // Membership survives submission until reassignment or actual destruction.
+    for identity in recordings.get(&(owner, recording)).into_iter().flatten() {
+        let entry = live.get_mut(identity).expect("indexed live allocation");
+        assert_eq!((entry.owner, entry.recording), (owner, recording));
+        Arc::make_mut(entry).submitted = value;
+        if submission.buffers.len() < SUBMISSION_BUFFERS {
+            submission.buffers.push(entry.clone());
+        } else {
+            submission.omitted += 1;
         }
     }
     if ledger.submissions.len() == SUBMISSION_LIMIT {
