@@ -44,6 +44,21 @@ impl ReadGeneration {
         self.retained.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn covered_ranges(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        let mut ranges: Vec<_> = self
+            .mappings
+            .iter()
+            .flat_map(|mapping| &mapping.ranges)
+            .filter_map(|&(lo, hi)| {
+                let lo = lo.max(start);
+                let hi = hi.min(end);
+                (lo < hi).then_some((lo, hi))
+            })
+            .collect();
+        checkpoint::merge(&mut ranges);
+        ranges
+    }
+
     pub(in crate::host) fn page_source(&self, page: u64) -> Option<u64> {
         self.mappings.iter().find_map(|mapping| {
             mapping

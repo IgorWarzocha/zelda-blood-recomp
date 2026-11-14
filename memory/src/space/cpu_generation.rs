@@ -61,6 +61,28 @@ impl CpuReadGeneration {
             })
     }
 
+    /// Exact immutable CPU capture coverage clipped to this object interval,
+    /// sorted and coalesced without widening holes or constructor omissions.
+    /// This reads metadata only: no current bytes, mapping/admission check or
+    /// address-space lock. Consumers still prove pool and GPU ownership.
+    pub fn covered_ranges(
+        &self,
+        addr: GuestAddr,
+        size: u64,
+    ) -> Result<Vec<(GuestAddr, u64)>, Error> {
+        let end = addr.get().checked_add(size).ok_or(Error::Host {
+            what: "CPU read generation coverage bounds",
+            addr: addr.get(),
+            size,
+        })?;
+        Ok(self
+            .captured
+            .covered_ranges(addr.get(), end)
+            .into_iter()
+            .map(|(lo, hi)| (GuestAddr::new(lo), hi - lo))
+            .collect())
+    }
+
     /// Dynamic metadata plus retained COW pages. Independent captures charge
     /// shared pages conservatively; cloning this token adds no owned payload.
     pub fn retained_len(&self) -> usize {
