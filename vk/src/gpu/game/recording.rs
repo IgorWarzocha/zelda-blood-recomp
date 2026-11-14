@@ -67,6 +67,7 @@ pub(super) struct RecordingBatch {
     pub upload_pages: Vec<super::upload_arena::Page>,
     pub descriptor_pages: HashMap<vk::DescriptorSetLayout, super::descriptor_arena::Page>,
     pub rendering: Option<super::rendering_scope::Scope>,
+    pub draw_state: super::graphics::DrawState,
     pub readbacks: super::buffer_readback::DeferredReadbacks,
 }
 
@@ -142,6 +143,9 @@ impl GameRenderer {
 
     pub(super) fn recording_command(&mut self) -> Result<vk::CommandBuffer, Error> {
         self.end_rendering_scope();
+        if let Some(batch) = self.submissions.recording.as_mut() {
+            batch.draw_state = Default::default();
+        }
         self.draw_recording_command()
     }
 
@@ -172,6 +176,7 @@ impl GameRenderer {
             upload_pages: Vec::new(),
             descriptor_pages: HashMap::new(),
             rendering: None,
+            draw_state: Default::default(),
             readbacks: Default::default(),
         });
         let result = unsafe {
