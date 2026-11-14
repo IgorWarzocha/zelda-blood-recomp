@@ -8,13 +8,7 @@ impl Runtime {
         &self,
         pools: &[PoolInfo],
     ) -> Result<Generations, Error> {
-        let owners = self
-            .asynchronous
-            .writers
-            .buffer_owners
-            .lock()
-            .map_err(|_| Error::Argument)?
-            .clone();
+        let owners = self.asynchronous.writers.buffer_owner_snapshot()?;
         let mut generations = Generations::new();
         for owner in owners {
             if let Some((serial, generation)) = owner.capture_generation(self, pools)? {

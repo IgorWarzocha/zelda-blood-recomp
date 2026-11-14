@@ -7,6 +7,16 @@ enum SourceAuthority {
     RetainedGeneration,
 }
 
+impl Coordinator {
+    /// Copy weak owner identities, releasing the ledger before any Shadow
+    /// query: publication can acquire this coordinator while holding a Shadow.
+    pub(in crate::native::asynchronous) fn buffer_owner_snapshot(
+        &self,
+    ) -> Result<Vec<BufferOwner>, Error> {
+        Ok(self.buffer_owners.lock().map_err(|_| poisoned())?.clone())
+    }
+}
+
 impl Runtime {
     pub(in crate::native::asynchronous) fn captured_gpu_cpu_ownership(
         &self,
@@ -21,13 +31,7 @@ impl Runtime {
         }
         // Shadow completion can publish through the coordinator. Snapshot its
         // identities first, then consult real retained owners without that lock.
-        let owners = self
-            .asynchronous
-            .writers
-            .buffer_owners
-            .lock()
-            .map_err(|_| poisoned())?
-            .clone();
+        let owners = self.asynchronous.writers.buffer_owner_snapshot()?;
         for owner in owners {
             ranges.extend(owner.cpu_ranges()?);
         }
@@ -101,13 +105,7 @@ impl Runtime {
         }
         // Shadow publication can acquire coordinator metadata. Never hold
         // either coordinator lock while consulting its retained owners.
-        let owners = self
-            .asynchronous
-            .writers
-            .buffer_owners
-            .lock()
-            .map_err(|_| poisoned())?
-            .clone();
+        let owners = self.asynchronous.writers.buffer_owner_snapshot()?;
         for owner in owners {
             if owner.owns(spans)? {
                 return Ok(false);
