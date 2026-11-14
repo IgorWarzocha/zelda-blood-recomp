@@ -1,0 +1,1 @@
+- Allocator-free page reclamation is independent of compiler permit ownership. Under measured headroom pressure, retain globally paced trimming even with active driver calls; requiring zero active permits can strand completed jobs' free arenas behind one long call. Never release credits, weaken reserves or reclaim live objects to manufacture headroom.

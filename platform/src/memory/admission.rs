@@ -118,8 +118,6 @@ impl CompilationPermit {
                 };
             let cancelled = cancel.load(Ordering::Acquire);
             if !cancelled
-                && ordered
-                && state.active == 0
                 && headroom < estimate
                 && pressure
                     .and_then(|p| p.heap)
@@ -128,18 +126,20 @@ impl CompilationPermit {
                     .last_reclaim
                     .is_none_or(|last| last.elapsed() >= Duration::from_secs(30))
             {
-                // Admission is idle: reclaim only already-free allocator pages,
-                // then measure headroom again before granting an isolated limit.
-                // Pace globally so a queue cannot trim on every compilation.
+                // Completed jobs leave allocator-free pages while another driver
+                // call still holds credits. Reclaim those pages under pressure;
+                // live permits and grant ordering are unchanged. Pace globally.
                 state.last_reclaim = Some(Instant::now());
                 match super::release_idle_heap() {
                     Some(release) => eprintln!(
-                        "compiler.memory reclaim released={} free_before={} free_after={} rss_before={:?} rss_after={:?}",
+                        "compiler.memory reclaim released={} free_before={} free_after={} rss_before={:?} rss_after={:?} active={} reserved={}; allocator-free pages only, live admission credits unchanged",
                         release.released,
                         release.before.free_arena_bytes,
                         release.after.free_arena_bytes,
                         release.rss_before,
                         release.rss_after,
+                        state.active,
+                        state.reserved,
                     ),
                     None => eprintln!("compiler.memory reclaim unsupported"),
                 }
