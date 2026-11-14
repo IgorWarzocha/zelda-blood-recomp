@@ -39,6 +39,13 @@ impl super::HostMap {
         ranges: &[std::ops::Range<usize>],
         canonical: bool,
     ) -> Result<(), Fail> {
+        // A canonical publication retains one contiguous backing. Resolve it
+        // once before validating any individual masked store.
+        let canonical_address = if canonical {
+            Some(self.canonical_address(addr, data.len() as u64)?)
+        } else {
+            None
+        };
         let failure = || Fail {
             addr,
             size: data.len() as u64,
@@ -74,9 +81,12 @@ impl super::HostMap {
         }
         // Account every potentially partial kernel store before issuing it.
         if canonical {
-            for range in ranges {
-                self.mark_canonical_dirty(addr + range.start as u64, range.len() as u64);
+            // Preservation is already page-granular. Save each touched page
+            // before any mutation instead of locking history for every texel.
+            for &(lo, hi) in &pages {
+                self.preserve_cpu_generations(lo, hi - lo)?;
             }
+            self.mark_canonical_ranges(addr, ranges, &pages);
         } else {
             for &(lo, hi) in &pages {
                 self.mark_cpu_dirty(lo, hi - lo);
@@ -85,22 +95,16 @@ impl super::HostMap {
         for range in ranges {
             // SAFETY: all destinations were checked while the caller owns the
             // address-space guard; only the requested bytes are overwritten.
-            let destination = if canonical {
-                self.canonical_address(addr + range.start as u64, range.len() as u64)?
-            } else {
-                addr + range.start as u64
-            };
-            if canonical {
-                self.preserve_cpu_generations(addr + range.start as u64, range.len() as u64)?;
+            if let Some(base) = canonical_address {
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         data.as_ptr().add(range.start),
-                        destination as *mut u8,
+                        (base + range.start as u64) as *mut u8,
                         range.len(),
                     );
                 }
             } else {
-                self.store_cpu(destination, &data[range.clone()])?;
+                self.store_cpu(addr + range.start as u64, &data[range.clone()])?;
             }
         }
         Ok(())

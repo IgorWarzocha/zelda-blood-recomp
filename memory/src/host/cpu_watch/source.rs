@@ -40,10 +40,24 @@ pub(in crate::host) struct CanonicalEpochs {
 
 impl CanonicalEpochs {
     pub(super) fn write(&mut self, start: u64, end: u64) {
+        self.write_many([(start, end)]);
+    }
+
+    /// All ranges belong to one AddressSpace-owned publication. No consumer
+    /// can capture a source watermark between its individual masked stores.
+    pub(super) fn write_many(&mut self, ranges: impl IntoIterator<Item = (u64, u64)>) {
+        let mut ranges = ranges.into_iter();
+        let Some(first) = ranges.next() else { return };
         self.clock = self
             .clock
             .checked_add(1)
             .expect("canonical epoch exhausted");
+        for (start, end) in std::iter::once(first).chain(ranges) {
+            self.write_version(start, end);
+        }
+    }
+
+    fn write_version(&mut self, start: u64, end: u64) {
         let mut old: Vec<_> = self
             .ranges
             .range(start..end)
@@ -98,17 +112,16 @@ impl HostMap {
         len: u64,
         observation: &mut CpuWriteObservation,
     ) -> Result<Option<CpuSourceStamp>, Fail> {
-        let Some(mut native) = self.cpu_write_stamp_observed(addr, len, observation)? else {
+        let Some(native) = self.write_stamp_observed(addr, len, observation, true)? else {
             return Ok(None);
         };
-        let (index, first, count) = self.find_span(native.addr, native.len)?;
+        let (index, _, _) = self.find_span(native.addr, native.len)?;
         let mapping = &self.maps[index];
-        native.epochs = mapping.source_epochs.stamp(first, count);
         Ok(Some(CpuSourceStamp {
             native,
             addr,
             len,
-            canonical: mapping.canonical_epochs.version(addr, addr + len),
+            canonical: mapping.canonical_epochs.clock,
         }))
     }
 
@@ -170,11 +183,12 @@ impl HostMap {
         let native = mapping
             .source_epochs
             .unchanged_subset(&stamp.native.epochs, first, count);
-        // Every later canonical write has a version above ALL versions at
-        // capture. The original envelope's maximum therefore also proves any
-        // exact subset, without adopting later RAM or a freshly sampled epoch.
-        let current = mapping.canonical_epochs.version(addr, end);
-        let status = match (native, current <= stamp.canonical) {
+        // The original capture owns a mapping-wide mutation watermark. No
+        // later write can be at or below it, including same-value stores.
+        // Only a changed mapping clock requires an exact interval query.
+        let canonical = mapping.canonical_epochs.clock == stamp.canonical
+            || mapping.canonical_epochs.version(addr, end) <= stamp.canonical;
+        let status = match (native, canonical) {
             (true, true) => CpuSourceStatus::Unchanged,
             (false, true) => CpuSourceStatus::NativeWrite,
             (true, false) => CpuSourceStatus::CanonicalWrite,

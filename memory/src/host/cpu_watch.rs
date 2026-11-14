@@ -94,6 +94,16 @@ impl HostMap {
         len: u64,
         observation: &mut CpuWriteObservation,
     ) -> Result<Option<CpuWriteStamp>, Fail> {
+        self.write_stamp_observed(addr, len, observation, false)
+    }
+
+    fn write_stamp_observed(
+        &mut self,
+        addr: u64,
+        len: u64,
+        observation: &mut CpuWriteObservation,
+        source: bool,
+    ) -> Result<Option<CpuWriteStamp>, Fail> {
         if len == 0 || !self.is_readable(addr, len) {
             return Ok(None);
         }
@@ -117,7 +127,11 @@ impl HostMap {
             identity: mapping.identity.clone(),
             addr: start,
             len: size,
-            epochs: mapping.cpu_epochs.stamp(first, count),
+            epochs: if source {
+                mapping.source_epochs.stamp(first, count)
+            } else {
+                mapping.cpu_epochs.stamp(first, count)
+            },
         }))
     }
 
@@ -229,10 +243,47 @@ impl HostMap {
         self.record_write_epochs(addr, len, true);
     }
 
+    /// One publication owns its page accounting and exact byte-version cut.
+    /// The caller validated one canonical backing and preserved every page.
+    pub(super) fn mark_canonical_ranges(
+        &mut self,
+        addr: u64,
+        ranges: &[std::ops::Range<usize>],
+        pages: &[(u64, u64)],
+    ) {
+        if ranges.is_empty() {
+            return;
+        }
+        for &(lo, hi) in pages {
+            self.record_write_pages(lo, hi, true);
+        }
+        let (index, _) = self.locate(addr).expect("validated canonical backing");
+        if self.maps[index].native {
+            self.maps[index].canonical_epochs.write_many(
+                ranges
+                    .iter()
+                    .map(|range| (addr + range.start as u64, addr + range.end as u64)),
+            );
+        }
+    }
+
     fn record_write_epochs(&mut self, addr: u64, len: u64, canonical: bool) {
         let Some(end) = addr.checked_add(len).filter(|_| len != 0) else {
             return;
         };
+        self.record_write_pages(addr, end, canonical);
+        if canonical {
+            for mapping in &mut self.maps {
+                let lo = addr.max(mapping.addr);
+                let hi = end.min(mapping.addr + mapping.len);
+                if mapping.native && lo < hi {
+                    mapping.canonical_epochs.write(lo, hi);
+                }
+            }
+        }
+    }
+
+    fn record_write_pages(&mut self, addr: u64, end: u64, canonical: bool) {
         for at in ((addr & !(PAGE_SIZE - 1))..end).step_by(PAGE_SIZE as usize) {
             if let Some((index, page)) = self.locate(at) {
                 let mapping = &mut self.maps[index];
@@ -243,15 +294,6 @@ impl HostMap {
                     mapping.cpu_epochs.written(page);
                 } else {
                     mapping.cpu_written(page);
-                }
-            }
-        }
-        if canonical {
-            for mapping in &mut self.maps {
-                let lo = addr.max(mapping.addr);
-                let hi = end.min(mapping.addr + mapping.len);
-                if mapping.native && lo < hi {
-                    mapping.canonical_epochs.write(lo, hi);
                 }
             }
         }
