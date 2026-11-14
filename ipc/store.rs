@@ -10,6 +10,7 @@ pub struct SessionStore {
     services: BTreeMap<Vec<u8>, (&'static str, Handler)>,
     pub(crate) factories: BTreeMap<Vec<u8>, (&'static str, crate::ServiceFactory)>,
     pub(crate) objects: BTreeMap<u64, Box<dyn crate::Service>>,
+    pub(crate) inflight: BTreeMap<u64, std::sync::Arc<crate::deferred::Flight>>,
     pub(crate) next: u64,
     released: u64,
     transfers: BTreeMap<u64, TransferMemory>,
@@ -22,6 +23,7 @@ impl std::fmt::Debug for SessionStore {
             .field("services", &self.services.keys().collect::<Vec<_>>())
             .field("factories", &self.factories.keys().collect::<Vec<_>>())
             .field("objects", &self.objects)
+            .field("inflight", &self.inflight.keys().collect::<Vec<_>>())
             .field("transfers", &self.transfers)
             .finish_non_exhaustive()
     }

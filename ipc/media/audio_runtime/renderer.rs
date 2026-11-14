@@ -5,12 +5,11 @@ use audio::runtime::Runtime;
 use kernel::EventId;
 
 use crate::{
-    Buffer, BufferList, Error, Handle, Request, Response, Service, ServiceContext, write_out,
+    Buffer, BufferList, Error, Handle, Request, Response, Service, ServiceContext, ServiceWork,
+    write_out,
 };
 
-use super::{Shared, audio_error, u32_arg};
-
-const UPDATE_LIMIT: usize = 16 * 1024 * 1024;
+use super::{Shared, audio_error, renderer_update::Update, u32_arg};
 
 pub(super) struct RendererService {
     shared: Arc<Shared>,
@@ -56,6 +55,21 @@ impl Drop for RendererService {
 }
 
 impl Service for RendererService {
+    fn prepare(
+        &mut self,
+        rq: &Request<'_>,
+        cx: &mut ServiceContext<'_>,
+    ) -> Result<Option<Box<dyn ServiceWork>>, Error> {
+        if !matches!(rq.command, 4 | 10) {
+            return Ok(None);
+        }
+        let runtime = self
+            .runtime
+            .as_ref()
+            .ok_or(Error::Fatal("audren: renderer closed"))?;
+        Ok(Some(Box::new(Update::prepare(runtime.clone(), rq, cx)?)))
+    }
+
     fn dispatch(
         &mut self,
         rq: &Request<'_>,
@@ -77,34 +91,9 @@ impl Service for RendererService {
                 };
                 write_out(rs, &phase.to_le_bytes())
             }
-            4 | 10 => {
-                let input = pick(&rq.a, &rq.x, 0);
-                let output = pick(&rq.b, &rq.c, 0);
-                let perf = pick(&rq.b, &rq.c, 1);
-                if input.size == 0 || output.size == 0 {
-                    return Err(Error::Fatal("audren: update buffers missing"));
-                }
-                let input = cx.read_buffer(input, UPDATE_LIMIT)?;
-                let out_len = bounded_size(output)?;
-                let perf_len = bounded_size(perf)?;
-                let mut bytes = vec![0; out_len];
-                runtime
-                    .request_update(&input, &mut bytes, perf_len)
-                    .map_err(audio_error)?;
-                cx.write_buffer(output, &bytes)?;
-                if rq.command == 10 {
-                    for index in 0..rq.c.len as usize {
-                        let buffer = rq.c.buffers[index];
-                        if buffer.size != 0
-                            && (index >= rq.b.len as usize || rq.b.buffers[index].size == 0)
-                        {
-                            rs.c_out.buffers[rs.c_out.len as usize] = buffer;
-                            rs.c_out.len += 1;
-                        }
-                    }
-                }
-                Ok(())
-            }
+            4 | 10 => Box::new(Update::prepare(runtime.clone(), rq, cx)?)
+                .execute()?
+                .publish(cx.kernel, rs),
             5 => runtime.start().map_err(audio_error),
             6 => runtime.stop().map_err(audio_error),
             7 => {
@@ -136,14 +125,6 @@ impl Service for RendererService {
             _ => Err(Error::Unimplemented),
         }
     }
-}
-
-fn bounded_size(buffer: Buffer) -> Result<usize, Error> {
-    let size = usize::try_from(buffer.size).map_err(|_| Error::ResourceLimit)?;
-    if size > UPDATE_LIMIT {
-        return Err(Error::Malformed("audren: update buffer exceeds limit"));
-    }
-    Ok(size)
 }
 
 pub(super) fn pick(a: &BufferList, b: &BufferList, index: usize) -> Buffer {

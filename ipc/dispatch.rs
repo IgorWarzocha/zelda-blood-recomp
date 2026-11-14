@@ -1,27 +1,50 @@
+use crate::deferred::{ReplyMode, SyncWork, command_error};
 use crate::{
     DOMAIN_OBJECTS, Error, Handle, HipcKind, IPC_MSG_BYTES, Request, Response, ResultCode,
-    ServiceName, SessionStore, encode_response, parse_message, read_arg,
+    ServiceName, SessionStore, SyncStep, encode_response, parse_message, read_arg,
 };
 use kernel::{Handle as KHandle, Kernel};
 
 impl SessionStore {
     /// Transport result is the SVC result; service results are encoded in-place.
     /// Host-side unsupported/malformed errors are never turned into success.
+    /// This serialized adapter executes prepared work inline. Concurrent native
+    /// callers use begin_sync/finish_sync so service waits release process locks.
     pub fn send_sync(
         &mut self,
         handle: Handle,
         message: &mut [u8; IPC_MSG_BYTES],
         kernel: &mut Kernel,
     ) -> Result<ResultCode, Error> {
+        match self.begin_sync(handle, message, kernel)? {
+            SyncStep::Complete(result) => Ok(result),
+            SyncStep::Work(work) => self.finish_sync(work.execute(), message, kernel),
+            SyncStep::Wait(_) => Err(Error::Fatal(
+                "serialized IPC entry cannot wait for a loaned service",
+            )),
+        }
+    }
+
+    /// Admit one exact request. Run Work and Wait outside both process locks,
+    /// then finish the work or retry admission with the original message.
+    pub fn begin_sync(
+        &mut self,
+        handle: Handle,
+        message: &mut [u8; IPC_MSG_BYTES],
+        kernel: &mut Kernel,
+    ) -> Result<SyncStep, Error> {
         self.drain_closed(kernel);
         let id = match self.resolve(handle, kernel) {
             Ok(id) => id,
             Err(Error::BadHandle) => {
                 eprintln!("ipc: invalid session handle {:#x}", handle.0);
-                return Ok(ResultCode::BAD_HANDLE);
+                return Ok(SyncStep::Complete(ResultCode::BAD_HANDLE));
             }
             Err(error) => return Err(error),
         };
+        if let Some(wait) = self.pending_sync(id) {
+            return Ok(SyncStep::Wait(wait));
+        }
         let frame = parse_message(message, self.sessions[&id].domain.is_some())?;
         let rq = &frame.request;
         let copies = &rq.copy.handles[..rq.copy.len as usize];
@@ -51,7 +74,7 @@ impl SessionStore {
                         "ipc: {} command {}: invalid {kind} handle {:#x}",
                         self.sessions[&id].session.name, rq.command, handle.0
                     );
-                    return Ok(ResultCode::BAD_HANDLE);
+                    return Ok(SyncStep::Complete(ResultCode::BAD_HANDLE));
                 }
             }
         }
@@ -63,7 +86,7 @@ impl SessionStore {
         if matches!(rq.kind, HipcKind::Close | HipcKind::TipcClose) {
             // This protocol close does not consume the client's kernel handle.
             // As in runtime/ipc.c, CloseHandle releases its owned session later.
-            return Ok(ResultCode::OK);
+            return Ok(SyncStep::Complete(ResultCode::OK));
         }
         let mut rs = Response::default();
         let mut target = id;
@@ -79,6 +102,9 @@ impl SessionStore {
                 .objects
                 .get(&info.object)
                 .copied();
+            if let Some(wait) = object.and_then(|child| self.pending_sync(child)) {
+                return Ok(SyncStep::Wait(wait));
+            }
             match object {
                 None => {
                     eprintln!(
@@ -116,6 +142,40 @@ impl SessionStore {
                 if session.name == "sm:" {
                     self.sm(rq, &mut rs, kernel)?;
                 } else if let Some(mut object) = self.objects.remove(&target) {
+                    let prepared = object.prepare(
+                        rq,
+                        &mut crate::ServiceContext {
+                            store: self,
+                            kernel,
+                        },
+                    );
+                    let prepared = match prepared {
+                        Ok(work) => work,
+                        Err(error) => {
+                            self.objects.insert(target, object);
+                            return Err(command_error(error, session.name, rq.command));
+                        }
+                    };
+                    if let Some(work) = prepared {
+                        let loan = match self.loan_sync(id, target) {
+                            Ok(loan) => loan,
+                            Err(error) => {
+                                self.objects.insert(target, object);
+                                return Err(error);
+                            }
+                        };
+                        return Ok(SyncStep::Work(SyncWork::new(
+                            loan,
+                            object,
+                            work,
+                            ReplyMode {
+                                tipc: matches!(rq.kind, HipcKind::Tipc(_)),
+                                domain: frame.domain.is_some(),
+                                service: session.name,
+                                command: rq.command,
+                            },
+                        )));
+                    }
                     let result = object.dispatch(
                         rq,
                         &mut rs,
@@ -125,32 +185,34 @@ impl SessionStore {
                         },
                     );
                     self.objects.insert(target, object);
-                    result.map_err(|error| match error {
-                        Error::Unimplemented => Error::UnknownCommand {
-                            service: session.name,
-                            command: rq.command,
-                        },
-                        other => other,
-                    })?;
+                    result.map_err(|error| command_error(error, session.name, rq.command))?;
                 } else {
-                    (session.handler)(&session, rq, &mut rs).map_err(|error| match error {
-                        Error::Unimplemented => Error::UnknownCommand {
-                            service: session.name,
-                            command: rq.command,
-                        },
-                        other => other,
-                    })?;
+                    (session.handler)(&session, rq, &mut rs)
+                        .map_err(|error| command_error(error, session.name, rq.command))?;
                 }
             }
         }
-        self.validate_response_handles(&rs, kernel)?;
-        let mut objects = Vec::new();
-        if frame.domain.is_some() {
-            self.export_objects(id, &mut rs, &mut objects, kernel)?;
-        }
         let tipc = matches!(rq.kind, HipcKind::Tipc(_));
         let domain = frame.domain.is_some();
-        encode_response(message, tipc, &rs, domain.then_some(objects.as_slice()))?;
+        self.finish_response(id, message, kernel, &mut rs, tipc, domain)
+            .map(SyncStep::Complete)
+    }
+
+    pub(crate) fn finish_response(
+        &mut self,
+        id: u64,
+        message: &mut [u8; IPC_MSG_BYTES],
+        kernel: &mut Kernel,
+        rs: &mut Response,
+        tipc: bool,
+        domain: bool,
+    ) -> Result<ResultCode, Error> {
+        self.validate_response_handles(rs, kernel)?;
+        let mut objects = Vec::new();
+        if domain {
+            self.export_objects(id, rs, &mut objects, kernel)?;
+        }
+        encode_response(message, tipc, rs, domain.then_some(objects.as_slice()))?;
         Ok(ResultCode::OK)
     }
 
