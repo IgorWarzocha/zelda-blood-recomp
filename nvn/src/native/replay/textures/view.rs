@@ -7,6 +7,19 @@ pub(in crate::native::replay) struct View {
 }
 
 impl Executor {
+    pub(in crate::native::replay) fn texture_view_specification(
+        &self,
+        attached: AttachedTexture,
+        view: u64,
+    ) -> Result<&g::TextureView, Error> {
+        let owner = self.operation_textures.owner(attached.serial.value());
+        self.textures
+            .get(&owner)
+            .and_then(|texture| texture.views.values().find(|cached| cached.id == view))
+            .map(|cached| &cached.specification)
+            .ok_or(Error::Argument)
+    }
+
     pub(in crate::native::replay::textures) fn cached_texture_view(
         &mut self,
         serial: u64,

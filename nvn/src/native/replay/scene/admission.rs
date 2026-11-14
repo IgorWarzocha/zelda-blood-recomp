@@ -42,17 +42,6 @@ impl Executor {
         let Some(sampled) = runtime.texture_descriptor(pool, (handle & 0xfffff) as u32)? else {
             return Ok(());
         };
-        if runtime
-            .textures
-            .get(&sampled.serial.value())
-            .ok_or(Error::Object(sampled.serial.value()))?
-            .swizzle
-            != [2, 3, 4, 5]
-        {
-            self.scene
-                .reject("scene HDR source has a nonidentity base swizzle");
-            return Ok(());
-        }
         if !Self::scene_view_is_whole(runtime, sampled)?
             || !Self::scene_view_is_whole(runtime, color)?
             || !Self::scene_view_is_whole(runtime, depth)?
@@ -61,7 +50,8 @@ impl Executor {
                 .reject("scene requires whole single-sample 2D color/depth views");
             return Ok(());
         }
-        let (_, format, extent) = self.native_texture_view(runtime, sampled, false, false)?;
+        let (sampled_view, format, extent) =
+            self.native_texture_view(runtime, sampled, false, false)?;
         let (_, depth_format, depth_extent) =
             self.native_texture_view(runtime, depth, false, false)?;
         if format != v::Format::B10G11R11_UFLOAT_PACK32
@@ -70,6 +60,15 @@ impl Executor {
         {
             self.scene
                 .reject("scene HDR/depth formats or extents do not match");
+            return Ok(());
+        }
+        let components = self.scene_hdr_components(sampled, sampled_view)?;
+        if components.r != v::ComponentSwizzle::R
+            || components.g != v::ComponentSwizzle::G
+            || components.b != v::ComponentSwizzle::B
+        {
+            self.scene
+                .reject("scene HDR sampled RGB does not match its raw render channels");
             return Ok(());
         }
         let (owner, image) = self.scene_image(sampled)?;

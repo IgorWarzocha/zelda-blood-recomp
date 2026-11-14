@@ -2,6 +2,7 @@
 use super::*;
 use crate::native::replay::graphics::Snapshot;
 use shader::native as n;
+use std::collections::HashMap;
 use vk::graphics as g;
 
 impl Executor {
@@ -94,6 +95,7 @@ impl Executor {
             self.record_scene_status(runtime, scene.status, scene.sealed)?;
             self.scene.resolved = Some(Resolved {
                 output: output_ids,
+                views: HashMap::new(),
                 command,
                 source_generation: generation,
                 consumed: false,
@@ -103,24 +105,19 @@ impl Executor {
                 self.scene.frame
             );
         }
-        let replacement = self
-            .scene
-            .resolved
-            .as_ref()
-            .ok_or(Error::Argument)?
-            .output
-            .view;
+        self.scene_output_views(views)?;
+        let replacements = &self.scene.resolved.as_ref().ok_or(Error::Argument)?.views;
         let mut replaced = 0;
         for binding in images {
             if binding.binding / n::IMAGE_BINDING_STRIDE == n::Stage::Fragment.native_index() as u32
-                && binding.view.is_some_and(|view| views.contains(&view))
+                && let Some(replacement) = binding.view.and_then(|view| replacements.get(&view))
             {
                 if binding.storage_write != Some(false) {
                     return Err(
                         Error::Argument.context("scene replacement reached a writable image")
                     );
                 }
-                binding.view = Some(replacement);
+                binding.view = Some(*replacement);
                 replaced += 1;
             }
         }
@@ -137,7 +134,7 @@ impl Executor {
         runtime: &Runtime,
         source: &n::Source,
         image: u64,
-    ) -> Result<Option<HashSet<u64>>, Error> {
+    ) -> Result<Option<HashMap<u64, v::ComponentMapping>>, Error> {
         let analysis = source.analysis().map_err(admission::scene_shader_error)?;
         if analysis
             .images
@@ -157,7 +154,7 @@ impl Executor {
         let Some(pool) = self.images.texture_pool else {
             return Ok(None);
         };
-        let mut views = HashSet::new();
+        let mut views = HashMap::new();
         for (usage, handle) in analysis.images.iter().zip(handles) {
             let handle = handle.ok_or(Error::Argument)?;
             let Some(attached) = runtime.texture_descriptor(pool, handle & 0xfffff)? else {
@@ -172,12 +169,6 @@ impl Executor {
             if usage.kind != n::ImageKind::Sampled
                 || usage.comparison
                 || format != v::Format::B10G11R11_UFLOAT_PACK32
-                || runtime
-                    .textures
-                    .get(&attached.serial.value())
-                    .ok_or(Error::Object(attached.serial.value()))?
-                    .swizzle
-                    != [2, 3, 4, 5]
                 || !Self::scene_view_is_whole(runtime, attached)?
                 || !source
                     .normalized_base_sample(usage)
@@ -186,7 +177,7 @@ impl Executor {
                 self.scene.reject("scene reader queries/fetches/offsets or otherwise depends on source texel resolution");
                 return Ok(None);
             }
-            views.insert(view);
+            views.insert(view, self.scene_hdr_components(attached, view)?);
         }
         Ok((!views.is_empty()).then_some(views))
     }

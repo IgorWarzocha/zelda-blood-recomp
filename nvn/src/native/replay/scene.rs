@@ -1,6 +1,7 @@
 //! Scene reconstruction follows guest resources and logical present sources.
 mod admission;
 mod consumer;
+mod views;
 
 use super::{Error, Executor, Runtime};
 use crate::record::AttachedTexture;
@@ -25,6 +26,7 @@ struct Captured {
 
 struct Resolved {
     output: vk::SceneOutput,
+    views: std::collections::HashMap<u64, u64>,
     command: super::image_consumer::CommandKey,
     source_generation: u64,
     consumed: bool,
@@ -97,6 +99,13 @@ impl Executor {
         if let Some(resolved) = self.scene.resolved.take() {
             // Ordinary view/image retirement follows the last actual guest
             // descriptor use, not merely the earlier FSR producer's receipt.
+            for view in resolved.views.into_values() {
+                if view != resolved.output.view {
+                    self.gpu
+                        .destroy_texture_view(view)
+                        .map_err(Error::Renderer)?;
+                }
+            }
             self.gpu
                 .destroy_texture_view(resolved.output.view)
                 .map_err(Error::Renderer)?;
@@ -143,7 +152,6 @@ impl Executor {
                     && (!view.set_layers || view.min_layer == 0 && view.layers <= 1)
                     && (!view.set_format || u32::from(view.format) == texture.desc.format)
                     && (!view.set_target || u32::from(view.target) == texture.desc.target)
-                    && (!view.set_swizzle || view.swizzle == texture.swizzle)
                     && (!view.set_depth_stencil_mode || view.depth_stencil_mode == 0)
             }))
     }
