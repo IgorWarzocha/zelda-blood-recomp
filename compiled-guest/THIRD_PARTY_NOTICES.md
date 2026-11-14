@@ -6,7 +6,9 @@
 | CPU ABI and instruction helpers in `native/include/{cpu,simd,simd_fp}.h` | LAS Recomp at `da35b83a9611d046a9a681aae668d7085954d37f`, adapted by DKB Recomp | MIT, Copyright (c) 2026 Peiikai |
 | Guest-code frontend and helpers in `codegen` | The same LAS Recomp and DKB Recomp snapshots | MIT attribution retained, with the fork distributed under GPL-3.0-or-later |
 
-The original licence notice is retained in `src/pauth.rs`.
+The original QEMU licence notice is retained in `src/pauth.rs`. The full
+LGPL version 2.1 text is included in `LICENSE-LGPL-2.1`; the adaptation retains
+its LGPL-2.1-or-later terms.
 
 The bundled headers and `guest_jump.h` preserve the working DKB Recomp snapshot
 at `597b0f9e29ac18d91a707928076a9f0aa88eb06f`. Their exact hashes are recorded
