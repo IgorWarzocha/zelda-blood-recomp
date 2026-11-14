@@ -1,7 +1,8 @@
 //! Scalar proofs consume immutable queued bytes, never a later CPU arena.
 use super::*;
 use crate::native::asynchronous::NativeRootProof;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+mod discovery;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Proof {
@@ -21,6 +22,8 @@ pub(super) struct Words<'a> {
     driver: Option<Vec<u8>>,
     cached: HashMap<(u8, u32), Option<u32>>,
     ranges: HashMap<usize, Option<(u32, u32)>>,
+    // Operation-local attempts, never a coverage or cross-command reuse proof.
+    generation_attempts: HashSet<(u64, u64)>,
     bounds: bounds::Bounds,
     evaluator: n::ScalarEvaluator,
     missing: Vec<Range>,
@@ -44,6 +47,7 @@ impl<'a> Words<'a> {
             driver: None,
             cached: HashMap::new(),
             ranges: HashMap::new(),
+            generation_attempts: HashSet::new(),
             bounds,
             evaluator: n::ScalarEvaluator::new(groups.unwrap_or([0; 3]), info.local_size),
             missing: Vec::new(),
@@ -56,102 +60,6 @@ impl<'a> Words<'a> {
 
     pub(super) fn take_missing(&mut self) -> Vec<Range> {
         std::mem::take(&mut self.missing)
-    }
-
-    pub(super) fn discovered_range(
-        &mut self,
-        pointer: u64,
-        origin: &n::GlobalRoot,
-    ) -> Result<Option<Range>, Error> {
-        if let Some(displacement) = &origin.extent.displacement
-            && origin.extent.bytes != 0
-        {
-            if let Some(offsets) = self.displacement_bounds(displacement)? {
-                let start = pointer.checked_add_signed(offsets.min);
-                let end = pointer
-                    .checked_add_signed(offsets.max)
-                    .and_then(|last| last.checked_add(u64::from(origin.extent.bytes)));
-                let Some((address, end)) = start.zip(end).filter(|(start, end)| start < end) else {
-                    return Ok(None);
-                };
-                // Coverage belongs to this consumer's bytes, not unrelated
-                // holes between its leaf and the end of the allocation.
-                return self.available_range(
-                    Range {
-                        address,
-                        size: end - address,
-                    },
-                    true,
-                );
-            }
-        }
-        let stage = self.info.stage.nvn_index();
-        let declared = self.executor.ubos[stage]
-            .iter()
-            .chain(&self.executor.ssbos[stage])
-            .copied()
-            .filter(|range| {
-                pointer
-                    .checked_sub(range.address)
-                    .is_some_and(|offset| offset < range.size)
-            })
-            .min_by_key(|range| range.size);
-        let range = if let Some(range) = declared {
-            range
-        } else {
-            let Ok(span) = self.runtime.gpu_contiguous(pointer) else {
-                return Ok(None);
-            };
-            Range {
-                address: pointer,
-                size: span.size,
-            }
-        };
-        self.available_range(range, false)
-    }
-
-    fn available_range(&self, range: Range, checkpoint: bool) -> Result<Option<Range>, Error> {
-        let Ok(pool) = self.runtime.gpu_pool(range.address) else {
-            return Ok(None);
-        };
-        if range
-            .address
-            .checked_sub(pool.base)
-            .and_then(|offset| offset.checked_add(range.size))
-            .is_none_or(|end| end > pool.size)
-        {
-            return Ok(None);
-        }
-        let available = if checkpoint {
-            self.complete_queued_range(range)
-        } else {
-            self.executor
-                .queued_candidate_available(self.runtime, range)
-        };
-        match available {
-            Ok(available) => Ok(available.then_some(range)),
-            Err(error) if unavailable_memory(&error) => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn complete_queued_range(&self, range: Range) -> Result<bool, Error> {
-        if self
-            .executor
-            .queued_candidate_available(self.runtime, range)?
-        {
-            return Ok(true);
-        }
-        for missing in self
-            .executor
-            .queued_missing_cpu_ranges(self.runtime, range)?
-        {
-            if !self.runtime.capture_unchanged_queued_target(missing)? {
-                return Ok(false);
-            }
-        }
-        self.executor
-            .queued_candidate_available(self.runtime, range)
     }
 
     fn scalar_bytes<const N: usize>(&mut self, range: Range) -> Result<Option<[u8; N]>, Error> {

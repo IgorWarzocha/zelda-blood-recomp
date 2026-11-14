@@ -2,6 +2,11 @@
 use super::*;
 use crate::native::replay::pools::BufferOwner;
 
+enum SourceAuthority {
+    CurrentCanonical,
+    RetainedGeneration,
+}
+
 impl Runtime {
     pub(in crate::native::asynchronous) fn captured_gpu_cpu_ownership(
         &self,
@@ -54,6 +59,17 @@ impl Runtime {
         &self,
         spans: &[Span],
     ) -> Result<bool, Error> {
+        self.cpu_source_owned(spans, SourceAuthority::CurrentCanonical)
+    }
+
+    pub(in crate::native::asynchronous) fn retained_generation_cpu_owned(
+        &self,
+        spans: &[Span],
+    ) -> Result<bool, Error> {
+        self.cpu_source_owned(spans, SourceAuthority::RetainedGeneration)
+    }
+
+    fn cpu_source_owned(&self, spans: &[Span], authority: SourceAuthority) -> Result<bool, Error> {
         let ranges: Vec<_> = spans
             .iter()
             .filter_map(|span| {
@@ -64,10 +80,13 @@ impl Runtime {
         {
             let state = self.asynchronous.writers.lock()?;
             state.healthy()?;
-            if state
-                .intervals
-                .latest(ranges.iter().copied(), None)
-                .is_some()
+            let pending = match authority {
+                SourceAuthority::CurrentCanonical => &state.intervals,
+                // Historical bytes need no guest PTE access. Exclude actual
+                // semantic GPU destinations, not unrelated bytes on their page.
+                SourceAuthority::RetainedGeneration => &state.destinations,
+            };
+            if pending.latest(ranges.iter().copied(), None).is_some()
                 || state
                     .publications
                     .latest(ranges.iter().copied(), None)

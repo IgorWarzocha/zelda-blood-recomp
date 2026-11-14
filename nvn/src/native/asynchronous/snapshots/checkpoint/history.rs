@@ -2,6 +2,42 @@
 use super::*;
 
 impl Runtime {
+    pub(in crate::native) fn queued_native_pool_range(
+        &self,
+        address: u64,
+    ) -> Result<Option<Range>, Error> {
+        let Ok(pool) = self.gpu_pool(address) else {
+            return Ok(None);
+        };
+        let visibility = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?;
+        let Some(checkpoint) = visibility
+            .active
+            .as_ref()
+            .and_then(|packet| packet.target_checkpoint.as_ref())
+        else {
+            return Ok(None);
+        };
+        if !matches!(&checkpoint.capture, Capture::History(_)) || !checkpoint.contains(pool) {
+            return Ok(None);
+        }
+        Ok(Some(Range {
+            address: pool.base,
+            size: pool.size,
+        }))
+    }
+
+    pub(in crate::native) fn capture_queued_cpu_generation(
+        &self,
+        range: Range,
+    ) -> Result<bool, Error> {
+        self.capture_historical_queued_target(range)
+            .map(|available| available.unwrap_or(false))
+    }
+
     pub(in crate::native) fn prepare_native_pool_generations(
         &self,
         pool: PoolInfo,
@@ -99,14 +135,32 @@ impl Runtime {
         if gaps.is_empty() {
             return Ok(Some(true));
         }
-        if !self.pointer_capture_cpu_owned(&gaps)? {
-            return Ok(Some(false));
-        }
         let Capture::History(generation) = &checkpoint.capture else {
             return Err(Error::Argument);
         };
+        let mut covered = Vec::new();
+        for span in gaps {
+            let address = span.cpu_address.ok_or(Error::Argument)?;
+            for (start, size) in generation
+                .covered_ranges(::memory::GuestAddr::new(address), span.size)
+                .map_err(|error| {
+                    Error::Unsupported(format!("selected CPU generation scope: {error:?}"))
+                })?
+            {
+                let offset = start.get().checked_sub(address).ok_or(Error::Argument)?;
+                covered.push(Span {
+                    offset: span.offset + offset,
+                    size,
+                    cpu_address: Some(start.get()),
+                    ..span
+                });
+            }
+        }
+        if covered.is_empty() || !self.retained_generation_cpu_owned(&covered)? {
+            return Ok(Some(false));
+        }
         let mut snapshots = Vec::new();
-        for span in &gaps {
+        for span in &covered {
             let address = span.cpu_address.ok_or(Error::Argument)?;
             let Some(bytes) = generation
                 .read_at_capture(::memory::GuestAddr::new(address), span.size)
@@ -114,7 +168,7 @@ impl Runtime {
                     Error::Unsupported(format!("selected CPU generation: {error:?}"))
                 })?
             else {
-                return Ok(Some(false));
+                continue;
             };
             if bytes.len() as u64 != span.size {
                 return Err(Error::Argument);
@@ -139,7 +193,7 @@ impl Runtime {
         if !self
             .gpu_pool(pool.base)
             .is_ok_and(|live| checkpoint.contains(live))
-            || !self.pointer_capture_cpu_owned(&gaps)?
+            || !self.retained_generation_cpu_owned(&covered)?
         {
             return Ok(Some(false));
         }
@@ -172,8 +226,10 @@ impl Runtime {
             }
         }
         let packet = visibility.active.as_mut().ok_or(Error::Argument)?;
-        packet.ranges.extend(snapshots);
-        packet.index = index::Index::build(&packet.ranges);
+        if !snapshots.is_empty() {
+            packet.ranges.extend(snapshots);
+            packet.index = index::Index::build(&packet.ranges);
+        }
         let available = spans
             .into_iter()
             .all(|span| packet.target_gaps(span).is_empty());
