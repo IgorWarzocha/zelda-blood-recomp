@@ -1,6 +1,7 @@
 //! Guest matrix-fragment loads with exact shared-memory admission.
 use super::*;
 use crate::instruction::Word;
+mod transpose;
 
 impl Gen {
     pub(super) fn native_matrix_load(&mut self, word: Word) -> Result<(), Error> {
@@ -20,13 +21,26 @@ impl Gen {
         } else if word.bits(32, 8) != 0 {
             return Err(self.native_mode(word));
         }
+        let offset = self.uconst(word.bits(40, 24));
+        if word.bits(78, 1) != 0 {
+            return self.native_matrix_transposed_load(base, offset, destination, count);
+        }
+        self.native_matrix_load_scalar(base, offset, destination, count, false)
+    }
+
+    fn native_matrix_load_scalar(
+        &mut self,
+        base: u32,
+        offset: u32,
+        destination: u32,
+        count: u32,
+        transposed: bool,
+    ) -> Result<(), Error> {
         let lane = self.native_lane();
         let three = self.uconst(3);
         let two = self.uconst(2);
         let row = self.module.with_id(194, self.uint_ty, &[lane, two]);
         let column = self.module.with_id(199, self.uint_ty, &[lane, three]);
-        let offset = self.uconst(word.bits(40, 24));
-        let transposed = word.bits(78, 1) != 0;
         let mut addresses = Vec::new();
         for matrix in 0..count {
             if transposed {
