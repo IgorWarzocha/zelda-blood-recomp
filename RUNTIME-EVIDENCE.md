@@ -17,6 +17,10 @@ before/after performance characterisation. Neither full-speed 60 FPS nor playabl
 forest gameplay has been established. Black loading frames and presentation
 counters are not gameplay acceptance.
 
+The latest combined run selected FSR Quality and reached forest loading, but
+scene admission rejected a texture swizzle. No FSR reconstruction was recorded.
+Enabling the device features and selecting a preset do not establish working FSR.
+
 The desktop has a Ryzen 7 5800X3D with 16 logical CPUs and about 32 GiB RAM.
 Runs use an aggregate allowance of 12 logical CPU equivalents, not a single-core
 cap. Replay, completion and guest threads have been observed on different cores.
@@ -26,6 +30,7 @@ Low aggregate CPU and GPU utilisation does not identify the frame-critical wait.
 
 | Run ID | Runtime revision | Result |
 | --- | --- | --- |
+| `20261114T221438.901273Z-load` | `61ac152b60ca7bc4cc5241ad8c3cb4577809e6dc` | Correct title rendering at 41.5 FPS with FSR Quality selected. Forest loading began, but no gameplay or FSR reconstruction appeared. Deliberate budget `SIGINT` at 380 seconds while required shader work was still progressing. |
 | `20261114T205159.675995Z-load` | `7035c6b538a45de747e057bde181b7dbbdbdd30f` | Correct 1920x1080 title rendering at about 40 to 42 FPS, with manual fullscreen confirmation. Deliberate budget `SIGINT` at 78 seconds. No forest attempt or FSR. |
 | `20261114T204421.939065Z-load` | `ddcd336147275b29667b78ed967be08d4fcb5919` | Guest output changed to 1920x1080, but sustained black output triggered stack capture at 27 seconds. Most WSI acquisitions were unavailable. Foreground state during the failure was not recorded. |
 | `20261114T200549.150043Z-load` | `9ef6199c634a68ac64863c972d7923eb43cc1d70` | Correct title rendering at about 40 to 42 FPS. Deliberate budget `SIGINT` at 267 seconds after cold shader preparation and a 60-second first-present window. No game error or OOM. |
@@ -47,7 +52,37 @@ The three runs between the two older runs and the hardware batch used
 `7e148b43117ca7f343d652b5a37285c1fcf990b76891d4c901802fc998839095`
 and include the runner fix `00096cb`.
 
-### Latest run: native 1080p presentation without the legacy translator
+### Latest run: combined CPU improvements and first FSR scene attempt
+
+The source incorporates GitHub PRs 80 to 83, the selected changes from 85 and
+86, and Origin PRs 105 to 109. Origin 107 supersedes GitHub 84. Integration
+preserves synchronization order, the original CPU visibility reservations,
+physical publication indices and exact-generation resource lifetimes.
+
+The release build passed in 38.70 seconds. The full v9 native rebuild compiled
+551 generated sources and retained 34,052 strong native entries. Compiler
+identity is
+`0ae2eb1511bdb22c3268951c13d103196a18b6bdc1627b8b63f2f22ab5c93e87`.
+
+FSR Quality selected a 1280x720 scene and 1920x1080 output before guest startup.
+The required Vulkan features were enabled. Cold shader preparation finished
+at 185.4 seconds, first presentation at 194.8 seconds and nonblank movie delivery
+at 203.6 seconds. The inspected title image at 238 seconds rendered correctly
+with a 41.5 FPS HUD. This image does not exercise the FSR scene path.
+
+Four confirmation presses reached the forest loading indicator at 248.1 seconds.
+The first candidate HDR scene failed swizzle qualification, so no reconstruction
+was recorded. Required shader work continued, including successful remote cold
+compilations near shutdown. Neither fact alone establishes the cause of the
+remaining black output.
+
+The runner deliberately interrupted at 380.2 seconds because its runtime budget
+expired. No OOM event or game crash was observed. Aggregate peak memory was
+13,073,227,776 bytes. Forest playability and FSR visual correctness remain
+unverified. Several mechanisms changed together, so this run does not isolate
+their performance effects.
+
+### Earlier run: native 1080p presentation without the legacy translator
 
 The retired Eglantine Ampere-to-Maxwell lowering, Ryujinx translator and
 `totk_xlate` service are removed. Native Ampere compilation and SPIRV-Tools
