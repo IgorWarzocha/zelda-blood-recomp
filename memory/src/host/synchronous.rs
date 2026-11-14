@@ -19,16 +19,18 @@ pub(super) struct Synchronous {
 
 impl Synchronous {
     pub(super) fn contains(&self, page: u64) -> bool {
-        self.ranges.iter().any(|&(lo, hi)| lo <= page && page < hi)
+        let next = self.ranges.partition_point(|&(lo, _)| lo <= page);
+        next != 0 && page < self.ranges[next - 1].1
     }
 
     pub(super) fn spans(&self, lo: u64, hi: u64) -> Vec<(u64, u64, bool)> {
         let mut at = lo;
         let mut spans = Vec::new();
-        for &(start, end) in &self.ranges {
-            if end <= at {
-                continue;
-            }
+        if lo >= hi {
+            return spans;
+        }
+        let first = self.ranges.partition_point(|&(_, end)| end <= lo);
+        for &(start, end) in &self.ranges[first..] {
             if start >= hi {
                 break;
             }
@@ -87,6 +89,9 @@ impl Synchronous {
             .ok_or_else(|| io::Error::other("COW write overflow"))?;
         self.generations.retain(|entry| entry.strong_count() != 0);
         let generations: Vec<_> = self.generations.iter().filter_map(Weak::upgrade).collect();
+        if generations.is_empty() {
+            return Ok(());
+        }
         for (lo, hi, sync) in self.spans(addr & !(PAGE_SIZE - 1), round_end(end)?) {
             if !sync {
                 continue;
