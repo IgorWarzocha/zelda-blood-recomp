@@ -35,6 +35,11 @@ pub(crate) fn execute(cpu: *mut cpu::Cpu, pc: u64, imm: u32) -> Result<(), BootF
         SvcStep::Parked => workers.wait_gate(cpu, &mut regs)?,
         SvcStep::Stopped(stop) => return Err(BootFault::Stopped { pc, stop }),
     };
+    // `call_svc` drives time before the body. Memory and IPC then run the
+    // service, and IPC holds the kernel across it, so deadlines that expire
+    // during that work are not visible yet. Other returns only need the
+    // preemption bit the body raised.
+    let routed = matches!(handled, SvcHandled::Routed(_));
     route(handled, imm, &mut regs, cpu.tpidrro, pc)?;
     if regs.x[0] == u64::from(kernel::KernelResult::BadHandle.code()) {
         eprintln!("host: SVC {imm:#x} at {pc:#x}, lr={lr:#x}, args={args:#x?}: BadHandle");
@@ -45,7 +50,11 @@ pub(crate) fn execute(cpu: *mut cpu::Cpu, pc: u64, imm: u32) -> Result<(), BootF
     if imm == 0x09 && regs.x[0] == 0 {
         workers.start_runnable()?;
     }
-    workers.checkpoint(cpu)?;
+    if routed {
+        workers.checkpoint(cpu)?;
+    } else {
+        workers.retain_core(cpu)?;
+    }
     crate::quiet_yield::commit(thread);
     if platform::frame_trace::active()
         && matches!(imm, 0x0b | 0x11 | 0x18..=0x1d | 0x34 | 0x35 | 0x43 | 0x44)

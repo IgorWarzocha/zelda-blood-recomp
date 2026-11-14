@@ -1,11 +1,11 @@
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cpu::Cpu;
 use kernel::{Phase, Registers, Stop, SvcHandled, SvcStep};
 
-use super::{Wake, Workers, fault};
+use super::{fault, Wake, Workers};
 use crate::active;
 use crate::fault::BootFault;
 
@@ -128,6 +128,41 @@ impl Workers {
             crate::quiet_yield::disarm();
             self.wait_progress(&wake, observed, deadline, None, None);
         }
+    }
+
+    /// Honor preemption or core loss without advancing time or scanning threads.
+    ///
+    /// `call_svc` already drove the clock before a kernel body. A routed memory
+    /// or IPC reply must [`Self::checkpoint`] so time spent in the service is
+    /// applied. Parking falls through to that wait; a running owner returns here.
+    pub(crate) fn retain_core(self: &Arc<Self>, cpu: &mut Cpu) -> Result<(), BootFault> {
+        let thread = active::with_rest(|rest| rest.thread);
+        self.check_stop(cpu.pc)?;
+        let running = active::with_kernel(|kernel| {
+            if let Some(code) = kernel.process_exit_code() {
+                return Err(BootFault::Stopped {
+                    pc: cpu.pc,
+                    stop: Stop::Process(code),
+                });
+            }
+            let exited = kernel
+                .threads
+                .get(thread)
+                .is_none_or(|thread| thread.phase == Phase::Exited);
+            if exited {
+                return Err(BootFault::Stopped {
+                    pc: cpu.pc,
+                    stop: Stop::Thread,
+                });
+            }
+            kernel
+                .native_checkpoint(thread)
+                .map_err(|detail| BootFault::Kernel { pc: cpu.pc, detail })
+        })?;
+        if running {
+            return Ok(());
+        }
+        self.checkpoint(cpu)
     }
 
     pub(super) fn wait_progress(
