@@ -1,4 +1,6 @@
 //! Guest texture builders and immutable initialization identities.
+mod creation_trace;
+
 use super::memory::u64_at;
 use super::{Error, Outcome, Runtime, texture_layout};
 
@@ -191,6 +193,7 @@ impl Runtime {
                         }),
                     },
                 );
+                self.trace_texture_creation(cpu, serial);
                 result = Some(1);
             }
             "nvnTextureFinalize" => {
