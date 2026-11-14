@@ -38,6 +38,9 @@ pub trait NativeComputeJob: Send + 'static {
     fn completion_signal(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
         None
     }
+    /// Request renderer-owned reclamation without publishing a result or
+    /// entering the driver. Repeated requests may be coalesced by the owner.
+    fn driver_memory_pressure(&self, _required_bytes: u64) {}
 }
 
 enum Compiled {

@@ -1,12 +1,16 @@
 //! Required executables park their consumer, never substitute an optional PSO.
 use super::*;
 use crate::native::{Error, replay::native_shader::metadata};
-use std::{collections::VecDeque, sync::atomic::AtomicBool};
+use std::{
+    collections::VecDeque,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 pub(in crate::native::replay) struct Job {
     program: Program,
     options: vk::NativePipelineOptions,
     signal: Arc<AtomicBool>,
+    pressure: Arc<AtomicU64>,
 }
 
 enum Program {
@@ -62,12 +66,17 @@ impl vk::NativeComputeJob for Job {
     fn completion_signal(&self) -> Option<Arc<AtomicBool>> {
         Some(self.signal.clone())
     }
+    fn driver_memory_pressure(&self, required_bytes: u64) {
+        self.pressure.store(required_bytes, Ordering::Release);
+    }
 }
 
 struct Pending {
     id: u64,
     key: Key,
     signal: Arc<AtomicBool>,
+    pressure: Arc<AtomicU64>,
+    serviced: Option<(u64, u64)>,
 }
 
 #[derive(Default)]
@@ -77,6 +86,31 @@ pub(super) struct Required {
 }
 
 impl Pipelines {
+    pub(in crate::native::replay) fn required_memory_pressure(&self, generation: u64) -> bool {
+        self.required.pending.iter().any(|job| {
+            let required = job.pressure.load(Ordering::Acquire);
+            required != 0 && job.serviced != Some((generation, required))
+        })
+    }
+
+    pub(in crate::native::replay) fn take_required_memory_pressure(
+        &mut self,
+        generation: u64,
+    ) -> Option<u64> {
+        self.required
+            .pending
+            .iter_mut()
+            .filter_map(|job| {
+                let required = job.pressure.load(Ordering::Acquire);
+                if required == 0 || job.serviced == Some((generation, required)) {
+                    return None;
+                }
+                job.serviced = Some((generation, required));
+                Some(required)
+            })
+            .max()
+    }
+
     pub(in crate::native::replay) fn poll_required(
         &mut self,
         gpu: &mut vk::GameRenderer,
@@ -170,10 +204,12 @@ impl Pipelines {
         options.specialization = Arc::from([]);
         options.cache_only = false;
         let signal = Arc::new(AtomicBool::new(false));
+        let pressure = Arc::new(AtomicU64::new(0));
         let job = Job {
             program,
             options,
             signal: signal.clone(),
+            pressure: pressure.clone(),
         };
         let id = job.id();
         let class = if job.graphics().is_some() {
@@ -191,6 +227,8 @@ impl Pipelines {
             id,
             key,
             signal: signal.clone(),
+            pressure,
+            serviced: None,
         });
         eprintln!(
             "nvn: required native {class} QUEUED id={id} pending={}; consuming command not issued",

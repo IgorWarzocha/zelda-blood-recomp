@@ -148,6 +148,7 @@ impl Runtime {
         runtime.asynchronous.storage_sources = self.asynchronous.storage_sources.clone();
         runtime.asynchronous.writers = self.asynchronous.writers.clone();
         runtime.asynchronous.counters = self.asynchronous.counters.clone();
+        runtime.asynchronous.reclamation_generation = self.asynchronous.reclamation_generation;
         runtime
     }
 
@@ -215,6 +216,10 @@ impl Runtime {
             }
         }
         self.retire_cpu_publications(submitted.epoch)?;
+        if !submitted.publications.is_empty() {
+            self.asynchronous.reclamation_generation =
+                self.asynchronous.reclamation_generation.wrapping_add(1);
+        }
         self.asynchronous.submitted_bytes = self
             .asynchronous
             .submitted_bytes

@@ -338,6 +338,8 @@ impl Runtime {
             self.asynchronous.complete_replay_through(work.epoch);
         }
         drop(work.access.take());
+        self.asynchronous.reclamation_generation =
+            self.asynchronous.reclamation_generation.wrapping_add(1);
         Ok(())
     }
 }

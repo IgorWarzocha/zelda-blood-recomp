@@ -14,12 +14,33 @@ pub(super) fn run<J: NativeComputeJob>(
 ) -> Result<Compiled, Error> {
     // SPIR-V words expand into driver IR; reserve transient compilation, not
     // installed GPU memory. Shared headroom also covers cold CPU compilation.
-    let estimate = platform::memory::CompilationPermit::driver_estimate(job.spirv_words());
-    let _permit =
-        platform::memory::CompilationPermit::acquire(estimate, false, cancel).map_err(|error| {
-            eprintln!("vk: native compilation memory admission failed: {error}");
-            Error::Memory
-        })?;
+    let waiting_since = std::time::Instant::now();
+    let mut last_report = None;
+    let _permit = loop {
+        let admission = platform::memory::CompilationPermit::poll_driver(job.spirv_words(), cancel)
+            .map_err(|error| {
+                eprintln!("vk: native compilation memory admission failed: {error}");
+                Error::Memory
+            })?;
+        match admission {
+            platform::memory::DriverAdmission::Granted(permit) => break permit,
+            platform::memory::DriverAdmission::Waiting(wait) => {
+                if last_report.is_none_or(|at: std::time::Instant| at.elapsed().as_secs() >= 5) {
+                    eprintln!(
+                        "vk: native driver credit wait id={} words={} elapsed_ms={} {wait:?}; owner reclamation requested, driver not entered",
+                        job.id(),
+                        job.spirv_words(),
+                        waiting_since.elapsed().as_millis()
+                    );
+                    last_report = Some(std::time::Instant::now());
+                }
+                job.driver_memory_pressure(wait.required_bytes());
+                // Admission polling is cancellation-bounded, not a deadline for
+                // external pressure or permission to enter the driver early.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    };
     progress.admitted();
     if let Some(recipe) = job.graphics() {
         return graphics_compile(recipe, job.options()).map(Compiled::Graphics);

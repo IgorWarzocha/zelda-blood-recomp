@@ -225,7 +225,7 @@ impl Executor {
                 Err(error) => return Err(Error::Renderer(error)),
             }
             let words = stages.iter().map(|stage| stage.artifact.spirv.len()).sum();
-            self.reclaim_cold_headroom(
+            self.reclaim_required_pipeline_headroom(
                 runtime,
                 platform::memory::CompilationPermit::driver_headroom(words),
             )?;

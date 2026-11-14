@@ -83,6 +83,9 @@ impl Executor {
             .compilation
             .as_ref()
             .is_some_and(|ready| !ready.load(std::sync::atomic::Ordering::Acquire))
+            && !self
+                .native_pipelines
+                .required_memory_pressure(runtime.reclamation_generation())
         {
             return Ok(false);
         }
@@ -148,10 +151,26 @@ impl Executor {
         let mut state = self.queues.remove(&queue).unwrap_or_default();
         state.swap(self);
         pending.blocked = None;
-        pending.compilation = None;
         let result = (|| {
             self.poll_image_consumers(runtime)?;
             self.retire_pools(runtime)?;
+            if pending.compilation.is_some() {
+                if let Some(required) = self
+                    .native_pipelines
+                    .take_required_memory_pressure(runtime.reclamation_generation())
+                {
+                    self.reclaim_required_pipeline_headroom(runtime, required)?;
+                    platform::memory::CompilationPermit::wake_waiters();
+                }
+                if pending
+                    .compilation
+                    .as_ref()
+                    .is_some_and(|ready| !ready.load(std::sync::atomic::Ordering::Acquire))
+                {
+                    return Ok(ReplayProgress::Yielded);
+                }
+                pending.compilation = None;
+            }
             let first = pending.cursor;
             while let Some(command) = pending.commands.get(pending.cursor) {
                 self.profile_progress(runtime, queue, &pending);

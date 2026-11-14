@@ -69,6 +69,7 @@ pub(super) struct Scheduler {
     visibility: std::sync::Arc<Mutex<snapshots::Visibility>>,
     queued_bytes: usize,
     completed_replay_epoch: u64,
+    reclamation_generation: u64,
     completed_visibility: BTreeSet<u64>,
     native_cpu_accesses: HashMap<u64, CpuAccess>,
     in_flight: Option<ReplayEpoch>,

@@ -23,3 +23,10 @@ impl Scheduler {
         }
     }
 }
+
+impl Runtime {
+    /// Reclamation attention only: this serial grants no byte or GPU authority.
+    pub(in crate::native) fn reclamation_generation(&self) -> u64 {
+        self.asynchronous.reclamation_generation
+    }
+}

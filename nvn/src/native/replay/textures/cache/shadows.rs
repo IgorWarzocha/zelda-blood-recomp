@@ -11,6 +11,19 @@ impl Executor {
             PROCESS_HEADROOM
                 .saturating_add(platform::memory::CompilationPermit::driver_estimate(words)),
         );
+        self.reclaim_required_pipeline_headroom(runtime, required)
+    }
+
+    pub(in crate::native::replay) fn reclaim_required_pipeline_headroom(
+        &mut self,
+        runtime: &Runtime,
+        required: u64,
+    ) -> Result<(), Error> {
+        // This attempt cannot issue its draw/dispatch: the executable is absent.
+        // Its continuation pins retain native images across suspension, but its
+        // prepared-view protection must not pin clean host duplicates while the
+        // compiler waits for RAM. Retry rebuilds every command resource proof.
+        self.clear_operation_textures();
         self.reclaim_cold_headroom(runtime, required)
     }
 

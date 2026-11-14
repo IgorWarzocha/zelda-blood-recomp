@@ -167,6 +167,8 @@ impl<J: NativeComputeJob> Queue<J> {
         self.progress.cancel(state.pending.len());
         state.pending.clear();
         self.changed.notify_all();
+        drop(state);
+        platform::memory::CompilationPermit::wake_waiters();
     }
 
     pub fn fail(&self, error: crate::Error) {
@@ -181,6 +183,8 @@ impl<J: NativeComputeJob> Queue<J> {
         self.progress.cancel(state.pending.len());
         state.pending.clear();
         self.changed.notify_all();
+        drop(state);
+        platform::memory::CompilationPermit::wake_waiters();
     }
 
     pub(super) fn terminal_error(&self) -> Option<crate::Error> {
