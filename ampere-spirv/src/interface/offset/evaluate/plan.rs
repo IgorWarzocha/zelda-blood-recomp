@@ -88,7 +88,7 @@ impl Plan {
             return id;
         }
         let (operation, children, own_variable, own_word, inherit_variables) = match &*expression
-            .node
+            .node()
         {
             Node::Constant(value) => (Operation::Constant(*value), vec![], None, None, true),
             Node::Cbuf { bank, byte } => {

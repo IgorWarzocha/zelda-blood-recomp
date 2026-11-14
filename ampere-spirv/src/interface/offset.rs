@@ -6,6 +6,8 @@ pub use evaluate::ScalarEvaluator;
 mod range;
 mod rebind;
 mod retained;
+mod storage;
+use storage::Storage;
 
 // Shared expression DAGs retain complete address chains; evaluation memoizes
 // nodes and bounds its Cartesian domains independently of this source budget.
@@ -91,19 +93,12 @@ enum FloatOp {
 /// arithmetic sign-fill); a wrapping guest shift explicitly masks its amount.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ScalarExpr {
-    node: Arc<Node>,
+    node: Storage,
     depth: u8,
     nodes: u16,
 }
 
 impl ScalarExpr {
-    fn leaf(node: Node) -> Self {
-        Self {
-            node: Arc::new(node),
-            depth: 1,
-            nodes: 1,
-        }
-    }
     pub fn constant(value: u32) -> Self {
         Self::leaf(Node::Constant(value))
     }
@@ -115,19 +110,14 @@ impl ScalarExpr {
         Self::leaf(Node::Builtin(value))
     }
     pub fn as_constant(&self) -> Option<u32> {
-        if let Node::Constant(value) = *self.node {
+        if let Node::Constant(value) = *self.node() {
             Some(value)
         } else {
             None
         }
     }
-    /// Process-local immutable node identity. Retain this expression while
-    /// using the token; dropping its Arc witness permits address reuse.
-    pub fn runtime_identity(&self) -> usize {
-        Arc::as_ptr(&self.node) as usize
-    }
     pub fn invocation_invariant(&self) -> bool {
-        match &*self.node {
+        match &*self.node() {
             Node::Constant(_) | Node::Cbuf { .. } | Node::Builtin(ScalarBuiltin::Group(_)) => true,
             Node::Builtin(_) | Node::Range(_) => false,
             Node::Binary(_, a, b) => a.invocation_invariant() && b.invocation_invariant(),
@@ -142,7 +132,7 @@ impl ScalarExpr {
         }
     }
     fn correlated(&self) -> bool {
-        match &*self.node {
+        match &*self.node() {
             Node::FirstActive { .. } | Node::Select { .. } | Node::Range(_) => false,
             Node::Binary(_, a, b) => a.correlated() && b.correlated(),
             Node::Float(_, source) => source.correlated(),
@@ -163,7 +153,7 @@ impl ScalarExpr {
             return None;
         }
         Some(Self {
-            node: Arc::new(Node::Float(op, source)),
+            node: Storage::Shared(Arc::new(Node::Float(op, source))),
             depth,
             nodes,
         })
@@ -194,7 +184,7 @@ impl ScalarExpr {
             return None;
         }
         Some(Self {
-            node: Arc::new(Node::FirstActive { site, source }),
+            node: Storage::Shared(Arc::new(Node::FirstActive { site, source })),
             depth,
             nodes,
         })
@@ -209,7 +199,7 @@ impl ScalarExpr {
             return None;
         }
         Some(Self {
-            node: Arc::new(Node::Select { site, yes, no }),
+            node: Storage::Shared(Arc::new(Node::Select { site, yes, no })),
             depth,
             nodes,
         })
@@ -223,7 +213,7 @@ impl ScalarExpr {
             return None;
         }
         Some(Self {
-            node: Arc::new(Node::Compare { cmp, signed, a, b }),
+            node: Storage::Shared(Arc::new(Node::Compare { cmp, signed, a, b })),
             depth,
             nodes,
         })
@@ -245,7 +235,7 @@ impl ScalarExpr {
             return None;
         }
         Some(Self {
-            node: Arc::new(Node::Conditional { condition, yes, no }),
+            node: Storage::Shared(Arc::new(Node::Conditional { condition, yes, no })),
             depth,
             nodes,
         })
@@ -298,7 +288,7 @@ impl ScalarExpr {
             return None;
         }
         Some(Self {
-            node: Arc::new(Node::Binary(op, a, b)),
+            node: Storage::Shared(Arc::new(Node::Binary(op, a, b))),
             depth,
             nodes,
         })
@@ -308,7 +298,8 @@ impl ScalarExpr {
         if shift >= 32 {
             return None;
         }
-        let Node::Binary(ScalarOp::MulHi, a, b) = &*self.node else {
+        let node = self.node();
+        let Node::Binary(ScalarOp::MulHi, a, b) = &*node else {
             return None;
         };
         let (numerator, multiplier) = if let Some(m) = b.as_constant() {
@@ -335,7 +326,8 @@ impl ScalarExpr {
     }
 
     fn remainder(&self, product: &Self) -> Option<Self> {
-        let Node::Binary(ScalarOp::Mul, a, b) = &*product.node else {
+        let product_node = product.node();
+        let Node::Binary(ScalarOp::Mul, a, b) = &*product_node else {
             return None;
         };
         let (quotient, multiplier) = if let Some(k) = b.as_constant() {
@@ -343,7 +335,8 @@ impl ScalarExpr {
         } else {
             (b, a.as_constant()?)
         };
-        let Node::Binary(ScalarOp::Div, numerator, divisor) = &*quotient.node else {
+        let quotient_node = quotient.node();
+        let Node::Binary(ScalarOp::Div, numerator, divisor) = &*quotient_node else {
             return None;
         };
         if !numerator.same_value(self) || multiplier != divisor.as_constant()?.wrapping_neg() {

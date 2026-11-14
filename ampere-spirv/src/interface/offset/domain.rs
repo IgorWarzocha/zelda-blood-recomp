@@ -11,11 +11,11 @@ struct Domains {
 
 impl Domains {
     fn equal(&mut self, a: &ScalarExpr, b: &ScalarExpr) -> bool {
-        let ids = (Arc::as_ptr(&a.node) as usize, Arc::as_ptr(&b.node) as usize);
+        let ids = (a.runtime_identity(), b.runtime_identity());
         if !self.visited.insert(ids) {
             return true;
         }
-        match (&*a.node, &*b.node) {
+        match (&*a.node(), &*b.node()) {
             (Node::Constant(a), Node::Constant(b)) => a == b,
             (Node::Builtin(a), Node::Builtin(b)) => a == b,
             (Node::Cbuf { bank: a, byte: x }, Node::Cbuf { bank: b, byte: y }) => a == b && x == y,
@@ -90,7 +90,7 @@ impl ScalarExpr {
     /// Equality of admissible envelopes, never permission for x-x or other
     /// value-identity algebra. The bijection preserves repeated-input aliases.
     pub fn same_envelope_domain(&self, other: &Self) -> bool {
-        matches!((&*self.node, &*other.node),
+        matches!((&*self.node(), &*other.node()),
             (Node::Range(a), Node::Range(b)) if a.source.is_some() && b.source.is_some())
             && Domains::default().equal(self, other)
     }

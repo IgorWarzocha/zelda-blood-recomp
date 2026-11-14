@@ -1,5 +1,5 @@
 //! Account immutable DAG ownership without counting shared subexpressions twice.
-use super::{Node, ScalarExpr};
+use super::{Node, ScalarExpr, storage::Storage};
 use std::{collections::HashSet, mem::size_of};
 
 impl ScalarExpr {
@@ -10,15 +10,14 @@ impl ScalarExpr {
         let mut pending = vec![self];
         let mut bytes = 0usize;
         // Requested allocation sizes plus Arc counters, not process RSS or
-        // allocator bookkeeping. A shared range identity may be overcounted.
+        // allocator bookkeeping. Inline domains occupy their owner's storage.
         while let Some(expression) = pending.pop() {
+            let Storage::Shared(node) = &expression.node else {
+                continue;
+            };
             bytes = bytes.saturating_add(size_of::<Node>() + 2 * size_of::<usize>());
-            let children = match &*expression.node {
-                Node::Range(range) => {
-                    // The independent envelope also owns its Arc<()> identity.
-                    bytes = bytes.saturating_add(2 * size_of::<usize>());
-                    [range.source.as_ref(), None, None]
-                }
+            let children = match &**node {
+                Node::Range(range) => [range.source.as_ref(), None, None],
                 Node::Binary(_, a, b) | Node::Compare { a, b, .. } => [Some(a), Some(b), None],
                 Node::Float(_, source) | Node::FirstActive { source, .. } => {
                     [Some(source), None, None]

@@ -7,12 +7,12 @@ pub(super) struct RangeValue {
     pub min: u32,
     pub max: u32,
     pub source: Option<ScalarExpr>,
-    identity: Arc<()>,
+    pub(super) identity: usize,
 }
 
 impl PartialEq for RangeValue {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.identity, &other.identity)
+        self.identity == other.identity
     }
 }
 impl Eq for RangeValue {}
@@ -23,7 +23,7 @@ impl PartialOrd for RangeValue {
 }
 impl Ord for RangeValue {
     fn cmp(&self, other: &Self) -> Ordering {
-        Arc::as_ptr(&self.identity).cmp(&Arc::as_ptr(&other.identity))
+        self.identity.cmp(&other.identity)
     }
 }
 
@@ -33,44 +33,47 @@ impl ScalarExpr {
         if min == max {
             Self::constant(min)
         } else {
-            Self::leaf(Node::Range(RangeValue {
-                min,
-                max,
-                source: None,
-                identity: Arc::new(()),
-            }))
+            Self {
+                node: Storage::Range {
+                    min,
+                    max,
+                    identity: storage::fresh_identity(),
+                },
+                depth: 1,
+                nodes: 1,
+            }
         }
     }
 
     pub fn envelope(source: Self) -> Option<Self> {
-        let source = if let Node::Range(range) = &*source.node {
-            range.source.clone().unwrap_or(source)
-        } else {
-            source
+        let inherited = match &*source.node() {
+            Node::Range(range) => range.source.clone(),
+            _ => None,
         };
+        let source = inherited.unwrap_or(source);
         let depth = source.depth + 1;
         let nodes = source.nodes.checked_add(1)?;
         if depth > MAX_DEPTH || nodes > MAX_NODES {
             return None;
         }
         Some(Self {
-            node: Arc::new(Node::Range(RangeValue {
+            node: Storage::Shared(Arc::new(Node::Range(RangeValue {
                 min: 0,
                 max: u32::MAX,
                 source: Some(source),
-                identity: Arc::new(()),
-            })),
+                identity: storage::fresh_identity(),
+            }))),
             depth,
             nodes,
         })
     }
 
     pub fn same_value(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.node, &other.node) || (self.correlated() && self == other)
+        self.runtime_identity() == other.runtime_identity() || (self.correlated() && self == other)
     }
 
     pub fn bounded_value(&self) -> Option<(u32, u32)> {
-        match &*self.node {
+        match &*self.node() {
             Node::Constant(v) => Some((*v, *v)),
             Node::Range(range) if range.source.is_none() => Some((range.min, range.max)),
             _ => None,
@@ -78,7 +81,7 @@ impl ScalarExpr {
     }
 
     pub fn contains_range(&self) -> bool {
-        match &*self.node {
+        match &*self.node() {
             Node::Range(_) => true,
             Node::Binary(_, a, b) | Node::Compare { a, b, .. } => {
                 a.contains_range() || b.contains_range()
@@ -94,7 +97,7 @@ impl ScalarExpr {
 
     /// Geometry-independent bounds for forgetting relations across a CFG edge.
     pub fn static_range(&self) -> Option<(u32, u32)> {
-        match &*self.node {
+        match &*self.node() {
             Node::Constant(_) => self.bounded_value(),
             Node::Range(range) => {
                 if let Some(source) = &range.source {
@@ -117,17 +120,18 @@ impl ScalarExpr {
     /// Allowed unsigned domain on one branch edge. Only a direct current-value
     /// identity authorizes refinement; equal ranges are not equal values.
     pub fn constrained_by(&self, condition: &Self, truth: bool) -> Option<(u32, u32)> {
-        if let Node::Binary(ScalarOp::Xor, a, b) = &*condition.node
+        if let Node::Binary(ScalarOp::Xor, a, b) = &*condition.node()
             && b.as_constant() == Some(1)
         {
             return self.constrained_by(a, !truth);
         }
+        let condition_node = condition.node();
         let Node::Compare {
             cmp,
             signed: false,
             a,
             b,
-        } = &*condition.node
+        } = &*condition_node
         else {
             return None;
         };

@@ -7,10 +7,12 @@ impl ScalarExpr {
     /// here includes each independent range/choice witness, never just bounds.
     pub fn disjunction(a: Self, b: Self) -> Option<Self> {
         fn clauses(value: ScalarExpr, result: &mut BTreeSet<ScalarExpr>) {
-            if let Node::Binary(ScalarOp::Or, a, b) = &*value.node {
+            let node = value.node();
+            if let Node::Binary(ScalarOp::Or, a, b) = &*node {
                 clauses(a.clone(), result);
                 clauses(b.clone(), result);
             } else {
+                drop(node);
                 result.insert(value);
             }
         }
@@ -41,7 +43,7 @@ impl ScalarExpr {
                 return Some(value.clone());
             }
             let mut child = |source: &ScalarExpr| visit(source, replacements, memo);
-            let result = match &*value.node {
+            let result = match &*value.node() {
                 Node::Binary(op, a, b) => ScalarExpr::binary(*op, child(a)?, child(b)?),
                 Node::Float(op, source) => ScalarExpr::unary(*op, child(source)?),
                 Node::FirstActive { site, source } => {
