@@ -2,9 +2,17 @@
 //! or an ever-growing event history. Unrelated neighbours retain their proof.
 use super::Error;
 use std::collections::BTreeMap;
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::native) struct Versions(BTreeMap<u64, (u64, u64)>);
 impl Versions {
+    pub(in crate::native) fn retained_len(&self) -> usize {
+        if self.0.is_empty() {
+            0
+        } else {
+            // Account node slack and links, not just the stored triples.
+            512 + self.0.len() * 4 * std::mem::size_of::<(u64, (u64, u64))>()
+        }
+    }
     pub(in crate::native) fn write(
         &mut self,
         start: u64,

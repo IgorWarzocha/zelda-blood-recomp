@@ -9,6 +9,7 @@ pub(super) struct Roots {
     entries: Vec<NativeRoot>,
     consumers: HashMap<Consumer, Vec<Range<usize>>>,
     retained_bytes: usize,
+    deferred_targets: bool,
 }
 
 impl Roots {
@@ -35,10 +36,14 @@ impl Roots {
                 .values()
                 .map(|ranges| ranges.capacity() * std::mem::size_of::<Range<usize>>())
                 .sum::<usize>();
+        let deferred_targets = entries
+            .iter()
+            .any(|root| root.deferred.is_some() && root.range.is_none());
         Self {
             entries,
             consumers,
             retained_bytes,
+            deferred_targets,
         }
     }
 
@@ -64,6 +69,10 @@ impl Roots {
 
     pub(super) fn retained_len(&self) -> usize {
         self.retained_bytes
+    }
+
+    pub(super) fn has_deferred_targets(&self) -> bool {
+        self.deferred_targets
     }
 }
 

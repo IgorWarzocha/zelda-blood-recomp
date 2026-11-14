@@ -23,6 +23,7 @@ impl Runtime {
             missing_storage: Vec::new(),
             native_roots: roots::Roots::default(),
             target_checkpoint: None,
+            released: None,
         };
         drop(visibility);
         let mut intervals = Vec::new();
@@ -130,7 +131,6 @@ impl Runtime {
             }
         }
         packet.index = index::Index::build(&packet.ranges);
-        self.capture_mapped_cpu_releases(&mut packet)?;
         Ok(packet)
     }
 

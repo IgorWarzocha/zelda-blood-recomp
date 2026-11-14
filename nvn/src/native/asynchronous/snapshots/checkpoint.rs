@@ -82,6 +82,7 @@ impl Runtime {
         {
             return Ok(());
         }
+        self.capture_mapped_cpu_releases(packet)?;
         let mut timing = crate::native::replay::phase_profile::Span::begin(
             "cpu-pointer-checkpoint",
             "native-import-generations",
@@ -120,6 +121,9 @@ impl Runtime {
         &self,
         range: Range,
     ) -> Result<bool, Error> {
+        if self.capture_released_queued_target(range)? {
+            return Ok(true);
+        }
         let pool = self.gpu_pool(range.address)?;
         let spans = self.gpu_spans(range.address, range.size)?;
         let (ticket, cpu_epoch, layout_len, checkpoint, gaps) = {

@@ -56,6 +56,13 @@ impl Packet {
                     0
                 }
             })
+            + self.released.as_ref().map_or(0, |released| {
+                if sources.insert(std::sync::Arc::as_ptr(released) as usize) {
+                    released.retained_len(sources)
+                } else {
+                    0
+                }
+            })
             + self
                 .ranges
                 .iter()
@@ -106,7 +113,12 @@ impl Runtime {
         drop(v);
         // Never hold visibility across AddressSpace/backing reads. A GPU write
         // during the copy remains in history and invalidates its exact aliases.
-        let refreshed = self.renew_cpu_sources(&mut p.ranges);
+        let refreshed = self.renew_cpu_sources(&mut p.ranges).and_then(|changed| {
+            if p.native_roots.has_deferred_targets() {
+                self.capture_mapped_cpu_releases(&mut p)?;
+            }
+            Ok(changed)
+        });
         let mut v = self
             .asynchronous
             .visibility
