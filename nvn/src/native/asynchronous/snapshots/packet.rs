@@ -51,7 +51,7 @@ impl Packet {
             + self.native_roots.retained_len()
             + self.target_checkpoint.as_ref().map_or(0, |checkpoint| {
                 if sources.insert(std::sync::Arc::as_ptr(checkpoint) as usize) {
-                    checkpoint.retained_len()
+                    checkpoint.retained_len(sources)
                 } else {
                     0
                 }

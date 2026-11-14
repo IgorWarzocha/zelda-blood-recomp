@@ -7,6 +7,25 @@ use std::sync::{Arc, Weak};
 pub(in crate::native) struct BufferOwner(Weak<Shadow>);
 
 impl BufferOwner {
+    pub(in crate::native) fn capture_generation(
+        &self,
+        runtime: &crate::native::Runtime,
+        pools: &[crate::native::virtual_pool::PoolInfo],
+    ) -> Result<Option<(u64, Arc<super::GpuGeneration>)>, Error> {
+        let Some(shadow) = self.0.upgrade() else {
+            return Ok(None);
+        };
+        if pools
+            .binary_search_by_key(&shadow.span.serial, |pool| pool.serial)
+            .is_err()
+        {
+            return Ok(None);
+        }
+        shadow
+            .capture_generation(runtime)
+            .map(|generation| generation.map(|generation| (shadow.span.serial, generation)))
+    }
+
     pub(super) fn new(shadow: &Arc<Shadow>) -> Self {
         Self(Arc::downgrade(shadow))
     }

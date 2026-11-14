@@ -201,6 +201,7 @@ impl Shadow {
         }
         runtime.retain_published_cpu_sources(self.span.serial, applied.sources)?;
         for item in group {
+            self.retain_packet_generations(state, item.writer, &item.range, item.bytes)?;
             self.retain_completed(state, item.writer, item.range.clone(), item.bytes)?;
         }
         timing.advance("writer-retirement-and-page-cleanup");

@@ -8,6 +8,10 @@ pub(super) struct Copies {
 }
 
 impl Copies {
+    pub(super) fn snapshot(&self) -> crate::native::range_versions::Versions {
+        self.versions.clone()
+    }
+
     pub(super) fn record(&mut self, ranges: &[Range<usize>]) -> Result<(), Error> {
         if !ranges.is_empty() {
             self.clock = self.clock.checked_add(1).ok_or(Error::Argument)?;

@@ -3,6 +3,8 @@ mod baseline;
 mod batch;
 mod completed;
 mod content;
+mod generations;
+pub(in crate::native) use generations::GpuGeneration;
 mod inheritance;
 mod inputs;
 mod publication;
@@ -41,6 +43,7 @@ struct Publication {
     submitted: bool,
     seeded_inputs: Vec<Seed>,
     output_versions: Vec<(Range<usize>, u64)>,
+    output_copies: crate::native::range_versions::Versions,
     resident_overwrites: Vec<Range<usize>>,
 }
 
@@ -81,6 +84,7 @@ struct State {
     publications: BTreeMap<u64, Publication>,
     completed: completed::Cache,
     resident: resident::Lineage,
+    generations: Vec<std::sync::Weak<GpuGeneration>>,
     next_publication: u64,
     faulted: bool,
 }
@@ -168,6 +172,7 @@ impl Shadow {
                 publications: BTreeMap::new(),
                 completed: completed::Cache::default(),
                 resident: Default::default(),
+                generations: Vec::new(),
                 next_publication: 0,
                 faulted: false,
             }),

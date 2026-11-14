@@ -1,4 +1,5 @@
 //! Queue generations for exact CPU leaves selected later by real GPU pointers.
+mod gpu;
 mod history;
 use super::*;
 use crate::native::{
@@ -12,6 +13,7 @@ pub(super) struct Checkpoint {
     canonical: HashMap<u64, crate::native::range_versions::Versions>,
     pools: Arc<[PoolInfo]>,
     epoch: u64,
+    gpu: gpu::Generations,
 }
 
 enum Capture {
@@ -20,7 +22,7 @@ enum Capture {
 }
 
 impl Checkpoint {
-    pub(super) fn retained_len(&self) -> usize {
+    pub(super) fn retained_len(&self, sources: &mut std::collections::HashSet<usize>) -> usize {
         std::mem::size_of::<Self>()
             + match &self.capture {
                 Capture::History(generation) => generation.retained_len(),
@@ -34,6 +36,21 @@ impl Checkpoint {
             + self.canonical.capacity()
                 * std::mem::size_of::<(u64, crate::native::range_versions::Versions)>()
             + self.pools.len() * std::mem::size_of::<PoolInfo>()
+            + self.gpu.capacity()
+                * std::mem::size_of::<(u64, Vec<Arc<crate::native::replay::pools::GpuGeneration>>)>(
+                )
+            + self
+                .gpu
+                .values()
+                .map(|generations| {
+                    generations.capacity()
+                        * std::mem::size_of::<Arc<crate::native::replay::pools::GpuGeneration>>()
+                        + generations
+                            .iter()
+                            .map(|generation| generation.retained_len(sources))
+                            .sum::<usize>()
+                })
+                .sum::<usize>()
     }
 
     fn contains(&self, pool: PoolInfo) -> bool {
@@ -112,6 +129,10 @@ impl Runtime {
             .iter()
             .map(|pool| (::memory::GuestAddr::new(pool.cpu_base.unwrap()), pool.size))
             .collect();
+        // Subscribe while each real owner still holds its pending writers.
+        // Completion may then retire those writers before CPU scopes exclude
+        // their bytes; the original packet still retains their GPU generation.
+        let gpu = self.capture_packet_gpu_generations(&pools)?;
         let scopes = self.cpu_generation_scopes(&pools)?;
         let canonical = {
             let visibility = self
@@ -141,6 +162,7 @@ impl Runtime {
                     canonical,
                     pools,
                     epoch,
+                    gpu,
                 }));
                 return Ok(());
             }
@@ -163,6 +185,7 @@ impl Runtime {
                     canonical: HashMap::new(),
                     pools,
                     epoch,
+                    gpu,
                 }))
             }
             Err(error) => {

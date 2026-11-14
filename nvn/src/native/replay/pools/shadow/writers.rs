@@ -151,6 +151,7 @@ impl Shadow {
         // Keep each old producer's seal/submit phase: freezing a copy must not
         // turn already GPU-owned bytes into CPU-upload inputs in its prologue.
         let seeded_inputs = Self::take_seeded_inputs(&mut state, &range);
+        let output_copies = state.copies.snapshot();
         state.publications.insert(
             id,
             Publication {
@@ -160,6 +161,7 @@ impl Shadow {
                 submitted: false,
                 seeded_inputs,
                 output_versions,
+                output_copies,
                 resident_overwrites: Vec::new(),
             },
         );
