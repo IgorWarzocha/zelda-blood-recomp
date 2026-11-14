@@ -2,6 +2,20 @@
 use super::*;
 
 impl Runtime {
+    fn native_content_snapshot(
+        &self,
+        serial: u64,
+    ) -> Result<Option<crate::native::range_versions::Versions>, Error> {
+        Ok(self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?
+            .native_content
+            .get(&serial)
+            .cloned())
+    }
+
     // Only Shadow's checked publication of an ALREADY recorded buffer writer
     // uses this boundary. Image/host stores must still invalidate native bytes.
     pub(in crate::native) fn note_buffer_publication_ranges(
@@ -17,17 +31,12 @@ impl Runtime {
         serial: u64,
         ranges: &[(u64, u64)],
     ) -> Result<Vec<u64>, Error> {
-        let visibility = self
-            .asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?;
+        let versions = self.native_content_snapshot(serial)?;
         ranges
             .iter()
             .map(|&(offset, size)| {
-                visibility
-                    .native_content
-                    .get(&serial)
+                versions
+                    .as_ref()
                     .map_or(Ok(0), |versions| versions.version(offset, size))
             })
             .collect()
@@ -50,14 +59,10 @@ impl Runtime {
         serial: u64,
         ranges: &[(u64, u64)],
     ) -> Result<Vec<(u64, u64, u64)>, Error> {
-        let visibility = self
-            .asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?;
+        let versions = self.native_content_snapshot(serial)?;
         let mut result = Vec::new();
         for &(offset, size) in ranges {
-            if let Some(versions) = visibility.native_content.get(&serial) {
+            if let Some(versions) = &versions {
                 result.extend(versions.segments(offset, size)?);
             } else if size != 0 {
                 offset.checked_add(size).ok_or(Error::Argument)?;

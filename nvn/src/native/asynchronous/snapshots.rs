@@ -351,15 +351,15 @@ impl Runtime {
         offset: u64,
         size: u64,
     ) -> Result<u64, Error> {
-        let visibility = self
+        let versions = self
             .asynchronous
             .visibility
             .lock()
-            .map_err(|_| Error::Argument)?;
-        visibility
+            .map_err(|_| Error::Argument)?
             .texture_sources
             .get(&serial)
-            .map_or(Ok(0), |v| v.version(offset, size))
+            .cloned();
+        versions.as_ref().map_or(Ok(0), |v| v.version(offset, size))
     }
 
     pub(in crate::native) fn retire_texture_source_versions(
@@ -384,12 +384,14 @@ impl Runtime {
         offset: u64,
         size: u64,
     ) -> Result<u64, Error> {
-        self.asynchronous
+        let versions = self
+            .asynchronous
             .visibility
             .lock()
             .map_err(|_| Error::Argument)?
             .canonical_sources
             .get(&serial)
-            .map_or(Ok(0), |v| v.version(offset, size))
+            .cloned();
+        versions.as_ref().map_or(Ok(0), |v| v.version(offset, size))
     }
 }
