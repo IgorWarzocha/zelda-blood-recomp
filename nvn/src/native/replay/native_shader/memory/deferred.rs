@@ -14,7 +14,6 @@ impl Executor {
         if !roots.iter().any(|root| root.deferred.is_some()) {
             return Ok(());
         }
-        self.poll_native_pointer_reads(runtime)?;
         let cached_bounds = std::mem::take(&mut self.native_scalar_bounds);
         let mut values = values::Words::new(
             self,

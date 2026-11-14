@@ -159,6 +159,10 @@ impl Executor {
                     return Ok(ReplayProgress::Yielded);
                 }
                 self.command_cursor = Some((queue, sequence, pending.cursor));
+                // Harvest this continuation's fault-checked observations
+                // BEFORE any stage replays its resource/input preparation.
+                // Idempotent body copies must not erase an unharvested read.
+                self.poll_native_pointer_reads(runtime)?;
                 self.producer_command = Some(crate::native::provenance::Command {
                     queue,
                     submission: sequence,

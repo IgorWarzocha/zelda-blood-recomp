@@ -16,6 +16,44 @@ struct Read {
     bytes: Option<Vec<u8>>,
 }
 
+impl Read {
+    fn unchanged_by_copy(&self, span: Span, bytes: &[u8]) -> bool {
+        let coordinates = if self.span.serial == span.serial {
+            Some((self.span.offset, span.offset))
+        } else {
+            self.span.cpu_address.zip(span.cpu_address)
+        };
+        let Some((read, copy)) = coordinates else {
+            return true;
+        };
+        let lo = read.max(copy);
+        let hi = (read.saturating_add(self.span.size)).min(copy.saturating_add(span.size));
+        if lo >= hi {
+            return true;
+        }
+        // The copy is already recorded. Preserve an observed scalar only when
+        // its EXACT overlapping bytes stay identical. Pending/unvalidated
+        // readbacks cannot prove that and must still be invalidated.
+        let Some(observed) = self.bytes.as_ref() else {
+            return false;
+        };
+        let (Ok(read_at), Ok(copy_at), Ok(size)) = (
+            usize::try_from(lo - read),
+            usize::try_from(lo - copy),
+            usize::try_from(hi - lo),
+        ) else {
+            return false;
+        };
+        match (
+            observed.get(read_at..read_at + size),
+            bytes.get(copy_at..copy_at + size),
+        ) {
+            (Some(old), Some(new)) => old == new,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in crate::native::replay) struct Reads {
     commands: HashMap<Command, HashMap<(u64, u64), Read>>,
@@ -55,24 +93,23 @@ impl Reads {
         self.commands.remove(&command);
     }
 
-    pub(in crate::native::replay) fn invalidate_inputs(&mut self, span: Span) {
+    pub(in crate::native::replay) fn invalidate_inputs(
+        &mut self,
+        command: Option<Command>,
+        span: Span,
+        bytes: &[u8],
+    ) -> bool {
         // Queued CPU body copies are not guest GPU stores, but they can change
         // a scalar already observed by another suspended queue's consumer.
-        for reads in self.commands.values_mut() {
+        let mut restart = false;
+        for (owner, reads) in &mut self.commands {
             reads.retain(|_, read| {
-                let same = read.span.serial == span.serial
-                    && read.span.offset < span.offset.saturating_add(span.size)
-                    && span.offset < read.span.offset.saturating_add(read.span.size);
-                let alias = read
-                    .span
-                    .cpu_address
-                    .zip(span.cpu_address)
-                    .is_some_and(|(a, b)| {
-                        a < b.saturating_add(span.size) && b < a.saturating_add(read.span.size)
-                    });
-                !same && !alias
+                let keep = read.unchanged_by_copy(span, bytes);
+                restart |= !keep && command == Some(*owner);
+                keep
             });
         }
+        restart
     }
 }
 
@@ -107,7 +144,10 @@ impl Executor {
             .and_then(|bytes| bytes.try_into().ok()))
     }
 
-    pub(super) fn poll_native_pointer_reads(&mut self, runtime: &Runtime) -> Result<(), Error> {
+    pub(in crate::native::replay) fn poll_native_pointer_reads(
+        &mut self,
+        runtime: &Runtime,
+    ) -> Result<(), Error> {
         let Some(command) = self.command_cursor else {
             return Ok(());
         };
@@ -204,7 +244,7 @@ impl Executor {
             let pool = runtime.gpu_pool(range.address)?;
             // Keep the exact admitted immutable sources through their real
             // copies; another completion must not replace the coverage plan.
-            let binding = self.seed_pool_inputs(binding, inputs, transients)?;
+            let binding = self.seed_pool_inputs(runtime, binding, inputs, transients)?;
             let version = runtime.native_content_version(span.serial, span.offset, span.size)?;
             let recorded = self
                 .gpu

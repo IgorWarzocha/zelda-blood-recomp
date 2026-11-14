@@ -21,11 +21,12 @@ impl Executor {
     ) -> Result<(u64, u64, u64), Error> {
         range.size = binding.2;
         let inputs = self.queued_pool_inputs(runtime, range)?;
-        self.seed_pool_inputs(binding, inputs, transients)
+        self.seed_pool_inputs(runtime, binding, inputs, transients)
     }
 
     pub(in crate::native::replay) fn seed_pool_inputs(
         &mut self,
+        runtime: &Runtime,
         binding: (u64, u64, u64),
         inputs: Vec<crate::native::asynchronous::CapturedInputPart>,
         transients: &mut Vec<u64>,
@@ -64,14 +65,26 @@ impl Executor {
                 .map_err(Error::Renderer)?;
             // Attach baselines only after the complete real body copy records.
             // No widened source chunk may overwrite an authoritative GPU hole.
+            let mut restart = false;
             for (offset, part) in &seeds {
                 let mut span = shadow.span;
                 span.offset = *offset;
                 span.size = part.output.end - part.output.start;
                 span.cpu_address = span.cpu_address.map(|base| base + offset);
-                self.native_pointer_reads.invalidate_inputs(span);
+                let size = usize::try_from(span.size).map_err(|_| Error::Argument)?;
+                let end = part.offset.checked_add(size).ok_or(Error::Argument)?;
+                let bytes = part.bytes.get(part.offset..end).ok_or(Error::Argument)?;
+                restart |=
+                    self.native_pointer_reads
+                        .invalidate_inputs(self.command_cursor, span, bytes);
             }
             shadow.seed_inputs(seeds)?;
+            if restart {
+                // An earlier prepared stage may already contain roots derived
+                // from this scalar. Seal the real copies and restart the WHOLE
+                // operation; never issue it with stale prepared dependencies.
+                return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+            }
         }
         Ok(binding)
     }
