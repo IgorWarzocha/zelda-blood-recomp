@@ -82,7 +82,7 @@ impl Shadow {
                 write_generation: state.write_generation,
                 authority: SeedAuthority::ImageProducer(authority.clone()),
             };
-            state.seeded_inputs.push(seed);
+            state.seeded_inputs.insert(seed)?;
         }
         // Source pixels arrive in the body, after this prefix's CPU prologue.
         state.gpu_inputs.extend(ranges);
@@ -91,13 +91,7 @@ impl Shadow {
 
     pub(super) fn remove_input_ranges(state: &mut State, ranges: &[Range<usize>]) {
         Self::invalidate_resident(state, ranges);
-        let mut retained = Vec::new();
-        for seed in std::mem::take(&mut state.seeded_inputs) {
-            for part in super::publication::uncovered(seed.range.clone(), ranges) {
-                retained.push(seed.slice(part.start, part.end));
-            }
-        }
-        state.seeded_inputs = retained;
+        state.seeded_inputs.remove(ranges, true);
     }
 
     /// Canonical comparison bytes, not the unpublished native GPU output.
@@ -162,7 +156,7 @@ impl Shadow {
                 lo = hi;
             }
         }
-        for seed in &state.seeded_inputs {
+        for seed in state.seeded_inputs.iter() {
             if seed.range.start >= range.end || range.start >= seed.range.end {
                 continue;
             }

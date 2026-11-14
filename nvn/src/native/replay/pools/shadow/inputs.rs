@@ -28,20 +28,7 @@ impl Shadow {
             .chain(state.publications.values().map(|p| p.range.clone()))
             .collect();
         union(&mut occupied);
-        let mut ready = Vec::new();
-        let mut pending = Vec::new();
-        for seed in std::mem::take(&mut state.seeded_inputs) {
-            let at = occupied.partition_point(|range| range.end <= seed.range.start);
-            if occupied
-                .get(at)
-                .is_some_and(|range| range.start < seed.range.end)
-            {
-                pending.push(seed);
-            } else {
-                ready.push(seed);
-            }
-        }
-        state.seeded_inputs = pending;
+        let ready = state.seeded_inputs.take_unclaimed(&occupied);
         // Readonly users may never have a canonical publication. Once input
         // pages exist, retain their GPU baseline, not whole historical capture
         // Arcs pinned by tiny vertex slices. No older writer can observe this
@@ -50,25 +37,7 @@ impl Shadow {
     }
 
     pub(super) fn take_seeded_inputs(state: &mut State, range: &Range<usize>) -> Vec<Seed> {
-        let mut selected = Vec::new();
-        let mut remaining = Vec::new();
-        for seed in std::mem::take(&mut state.seeded_inputs) {
-            let lo = range.start.max(seed.range.start);
-            let hi = range.end.min(seed.range.end);
-            if lo >= hi {
-                remaining.push(seed);
-                continue;
-            }
-            if seed.range.start < lo {
-                remaining.push(seed.slice(seed.range.start, lo));
-            }
-            selected.push(seed.slice(lo, hi));
-            if hi < seed.range.end {
-                remaining.push(seed.slice(hi, seed.range.end));
-            }
-        }
-        state.seeded_inputs = remaining;
-        selected
+        state.seeded_inputs.take(range)
     }
 
     pub(super) fn apply_seeded_inputs(

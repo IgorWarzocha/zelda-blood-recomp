@@ -12,6 +12,7 @@ mod queued;
 mod reclaim;
 mod resident;
 mod seed_batch;
+mod seed_store;
 mod transfer;
 mod writer_index;
 mod writers;
@@ -72,7 +73,7 @@ struct ProducerAuthority {
 struct State {
     pages: BTreeMap<usize, Baseline>,
     touched: Vec<Range<usize>>,
-    seeded_inputs: Vec<Seed>,
+    seeded_inputs: seed_store::Seeds,
     gpu_inputs: Vec<Range<usize>>,
     queued_inputs: queued::Protection,
     prepared_uploads: Vec<(vk::Recorded, u64, u64)>,
@@ -167,7 +168,7 @@ impl Shadow {
             state: Mutex::new(State {
                 pages: BTreeMap::new(),
                 touched: Vec::new(),
-                seeded_inputs: Vec::new(),
+                seeded_inputs: Default::default(),
                 gpu_inputs: Vec::new(),
                 queued_inputs: Default::default(),
                 prepared_uploads: Vec::new(),

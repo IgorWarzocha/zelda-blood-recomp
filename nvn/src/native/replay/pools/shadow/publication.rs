@@ -218,21 +218,29 @@ impl Shadow {
     }
 }
 
-pub(super) fn uncovered(range: Range<usize>, blocked: &[Range<usize>]) -> Vec<Range<usize>> {
-    let mut parts = Vec::new();
+pub(super) fn uncovered(
+    range: Range<usize>,
+    blocked: &[Range<usize>],
+) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut lo = range.start;
-    let begin = blocked.partition_point(|r| r.end <= lo);
-    for owner in blocked[begin..].iter().take_while(|r| r.start < range.end) {
-        let hi = owner.start.min(range.end);
-        if lo < hi {
-            parts.push(lo..hi);
+    let mut at = blocked.partition_point(|r| r.end <= lo);
+    std::iter::from_fn(move || {
+        while let Some(owner) = blocked.get(at).filter(|r| r.start < range.end) {
+            at += 1;
+            let part = lo..owner.start.min(range.end);
+            lo = lo.max(owner.end).min(range.end);
+            if !part.is_empty() {
+                return Some(part);
+            }
         }
-        lo = lo.max(owner.end).min(range.end);
-    }
-    if lo < range.end {
-        parts.push(lo..range.end);
-    }
-    parts
+        if lo < range.end {
+            let part = lo..range.end;
+            lo = range.end;
+            Some(part)
+        } else {
+            None
+        }
+    })
 }
 
 fn copy_changed(
