@@ -2,6 +2,7 @@
 use super::*;
 use crate::native::{replay::Range, virtual_pool::Span};
 use shader::native as n;
+mod seeds;
 
 impl Runtime {
     pub(in crate::native::asynchronous) fn complete_native_root_capture(
@@ -9,16 +10,7 @@ impl Runtime {
         packet: &mut Packet,
         roots: &mut Vec<NativeRoot>,
     ) -> Result<(), Error> {
-        let seeds: Vec<_> = roots
-            .iter()
-            .filter_map(|root| {
-                let proof = root.proof.as_ref()?;
-                (proof.origin.path.depth == 0
-                    && matches!(proof.origin.bank, 0 | 1 | 17)
-                    && (proof.origin.bank != 17 || root.stage != 2))
-                    .then(|| (root.clone(), proof.clone()))
-            })
-            .collect();
+        let seeds = seeds::Seeds::new(roots);
         let mut prefixes = Vec::new();
         let mut words = HashMap::new();
         let mut observation = ::memory::CpuWriteObservation::default();
@@ -26,17 +18,10 @@ impl Runtime {
             let Some(origin) = root.deferred.clone() else {
                 continue;
             };
-            let Some((seed, proof)) = seeds.iter().find(|(seed, proof)| {
-                seed.program == root.program
-                    && seed.stage == root.stage
-                    && seed.cursor == root.cursor
-                    && proof.origin.instruction == origin.instruction
-                    && proof.origin.bank == origin.bank
-                    && proof.origin.byte == origin.byte
-                    && proof.origin.path.offsets == origin.path.offsets
-            }) else {
+            let Some(seed) = seeds.get(root, &origin) else {
                 continue;
             };
+            let proof = seed.proof.as_ref().ok_or(Error::Argument)?;
             let Some(seed_range) = seed.range else {
                 continue;
             };
@@ -192,7 +177,7 @@ impl Runtime {
             }
         }
         if packet.ranges.len() != before {
-            packet.index = index::Index::build(&packet.ranges);
+            packet.index.append(&packet.ranges);
         }
         for span in spans {
             for i in packet
