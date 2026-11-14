@@ -4,11 +4,11 @@ use crate::{
     decode::{Alu, ConversionRound, Dest, Inst, Operand, Val},
     instruction::Word,
 };
-use std::collections::BTreeSet;
 mod native;
 mod predicates;
 mod ranges;
 mod reached;
+mod sampled;
 
 type Value = Option<ScalarExpr>;
 
@@ -16,7 +16,7 @@ type Value = Option<ScalarExpr>;
 pub(super) struct State {
     registers: [Value; 256],
     uniforms: [Value; 64],
-    sampled: BTreeSet<usize>,
+    sampled: sampled::Sampled,
     predicates: [[Value; 7]; 2],
     reached: Vec<ScalarExpr>,
 }
@@ -26,7 +26,7 @@ impl Default for State {
         Self {
             registers: std::array::from_fn(|_| None),
             uniforms: std::array::from_fn(|_| None),
-            sampled: BTreeSet::new(),
+            sampled: sampled::Sampled::default(),
             predicates: std::array::from_fn(|_| std::array::from_fn(|_| None)),
             reached: Vec::new(),
         }
@@ -69,9 +69,7 @@ impl State {
             self.current_values()
         };
         let old_reached = self.reached.clone();
-        let before = self.sampled.len();
-        self.sampled.extend(other.sampled.iter().copied());
-        let mut changed = self.sampled.len() != before;
+        let mut changed = self.sampled.merge(&other.sampled);
         for (left, right) in self
             .registers
             .iter_mut()

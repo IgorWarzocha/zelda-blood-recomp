@@ -114,8 +114,8 @@ pub(super) fn analyze(
     }
     let mut unresolved = 0;
     let mut covered = Vec::new();
-    for block in 0..count {
-        let mut state = incoming[block].as_ref().unwrap().as_ref().clone();
+    for (block, state) in incoming.into_iter().enumerate() {
+        let mut state = state.unwrap();
         if let Some(bound) = &bounds[block] {
             let before = state.scalars.current_values();
             state.scalars.pin_bounds(bound);
@@ -216,11 +216,21 @@ fn propagate(
                 _ if block + 1 < count => successors.push((block + 1, None)),
                 _ => {}
             }
-            for (successor, branch) in successors {
-                let mut edge = state.clone();
-                let before = edge.scalars.current_values();
-                edge.scalars.edge(branch);
-                edge.rebind_origins(&edge.scalars.value_rebindings(&before));
+            // Only a split needs two output states. Move the output into the
+            // final edge without changing successor/merge order.
+            let mut output = Some(state);
+            let mut successors = successors.into_iter().peekable();
+            while let Some((successor, branch)) = successors.next() {
+                let mut edge = if successors.peek().is_some() {
+                    output.as_ref().unwrap().clone()
+                } else {
+                    output.take().unwrap()
+                };
+                if branch.is_some() {
+                    let before = edge.scalars.current_values();
+                    edge.scalars.edge(branch);
+                    edge.rebind_origins(&edge.scalars.value_rebindings(&before));
+                }
                 let changed = if let Some(old) = incoming[successor].as_mut() {
                     old.merge(&edge)
                 } else {
