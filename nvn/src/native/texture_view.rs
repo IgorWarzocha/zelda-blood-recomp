@@ -2,6 +2,25 @@ use super::memory::CpuMemory;
 use super::{Error, Outcome, Runtime};
 use crate::record::TextureView;
 
+pub(in crate::native) fn subresource_range(
+    base: u32,
+    count: u32,
+    available: u32,
+) -> Result<std::ops::Range<u32>, Error> {
+    if base >= available {
+        return Err(Error::Argument);
+    }
+    // NVN count zero selects every remaining subresource, not an empty view.
+    let end = if count == 0 {
+        available
+    } else {
+        base.checked_add(count)
+            .filter(|end| *end <= available)
+            .ok_or(Error::Argument)?
+    };
+    Ok(base..end)
+}
+
 impl Runtime {
     pub(super) fn texture_view(&self, name: &str, cpu: &mut cpu::Cpu) -> Result<Outcome, Error> {
         set_view(&CpuMemory(&self.memory), name, cpu).map(|()| Outcome::Done)

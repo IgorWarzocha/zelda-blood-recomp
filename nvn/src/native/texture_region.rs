@@ -88,10 +88,13 @@ impl Plan {
         let d = if volume {
             (desc.depth >> level).max(1)
         } else {
-            view.filter(|v| v.set_layers)
-                .map_or(layers.checked_sub(layer).ok_or(Error::Argument)?, |v| {
-                    u32::from(v.layers)
-                })
+            let selected = super::texture_view::subresource_range(
+                layer,
+                view.filter(|v| v.set_layers)
+                    .map_or(0, |v| u32::from(v.layers)),
+                layers,
+            )?;
+            selected.end - selected.start
         };
         if width == 0
             || height == 0

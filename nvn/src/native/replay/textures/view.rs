@@ -1,6 +1,50 @@
 //! Cache the exact view specification passed to Vulkan with its native identity.
 use super::*;
 
+pub(super) struct Subresources {
+    pub base_level: u32,
+    pub levels: u32,
+    pub base_layer: u32,
+    pub layers: u32,
+}
+
+pub(super) fn subresources(
+    view: Option<TextureView>,
+    description: layout::TexDesc,
+    layers: u32,
+    storage: bool,
+    attachment: bool,
+) -> Result<Subresources, Error> {
+    use crate::native::texture_view::subresource_range;
+    let mips = view.filter(|view| view.set_levels);
+    let mips = subresource_range(
+        mips.map_or(0, |view| u32::from(view.base_level)),
+        mips.map_or(u32::from(storage), |view| u32::from(view.levels)),
+        description.level_count(),
+    )?;
+    let layers = if attachment && description.target == 2 {
+        description
+            .depth
+            .checked_shr(mips.start)
+            .unwrap_or(0)
+            .max(1)
+    } else {
+        layers
+    };
+    let array = view.filter(|view| view.set_layers);
+    let array = subresource_range(
+        array.map_or(0, |view| u32::from(view.min_layer)),
+        array.map_or(0, |view| u32::from(view.layers)),
+        layers,
+    )?;
+    Ok(Subresources {
+        base_level: mips.start,
+        levels: mips.end - mips.start,
+        base_layer: array.start,
+        layers: array.end - array.start,
+    })
+}
+
 pub(in crate::native::replay) struct View {
     pub id: u64,
     pub specification: g::TextureView,

@@ -324,63 +324,39 @@ pub(in crate::native::replay::textures) fn write_specs(
     let allocation = layout::layout(&description).map_err(texture_error)?;
     let mut subresources: std::collections::BTreeMap<(u32, u32), Vec<std::ops::Range<u32>>> =
         std::collections::BTreeMap::new();
+    use crate::native::texture_view::subresource_range;
     for attached in writes {
         let first_level = attached
             .view
             .filter(|view| view.set_levels)
             .map_or(0, |view| u32::from(view.base_level));
-        let levels = attached
-            .view
-            .filter(|view| view.set_levels)
-            .map_or(1, |view| u32::from(view.levels));
+        let levels = subresource_range(
+            first_level,
+            attached
+                .view
+                .filter(|view| view.set_levels)
+                .map_or(1, |view| u32::from(view.levels)),
+            description.level_count(),
+        )?;
         let first_layer = attached
             .view
             .filter(|view| view.set_layers)
             .map_or(0, |view| u32::from(view.min_layer));
-        let layers = attached
+        let layer_count = attached
             .view
             .filter(|view| view.set_layers)
-            .map_or(allocation.layers, |view| u32::from(view.layers));
-        if levels == 0
-            || layers == 0
-            || first_level
-                .checked_add(levels)
-                .is_none_or(|end| end > description.level_count())
-        {
-            return Err(Error::Argument);
-        }
-        if description.target == 2 {
-            // Slice attachments write the 3D mip, not array layer Z.
-            // Copy the complete GPU mip so other slices survive retile.
-            for level in first_level..first_level + levels {
+            .map_or(0, |view| u32::from(view.layers));
+        for level in levels {
+            if description.target == 2 {
+                // Slice attachments write the 3D mip, not array layer Z.
+                // Copy the complete GPU mip so other slices survive retile.
                 let depth = description.depth.checked_shr(level).unwrap_or(0).max(1);
-                let layers = attached.view.filter(|v| v.set_layers).map_or_else(
-                    || depth.checked_sub(first_layer).ok_or(Error::Argument),
-                    |v| Ok(u32::from(v.layers)),
-                )?;
-                if layers == 0
-                    || first_layer
-                        .checked_add(layers)
-                        .is_none_or(|end| end > depth)
-                {
-                    return Err(Error::Argument);
+                let slices = subresource_range(first_layer, layer_count, depth)?;
+                subresources.entry((0, level)).or_default().push(slices);
+            } else {
+                for layer in subresource_range(first_layer, layer_count, allocation.layers)? {
+                    subresources.entry((layer, level)).or_default().push(0..1);
                 }
-                subresources
-                    .entry((0, level))
-                    .or_default()
-                    .push(first_layer..first_layer + layers);
-            }
-            continue;
-        }
-        if first_layer
-            .checked_add(layers)
-            .is_none_or(|end| end > allocation.layers)
-        {
-            return Err(Error::Argument);
-        }
-        for layer in first_layer..first_layer + layers {
-            for level in first_level..first_level + levels {
-                subresources.entry((layer, level)).or_default().push(0..1);
             }
         }
     }

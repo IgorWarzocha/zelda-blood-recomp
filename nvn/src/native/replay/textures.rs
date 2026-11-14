@@ -389,20 +389,12 @@ impl Executor {
                 "compressed view must have one texel per equal-sized block".into(),
             ));
         }
-        let base_level = view
-            .filter(|view| view.set_levels)
-            .map_or(0, |view| u32::from(view.base_level));
-        let levels = view
-            .filter(|view| view.set_levels)
-            .map_or(if storage { 1 } else { desc.level_count() }, |view| {
-                u32::from(view.levels)
-            });
-        let base_layer = view
-            .filter(|view| view.set_layers)
-            .map_or(0, |view| u32::from(view.min_layer));
-        let layers = view
-            .filter(|view| view.set_layers)
-            .map_or(geometry.layers, |view| u32::from(view.layers));
+        let view::Subresources {
+            base_level,
+            levels,
+            base_layer,
+            layers,
+        } = view::subresources(view, desc, geometry.layers, storage, attachment)?;
         let mut view_kind = match view.filter(|view| view.set_target) {
             Some(view) => shape(u32::from(view.target))?.1,
             None => view_kind,
