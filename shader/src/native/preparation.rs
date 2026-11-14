@@ -48,6 +48,7 @@ impl Compiler {
         Self {
             directory: self.directory.clone(),
             artifacts: cache::Artifacts::preparation(),
+            shared: Arc::clone(&self.shared),
             ..Default::default()
         }
     }
@@ -57,6 +58,9 @@ impl Compiler {
             return Err(CompileFailure::SourcePersistence(
                 "native preparation worker source directory mismatch".into(),
             ));
+        }
+        if !Arc::ptr_eq(&self.shared, &worker.shared) {
+            self.shared.extend(&worker.shared)?;
         }
         self.artifacts.extend(worker.artifacts);
         self.persisted.extend(worker.persisted);

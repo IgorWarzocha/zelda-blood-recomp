@@ -36,6 +36,7 @@ pub fn identity() -> String {
         ![
             "src/native/artifact_store.rs",
             "src/native/cache.rs",
+            "src/native/cache/shared.rs",
             "src/native/eligibility.rs",
             "src/native/persistence.rs",
             "src/native/preparation.rs",

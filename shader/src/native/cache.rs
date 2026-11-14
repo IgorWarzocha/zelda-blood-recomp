@@ -13,10 +13,12 @@ use std::{
         atomic::{AtomicU32, Ordering},
     },
 };
+mod shared;
 
 #[derive(Default)]
 pub struct Compiler {
     pub(super) artifacts: Artifacts,
+    pub(super) shared: Arc<shared::Shared>,
     pub(super) directory: Option<PathBuf>,
     pub(super) persisted: HashSet<[u8; 32]>,
     pub(super) graphics_requests: HashSet<[u8; 32]>,
@@ -258,22 +260,14 @@ impl Compiler {
             vec![normal_key]
         };
         for key in keys {
-            if let Some(artifact) = self.artifacts.get(&key) {
+            if let Some(artifact) = self.cached_artifact(&key)? {
                 return Ok(artifact);
             }
-            let Some(root) = &self.directory else {
-                continue;
-            };
-            match artifact_store::load(root, &key, source) {
+            match self.stored_artifact(&key, source, optimize && key == normal_key) {
                 Ok(Some(artifact)) => {
-                    if optimize && key == normal_key && optimizer::policy::large_cfg(&artifact) {
-                        continue;
-                    }
                     if optimize {
                         optimizer::cache_hit();
                     }
-                    let artifact = Arc::new(artifact);
-                    self.artifacts.insert(key, Arc::clone(&artifact));
                     return Ok(artifact);
                 }
                 Ok(None) => {}
@@ -296,7 +290,7 @@ impl Compiler {
                     .map_err(CompileFailure::SourcePersistence)?;
             }
         }
-        self.artifacts.insert(key, Arc::clone(&artifact));
+        let artifact = self.publish_artifact(key, artifact)?;
         receipt.success = true;
         Ok(artifact)
     }

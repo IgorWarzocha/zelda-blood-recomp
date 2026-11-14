@@ -11,22 +11,13 @@ impl Compiler {
         let normal = artifact_store::key(source, specialization, optimize);
         let large = optimizer::policy::cache_key(&normal);
         for key in [large, normal].into_iter().skip(usize::from(!optimize)) {
-            if let Some(artifact) = self.artifacts.get(&key) {
+            if let Some(artifact) = self.cached_artifact(&key)? {
                 return Ok(Some((key, artifact)));
             }
-            let Some(root) = self.directory.as_ref() else {
-                continue;
-            };
-            let Some(artifact) = artifact_store::load(root, &key, source)
-                .map_err(CompileFailure::SourcePersistence)?
+            let Some(artifact) = self.stored_artifact(&key, source, optimize && key == normal)?
             else {
                 continue;
             };
-            if optimize && key == normal && optimizer::policy::large_cfg(&artifact) {
-                continue;
-            }
-            let artifact = Arc::new(artifact);
-            self.artifacts.insert(key, Arc::clone(&artifact));
             return Ok(Some((key, artifact)));
         }
         Ok(None)
