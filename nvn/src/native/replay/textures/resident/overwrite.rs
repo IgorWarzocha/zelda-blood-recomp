@@ -2,6 +2,7 @@
 //! Plan before recording; transfer exact canonical ownership only after the
 //! real native clear has been recorded successfully.
 use super::*;
+mod commit;
 mod decision;
 use decision::ClearFallback;
 pub(in crate::native::replay) use decision::{ClearPreparation, observe_command_clear};
@@ -9,6 +10,7 @@ pub(in crate::native::replay) use decision::{ClearPreparation, observe_command_c
 struct PriorOwner {
     serial: u64,
     overwritten: Option<Vec<std::ops::Range<usize>>>,
+    retire_native: bool,
 }
 
 pub(in crate::native::replay) struct ClearOverwrite {
@@ -16,7 +18,7 @@ pub(in crate::native::replay) struct ClearOverwrite {
     storage: u64,
     backing: Span,
     coverage: std::sync::Arc<[std::ops::Range<usize>]>,
-    baseline: Vec<u8>,
+    baseline: std::sync::Arc<Vec<u8>>,
     stamp: Option<::memory::CpuWriteStamp>,
     owners: Vec<PriorOwner>,
     discarded_dirty_texels: u64,
@@ -281,6 +283,8 @@ impl Executor {
             owners.push(PriorOwner {
                 serial: owner,
                 overwritten: (unsnapshotted && !remaining.is_empty()).then_some(overwritten),
+                retire_native: !self.image_consumers.pinned(owner)
+                    && !self.operation_textures.residency_pinned(owner),
             });
         }
         if runtime.previous_span_epoch(&spans)?.is_some() {
@@ -292,24 +296,25 @@ impl Executor {
         // A buffer writer may also precede this clear. Its genuine canonical
         // consumer boundary still has to complete before capturing a baseline.
         self.materialize_buffer_address(runtime, texture.storage, geometry.size)?;
-        let stamp = if let Some(address) = backing.cpu_address {
-            let stamp = runtime
-                .memory
+        // A clear consumes canonical bytes only as conflict evidence, not as
+        // native image input. Share that immutable evidence across repeated
+        // clears and aliases until a real canonical mutation invalidates it.
+        let previous = match self.textures.get(&serial) {
+            Some(texture) => texture
+                .shadow
                 .lock()
                 .map_err(|_| Error::Argument)?
-                .cpu_write_stamp(::memory::GuestAddr::new(address), backing.size)
-                .map_err(|_| Error::Argument)?;
-            let Some(stamp) = stamp else {
-                return Ok(ClearPreparation::Fallback(ClearFallback::CpuObservation));
-            };
-            Some(stamp)
-        } else {
-            None
+                .bytes
+                .clone(),
+            None => Default::default(),
         };
-        let baseline = runtime.gpu_read(
-            texture.storage,
-            usize::try_from(geometry.size).map_err(|_| Error::Argument)?,
-        )?;
+        let capture =
+            self.capture_texture_source(runtime, texture.storage, geometry.size, previous)?;
+        let stamp = capture.proof.as_ref().and_then(|proof| proof.stamp.clone());
+        if backing.cpu_address.is_some() && stamp.is_none() {
+            return Ok(ClearPreparation::Fallback(ClearFallback::CpuObservation));
+        }
+        let baseline = capture.bytes;
         // Normal cache trimming during view allocation cannot retire or detach
         // an owner whose exact mask this transaction is about to transfer.
         for owner in &owners {
@@ -325,67 +330,6 @@ impl Executor {
             owners,
             discarded_dirty_texels,
         }))
-    }
-
-    /// Call only after the corresponding full native clear records successfully.
-    /// This updates ownership, never hardware/canonical completion or events.
-    pub(in crate::native::replay) fn commit_clear_overwrite(
-        &mut self,
-        runtime: &Runtime,
-        clear: ClearOverwrite,
-    ) -> Result<(), Error> {
-        let owner_count = clear.owners.len();
-        for owner in clear.owners {
-            let texture = self
-                .textures
-                .get_mut(&owner.serial)
-                .ok_or(Error::Object(owner.serial))?;
-            texture.source = None;
-            if let Some(overwritten) = owner.overwritten {
-                texture
-                    .resident
-                    .as_mut()
-                    .ok_or(Error::Argument)?
-                    .overwritten = overwritten;
-            } else {
-                runtime.track_resident_texture(owner.serial, None)?;
-                texture.resident = None;
-                self.texture_residents.remove(&owner.serial);
-            }
-        }
-        let texture = self
-            .textures
-            .get_mut(&clear.serial)
-            .ok_or(Error::Object(clear.serial))?;
-        self.texture_cache.canonical_bytes -= texture.canonical_bytes;
-        texture.canonical_bytes = clear.baseline.len() as u64;
-        self.texture_cache.canonical_bytes += texture.canonical_bytes;
-        texture.shadow.lock().map_err(|_| Error::Argument)?.replace(
-            std::sync::Arc::new(clear.baseline),
-            texture.image_generation,
-        );
-        texture.source = None;
-        texture.resident = Some(Resident {
-            backing: clear.backing,
-            dirty: Vec::new(),
-            pending_writes: Vec::new(),
-            _dirty_lease: Default::default(),
-            unsnapshotted: false,
-            force_snapshot: false,
-            prefix_snapshot: false,
-            cpu_stamp: clear.stamp,
-            overwritten: Vec::new(),
-        });
-        self.texture_residents.insert(clear.serial, clear.backing);
-        static CLEARS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = CLEARS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        if n.is_power_of_two() {
-            eprintln!(
-                "nvn: full clear ownership transactions={n} baseline_bytes={} prior_alias_owners={owner_count}; real GPU clear recorded without historical image upload/materialization, uncovered canonical bytes retained",
-                clear.backing.size
-            );
-        }
-        Ok(())
     }
 }
 

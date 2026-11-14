@@ -1,0 +1,77 @@
+//! Commit exact clear ownership, then retire superseded native allocations.
+use super::*;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+impl Executor {
+    /// Call only after the corresponding full native clear records successfully.
+    /// Ownership transfer is not hardware/canonical completion or an event.
+    pub(in crate::native::replay) fn commit_clear_overwrite(
+        &mut self,
+        runtime: &Runtime,
+        clear: ClearOverwrite,
+    ) -> Result<(), Error> {
+        let owner_count = clear.owners.len();
+        let mut retired_bytes = 0;
+        for owner in clear.owners {
+            let texture = self
+                .textures
+                .get_mut(&owner.serial)
+                .ok_or(Error::Object(owner.serial))?;
+            texture.source = None;
+            if let Some(overwritten) = owner.overwritten {
+                texture
+                    .resident
+                    .as_mut()
+                    .ok_or(Error::Argument)?
+                    .overwritten = overwritten;
+            } else {
+                runtime.track_resident_texture(owner.serial, None)?;
+                texture.resident = None;
+                self.texture_residents.remove(&owner.serial);
+                if owner.retire_native {
+                    // No old dirty texel survives and no suspended consumer
+                    // retains this identity. Its definition survives in Runtime;
+                    // Vulkan retains prior actual users until physical completion.
+                    retired_bytes += texture.allocation_bytes;
+                    self.retire_texture(owner.serial)?;
+                }
+            }
+        }
+        let texture = self
+            .textures
+            .get_mut(&clear.serial)
+            .ok_or(Error::Object(clear.serial))?;
+        self.texture_cache.canonical_bytes -= texture.canonical_bytes;
+        texture.canonical_bytes = clear.baseline.len() as u64;
+        self.texture_cache.canonical_bytes += texture.canonical_bytes;
+        texture
+            .shadow
+            .lock()
+            .map_err(|_| Error::Argument)?
+            .replace(clear.baseline, texture.image_generation);
+        texture.source = None;
+        texture.resident = Some(Resident {
+            backing: clear.backing,
+            dirty: Vec::new(),
+            pending_writes: Vec::new(),
+            _dirty_lease: Default::default(),
+            unsnapshotted: false,
+            force_snapshot: false,
+            prefix_snapshot: false,
+            cpu_stamp: clear.stamp,
+            overwritten: Vec::new(),
+        });
+        self.texture_residents.insert(clear.serial, clear.backing);
+        static CLEARS: AtomicU64 = AtomicU64::new(0);
+        static RETIRED: AtomicU64 = AtomicU64::new(0);
+        let n = CLEARS.fetch_add(1, Relaxed) + 1;
+        let total_retired = RETIRED.fetch_add(retired_bytes, Relaxed) + retired_bytes;
+        if n.is_power_of_two() {
+            eprintln!(
+                "nvn: full clear ownership transactions={n} baseline_bytes={} prior_alias_owners={owner_count} retired_native_bytes={retired_bytes} total_retired_native_bytes={total_retired}; immutable canonical evidence shared, superseded images retire through actual physical use, uncovered canonical bytes retained",
+                clear.backing.size
+            );
+        }
+        Ok(())
+    }
+}

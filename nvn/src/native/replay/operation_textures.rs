@@ -25,6 +25,10 @@ impl OperationTextures {
         self.prepared_views.contains(&serial)
     }
 
+    pub(super) fn residency_pinned(&self, serial: u64) -> bool {
+        self.continuations.contains(serial)
+    }
+
     pub(super) fn owner(&self, serial: u64) -> u64 {
         self.aliases.get(&serial).copied().unwrap_or(serial)
     }
