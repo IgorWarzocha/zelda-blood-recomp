@@ -15,7 +15,6 @@ struct ReplayJob {
     queue: u64,
     epoch: Option<ReplayEpoch>,
     job: Job,
-    intervals: Vec<(u64, u64)>,
 }
 
 #[must_use = "execute and commit the owned renderer loan"]

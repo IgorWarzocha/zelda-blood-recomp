@@ -2,7 +2,11 @@
 use super::*;
 
 impl Runtime {
-    fn replay_write_intervals(&self, queue: u64, job: &Job) -> Result<Vec<(u64, u64)>, Error> {
+    pub(super) fn replay_write_intervals(
+        &self,
+        queue: u64,
+        job: &Job,
+    ) -> Result<Vec<(u64, u64)>, Error> {
         let mut intervals = Vec::new();
         match &job.kind {
             Kind::Commands {
@@ -82,10 +86,10 @@ impl Runtime {
                 queue: head.queue,
                 epoch: Some(epoch),
                 job,
-                intervals,
             }];
             // Each extra job is only selected, not assigned an epoch or GPU
-            // ownership yet. Its CPU conflicts are checked again at execution.
+            // ownership yet. Its actual continuation cursor and CPU conflicts
+            // are checked at execution, after earlier selected jobs complete.
             while batchable && jobs.len() < MAX_JOBS.min(32 - pending) {
                 let mut next = None;
                 for head in self.asynchronous.replay_heads() {
@@ -99,14 +103,12 @@ impl Runtime {
                 if !matches!(job.kind, Kind::Commands { .. }) {
                     break;
                 }
-                let intervals = self.replay_write_intervals(head.queue, job)?;
                 let job = self.asynchronous.take_replay_head(head)?;
                 self.observe_gpu_wait_admission(&job);
                 jobs.push(ReplayJob {
                     queue: head.queue,
                     epoch: None,
                     job,
-                    intervals,
                 });
             }
             let mut runtime = self.replay_facade();

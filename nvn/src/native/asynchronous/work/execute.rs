@@ -34,7 +34,13 @@ impl ReplayWork {
                 if self.runtime.cpu_visibility_waiting_for_renderer()? {
                     break;
                 }
-                entry.epoch = self.runtime.begin_pending_writes(&entry.intervals)?;
+                // A selected earlier head can still own this queue's Pending
+                // during lookahead. Only its completed replay makes this job's
+                // authoritative cursor available; suspension stops the batch.
+                let intervals = self
+                    .runtime
+                    .replay_write_intervals(entry.queue, &entry.job)?;
+                entry.epoch = self.runtime.begin_pending_writes(&intervals)?;
                 if entry.epoch.is_none() {
                     break;
                 }
