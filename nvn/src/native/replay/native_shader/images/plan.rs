@@ -17,6 +17,7 @@ pub(in crate::native::replay::native_shader) struct Plan {
     pub(super) entries: Vec<Vec<Entry>>,
     handles: Vec<HashMap<u32, usize>>,
     pub(super) sampler_entries: Vec<(u32, Option<[u8; 44]>)>,
+    pub(super) map: Vec<n::ImageMapEntry>,
     pub(super) dependencies: dependencies::Dependencies,
 }
 
@@ -25,6 +26,32 @@ impl Plan {
         self.dependencies.finish(runtime)?;
         self.declarations =
             resources::declarations(stage, &self.specializations, &self.samplers).into();
+        self.map = self
+            .specializations
+            .iter()
+            .zip(&self.entries)
+            .flat_map(|(spec, entries)| {
+                entries
+                    .iter()
+                    .enumerate()
+                    .map(|(element, entry)| n::ImageMapEntry {
+                        guest_handle: entry.handle,
+                        binding: spec.binding,
+                        element: element as u32,
+                    })
+            })
+            .collect();
+        if let Some(spec) = self.samplers.first() {
+            self.map.extend(self.sampler_entries.iter().enumerate().map(
+                |(element, &(handle, _))| n::ImageMapEntry {
+                    guest_handle: handle,
+                    binding: spec.binding,
+                    element: element as u32,
+                },
+            ));
+        }
+        self.map
+            .sort_unstable_by_key(|entry| (entry.binding, entry.guest_handle));
         // Construction indexes are not retained. Immutable readers keep the
         // ordered handles and their own access unions alongside the typed ABI.
         self.handles = Vec::new();

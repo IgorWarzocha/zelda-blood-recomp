@@ -9,6 +9,7 @@ mod dependencies;
 mod diagnostics;
 mod directories;
 mod handles;
+mod maps;
 mod plan;
 mod resources;
 pub(in crate::native::replay) use resources::declarations;

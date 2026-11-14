@@ -61,6 +61,7 @@ enum Miss {
 #[derive(Default)]
 pub(in crate::native::replay) struct Plans {
     entries: HashMap<Key, Entry>,
+    pub(super) maps: maps::Maps,
     uses: u64,
     hits: u64,
     misses: [u64; 5],

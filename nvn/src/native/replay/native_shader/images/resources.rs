@@ -36,20 +36,13 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         stage: n::Stage,
-        plan: Arc<Plan>,
+        plan: &Plan,
         uses: &mut Vec<vk::NativeBufferUse>,
         buffer_writes: &mut Vec<(u64, u64, u64)>,
         memory: &mut Vec<n::MemorySpan>,
         global_access: u32,
         transients: &mut Vec<u64>,
-    ) -> Result<
-        (
-            Vec<g::ImageBinding>,
-            Vec<AttachedTexture>,
-            Vec<n::ImageMapEntry>,
-        ),
-        Error,
-    > {
+    ) -> Result<(Vec<g::ImageBinding>, Vec<AttachedTexture>), Error> {
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
         let result = self.native_image_resources_inner(
             runtime,
@@ -69,23 +62,15 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         stage: n::Stage,
-        plan: Arc<Plan>,
+        plan: &Plan,
         uses: &mut Vec<vk::NativeBufferUse>,
         buffer_writes: &mut Vec<(u64, u64, u64)>,
         memory: &mut Vec<n::MemorySpan>,
         global_access: u32,
         transients: &mut Vec<u64>,
-    ) -> Result<
-        (
-            Vec<g::ImageBinding>,
-            Vec<AttachedTexture>,
-            Vec<n::ImageMapEntry>,
-        ),
-        Error,
-    > {
-        let mut images = Vec::new();
+    ) -> Result<(Vec<g::ImageBinding>, Vec<AttachedTexture>), Error> {
+        let mut images = Vec::with_capacity(plan.map.len());
         let mut written = Vec::new();
-        let mut map = Vec::new();
         self.materialize_texture_candidates(
             runtime,
             plan.specializations
@@ -147,11 +132,6 @@ impl Executor {
                     sampler: None,
                     storage_write: Some(write),
                 });
-                map.push(n::ImageMapEntry {
-                    guest_handle: handle,
-                    binding: spec.binding,
-                    element: element as u32,
-                });
             }
         }
         if let Some(spec) = plan.samplers.first() {
@@ -170,15 +150,9 @@ impl Executor {
                     sampler: Some(sampler),
                     storage_write: Some(false),
                 });
-                map.push(n::ImageMapEntry {
-                    guest_handle: id,
-                    binding: spec.binding,
-                    element: element as u32,
-                });
             }
         }
-        map.sort_by_key(|entry| (entry.binding, entry.guest_handle));
-        Ok((images, written, map))
+        Ok((images, written))
     }
 
     #[allow(clippy::too_many_arguments)]
