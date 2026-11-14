@@ -18,7 +18,7 @@ pub(super) enum Storage {
 // name inline domains without allocating a separate identity witness.
 pub(super) fn fresh_identity() -> usize {
     static NEXT: AtomicUsize = AtomicUsize::new(1);
-    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(2))
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(2))
         .expect("scalar domain identity exhausted")
 }
 
