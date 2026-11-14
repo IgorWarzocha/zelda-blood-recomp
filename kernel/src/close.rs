@@ -40,6 +40,7 @@ impl crate::Kernel {
             .get(id)
             .is_some_and(|thread| thread.exited && thread.closed);
         if remove {
+            self.timers.cancel(id);
             self.cores.dequeue(id);
             self.threads.remove(id);
         }
