@@ -112,24 +112,21 @@ impl GameRenderer {
         let heap_plan = self.graphics.pipelines[&packet.pipeline].heap.clone();
         let descriptor_result = if let Some(plan) = heap_plan {
             self.heap_descriptors(packet.pipeline, &plan, descriptors)
-                .map(|heap| {
-                    (
-                        vk::DescriptorPool::null(),
-                        vk::DescriptorSet::null(),
-                        Some(heap),
-                    )
-                })
+                .map(|heap| (None, vk::DescriptorSet::null(), Some(heap)))
         } else if native.is_some()
             && self.graphics.pipelines[&packet.pipeline]
                 .bindings
                 .is_empty()
         {
-            Ok((vk::DescriptorPool::null(), vk::DescriptorSet::null(), None))
+            Ok((None, vk::DescriptorSet::null(), None))
         } else {
             self.allocate_descriptors(set_layout, descriptors)
-                .map(|(pool, set)| (pool, set, None))
+                .map(|lease| {
+                    let set = lease.set;
+                    (Some(lease), set, None)
+                })
         };
-        let (pool, set, heap) = descriptor_result.map_err(|error| {
+        let (lease, set, heap) = descriptor_result.map_err(|error| {
             self.report_validated_draw_failure(
                 packet,
                 mesh,
@@ -139,19 +136,15 @@ impl GameRenderer {
             );
             error
         })?;
-        if pool != vk::DescriptorPool::null() {
-            validation.descriptor_allocation = Some((pool, set));
-        }
+        validation.descriptor_allocation = lease.as_ref().map(|lease| (lease.pool(), set));
         let shading_rate = match self.prepare_shading_rate(packet) {
             Ok(rate) => rate,
             Err(error) => {
                 if let Some(heap) = heap {
                     self.defer_release(move |_| drop(heap));
                 }
-                if pool != vk::DescriptorPool::null() {
-                    self.defer_release(move |device| unsafe {
-                        device.destroy_descriptor_pool(pool, None)
-                    });
+                if let Some(lease) = lease {
+                    self.retain_descriptor_set(lease);
                 }
                 return Err(error);
             }
@@ -171,8 +164,8 @@ impl GameRenderer {
         if let Some(heap) = heap {
             self.defer_release(move |_| drop(heap));
         }
-        if pool != vk::DescriptorPool::null() {
-            self.defer_release(move |device| unsafe { device.destroy_descriptor_pool(pool, None) });
+        if let Some(lease) = lease {
+            self.retain_descriptor_set(lease);
         }
         result.map_err(|error| {
             self.report_validated_draw_failure(

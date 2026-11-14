@@ -65,6 +65,7 @@ pub(super) struct RecordingBatch {
     pub images: HashSet<vk::Image>,
     pub publications: HashMap<u64, super::buffer_publication::PublicationUse>,
     pub upload_pages: Vec<super::upload_arena::Page>,
+    pub descriptor_pages: HashMap<vk::DescriptorSetLayout, super::descriptor_arena::Page>,
     pub rendering: Option<super::rendering_scope::Scope>,
     pub readbacks: super::buffer_readback::DeferredReadbacks,
 }
@@ -169,6 +170,7 @@ impl GameRenderer {
             images: HashSet::new(),
             publications: HashMap::new(),
             upload_pages: Vec::new(),
+            descriptor_pages: HashMap::new(),
             rendering: None,
             readbacks: Default::default(),
         });
