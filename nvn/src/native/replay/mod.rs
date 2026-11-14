@@ -50,6 +50,7 @@ pub use world_preparation::{
     prepare_native_cpu, stream_native_cpu,
 };
 
+use super::fast_map::FastMap;
 use super::{Error, Runtime};
 use crate::record::Body;
 use std::collections::HashMap;
@@ -104,7 +105,7 @@ pub(super) struct Executor {
     roots: [[[u32; 64]; 8]; 8],
     storage_alignment: u32,
     faulted: bool,
-    textures: HashMap<u64, textures::Texture>,
+    textures: FastMap<u64, textures::Texture>,
     texture_cache: textures::TextureCache,
     texture_coverage: HashMap<[u32; 14], std::sync::Arc<[std::ops::Range<usize>]>>,
     // Only eligible physical image owners, so source binds need not scan the
@@ -119,7 +120,7 @@ pub(super) struct Executor {
     bindless: bindless::Tables,
     window_origin_upper: bool,
     depth_minus_w: bool,
-    queues: HashMap<u64, queue_state::QueueState>,
+    queues: FastMap<u64, queue_state::QueueState>,
     pending: HashMap<u64, progress::Pending>,
     image_consumers: image_consumer::Consumers,
     command_cursor: Option<image_consumer::CommandKey>,

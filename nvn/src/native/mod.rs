@@ -11,6 +11,7 @@ mod descriptor;
 mod descriptor_slot;
 mod device;
 mod events;
+mod fast_map;
 mod frame_dump;
 mod lifetime;
 mod memory;
@@ -163,7 +164,7 @@ pub enum Outcome {
 
 pub struct Runtime {
     memory: Arc<Mutex<::memory::AddressSpace>>,
-    commands: HashMap<u64, CommandBuffer>,
+    commands: fast_map::FastMap<u64, CommandBuffer>,
     recordings: Recordings,
     objects: HashMap<u64, objects::Object>,
     programs: replay_catalog::Catalog<u64, program::Program>,
@@ -195,7 +196,7 @@ impl Runtime {
         Self {
             texture_owners,
             memory,
-            commands: HashMap::new(),
+            commands: Default::default(),
             recordings,
             objects: HashMap::new(),
             programs: Default::default(),
