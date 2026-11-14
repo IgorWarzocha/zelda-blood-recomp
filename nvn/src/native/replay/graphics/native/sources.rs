@@ -2,28 +2,6 @@
 use super::*;
 
 impl Executor {
-    pub(in crate::native::replay::graphics) fn graphics_has_native(
-        &self,
-        runtime: &Runtime,
-        state: &Snapshot,
-    ) -> Result<bool, Error> {
-        for (slot, serial) in state.programs.iter().enumerate() {
-            if slot == 5 {
-                continue;
-            }
-            if let Some(serial) = serial {
-                let program = runtime.programs.get(serial).ok_or(Error::Object(*serial))?;
-                if program.stages.iter().any(|stage| {
-                    crate::native::replay::descriptors::nvn_stage(stage.stage) == slot
-                        && stage.native.is_some()
-                }) {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
-    }
-
     pub(super) fn native_graphics_sources(
         &mut self,
         runtime: &Runtime,
@@ -46,9 +24,7 @@ impl Executor {
                 .find(|stage| crate::native::replay::descriptors::nvn_stage(stage.stage) == slot)
                 .ok_or(Error::Object(serial))?;
             let source = stage.native.as_ref().ok_or_else(|| {
-                Error::Unsupported(
-                    "one graphics pipeline mixes portable and original-Ampere sources".into(),
-                )
+                Error::Unsupported("graphics requires an original Ampere source".into())
             })?;
             sources.push(BoundSource {
                 serial,

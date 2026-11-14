@@ -56,8 +56,8 @@ mod virtual_pool;
 mod window;
 pub use cpu_calls::{CpuApi, cpu_operand_ranges};
 pub use present::{AfterPresent, BeforePresent, PresentOverlay, PresentTimings};
+pub use replay::ReplayProgress;
 pub use replay::phase_profile::first_displayed_present_time;
-pub use replay::{CapturedPreparation, ReplayProgress, prepare_captured_pipelines};
 pub use replay::{
     CpuPreparationReport, CpuPreparationTarget, NativePreparationScope, native_preparation_worker,
     prepare_native_cpu, stream_native_cpu,
@@ -93,8 +93,6 @@ pub enum Error {
     Object(u64),
     Argument,
     Recording(crate::RecordError),
-    Ampere(shader::ampere::Error),
-    Shader(shader::ServiceError),
     Renderer(vk::Error),
     PresentHook(String),
     FrameDump(String),

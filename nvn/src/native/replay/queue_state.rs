@@ -7,9 +7,6 @@ pub(super) struct QueueState {
     ssbos: [[Range; 16]; 8],
     roots: [[[u32; 64]; 8]; 8],
     graphics: graphics::State,
-    viewport_size: [f32; 2],
-    point_size: f32,
-    storage_addresses: Vec<u8>,
     images: images::Images,
     copy_strides: [u64; 2],
     recording_mode: u32,
@@ -24,9 +21,6 @@ impl Default for QueueState {
             ssbos: [[Range::default(); 16]; 8],
             roots: [[[0; 64]; 8]; 8],
             graphics: graphics::State::default(),
-            viewport_size: [0.; 2],
-            point_size: 1.,
-            storage_addresses: vec![0; super::storage_fault::SUPPORT_BYTES],
             images: images::Images::default(),
             copy_strides: [0; 2],
             recording_mode: 0,
@@ -43,9 +37,6 @@ impl QueueState {
         swap(&mut self.ssbos, &mut executor.ssbos);
         swap(&mut self.roots, &mut executor.roots);
         swap(&mut self.graphics, &mut executor.graphics);
-        swap(&mut self.viewport_size, &mut executor.viewport_size);
-        swap(&mut self.point_size, &mut executor.point_size);
-        swap(&mut self.storage_addresses, &mut executor.storage_addresses);
         swap(&mut self.images, &mut executor.images);
         swap(&mut self.copy_strides, &mut executor.copy_strides);
         swap(&mut self.recording_mode, &mut executor.recording_mode);

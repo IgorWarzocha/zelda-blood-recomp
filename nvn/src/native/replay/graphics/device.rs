@@ -1,6 +1,6 @@
 //! Device window/depth modes are consumed by actual rasterization, not just
-//! stored for getters. The translator's fixed upper-left FragCoord contract
-//! remains explicit when the guest requests the other fragment origin.
+//! stored for getters. The compiler's upper-left FragCoord contract remains
+//! explicit when the guest requests the other fragment origin.
 use super::{Error, Executor, state::Snapshot};
 use crate::record::Viewport;
 use vk::graphics::api as v;
@@ -57,7 +57,8 @@ pub(super) fn fragment_origin(words: &[u32]) -> Result<(), Error> {
         }
         if words[at] & 0xffff == 71 && count == 4 && words[at + 2] == 11 && words[at + 3] == 15 {
             return Err(Error::Unsupported(
-                "lower-left fragment coordinates require a matching translator contract".into(),
+                "lower-left fragment coordinates require a matching native compiler contract"
+                    .into(),
             ));
         }
         at += count;

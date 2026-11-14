@@ -2,37 +2,6 @@
 use super::{Error, Executor, Runtime};
 use crate::record::Body;
 
-pub(super) fn shader_resources(shader: &shader::TranslatedShader, binding_offset: u32) {
-    eprintln!(
-        "nvn.draw_failure reflected_stage={:?} input_id={:?} cache_key={:?} binding_offset={binding_offset} inputs={:?} outputs={:?}",
-        shader.stage, shader.input_id, shader.cache_key, shader.inputs, shader.outputs
-    );
-    for (kind, resources) in [
-        ("ubo", &shader.uniform_buffers),
-        ("ssbo", &shader.storage_buffers),
-        ("texture", &shader.textures),
-        ("image", &shader.images),
-    ] {
-        for resource in resources {
-            eprintln!(
-                "nvn.draw_failure resource={kind} set={} binding={} slot={} count={} sampler_type={:#x} format={} flags={:#x} cbuf_slot={} handle={:#x} separate={} native_table={} pointer_offsets={:?}",
-                resource.set,
-                resource.binding,
-                resource.slot,
-                resource.count,
-                resource.sampler_type,
-                resource.format,
-                resource.flags,
-                resource.cbuf_slot,
-                resource.handle,
-                resource.separate,
-                resource.native_table,
-                resource.pointer_offsets
-            );
-        }
-    }
-}
-
 impl Executor {
     pub(super) fn graphics_failure(
         &self,

@@ -3,20 +3,16 @@
 mod answers;
 mod audit;
 mod backing_index;
-mod benchmark;
 mod bindings;
-mod bindless;
 mod blit;
 mod buffer_transfer;
 mod buffer_visibility;
 pub(in crate::native) mod canonical;
 mod compute;
-mod compute_source;
 pub(in crate::native) mod counter;
 mod descriptors;
 mod events;
 mod graphics;
-mod graphics_source;
 mod image_consumer;
 mod images;
 mod indirect;
@@ -24,7 +20,6 @@ pub(in crate::native) mod native_shader;
 mod operation_textures;
 pub(super) mod phase_profile;
 pub(in crate::native) mod pools;
-mod preflight;
 mod preparation;
 mod present;
 mod progress;
@@ -32,7 +27,6 @@ mod provenance;
 mod queue_state;
 mod readonly_storage;
 mod retire;
-mod source_variants;
 mod staging;
 mod startup;
 mod storage;
@@ -42,7 +36,6 @@ pub(super) mod textures;
 mod transfer;
 mod workload;
 mod world_preparation;
-pub use benchmark::{CapturedPreparation, prepare_captured_pipelines};
 pub use progress::ReplayProgress;
 pub(in crate::native) use staging::{RecordedFaults, SubmittedReplayParts};
 pub use world_preparation::{
@@ -67,7 +60,6 @@ pub(super) struct Executor {
     // Join driver creation before renderer-owned objects are torn down.
     native_pipelines: native_shader::pipeline::Pipelines,
     gpu: vk::GameRenderer,
-    shaders: shader::ShaderService,
     native_compiler: shader::native::Compiler,
     native_cold_compiler: world_preparation::LiveCompiler,
     native_compute_recipes: native_shader::recipes::Recipes,
@@ -83,12 +75,7 @@ pub(super) struct Executor {
     native_mesh_pairs:
         HashMap<([u8; 32], Option<[u8; 32]>), std::sync::Arc<shader::native::Source>>,
     native_mesh_arguments: Option<u64>,
-    compute_sources: compute_source::Sources,
-    graphics_sources: graphics_source::Sources,
-    installed: HashMap<shader::CacheKey, u64>,
-    graphics_pipelines: HashMap<Vec<u8>, u64>,
     preparation_capture_only: bool,
-    pipeline_recipes: graphics::Recipes,
     preparation: Option<preparation::Screen>,
     pools: pools::Registry,
     readonly_storage: readonly_storage::Cache,
@@ -113,11 +100,7 @@ pub(super) struct Executor {
     texture_residents: backing_index::BackingIndex,
     bridge_scratch: textures::resident::Scratch,
     graphics: graphics::State,
-    viewport_size: [f32; 2],
-    point_size: f32,
-    storage_addresses: Vec<u8>,
     images: images::Images,
-    bindless: bindless::Tables,
     window_origin_upper: bool,
     depth_minus_w: bool,
     queues: FastMap<u64, queue_state::QueueState>,

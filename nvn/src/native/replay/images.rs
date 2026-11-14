@@ -1,7 +1,7 @@
 use super::{Error, Executor, Runtime};
 use crate::record::{AttachedTexture, BindHandles, DescriptorPoolRef, Operand};
 use std::collections::HashMap;
-use vk::graphics::{ImageBinding, api as v};
+use vk::graphics::api as v;
 mod sampler_use;
 
 pub(super) enum ResolvedImage {
@@ -173,98 +173,6 @@ impl Executor {
             })
         };
         Ok(ResolvedImage::Registered(attached, sampler))
-    }
-
-    pub(super) fn image_bindings(
-        &mut self,
-        runtime: &Runtime,
-        shader: &shader::TranslatedShader,
-    ) -> Result<Vec<ImageBinding>, Error> {
-        let mut bindings = Vec::new();
-        for (resources, image) in [(&shader.textures, false), (&shader.images, true)] {
-            for resource in resources {
-                if resource.native_table == 1 {
-                    bindings.extend(self.bindless_images(runtime, shader, resource)?);
-                    continue;
-                }
-                for element in 0..resource.count.max(1) {
-                    let resolved =
-                        self.resolved_image(runtime, shader, resource, element, image).map_err(|error| {
-                            let stage=super::descriptors::nvn_stage(shader.stage);
-                            let slot=i64::from(resource.slot)+i64::from(element);
-                            let handle=usize::try_from(slot).ok().and_then(|slot|if image {self.images.images[stage].get(slot)}else{self.images.textures[stage].get(slot)}).copied();
-                            error.context(format!("shader image binding: key={:?}, input={:?}, stage={:?}, storage={image}, set={}, binding={}, slot={}, element={element}, count={}, cbuf={}, handle_word={:#x}, type={:#x}, flags={:#x}, separate={}, bound_handle={handle:#x?}, texture_pool={:?}, sampler_pool={:?}",shader.cache_key,shader.input_id,shader.stage,resource.set,resource.binding,resource.slot,resource.count,resource.cbuf_slot,resource.handle,resource.sampler_type,resource.flags,resource.separate,self.images.texture_pool,self.images.sampler_pool))
-                        })?;
-                    let ResolvedImage::Registered(attached, sampler) = resolved else {
-                        // The native null image supplies defined zero sample
-                        // results. Vulkan still requires a real sampler, but
-                        // no sampler parameter can change this image's result.
-                        let sampler = if resource.separate {
-                            None
-                        } else {
-                            Some(self.unused_sampler(resource.sampler_type & 0x400 != 0)?)
-                        };
-                        bindings.push(ImageBinding {
-                            binding: u32::from(resource.binding),
-                            element: u32::from(element),
-                            view: None,
-                            sampler,
-                            storage_write: None,
-                        });
-                        static REPORTED: std::sync::Once = std::sync::Once::new();
-                        REPORTED.call_once(|| eprintln!("nvn: explicit zero sampled-texture handles use native Vulkan null descriptors; nonzero unregistered handles remain errors"));
-                        continue;
-                    };
-                    if image {
-                        // Publish allocation-scoped admission before GPU setup;
-                        // partial canonical masks do not weaken this ownership.
-                        runtime.pending_texture_write(attached.serial.value())?;
-                        self.bindless_image_write(runtime, attached)?;
-                    }
-                    let (view, _, _) = self.texture_view(runtime, attached, image).map_err(|error| {
-                        error.context(format!(
-                            "resolve bound texture: shader={:?} stage={:?} binding={} element={element} storage={image} attached={attached:?}",
-                            shader.cache_key, shader.stage, resource.binding
-                        ))
-                    })?;
-                    let sampler = match sampler {
-                        Some(ResolvedSampler::Registered(parameters)) => {
-                            Some(self.sampler(parameters)?)
-                        }
-                        Some(ResolvedSampler::Unused) => {
-                            Some(self.unused_sampler(resource.sampler_type & 0x400 != 0)?)
-                        }
-                        None => None,
-                    };
-                    bindings.push(ImageBinding {
-                        binding: u32::from(resource.binding),
-                        element: u32::from(element),
-                        view: Some(view),
-                        sampler,
-                        storage_write: None,
-                    });
-                }
-            }
-        }
-        Ok(bindings)
-    }
-
-    pub(super) fn image_written(
-        &mut self,
-        runtime: &Runtime,
-        shader: &shader::TranslatedShader,
-    ) -> Result<(), Error> {
-        for resource in &shader.images {
-            for element in 0..resource.count.max(1) {
-                let ResolvedImage::Registered(attached, _) =
-                    self.resolved_image(runtime, shader, resource, element, true)?
-                else {
-                    return Err(Error::Unsupported("null storage image".into()));
-                };
-                self.texture_written(runtime, attached)?;
-            }
-        }
-        Ok(())
     }
 
     pub(in crate::native::replay) fn native_sampler(

@@ -4,25 +4,17 @@ use std::path::Path;
 
 impl Runtime {
     /// Called by the host during the real game run, never by a model check.
-    pub fn open_renderer(&mut self, translator: &Path, cache: &Path) -> Result<(), Error> {
-        self.open_renderer_on(translator, cache, &[], |_| 0)
+    pub fn open_renderer(&mut self, cache: &Path) -> Result<(), Error> {
+        self.open_renderer_on(cache, &[], |_| 0)
     }
 
     pub fn open_renderer_on(
         &mut self,
-        translator: &Path,
         cache: &Path,
         extensions: &[&str],
         create_surface: impl Fn(u64) -> u64 + Send + 'static,
     ) -> Result<(), Error> {
-        self.open_renderer_configured_on(
-            translator,
-            cache,
-            extensions,
-            create_surface,
-            || Ok(None),
-            false,
-        )
+        self.open_renderer_configured_on(cache, extensions, create_surface, || Ok(None), false)
     }
 
     /// Prepare actual retained native requests before guest replay.
@@ -30,26 +22,16 @@ impl Runtime {
     /// preparation UI frames are explicitly not guest gameplay frames.
     pub fn open_renderer_preparing_on(
         &mut self,
-        translator: &Path,
         cache: &Path,
         extensions: &[&str],
         create_surface: impl Fn(u64) -> u64 + Send + 'static,
         window: impl FnMut() -> Result<Option<[u32; 2]>, Error> + Send + 'static,
     ) -> Result<(), Error> {
-        self.open_renderer_configured_on(
-            translator,
-            cache,
-            extensions,
-            create_surface,
-            window,
-            true,
-        )
+        self.open_renderer_configured_on(cache, extensions, create_surface, window, true)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn open_renderer_configured_on(
         &mut self,
-        translator: &Path,
         cache: &Path,
         extensions: &[&str],
         create_surface: impl Fn(u64) -> u64 + Send + 'static,
@@ -69,7 +51,6 @@ impl Runtime {
         .map_err(Error::Renderer)?;
         self.renderer = Some(Executor::open(
             gpu,
-            translator,
             cache,
             self.texture_owners.clone(),
             Box::new(window),
@@ -82,7 +63,6 @@ impl Runtime {
 impl Executor {
     pub(super) fn open(
         mut gpu: vk::GameRenderer,
-        translator: &Path,
         cache: &Path,
         texture_owners: crate::texture_lifetime::Owners,
         window: preparation::Window,
@@ -92,7 +72,7 @@ impl Executor {
         let capture_only = std::env::var("ZELDA_SHADER_CAPTURE_MIGRATION").as_deref() == Ok("1");
         if capture_only {
             eprintln!(
-                "nvn: CAPTURE-ONLY shader migration; unresolved legacy inputs may run to capture current native provenance; NOT a readiness or performance check; remove ZELDA_SHADER_CAPTURE_MIGRATION after this capture"
+                "nvn: CAPTURE-ONLY shader migration; recording current original Ampere provenance; NOT a readiness or performance check; remove ZELDA_SHADER_CAPTURE_MIGRATION after this capture"
             );
         } else {
             eprintln!(
@@ -130,67 +110,10 @@ impl Executor {
             remote.wait_inventory(|| screen.transport_progress(&mut gpu))?;
         }
         let caps = gpu.compute_caps();
-        eprintln!(
-            "nvn: bounded physical storage loads {} (BDA + shaderInt64); subword/write/atomic operations use SSBOs",
-            if gpu.buffer_device_address_supported() {
-                "enabled"
-            } else {
-                "unavailable, using SSBOs"
-            }
-        );
-        let mut shaders = shader::ShaderService::open(shader::ServicePaths {
-            translator: translator.into(),
-            cache_dir: cache.into(),
-            identity: None,
-        });
-        shaders.set_host(shader::HostCaps {
-            physical_storage: gpu.buffer_device_address_supported(),
-            float64: caps.float64,
-            storage_align: caps.storage_alignment,
-            subgroup: shader::SubgroupSizes {
-                vertex: caps.subgroup_size,
-                fragment: caps.subgroup_size,
-                // Native matrix lowering requires the translator's 32-lane
-                // ABI. The backend pins compute to 32 when this is enabled;
-                // only actual matrix shaders require full subgroups.
-                compute: if caps.matrix_max_shared_memory != 0 {
-                    32
-                } else {
-                    caps.subgroup_size
-                },
-            },
-            gather_bits: caps.gather_bits,
-        });
-        // Configure before the first lookup: TKHM and the shared-memory limit
-        // are part of ShaderService's translation/cache identity.
-        shaders.set_matrix_host(caps.matrix_max_shared_memory);
-        // Actual requests retain their complete specialization. Archive coverage
-        // is an explicit headless job, not a dependency of interactive startup.
-        let pipeline_recipes = graphics::Recipes::open(cache)?;
-        let prepared = if !native_startup {
-            shaders
-                .require_variants(&pipeline_recipes.required_variants())
-                .map_err(Error::Shader)?;
-            shaders
-                .prepare_known_with_progress(|done, total| {
-                    screen
-                        .show(&mut gpu, "SHADER SOURCES", done, total)
-                        .map_err(|error| {
-                            shader::ServiceError::PreparationFailed(format!(
-                                "preparation display: {error:?}"
-                            ))
-                        })
-                })
-                .map_err(Error::Shader)?
-        } else {
-            // Native requests use their persisted original inputs directly.
-            Vec::new()
-        };
         let mut executor = Self {
             texture_owners,
             audit: audit::Audit::from_env()?,
             gpu,
-            shaders,
             native_compiler,
             native_cold_compiler: Default::default(),
             native_compute_recipes: native_shader::recipes::Recipes::open(
@@ -208,12 +131,7 @@ impl Executor {
             native_texel_views: HashMap::new(),
             native_mesh_pairs: HashMap::new(),
             native_mesh_arguments: None,
-            compute_sources: Default::default(),
-            graphics_sources: Default::default(),
-            installed: HashMap::new(),
-            graphics_pipelines: HashMap::new(),
             preparation_capture_only: capture_only,
-            pipeline_recipes,
             preparation: Some(screen),
             pools: Default::default(),
             readonly_storage: Default::default(),
@@ -236,11 +154,7 @@ impl Executor {
             texture_residents: Default::default(),
             bridge_scratch: Default::default(),
             graphics: graphics::State::default(),
-            viewport_size: [0.; 2],
-            point_size: 1.,
-            storage_addresses: vec![0; storage_fault::SUPPORT_BYTES],
             images: images::Images::default(),
-            bindless: Default::default(),
             window_origin_upper: false,
             depth_minus_w: true,
             queues: Default::default(),
@@ -276,39 +190,18 @@ impl Executor {
             .prepare_builtin_pipelines()
             .map_err(Error::Renderer)?;
         executor.preparation_progress("NATIVE HELPERS", 1, 1)?;
-        let preparation = (|| {
-            executor.prepare_compute(prepared)?;
-            if native_startup {
-                executor.prepare_known_native_compute(&source_root, remote)?;
-            } else {
-                executor.prepare_known_native_compute(&source_root, None)?;
-                eprintln!(
-                    "nvn: archive native preparation not requested by captured-only renderer entry; whole-world coverage not claimed"
-                );
-            }
-            if !native_startup {
-                executor.prepare_graphics_recipes()?;
-            }
-            Ok(())
-        })();
-        executor.shaders.finish_preparation();
-        preparation?;
-        let count = executor.installed.len()
-            + executor.graphics_pipelines.len()
-            + executor.native_pipelines.len();
+        executor.prepare_known_native_compute(&source_root, remote)?;
+        let count = executor.native_pipelines.len();
         if capture_only {
             eprintln!(
-                "nvn: CAPTURE-ONLY migration active compute={} graphics={} elapsed_ms={}; recording live current inputs/recipes; NOT READY and not performance acceptance; unresolved legacy dependencies remain preserved",
-                executor.installed.len(),
-                executor.graphics_pipelines.len(),
+                "nvn: CAPTURE-ONLY migration active original_ampere={} elapsed_ms={}; recording live current inputs/recipes; NOT READY and not performance acceptance; original source admission and executed fault checks remain enabled",
+                executor.native_pipelines.len(),
                 preparation_started.elapsed().as_millis()
             );
             executor.preparation_progress("CAPTURE ACTIVE", count, count)?;
         } else {
             eprintln!(
-                "nvn: pipeline preparation finished portable_compute={} portable_graphics={} original_ampere={} elapsed_ms={}; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness",
-                executor.installed.len(),
-                executor.graphics_pipelines.len(),
+                "nvn: pipeline preparation finished original_ampere={} elapsed_ms={}; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness",
                 executor.native_pipelines.len(),
                 preparation_started.elapsed().as_millis()
             );

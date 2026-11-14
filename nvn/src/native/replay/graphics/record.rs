@@ -32,7 +32,6 @@ impl Executor {
                     BindStateKind::DepthStencil => state.depth = word,
                     BindStateKind::PointSize => {
                         state.point_size = f32::from_bits(word as u32);
-                        self.point_size = state.point_size;
                     }
                     BindStateKind::AlphaRef => state.alpha_ref = f32::from_bits(word as u32),
                     BindStateKind::SampleMask => state.sample_mask = word as u32,
@@ -83,7 +82,6 @@ impl Executor {
                 viewport.near = state.depth_range[0];
                 viewport.far = state.depth_range[1];
                 state.viewport = Some(viewport);
-                self.viewport_size = [viewport.width, viewport.height];
             }
             Body::Scissor(scissor) => state.scissor = Some(*scissor),
             Body::DepthRange(range) => {

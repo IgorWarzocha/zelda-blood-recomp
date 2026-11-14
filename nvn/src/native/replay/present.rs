@@ -182,8 +182,8 @@ impl Executor {
             .map(|outcome| {
                 outcome.map(|mut timings| {
                     timings.native_pipelines = Some([
-                        self.installed.len() as u64 + self.native_pipeline_counts[0],
-                        self.graphics_pipelines.len() as u64 + self.native_pipeline_counts[1],
+                        self.native_pipeline_counts[0],
+                        self.native_pipeline_counts[1],
                     ]);
                     timings.preparation_capture_only = self.preparation_capture_only;
                     timings

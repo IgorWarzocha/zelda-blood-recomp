@@ -55,19 +55,14 @@ impl Runtime {
                 .iter()
                 .find(|s| stage_index(s.stage) == index)
                 .ok_or(Error::Argument)?;
-            let count = if let Some(source) = &stage.native {
-                let info = source.info().map_err(|error| {
-                    Error::Unsupported(format!("native queued storage layout: {error:?}"))
-                })?;
-                if info.stage == shader::native::Stage::Compute {
-                    usize::from(info.driver.storage_buffers)
-                } else {
-                    16
-                }
-            } else if stage.control.get(0x860..0x864) == Some(b"DKC1") {
-                // This is a declared table capacity, not proof each candidate
-                // executes. Graphics has no equivalent pretranslation mask.
-                usize::from(*stage.control.get(0x866).ok_or(Error::Argument)?)
+            let source = stage.native.as_ref().ok_or_else(|| {
+                Error::Unsupported("queued storage requires an original Ampere source".into())
+            })?;
+            let info = source.info().map_err(|error| {
+                Error::Unsupported(format!("native queued storage layout: {error:?}"))
+            })?;
+            let count = if info.stage == shader::native::Stage::Compute {
+                usize::from(info.driver.storage_buffers)
             } else {
                 16
             };

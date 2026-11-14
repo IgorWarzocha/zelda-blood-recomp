@@ -1,4 +1,4 @@
-//! Prepare original archive sources without a mandatory Maxwell round trip.
+//! Prepare original archive sources and retained typed native requests.
 use super::{Error, Executor, native_shader, preparation};
 use shader::native as n;
 use std::{collections::HashSet, path::Path};
@@ -107,7 +107,7 @@ impl Executor {
         }
         let compiled = driver.finish(self)?;
         eprintln!(
-            "nvn: original Ampere archive preparation sources={} native_compute_pipelines={compiled} live_typed_specializations={} compiler_coverage_missing={}; source inventory is not whole-game pipeline or gameplay acceptance; no mandatory Eglantine/Maxwell startup",
+            "nvn: original Ampere archive preparation sources={} native_compute_pipelines={compiled} live_typed_specializations={} compiler_coverage_missing={}; source inventory is not whole-game pipeline or gameplay acceptance",
             digests.len(),
             sources.typed,
             sources.unavailable

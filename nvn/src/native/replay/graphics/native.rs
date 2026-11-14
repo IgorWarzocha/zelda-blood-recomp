@@ -1,5 +1,4 @@
-//! Direct original-Ampere graphics. Fixed-function state is shared with the
-//! portable path; compiler resources never pass through its reflection ABI.
+//! Direct original-Ampere graphics with original compiler resource ownership.
 use super::super::native_shader::{self, Prepared};
 use super::{Error, Executor, Runtime, draw::Draw, shading_rate, state::Snapshot, vertex};
 use shader::native as n;
@@ -63,8 +62,6 @@ impl Executor {
                 near: state.depth_range[0],
                 far: state.depth_range[1],
             });
-            self.viewport_size = [viewport.width, viewport.height];
-            self.point_size = state.point_size;
             self.graphics.mesh_initial_stage = if sources.iter().any(|bound| {
                 bound
                     .source
@@ -298,9 +295,6 @@ impl Executor {
             timing.advance("render-state");
             let scissor = self.device_scissor(state, targets.area)?;
             let shading_rate = self.graphics_shading_rate_selected(runtime, state, selected)?;
-            for &attached in &targets.written {
-                self.bindless_image_write(runtime, attached)?;
-            }
             let packet = g::DrawPacket {
                 shading_rate,
                 pipeline,

@@ -205,26 +205,6 @@ fn score(table: &[[u32; 16]; 16], candidate: &([u32; 16], [u32; 16], bool)) -> R
     Ok(saved)
 }
 
-/// The compiler reserves one VPRS SpecId for a proven constant selector; its
-/// dynamic LUT retains multiple IDs. No output means default selector zero.
-pub(super) fn shader_selected<'a>(
-    shaders: impl Iterator<Item = &'a shader::TranslatedShader>,
-) -> Selector {
-    let Some(shader) = shaders
-        .filter_map(|s| match s.stage {
-            shader::Stage::Mesh => Some((3, s)),
-            shader::Stage::Geometry => Some((2, s)),
-            shader::Stage::Vertex => Some((1, s)),
-            _ => None,
-        })
-        .max_by_key(|(rank, _)| *rank)
-        .map(|(_, s)| s)
-    else {
-        return Selector::DefaultZero;
-    };
-    selector_words(&shader.spirv)
-}
-
 pub(super) fn selector_words(words: &[u32]) -> Selector {
     let mut output = false;
     let mut selectors = 0u16;
@@ -264,16 +244,6 @@ pub(super) fn selector_words(words: &[u32]) -> Selector {
 }
 
 impl Executor {
-    pub(super) fn graphics_shading_rate(
-        &mut self,
-        runtime: &Runtime,
-        state: &Snapshot,
-        shaders: &super::shaders::Shaders,
-    ) -> Result<Option<g::ShadingRateImage>, Error> {
-        let selected = shader_selected(shaders.stages.iter().map(|s| &*s.shader));
-        self.graphics_shading_rate_selected(runtime, state, selected)
-    }
-
     pub(super) fn graphics_shading_rate_selected(
         &mut self,
         runtime: &Runtime,

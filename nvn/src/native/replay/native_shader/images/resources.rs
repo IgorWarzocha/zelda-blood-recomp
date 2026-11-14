@@ -124,7 +124,6 @@ impl Executor {
                     } else {
                         if storage && write {
                             runtime.pending_texture_write(attached.serial.value())?;
-                            self.bindless_image_write(runtime, attached)?;
                             written.push(attached);
                         }
                         Some(
