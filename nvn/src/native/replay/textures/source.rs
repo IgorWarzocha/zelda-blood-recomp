@@ -3,7 +3,9 @@
 use super::*;
 use crate::native::virtual_pool::Span;
 use std::sync::atomic::{AtomicBool, Ordering};
+mod boundary;
 mod captures;
+pub(in crate::native::replay::textures) use boundary::Cohort;
 pub(super) mod gpu;
 pub(in crate::native::replay::textures) use captures::Captures;
 
@@ -137,15 +139,42 @@ pub(super) struct Prepared {
 /// writer gates do not depend on which historical image supplies the pixels.
 pub(super) struct AliasSource<'a> {
     spans: &'a [Span],
-    canonical: Option<bool>,
+    local: boundary::PhysicalSource,
+    shared: Option<&'a mut boundary::PhysicalSource>,
 }
 
 impl<'a> AliasSource<'a> {
     pub(super) fn new(spans: &'a [Span]) -> Self {
         Self {
             spans,
-            canonical: None,
+            local: Default::default(),
+            shared: None,
         }
+    }
+
+    pub(super) fn cohort(
+        spans: &'a [Span],
+        runtime: &Runtime,
+        revision: u64,
+        cohort: &'a mut Cohort,
+    ) -> Self {
+        let shared = match spans {
+            [backing] => Some(cohort.source(runtime, revision, *backing)),
+            _ => None,
+        };
+        Self {
+            spans,
+            local: Default::default(),
+            shared,
+        }
+    }
+
+    fn state(&mut self) -> &mut boundary::PhysicalSource {
+        self.shared.as_deref_mut().unwrap_or(&mut self.local)
+    }
+
+    pub(super) fn spans(&self) -> &'a [Span] {
+        self.spans
     }
 }
 
@@ -182,7 +211,7 @@ impl Executor {
         search: &mut AliasSource<'_>,
     ) -> Result<bool, Error> {
         let spans = search.spans;
-        if self.reuse_gpu_texture_source_spans(runtime, serial, spans)? {
+        if self.reuse_gpu_texture_source_search(runtime, serial, search)? {
             return Ok(true);
         }
         let Some(native) = self.textures.get(&serial) else {
@@ -196,13 +225,13 @@ impl Executor {
         };
         // Canonical versions alone cannot describe recorded, unpublished image
         // writes. Consult the real reservation, buffer and resident registries.
-        let canonical = if let Some(canonical) = search.canonical {
+        let canonical = if let Some(canonical) = search.state().canonical {
             canonical
         } else {
             let canonical = runtime.previous_span_epoch(spans)?.is_none()
                 && self.pools.pending_epoch(spans, None)?.is_none()
                 && self.texture_residents.overlapping(spans).is_empty();
-            search.canonical = Some(canonical);
+            search.state().canonical = Some(canonical);
             canonical
         };
         if !canonical {
