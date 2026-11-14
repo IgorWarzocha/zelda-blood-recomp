@@ -111,7 +111,7 @@ fn module_inner(
     if let Some(native) = code.native.as_mut() {
         native.root_hints = native::root_hints::Hints::plan(analysis);
     }
-    let forward = flow::plan(insts);
+    let forward = flow::plan(&guest.words, insts);
     let dispatch = forward.is_none().then(|| blocks::plan(&guest.words, insts));
     let control_flow = if forward.is_some() {
         crate::interface::ControlFlow::Structured

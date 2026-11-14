@@ -1,5 +1,6 @@
 use crate::decode::{Guard, Inst};
 mod returns;
+pub(crate) use returns::{Call, calls};
 mod shared;
 pub(crate) use shared::barriers;
 
