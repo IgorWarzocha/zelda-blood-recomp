@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use super::{MADV_DONTNEED, PAGE_SIZE, madvise};
 
 mod broker;
-pub use broker::CpuGuardBroker;
+pub use broker::{CpuGuardBroker, CpuGuardProgress, CpuGuardWake};
 
 #[derive(Clone, Copy, Debug)]
 pub struct CpuGuardFault {
