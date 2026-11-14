@@ -4,6 +4,7 @@ use crate::Error;
 use crate::codec::{Packet, QUEUED, Slot, SlotState, VideoDecoder, fence_token};
 use crate::codec_nv12;
 use crate::picture::{I420, i420_to_nv12};
+use std::sync::Arc;
 
 impl VideoDecoder {
     pub fn init(&mut self, width: u16, height: u16) -> Result<(), Error> {
@@ -184,7 +185,7 @@ fn pump_av1(decoder: &mut VideoDecoder) -> Result<(), Error> {
         ))?;
         // The worker packed this real display-order picture before returning
         // it. Move its private NV12 storage; only now may its guest fence pass.
-        decoder.slots[slot].nv12 = frame.nv12;
+        decoder.slots[slot].nv12 = Arc::new(frame.nv12);
         decoder.slots[slot].width = frame.width;
         decoder.slots[slot].height = frame.height;
         fill(&mut decoder.slots[slot], frame.pts, frame.end);
@@ -198,7 +199,8 @@ fn pump_av1(decoder: &mut VideoDecoder) -> Result<(), Error> {
         // its old properties cannot complete the next output fence. Reuse the
         // real final picture for the terminal output, just as for empty VP9
         // EOS. Reservations/releases preserve pixels; every new publication
-        // updates av1_last_slot. Copy only at this terminal boundary.
+        // updates av1_last_slot. Retain those exact pixels for this terminal
+        // reservation without changing any already-observed slot metadata.
         decoder.last = decoder.slots[slot].clone();
         decoder.last.end_of_stream = true;
     }
@@ -245,7 +247,7 @@ fn publish(
     end: bool,
 ) -> Result<(), Error> {
     if let Some(picture) = shown {
-        let nv12 = i420_to_nv12(picture);
+        let nv12 = Arc::new(i420_to_nv12(picture));
         // AV1 publishes through pump_av1. VP9 keeps its last real picture for
         // an EOS packet that shows no new picture.
         if decoder.kind == crate::codec::Kind::Vp9 {
