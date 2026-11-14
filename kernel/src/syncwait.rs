@@ -28,7 +28,9 @@ impl crate::Kernel {
         let Some(key) = crate::sync_queue::SyncObject::from_handle(object) else {
             return Ok(());
         };
-        let ids: Vec<_> = self.sync_waiters.ids(key).collect();
+        let mut ids: Vec<_> = self.sync_waiters.ids(key).collect();
+        // Re-admission and bucket removal must not reorder competing core grants.
+        ids.sort_unstable_by_key(|id| id.raw());
         for id in ids {
             if self.sync_targets(id, object)? {
                 self.wake(id, u32::MAX)?;

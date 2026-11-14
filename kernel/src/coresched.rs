@@ -11,6 +11,17 @@ use crate::thread::SchedState;
 impl crate::Kernel {
     pub fn set_core_gate(&mut self, gate: CoreGate) {
         self.cores.gate = Some(gate);
+        // Changing the global gate changes eligibility of every core waiter.
+        // Ordinary clock/checkpoint polls use transition-owned membership.
+        let ids: Vec<_> = self
+            .threads
+            .threads
+            .iter()
+            .map(|thread| thread.id)
+            .collect();
+        for id in ids {
+            self.refresh_progress(id);
+        }
     }
 
     pub fn set_preempt_mode(&mut self, mode: PreemptMode) {
@@ -69,6 +80,7 @@ impl crate::Kernel {
         let thread = self.thread_mut(id)?;
         thread.phase = Phase::Running;
         thread.sched = SchedState::Run;
+        self.progress.remove(id);
         Ok(())
     }
 
@@ -109,7 +121,7 @@ impl crate::Kernel {
         self.cores.dequeue(id);
         self.cores.assign(core, id);
         self.thread_mut(id)?.current_core = Some(core);
-        self.note_progress(id);
+        self.refresh_progress(id);
         platform::frame_trace::event(
             "guest_core_grant",
             format_args!(
@@ -164,7 +176,7 @@ impl crate::Kernel {
             thread.waited_since = now;
         }
         self.cores.enqueue(id);
-        self.note_progress(id);
+        self.refresh_progress(id);
         self.core_kick()?;
         Ok(())
     }

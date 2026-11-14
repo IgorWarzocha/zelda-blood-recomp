@@ -79,7 +79,6 @@ impl crate::Kernel {
             sw_head: 0,
             sw_t0: 0,
             sw_last: 0,
-            progress_queued: false,
         });
         Ok(id)
     }

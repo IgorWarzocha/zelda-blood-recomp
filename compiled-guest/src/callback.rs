@@ -47,6 +47,22 @@ pub enum CallbackError {
 /// Blocking here parks the native guest stack, including its continuations.
 pub trait Host {
     fn callback(&mut self, event: Event, cpu: &mut Cpu) -> Result<u64, CallbackError>;
+    /// A HostCall immediately following this host's successful Checkpoint in
+    /// the same bridge transition, without intervening guest execution. The
+    /// checkpoint target is unchanged, its grant is validated and installed,
+    /// and the stop flag and receiving worker's FP environment are refreshed.
+    ///
+    /// Hosts may reuse that exact admission, while retaining all call-specific
+    /// waits, blocking transitions, postflight checks and pending transfers.
+    /// A granted timing budget alone does not prove a scheduler check occurred.
+    fn host_call_after_checkpoint(
+        &mut self,
+        address: u64,
+        cpu: &mut Cpu,
+    ) -> Result<u64, CallbackError> {
+        self.callback(Event::HostCall { address }, cpu)
+    }
+
     fn integer_services(&self) -> Option<IntegerServices> {
         None
     }
@@ -104,6 +120,9 @@ pub(crate) unsafe extern "C" fn invoke<H: Host>(
     out: *mut abi::Reply,
 ) {
     let result = catch_unwind(AssertUnwindSafe(|| {
+        if tag == 9 {
+            return unsafe { crate::dispatch::invoke(&mut *context.cast::<H>(), &mut *cpu, a, b) };
+        }
         if tag == 7 && a != 0 {
             if b != size_of::<CpuCounters>() as u64 || a % align_of::<CpuCounters>() as u64 != 0 {
                 return Err(CallbackError::Fault("invalid CPU statistics ABI".into()));

@@ -29,7 +29,7 @@ pub(crate) use cpu_watch::ReadGeneration;
 pub use cpu_watch::{
     CpuSourceStamp, CpuSourceStatus, CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp,
 };
-pub use guard::{CpuGuard, CpuGuardBroker, CpuGuardFault};
+pub use guard::{CpuGuard, CpuGuardBroker, CpuGuardFault, CpuGuardProgress, CpuGuardWake};
 
 use std::ffi::c_void;
 use std::os::raw::{c_int, c_ulong};

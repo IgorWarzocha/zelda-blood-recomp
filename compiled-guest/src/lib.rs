@@ -5,6 +5,7 @@
 
 mod abi;
 mod callback;
+mod dispatch;
 mod fiber;
 mod library;
 mod patches;

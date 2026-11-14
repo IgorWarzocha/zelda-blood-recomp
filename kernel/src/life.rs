@@ -103,7 +103,7 @@ impl crate::Kernel {
                 thread.phase = Phase::NeedsCore;
             }
         }
-        self.note_progress(id);
+        self.refresh_progress(id);
         regs.x[0] = 0;
         Ok(Exec::Done(SvcHandled::Kernel))
     }
@@ -130,6 +130,7 @@ impl crate::Kernel {
             thread.sleep_until = until;
             thread.after = After::Finish(Finish::empty());
             self.timers.arm(id, crate::timers::Kind::Sleep, Some(until));
+            self.refresh_progress(id);
             return Ok(Exec::Parked);
         }
         if self.should_yield(id)? {
@@ -183,9 +184,9 @@ impl crate::Kernel {
                 }
             });
             if due {
-                self.note_progress(id);
                 self.native_wake(id);
             }
+            self.refresh_progress(id);
         }
         Ok(())
     }
@@ -205,6 +206,7 @@ impl crate::Kernel {
                 thread.in_svc = false;
             }
         }
+        self.progress.remove(id);
         self.wake_sync_object(crate::HandleObject::Thread(id))?;
         self.reap(id);
         Ok(())

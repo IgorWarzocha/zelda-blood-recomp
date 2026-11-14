@@ -42,6 +42,7 @@ impl crate::Kernel {
         if remove {
             self.timers.cancel(id);
             self.cores.dequeue(id);
+            self.progress.remove(id);
             self.threads.remove(id);
         }
     }

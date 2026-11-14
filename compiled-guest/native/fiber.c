@@ -85,6 +85,7 @@ static void rebind(CgFiber *fiber) {
     if (fiber->root) {
         fiber->root->checkpoint_after_ns = 0;
         memset(fiber->root->override_cache, 0, sizeof fiber->root->override_cache);
+        fiber->root->fused_dispatch = cg_base->fused_dispatch;
     }
 }
 
@@ -148,7 +149,8 @@ static __attribute__((noinline)) _Noreturn void finish_fiber(CgFiber *fiber) {
 static _Noreturn void fiber_main(void *argument) {
     CgFiber *fiber = argument;
     resumed();
-    cg_enter(&fiber->call);
+    if (cg_base->fused_dispatch) cg_enter_fused(&fiber->call);
+    else cg_enter(&fiber->call);
     finish_fiber(fiber);
 }
 

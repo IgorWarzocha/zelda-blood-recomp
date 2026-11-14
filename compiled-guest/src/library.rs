@@ -57,7 +57,14 @@ impl NativeGuest {
 
     unsafe fn from_handle(handle: *mut c_void) -> Result<Self, RunError> {
         let describe = unsafe { symbol(handle, c"cg_describe")? };
-        let enter = unsafe { symbol(handle, c"cg_enter")? };
+        // This additional entry opts into the fused callback protocol without
+        // changing Cpu/Call or making old loaders send it to an old callback.
+        let fused = unsafe { libc::dlsym(handle, c"cg_enter_fused".as_ptr()) };
+        let enter = if fused.is_null() {
+            unsafe { symbol(handle, c"cg_enter")? }
+        } else {
+            fused
+        };
         let describe = unsafe { std::mem::transmute::<*mut c_void, abi::Describe>(describe) };
         let pointer = unsafe { describe() };
         if pointer.is_null() {

@@ -1,8 +1,7 @@
 //! Resume parked threads after the acting SVC releases the scheduler.
 //!
 //! That is the single-threaded form of the C kernel lock: a waiter does not run its
-//! continuation until the waker's SVC returns or itself waits. Only threads recorded
-//! when they became `NeedsCore` or received a core are visited, in thread-record order.
+//! continuation until the waker's SVC returns or itself waits.
 
 use crate::id::{Fault, KernelError, ThreadId};
 use crate::phase::{After, Finish, Phase, Ready};
@@ -32,49 +31,22 @@ impl crate::Kernel {
 
     pub(crate) fn settle(&mut self) -> Result<(), KernelError> {
         for _ in 0..64 {
-            if self.progress.is_empty() {
-                break;
-            }
-            let mut batch = std::mem::take(&mut self.progress);
-            // The previous dense walk ran in thread-record order, which is what
-            // decides who takes the last free core when several become runnable.
-            batch.sort_by_key(|id| self.threads.position(*id).unwrap_or(usize::MAX));
+            let ids = self.progress.batch();
             let mut moved = false;
-            for (index, id) in batch.iter().copied().enumerate() {
-                if let Some(thread) = self.threads.get_mut(id) {
-                    thread.progress_queued = false;
-                }
+            for id in ids {
                 if self.acting == Some(id) {
-                    self.note_progress(id);
                     continue;
                 }
-                match self.try_progress(id) {
-                    Ok(true) => moved = true,
-                    Ok(false) => {}
-                    Err(error) => {
-                        self.note_progress(id);
-                        self.restore_progress(&batch[index + 1..]);
-                        return Err(error);
-                    }
+                if self.try_progress(id)? {
+                    moved = true;
                 }
+                self.refresh_progress(id);
             }
             if !moved {
                 break;
             }
         }
         Ok(())
-    }
-
-    fn restore_progress(&mut self, pending: &[ThreadId]) {
-        for id in pending {
-            let queued = self
-                .threads
-                .get(*id)
-                .is_some_and(|thread| thread.progress_queued);
-            if queued && !self.progress.contains(id) {
-                self.progress.push(*id);
-            }
-        }
     }
 
     fn try_progress(&mut self, id: ThreadId) -> Result<bool, KernelError> {

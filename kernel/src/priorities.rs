@@ -64,45 +64,42 @@ impl crate::Kernel {
         }
         // Once every candidate is at least this good, its word is irrelevant.
         // This threshold only decreases, so maintaining it costs O(256) total.
-        // Donors are the live lock waiters. One fresh native owner read per mutex.
-        let addresses: Vec<u64> = self
+        // Preserve creation-order first-touch observations without scanning
+        // unrelated threads or retaining owner words across scheduling decisions.
+        let mut donors: Vec<_> = self
             .lock_waiters
             .keys()
-            .filter(|&address| address != 0)
+            .flat_map(|address| self.lock_waiters.ids(address))
             .collect();
-        for address in addresses {
-            let donors: Vec<_> = self.lock_waiters.ids(address).collect();
-            let mut observed = None;
-            for id in donors {
-                let raw = {
-                    let donor = self.thread(id)?;
-                    if donor.phase != Phase::Blocked || donor.wait.kind != WaitKind::Lock {
-                        continue;
-                    }
-                    let raw = donor.priority.raw();
-                    if raw >= highest {
-                        continue;
-                    }
-                    raw
-                };
-                let handle = match observed {
-                    Some(handle) => handle,
-                    None => {
-                        let handle = self.words.read_u32(address)? & !WAITERS_BIT;
-                        observed = Some(handle);
-                        handle
-                    }
-                };
-                let Some(best) = owners.get_mut(&handle) else {
-                    continue;
-                };
-                if raw < *best {
-                    counts[*best as usize] -= 1;
-                    counts[raw as usize] += 1;
-                    *best = raw;
-                    while highest != 0 && counts[highest as usize] == 0 {
-                        highest -= 1;
-                    }
+        donors.sort_unstable_by_key(|id| id.raw());
+        let mut lock_owners = HashMap::new();
+        for id in donors {
+            let donor = self.thread(id)?;
+            let raw = donor.priority.raw();
+            if donor.phase != Phase::Blocked
+                || donor.wait.kind != WaitKind::Lock
+                || donor.wait.address == 0
+                || raw >= highest
+            {
+                continue;
+            }
+            let handle = match lock_owners.get(&donor.wait.address) {
+                Some(&handle) => handle,
+                None => {
+                    let handle = self.words.read_u32(donor.wait.address)? & !WAITERS_BIT;
+                    lock_owners.insert(donor.wait.address, handle);
+                    handle
+                }
+            };
+            let Some(best) = owners.get_mut(&handle) else {
+                continue;
+            };
+            if raw < *best {
+                counts[*best as usize] -= 1;
+                counts[raw as usize] += 1;
+                *best = raw;
+                while highest != 0 && counts[highest as usize] == 0 {
+                    highest -= 1;
                 }
             }
         }

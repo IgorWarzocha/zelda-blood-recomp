@@ -79,7 +79,7 @@ impl crate::Kernel {
             thread.phase = Phase::NeedsCore;
             thread.deadline = None;
         }
-        self.note_progress(id);
+        self.refresh_progress(id);
         self.park_result(id, result)
     }
 
@@ -112,6 +112,7 @@ impl crate::Kernel {
             thread.after = After::None;
         }
         self.timers.arm(id, crate::timers::Kind::Wait, deadline);
+        self.progress.remove(id);
         self.admit_blocked(id, kind)?;
         if platform::frame_trace::active() {
             let thread = self.thread(id)?;
@@ -178,7 +179,7 @@ impl crate::Kernel {
             thread.phase = Phase::NeedsCore;
             thread.deadline = None;
         }
-        self.note_progress(id);
+        self.refresh_progress(id);
         // Another kernel entry may observe this deadline before the sleeper's
         // own timer. The continuation must not stay parked on a finished wait.
         self.native_wake(id);

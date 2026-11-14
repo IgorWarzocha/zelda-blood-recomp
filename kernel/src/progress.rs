@@ -1,38 +1,35 @@
-//! Threads `settle` must visit, recorded at the transition that made them runnable.
-//!
-//! A full thread walk is not repeated on clock ticks that wake nobody.
+//! Exact continuations that can advance through the existing scheduler.
+use crate::{CoreGate, Phase, ThreadId};
+use std::collections::BTreeSet;
 
-use crate::ThreadId;
-use crate::core::CoreGate;
-use crate::phase::Phase;
-use crate::thread::GuestThread;
+#[derive(Debug, Default)]
+pub(crate) struct ProgressQueue(BTreeSet<u64>);
 
-pub(crate) fn runnable(thread: &GuestThread, gate: Option<CoreGate>) -> bool {
-    match thread.phase {
-        Phase::NeedsCore => true,
-        Phase::CoreWait => {
-            thread.current_core.is_some() || gate != Some(CoreGate::OneThreadPerCore)
-        }
-        _ => false,
+impl ProgressQueue {
+    pub(crate) fn remove(&mut self, id: ThreadId) {
+        self.0.remove(&id.raw());
+    }
+
+    pub(crate) fn batch(&self) -> Vec<ThreadId> {
+        // IDs preserve the dense thread vector's creation order, including
+        // after reaping. A batch cannot pull newly eligible work forward.
+        self.0.iter().copied().map(ThreadId::from_raw).collect()
     }
 }
 
 impl crate::Kernel {
-    pub(crate) fn note_progress(&mut self, id: ThreadId) {
-        let gate = self.cores.gate;
-        let queued = {
-            let Some(thread) = self.threads.get_mut(id) else {
-                return;
-            };
-            if thread.progress_queued || !runnable(thread, gate) {
-                false
-            } else {
-                thread.progress_queued = true;
-                true
-            }
-        };
-        if queued {
-            self.progress.push(id);
+    pub(crate) fn refresh_progress(&mut self, id: ThreadId) {
+        let ready = self.threads.get(id).is_some_and(|thread| {
+            thread.phase == Phase::NeedsCore
+                || (thread.phase == Phase::CoreWait
+                    && (thread.current_core.is_some()
+                        || self.cores.gate != Some(CoreGate::OneThreadPerCore)))
+                || (thread.phase == Phase::Sleeping && thread.sleep_until <= self.now_ns)
+        });
+        if ready {
+            self.progress.0.insert(id.raw());
+        } else {
+            self.progress.remove(id);
         }
     }
 }
