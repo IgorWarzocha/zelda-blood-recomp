@@ -7,8 +7,10 @@ The full captures remain private under `build/diagnostics/<run-id>`.
 ## What works and what does not
 
 The movie, title menu, save selection and load confirmation have been inspected
-in the running game. The latest intro run reaches about 40 to 42 guest FPS
-on the title screen, following earlier observations of 35 to 38 and 21 to 23 FPS. Save menus
+in the running game. The latest intro run presents a 1920x1080 guest image and
+reaches about 40 to 42 guest FPS on the title screen. Igor manually enabled
+fullscreen and confirmed that it looked correct. Earlier observations were
+35 to 38 and 21 to 23 FPS. Save menus
 previously ran at about 13 to 14 FPS and have not been rechecked with the latest
 counter-read changes. These are bounded game observations, not a complete
 before/after performance characterisation. Neither full-speed 60 FPS nor playable
@@ -24,6 +26,8 @@ Low aggregate CPU and GPU utilisation does not identify the frame-critical wait.
 
 | Run ID | Runtime revision | Result |
 | --- | --- | --- |
+| `20261114T205159.675995Z-load` | `7035c6b538a45de747e057bde181b7dbbdbdd30f` | Correct 1920x1080 title rendering at about 40 to 42 FPS, with manual fullscreen confirmation. Deliberate budget `SIGINT` at 78 seconds. No forest attempt or FSR. |
+| `20261114T204421.939065Z-load` | `ddcd336147275b29667b78ed967be08d4fcb5919` | Guest output changed to 1920x1080, but sustained black output triggered stack capture at 27 seconds. Most WSI acquisitions were unavailable. Foreground state during the failure was not recorded. |
 | `20261114T200549.150043Z-load` | `9ef6199c634a68ac64863c972d7923eb43cc1d70` | Correct title rendering at about 40 to 42 FPS. Deliberate budget `SIGINT` at 267 seconds after cold shader preparation and a 60-second first-present window. No game error or OOM. |
 | `20261114T192436.491514Z-load` | `8bb33922df810e8afabb31b13fd9f2bb464cd115` | Correct title rendering at about 35 to 37 FPS after precise counter reads. Queue error absent before deliberate budget `SIGINT` at 48 seconds. |
 | `20261114T192001.148304Z-load` | `2d01d9d` | Counter stalls disappeared and later HUD reached 36 FPS, then process exit 1 from a queue-lookahead error. No signal. |
@@ -43,7 +47,39 @@ The three runs between the two older runs and the hardware batch used
 `7e148b43117ca7f343d652b5a37285c1fcf990b76891d4c901802fc998839095`
 and include the runner fix `00096cb`.
 
-### Latest run: integrated synchronisation stack reaches about 41 FPS
+### Latest run: native 1080p presentation without the legacy translator
+
+The retired Eglantine Ampere-to-Maxwell lowering, Ryujinx translator and
+`totk_xlate` service are removed. Native Ampere compilation and SPIRV-Tools
+remain. The compiler identity is unchanged from the previous integrated run.
+The combined release build passed in 41.50 seconds.
+
+The v8 guest library rebuilds the continuation bridge around 554 compatible,
+frozen execution objects. It exposes the generated resolution switches without
+changing the CPU execution ABI. Startup now selects the five already-lifted
+`oot_native1080` sites before guest execution. The actual presented crop is
+1920x1080. Presentation reuses the existing linear blit with aspect fitting.
+
+Warm preparation finished at 2.9 seconds, first presentation at 12.3 seconds
+and nonblank movie delivery at 20.8 seconds. Inspected title images at 50 and
+72 seconds rendered correctly at 40.8 and 41.8 FPS respectively. Igor manually
+enabled fullscreen and confirmed the display looked correct. A compositor
+snapshot independently records the game active on its visible workspace with
+a 1920x1080 fullscreen surface. This does not validate automatic fullscreen.
+
+The runner deliberately interrupted at 77.7 seconds because its runtime
+budget expired. The generic stack-capture message is not evidence of a stall
+in this run. No game error or OOM was observed. Aggregate peak memory was
+5,738,311,680 bytes. Neither save selection nor forest gameplay was attempted.
+FSR remains disabled because the renderer has no real scene-input consumer.
+
+The preceding failed run displayed six of 421 attempted frames while movie
+decoding continued. Its unavailable WSI acquisitions and missing foreground
+evidence do not establish a rendering deadlock. The successful run also adds
+immutable prologue payload sharing, so it cannot isolate the effect of focus
+from that implementation change.
+
+### Earlier run: integrated synchronisation stack reaches about 41 FPS
 
 GitHub PRs 71 through 79, the shared recording lane (`c4fc62d`) and earlier
 GPU prefix feeding (`5992add`) are integrated. Origin PR104 and its correction
