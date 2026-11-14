@@ -338,6 +338,7 @@ impl Gen {
         self.native_image_cache_open();
         self.native_root_hints_open();
         self.native_outlined_cache_open();
+        self.native_matrix_open();
     }
 
     pub(super) fn native_u64(&mut self, value: u64) -> u32 {
