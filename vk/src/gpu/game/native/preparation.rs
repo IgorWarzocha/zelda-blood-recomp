@@ -31,6 +31,10 @@ pub trait NativeComputeJob: Send + 'static {
     fn spirv_words(&self) -> usize {
         self.spirv().len()
     }
+    /// A wake-up for an enqueued host result, never installation or GPU progress.
+    fn completion_signal(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        None
+    }
 }
 
 enum Compiled {
@@ -94,6 +98,14 @@ impl GameRenderer {
         self.begin_native_pipeline_workers(1)
     }
 
+    /// Required runtime dependencies leave replay ownership while creation runs.
+    /// A dedicated bounded worker cannot be queued behind optional cache probes.
+    pub fn begin_live_native_preparation<J: NativeComputeJob>(
+        &mut self,
+    ) -> Result<NativeComputePreparationSession<J>, Error> {
+        self.begin_native_pipeline_workers(1)
+    }
+
     fn begin_native_pipeline_workers<J: NativeComputeJob>(
         &mut self,
         worker_limit: usize,
@@ -132,6 +144,7 @@ impl GameRenderer {
                 .spawn(move || {
                     while let Some(work) = queue.pop() {
                         let start_ms = started.elapsed().as_millis();
+                        let completion_signal = work.job.completion_signal();
                         let item = Instant::now();
                         let logical = &lifetime.logical;
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -148,6 +161,9 @@ impl GameRenderer {
                         if let Err(unsent) = sender.send((work.id, result)) {
                             if let Ok(program) = unsent.0.1 { program.destroy(&logical.device); }
                             break;
+                        }
+                        if let Some(signal) = completion_signal {
+                            signal.store(true, std::sync::atomic::Ordering::Release);
                         }
                     }
                 });
