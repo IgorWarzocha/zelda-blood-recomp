@@ -34,6 +34,7 @@ struct Origin {
 pub(super) fn roots(
     words: &[Word],
     instructions: &[Inst],
+    calls: Option<&BTreeMap<usize, crate::blocks::Call>>,
 ) -> (Vec<IndexedGlobalRoot>, u32, Vec<u32>) {
     if !instructions
         .iter()
@@ -51,7 +52,7 @@ pub(super) fn roots(
         mut roots,
         unresolved,
         covered,
-    } = flow::analyze(words, instructions);
+    } = flow::analyze(words, instructions, calls);
     roots.sort_by_key(|r| (r.instruction, r.bank, r.byte, r.stride, r.access, r.path));
     roots.dedup();
     (roots, unresolved, covered)

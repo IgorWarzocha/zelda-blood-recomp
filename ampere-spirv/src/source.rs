@@ -18,6 +18,8 @@ pub(crate) struct Prepared {
     pub guest: program::Guest,
     pub instructions: Vec<decode::Inst>,
     pub analysis: Arc<Analysis>,
+    pub dispatch: crate::blocks::Plan,
+    pub flow: crate::emit::SourceFlow,
     retained_bytes: usize,
 }
 
@@ -25,11 +27,21 @@ impl Prepared {
     fn decode(control: &[u8], code: &[u8]) -> std::result::Result<Self, Error> {
         let guest = program::decode(control, code)?;
         let instructions = decode::decode(&guest.words)?;
-        let analysis = Arc::new(analysis::analyze_program(&guest, &instructions));
+        let calls = crate::blocks::calls(&guest.words, &instructions);
+        let dispatch = crate::blocks::plan(&instructions, calls.as_ref());
+        let analysis = Arc::new(analysis::analyze_program(
+            &guest,
+            &instructions,
+            &dispatch,
+            calls.as_ref(),
+        ));
+        let flow = crate::emit::SourceFlow::new(&instructions, calls.as_ref());
         let mut prepared = Self {
             guest,
             instructions,
             analysis,
+            dispatch,
+            flow,
             retained_bytes: 0,
         };
         prepared.retained_bytes = prepared.retained_bytes();
@@ -40,6 +52,8 @@ impl Prepared {
         let mut bytes = size_of::<Self>() + size_of::<Analysis>() + 4 * size_of::<usize>();
         bytes = bytes.saturating_add(vector_bytes(&self.guest.words));
         bytes = bytes.saturating_add(vector_bytes(&self.instructions));
+        bytes = bytes.saturating_add(vector_bytes(&self.dispatch.steps));
+        bytes = bytes.saturating_add(self.flow.retained_bytes());
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.constants));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.images));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.global_roots));

@@ -4,19 +4,20 @@ use super::*;
 use crate::{blocks, decode::Guard};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) struct Graph {
+pub(super) struct Graph<'a> {
     pub starts: Vec<usize>,
     pub block_at: Vec<usize>,
     pub unknown_indirect: bool,
-    calls: BTreeMap<usize, blocks::Call>,
+    calls: Option<&'a BTreeMap<usize, blocks::Call>>,
     returns: BTreeMap<usize, Vec<usize>>,
 }
 
-impl Graph {
-    pub(super) fn new(words: &[Word], instructions: &[Inst]) -> Self {
-        let calls = blocks::calls(words, instructions);
+impl<'a> Graph<'a> {
+    pub(super) fn new(
+        instructions: &[Inst],
+        calls: Option<&'a BTreeMap<usize, blocks::Call>>,
+    ) -> Self {
         let unknown_indirect = calls.is_none();
-        let calls = calls.unwrap_or_default();
         let mut returns = BTreeMap::<usize, Vec<usize>>::new();
         let mut leaders = BTreeSet::from([0, instructions.len()]);
         if unknown_indirect {
@@ -34,7 +35,7 @@ impl Graph {
                 _ => {}
             }
         }
-        for (&call, proof) in &calls {
+        for (&call, proof) in calls.into_iter().flatten() {
             // A shared callee joins all callers at entry and may return to any
             // proved continuation. This is an overapproximation, not inlining.
             returns.entry(proof.returned).or_default().push(call + 1);
@@ -54,7 +55,7 @@ impl Graph {
     }
 
     pub(super) fn loop_header(&self, index: usize, instruction: &Inst) -> Option<usize> {
-        if self.unknown_indirect || self.calls.contains_key(&index) {
+        if self.unknown_indirect || self.calls.is_some_and(|calls| calls.contains_key(&index)) {
             return None;
         }
         match instruction {

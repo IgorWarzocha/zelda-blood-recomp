@@ -72,8 +72,7 @@ fn compile_using(
         guest.to_mut().mesh = Some(mesh);
     }
     let analysis = &prepared.analysis;
-    let (bytes, control_flow) =
-        emit::native_module(&guest, &prepared.instructions, specialization, analysis)?;
+    let (bytes, control_flow) = emit::native_module(&guest, &prepared, specialization)?;
     let mut identity = bytes.clone();
     identity.extend_from_slice(&ABI_VERSION.to_le_bytes());
     identity.extend_from_slice(&(guest.stage.native_index() as u32).to_le_bytes());

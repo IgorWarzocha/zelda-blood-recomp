@@ -1,6 +1,7 @@
 use crate::decode::{Guard, Inst};
 mod returns;
 pub(crate) use returns::{Call, calls};
+pub(crate) mod edges;
 mod shared;
 pub(crate) use shared::barriers;
 
@@ -40,12 +41,14 @@ pub(crate) struct Plan {
     pub instruction_dispatch: bool,
 }
 
-pub(crate) fn plan(words: &[crate::instruction::Word], insts: &[Inst]) -> Plan {
-    let targets = returns::targets(words, insts);
-    let indirect = targets.is_none();
+pub(crate) fn plan(
+    insts: &[Inst],
+    calls: Option<&std::collections::BTreeMap<usize, Call>>,
+) -> Plan {
+    let indirect = calls.is_none();
     let mut leaders = std::collections::BTreeSet::from([0, insts.len()]);
-    if let Some(targets) = targets {
-        leaders.extend(targets);
+    if let Some(calls) = calls {
+        leaders.extend(calls.keys().map(|call| call + 1));
     }
     for (index, inst) in insts.iter().enumerate() {
         if indirect {

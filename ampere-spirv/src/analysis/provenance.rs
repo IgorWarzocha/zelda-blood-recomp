@@ -6,16 +6,17 @@ use crate::instruction::Word;
 
 type Origin = Option<(u8, u32)>;
 
-pub(super) fn roots(words: &[Word], instructions: &[Inst]) -> (Vec<GlobalRoot>, u32) {
+pub(super) fn roots(
+    words: &[Word],
+    instructions: &[Inst],
+    dispatch: &crate::blocks::Plan,
+) -> (Vec<GlobalRoot>, u32) {
     let mut roots = Vec::new();
     let mut unresolved = 0;
     let mut registers: [Origin; 256] = [None; 256];
     let mut uniforms: [Origin; 64] = [None; 64];
-    let leaders: std::collections::BTreeSet<_> = crate::blocks::plan(words, instructions)
-        .steps
-        .into_iter()
-        .map(|step| step.index)
-        .collect();
+    let leaders: std::collections::BTreeSet<_> =
+        dispatch.steps.iter().map(|step| step.index).collect();
     for (index, instruction) in instructions.iter().copied().enumerate() {
         if leaders.contains(&index) {
             registers.fill(None);

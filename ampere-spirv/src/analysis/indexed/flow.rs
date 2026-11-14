@@ -49,11 +49,15 @@ impl State {
     }
 }
 
-pub(super) fn analyze(words: &[Word], instructions: &[Inst]) -> consumer::Facts {
+pub(super) fn analyze(
+    words: &[Word],
+    instructions: &[Inst],
+    calls: Option<&BTreeMap<usize, crate::blocks::Call>>,
+) -> consumer::Facts {
     if instructions.is_empty() {
         return consumer::Facts::default();
     }
-    let graph = graph::Graph::new(words, instructions);
+    let graph = graph::Graph::new(instructions, calls);
     let starts = &graph.starts;
     let count = starts.len() - 1;
     let mut incoming = propagate(words, instructions, &graph, &[]);
@@ -90,7 +94,7 @@ pub(super) fn analyze(words: &[Word], instructions: &[Inst]) -> consumer::Facts 
 fn propagate(
     words: &[Word],
     instructions: &[Inst],
-    graph: &graph::Graph,
+    graph: &graph::Graph<'_>,
     bounds: &[Option<scalars::State>],
 ) -> Vec<Option<Box<State>>> {
     let starts = &graph.starts;

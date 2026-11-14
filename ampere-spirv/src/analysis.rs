@@ -15,7 +15,12 @@ pub fn analyze(control: &[u8], code: &[u8]) -> Result<Analysis, Error> {
         .clone())
 }
 
-pub(crate) fn analyze_program(guest: &program::Guest, instructions: &[Inst]) -> Analysis {
+pub(crate) fn analyze_program(
+    guest: &program::Guest,
+    instructions: &[Inst],
+    dispatch: &crate::blocks::Plan,
+    calls: Option<&BTreeMap<usize, crate::blocks::Call>>,
+) -> Analysis {
     let mut banks: BTreeMap<u8, ConstantUse> = BTreeMap::new();
     let mut images = Vec::new();
     let mut global_access = 0;
@@ -123,9 +128,9 @@ pub(crate) fn analyze_program(guest: &program::Guest, instructions: &[Inst]) -> 
             _ => {}
         }
     }
-    let (mut global_roots, _) = provenance::roots(&guest.words, &instructions);
+    let (mut global_roots, _) = provenance::roots(&guest.words, &instructions, dispatch);
     let (indexed_global_roots, unresolved_global_access, covered) =
-        indexed::roots(&guest.words, &instructions);
+        indexed::roots(&guest.words, &instructions, calls);
     // Only final exhaustive consumer facts supersede older may-candidates.
     global_roots.retain(|root| !covered.contains(&root.instruction));
     Analysis {

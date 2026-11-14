@@ -42,7 +42,7 @@ pub(super) enum Node {
     Call {
         index: usize,
         returned: usize,
-        body: Vec<Node>,
+        body: std::sync::Arc<Vec<Node>>,
     },
 }
 

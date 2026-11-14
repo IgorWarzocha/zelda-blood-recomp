@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::attribute::{self, Slot};
-use crate::blocks::{self, Term};
+use crate::blocks::Term;
 use crate::decode::{Alu, Cmp, Dest, Guard, Inst, Operand, Val};
 use crate::error::Error;
 use crate::program::{Guest, Stage};
@@ -23,7 +23,9 @@ mod memory;
 mod native;
 mod predication;
 mod registers;
+mod source_flow;
 mod state;
+pub(crate) use source_flow::SourceFlow;
 mod textures;
 use declarations::*;
 
@@ -82,19 +84,19 @@ struct Gen {
 
 pub(crate) fn native_module(
     guest: &Guest,
-    insts: &[Inst],
+    prepared: &crate::source::Prepared,
     specialization: &crate::interface::Specialization,
-    analysis: &crate::interface::Analysis,
 ) -> Result<(Vec<u8>, crate::interface::ControlFlow), Error> {
-    module_inner(guest, insts, Some(specialization), analysis)
+    module_inner(guest, prepared, Some(specialization))
 }
 
 fn module_inner(
     guest: &Guest,
-    insts: &[Inst],
+    prepared: &crate::source::Prepared,
     specialization: Option<&crate::interface::Specialization>,
-    analysis: &crate::interface::Analysis,
 ) -> Result<(Vec<u8>, crate::interface::ControlFlow), Error> {
+    let insts = &prepared.instructions;
+    let analysis = &prepared.analysis;
     let mut module = Module::new();
     module.capability_shader();
     module.capability_raw(2);
@@ -117,27 +119,27 @@ fn module_inner(
     if let Some(native) = code.native.as_mut() {
         native.root_hints = native::root_hints::Hints::plan(analysis);
     }
-    let forward = flow::plan(&guest.words, insts);
-    let dispatch = forward.is_none().then(|| blocks::plan(&guest.words, insts));
+    let forward = &prepared.flow.0;
+    let dispatch = &prepared.dispatch;
     let control_flow = if forward.is_some() {
         crate::interface::ControlFlow::Structured
-    } else if dispatch.as_ref().unwrap().instruction_dispatch {
+    } else if dispatch.instruction_dispatch {
         crate::interface::ControlFlow::InstructionDispatch
     } else {
         crate::interface::ControlFlow::BlockDispatch
     };
     code.open_function(function, guest);
     if let Some((nodes, falls)) = forward {
-        code.forward_flow(guest, insts, &nodes)?;
-        if falls {
+        code.forward_flow(guest, insts, nodes)?;
+        if *falls {
             let address = code.native_u64(insts.len() as u64 * 16);
             code.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
             code.module.ret();
         }
     } else {
-        let steps = dispatch.unwrap().steps;
+        let steps = &dispatch.steps;
         let mut labels = Vec::with_capacity(steps.len());
-        for _ in &steps {
+        for _ in steps {
             labels.push(code.module.id());
         }
         let case_labels: BTreeMap<_, _> = steps
