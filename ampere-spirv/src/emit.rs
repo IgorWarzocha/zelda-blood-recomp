@@ -21,6 +21,7 @@ mod instructions;
 mod interpolation;
 mod memory;
 mod native;
+mod predication;
 mod registers;
 mod state;
 mod textures;
@@ -72,6 +73,7 @@ struct Gen {
     native: Option<native::State>,
     shared_load_barrier: BTreeSet<usize>,
     shared_branch_barrier: BTreeSet<usize>,
+    guard_region: Option<Guard>,
 }
 
 pub(crate) fn native_module(
@@ -171,7 +173,7 @@ fn module_inner(
             let mut index = step.index;
             while index < step.body_end {
                 let available = step.body_end - index;
-                index += code.guest_instruction(guest, insts, index, available)?;
+                index += code.guest_sequence(guest, insts, index, available)?;
             }
             if code.shared_branch_barrier.contains(&step.body_end) {
                 code.subgroup_shared_barrier();

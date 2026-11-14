@@ -91,7 +91,7 @@ impl Gen {
             match node {
                 Node::Instruction(index) => {
                     let available = instruction_ends[cursor - 1] - index;
-                    cursor += self.guest_instruction(guest, instructions, *index, available)? - 1;
+                    cursor += self.guest_sequence(guest, instructions, *index, available)? - 1;
                 }
                 Node::Skip {
                     index,
