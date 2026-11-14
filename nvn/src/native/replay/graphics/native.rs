@@ -193,6 +193,7 @@ impl Executor {
                 None
             };
             let (pipeline, fixed_state, capture_spirv) = self.native_graphics_pipeline(
+                runtime,
                 state,
                 primitive,
                 &stages,

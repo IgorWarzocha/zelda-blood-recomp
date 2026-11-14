@@ -33,6 +33,7 @@ impl Executor {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn native_graphics_pipeline(
         &mut self,
+        runtime: &Runtime,
         state: &Snapshot,
         primitive: i32,
         stages: &[Prepared],
@@ -197,6 +198,27 @@ impl Executor {
             shading,
         )?;
         if let Some(permit) = required {
+            let mut probe_options = options.clone();
+            probe_options.specialization = Arc::from([]);
+            probe_options.cache_only = true;
+            match job.with_spec(|spec| self.gpu.install_native_graphics(id, spec, probe_options)) {
+                Ok(()) => {
+                    drop(permit);
+                    self.native_pipelines.insert(base, id);
+                    self.native_pipeline_counts[1] += 1;
+                    eprintln!(
+                        "nvn: required native graphics cache READY id={id}; owner-installed without cold compilation"
+                    );
+                    return Ok((id, draw_state, None));
+                }
+                Err(vk::Error::PipelineCompileRequired) => {}
+                Err(error) => return Err(Error::Renderer(error)),
+            }
+            let words = stages.iter().map(|stage| stage.artifact.spirv.len()).sum();
+            self.reclaim_cold_headroom(
+                runtime,
+                platform::memory::CompilationPermit::driver_headroom(words),
+            )?;
             let signal = self.native_pipelines.submit_required(
                 permit,
                 base,
