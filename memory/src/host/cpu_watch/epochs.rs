@@ -100,6 +100,31 @@ impl PageEpochs {
         }))
     }
 
+    /// Compare only pages of an original immutable stamp; never resnapshot.
+    pub(super) fn unchanged_subset(&self, stamp: &Stamp, first: usize, count: usize) -> bool {
+        let snapshot = &stamp.0;
+        let Some(offset) = first.checked_sub(snapshot.first) else {
+            return false;
+        };
+        let Some(end) = offset
+            .checked_add(count)
+            .filter(|&end| end <= snapshot.pages.len())
+        else {
+            return false;
+        };
+        for (index, &old) in snapshot.pages[offset..end].iter().enumerate() {
+            let page = first + index;
+            let current = self
+                .blocks
+                .get(&(page / BLOCK_PAGES))
+                .map_or(0, |block| block.pages[page % BLOCK_PAGES]);
+            if current != old {
+                return false;
+            }
+        }
+        true
+    }
+
     /// The caller must validate the mapping and observe native writes first.
     pub(super) fn unchanged(&self, stamp: &Stamp) -> bool {
         let snapshot = &stamp.0;

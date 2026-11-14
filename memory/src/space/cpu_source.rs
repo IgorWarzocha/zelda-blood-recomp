@@ -1,6 +1,6 @@
 //! Exact canonical-byte and native-page validity for retained GPU sources.
 use super::AddressSpace;
-use crate::{CpuSourceStamp, CpuWriteObservation, Error, GuestAddr};
+use crate::{CpuSourceStamp, CpuSourceStatus, CpuWriteObservation, Error, GuestAddr};
 
 impl AddressSpace {
     /// Capture only at the original checked producer handoff. This is not CPU
@@ -59,6 +59,44 @@ impl AddressSpace {
             .cpu_source_unchanged_observed(stamp, observation)
             .map_err(|failure| Error::Host {
                 what: "GPU source stamp observed comparison",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+
+    /// Narrow the ORIGINAL capture proof to a selected fragment. A clipped
+    /// source retains no authority outside its original exact logical range.
+    pub fn cpu_source_unchanged_range_observed(
+        &mut self,
+        stamp: &CpuSourceStamp,
+        addr: GuestAddr,
+        size: u64,
+        observation: &mut CpuWriteObservation,
+    ) -> Result<bool, Error> {
+        self.ready()?;
+        self.host
+            .cpu_source_unchanged_range_observed(stamp, addr.get(), size, observation)
+            .map_err(|failure| Error::Host {
+                what: "GPU source subset comparison",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+
+    /// Same comparison with a typed rejection component; this does not renew
+    /// proofs, read bytes or weaken native same-value/ABA invalidation.
+    pub fn cpu_source_status_observed(
+        &mut self,
+        stamp: &CpuSourceStamp,
+        addr: GuestAddr,
+        size: u64,
+        observation: &mut CpuWriteObservation,
+    ) -> Result<CpuSourceStatus, Error> {
+        self.ready()?;
+        self.host
+            .cpu_source_status_observed(stamp, addr.get(), size, observation)
+            .map_err(|failure| Error::Host {
+                what: "GPU source subset status",
                 addr: failure.addr,
                 size: failure.size,
             })
