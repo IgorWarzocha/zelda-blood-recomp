@@ -45,6 +45,7 @@ mod plan;
 mod presentation;
 #[allow(unsafe_code)]
 mod query_svc;
+mod quiet_yield;
 mod report;
 mod schedule;
 #[allow(unsafe_code)]
@@ -106,6 +107,9 @@ fn run(
     profile: &Path,
     translator: &Path,
 ) -> Result<(), Error> {
+    if let Err(error) = platform::time::precise_timers() {
+        eprintln!("host: precise timer slack unavailable: {error}; OS timer coalescing retained");
+    }
     let modules = exefs::prepared(exefs)?;
     npdm::check(exefs)?;
     let layout = place::layout(&modules)?;

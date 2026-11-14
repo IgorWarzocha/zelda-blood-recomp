@@ -37,14 +37,11 @@ pub fn counter_hz() -> Result<u64> {
     Ok(1_000_000_000)
 }
 
-/// Asks for timed waits accurate to 1 ms or better. Call before threads.
-///
-/// Sets the calling thread's timer slack to 1 µs. New threads inherit it.
-pub fn request_timer_1ms() -> Result<()> {
-    unsafe {
-        libc::prctl(libc::PR_SET_TIMERSLACK, 1000u64, 0u64, 0u64, 0u64);
-    }
-    Ok(())
+/// Disable timer coalescing slack for this thread and its future children.
+/// Set before spawning guest/replay workers. This does not promise 1 ns wake
+/// latency: OS scheduling can still delay an expired timer.
+pub fn precise_timers() -> Result<()> {
+    os::posix(unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, 1u64, 0u64, 0u64, 0u64) })
 }
 
 pub fn scale(numerator: u64, denominator: u64) -> Result<Scale> {

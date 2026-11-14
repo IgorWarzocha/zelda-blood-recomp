@@ -123,9 +123,12 @@ impl Host for Callbacks {
             // Host callbacks retain their own visibility/wait boundaries.
             // Recording and libc calls need not settle the whole scheduler
             // twice per call while the cooperative checkpoint is still fresh.
-            if !self.checkpoint_batch
-                || !matches!(event, Event::HostCall { .. })
-                || self.last_checkpoint.elapsed().as_micros() >= 250
+            // SVC entry checkpoints under the same kernel guard as its body;
+            // a separate preflight defeats the bounded quiet-yield path.
+            if !matches!(event, Event::Svc { .. })
+                && (!self.checkpoint_batch
+                    || !matches!(event, Event::HostCall { .. })
+                    || self.last_checkpoint.elapsed().as_micros() >= 250)
             {
                 workers.checkpoint(cpu)?;
                 self.last_checkpoint = std::time::Instant::now();
@@ -139,6 +142,7 @@ impl Host for Callbacks {
                         .unwrap_or(false);
                     let thread = active::with_rest(|rest| rest.thread);
                     let away = if blocking {
+                        crate::quiet_yield::disarm();
                         active::with_kernel(|kernel| {
                             kernel
                                 .core_away(thread)

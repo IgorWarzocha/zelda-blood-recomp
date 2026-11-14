@@ -44,6 +44,7 @@ impl Workers {
         foreign_poll: Option<Duration>,
         mut poll: impl FnMut() -> Result<Option<T>, BootFault>,
     ) -> Result<T, BootFault> {
+        crate::quiet_yield::disarm();
         let thread = active::with_rest(|rest| rest.thread);
         let wake = self.guest_wake(thread);
         // Subscribe before observing readiness. Only host-away notified waits

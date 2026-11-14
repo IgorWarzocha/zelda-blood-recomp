@@ -20,6 +20,7 @@ kernel = { path = "../kernel" }
 lifter = { path = "../lifter" }
 memory = { path = "../memory" }
 nvn = { path = "../nvn" }
+platform = { path = "../platform" }
 player = { path = "../player" }
 rt-module = { path = "../rt-module" }
 shader = { path = "../shader" }

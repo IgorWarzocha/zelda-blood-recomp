@@ -143,13 +143,22 @@ impl crate::Kernel {
             return Ok(false);
         };
         let mine = self.effective_priority(id)?;
-        for waiter in self.cores.wait.clone() {
+        for waiter in self.cores.wait.iter().copied() {
             let allows = self.thread(waiter)?.affinity.allows(core);
             if allows && self.effective_priority(waiter)? <= mine {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// A bounded native yield shortcut may start only from a real retained
+    /// running owner with no eligible equal-or-higher-priority core waiter.
+    pub fn yield_keeps(&self, id: ThreadId) -> Result<bool, KernelError> {
+        let thread = self.thread(id)?;
+        Ok(thread.phase == Phase::Running
+            && thread.current_core.is_some()
+            && !self.should_yield(id)?)
     }
 
     pub(crate) fn wake_sleeps(&mut self) -> Result<(), KernelError> {

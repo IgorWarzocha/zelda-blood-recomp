@@ -14,11 +14,19 @@ pub(crate) fn execute(cpu: *mut cpu::Cpu, pc: u64, imm: u32) -> Result<(), BootF
             detail: format!("null CPU in SVC {imm:#x} at {pc:#x}"),
         });
     }
-    let workers = active::with_rest(|rest| rest.workers.clone());
+    let (workers, thread) = active::with_rest(|rest| (rest.workers.clone(), rest.thread));
     let mut regs = Registers { x: [0; 31], pc };
     // SAFETY: the native callback exclusively owns this thread's register file.
     let cpu = unsafe { &mut *cpu };
     regs.x.copy_from_slice(&cpu.x[..31]);
+    if imm == kernel::Svc::SleepThread as u32
+        && crate::quiet_yield::is_yield(regs.x[0])
+        && crate::quiet_yield::admit(thread)
+    {
+        crate::quiet_yield::barrier();
+        return Ok(());
+    }
+    crate::quiet_yield::disarm();
     let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3]];
     let lr = regs.x[30];
     let step = workers.call_svc(cpu, imm, &mut regs)?;
@@ -37,7 +45,9 @@ pub(crate) fn execute(cpu: *mut cpu::Cpu, pc: u64, imm: u32) -> Result<(), BootF
     if imm == 0x09 && regs.x[0] == 0 {
         workers.start_runnable()?;
     }
-    workers.checkpoint(cpu)
+    workers.checkpoint(cpu)?;
+    crate::quiet_yield::commit(thread);
+    Ok(())
 }
 
 /// Deferred SVCs returned by `Kernel::poll` use the same routing as immediate calls.

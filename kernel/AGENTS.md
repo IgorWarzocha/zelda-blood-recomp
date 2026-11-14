@@ -1,4 +1,5 @@
 - Native guests use cooperative `InheritOnly` preemption. Never reassign a live owner's core from another thread without a native stop handshake; TLR preemption-disable state and per-core guest scratch remain authoritative.
+- Native SleepThread yields may elide the kernel lock only within the fixed 50 µs window established by a real no-eligible-waiter yield and retained-core checkpoint. Other SVCs, checkpoint parking and host-away waits clear it; fast yields never extend it. SVC entry owns its atomic checkpoint/body admission, not a separate callback preflight.
 - Event notification must match retained readable object identity, including duplicated handles. An unrelated signal must not unpark synchronization waiters and force core admission/reparking.
 - Refresh preemption requests when priority, affinity or lock donation changes, not only when a new core waiter arrives. Rank the complete waiter set before selecting owners.
 - Validate scheduler changes in the parent's combined real-game run. Parked stacks alone do not establish starvation, missed wakeups or a GPU dependency cycle.

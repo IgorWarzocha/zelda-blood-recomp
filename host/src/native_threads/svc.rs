@@ -39,14 +39,19 @@ impl Workers {
                 // call_svc checkpoints this live owner and retains a deferred
                 // SVC if it must yield. No unlock/relock admission race or
                 // separate full scheduler checkpoint is needed before entry.
-                kernel
-                    .call_svc(thread, imm, regs)
-                    .map(|step| (Some(step), None))
-                    .map_err(failure)
+                let yielding = imm == kernel::Svc::SleepThread as u32
+                    && crate::quiet_yield::is_yield(regs.x[0]);
+                let step = kernel.call_svc(thread, imm, regs).map_err(failure)?;
+                let kept = yielding
+                    && matches!(step, SvcStep::Returned(_))
+                    && kernel.yield_keeps(thread).map_err(failure)?;
+                crate::quiet_yield::stage(kept);
+                Ok((Some(step), None))
             })?;
             if let Some(step) = step {
                 return Ok(step);
             }
+            crate::quiet_yield::disarm();
             self.wait_progress(&wake, observed, deadline, None, None);
         }
     }
