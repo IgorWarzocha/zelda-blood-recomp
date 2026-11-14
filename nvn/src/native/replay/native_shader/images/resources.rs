@@ -71,6 +71,17 @@ impl Executor {
     ) -> Result<(Vec<g::ImageBinding>, Vec<AttachedTexture>), Error> {
         let mut images = Vec::with_capacity(plan.map.len());
         let mut written = Vec::new();
+        if stage == n::Stage::Compute {
+            self.prepare_texture_source_visibility(
+                runtime,
+                plan.specializations
+                    .iter()
+                    .zip(&plan.entries)
+                    .filter(|(spec, _)| spec.shape != n::ImageShape::Buffer)
+                    .flat_map(|(_, entries)| entries.iter())
+                    .filter_map(|entry| entry.attached.map(|a| a.serial.value())),
+            )?;
+        }
         self.materialize_texture_candidates(
             runtime,
             plan.specializations

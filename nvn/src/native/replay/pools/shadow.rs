@@ -34,6 +34,7 @@ struct Writer {
 
 struct Publication {
     range: Range<usize>,
+    epoch: Option<ReplayEpoch>,
     recorded: vk::Recorded,
     submitted: bool,
     seeded_inputs: Vec<Seed>,
@@ -228,15 +229,17 @@ impl Shadow {
         Ok(state
             .writers
             .iter()
-            .filter(|writer| {
-                let mut span = self.span;
-                span.offset = writer.range.start as u64;
-                span.size = writer.range.len() as u64;
-                span.cpu_address = span.cpu_address.map(|base| base + span.offset);
-                spans.iter().any(|other| overlaps(&span, other))
-            })
+            .filter(|writer| self.writer_overlaps(writer, spans))
             .map(|writer| writer.epoch)
             .max_by_key(|epoch| epoch.0))
+    }
+
+    fn writer_overlaps(&self, writer: &Writer, spans: &[Span]) -> bool {
+        let mut span = self.span;
+        span.offset = writer.range.start as u64;
+        span.size = writer.range.len() as u64;
+        span.cpu_address = span.cpu_address.map(|base| base + span.offset);
+        spans.iter().any(|other| overlaps(&span, other))
     }
 
     /// A capture can postdate recording yet still contain stale canonical GPU

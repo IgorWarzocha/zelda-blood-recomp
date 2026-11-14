@@ -10,6 +10,7 @@ mod indirect;
 mod key;
 mod pipeline;
 pub(super) mod recipe;
+mod resources;
 mod sources;
 
 #[derive(Clone, Copy)]
@@ -37,6 +38,7 @@ impl Executor {
         let mut transients = Vec::new();
         let result = (|| {
             let sources = self.native_graphics_sources(runtime, state, mesh.is_some())?;
+            self.prepare_native_graphics_resources(runtime, state, &sources)?;
             let targets = self.graphics_targets(runtime, state)?;
             let mut samples = None;
             for attached in &targets.written {

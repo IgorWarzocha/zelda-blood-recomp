@@ -144,6 +144,32 @@ impl Plans {
 }
 
 impl Executor {
+    pub(in crate::native::replay) fn prepare_native_graphics_images<'a>(
+        &mut self,
+        runtime: &Runtime,
+        sources: impl IntoIterator<Item = &'a n::Source>,
+    ) -> Result<(), Error> {
+        let mut plans = Vec::new();
+        for source in sources {
+            let analysis = source.analysis().map_err(|error| {
+                Error::Unsupported(format!("native graphics image analysis: {error:?}"))
+            })?;
+            plans.push(self.native_image_plan(runtime, source, &analysis)?);
+        }
+        let candidates = plans.iter().flat_map(|plan| {
+            plan.specializations
+                .iter()
+                .zip(&plan.entries)
+                .filter(|(spec, _)| spec.shape != n::ImageShape::Buffer)
+                .flat_map(|(_, entries)| entries.iter())
+                .filter_map(|entry| entry.attached.map(|a| a.serial.value()))
+        });
+        let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
+        let result = self.prepare_texture_source_visibility(runtime, candidates);
+        self.preparing_image_consumer = previous;
+        result
+    }
+
     pub(in crate::native::replay::native_shader) fn native_image_plan(
         &mut self,
         runtime: &Runtime,

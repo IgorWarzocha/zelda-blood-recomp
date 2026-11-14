@@ -1,9 +1,47 @@
 //! Resident GPU dirtiness outlives a physical prefix. Only a frozen publication
 //! acquires immutable staging and may later release canonical ownership.
-use super::{Error, Publication, Runtime, Shadow, State, Writer, union};
+use super::{Error, Publication, ReplayEpoch, Runtime, Shadow, Span, State, Writer, union};
 use std::ops::Range;
 
 impl Shadow {
+    pub(in crate::native::replay) fn pending_cpu_read(
+        &self,
+        spans: &[Span],
+    ) -> Result<(bool, Option<ReplayEpoch>), Error> {
+        let state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        let mut snapshot = false;
+        let mut frozen = None;
+        for writer in state
+            .writers
+            .iter()
+            .filter(|w| self.writer_overlaps(w, spans))
+        {
+            if let Some(id) = writer.publication {
+                let epoch = state
+                    .publications
+                    .get(&id)
+                    .ok_or(Error::Argument)?
+                    .epoch
+                    .ok_or_else(|| {
+                        Error::Argument
+                            .context("replay encountered unfinished synchronous buffer publication")
+                    })?;
+                frozen = Some(frozen.map_or(
+                    epoch,
+                    |old: ReplayEpoch| {
+                        if old.0 >= epoch.0 { old } else { epoch }
+                    },
+                ));
+            } else {
+                snapshot = true;
+            }
+        }
+        Ok((snapshot, frozen))
+    }
+
     pub(in crate::native::replay::pools) fn publication_span(
         &self,
         writer: u64,
@@ -46,6 +84,10 @@ impl Shadow {
         range: Range<usize>,
         recorded: vk::Recorded,
     ) -> Result<u64, Error> {
+        let epoch = runtime
+            .replay_recording
+            .then(|| runtime.active_replay_epoch())
+            .transpose()?;
         let mut state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
@@ -114,6 +156,7 @@ impl Shadow {
             id,
             Publication {
                 range,
+                epoch,
                 recorded,
                 submitted: false,
                 seeded_inputs,

@@ -51,20 +51,36 @@ impl Executor {
     ) -> Result<(), Error> {
         if runtime.replay_recording {
             self.pools.ensure_healthy(runtime)?;
+            let mut snapshot = false;
+            let mut frozen = None;
             for pool in self.pools.overlapping(spans) {
-                if pool.shadow.pending_epoch(spans)?.is_some() {
-                    self.cpu_materialization_required = true;
-                    self.cpu_buffer_reads.extend_from_slice(spans);
-                    return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+                let (needed, epoch) = pool.shadow.pending_cpu_read(spans)?;
+                snapshot |= needed;
+                if let Some(epoch) = epoch {
+                    frozen = Some(frozen.map_or(
+                        epoch,
+                        |old: crate::native::ReplayEpoch| {
+                            if old.0 >= epoch.0 { old } else { epoch }
+                        },
+                    ));
                 }
+            }
+            if snapshot {
+                self.cpu_materialization_required = true;
+                self.cpu_buffer_reads.extend_from_slice(spans);
+                return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+            }
+            if let Some(epoch) = frozen {
+                // The readback already exists. Await its actual canonical job,
+                // not another empty current epoch or the original store's epoch.
+                return Err(Error::ReplayDependency(epoch));
             }
         }
         self.buffer_alias_dependency(runtime, spans, None)?;
         runtime.canonical_consumer_boundary(spans, runtime.replay_recording)?;
-        if runtime.previous_span_epoch(spans)?.is_some() {
+        if let Some(epoch) = runtime.previous_span_epoch(spans)? {
             if runtime.replay_recording {
-                self.cpu_materialization_required = true;
-                return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
+                return Err(Error::ReplayDependency(epoch));
             }
         }
         if !runtime.replay_recording && !runtime.canonical_completion {

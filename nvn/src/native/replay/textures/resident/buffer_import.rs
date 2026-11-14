@@ -2,37 +2,36 @@
 use super::*;
 
 impl Executor {
-    pub(in crate::native::replay::textures) fn import_buffer_texture(
+    pub(in crate::native::replay::textures) fn buffer_texture_producer(
         &mut self,
         runtime: &Runtime,
         serial: u64,
         geometry: layout::Layout,
-        extent: v::Extent3D,
-        info: layout::FormatInfo,
-        astc: bool,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<(Span, Vec<std::ops::Range<usize>>)>, Error> {
         if !runtime.replay_recording
             || self.audit.enabled()
-            || self.textures[&serial].progress.pending()
+            || self
+                .textures
+                .get(&serial)
+                .is_some_and(|t| t.progress.pending())
         {
-            return Ok(false);
+            return Ok(None);
         }
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         if texture.desc.samples > 1 {
-            return Ok(false);
+            return Ok(None);
         }
         let spans = runtime.gpu_spans(texture.storage, geometry.size)?;
         let [backing] = spans.as_slice() else {
-            return Ok(false);
+            return Ok(None);
         };
         if backing.cpu_address.is_some() && !runtime.native_gpu_guard_active() {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(pool) = self.pools.get(&backing.serial) else {
-            return Ok(false);
+            return Ok(None);
         };
         let shadow = pool.shadow.clone();
-        let pool_id = pool.id;
         let desc = texture.desc;
         let mut coverage = Vec::new();
         for layer in 0..geometry.layers {
@@ -53,8 +52,30 @@ impl Executor {
             .map(|r| backing.offset as usize + r.start..backing.offset as usize + r.end)
             .collect();
         if !shadow.transferable(backing.offset, backing.size, &projected)? {
-            return Ok(false);
+            return Ok(None);
         }
+        Ok(Some((*backing, projected)))
+    }
+
+    pub(in crate::native::replay::textures) fn import_buffer_texture(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+        geometry: layout::Layout,
+        extent: v::Extent3D,
+        info: layout::FormatInfo,
+        astc: bool,
+    ) -> Result<bool, Error> {
+        let Some((backing, projected)) = self.buffer_texture_producer(runtime, serial, geometry)?
+        else {
+            return Ok(false);
+        };
+        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
+        let desc = texture.desc;
+        let spans = [backing];
+        let pool = self.pools.get(&backing.serial).ok_or(Error::Argument)?;
+        let shadow = pool.shadow.clone();
+        let pool_id = pool.id;
         runtime.counter_span_dependency(&spans)?;
         runtime.pending_gpu_spans(&spans)?;
         self.buffer_alias_dependency(runtime, &spans, Some(backing.serial))?;
@@ -141,7 +162,7 @@ impl Executor {
             .replace_transferred(baseline, gpu_baseline, generation, stamp.clone());
         native.source = None;
         native.resident = Some(Resident {
-            backing: *backing,
+            backing,
             dirty: writes.clone(),
             pending_writes: writes,
             _dirty_lease: runtime.texture_owners.lease([serial]),
@@ -151,8 +172,8 @@ impl Executor {
             cpu_stamp: stamp,
             overwritten: Vec::new(),
         });
-        self.texture_residents.insert(serial, *backing);
-        runtime.track_resident_texture(serial, Some(*backing))?;
+        self.texture_residents.insert(serial, backing);
+        runtime.track_resident_texture(serial, Some(backing))?;
         shadow.relinquish_ranges(&projected)?;
         super::super::traffic::resident_edge(
             self.gpu.recorded().ok_or(Error::Argument)?,
