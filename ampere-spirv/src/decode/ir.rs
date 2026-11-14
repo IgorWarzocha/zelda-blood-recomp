@@ -83,8 +83,12 @@ pub(crate) struct IntToFloat {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Alu {
     FMul,
+    /// FMUL.DNZ: a zero factor yields +0, including against infinity and NaN.
+    FMulDnz,
     FAdd,
     FFma,
+    /// FFMA.DNZ: a zero factor yields +0 plus the addend.
+    FFmaDnz,
     FMin,
     FMax,
     IAdd,
