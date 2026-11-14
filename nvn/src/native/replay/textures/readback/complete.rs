@@ -277,13 +277,39 @@ impl ImageWriteback {
                 "image canonical publication backing changed after recording".into(),
             ));
         }
-        runtime.gpu_write_ranges_if_unchanged(
-            self.storage,
-            &expected,
-            &storage,
-            &self.written_ranges,
-        )?;
-        state.replace(std::sync::Arc::new(storage), self.image_generation);
+        if let Some(inherited) = &state.inherited {
+            let changed = changed_gpu_ranges(expected, &storage, &self.written_ranges)?;
+            let proof = runtime.gpu_write_inherited_ranges(
+                self.storage,
+                &inherited.bytes,
+                &storage,
+                &changed,
+                inherited.proof.as_deref(),
+            )?;
+            let gpu = std::sync::Arc::new(storage);
+            let canonical = if std::sync::Arc::ptr_eq(&inherited.bytes, expected) {
+                gpu.clone()
+            } else {
+                let mut canonical = inherited.bytes.as_ref().clone();
+                for range in &changed {
+                    canonical[range.clone()].copy_from_slice(&gpu[range.clone()]);
+                }
+                if canonical.as_slice() == gpu.as_slice() {
+                    gpu.clone()
+                } else {
+                    std::sync::Arc::new(canonical)
+                }
+            };
+            state.replace_transferred(canonical, gpu, self.image_generation, proof);
+        } else {
+            runtime.gpu_write_ranges_if_unchanged(
+                self.storage,
+                &expected,
+                &storage,
+                &self.written_ranges,
+            )?;
+            state.replace(std::sync::Arc::new(storage), self.image_generation);
+        }
         // Keep the GPU image baseline, not independent CPU bytes. Otherwise a
         // later pending GPU subresource write could absorb a genuine conflict.
         self.progress.finish(self.generation)?;
@@ -295,4 +321,40 @@ impl ImageWriteback {
         super::super::traffic::materialized(runtime, self.storage, expected.len() as u64);
         Ok(())
     }
+}
+
+/// A view copy is not a guest store to every texel. Preserve bytes unchanged
+/// from the producer's native input even when its canonical witness differs.
+fn changed_gpu_ranges(
+    before: &[u8],
+    after: &[u8],
+    coverage: &[std::ops::Range<usize>],
+) -> Result<Vec<std::ops::Range<usize>>, Error> {
+    if before.len() != after.len() {
+        return Err(Error::Argument);
+    }
+    let mut changed: Vec<std::ops::Range<usize>> = Vec::new();
+    for range in coverage {
+        if range.start > range.end || range.end > before.len() {
+            return Err(Error::Argument);
+        }
+        let mut at = range.start;
+        while at < range.end {
+            if before[at] == after[at] {
+                at += 1;
+                continue;
+            }
+            let lo = at;
+            at += 1;
+            while at < range.end && before[at] != after[at] {
+                at += 1;
+            }
+            if let Some(last) = changed.last_mut().filter(|last| last.end == lo) {
+                last.end = at;
+            } else {
+                changed.push(lo..at);
+            }
+        }
+    }
+    Ok(changed)
 }

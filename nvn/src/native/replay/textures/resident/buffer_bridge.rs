@@ -36,6 +36,37 @@ impl Executor {
         runtime: &Runtime,
         serial: u64,
     ) -> Result<Bridge, Error> {
+        let original_cpu_proof = if let Some(source) = self.textures.get(&serial) {
+            let baseline = source.shadow.lock().map_err(|_| Error::Argument)?;
+            baseline
+                .inherited
+                .as_ref()
+                .and_then(|inherited| inherited.proof.as_deref().cloned())
+                .or_else(|| {
+                    source
+                        .resident
+                        .as_ref()
+                        .and_then(|resident| resident.cpu_stamp.clone())
+                })
+        } else {
+            None
+        };
+        if let Some(proof) = &original_cpu_proof
+            && !runtime
+                .memory
+                .lock()
+                .map_err(|_| Error::Argument)?
+                .cpu_write_unchanged(proof)
+                .map_err(|_| Error::Argument)?
+        {
+            // Page observations do not distinguish canonical neighbour stores
+            // from native ABA. Texel equality cannot renew this handoff proof.
+            eager(
+                524288,
+                "image-to-buffer original CPU observation changed; canonical consumer retains source ownership",
+            );
+            return Ok(Bridge::Unsupported);
+        }
         self.refresh_mapped_owner(runtime, serial)?;
         let native = self.textures.get(&serial).ok_or(Error::Object(serial))?;
         let Some(resident) = native.resident.as_ref() else {
@@ -107,6 +138,15 @@ impl Executor {
         if coverage.is_empty() {
             return Ok(Bridge::Unsupported);
         }
+        let source = &self.textures[&serial];
+        let source_baseline = source.shadow.lock().map_err(|_| Error::Argument)?;
+        let producer_gpu_baseline = source_baseline.bytes.clone();
+        let producer_baseline = match &source_baseline.inherited {
+            Some(inherited) => inherited.bytes.clone(),
+            None => source_baseline.bytes.clone(),
+        };
+        drop(source_baseline);
+        let producer_generation = source.image_generation;
         let subresources = super::super::readback::write_specs(description, &writes)?
             .into_keys()
             .collect();
@@ -157,9 +197,15 @@ impl Executor {
         // writer now owns canonical dirtiness, including through later prefixes.
         self.record_buffer_writes(runtime, &ranges)?;
         let shadow = self.pools[&backing.serial].shadow.clone();
-        for &(_, offset, size) in &ranges {
-            shadow.seed_gpu_input(offset, size)?;
-        }
+        shadow.inherit_image_producer(
+            backing,
+            producer_baseline,
+            producer_gpu_baseline,
+            serial,
+            producer_generation,
+            original_cpu_proof,
+            &coverage,
+        )?;
         self.relinquish_texture_dirty_owner(runtime, serial)?;
         // Authority now belongs to the native buffer writer. Keeping every
         // historical wrapper's clean image pins a second, soon-stale copy of

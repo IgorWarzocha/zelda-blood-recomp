@@ -18,7 +18,8 @@ impl Shadow {
             .seeded_inputs
             .iter()
             .filter(|seed| {
-                seed.input_generation == state.input_generation
+                matches!(seed.authority, SeedAuthority::CpuInput)
+                    && seed.input_generation == state.input_generation
                     && seed.write_generation == state.write_generation
             })
             .collect::<Vec<_>>();
@@ -79,6 +80,10 @@ impl Shadow {
         }
         let mut retained = Vec::new();
         for old in std::mem::take(&mut state.seeded_inputs) {
+            if matches!(old.authority, SeedAuthority::ImageProducer(_)) {
+                retained.push(old);
+                continue;
+            }
             for range in super::publication::uncovered(old.range.clone(), &cuts) {
                 retained.push(old.slice(range.start, range.end));
             }
@@ -91,6 +96,7 @@ impl Shadow {
             offset: part.offset,
             input_generation,
             write_generation,
+            authority: SeedAuthority::CpuInput,
         }));
         // Frozen publication seeds already live in their immutable tickets.
         // Only unclaimed metadata is replaced by this real body copy batch.

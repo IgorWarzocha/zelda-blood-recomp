@@ -100,6 +100,7 @@ impl Shadow {
             }
         }
         state.writers = writers;
+        Self::remove_input_ranges(&mut state, ranges);
         // The transfer reads this native version in the body. A later CPU
         // prologue must not overwrite it after its old writer was retired.
         state.gpu_inputs.extend(transferred);

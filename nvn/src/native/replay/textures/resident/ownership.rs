@@ -139,8 +139,16 @@ impl Executor {
         if current.len() != baseline.bytes.len() {
             return Err(Error::Argument);
         }
-        let changed = !baseline.same_capture(&current);
-        if changed && self.same_texture_texels(serial, texture.desc, &baseline.bytes, &current)? {
+        let canonical = baseline
+            .inherited
+            .as_ref()
+            .map(|inherited| inherited.bytes.clone());
+        let changed = match &canonical {
+            Some(canonical) => canonical.as_slice() != current.as_slice(),
+            None => !baseline.same_capture(&current),
+        };
+        let expected = canonical.as_ref().unwrap_or(&baseline.bytes);
+        if changed && self.same_texture_texels(serial, texture.desc, expected, &current)? {
             // A later alias may have written bytes that are padding in this
             // image. They are independent canonical bytes, not new image
             // contents: retain the GPU owner and observe that CPU publication
@@ -158,10 +166,10 @@ impl Executor {
         let pending = progress.pending() || unsnapshotted;
         let conflict = changed
             && pending
-            && (progress.conflicts(&baseline.bytes, &current)?
+            && (progress.conflicts(expected, &current)?
                 || coverage
                     .iter()
-                    .any(|r| baseline.bytes[r.clone()] != current[r.clone()]));
+                    .any(|r| expected[r.clone()] != current[r.clone()]));
         drop(baseline);
         timing.advance("source-transition");
         if conflict {

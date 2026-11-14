@@ -1,6 +1,7 @@
 //! Private GPU storage publishes canonical snapshots behind physical proof.
 mod baseline;
 mod batch;
+mod inheritance;
 mod inputs;
 mod publication;
 mod reclaim;
@@ -41,6 +42,19 @@ struct Seed {
     offset: usize,
     input_generation: u64,
     write_generation: u64,
+    authority: SeedAuthority,
+}
+
+#[derive(Clone)]
+enum SeedAuthority {
+    CpuInput,
+    ImageProducer(Arc<ProducerAuthority>),
+}
+
+struct ProducerAuthority {
+    serial: u64,
+    generation: u64,
+    gpu_baseline: Arc<Vec<u8>>,
 }
 
 struct State {

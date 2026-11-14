@@ -9,27 +9,12 @@ impl Seed {
             offset: self.offset + lo - self.range.start,
             input_generation: self.input_generation,
             write_generation: self.write_generation,
+            authority: self.authority.clone(),
         }
     }
 }
 
 impl Shadow {
-    /// An already-recorded native reconstruction supplies these bytes after
-    /// this submission's CPU prologue. It is not a CPU comparison baseline.
-    pub(in crate::native::replay) fn seed_gpu_input(
-        &self,
-        offset: u64,
-        size: u64,
-    ) -> Result<(), Error> {
-        let range = self.range(offset, size)?;
-        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
-        if state.faulted {
-            return Err(Error::Renderer(vk::Error::Device));
-        }
-        state.gpu_inputs.push(range);
-        Ok(())
-    }
-
     pub(super) fn prepare_unclaimed_inputs(&self, state: &mut State) -> Result<(), Error> {
         if state.seeded_inputs.is_empty() {
             return Ok(());
@@ -98,6 +83,10 @@ impl Shadow {
                 .checked_add(seed.range.len())
                 .ok_or(Error::Argument)?;
             let bytes = seed.bytes.get(seed.offset..end).ok_or(Error::Argument)?;
+            let gpu_source = match &seed.authority {
+                SeedAuthority::CpuInput => &seed.bytes,
+                SeedAuthority::ImageProducer(source) => &source.gpu_baseline,
+            };
             let mut copied = 0;
             while copied < bytes.len() {
                 let at = seed.range.start + copied;
@@ -114,9 +103,13 @@ impl Shadow {
                             .context("queued input exceeds its initialized GPU baseline page")
                     })?;
                 let size = remaining.min(bytes.len() - copied);
+                if matches!(seed.authority, SeedAuthority::ImageProducer(_)) {
+                    baseline.canonical[lo..lo + size]
+                        .copy_from_slice(&bytes[copied..copied + size]);
+                }
                 if baseline
                     .gpu
-                    .copy_seed(lo, &seed.bytes, seed.offset + copied, size)?
+                    .copy_seed(lo, gpu_source, seed.offset + copied, size)?
                 {
                     reused.0 += 1;
                     reused.1 += size as u64;
@@ -124,9 +117,9 @@ impl Shadow {
                 copied += size;
             }
         }
-        // Canonical bytes/proofs remain real CPU state. Seeding queued input
-        // was not a guest GPU store. Apply only at this physical publication:
-        // earlier tickets must compare against their own previous GPU baseline.
+        // CPU input copies change only the GPU comparison. A transferred image
+        // producer carries its own ORIGINAL canonical witness too. Apply both
+        // only at its publication, never across an earlier immutable ticket.
         report_seed_reuse(reused);
         Ok(())
     }

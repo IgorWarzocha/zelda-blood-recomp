@@ -1,0 +1,181 @@
+//! A native view transfer retains the producer's original conflict witness.
+use super::*;
+
+impl Shadow {
+    pub(in crate::native::replay) fn inherit_image_producer(
+        &self,
+        span: Span,
+        bytes: Arc<Vec<u8>>,
+        gpu_baseline: Arc<Vec<u8>>,
+        serial: u64,
+        generation: u64,
+        original_proof: Option<::memory::CpuWriteStamp>,
+        coverage: &[Range<usize>],
+    ) -> Result<(), Error> {
+        if span.serial != self.span.serial
+            || span.storage_size != self.span.storage_size
+            || span.cpu_address
+                != self
+                    .span
+                    .cpu_address
+                    .map(|base| base.checked_add(span.offset).ok_or(Error::Argument))
+                    .transpose()?
+            || span.size != bytes.len() as u64
+            || bytes.len() != gpu_baseline.len()
+            || span.cpu_address.is_some() && original_proof.is_none()
+        {
+            return Err(Error::Argument.context("image producer baseline backing/proof"));
+        }
+        self.range(span.offset, span.size)?;
+        let mut ranges = Vec::with_capacity(coverage.len());
+        let mut end = 0;
+        for part in coverage {
+            if part.start < end || part.start >= part.end || part.end > bytes.len() {
+                return Err(Error::Argument.context("image producer baseline coverage"));
+            }
+            end = part.end;
+            ranges.push(
+                self.range(
+                    span.offset
+                        .checked_add(part.start as u64)
+                        .ok_or(Error::Argument)?,
+                    part.len() as u64,
+                )?,
+            );
+        }
+        let authority = Arc::new(ProducerAuthority {
+            serial,
+            generation,
+            gpu_baseline,
+        });
+        if let BackingLease::Guest { memory, .. } = &self.backing {
+            let mut memory = memory.lock().map_err(|_| Error::Argument)?;
+            if !memory.cpu_guard().is_some_and(|guard| guard.is_active())
+                || !memory
+                    .cpu_write_unchanged(original_proof.as_ref().ok_or(Error::Argument)?)
+                    .map_err(|_| Error::Argument)?
+            {
+                return Err(Error::ConcurrentWrite {
+                    address: span.cpu_address.ok_or(Error::Argument)?,
+                    size: bytes.len(),
+                }
+                .context("image producer CPU ownership transfer"));
+            }
+        }
+        // The source proof is consumed at this guarded handoff. Destination
+        // page proofs then own publication, including their checked post-store
+        // renewal; an obsolete whole-image stamp must not reject our own first
+        // partial publication when a later piece of this transfer completes.
+        let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        // The real body copy supersedes earlier unclaimed input copies. Frozen
+        // publications own separate immutable seeds and must remain untouched.
+        Self::remove_input_ranges(&mut state, &ranges);
+        for (range, part) in ranges.iter().zip(coverage) {
+            let seed = Seed {
+                range: range.clone(),
+                bytes: bytes.clone(),
+                offset: part.start,
+                input_generation: state.input_generation,
+                write_generation: state.write_generation,
+                authority: SeedAuthority::ImageProducer(authority.clone()),
+            };
+            state.seeded_inputs.push(seed);
+        }
+        // Source pixels arrive in the body, after this prefix's CPU prologue.
+        state.gpu_inputs.extend(ranges);
+        Ok(())
+    }
+
+    pub(super) fn remove_input_ranges(state: &mut State, ranges: &[Range<usize>]) {
+        let mut retained = Vec::new();
+        for seed in std::mem::take(&mut state.seeded_inputs) {
+            for part in super::publication::uncovered(seed.range.clone(), ranges) {
+                retained.push(seed.slice(part.start, part.end));
+            }
+        }
+        state.seeded_inputs = retained;
+    }
+
+    /// Canonical comparison bytes, not the unpublished native GPU output.
+    pub(in crate::native::replay) fn transfer_baseline(
+        &self,
+        offset: u64,
+        mut canonical: Vec<u8>,
+    ) -> Result<(Vec<u8>, Vec<u8>), Error> {
+        let range = self.range(offset, canonical.len() as u64)?;
+        let mut gpu = canonical.clone();
+        let state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        // Unowned bytes retain their actual canonical capture. Native writers
+        // transfer their own original witness instead of acknowledging a newer
+        // independent canonical producer merely because we changed view type.
+        let mut owned: Vec<_> = state
+            .writers
+            .iter()
+            .filter_map(|writer| {
+                let lo = writer.range.start.max(range.start);
+                let hi = writer.range.end.min(range.end);
+                (lo < hi).then_some(lo..hi)
+            })
+            .collect();
+        union(&mut owned);
+        for part in &owned {
+            let mut lo = part.start;
+            while lo < part.end {
+                let page = self.page_start(lo);
+                let Some(baseline) = state.pages.get(&page) else {
+                    let end = page + ::memory::PAGE_SIZE as usize
+                        - (self.span.cpu_address.unwrap_or(0) as usize + page)
+                            % ::memory::PAGE_SIZE as usize;
+                    let hi = part.end.min(end);
+                    if state.writers.iter().any(|writer| {
+                        (writer.sealed || writer.submitted)
+                            && writer.range.start < hi
+                            && lo < writer.range.end
+                    }) {
+                        return Err(Error::Argument.context("sealed producer lost its baseline"));
+                    }
+                    // This body's initial prologue has not run yet. Its
+                    // original canonical input is the guarded capture above;
+                    // pending body copies are overlaid below, in recorded order.
+                    lo = hi;
+                    continue;
+                };
+                let hi = part.end.min(page + baseline.canonical.len());
+                if lo == hi {
+                    return Err(Error::Argument);
+                }
+                canonical[lo - range.start..hi - range.start]
+                    .copy_from_slice(&baseline.canonical[lo - page..hi - page]);
+                gpu[lo - range.start..hi - range.start]
+                    .copy_from_slice(&baseline.gpu[lo - page..hi - page]);
+                lo = hi;
+            }
+        }
+        for seed in &state.seeded_inputs {
+            for part in &owned {
+                let lo = part.start.max(seed.range.start);
+                let hi = part.end.min(seed.range.end);
+                if lo < hi {
+                    let start = seed.offset + lo - seed.range.start;
+                    let gpu_source = match &seed.authority {
+                        SeedAuthority::CpuInput => &seed.bytes,
+                        SeedAuthority::ImageProducer(source) => {
+                            canonical[lo - range.start..hi - range.start]
+                                .copy_from_slice(&seed.bytes[start..start + hi - lo]);
+                            &source.gpu_baseline
+                        }
+                    };
+                    gpu[lo - range.start..hi - range.start]
+                        .copy_from_slice(&gpu_source[start..start + hi - lo]);
+                }
+            }
+        }
+        Ok((canonical, gpu))
+    }
+}

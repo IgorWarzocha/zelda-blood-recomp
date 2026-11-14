@@ -1,6 +1,11 @@
 use super::super::Runtime;
 use super::*;
 
+struct PublicationObservation<'a> {
+    original: Option<&'a ::memory::CpuWriteStamp>,
+    after: Option<::memory::CpuWriteStamp>,
+}
+
 impl Runtime {
     pub(in crate::native) fn pool_catalog(
         &self,
@@ -154,8 +159,40 @@ impl Runtime {
             Some(expected),
             Some(bytes),
             Some(ranges),
+            None,
         )
         .map(|_| ())
+    }
+
+    pub(in crate::native) fn gpu_write_inherited_ranges(
+        &self,
+        address: u64,
+        expected: &[u8],
+        bytes: &[u8],
+        ranges: &[std::ops::Range<usize>],
+        original_proof: Option<&::memory::CpuWriteStamp>,
+    ) -> Result<Option<::memory::CpuWriteStamp>, Error> {
+        let spans = self.gpu_spans(address, bytes.len() as u64)?;
+        let [span] = spans.as_slice() else {
+            return Err(Error::Argument.context("inherited canonical backing split"));
+        };
+        if expected.len() != bytes.len() || span.cpu_address.is_some() && original_proof.is_none() {
+            return Err(Error::Argument.context("inherited canonical extent/CPU proof"));
+        }
+        let mut observation = PublicationObservation {
+            original: original_proof,
+            after: None,
+        };
+        self.storage_access_ranges(
+            address,
+            bytes.len(),
+            &spans,
+            Some(expected),
+            Some(bytes),
+            Some(ranges),
+            Some(&mut observation),
+        )?;
+        Ok(observation.after)
     }
 
     /// Backing access for executor mirrors, including physical GPU_NO_ACCESS
@@ -192,7 +229,7 @@ impl Runtime {
         expected: Option<&[u8]>,
         data: Option<&[u8]>,
     ) -> Result<Vec<u8>, Error> {
-        self.storage_access_ranges(address, size, spans, expected, data, None)
+        self.storage_access_ranges(address, size, spans, expected, data, None, None)
     }
 
     fn storage_access_ranges(
@@ -203,6 +240,7 @@ impl Runtime {
         expected: Option<&[u8]>,
         data: Option<&[u8]>,
         ranges: Option<&[std::ops::Range<usize>]>,
+        mut observation: Option<&mut PublicationObservation<'_>>,
     ) -> Result<Vec<u8>, Error> {
         let mut timing = crate::native::replay::phase_profile::Span::begin(
             "canonical-access",
@@ -250,6 +288,16 @@ impl Runtime {
             .memory
             .lock()
             .map_err(|_| missing(address, size as u64))?;
+        if let Some(proof) = observation
+            .as_ref()
+            .and_then(|observation| observation.original)
+            && !memory
+                .cpu_write_unchanged(proof)
+                .map_err(|_| Error::Argument)?
+        {
+            return Err(Error::ConcurrentWrite { address, size }
+                .context("inherited canonical producer original CPU ownership proof"));
+        }
         for span in spans {
             if let Some(base) = span.cpu_address {
                 if !memory.readable(::memory::GuestAddr::new(base), span.size)
@@ -350,6 +398,22 @@ impl Runtime {
             }
             // No AddressSpace/backing guard may cross visibility publication:
             // acquired uniform refresh also reads canonical memory.
+            if let Some(observation) = observation.as_mut()
+                && let [span] = spans
+                && let Some(base) = span.cpu_address
+            {
+                observation.after = Some(
+                    memory
+                        .cpu_write_stamp(::memory::GuestAddr::new(base), span.size)
+                        .map_err(|_| Error::Argument)?
+                        .ok_or_else(|| {
+                            Error::Unsupported(
+                                "inherited canonical publication lost native CPU observation"
+                                    .into(),
+                            )
+                        })?,
+                );
+            }
             drop(memory);
             drop(physical);
             timing.advance("mutation-metadata");

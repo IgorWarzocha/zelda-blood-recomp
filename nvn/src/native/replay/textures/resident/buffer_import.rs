@@ -74,8 +74,16 @@ impl Executor {
         if backing.cpu_address.is_some() && stamp.is_none() {
             return Ok(false);
         }
-        let baseline =
-            std::sync::Arc::new(runtime.gpu_read(texture.storage, geometry.size as usize)?);
+        let (canonical, gpu_baseline) = shadow.transfer_baseline(
+            backing.offset,
+            runtime.gpu_read(texture.storage, geometry.size as usize)?,
+        )?;
+        let baseline = std::sync::Arc::new(canonical);
+        let gpu_baseline = if baseline.as_slice() == gpu_baseline.as_slice() {
+            baseline.clone()
+        } else {
+            std::sync::Arc::new(gpu_baseline)
+        };
         if let Some(stamp) = &stamp
             && !runtime
                 .memory
@@ -125,13 +133,18 @@ impl Executor {
         let native = self.textures.get_mut(&serial).ok_or(Error::Argument)?;
         let generation = native.next_image_generation()?;
         self.texture_cache.canonical_bytes -= native.canonical_bytes;
-        native.canonical_bytes = baseline.len() as u64;
+        native.canonical_bytes = baseline.len() as u64
+            * if std::sync::Arc::ptr_eq(&baseline, &gpu_baseline) {
+                1
+            } else {
+                2
+            };
         self.texture_cache.canonical_bytes += native.canonical_bytes;
         native
             .shadow
             .lock()
             .map_err(|_| Error::Argument)?
-            .replace(baseline, generation);
+            .replace_transferred(baseline, gpu_baseline, generation, stamp.clone());
         native.source = None;
         native.resident = Some(Resident {
             backing: *backing,

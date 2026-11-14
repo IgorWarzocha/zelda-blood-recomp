@@ -88,6 +88,16 @@ impl Shadow {
             "buffer-publication",
             "disjoint-publications",
         );
+        let mut sources = Vec::new();
+        for item in group {
+            for seed in &item.seeds {
+                if let SeedAuthority::ImageProducer(source) = &seed.authority
+                    && !sources.iter().any(|old| Arc::ptr_eq(old, source))
+                {
+                    sources.push(source.clone());
+                }
+            }
+        }
         for item in group {
             self.apply_seeded_inputs(state, &item.seeds)?;
         }
@@ -120,8 +130,10 @@ impl Shadow {
             let publications: Vec<_> = group.iter().take(4)
                 .map(|item| (item.writer, item.range.clone(), item.seeds.len()))
                 .collect();
+            let inherited: Vec<_> = sources.iter().take(4)
+                .map(|source| (source.serial, source.generation)).collect();
             error.context(format!(
-                "canonical buffer publication backing_serial={} pool_object={:#x} cpu_base={:?} storage_bytes={} publications_first4_id_range_seed_count={publications:x?} omitted_publications={}",
+                "canonical buffer publication backing_serial={} pool_object={:#x} cpu_base={:?} storage_bytes={} publications_first4_id_range_seed_count={publications:x?} omitted_publications={} inherited_image_producers_first4={inherited:x?}",
                 self.span.serial, self.span.pool, self.span.cpu_address, self.span.storage_size,
                 group.len().saturating_sub(publications.len()),
             ))

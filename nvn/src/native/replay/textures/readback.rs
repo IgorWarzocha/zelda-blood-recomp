@@ -13,7 +13,13 @@ pub(super) struct Canonical {
     // absorbed here before a real source upload can refresh their GPU image.
     pub bytes: std::sync::Arc<Vec<u8>>,
     pub(super) image_generation: u64,
+    pub(super) inherited: Option<InheritedCanonical>,
     equal_capture: std::sync::Weak<Vec<u8>>,
+}
+
+pub(super) struct InheritedCanonical {
+    pub bytes: std::sync::Arc<Vec<u8>>,
+    pub proof: Option<std::sync::Arc<::memory::CpuWriteStamp>>,
 }
 
 impl Canonical {
@@ -42,7 +48,22 @@ impl Canonical {
     ) {
         self.bytes = bytes;
         self.image_generation = image_generation;
+        self.inherited = None;
         self.equal_capture = Default::default();
+    }
+
+    pub(in crate::native::replay::textures) fn replace_transferred(
+        &mut self,
+        canonical: std::sync::Arc<Vec<u8>>,
+        gpu: std::sync::Arc<Vec<u8>>,
+        image_generation: u64,
+        proof: Option<::memory::CpuWriteStamp>,
+    ) {
+        self.replace(gpu, image_generation);
+        self.inherited = Some(InheritedCanonical {
+            bytes: canonical,
+            proof: proof.map(std::sync::Arc::new),
+        });
     }
 }
 
