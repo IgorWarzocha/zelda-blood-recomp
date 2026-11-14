@@ -26,12 +26,11 @@ impl GraphicsCompiler {
                     return Err(Error::Unsupported);
                 }
                 modules.push(
-                    unsafe {
-                        device.create_shader_module(
-                            &vk::ShaderModuleCreateInfo::default().code(&stage.words),
-                            None,
-                        )
-                    }
+                    crate::gpu::shader_module::ShaderModule::new(
+                        device,
+                        &stage.words,
+                        self.logical.maintenance5,
+                    )
                     .map_err(|error| Error::PipelineCreate {
                         result: error.as_raw(),
                     })?,
@@ -82,15 +81,13 @@ impl GraphicsCompiler {
             let stages: Vec<_> = key
                 .stages
                 .iter()
-                .zip(&modules)
+                .zip(modules.iter_mut())
                 .zip(&specializations)
                 .zip(mapping_infos.iter_mut())
                 .zip(subgroups.iter_mut())
-                .map(|((((s, &module), specialization), mapping), subgroup)| {
-                    let stage = vk::PipelineShaderStageCreateInfo::default()
+                .map(|((((s, module), specialization), mapping), subgroup)| {
+                    let stage = module
                         .stage(s.stage)
-                        .module(module)
-                        .name(c"main")
                         .specialization_info(specialization)
                         .push_next(mapping);
                     if key.state.subgroup32.intersects(s.stage) {
@@ -219,11 +216,6 @@ impl GraphicsCompiler {
             }
             Ok(Arc::new(Library { handle }))
         })();
-        for module in modules {
-            unsafe {
-                device.destroy_shader_module(module, None);
-            }
-        }
         eprintln!(
             "vk.shader_part native-{:?} native_abi={} subgroup32={:?} samples={:?} stages={} words={} elapsed_ms={} success={}; native shader subset only, not an executable PSO or frame",
             key.part,

@@ -52,7 +52,7 @@ impl GameRenderer {
             |index, cache| {
                 let job = &jobs[index];
                 Program::create(
-                    &logical.device,
+                    &logical,
                     cache,
                     job.spirv,
                     &job.bindings,

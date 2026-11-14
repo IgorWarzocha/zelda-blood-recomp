@@ -28,18 +28,17 @@ impl GraphicsCompiler {
                 } else {
                     pre_raster.is_some()
                 } {
-                    modules.push(vk::ShaderModule::null());
+                    modules.push(None);
                     continue;
                 }
                 let code = heap_stages
                     .as_ref()
                     .map_or(stage.spirv, |stages| stages[index].words.as_ref());
-                let module = unsafe {
-                    device.create_shader_module(
-                        &vk::ShaderModuleCreateInfo::default().code(code),
-                        None,
-                    )
-                }
+                let module = crate::gpu::shader_module::ShaderModule::new(
+                    device,
+                    code,
+                    self.logical.maintenance5,
+                )
                 .map_err(|error| {
                     validate::pipeline_failure(spec, "create_shader_module", &[]);
                     eprintln!(
@@ -50,7 +49,7 @@ impl GraphicsCompiler {
                         result: error.as_raw(),
                     }
                 })?;
-                modules.push(module);
+                modules.push(Some(module));
             }
             let specialization_data: Vec<_> = spec
                 .stages
@@ -89,7 +88,7 @@ impl GraphicsCompiler {
             let stages: Vec<_> = spec
                 .stages
                 .iter()
-                .zip(&modules)
+                .zip(modules.iter_mut())
                 .zip(&specializations)
                 .zip(heap_infos.iter_mut())
                 .zip(subgroup_infos.iter_mut())
@@ -100,11 +99,11 @@ impl GraphicsCompiler {
                         pre_raster.is_none()
                     }
                 })
-                .map(|((((s, &m), specialization), mapping), subgroup)| {
-                    let mut stage = vk::PipelineShaderStageCreateInfo::default()
+                .map(|((((s, module), specialization), mapping), subgroup)| {
+                    let mut stage = module
+                        .as_mut()
+                        .expect("unlinked shader stage")
                         .stage(s.stage)
-                        .module(m)
-                        .name(c"main")
                         .specialization_info(specialization);
                     if native.is_some_and(|n| n.subgroup32.intersects(s.stage)) {
                         stage = stage.push_next(subgroup);
@@ -300,12 +299,6 @@ impl GraphicsCompiler {
                 }
             }
         })();
-        for module in modules
-            .into_iter()
-            .filter(|module| *module != vk::ShaderModule::null())
-        {
-            unsafe { device.destroy_shader_module(module, None) };
-        }
         result
     }
 }

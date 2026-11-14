@@ -1,5 +1,6 @@
 use super::graphics::DescriptorBinding;
 use crate::Error;
+use crate::gpu::logical::Logical;
 use ash::vk;
 
 pub(super) struct Program {
@@ -13,7 +14,7 @@ pub(super) struct Program {
 
 impl Program {
     pub(super) fn create(
-        device: &ash::Device,
+        logical: &Logical,
         cache: &super::super::pipeline_cache::PipelineCache,
         words: &[u32],
         bindings: &[DescriptorBinding],
@@ -21,7 +22,7 @@ impl Program {
         cooperative_matrix: bool,
     ) -> Result<Self, Error> {
         Self::create_options(
-            device,
+            logical,
             cache,
             words,
             bindings,
@@ -34,7 +35,7 @@ impl Program {
     }
 
     pub(super) fn create_native(
-        device: &ash::Device,
+        logical: &Logical,
         cache: &super::super::pipeline_cache::PipelineCache,
         words: &[u32],
         bindings: &[DescriptorBinding],
@@ -44,7 +45,7 @@ impl Program {
     ) -> Result<Self, Error> {
         super::native::validate_entry(words, vk::ShaderStageFlags::COMPUTE)?;
         Self::create_options(
-            device,
+            logical,
             cache,
             words,
             bindings,
@@ -57,7 +58,7 @@ impl Program {
     }
 
     fn create_options(
-        device: &ash::Device,
+        logical: &Logical,
         cache: &super::super::pipeline_cache::PipelineCache,
         words: &[u32],
         bindings: &[DescriptorBinding],
@@ -67,6 +68,7 @@ impl Program {
         heap: Option<&super::graphics::heap::Stage>,
         properties: Option<&super::super::descriptor_heap::Properties>,
     ) -> Result<Self, Error> {
+        let device = &logical.device;
         if words.first() != Some(&0x07230203) {
             return Err(Error::Shader);
         }
@@ -146,26 +148,24 @@ impl Program {
             }
         };
         let words = heap.map_or(words, |stage| stage.words.as_ref());
-        let module = match unsafe {
-            device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(words), None)
-        } {
-            Ok(module) => module,
-            Err(error) => {
-                unsafe {
-                    device.destroy_pipeline_layout(layout, None);
-                    device.destroy_descriptor_set_layout(set_layout, None);
+        let mut module =
+            match crate::gpu::shader_module::ShaderModule::new(device, words, logical.maintenance5)
+            {
+                Ok(module) => module,
+                Err(error) => {
+                    unsafe {
+                        device.destroy_pipeline_layout(layout, None);
+                        device.destroy_descriptor_set_layout(set_layout, None);
+                    }
+                    return Err(Error::PipelineCreate {
+                        result: error.as_raw(),
+                    });
                 }
-                return Err(Error::PipelineCreate {
-                    result: error.as_raw(),
-                });
-            }
-        };
+            };
         let mut subgroup = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default()
             .required_subgroup_size(32);
-        let mut stage = vk::PipelineShaderStageCreateInfo::default()
+        let mut stage = module
             .stage(vk::ShaderStageFlags::COMPUTE)
-            .module(module)
-            .name(c"main")
             .specialization_info(&specialization_info);
         if pin_subgroup32 {
             stage = stage.push_next(&mut subgroup);
@@ -192,7 +192,6 @@ impl Program {
             info = info.push_next(&mut heap_flags);
         }
         let result = cache.create_compute(device, &[info]);
-        unsafe { device.destroy_shader_module(module, None) };
         match result {
             Ok(pipelines) => Ok(Self {
                 pipeline: pipelines[0],
