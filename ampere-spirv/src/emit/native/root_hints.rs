@@ -3,8 +3,14 @@ use super::*;
 
 #[derive(Clone, Copy)]
 struct Entry {
+    lower: u32,
+    upper: u32,
+    bias: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Span {
     base: u32,
-    physical: u32,
     bytes: u32,
     access: u32,
 }
@@ -12,8 +18,8 @@ struct Entry {
 #[derive(Default)]
 pub(in crate::emit) struct Hints {
     sites: BTreeMap<u32, usize>,
-    slots: usize,
-    entries: Vec<Entry>,
+    requests: Vec<BTreeSet<(u32, u32)>>,
+    entries: BTreeMap<(usize, u32, u32), Entry>,
 }
 
 impl Hints {
@@ -25,19 +31,41 @@ impl Hints {
             // One candidate suffices: a mismatch retains the authoritative search.
             sites.entry(instruction).or_insert(slot);
         }
+        let mut requests = vec![BTreeSet::new(); keys.len()];
+        for (site, bytes, access) in analysis
+            .global_roots
+            .iter()
+            .map(|root| (root.instruction, root.extent.bytes, root.access))
+            .chain(
+                analysis
+                    .indexed_global_roots
+                    .iter()
+                    .map(|root| (root.instruction, root.extent.bytes, root.access)),
+            )
+        {
+            if bytes == 0 {
+                continue;
+            }
+            let slot = sites[&site];
+            requests[slot].insert((bytes, access));
+            if bytes > 4 && (access == ACCESS_READ || access == ACCESS_WRITE) {
+                // A vector's cold arm retains independent four-byte reads.
+                requests[slot].insert((4, access));
+            }
+        }
         Self {
             sites,
-            slots: keys.len(),
-            entries: Vec::new(),
+            requests,
+            entries: BTreeMap::new(),
         }
     }
 }
 
 impl Gen {
     pub(super) fn native_root_hints_open(&mut self) {
-        let slots = self.native.as_ref().unwrap().root_hints.slots;
+        let requests = self.native.as_ref().unwrap().root_hints.requests.clone();
         self.native.as_mut().unwrap().root_hints.entries.clear();
-        if slots == 0 {
+        if requests.is_empty() {
             return;
         }
         let directory = self.native_root64(ROOT_HINTS_WORD);
@@ -45,7 +73,10 @@ impl Gen {
         let ty = self.native.as_ref().unwrap().uint64;
         let zero = self.native_u64(0);
         let present = self.module.with_id(171, self.bool_ty, &[directory, zero]);
-        for slot in 0..slots {
+        for (slot, requests) in requests.into_iter().enumerate() {
+            if requests.is_empty() {
+                continue;
+            }
             let index = self.uconst(slot as u32);
             let in_bounds = self.module.with_id(176, self.bool_ty, &[index, count]);
             let valid = self
@@ -82,18 +113,46 @@ impl Gen {
             let access = self
                 .module
                 .with_id(245, self.uint_ty, &[self.zero, absent, access, load]);
-            self.native
-                .as_mut()
-                .unwrap()
-                .root_hints
-                .entries
-                .push(Entry {
-                    base,
-                    physical,
-                    bytes,
-                    access,
-                });
+            let span = Span {
+                base,
+                bytes,
+                access,
+            };
+            let bias = self.module.with_id(130, ty, &[physical, base]);
+            for (bytes, access) in requests {
+                let entry = self.native_prepare_hint(span, bias, bytes, access);
+                self.native
+                    .as_mut()
+                    .unwrap()
+                    .root_hints
+                    .entries
+                    .insert((slot, bytes, access), entry);
+            }
         }
+    }
+
+    fn native_prepare_hint(&mut self, span: Span, bias: u32, bytes: u32, access: u32) -> Entry {
+        let ty = self.native.as_ref().unwrap().uint64;
+        let need = self.native_u64(u64::from(bytes));
+        let enough = self.module.with_id(174, self.bool_ty, &[span.bytes, need]);
+        let requested = self.uconst(access);
+        let flags = self
+            .module
+            .with_id(199, self.uint_ty, &[span.access, requested]);
+        let permitted = self.module.with_id(170, self.bool_ty, &[flags, requested]);
+        let valid = self.module.with_id(167, self.bool_ty, &[enough, permitted]);
+        let limit = self.module.with_id(130, ty, &[span.bytes, need]);
+        let upper = self.native_add(span.base, limit);
+        let overflow = self.module.with_id(176, self.bool_ty, &[upper, span.base]);
+        let maximum = self.native_u64(u64::MAX);
+        // Preserve the original non-wrapping guest >= base domain even if
+        // the metadata extent itself extends beyond the address space.
+        let upper = self.module.with_id(169, ty, &[overflow, maximum, upper]);
+        let lower = self.module.with_id(169, ty, &[valid, span.base, maximum]);
+        let zero = self.native_u64(0);
+        let upper = self.module.with_id(169, ty, &[valid, upper, zero]);
+        // An empty or unpermitted hint is the impossible interval [MAX, 0].
+        Entry { lower, upper, bias }
     }
 
     pub(super) fn native_hinted_span(
@@ -107,24 +166,17 @@ impl Gen {
         let Some(&slot) = hints.sites.get(&site) else {
             return self.native_generic_span(guest, bytes, access);
         };
-        let entry = hints.entries[slot];
+        let Some(&entry) = hints.entries.get(&(slot, bytes, access)) else {
+            return self.native_generic_span(guest, bytes, access);
+        };
         let ty = self.native.as_ref().unwrap().uint64;
-        let delta = self.module.with_id(130, ty, &[guest, entry.base]);
-        let after = self.module.with_id(174, self.bool_ty, &[guest, entry.base]);
-        let inside = self
+        let after = self
             .module
-            .with_id(176, self.bool_ty, &[delta, entry.bytes]);
-        let range = self.module.with_id(167, self.bool_ty, &[after, inside]);
-        let remaining = self.module.with_id(130, ty, &[entry.bytes, delta]);
-        let need = self.native_u64(u64::from(bytes));
-        let enough = self.module.with_id(178, self.bool_ty, &[need, remaining]);
-        let requested = self.uconst(access);
-        let flags = self
+            .with_id(174, self.bool_ty, &[guest, entry.lower]);
+        let before = self
             .module
-            .with_id(199, self.uint_ty, &[entry.access, requested]);
-        let permitted = self.module.with_id(170, self.bool_ty, &[flags, requested]);
-        let range = self.module.with_id(167, self.bool_ty, &[range, enough]);
-        let valid = self.module.with_id(167, self.bool_ty, &[range, permitted]);
+            .with_id(178, self.bool_ty, &[guest, entry.upper]);
+        let valid = self.module.with_id(167, self.bool_ty, &[after, before]);
         let hit = self.module.id();
         let miss = self.module.id();
         let searched = self.module.id();
@@ -132,7 +184,7 @@ impl Gen {
         self.module.selection_merge(done);
         self.module.branch_cond(valid, hit, miss);
         self.module.label_id(hit);
-        let physical = self.native_add(entry.physical, delta);
+        let physical = self.native_add(guest, entry.bias);
         self.module.branch(done);
         self.module.label_id(miss);
         let fallback = self.native_generic_span(guest, bytes, access);
