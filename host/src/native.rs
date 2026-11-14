@@ -43,6 +43,7 @@ struct Callbacks {
     registry: std::sync::Arc<host_cb::HostRegistry>,
     checkpoint_batch: bool,
     last_checkpoint: std::time::Instant,
+    checkpoint_completed: bool,
 }
 
 impl Callbacks {
@@ -63,6 +64,7 @@ impl Callbacks {
             registry,
             checkpoint_batch,
             last_checkpoint: std::time::Instant::now(),
+            checkpoint_completed: false,
         }
     }
 }
@@ -88,6 +90,29 @@ impl Host for Callbacks {
     }
 
     fn callback(&mut self, event: Event, cpu: &mut cpu::Cpu) -> Result<u64, CallbackError> {
+        self.callback_inner(event, cpu, false)
+    }
+
+    fn host_call_after_checkpoint(
+        &mut self,
+        address: u64,
+        cpu: &mut cpu::Cpu,
+    ) -> Result<u64, CallbackError> {
+        // Only the immediately preceding logical checkpoint can supply this
+        // admission. A budget-only return retains the normal expiry predicate.
+        let checkpointed = std::mem::take(&mut self.checkpoint_completed);
+        self.callback_inner(Event::HostCall { address }, cpu, checkpointed)
+    }
+}
+
+impl Callbacks {
+    fn callback_inner(
+        &mut self,
+        event: Event,
+        cpu: &mut cpu::Cpu,
+        checkpointed: bool,
+    ) -> Result<u64, CallbackError> {
+        self.checkpoint_completed = false;
         let _cost = statistics::callback(event, std::ptr::from_ref(cpu) as usize);
         if matches!(event, Event::Checkpoint) && platform::frame_trace::active() {
             let thread = active::with_rest(|rest| rest.thread);
@@ -138,13 +163,15 @@ impl Host for Callbacks {
             // twice per call while the cooperative checkpoint is still fresh.
             // SVC entry checkpoints under the same kernel guard as its body;
             // a separate preflight defeats the bounded quiet-yield path.
-            if !matches!(event, Event::Svc { .. })
+            if !checkpointed
+                && !matches!(event, Event::Svc { .. })
                 && (!self.checkpoint_batch
                     || !matches!(event, Event::HostCall { .. })
                     || self.last_checkpoint.elapsed().as_micros() >= 250)
             {
                 workers.checkpoint(cpu)?;
                 self.last_checkpoint = std::time::Instant::now();
+                self.checkpoint_completed = matches!(event, Event::Checkpoint);
             }
             match event {
                 Event::HostCall { address } => {
