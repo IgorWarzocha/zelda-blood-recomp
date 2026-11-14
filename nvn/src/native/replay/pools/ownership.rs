@@ -48,6 +48,31 @@ impl BufferOwner {
             .collect())
     }
 
+    pub(in crate::native) fn has_cpu_writer(&self, range: (u64, u64)) -> Result<bool, Error> {
+        let Some(shadow) = self.0.upgrade() else {
+            return Ok(false);
+        };
+        let Some(base) = shadow.span.cpu_address else {
+            return Ok(false);
+        };
+        let lo = range.0.max(base);
+        let hi = range
+            .1
+            .min(base.checked_add(shadow.span.size).ok_or(Error::Argument)?);
+        if lo >= hi {
+            return Ok(false);
+        }
+        // Reject unrelated owners using immutable allocation coordinates,
+        // before touching their potentially busy publication state.
+        let span = Span {
+            offset: lo - base,
+            size: hi - lo,
+            cpu_address: Some(lo),
+            ..shadow.span
+        };
+        Ok(shadow.pending_epoch(&[span])?.is_some())
+    }
+
     pub(in crate::native) fn owns(&self, spans: &[Span]) -> Result<bool, Error> {
         let Some(shadow) = self.0.upgrade() else {
             return Ok(false);

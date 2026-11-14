@@ -214,7 +214,10 @@ impl Runtime {
         // retained images even after its writer epoch was released. Yield the
         // loan before a conflicting new destination, rather than waiting for
         // a reservation whose owner is itself waiting for this loan.
-        if self.replay_recording && guarded && writers.cpu_conflict(epoch, &ranges) {
+        if self.replay_recording
+            && ((guarded && writers.cpu_conflict(epoch, &ranges))
+                || writers.canonical_read_conflict(&destinations))
+        {
             return Err(Error::ReplayDependency(epoch));
         }
         if self.replay_recording
@@ -238,13 +241,14 @@ impl Runtime {
             // Device-only spans have no CPU destination or invented RAM.
             writers.insert(epoch, base, end);
         }
-        for (base, end) in destinations {
+        for &(base, end) in &destinations {
             writers.destinations.insert(epoch.0, base, end);
         }
         // Publish BEFORE waiting: a later CPU access must queue behind this
         // epoch, not starve it. Condvar drops the metadata lock; this runs only
         // outside frontend/Space/catalog guards, before GPU setup/record/submit.
-        while writers.cpu_conflict(epoch, &ranges) {
+        while writers.cpu_conflict(epoch, &ranges) || writers.canonical_read_conflict(&destinations)
+        {
             writers = coordinator.released.wait(writers).map_err(|_| poisoned())?;
             writers.healthy()?;
             if writers.active != Some(epoch) {

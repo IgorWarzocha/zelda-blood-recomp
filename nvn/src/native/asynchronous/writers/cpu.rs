@@ -1,11 +1,13 @@
 //! CPU reservations stay live through memory access and publish on release.
 use super::*;
+mod canonical;
 
 /// Narrow CPU admission handle sharing the runtime's writer ownership ledger.
 /// It never borrows the graphics frontend or the renderer.
 #[derive(Clone)]
 pub struct CpuAccessReservations {
     coordinator: Arc<Coordinator>,
+    memory: Arc<Mutex<::memory::AddressSpace>>,
     resident_visibility: bool,
     guard: Option<::memory::CpuGuard>,
 }
@@ -139,6 +141,7 @@ impl Runtime {
     pub fn cpu_access_reservations(&self) -> CpuAccessReservations {
         CpuAccessReservations {
             coordinator: self.asynchronous.writers.clone(),
+            memory: self.memory.clone(),
             resident_visibility: true,
             guard: self
                 .memory
