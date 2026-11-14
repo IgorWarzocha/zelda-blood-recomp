@@ -17,6 +17,32 @@ pub struct RgbaImage {
     pub bytes: Vec<u8>,
 }
 
+/// Publish only the private copy. Its source remains a COPY reader in the
+/// resource ledger, so later producers acquire that dependency when needed.
+fn publish_readback(
+    device: &ash::Device,
+    command: vk::CommandBuffer,
+    staging: vk::Buffer,
+    size: u64,
+) {
+    let barrier = vk::BufferMemoryBarrier2::default()
+        .src_stage_mask(vk::PipelineStageFlags2::COPY)
+        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+        .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+        .dst_access_mask(vk::AccessFlags2::HOST_READ)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .buffer(staging)
+        .offset(0)
+        .size(size);
+    unsafe {
+        device.cmd_pipeline_barrier2(
+            command,
+            &vk::DependencyInfo::default().buffer_memory_barriers(&[barrier]),
+        );
+    }
+}
+
 impl GameRenderer {
     pub(in super::super) fn download_buffer_range(
         &mut self,
@@ -45,7 +71,16 @@ impl GameRenderer {
         let staging = self.pooled_buffer(Kind::Readback, copy_size)?;
         let result = (|| {
             let command = self.begin_graphics()?;
-            super::command::memory_barrier(&self.logical.device, command);
+            self.order_accesses(
+                command,
+                vec![self.buffer_range_access(
+                    id,
+                    copy_start,
+                    copy_size,
+                    vk::PipelineStageFlags2::COPY,
+                    false,
+                )],
+            );
             let region = vk::BufferCopy::default()
                 .src_offset(copy_start)
                 .dst_offset(0)
@@ -55,7 +90,7 @@ impl GameRenderer {
                     .device
                     .cmd_copy_buffer(command, source, staging.buffer, &[region])
             };
-            super::command::memory_barrier(&self.logical.device, command);
+            publish_readback(&self.logical.device, command, staging.buffer, copy_size);
             self.finish_graphics()?;
             self.note_buffer_ranges([(id, offset, size)])?;
             self.wait_last_submission()?;

@@ -70,7 +70,10 @@ impl GameRenderer {
         let staging = self.pooled_buffer(Kind::Readback, 256)?;
         let result = (|| {
             let command = self.begin_graphics()?;
-            super::super::command::memory_barrier(&self.logical.device, command);
+            self.order_accesses(
+                command,
+                vec![self.texture_access(id, vk::PipelineStageFlags2::COPY, false)],
+            );
             unsafe {
                 self.logical.device.cmd_copy_image_to_buffer(
                     command,
@@ -80,7 +83,7 @@ impl GameRenderer {
                     &regions,
                 );
             }
-            super::super::command::memory_barrier(&self.logical.device, command);
+            publish_readback(&self.logical.device, command, staging.buffer, 256);
             self.finish_graphics()?;
             self.wait_last_submission()?;
             let mut bytes = staging.bytes_range(&self.logical.device, 0, 256)?;
