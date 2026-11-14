@@ -44,4 +44,26 @@ impl Runtime {
             .copied()
             .ok_or(Error::Argument)
     }
+
+    pub(in crate::native) fn native_content_segments(
+        &self,
+        serial: u64,
+        ranges: &[(u64, u64)],
+    ) -> Result<Vec<(u64, u64, u64)>, Error> {
+        let visibility = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?;
+        let mut result = Vec::new();
+        for &(offset, size) in ranges {
+            if let Some(versions) = visibility.native_content.get(&serial) {
+                result.extend(versions.segments(offset, size)?);
+            } else if size != 0 {
+                offset.checked_add(size).ok_or(Error::Argument)?;
+                result.push((offset, size, 0));
+            }
+        }
+        Ok(result)
+    }
 }

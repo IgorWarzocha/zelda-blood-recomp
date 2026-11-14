@@ -70,9 +70,10 @@ impl Shadow {
             .iter()
             .map(|r| (r.start as u64, r.len() as u64))
             .collect();
-        let output_versions = output_ranges
+        let output_versions = runtime
+            .native_content_segments(self.span.serial, &queries)?
             .into_iter()
-            .zip(runtime.native_content_versions(self.span.serial, &queries)?)
+            .map(|(offset, size, version)| (offset as usize..(offset + size) as usize, version))
             .collect();
         let mut writers = Vec::new();
         let mut covered = false;

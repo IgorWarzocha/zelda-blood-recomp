@@ -72,7 +72,7 @@ struct State {
     write_generation: u64,
     writers: Vec<Writer>,
     publications: BTreeMap<u64, Publication>,
-    completed: std::collections::VecDeque<completed::Source>,
+    completed: completed::Cache,
     next_publication: u64,
     faulted: bool,
 }
@@ -153,7 +153,7 @@ impl Shadow {
                 write_generation: 0,
                 writers: Vec::new(),
                 publications: BTreeMap::new(),
-                completed: std::collections::VecDeque::new(),
+                completed: completed::Cache::default(),
                 next_publication: 0,
                 faulted: false,
             }),

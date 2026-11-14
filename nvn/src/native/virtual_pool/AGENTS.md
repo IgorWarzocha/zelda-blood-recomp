@@ -1,2 +1,3 @@
 - Mapping generations prove address identity only. Every content consumer still needs its original CPU/GPU ownership checks. Resolve extents and any mapping witness under the same catalogue lock.
 - Physical retirement must remove every virtual alias before a guest object address can name replacement storage. Extent splits preserve physical offsets and pool serials. Validate the whole ordered mapping batch before publishing it.
+- Canonical publication may renew a retained output's page proof only after validating its original proof before any store, with post-store observation inside the same AddressSpace lock. Never fresh-stamp a rejected proof; native-content lineage remains independently required for reuse.

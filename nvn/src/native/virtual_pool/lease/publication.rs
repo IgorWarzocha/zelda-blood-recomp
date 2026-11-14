@@ -33,12 +33,20 @@ impl PublishedSource {
 pub(in crate::native) struct PublishedPages {
     pub pages: Vec<PublishedPage>,
     pub sources: Vec<PublishedSource>,
+    pub renewed: Vec<(usize, ::memory::CpuWriteStamp)>,
+}
+
+pub(in crate::native) struct PublishRenewal {
+    pub offset: u64,
+    pub size: u64,
+    pub proof: ::memory::CpuWriteStamp,
 }
 
 impl BackingLease {
     pub(in crate::native) fn publish_gpu_pages(
         &self,
         pages: &[PublishPage<'_>],
+        renewals: &[PublishRenewal],
     ) -> Result<PublishedPages, Error> {
         let mut timing =
             crate::native::replay::phase_profile::Span::begin("buffer-publication", "page-diff");
@@ -64,6 +72,7 @@ impl BackingLease {
             return Ok(PublishedPages {
                 pages: plans,
                 sources: Vec::new(),
+                renewed: Vec::new(),
             });
         }
         let mut coverage: Vec<Range<u64>> = Vec::new();
@@ -80,6 +89,7 @@ impl BackingLease {
             }
         }
         let mut sources = Vec::new();
+        let mut renewed = Vec::new();
         match self {
             Self::Guest { memory, base, .. } => {
                 timing.advance("CPU-before-observation");
@@ -104,6 +114,18 @@ impl BackingLease {
                             address: base.checked_add(page.offset).ok_or(Error::Argument)?,
                             size: page.gpu.len(),
                         });
+                    }
+                }
+                // Retained earlier output may share these CPU epoch pages.
+                // Validate its ORIGINAL proof before our own stores, under
+                // this same AddressSpace lock. Invalid/ABA proofs stay stale.
+                let mut valid_renewals = Vec::new();
+                for (index, source) in renewals.iter().enumerate() {
+                    if memory
+                        .cpu_write_unchanged_observed(&source.proof, &mut before)
+                        .map_err(|e| observation_error("retained-output", e))?
+                    {
+                        valid_renewals.push(index);
                     }
                 }
                 // One exact read per contiguous changed-page envelope, not one
@@ -165,6 +187,20 @@ impl BackingLease {
                                 )
                             })?,
                     );
+                }
+                for index in valid_renewals {
+                    let source = &renewals[index];
+                    let address = base.checked_add(source.offset).ok_or(Error::Argument)?;
+                    if let Some(proof) = memory
+                        .cpu_write_stamp_observed(
+                            ::memory::GuestAddr::new(address),
+                            source.size,
+                            &mut after,
+                        )
+                        .map_err(|e| observation_error("retained-output-after-store", e))?
+                    {
+                        renewed.push((index, proof));
+                    }
                 }
                 // Share the exact stored CURRENT-hole-preserving image, not
                 // GPU bytes or comparison baselines. Bounded proof fragments
@@ -231,6 +267,7 @@ impl BackingLease {
         Ok(PublishedPages {
             pages: plans,
             sources,
+            renewed,
         })
     }
 }

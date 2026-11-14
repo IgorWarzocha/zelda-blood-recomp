@@ -1,6 +1,9 @@
 //! Retired native output is an immutable copy source, never live ownership.
 use super::*;
 use crate::native::asynchronous::CapturedInputPart;
+mod renewal;
+mod store;
+pub(super) use store::Cache;
 
 struct Fragment {
     range: Range<usize>,
@@ -74,28 +77,18 @@ impl Shadow {
         if fragments.is_empty() {
             return Ok(());
         }
-        // Bound retained envelopes, not selected slices pinning huge payloads.
-        // One oversized latest publication is retained as a unit. Eviction
-        // removes evidence only; it never manufactures candidate coverage.
-        const BUDGET: usize = 128 * 1024 * 1024;
-        let mut retained: usize = state.completed.iter().map(|s| s.bytes.len()).sum();
-        let mut evicted = 0;
-        while !state.completed.is_empty()
-            && (retained.saturating_add(bytes.len()) > BUDGET || state.completed.len() >= 64)
-        {
-            retained -= state
-                .completed
-                .pop_front()
-                .ok_or(Error::Argument)?
-                .bytes
-                .len();
-            evicted += 1;
-        }
-        state.completed.push_back(Source {
-            range,
-            bytes: Arc::new(bytes.to_vec()),
-            fragments,
-        });
+        let pages: Vec<_> = fragments
+            .iter()
+            .map(|f| self.page_start(f.range.start))
+            .collect();
+        let evicted = state.completed.insert(
+            Source {
+                range,
+                bytes: Arc::new(bytes.to_vec()),
+                fragments,
+            },
+            pages,
+        )?;
         report("retained", self.span.serial, bytes.len(), evicted);
         Ok(())
     }
@@ -121,7 +114,9 @@ impl Shadow {
                     .map(|(owner, address)| (owner, address))
             };
             if let Some((source_base, target)) = coordinates {
-                for source in state.completed.iter().rev() {
+                let lo = target.saturating_sub(source_base) as usize;
+                let hi = target.saturating_add(span.size).saturating_sub(source_base) as usize;
+                for source in state.completed.sources(self.page_start(lo)..hi)? {
                     let start = source
                         .fragments
                         .partition_point(|f| source_base + f.range.end as u64 <= target);
@@ -146,20 +141,16 @@ impl Shadow {
                             fragment.version,
                             lo - source_base,
                             hi - source_base,
-                            fragment.range.clone(),
                         ));
                     }
                 }
             }
             base += span.size;
         }
-        // A version is the maximum epoch over its queried interval, not a
-        // uniform per-byte token. Validate the ORIGINAL fragment both times:
-        // a clipped scalar can have a smaller maximum without any mutation.
-        let ranges: Vec<_> = parts
-            .iter()
-            .map(|p| (p.5.start as u64, p.5.len() as u64))
-            .collect();
+        // Snapshot fragments were split at exact lineage boundaries. Each
+        // saved version is uniform over its original fragment, so clipping
+        // cannot confuse a neighbour's larger epoch with this scalar's proof.
+        let ranges: Vec<_> = parts.iter().map(|p| (p.3, p.4 - p.3)).collect();
         parts = parts
             .into_iter()
             .zip(runtime.native_content_versions(self.span.serial, &ranges)?)
@@ -193,12 +184,9 @@ impl Shadow {
             }
             parts = validated;
         }
-        let ranges: Vec<_> = parts
-            .iter()
-            .map(|p| (p.5.start as u64, p.5.len() as u64))
-            .collect();
+        let ranges: Vec<_> = parts.iter().map(|p| (p.3, p.4 - p.3)).collect();
         let mut valid: Vec<CapturedInputPart> = Vec::new();
-        for ((part, _, version, _, _, _), current) in parts
+        for ((part, _, version, _, _), current) in parts
             .into_iter()
             .zip(runtime.native_content_versions(self.span.serial, &ranges)?)
         {

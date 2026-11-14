@@ -126,7 +126,8 @@ impl Shadow {
         }
         // Existing backing implementation validates every changed page's
         // original proof and all current bytes before any group store.
-        let applied = self.backing.publish_gpu_pages(&pages).map_err(|error| {
+        let renewals = state.completed.renewals(self, &pages)?;
+        let applied = self.backing.publish_gpu_pages(&pages, &renewals.sources).map_err(|error| {
             let publications: Vec<_> = group.iter().take(4)
                 .map(|item| (item.writer, item.range.clone(), item.seeds.len()))
                 .collect();
@@ -139,6 +140,7 @@ impl Shadow {
             ))
         })?;
         drop(pages);
+        state.completed.renew(renewals, applied.renewed)?;
         timing.advance("per-publication-baselines");
         let mut published: Vec<Vec<(u64, u64)>> = (0..group.len()).map(|_| Vec::new()).collect();
         for applied in applied.pages {

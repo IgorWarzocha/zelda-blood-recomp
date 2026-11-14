@@ -4,7 +4,7 @@ use super::*;
 use std::sync::Arc;
 mod publication;
 pub(in crate::native) use publication::{
-    PublishPage, PublishedSource, merge_gpu_bytes, verify_gpu_bytes,
+    PublishPage, PublishRenewal, PublishedSource, merge_gpu_bytes, verify_gpu_bytes,
 };
 
 pub(in crate::native) enum BackingLease {
