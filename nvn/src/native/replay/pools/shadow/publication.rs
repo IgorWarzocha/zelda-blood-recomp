@@ -15,6 +15,7 @@ impl Shadow {
         );
         timing.resource(self.span.serial, self.span.size);
         let mut touched = std::mem::take(&mut state.touched);
+        let reads = state.entry_inputs.take_reads();
         state.input_generation = state
             .input_generation
             .checked_add(1)
@@ -41,23 +42,7 @@ impl Shadow {
             .map(|w| w.range.clone())
             .collect();
         union(&mut owned);
-        let mut owned_at = 0;
-        let mut skipped = 0;
-        pages.retain(|range| {
-            while owned_at < owned.len() && owned[owned_at].end <= range.start {
-                owned_at += 1;
-            }
-            let fully_owned = owned
-                .get(owned_at)
-                .is_some_and(|owner| owner.start <= range.start && range.end <= owner.end)
-                && state.pages.get(&range.start).is_some_and(|baseline| {
-                    baseline.ownership_proof.is_some() && baseline.canonical.len() == range.len()
-                });
-            if fully_owned {
-                skipped += range.len();
-            }
-            !fully_owned
-        });
+        let (pages, skipped) = super::entry_inputs::select_pages(state, pages, reads, &owned);
         report_owned_pages(skipped);
         // Fully owned pages consume no CPU bytes in this prologue. Keep their
         // ORIGINAL ownership proof: publication still detects illegal native
@@ -68,7 +53,9 @@ impl Shadow {
         union(&mut blocked);
         timing.advance("CPU-page-observation");
         let mut observation = ::memory::CpuWriteObservation::default();
-        if let BackingLease::Guest { memory, base, .. } = &self.backing {
+        if !pages.is_empty()
+            && let BackingLease::Guest { memory, base, .. } = &self.backing
+        {
             let mut coverage = pages.clone();
             union(&mut coverage);
             let mut memory = memory.lock().map_err(|_| Error::Argument)?;
@@ -182,6 +169,9 @@ impl Shadow {
         pages: Vec<Range<usize>>,
         observation: &mut ::memory::CpuWriteObservation,
     ) -> Result<Vec<ReadPage>, Error> {
+        if pages.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut guest = match &self.backing {
             BackingLease::Guest { memory, base, .. } => {
                 Some((memory.lock().map_err(|_| Error::Argument)?, *base))
@@ -328,6 +318,9 @@ fn report_owned_pages(bytes: usize) {
 impl vk::BufferPublication for Shadow {
     fn touch(&self, offset: u64, size: u64) -> Result<(), vk::Error> {
         Shadow::touch(self, offset, size).map_err(|_| vk::Error::Memory)
+    }
+    fn overwrite(&self, offset: u64, size: u64) -> Result<(), vk::Error> {
+        Shadow::overwrite(self, offset, size).map_err(|_| vk::Error::Memory)
     }
     fn prepare(&self, last: vk::Recorded) -> Result<Vec<vk::BufferUpload>, vk::Error> {
         let mut state = self.state.lock().map_err(|_| vk::Error::Device)?;

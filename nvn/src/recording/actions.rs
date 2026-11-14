@@ -68,6 +68,21 @@ fn range(address: GuestAddr, size: u64) -> BufferRange {
     BufferRange { address, size }
 }
 
+pub(super) fn root_target(push: &PushConstants) -> Option<RootTarget> {
+    if push.offset < 0 || push.bytes < 0 || push.offset % 4 != 0 || push.bytes % 4 != 0 {
+        return None;
+    }
+    let table = usize::try_from(push.table).ok().filter(|&t| t < 8)?;
+    let first = push.offset as usize / 4;
+    let count = push.bytes as usize / 4;
+    (first.checked_add(count)? <= 64).then_some(RootTarget {
+        compute: push.compute,
+        table,
+        first,
+        count,
+    })
+}
+
 impl PreparationAction {
     pub(super) fn compile(body: &Body, cursor: usize, out: &mut Vec<Self>) {
         use PreparationAction::*;
@@ -86,11 +101,7 @@ impl PreparationAction {
             }),
             Body::BindUbo(b) | Body::BindSsbo(b) => {
                 let storage = matches!(body, Body::BindSsbo(_));
-                let slot = usize::try_from(b.stage).ok().filter(|&s| s < 8).zip(
-                    usize::try_from(b.index)
-                        .ok()
-                        .filter(|&i| i < if storage { 16 } else { 18 }),
-                );
+                let slot = super::buffer_slot(b, storage);
                 out.push(Buffer {
                     storage,
                     slot,
@@ -101,20 +112,7 @@ impl PreparationAction {
                 });
             }
             Body::PushConst(p) => {
-                let target = (|| {
-                    if p.offset < 0 || p.bytes < 0 || p.offset % 4 != 0 || p.bytes % 4 != 0 {
-                        return None;
-                    }
-                    let table = usize::try_from(p.table).ok().filter(|&t| t < 8)?;
-                    let first = p.offset as usize / 4;
-                    let count = p.bytes as usize / 4;
-                    (first.checked_add(count)? <= 64).then_some(RootTarget {
-                        compute: p.compute,
-                        table,
-                        first,
-                        count,
-                    })
-                })();
+                let target = root_target(p);
                 out.push(Root { cursor, target });
             }
             Body::BindVattr(b) => {

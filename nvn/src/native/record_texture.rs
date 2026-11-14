@@ -88,48 +88,6 @@ impl Runtime {
                     Body::SetSampPool(record)
                 }))
             }
-            "nvnCommandBufferBindTextures"
-            | "nvnCommandBufferBindImages"
-            | "nvnCommandBufferBindSeparateTextures"
-            | "nvnCommandBufferBindSeparateSamplers"
-            | "nvnCommandBufferBindTexturesDeferred"
-            | "nvnCommandBufferBindImagesDeferred"
-            | "nvnCommandBufferBindSeparateTexturesDeferred"
-            | "nvnCommandBufferBindSeparateSamplersDeferred" => {
-                let count = usize::try_from(x[3] as i32)
-                    .ok()
-                    .filter(|&n| n <= 32)
-                    .ok_or(Error::Argument)?;
-                let bytes = if count == 0 {
-                    Vec::new()
-                } else {
-                    self.read(x[4], count * 8)?
-                };
-                let mut handles = [0; 32];
-                for (handle, bytes) in handles.iter_mut().zip(bytes.chunks_exact(8)) {
-                    *handle = u64::from_le_bytes(bytes.try_into().unwrap());
-                }
-                let record = BindHandles {
-                    stage: x[1] as i32,
-                    first: x[2] as i32,
-                    count: count as i32,
-                    handles: if name.ends_with("Deferred") {
-                        Operand::Deferred {
-                            source: GuestAddr::new(x[4]),
-                            captured: handles,
-                        }
-                    } else {
-                        Operand::Immediate(handles)
-                    },
-                };
-                Ok(Some(if name.contains("Images") {
-                    Body::BindImg(record)
-                } else if name.contains("Samplers") {
-                    Body::BindSamp(record)
-                } else {
-                    Body::BindTex(record)
-                }))
-            }
             _ => Ok(None),
         }
     }

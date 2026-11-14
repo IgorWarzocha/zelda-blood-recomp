@@ -21,20 +21,6 @@ impl Runtime {
 
     pub(super) fn record_transfer(&self, name: &str, x: &[u64; 32]) -> Result<Option<Body>, Error> {
         Ok(Some(match name {
-            "nvnCommandBufferUpdateUniformBuffer" => {
-                let size = usize::try_from(x[4]).map_err(|_| Error::Argument)?;
-                if size > 16 << 20 || x[3].checked_add(x[4]).is_none_or(|end| end > x[2]) {
-                    return Err(Error::Argument);
-                }
-                Body::UpdateUb(UpdateUniform {
-                    dst: GuestAddr::new(x[1].checked_add(x[3]).ok_or(Error::Argument)?),
-                    data: if size == 0 {
-                        Vec::new()
-                    } else {
-                        self.read(x[5], size)?
-                    },
-                })
-            }
             "nvnCommandBufferCopyBufferToTexture" => Body::CopyB2T(CopyBufferToTexture {
                 source: GuestAddr::new(x[1]),
                 texture: TextureSerial::new(self.texture_serial(x[2])?),

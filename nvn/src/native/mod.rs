@@ -32,9 +32,12 @@ mod record_arrays;
 mod record_counter;
 mod record_event;
 mod record_float;
+mod record_handles;
 mod record_hints;
 mod record_immediate;
+mod record_memory;
 mod record_multi;
+mod record_operands;
 mod record_state;
 mod record_stream;
 mod record_texture;
@@ -355,11 +358,11 @@ impl Runtime {
         match resume {
             Resume::Done => Ok(Outcome::Done),
             Resume::EndRecording(address) => {
-                let mut command = self.commands.get_mut(&address)?;
-                let handle = command
-                    .end_recording(&self.recordings, |_, _| {})
-                    .map_err(Error::Recording)?;
-                drop(command);
+                let handle = self.commands.with(address, |command| {
+                    command
+                        .end_recording(&self.recordings, |_, _| {})
+                        .map_err(Error::Recording)
+                })?;
                 self.write(
                     address.checked_add(4).ok_or(Error::Argument)?,
                     &0u32.to_le_bytes(),

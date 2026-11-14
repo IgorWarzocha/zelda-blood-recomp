@@ -13,8 +13,10 @@ pub(crate) use blocks::Commands;
 mod lifetime;
 mod owned;
 mod prepare;
+mod registers;
 mod resolve;
 mod resources;
+pub(crate) use registers::{Graphics as GraphicsRegisters, Registers, buffer_slot, handle_slots};
 pub use resources::texture_references;
 mod table;
 

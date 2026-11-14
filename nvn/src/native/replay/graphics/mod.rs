@@ -8,6 +8,7 @@ mod mesh;
 mod native;
 mod pipeline;
 mod record;
+mod registers;
 mod shading_rate;
 mod state;
 mod targets;
