@@ -6,6 +6,12 @@ use crate::error::Error;
 
 const WAIT_NS: u64 = 5_000_000_000;
 
+/// One ordered completion point within a single host queue submission.
+pub(super) struct Batch {
+    pub commands: Vec<vk::CommandBuffer>,
+    pub value: u64,
+}
+
 pub(super) struct Timeline {
     pub(super) semaphore: vk::Semaphore,
     pub(super) signaled: std::sync::atomic::AtomicU64,
@@ -38,8 +44,7 @@ impl Timeline {
         &self,
         device: &ash::Device,
         queue: vk::Queue,
-        commands: &[vk::CommandBuffer],
-        value: u64,
+        batches: &[Batch],
         wait_acquire: Option<vk::Semaphore>,
         signal_ready: Option<vk::Semaphore>,
         sparse_wait: Option<(vk::Semaphore, u64)>,
@@ -47,9 +52,8 @@ impl Timeline {
         submit_fence(
             device,
             queue,
-            commands,
+            batches,
             self,
-            value,
             wait_acquire,
             signal_ready,
             sparse_wait,
@@ -80,17 +84,22 @@ impl Timeline {
 fn submit_fence(
     device: &ash::Device,
     queue: vk::Queue,
-    commands: &[vk::CommandBuffer],
+    batches: &[Batch],
     timeline: &Timeline,
-    value: u64,
     wait_acquire: Option<vk::Semaphore>,
     signal_ready: Option<vk::Semaphore>,
     sparse_wait: Option<(vk::Semaphore, u64)>,
     fence: vk::Fence,
 ) -> Result<(), Error> {
-    let commands: Vec<_> = commands
+    let commands: Vec<Vec<_>> = batches
         .iter()
-        .map(|&command| vk::CommandBufferSubmitInfo::default().command_buffer(command))
+        .map(|batch| {
+            batch
+                .commands
+                .iter()
+                .map(|&command| vk::CommandBufferSubmitInfo::default().command_buffer(command))
+                .collect()
+        })
         .collect();
     let mut waits: Vec<_> = wait_acquire
         .into_iter()
@@ -108,25 +117,47 @@ fn submit_fence(
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
         );
     }
-    let mut signals = vec![
-        vk::SemaphoreSubmitInfo::default()
-            .semaphore(timeline.semaphore)
-            .value(value)
-            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
-    ];
-    if let Some(ready) = signal_ready {
-        signals.push(
-            vk::SemaphoreSubmitInfo::default()
-                .semaphore(ready)
-                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
-        );
-    }
-    let mut info = vk::SubmitInfo2::default().signal_semaphore_infos(&signals);
-    if !commands.is_empty() {
-        info = info.command_buffer_infos(&commands);
-    }
-    info = info.wait_semaphore_infos(&waits);
-    unsafe { device.queue_submit2(queue, std::slice::from_ref(&info), fence) }.map_err(|result| {
+    let signals: Vec<Vec<_>> = batches
+        .iter()
+        .enumerate()
+        .map(|(index, batch)| {
+            let mut signals = vec![
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(timeline.semaphore)
+                    .value(batch.value)
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+            ];
+            if index + 1 == batches.len()
+                && let Some(ready) = signal_ready
+            {
+                signals.push(
+                    vk::SemaphoreSubmitInfo::default()
+                        .semaphore(ready)
+                        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+                );
+            }
+            signals
+        })
+        .collect();
+    // Separate SubmitInfo2 batches order signals of the same timeline. Each
+    // signal covers its own body and earlier work, without waiting for later
+    // bodies. The first batch's waits also cover all later submission stages.
+    let infos: Vec<_> = commands
+        .iter()
+        .zip(&signals)
+        .enumerate()
+        .map(|(index, (commands, signals))| {
+            let info = vk::SubmitInfo2::default()
+                .command_buffer_infos(commands)
+                .signal_semaphore_infos(signals);
+            if index == 0 {
+                info.wait_semaphore_infos(&waits)
+            } else {
+                info
+            }
+        })
+        .collect();
+    unsafe { device.queue_submit2(queue, &infos, fence) }.map_err(|result| {
         eprintln!("vk submit: {result:?}");
         super::buffer::accounting::report("queue-submit-error");
         if result == vk::Result::ERROR_DEVICE_LOST {

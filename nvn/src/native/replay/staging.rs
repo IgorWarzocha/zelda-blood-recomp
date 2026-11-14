@@ -18,6 +18,7 @@ pub(in crate::native) struct SubmittedReplayParts {
 
 pub(in crate::native) struct RecordedReplay {
     receipt: Option<vk::SealedBatch>,
+    predecessor: Option<vk::SealedBatch>,
     publications: canonical::Recorded,
     faults: Arc<Mutex<RecordedFaults>>,
     fault_bytes: u64,
@@ -75,8 +76,15 @@ impl RecordedReplay {
             || !self.reports.is_empty()
         {
             return Err(Error::Argument);
-        } else {
-            self.parts.token = renderer.gpu.submitted();
+        } else if let Some(predecessor) = self.predecessor {
+            // This job issued no body. Retain only the prefix which existed
+            // when it detached, never later jobs accepted by the grouped flush.
+            self.parts.token = Some(
+                predecessor
+                    .submitted()
+                    .map_err(Error::Renderer)?
+                    .submitted(),
+            );
         }
         self.parts.faults = self
             .faults
@@ -103,6 +111,11 @@ impl Executor {
         continue_allowed: bool,
     ) -> Result<RecordedReplay, Error> {
         let receipt = self.gpu.seal_recorded().map_err(Error::Renderer)?;
+        let predecessor = if receipt.is_none() {
+            self.gpu.sealed_batch()
+        } else {
+            None
+        };
         let mut parts = self.take_submitted_parts();
         let faults = RecordedFaults::new(
             receipt.clone(),
@@ -112,6 +125,7 @@ impl Executor {
         let fault_bytes = faults.retained_bytes();
         Ok(RecordedReplay {
             receipt,
+            predecessor,
             publications: std::mem::take(&mut self.recorded_publications),
             faults: Arc::new(Mutex::new(faults)),
             fault_bytes,

@@ -241,6 +241,11 @@ impl Runtime {
     }
 
     pub fn invoke(&mut self, name: &str, cpu: &mut cpu::Cpu) -> Result<Outcome, Error> {
+        if self.preparation_blocks_call(name) {
+            return Err(Error::Unsupported(format!(
+                "{name} requires input capture admission"
+            )));
+        }
         if self.frontend_replay_barrier(name, cpu)?.is_some() {
             return Err(Error::Unsupported(format!(
                 "{name} requires renderer epoch admission"

@@ -52,6 +52,13 @@ impl Runtime {
         self.asynchronous.capturing.is_some()
     }
 
+    /// Capture owns immutable command blocks and their semantic leases before
+    /// releasing State. Recording/reusing a command buffer cannot mutate that
+    /// submission; queue order, source definitions and pool lifetime still can.
+    pub fn preparation_blocks_call(&self, name: &str) -> bool {
+        self.preparation_in_flight() && !name.starts_with("nvnCommandBuffer")
+    }
+
     pub fn take_preparation_work(
         &mut self,
         analyzed: PreparationAnalyzed,

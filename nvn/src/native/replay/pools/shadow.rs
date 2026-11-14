@@ -130,6 +130,13 @@ pub(super) fn union(ranges: &mut Vec<Range<usize>>) {
 }
 
 impl Shadow {
+    pub(super) fn ensure_healthy(&self) -> Result<(), Error> {
+        if self.faulted.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        Ok(())
+    }
+
     pub(in crate::native::replay) fn native_guarded(&self) -> Result<bool, Error> {
         match &self.backing {
             BackingLease::Guest { memory, .. } => Ok(memory

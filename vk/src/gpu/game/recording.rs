@@ -142,6 +142,15 @@ impl GameRenderer {
         self.submissions.last_batch
     }
 
+    /// Capture the latest frozen predecessor before later jobs are recorded.
+    /// Its receipt remains pending until the actual queue submission succeeds.
+    pub fn sealed_batch(&self) -> Option<super::SealedBatch> {
+        self.submissions
+            .sealed
+            .back()
+            .map(|sealed| sealed.receipt.clone())
+    }
+
     pub(super) fn recording_command(&mut self) -> Result<vk::CommandBuffer, Error> {
         self.end_rendering_scope();
         if let Some(batch) = self.submissions.recording.as_mut() {

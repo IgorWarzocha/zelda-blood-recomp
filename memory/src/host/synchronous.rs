@@ -254,7 +254,7 @@ impl CpuGuard {
         Ok((generation, promoted))
     }
 
-    pub(super) fn read_generation(
+    pub(crate) fn read_generation(
         &self,
         generation: &ReadGeneration,
         addr: u64,
@@ -262,13 +262,19 @@ impl CpuGuard {
     ) -> io::Result<Option<Arc<Vec<u8>>>> {
         addr.checked_add(size)
             .ok_or_else(|| io::Error::other("generation read overflow"))?;
-        let _state = self.state()?;
         let count =
             usize::try_from(size).map_err(|_| io::Error::other("generation read too large"))?;
         let mut bytes = vec![0; count];
-        if !generation.read_into(addr, &mut bytes)? {
-            return Ok(None);
+        self.check_healthy()?;
+        if !generation.read_saved(addr, &mut bytes)? {
+            // Canonical bytes still need their pre-write history boundary.
+            // Allocation and reads of already-retained pages do not.
+            let _state = self.state()?;
+            if !generation.read_into(addr, &mut bytes)? {
+                return Ok(None);
+            }
         }
+        self.check_healthy()?;
         Ok(Some(Arc::new(bytes)))
     }
 }

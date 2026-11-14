@@ -104,7 +104,14 @@ fn invoke_inner(name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
                 resume,
             } => {
                 crate::enter::call_guest(cpu, address, &args)?;
-                outcome = frontend_state(cpu, "", &call_error, |state, cpu| {
+                // Recorder callbacks retain the same capture-independent
+                // admission as the command-buffer operation they continue.
+                let continuation = if name.starts_with("nvnCommandBuffer") {
+                    name
+                } else {
+                    ""
+                };
+                outcome = frontend_state(cpu, continuation, &call_error, |state, cpu| {
                     state.runtime.resume(resume, cpu).map_err(&call_error)
                 })?;
             }
@@ -213,7 +220,7 @@ fn frontend_state<T>(
     let mut visibility_ticket = None;
     loop {
         let admission = state(cpu, |s, cpu| {
-            if s.runtime.preparation_in_flight() {
+            if s.runtime.preparation_blocks_call(name) {
                 return Ok(Admission::Capturing);
             }
             if let Some(ticket) = *visibility_ticket
@@ -247,7 +254,7 @@ fn frontend_state<T>(
         })?;
         match admission {
             Admission::Capturing => {
-                wait_until(cpu, |s| Ok(!s.runtime.preparation_in_flight()))?;
+                wait_until(cpu, |s| Ok(!s.runtime.preparation_blocks_call(name)))?;
             }
             Admission::Ticket(ticket, queue_only) => {
                 wait_until(cpu, |s| {
