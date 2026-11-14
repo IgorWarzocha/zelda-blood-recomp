@@ -20,6 +20,7 @@ pub(in crate::host) struct PageEpochs {
     clock: u64,
 }
 
+#[derive(Debug)]
 struct Snapshot {
     first: usize,
     pages: Vec<u64>,
@@ -28,8 +29,43 @@ struct Snapshot {
     validated: Vec<AtomicU64>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(super) struct Stamp(Arc<Snapshot>);
+
+impl Stamp {
+    pub(super) fn matches_subset(&self, other: &Self, first: usize, count: usize) -> bool {
+        let Some(end) = first.checked_add(count) else {
+            return false;
+        };
+        let a = &self.0;
+        let b = &other.0;
+        if count == 0
+            || first < a.first
+            || first < b.first
+            || end > a.first + a.pages.len()
+            || end > b.first + b.pages.len()
+        {
+            return false;
+        }
+        a.pages[first - a.first..end - a.first] == b.pages[first - b.first..end - b.first]
+    }
+
+    pub(super) fn retained_len(&self) -> usize {
+        std::mem::size_of::<Snapshot>()
+            .saturating_add(
+                self.0
+                    .pages
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<u64>()),
+            )
+            .saturating_add(
+                self.0
+                    .validated
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<AtomicU64>()),
+            )
+    }
+}
 
 impl PageEpochs {
     pub(super) fn written(&mut self, page: usize) {

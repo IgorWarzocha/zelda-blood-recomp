@@ -22,7 +22,7 @@ mod shared;
 pub(crate) use bytes::{
     load_u8, load_u16, load_u32, load_u64, store_u8, store_u16, store_u32, store_u64,
 };
-pub use cpu_watch::{CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp};
+pub use cpu_watch::{CpuWriteCheckpoint, CpuWriteObservation, CpuWriteSnapshot, CpuWriteStamp};
 pub use guard::{CpuGuard, CpuGuardBroker, CpuGuardFault};
 
 use std::ffi::c_void;

@@ -205,6 +205,27 @@ impl super::AddressSpace {
             })
     }
 
+    /// Freeze scoped per-page observations for comparison with prior immutable
+    /// CPU stamps. This retains metadata, not guest bytes, and does not assert
+    /// simultaneous multi-page state or freshness at final queue enqueue.
+    pub fn cpu_write_observation_snapshot(
+        &mut self,
+        ranges: &[(GuestAddr, u64)],
+    ) -> Result<crate::CpuWriteSnapshot, Error> {
+        self.ready()?;
+        let ranges: Vec<_> = ranges
+            .iter()
+            .map(|(addr, size)| (addr.get(), *size))
+            .collect();
+        self.host
+            .cpu_write_observation_snapshot(&ranges)
+            .map_err(|failure| Error::Host {
+                what: "CPU write observation snapshot harvest",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+
     /// Begin a bounded, caller-owned CPU source observation period. Native
     /// stores are harvested on first touch of each requested page, not here.
     /// Discard at CPU publication, acquire, mutation or ownership boundaries.

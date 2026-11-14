@@ -127,7 +127,7 @@ impl HostMap {
         Ok(true)
     }
 
-    fn checkpoint_ranges(
+    pub(super) fn checkpoint_ranges(
         &self,
         ranges: &[(u64, u64)],
     ) -> Result<BTreeMap<usize, Vec<(u64, u64)>>, Fail> {
@@ -173,7 +173,7 @@ impl HostMap {
     }
 }
 
-fn merge(ranges: &mut Vec<(u64, u64)>) {
+pub(super) fn merge(ranges: &mut Vec<(u64, u64)>) {
     ranges.sort_unstable();
     let mut count = 0;
     for index in 0..ranges.len() {
@@ -188,7 +188,7 @@ fn merge(ranges: &mut Vec<(u64, u64)>) {
     ranges.truncate(count);
 }
 
-fn pages(lo: u64, hi: u64) -> Result<(u64, u64), Fail> {
+pub(super) fn pages(lo: u64, hi: u64) -> Result<(u64, u64), Fail> {
     let start = lo & !(PAGE_SIZE - 1);
     let end = hi.checked_add(PAGE_SIZE - 1).ok_or(Fail {
         addr: lo,

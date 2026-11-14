@@ -3,8 +3,10 @@ use crate::PAGE_SIZE;
 use std::sync::Arc;
 mod checkpoint;
 mod epochs;
+mod snapshot;
 pub use checkpoint::CpuWriteCheckpoint;
 pub(super) use epochs::PageEpochs;
+pub use snapshot::CpuWriteSnapshot;
 
 /// Page-level observation, not a lock or permission to defer CPU visibility.
 /// Native stores after the observation can still race a consumer.
