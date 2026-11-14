@@ -362,27 +362,6 @@ impl Runtime {
             .map_or(Ok(0), |v| v.version(offset, size))
     }
 
-    pub(in crate::native) fn texture_source_versions(
-        &self,
-        serial: u64,
-        ranges: &[(u64, u64)],
-    ) -> Result<Vec<u64>, Error> {
-        let visibility = self
-            .asynchronous
-            .visibility
-            .lock()
-            .map_err(|_| Error::Argument)?;
-        ranges
-            .iter()
-            .map(|&(offset, size)| {
-                visibility
-                    .texture_sources
-                    .get(&serial)
-                    .map_or(Ok(0), |versions| versions.version(offset, size))
-            })
-            .collect()
-    }
-
     pub(in crate::native) fn retire_texture_source_versions(
         &self,
         serial: u64,
