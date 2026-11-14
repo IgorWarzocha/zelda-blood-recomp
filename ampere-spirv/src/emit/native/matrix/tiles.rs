@@ -1,4 +1,4 @@
-//! Cooperative fragments enter and leave the guest register layout through LDS.
+//! Packed guest words enter and leave cooperative fragments through u32 LDS.
 use super::region::Accumulator;
 use super::*;
 
@@ -27,23 +27,19 @@ impl Gen {
         let mask = self.uconst(3);
         let row = self.module.with_id(194, self.uint_ty, &[lane, two]);
         let pair = self.module.with_id(199, self.uint_ty, &[lane, mask]);
-        let sixteen = self.uconst(16);
-        let thirtytwo = self.uconst(32);
-        let r = self.module.with_id(132, self.uint_ty, &[row, sixteen]);
-        let p = self.module.with_id(132, self.uint_ty, &[pair, two]);
-        let aindex = self.module.with_id(128, self.uint_ty, &[r, p]);
-        let p = self.module.with_id(132, self.uint_ty, &[pair, thirtytwo]);
-        let bindex = self.module.with_id(128, self.uint_ty, &[p, row]);
+        let eight = self.uconst(8);
+        let r = self.module.with_id(132, self.uint_ty, &[row, eight]);
+        let index = self.module.with_id(128, self.uint_ty, &[r, pair]);
         let subgroup = self.module.load(self.uint_ty, state.subgroup);
         let words = self.uconst(state.tile_words);
         let base = self.module.with_id(132, self.uint_ty, &[subgroup, words]);
-        let ai = self.module.with_id(128, self.uint_ty, &[base, aindex]);
+        let ai = self.module.with_id(128, self.uint_ty, &[base, index]);
         let mut tiles = Vec::with_capacity(groups);
         for group in 0..groups {
-            let bbase = self.native_matrix_index(base, 256 + group as u32 * 512);
-            let cbase = self.native_matrix_index(base, 512 + group as u32 * 512);
-            let bi = self.module.with_id(128, self.uint_ty, &[bbase, bindex]);
-            let ci = self.module.with_id(128, self.uint_ty, &[cbase, aindex]);
+            let bbase = self.native_matrix_index(base, 128 + group as u32 * 256);
+            let cbase = self.native_matrix_index(base, 256 + group as u32 * 256);
+            let bi = self.module.with_id(128, self.uint_ty, &[bbase, index]);
+            let ci = self.module.with_id(128, self.uint_ty, &[cbase, index]);
             tiles.push(Tile {
                 bbase,
                 cbase,
@@ -55,7 +51,9 @@ impl Gen {
             state,
             abase: base,
             ai,
-            stride: sixteen,
+            // Stride is measured in pointee units, so a 16-half row/column
+            // occupies eight u32 words. Every matrix base stays 16-byte aligned.
+            stride: eight,
             tiles,
             padded_groups: 0,
         }
@@ -74,16 +72,12 @@ impl Gen {
         let zero = self.module.with_id(115, state.half, &[zero]);
         if layout.padded_groups == 0 {
             for row in 0..2u32 {
-                for j in 0..2u32 {
-                    self.native_matrix_put(layout.ai, row * 128 + j + 8, zero);
-                }
+                self.native_matrix_put(layout.ai, row * 64 + 4, self.zero);
             }
         }
         for tile in layout.padded_groups * 2..groups * 2 {
             let bi = layout.tiles[tile / 2].bi;
-            for j in 0..2u32 {
-                self.native_matrix_put(bi, j * 16 + (tile % 2) as u32 * 8 + 128, zero);
-            }
+            self.native_matrix_put(bi, (tile % 2) as u32 * 64 + 4, self.zero);
         }
         layout.padded_groups = layout.padded_groups.max(groups);
         let mut accumulators = initial.to_vec();
@@ -102,20 +96,17 @@ impl Gen {
             for tile in first..first + 2 {
                 let source = words.get(tile).copied();
                 for row in 0..2u8 {
-                    let values = if let Some(source) = source {
+                    let packed = if let Some(source) = source {
                         let c = source.bits(64, 8) as u8;
-                        let packed = self.reg(if c == 255 { 255 } else { c + row });
-                        self.native_matrix_half_pair(packed)
+                        self.reg(if c == 255 { 255 } else { c + row })
                     } else {
-                        [zero; 2]
+                        self.zero
                     };
-                    for j in 0..2u32 {
-                        self.native_matrix_put(
-                            layout.tiles[group].ci,
-                            u32::from(row) * 128 + j + (tile % 2) as u32 * 8,
-                            values[j as usize],
-                        );
-                    }
+                    self.native_matrix_put(
+                        layout.tiles[group].ci,
+                        u32::from(row) * 64 + (tile % 2) as u32 * 4,
+                        packed,
+                    );
                 }
             }
         }
@@ -123,26 +114,18 @@ impl Gen {
             let a = words[0].bits(24, 8) as u8;
             for row in 0..2u8 {
                 let packed = self.reg(a + k * 2 + row);
-                let values = self.native_matrix_half_pair(packed);
-                for j in 0..2u32 {
-                    self.native_matrix_put(layout.ai, u32::from(row) * 128 + j, values[j as usize]);
-                }
+                self.native_matrix_put(layout.ai, u32::from(row) * 64, packed);
             }
             for tile in 0..groups * 2 {
-                let values = if let Some(source) = words.get(tile) {
+                let packed = if let Some(source) = words.get(tile) {
                     let b = source.bits(32, 8) as u8;
-                    let packed = self.reg(b + k);
-                    self.native_matrix_half_pair(packed)
+                    self.reg(b + k)
                 } else {
-                    [zero; 2]
+                    self.zero
                 };
-                for j in 0..2u32 {
-                    self.native_matrix_put(
-                        layout.tiles[tile / 2].bi,
-                        j * 16 + (tile % 2) as u32 * 8,
-                        values[j as usize],
-                    );
-                }
+                // B's two guest halves are adjacent K rows of one column.
+                // Column-major scratch makes one original packed word a store.
+                self.native_matrix_put(layout.tiles[tile / 2].bi, (tile % 2) as u32 * 64, packed);
             }
             self.native_matrix_barrier();
             let ap = self.native_matrix_pointer(layout.abase);
@@ -154,7 +137,7 @@ impl Gen {
                 let bp = self.native_matrix_pointer(tile.bbase);
                 let b = self
                     .module
-                    .with_id(4457, state.types[1], &[bp, self.zero, layout.stride]);
+                    .with_id(4457, state.types[1], &[bp, self.one, layout.stride]);
                 let c = accumulator.unwrap_or_else(|| {
                     let cp = self.native_matrix_pointer(tile.cbase);
                     self.module
@@ -197,16 +180,9 @@ impl Gen {
                         continue;
                     }
                     for row in 0..2u32 {
-                        let mut values = Vec::new();
-                        for j in 0..2u32 {
-                            let index = self
-                                .native_matrix_index(tile.ci, row * 128 + j + column as u32 * 8);
-                            let pointer = self.native_matrix_pointer(index);
-                            let value = self.module.load(layout.state.half, pointer);
-                            values.push(self.module.with_id(115, self.float_ty, &[value]));
-                        }
-                        let vector = self.module.with_id(80, self.vec2, &values);
-                        let value = self.module.ext(self.uint_ty, self.glsl, 58, &[vector]);
+                        let index = self.native_matrix_index(tile.ci, row * 64 + column as u32 * 4);
+                        let pointer = self.native_matrix_pointer(index);
+                        let value = self.module.load(self.uint_ty, pointer);
                         packed.push((destination + row as u8, value));
                     }
                 }

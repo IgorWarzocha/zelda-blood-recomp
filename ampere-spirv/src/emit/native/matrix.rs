@@ -62,7 +62,7 @@ impl State {
         // Specialization carries no host shared-memory limit. Extra quartet
         // scratch must fit Vulkan's guaranteed 32 KiB with guest shared storage;
         // larger workgroups retain the existing pair footprint.
-        let quartet_bytes = threads.checked_div(32)?.checked_mul(1280 * 2)?;
+        let quartet_bytes = threads.checked_div(32)?.checked_mul(640 * 4)?;
         let quartet_fits = guest
             .info
             .shared_bytes
@@ -72,9 +72,9 @@ impl State {
             <= 32768;
         let tile_words =
             if quartet_fits && guest.words.windows(4).any(|w| pair::quartet(w).is_some()) {
-                1280
+                640
             } else {
-                768
+                384
             };
         let words = threads.checked_div(32)?.checked_mul(tile_words)?;
         module.extension("SPV_KHR_cooperative_matrix");
@@ -82,7 +82,10 @@ impl State {
         module.capability_raw(9);
         let half = module.type_half();
         let length = module.constant(uint, words);
-        let array = module.type_array(half, length);
+        // KHR cooperative load/store interpret the pointed-to storage as matrix
+        // components. A u32 therefore carries two F16 components without an
+        // unpack-to-F32 conversion or separate scalar shared-memory accesses.
+        let array = module.type_array(uint, length);
         let pointer = module.type_pointer(4, array);
         let scratch = module.variable(pointer, 4);
         let pointer = module.type_pointer(1, uint);
@@ -110,7 +113,7 @@ impl State {
 impl Gen {
     fn native_matrix_pointer(&mut self, index: u32) -> u32 {
         let state = self.native.as_ref().unwrap().matrix.unwrap();
-        let pointer = self.module.type_pointer(4, state.half);
+        let pointer = self.module.type_pointer(4, self.uint_ty);
         self.module.access_chain(pointer, state.scratch, &[index])
     }
     fn native_matrix_index(&mut self, base: u32, offset: u32) -> u32 {
@@ -126,14 +129,6 @@ impl Gen {
         let scope = self.uconst(3);
         let semantics = self.uconst(0x108);
         self.module.code(224, &[scope, scope, semantics]);
-    }
-    fn native_matrix_half_pair(&mut self, packed: u32) -> [u32; 2] {
-        let half = self.native.as_ref().unwrap().matrix.unwrap().half;
-        let (a, b) = self.unpack(packed);
-        [
-            self.module.with_id(115, half, &[a]),
-            self.module.with_id(115, half, &[b]),
-        ]
     }
     pub(super) fn native_cooperative_hmma(&mut self, word: Word, depth: u8) -> Result<(), Error> {
         let mut layout = self.native_matrix_layout(1);
