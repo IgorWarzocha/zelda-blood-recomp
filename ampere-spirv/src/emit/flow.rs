@@ -15,6 +15,7 @@ pub(super) enum Node {
     Exit {
         index: usize,
         guard: Guard,
+        condition: Guard,
     },
     Kill {
         index: usize,
@@ -28,6 +29,11 @@ pub(super) enum Node {
     Break {
         index: usize,
         guard: Guard,
+    },
+    Call {
+        index: usize,
+        returned: usize,
+        body: Vec<Node>,
     },
 }
 
@@ -56,23 +62,26 @@ impl Gen {
         entries: &BTreeSet<usize>,
         loop_merge: Option<u32>,
     ) -> Result<(), Error> {
+        let mut instruction_ends = vec![0; nodes.len()];
+        for ordinal in (0..nodes.len()).rev() {
+            if let Node::Instruction(index) = nodes[ordinal] {
+                instruction_ends[ordinal] = match nodes.get(ordinal + 1) {
+                    Some(Node::Instruction(next))
+                        if *next == index + 1 && !entries.contains(next) =>
+                    {
+                        instruction_ends[ordinal + 1]
+                    }
+                    _ => index + 1,
+                };
+            }
+        }
         let mut cursor = 0;
         while cursor < nodes.len() {
             let node = &nodes[cursor];
             cursor += 1;
             match node {
                 Node::Instruction(index) => {
-                    let mut available = 1;
-                    for offset in 0..3 {
-                        match nodes.get(cursor + offset) {
-                            Some(Node::Instruction(next))
-                                if *next == index + offset + 1 && !entries.contains(next) =>
-                            {
-                                available += 1;
-                            }
-                            _ => break,
-                        }
-                    }
+                    let available = instruction_ends[cursor - 1] - index;
                     cursor += self.guest_instruction(guest, instructions, *index, available)? - 1;
                 }
                 Node::Skip {
@@ -103,12 +112,49 @@ impl Gen {
                     let target = loop_merge.ok_or(Error::Code)?;
                     self.natural_loop_break(*index, *guard, target);
                 }
-                Node::Exit { index, guard } | Node::Kill { index, guard } => {
+                Node::Call {
+                    index,
+                    returned,
+                    body,
+                } => {
                     if self.shared_branch_barrier.contains(index) {
                         self.subgroup_shared_barrier();
                     }
-                    let merge = if !guard.is_always() {
-                        let condition = self.guard(*guard);
+                    let Inst::Branch { guard, .. } = instructions[*index] else {
+                        return Err(Error::Code);
+                    };
+                    let merge = if guard.is_always() {
+                        None
+                    } else {
+                        let condition = self.guard(guard);
+                        let run = self.module.id();
+                        let merge = self.module.id();
+                        self.module.selection_merge(merge);
+                        self.module.branch_cond(condition, run, merge);
+                        self.module.label_id(run);
+                        Some(merge)
+                    };
+                    self.forward_nodes(guest, instructions, body, entries, None)?;
+                    if self.shared_branch_barrier.contains(returned) {
+                        self.subgroup_shared_barrier();
+                    }
+                    if let Some(merge) = merge {
+                        self.module.branch(merge);
+                        self.module.label_id(merge);
+                    }
+                }
+                Node::Exit { index, guard, .. } | Node::Kill { index, guard } => {
+                    if self.shared_branch_barrier.contains(index) {
+                        self.subgroup_shared_barrier();
+                    }
+                    let secondary = match node {
+                        Node::Exit { condition, .. } => *condition,
+                        _ => Guard::always(),
+                    };
+                    let merge = if !guard.is_always() || !secondary.is_always() {
+                        let outer = self.guard(*guard);
+                        let inner = self.guard(secondary);
+                        let condition = self.module.with_id(167, self.bool_ty, &[outer, inner]);
                         let run = self.module.id();
                         let merge = self.module.id();
                         self.module.selection_merge(merge);

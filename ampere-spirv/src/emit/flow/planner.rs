@@ -1,5 +1,9 @@
 //! Single-entry natural intervals, screened against the reachable guest edges.
 use super::{Inst, Node};
+use crate::{
+    blocks::{self, Call},
+    instruction::Word,
+};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
@@ -17,8 +21,15 @@ impl Loop {
     }
 }
 
-fn successors(instructions: &[Inst], index: usize) -> Option<Vec<usize>> {
+fn successors(
+    instructions: &[Inst],
+    calls: &BTreeMap<usize, Call>,
+    index: usize,
+) -> Option<Vec<usize>> {
     let next = index + 1;
+    if calls.contains_key(&index) {
+        return Some(vec![next]);
+    }
     let edges = match instructions[index] {
         Inst::Indirect { .. } => return None,
         Inst::Branch { target, guard } => {
@@ -31,8 +42,14 @@ fn successors(instructions: &[Inst], index: usize) -> Option<Vec<usize>> {
                 vec![target, next]
             }
         }
-        Inst::Exit { condition, .. } if !condition.is_always() => return None,
-        Inst::Exit { guard, .. } | Inst::Kill { guard } => {
+        Inst::Exit { guard, condition } => {
+            if guard.is_always() && condition.is_always() {
+                Vec::new()
+            } else {
+                vec![next]
+            }
+        }
+        Inst::Kill { guard } => {
             if guard.is_always() {
                 Vec::new()
             } else {
@@ -44,14 +61,29 @@ fn successors(instructions: &[Inst], index: usize) -> Option<Vec<usize>> {
     Some(edges)
 }
 
-pub(in crate::emit) fn plan(instructions: &[Inst]) -> Option<(Vec<Node>, bool)> {
+pub(in crate::emit) fn plan(words: &[Word], instructions: &[Inst]) -> Option<(Vec<Node>, bool)> {
+    // Unreachable unknown indirect code must not prevent structuring a
+    // reachable direct region. Failed call proofs leave their real edges.
+    let calls = blocks::calls(words, instructions).unwrap_or_default();
+    plan_range(instructions, &calls, 0, instructions.len())
+}
+
+fn plan_range(
+    instructions: &[Inst],
+    calls: &BTreeMap<usize, Call>,
+    start: usize,
+    end: usize,
+) -> Option<(Vec<Node>, bool)> {
     let mut edges = BTreeMap::new();
-    let mut pending = vec![0];
+    let mut pending = vec![start];
     while let Some(index) = pending.pop() {
-        if index == instructions.len() || edges.contains_key(&index) {
+        if index == end || edges.contains_key(&index) {
             continue;
         }
-        let next = successors(instructions, index)?;
+        if index < start || index > end {
+            return None;
+        }
+        let next = successors(instructions, calls, index)?;
         pending.extend(next.iter().copied());
         edges.insert(index, next);
     }
@@ -94,13 +126,14 @@ pub(in crate::emit) fn plan(instructions: &[Inst]) -> Option<(Vec<Node>, bool)> 
             return None;
         }
     }
-    region(instructions, &edges, &loops, 0, instructions.len(), None)
+    region(instructions, &edges, &loops, calls, start, end, None)
 }
 
 fn region(
     instructions: &[Inst],
     edges: &BTreeMap<usize, Vec<usize>>,
     loops: &BTreeMap<usize, Loop>,
+    calls: &BTreeMap<usize, Call>,
     mut at: usize,
     end: usize,
     active: Option<Loop>,
@@ -120,6 +153,7 @@ fn region(
                     instructions,
                     edges,
                     loops,
+                    calls,
                     at,
                     interval.latch,
                     Some(interval),
@@ -132,6 +166,19 @@ fn region(
                 at = interval.end();
                 continue;
             }
+        }
+        if let Some(call) = calls.get(&at) {
+            let (body, falls) = plan_range(instructions, calls, call.target, call.returned)?;
+            if !falls {
+                return None;
+            }
+            nodes.push(Node::Call {
+                index: at,
+                returned: call.returned,
+                body,
+            });
+            at += 1;
+            continue;
         }
         match instructions[at] {
             Inst::Branch { target, guard } => {
@@ -150,7 +197,8 @@ fn region(
                     at = target;
                     continue;
                 }
-                let (body, falls) = region(instructions, edges, loops, at + 1, target, active)?;
+                let (body, falls) =
+                    region(instructions, edges, loops, calls, at + 1, target, active)?;
                 nodes.push(Node::Skip {
                     index: at,
                     guard,
@@ -161,12 +209,21 @@ fn region(
             }
             Inst::Indirect { .. } => return None,
             Inst::Exit { guard, .. } | Inst::Kill { guard } => {
+                let condition = if let Inst::Exit { condition, .. } = instructions[at] {
+                    condition
+                } else {
+                    super::Guard::always()
+                };
                 nodes.push(if matches!(instructions[at], Inst::Exit { .. }) {
-                    Node::Exit { index: at, guard }
+                    Node::Exit {
+                        index: at,
+                        guard,
+                        condition,
+                    }
                 } else {
                     Node::Kill { index: at, guard }
                 });
-                if guard.is_always() {
+                if guard.is_always() && condition.is_always() {
                     return Some((nodes, false));
                 }
                 at += 1;
