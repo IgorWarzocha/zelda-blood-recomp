@@ -15,8 +15,11 @@ pub(crate) struct Wake {
 struct State {
     next_subscription: u64,
     subscribers: Vec<(u64, Weak<Wake>)>,
+    callbacks: Vec<(u64, Weak<Notification>)>,
     stop_subscribers: Vec<Weak<Wake>>,
 }
+
+type Notification = dyn Fn() + Send + Sync;
 
 /// Forward graphics progress only while this guest is waiting on graphics.
 pub(super) struct Subscription {
@@ -24,14 +27,17 @@ pub(super) struct Subscription {
     id: u64,
 }
 
+/// Keep a foreign progress target alive for exactly the subscribing owner's life.
+pub(crate) struct CallbackSubscription {
+    _subscription: Subscription,
+    _callback: Arc<Notification>,
+}
+
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.source
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .subscribers
-            .retain(|(id, _)| *id != self.id);
+        let mut state = self.source.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.subscribers.retain(|(id, _)| *id != self.id);
+        state.callbacks.retain(|(id, _)| *id != self.id);
     }
 }
 
@@ -60,7 +66,7 @@ impl Wake {
     }
 
     fn publish(&self, stopping: bool) {
-        let subscribers: Vec<_> = {
+        let (subscribers, callbacks): (Vec<_>, Vec<_>) = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             // Keep publication under the waiter mutex so checking the atomic
             // predicate and entering the condvar wait cannot lose a wake.
@@ -69,12 +75,21 @@ impl Wake {
             self.ready.notify_all();
             let active = state.subscribers.iter().map(|(_, wake)| wake);
             let stopped = state.stop_subscribers.iter().filter(|_| stopping);
-            active.chain(stopped).filter_map(Weak::upgrade).collect()
+            let subscribers = active.chain(stopped).filter_map(Weak::upgrade).collect();
+            let callbacks = state
+                .callbacks
+                .iter()
+                .filter_map(|(_, callback)| callback.upgrade())
+                .collect();
+            (subscribers, callbacks)
         };
         // Never nest source and destination locks. A racing unsubscribe may
         // forward one harmless extra wake, never a fabricated ready result.
         for subscriber in subscribers {
             subscriber.notify();
+        }
+        for callback in callbacks {
+            callback();
         }
     }
 
@@ -87,6 +102,24 @@ impl Wake {
         Subscription {
             source: self.clone(),
             id,
+        }
+    }
+
+    pub(crate) fn subscribe_callback(
+        self: &Arc<Self>,
+        callback: impl Fn() + Send + Sync + 'static,
+    ) -> CallbackSubscription {
+        let callback: Arc<Notification> = Arc::new(callback);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let id = state.next_subscription;
+        state.next_subscription = id.checked_add(1).expect("wake subscription IDs exhausted");
+        state.callbacks.push((id, Arc::downgrade(&callback)));
+        CallbackSubscription {
+            _subscription: Subscription {
+                source: self.clone(),
+                id,
+            },
+            _callback: callback,
         }
     }
 

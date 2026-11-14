@@ -1,21 +1,26 @@
 //! Native page faults are serviced without guest TLS or virtual-core handoff.
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
-use memory::{CpuGuardBroker, CpuGuardFault};
+use memory::{CpuGuardBroker, CpuGuardFault, CpuGuardProgress};
 use nvn::native::CpuVisibilityAdmission;
 
 use super::{State, fault};
 use crate::fault::BootFault;
 use crate::map::SharedSpace;
-use crate::native_threads::Wake;
+use crate::native_threads::{CallbackSubscription, Wake};
+
+pub(crate) struct NativeGuard {
+    // Drop/join accepted broker work before removing its progress subscription.
+    _broker: CpuGuardBroker,
+    _progress: CallbackSubscription,
+}
 
 pub(crate) fn start(
     space: &SharedSpace,
     graphics: Arc<Mutex<State>>,
     wake: Arc<Wake>,
     failure: Arc<Mutex<Option<BootFault>>>,
-) -> Result<Option<CpuGuardBroker>, BootFault> {
+) -> Result<Option<NativeGuard>, BootFault> {
     let guard = space
         .lock()
         .map_err(|_| BootFault::Poisoned { what: "memory" })?
@@ -26,61 +31,67 @@ pub(crate) fn start(
         );
         return Ok(None);
     };
+    let progress = wake.clone();
     let callback = Arc::new(move |page: CpuGuardFault| {
-        publish_page(&graphics, &wake, &failure, page).map_err(|error| format!("{error:?}"))
+        publish_page(&graphics, &progress, &failure, page).map_err(|error| format!("{error:?}"))
     });
-    let broker = guard.start(callback).map_err(fault)?;
+    let broker = guard.start_progress(callback).map_err(fault)?;
+    let target = broker.wake();
+    let subscription = wake.subscribe_callback(move || target.notify());
+    // Close the interval between starting admission and installing forwarding.
+    broker.wake().notify();
     eprintln!("host: native GPU ownership uses synchronous shmem minor faults + canonical alias");
-    Ok(Some(broker))
+    Ok(Some(NativeGuard {
+        _broker: broker,
+        _progress: subscription,
+    }))
 }
 
 fn publish_page(
-    graphics: &Mutex<State>,
-    wake: &Wake,
+    graphics: &Arc<Mutex<State>>,
+    wake: &Arc<Wake>,
     failure: &Mutex<Option<BootFault>>,
     page: CpuGuardFault,
-) -> Result<(), BootFault> {
-    let started = Instant::now();
-    loop {
-        let observed = wake.snapshot();
-        if let Some(error) = failure
-            .lock()
-            .map_err(|_| BootFault::Poisoned {
-                what: "guest failure",
-            })?
-            .clone()
-        {
-            return Err(error);
-        }
-        let admission = graphics
-            .lock()
-            .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-            .runtime
-            .take_native_gpu_visibility_work(page.address)
-            .map_err(fault)?;
-        match admission {
-            CpuVisibilityAdmission::Ready => return Ok(()),
-            CpuVisibilityAdmission::Work(work) => {
+) -> Result<CpuGuardProgress, BootFault> {
+    if let Some(error) = failure
+        .lock()
+        .map_err(|_| BootFault::Poisoned {
+            what: "guest failure",
+        })?
+        .clone()
+    {
+        return Err(error);
+    }
+    // Only admission holds the frontend. An ordinary metadata unlock does not
+    // publish progress, so lock contention cannot safely become Pending here.
+    let admission = graphics
+        .lock()
+        .map_err(|_| BootFault::Poisoned { what: "graphics" })?
+        .runtime
+        .take_native_gpu_visibility_work(page.address)
+        .map_err(fault)?;
+    match admission {
+        CpuVisibilityAdmission::Ready => Ok(CpuGuardProgress::Ready),
+        CpuVisibilityAdmission::Busy => Ok(CpuGuardProgress::Pending),
+        CpuVisibilityAdmission::Work(work) => {
+            let graphics = graphics.clone();
+            let wake = wake.clone();
+            Ok(CpuGuardProgress::Work(Box::new(move || {
                 // Neither the frontend, address space, registry nor kernel is
                 // locked while actual GPU completion/materialization runs.
                 let completion = work.execute();
-                graphics
+                let result = graphics
                     .lock()
-                    .map_err(|_| BootFault::Poisoned { what: "graphics" })?
-                    .runtime
-                    .commit_visibility_work(completion)
-                    .map_err(fault)?;
+                    .map_err(|_| BootFault::Poisoned { what: "graphics" })
+                    .and_then(|mut state| {
+                        state
+                            .runtime
+                            .commit_visibility_work(completion)
+                            .map_err(fault)
+                    });
                 wake.notify();
-            }
-            CpuVisibilityAdmission::Busy => {
-                // A coarse descriptor page can contain a guest semaphore. If
-                // its producer requires this faulting core, report the cycle;
-                // never break it by resuming with stale canonical bytes.
-                let remaining = Duration::from_secs(30)
-                    .checked_sub(started.elapsed())
-                    .ok_or_else(|| fault(format!("native page visibility stalled: {page:?}")))?;
-                wake.wait(observed, Some(remaining));
-            }
+                result.map_err(|error| format!("{error:?}"))
+            })))
         }
     }
 }
