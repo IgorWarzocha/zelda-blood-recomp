@@ -2,7 +2,7 @@ use super::super::super::super::buffer::Buffer;
 use super::super::super::buffer_pool::Kind;
 use super::super::super::submission::{Completed, DeviceLifetime, Submitted};
 use super::super::super::{Recorded, SubmittedBatch};
-use super::super::{command, texture, upload};
+use super::super::{texture, upload};
 use super::GameRenderer;
 use crate::Error;
 use ash::vk;
@@ -267,7 +267,13 @@ impl GameRenderer {
         let staging = self.pooled_buffer(Kind::Readback, total)?;
         let result = (|| {
             let buffer = self.begin_graphics()?;
-            command::memory_barrier(&self.logical.device, buffer);
+            let accesses = requests
+                .iter()
+                .map(|request| {
+                    self.texture_access(request.image, vk::PipelineStageFlags2::COPY, false)
+                })
+                .collect();
+            self.order_accesses(buffer, accesses);
             for copy in &copies {
                 unsafe {
                     self.logical.device.cmd_copy_image_to_buffer(
@@ -279,7 +285,7 @@ impl GameRenderer {
                     )
                 };
             }
-            command::memory_barrier(&self.logical.device, buffer);
+            super::publish_readback(&self.logical.device, buffer, staging.buffer, total);
             self.finish_graphics()?;
             self.recorded().ok_or(Error::Phase)
         })();
