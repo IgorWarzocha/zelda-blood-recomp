@@ -22,6 +22,7 @@ Low aggregate CPU and GPU utilisation does not identify the frame-critical wait.
 
 | Run ID | Runtime revision | Result |
 | --- | --- | --- |
+| `20261114T183035.208053Z-load` | `426a589fe3de1c48e9ce45b96ebc6e36f2339335` | Matched intro trace verifies removal of a false page-sharing event dependency. No established steady FPS gain. Deliberate budget `SIGINT` at 48 seconds. |
 | `20261114T173027.381681Z-load` | `4fb7e7ba5bcb5abb9881b56cd65795ad7aaee53e` | Integrator-requested `SIGINT` after the first-present capture. Title remained 22.4 FPS. Forest was deliberately not attempted. |
 | `20261114T162257.357697Z-load` | `3e1e714b86af68f988c943928f44e9d53da317cc` | Deliberate runtime-budget `SIGINT` at 612 seconds during forest loading. Required work progressed, but no forest gameplay appeared. |
 | `20261114T160032.396814Z-load` | `0c95fb166fc435be3c78b5c3d9289b945fceb89e` | Process error at 271 seconds from a different fragment source reading the same unresolved address. No signal or OOM kill. |
@@ -37,7 +38,46 @@ The three runs between the two older runs and the hardware batch used
 `7e148b43117ca7f343d652b5a37285c1fcf990b76891d4c901802fc998839095`
 and include the runner fix `00096cb`.
 
-### Latest run: intro throughput remains below target
+### Latest run: false event dependency removed, steady throughput unresolved
+
+The release build passed in 46.95 seconds. Compiler identity remains
+`1cb52599ac9bb31674cddecdbc6ad6bc550839ce45c35ea3a58767acc6fc1dbd`
+and the native guest library remains unchanged. Warm preparation finished at
+3.3 seconds. The first guest image appeared at 12.7 seconds. The run ended with
+a deliberate budget `SIGINT` at 48 seconds, without a forest attempt. Its
+aggregate memory peak was 5,719,089,152 bytes with zero OOM events.
+
+The new bounded trace (`8c44faf`) links eight real intro frames to CPU, GPU,
+event and video dependencies. It established two concrete defects:
+
+- Full-frame RGB classification of early black NV12 pictures took about 8 ms
+  under the video-state lock, compared with about 0.3 ms for the actual copy.
+  Commit `673127e` proves black pictures from their actual component bounds and
+  shares exact chroma work for the remaining classification. It preserves the
+  predicate and statistics. The follow-up capture occurred after first nonblank
+  delivery, so it is not an isolated same-picture timing comparison. This work
+  stops after first nonblank delivery and does not explain steady low FPS.
+- Event consumers waited for unrelated later GPU work despite an already
+  published event word. Commit `a8ffdca` stops reserving already-executed writes
+  on continuation, but the traced wait remained. Commit `426a589` then separates
+  GPU event-word observation from page-wide CPU admission. It retains exact
+  producer, canonical publication, permission and fault checks. Ordinary CPU
+  atomics remain unchanged.
+
+The latest trace verifies the second cut at the actual dependency boundary.
+An event was released at 18.938 ms within the capture. All three consumers
+finished around 29 ms while the unrelated GPU body remained in flight. The
+trace records no semantic-byte dependency but an outstanding page dependency
+for those consumers. All 24 such observations across eight frames avoided the
+previous replay block. This is evidence that false page-sharing serialisation
+was removed, not that the GPU work was skipped or declared complete.
+
+Eight captured frame intervals were 39.46 to 43.16 ms. Ordinary observations
+remain around 22 to 23 FPS, without an established steady improvement. The
+remaining CPU-feed delay is still under investigation. Removing a verified
+false dependency does not establish whole-game playability.
+
+### Earlier run: intro throughput remains below target
 
 The release build passed in 48.58 seconds with compiler identity
 `1cb52599ac9bb31674cddecdbc6ad6bc550839ce45c35ea3a58767acc6fc1dbd`.
