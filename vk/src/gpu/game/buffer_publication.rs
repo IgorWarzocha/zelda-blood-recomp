@@ -95,6 +95,9 @@ impl GameRenderer {
         if bytes == 0 {
             return Ok(None);
         }
+        // A long preparation pass can outlive older physical submissions.
+        // Reclaim only those owners, never flush or retire the current body.
+        self.poll_completed()?;
         let staging = self.pooled_buffer(Kind::Upload, bytes)?;
         let result = (|| {
             // Publication sources already own their immutable snapshots. Copy

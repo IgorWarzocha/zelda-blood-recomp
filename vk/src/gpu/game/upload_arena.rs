@@ -30,6 +30,9 @@ impl GameRenderer {
         let offset = if let Some(offset) = available {
             offset
         } else {
+            // Earlier submissions can finish while this body is still being
+            // recorded. Retire their pages before growing the mapped arena.
+            self.poll_completed()?;
             let capacity = size
                 .max(PAGE_BYTES)
                 .checked_next_power_of_two()
