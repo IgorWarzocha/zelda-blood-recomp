@@ -116,6 +116,8 @@ impl Executor {
             .with_specialization(options.specialization.clone());
         let mut generic = None;
         if capture_address.is_none() {
+            self.native_pipeline_counts[1] +=
+                self.native_pipelines.poll_required(&mut self.gpu)? as u64;
             self.native_pipelines.poll_variants(&mut self.gpu)?;
             if let Some(&id) = self.native_pipelines.get(&key) {
                 return Ok((id, draw_state, None));
@@ -129,7 +131,15 @@ impl Executor {
         }
         // Reserve real scheduler capacity before cloning any stage words.
         // A permit is released automatically if recipe construction fails.
-        let permit = if capture_address.is_none() {
+        let required = if capture_address.is_none() && generic.is_none() {
+            Some(
+                self.native_pipelines
+                    .reserve_required(&mut self.gpu, &base)?,
+            )
+        } else {
+            None
+        };
+        let permit = if capture_address.is_none() && generic.is_some() {
             self.native_pipelines.reserve_variant(&mut self.gpu, &key)?
         } else {
             None
@@ -186,6 +196,16 @@ impl Executor {
             masks,
             shading,
         )?;
+        if let Some(permit) = required {
+            let signal = self.native_pipelines.submit_required(
+                permit,
+                base,
+                job,
+                options,
+                stages.iter().map(|stage| stage.product.clone()).collect(),
+            )?;
+            return Err(Error::NativeCompilationPending(signal));
+        }
         if generic.is_none() {
             eprintln!(
                 "nvn: original Ampere graphics pipeline create id={id} stages={flags:?} sources={:02x?} samples={samples} dynamic_fixed={dynamic}",
@@ -194,21 +214,14 @@ impl Executor {
                     .map(|stage| stage.identity)
                     .collect::<Vec<_>>()
             );
-            let mut install_options = options.clone();
-            if capture_address.is_none() {
-                install_options.specialization = Arc::from([]);
-            }
+            let install_options = options.clone();
             job.with_spec(|spec| self.gpu.install_native_graphics(id, spec, install_options))
                 .map_err(Error::Renderer)?;
             // A capture embeds one leased BDA. It must never enter the reusable
             // recipe cache or survive as an executable choice for another draw.
-            if capture_address.is_none() {
-                self.native_pipelines.insert(base, id);
-            } else {
-                eprintln!(
-                    "nvn: private glyph shader-output pipeline id={id} address={capture_address:?}; no normal artifact/cache identity changed"
-                );
-            }
+            eprintln!(
+                "nvn: private glyph shader-output pipeline id={id} address={capture_address:?}; no normal artifact/cache identity changed"
+            );
             self.native_pipeline_counts[1] += 1;
             eprintln!(
                 "nvn: original Ampere graphics pipeline ready id={id} stages={flags:?} mesh={mesh}; not gameplay acceptance"

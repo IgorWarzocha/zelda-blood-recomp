@@ -2,6 +2,7 @@
 use super::{g, n, v};
 use std::sync::Arc;
 mod cache;
+mod required;
 mod variants;
 pub(in crate::native::replay) use cache::Pipelines;
 pub(in crate::native::replay) use variants::Job as VariantJob;

@@ -15,6 +15,7 @@ struct Observed {
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Pipelines {
+    pub(super) required: super::required::Required,
     pub(super) compiler: Option<vk::NativeComputePreparationSession<super::variants::Job>>,
     pub(super) pending: HashMap<u64, Key>,
     pub(super) entries: HashMap<Key, u64>,
