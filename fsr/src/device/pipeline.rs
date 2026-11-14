@@ -18,7 +18,7 @@ pub(super) fn linear_sampler(device: &ash::Device) -> Result<vk::Sampler, Error>
         .map_err(|err| Error::Vulkan("vkCreateSampler", err.as_raw()))
 }
 
-pub(super) fn pass_pipeline(
+pub(crate) fn pass_pipeline(
     device: &ash::Device,
     name: &'static str,
     words: &[u32],

@@ -8,7 +8,9 @@ use crate::assets::asset_set;
 use crate::constants;
 use crate::device::{Built, Upscaler};
 use crate::error::Error;
-use crate::passes::{self, PASSES};
+use crate::passes::PASSES;
+
+mod bindings;
 
 pub struct View {
     pub image: vk::Image,
@@ -26,6 +28,8 @@ pub struct Frame {
     pub render_width: u32,
     pub render_height: u32,
     pub jitter: [f32; 2],
+    /// GPU camera values override `jitter` and OR their reset with `reset`.
+    pub temporal: Option<crate::GpuTemporal>,
     pub motion_scale: [f32; 2],
     pub pre_exposure: f32,
     pub sharpness: f32,
@@ -39,6 +43,15 @@ impl Upscaler {
     pub fn record(&mut self, frame: &Frame) -> Result<(), Error> {
         check_frame(frame)?;
         let Upscaler { built, gpu } = self;
+        if frame
+            .temporal
+            .as_ref()
+            .is_some_and(|value| value.offset % gpu.storage_align() != 0)
+        {
+            return Err(Error::Record(
+                "GPU temporal offset is not storage-buffer aligned".into(),
+            ));
+        }
         let Some(built) = built.as_mut() else {
             return Err(Error::Record(
                 "build the matching FSR context after retiring its previous GPU work".into(),
@@ -84,12 +97,16 @@ impl Upscaler {
         let ring = built.frame_index % 8;
         let slot = ring * 4 * align;
         write_ubo(built, slot, align, &pack)?;
+        if let Some(temporal) = &frame.temporal {
+            crate::temporal::record(device, push, built, frame.command, temporal, slot)?;
+            compute_barrier(device, frame.command);
+        }
         built.previous_pre_exposure = frame.pre_exposure;
         for name in PASSES {
             if (name == "spd" && !frame.auto_exposure) || (name == "rcas" && !frame.sharpen) {
                 continue;
             }
-            dispatch_pass(device, push, built, frame, name, slot, align)?;
+            bindings::dispatch_pass(device, push, built, frame, name, slot, align)?;
             compute_barrier(device, frame.command);
         }
         built.frame_index = built.frame_index.saturating_add(1);
@@ -145,6 +162,13 @@ fn check_frame(frame: &Frame) -> Result<(), Error> {
         || !(0.0..=1.0).contains(&frame.sharpness)
     {
         return Err(Error::Record("invalid FSR temporal constants".into()));
+    }
+    if frame
+        .temporal
+        .as_ref()
+        .is_some_and(|value| value.buffer == vk::Buffer::null() || value.offset % 4 != 0)
+    {
+        return Err(Error::Record("invalid GPU temporal buffer".into()));
     }
     Ok(())
 }
@@ -261,162 +285,6 @@ unsafe fn copy_at(base: *mut u8, offset: u64, bytes: &[u8]) {
     }
 }
 
-fn dispatch_pass(
-    device: &ash::Device,
-    push: crate::device::PushFn,
-    built: &Built,
-    frame: &Frame,
-    name: &str,
-    slot: u64,
-    align: u64,
-) -> Result<(), Error> {
-    let Some(pass) = built.passes.iter().find(|pass| pass.name == name) else {
-        return Err(Error::Record(format!("missing pass {name}")));
-    };
-    let mut images = Vec::new();
-    let mut buffers = Vec::new();
-    let mut writes = Vec::new();
-    for binding in &pass.bindings {
-        if binding.kind == vk::DescriptorType::SAMPLER {
-            continue;
-        }
-        let mut write = vk::WriteDescriptorSet::default()
-            .dst_binding(binding.binding)
-            .descriptor_count(1)
-            .descriptor_type(binding.kind);
-        if let Some(view) = image_for(built, frame, &binding.name) {
-            images.push(
-                vk::DescriptorImageInfo::default()
-                    .image_view(view)
-                    .image_layout(vk::ImageLayout::GENERAL),
-            );
-            write.descriptor_type = binding.kind;
-        } else if let Some((buffer, offset, range)) =
-            buffer_for(built, &binding.name, slot, align, &pack_sizes())
-        {
-            buffers.push(vk::DescriptorBufferInfo {
-                buffer,
-                offset,
-                range,
-            });
-            write.descriptor_type = binding.kind;
-        } else {
-            return Err(Error::Record(format!(
-                "{name}: unknown resource {}",
-                binding.name
-            )));
-        }
-        writes.push(write);
-    }
-    for (index, write) in writes.iter_mut().enumerate() {
-        if write.descriptor_type == vk::DescriptorType::UNIFORM_BUFFER
-            || write.descriptor_type == vk::DescriptorType::STORAGE_BUFFER
-        {
-            write.p_buffer_info = &buffers[index.min(buffers.len().saturating_sub(1))];
-        } else {
-            write.p_image_info = &images[index.min(images.len().saturating_sub(1))];
-        }
-    }
-    // Pointers above alias the vectors. Rebuild them in order so each write points at its own info.
-    bind_infos(&mut writes, &images, &buffers);
-    unsafe {
-        device.cmd_bind_pipeline(frame.command, vk::PipelineBindPoint::COMPUTE, pass.pipeline);
-        push(
-            frame.command,
-            vk::PipelineBindPoint::COMPUTE,
-            pass.layout,
-            0,
-            writes.len() as u32,
-            writes.as_ptr(),
-        );
-    }
-    let groups = passes::dispatch_groups(
-        name,
-        (frame.output.width, frame.output.height),
-        (frame.render_width, frame.render_height),
-        pass.local_x,
-    )
-    .ok_or_else(|| Error::Record(format!("{name}: no group count")))?;
-    unsafe { device.cmd_dispatch(frame.command, groups.0.max(1), groups.1.max(1), 1) };
-    Ok(())
-}
-
-fn bind_infos(
-    writes: &mut [vk::WriteDescriptorSet],
-    images: &[vk::DescriptorImageInfo],
-    buffers: &[vk::DescriptorBufferInfo],
-) {
-    let mut image_index = 0;
-    let mut buffer_index = 0;
-    for write in writes {
-        if write.descriptor_type == vk::DescriptorType::UNIFORM_BUFFER
-            || write.descriptor_type == vk::DescriptorType::STORAGE_BUFFER
-        {
-            write.p_buffer_info = &buffers[buffer_index];
-            buffer_index += 1;
-        } else {
-            write.p_image_info = &images[image_index];
-            image_index += 1;
-        }
-    }
-}
-
-fn pack_sizes() -> (u64, u64, u64) {
-    (std::mem::size_of::<constants::Pack>() as u64, 0, 0)
-}
-
-fn buffer_for(
-    built: &Built,
-    name: &str,
-    slot: u64,
-    align: u64,
-    _sizes: &(u64, u64, u64),
-) -> Option<(vk::Buffer, u64, u64)> {
-    let (role, offset, range) = match name {
-        "ScratchBuffer" => ("scratch", 0, vk::WHOLE_SIZE),
-        "InitializerBuffer" => ("initializer", 0, vk::WHOLE_SIZE),
-        "MLSR_Optimized_Constants" => ("ubo", slot, std::mem::size_of::<[u8; 104]>() as u64),
-        "AutoExposureSPDConstants" => ("ubo", slot + align, std::mem::size_of::<[u8; 32]>() as u64),
-        "cbRCAS" => (
-            "ubo",
-            slot + align * 2,
-            std::mem::size_of::<[u8; 32]>() as u64,
-        ),
-        "CsTensorSizes" => ("tensor", 0, 272),
-        _ => return None,
-    };
-    Some((built.buffer(role)?.buffer, offset, range))
-}
-
-fn image_for(built: &Built, frame: &Frame, name: &str) -> Option<vk::ImageView> {
-    let exposure = if frame.auto_exposure {
-        built.image("exposure")?.view
-    } else {
-        built.image("exposure_identity")?.view
-    };
-    let mlsr_or_output = if frame.sharpen {
-        built.image("mlsr")?.view
-    } else {
-        frame.output.view
-    };
-    Some(match name {
-        "r_input_color" => frame.color.view,
-        "r_velocity" => frame.motion.view,
-        "r_depth" => frame.depth.view,
-        "r_history_color" | "rw_history_color" => built.image("history")?.view,
-        "r_reprojected_color" | "rw_reprojected_color" => built.image("reprojected")?.view,
-        "r_recurrent_0" | "rw_recurrent_0" => built.image("recurrent")?.view,
-        "r_auto_exposure_texture" => exposure,
-        "rw_auto_exposure_texture" => built.image("exposure")?.view,
-        "rw_spd_global_atomic" => built.image("spd_atomic")?.view,
-        "rw_autoexp_mip_5" => built.image("spd_mip5")?.view,
-        "rw_mlsr_output_color" => mlsr_or_output,
-        "r_rcas_input" => built.image("mlsr")?.view,
-        "rw_rcas_output" => frame.output.view,
-        _ => return None,
-    })
-}
-
 fn image_barrier(
     image: vk::Image,
     old: vk::ImageLayout,
@@ -452,7 +320,9 @@ fn compute_barrier(device: &ash::Device, command: vk::CommandBuffer) {
         vk::PipelineStageFlags2::COMPUTE_SHADER,
         vk::AccessFlags2::SHADER_WRITE,
         vk::PipelineStageFlags2::COMPUTE_SHADER,
-        vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE,
+        vk::AccessFlags2::SHADER_READ
+            | vk::AccessFlags2::SHADER_WRITE
+            | vk::AccessFlags2::UNIFORM_READ,
     );
 }
 

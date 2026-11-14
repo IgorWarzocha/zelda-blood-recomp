@@ -17,6 +17,7 @@ mod passes;
 mod record;
 mod reflect;
 mod scene;
+mod temporal;
 
 pub use assets::{asset_set, load};
 pub use device::Upscaler;
@@ -26,6 +27,7 @@ pub use passes::PASSES;
 pub use passes::dispatch_groups;
 pub use record::{Frame, View};
 pub use scene::{Camera, camera_cut, inverse_clip, jitter, validate};
+pub use temporal::GpuTemporal;
 
 /// What the desktop asks [`Upscaler::open`] to build. No device is created here.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::reflect::Binding;
 
 mod memory;
-mod pipeline;
+pub(crate) mod pipeline;
 mod resources;
 mod setup;
 
@@ -28,6 +28,13 @@ pub struct Upscaler {
     pub(crate) gpu: Gpu,
 }
 
+// Mapped pointers address allocations owned by this context; all access to them
+// requires exclusive build/record/drop access. Moving the context does not move
+// those allocations. Borrowed device/loader lifetime is retained by a Send+Sync
+// owner. GPU completion and external device synchronization remain the caller's
+// contract. Do not implement Sync: mapped resources are not shared-access state.
+unsafe impl Send for Upscaler {}
+
 pub(crate) struct Gpu {
     ownership: Ownership,
     instance: ash::Instance,
@@ -37,6 +44,7 @@ pub(crate) struct Gpu {
     pub(crate) push: PushFn,
     pub(crate) name: String,
     ubo_align: u64,
+    storage_align: u64,
 }
 
 enum Ownership {
@@ -166,6 +174,10 @@ impl Gpu {
 
     pub(crate) fn align(&self) -> u64 {
         self.ubo_align
+    }
+
+    pub(crate) fn storage_align(&self) -> u64 {
+        self.storage_align
     }
 }
 

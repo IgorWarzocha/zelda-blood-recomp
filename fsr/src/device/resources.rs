@@ -16,7 +16,13 @@ impl Gpu {
         height: u32,
     ) -> Result<Built, Error> {
         let sampler = linear_sampler(self.device())?;
-        let mut passes = Vec::new();
+        let mut passes = match crate::temporal::pipeline(self.device(), sampler) {
+            Ok(pass) => vec![pass],
+            Err(err) => {
+                unsafe { self.device().destroy_sampler(sampler, None) };
+                return Err(err);
+            }
+        };
         for pass in &loaded.passes {
             match pass_pipeline(
                 self.device(),
@@ -125,7 +131,7 @@ fn internal_buffers(
             "ubo",
             gpu.align() * 4 * 8,
             true,
-            vk::BufferUsageFlags::UNIFORM_BUFFER,
+            vk::BufferUsageFlags::UNIFORM_BUFFER | vk::BufferUsageFlags::STORAGE_BUFFER,
         ),
         ("tensor", 512, true, vk::BufferUsageFlags::UNIFORM_BUFFER),
     ];

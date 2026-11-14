@@ -62,7 +62,12 @@ impl Gpu {
             family,
             push,
             name: device_name(&props),
-            ubo_align: props.limits.min_uniform_buffer_offset_alignment.max(256),
+            storage_align: props.limits.min_storage_buffer_offset_alignment.max(1),
+            ubo_align: props
+                .limits
+                .min_uniform_buffer_offset_alignment
+                .max(props.limits.min_storage_buffer_offset_alignment)
+                .max(256),
         })
     }
 
@@ -99,7 +104,12 @@ impl Gpu {
             family,
             push,
             name: device_name(&props),
-            ubo_align: props.limits.min_uniform_buffer_offset_alignment.max(256),
+            storage_align: props.limits.min_storage_buffer_offset_alignment.max(1),
+            ubo_align: props
+                .limits
+                .min_uniform_buffer_offset_alignment
+                .max(props.limits.min_storage_buffer_offset_alignment)
+                .max(256),
         })
     }
 }

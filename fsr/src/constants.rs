@@ -23,6 +23,14 @@ struct Mlsr {
     pad: f32,
 }
 
+// The owned GPU temporal shader patches these words without changing private assets.
+const _: () = {
+    assert!(std::mem::offset_of!(Mlsr, jitter) == 24);
+    assert!(std::mem::offset_of!(Mlsr, reset) == 72);
+    assert!(std::mem::offset_of!(Mlsr, previous_pre_exposure) == 88);
+    assert!(std::mem::size_of::<Mlsr>() == 104);
+};
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Spd {
