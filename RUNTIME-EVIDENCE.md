@@ -7,8 +7,8 @@ The full captures remain private under `build/diagnostics/<run-id>`.
 ## What works and what does not
 
 The movie, title menu, save selection and load confirmation have been inspected
-in the running game. The latest short intro run reaches about 35 to 37 guest FPS
-on the title screen, up from earlier observations of 21 to 23 FPS. Save menus
+in the running game. The latest intro run reaches about 40 to 42 guest FPS
+on the title screen, following earlier observations of 35 to 38 and 21 to 23 FPS. Save menus
 previously ran at about 13 to 14 FPS and have not been rechecked with the latest
 counter-read changes. These are bounded game observations, not a complete
 before/after performance characterisation. Neither full-speed 60 FPS nor playable
@@ -24,6 +24,7 @@ Low aggregate CPU and GPU utilisation does not identify the frame-critical wait.
 
 | Run ID | Runtime revision | Result |
 | --- | --- | --- |
+| `20261114T200549.150043Z-load` | `9ef6199c634a68ac64863c972d7923eb43cc1d70` | Correct title rendering at about 40 to 42 FPS. Deliberate budget `SIGINT` at 267 seconds after cold shader preparation and a 60-second first-present window. No game error or OOM. |
 | `20261114T192436.491514Z-load` | `8bb33922df810e8afabb31b13fd9f2bb464cd115` | Correct title rendering at about 35 to 37 FPS after precise counter reads. Queue error absent before deliberate budget `SIGINT` at 48 seconds. |
 | `20261114T192001.148304Z-load` | `2d01d9d` | Counter stalls disappeared and later HUD reached 36 FPS, then process exit 1 from a queue-lookahead error. No signal. |
 | `20261114T183035.208053Z-load` | `426a589fe3de1c48e9ce45b96ebc6e36f2339335` | Matched intro trace verifies removal of a false page-sharing event dependency. No established steady FPS gain. Deliberate budget `SIGINT` at 48 seconds. |
@@ -42,7 +43,36 @@ The three runs between the two older runs and the hardware batch used
 `7e148b43117ca7f343d652b5a37285c1fcf990b76891d4c901802fc998839095`
 and include the runner fix `00096cb`.
 
-### Latest run: precise counter consumption improves intro throughput
+### Latest run: integrated synchronisation stack reaches about 41 FPS
+
+GitHub PRs 71 through 79, the shared recording lane (`c4fc62d`) and earlier
+GPU prefix feeding (`5992add`) are integrated. Origin PR104 and its correction
+confine entry-wide F32 flushing to qualified modules and retain instruction-local
+handling for mixed shaders. The combined release build passed in 49.54 seconds.
+The new compiler identity is
+`09093c8adab010bc87a3a521b5cab42d8bb6413d541292f94c21e142bd054b3b`.
+The native guest library is unchanged.
+
+This changed-compiler run had 70 cold compute requests and 635 ready graphics
+artifacts, with 432 rebuilt and 203 warm. Overall preparation finished at
+193.2 seconds. The first guest image appeared at 202.2 seconds and movie delivery
+began at 206.7 seconds. The actual title image at 262 seconds rendered correctly
+with a 41.5 FPS HUD. Late observations were about 40 to 42 FPS, compared with
+the previous bounded observations of 35 to 38 FPS. Several mechanisms changed
+together, so this run cannot attribute the improvement to one PR.
+
+The runner deliberately interrupted at 267 seconds after its 60-second
+first-present allowance. No game error or OOM was observed. The aggregate slice
+peaked at 5,947,928,576 bytes. Save menus and forest gameplay were not attempted.
+This establishes neither 60 FPS movies nor playable forest gameplay.
+
+The prior prefix-feed capture separately showed 3.9 to 5.1 ms of GPU execution
+overlapping later CPU recording, with recording-to-GPU-finish averaging 2.15 ms
+shorter. Its early eight-frame sample worsened while later HUD observations
+reached 37 to 38 FPS. Preserve that distinction rather than claiming a uniform
+frame-rate improvement from prefix count alone.
+
+### Earlier run: precise counter consumption improves intro throughput
 
 The release build passed in 45.05 seconds. Compiler identity remains
 `1cb52599ac9bb31674cddecdbc6ad6bc550839ce45c35ea3a58767acc6fc1dbd`
