@@ -1,4 +1,4 @@
-"""One run's SSH-owned native CPU preparation and incremental artifact transport."""
+"""Offline SSH-owned CPU preparation, joined and released before any game launch."""
 import json
 import os
 from pathlib import Path
@@ -17,7 +17,6 @@ from server_preparation_transport import (
 )
 from server_preparation_setup import capped_command, prepare
 from server_preparation_broker import Broker, CHUNK_SIZE
-from server_cold import serve
 
 
 class Cancelled(Exception):
@@ -47,7 +46,6 @@ class Session:
         self.progress = dict(version=1, server=server, cpu_limit=cpu_limit, policy="chunks", chunk_size=CHUNK_SIZE)
         self.progress_at = 0
         self.broker = None
-        self.servicing_claims = False
         self.game_root = Path(game_root or self.root.parent / "zelda_pc/build").resolve()
         self.remote_romfs = "/home/igorw/Work/zelda-rust/build/native-preparation-assets/oot-update/romfs"
         self.stop = threading.Event()
@@ -84,13 +82,6 @@ class Session:
     def __exit__(self, *_):
         self.close()
 
-    def environment(self, env):
-        result = dict(env)
-        result["ZELDA_NATIVE_PREP_STREAM"] = str(self.directory)
-        result.pop("ZELDA_NATIVE_PREP_SERVER_SHARE", None)
-        result["ZELDA_NATIVE_PREP_CPU_LIMIT"] = str(self.cpu_limit)
-        return result
-
     def _status(self, phase, **facts):
         self.progress.update(phase=phase, **facts)
         publish_header(self.directory / "progress.tsv", self.progress, self.progress.keys())
@@ -105,13 +96,6 @@ class Session:
             raise Cancelled()
         if self.lease is not None and self.lease.poll() is not None:
             raise RuntimeError(f"remote transport lease exited {self.lease.returncode}; see lease.err")
-        if self.broker is not None and not self.servicing_claims:
-            self.servicing_claims = True
-            try:
-                if self.broker.service_local():
-                    self._status(self.progress["phase"], claimed_jobs=self.broker.claimed_jobs("server"))
-            finally:
-                self.servicing_claims = False
 
     def _spawn(self, command, **kwargs):
         with self.lock:
@@ -236,17 +220,11 @@ class Session:
                 self.stop.wait(0.1)
             request, self.source_root = parse_request(self.directory / "request.tsv", self.expected)
             if request["scope"] == "warm":
-                self._status("warm-cache", meaning="host validated known artifacts; producer bootstrap is asynchronous")
-                self.completed = True
-                prepare(self, request, live_only=True)
+                self._status("complete", meaning="captured warm inventory needs no offline work")
             else:
                 prepare(self, request)
                 self._stream(request)
-                while not self.broker.exhausted["desktop"]:
-                    self._check()
-                    self.stop.wait(0.05)
-                self.completed = True
-            serve(self, request)
+            self.completed = True
         except Cancelled:
             self.stop.set()
             self._status("cancelled")
@@ -259,22 +237,6 @@ class Session:
             self._status("failed")
             atomic_text(self.directory / "failed.txt", str(error) + "\n")
             self._cancel_remote()
-
-    def _credit(self, sequence):
-        while True:
-            self._check()
-            ack = self.directory / "ack"
-            count = 0
-            if ack.exists():
-                fields = ack.read_text().split()
-                if len(fields) != 1 or not fields[0].isdigit():
-                    raise ValueError("malformed consumer acknowledgment")
-                count = int(fields[0])
-                if count < 0 or count > sequence:
-                    raise ValueError("consumer acknowledgment exceeds published jobs")
-            if sequence - count < 32:
-                return
-            self.stop.wait(0.05)
 
     def _header(self, event, request, inventory=None):
         keys = ("version", "compiler", "work", "sources", "recipes", "optimize", "policy", "chunk_size")
@@ -363,7 +325,6 @@ class Session:
                                 "see producer.err for the remote failure") from error
                         self._status("preparing", claimed_jobs=self.broker.claimed_jobs("server"))
                     elif kind == "job" and inventory is not None:
-                        self._credit(sequence)
                         index = event["index"]
                         source = event["source"]
                         outcome = event["outcome"]

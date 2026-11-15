@@ -90,23 +90,10 @@ def resident_vram_kib(snapshot):
     return sum(int(value[1]) for value in values)
 
 
-def server_failure(out, args, error):
-    result = dict(status="server-preparation-failure", outcome=str(error),
-                  intentional_interrupt=False, gameplay_verified=False,
-                  forest_verified=False)
-    (out / "result.json").write_text(json.dumps(result, indent=2))
-    verification(out)
-    publish(out, args.report_to, "exit")
-    print(f"Server preparation failed: {error}; artifacts: {out}", flush=True)
-    return 1
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
-    parser.add_argument("--shader-server", metavar="HOST",
-                        help="share CPU shader preparation in 5000-job chunks over SSH; default: local preparation")
     parser.add_argument("--cpu-limit", type=int, default=75, metavar="PERCENT",
                         help="aggregate workload CPU budget on each machine (1-75 percent; default: 75)")
     parser.add_argument("--host-bda-ledger", action="store_true",
@@ -218,9 +205,7 @@ def main():
         env["ZELDA_HOST_BDA_LEDGER"] = str(out / "host-bda-ledger.txt")
     env["ZELDA_NATIVE_PREP_CPU_LIMIT"] = f"{args.cpu_limit:g}"
     manifest = dict(mode=args.mode, seconds=seconds, build_requested=args.build,
-                    shader_server=args.shader_server,
-                    shader_preparation=(dict(policy="claimed-chunks", chunk_jobs=5000)
-                                        if args.shader_server else dict(policy="local")),
+                    shader_preparation=dict(policy="local", startup="desktop", live_cold="desktop"),
                     cpu_budget=run_resources.settings(args.cpu_limit),
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
@@ -307,20 +292,8 @@ def main():
     scoped += command
     with ExitStack() as cleanup, (out / ("gdb.txt" if args.mode == "load" else "game.out")).open("x") as stdout, \
          (out / ("runner.err" if args.mode == "load" else "game.err")).open("x") as stderr, (out / "input.log").open("x") as inputs:
-        shader_server = None
-        if args.shader_server:
-            from server_preparation import Session
-            try:
-                shader_server = cleanup.enter_context(Session(
-                    ROOT, out, args.shader_server, args.expected_compiler_id,
-                    game_root=args.game_root.resolve(), cpu_limit=args.cpu_limit))
-                env = shader_server.environment(env)
-            except (OSError, RuntimeError, ValueError) as error:
-                return server_failure(out, args, error)
-            manifest["flags"] = {k: v for k, v in env.items() if k.startswith("ZELDA_")}
-            (out / "run.json").write_text(json.dumps(manifest, indent=2))
-            gate.checkpoint("server-preparation-enabled", 0, server=args.shader_server,
-                            meaning="CPU offload requested; artifacts and GPU pipelines not yet ready")
+        gate.checkpoint("shader-placement-local", 0, startup="desktop", live_cold="desktop")
+        print("Shader compilation: desktop startup and live cold misses; server preparation is offline only", flush=True)
         gpu_telemetry = GpuTelemetry(out, args.gpu_telemetry_pci, args.gpu_telemetry_after) if args.gpu_telemetry_pci else None
         gpu_dpm = cleanup.enter_context(GpuDpmComparison(gpu_telemetry)) if args.gpu_dpm_compare else None
         proc = subprocess.Popen(scoped, env=env, stdout=stdout,
@@ -338,18 +311,10 @@ def main():
         preparation_reported = False
         scene_reported = False
         ready_at = None
-        remote_error = None
         reported_events = len(gate.events)
         try:
             while proc.poll() is None:
                 elapsed = time.monotonic() - start
-                if shader_server:
-                    try:
-                        shader_server.poll()
-                    except (OSError, RuntimeError, ValueError) as error:
-                        remote_error = str(error)
-                        gate.checkpoint("server-preparation-failed", elapsed, reason=remote_error)
-                        break
                 pid = pid or game_pid(proc.pid)
                 previous_ready = ready_at
                 gate.observe_log(elapsed)
@@ -475,13 +440,6 @@ def main():
                     os.killpg(proc.pid, signal.SIGKILL)
                     proc.wait()
         (out / "exit.txt").write_text(str(proc.returncode) + "\n")
-    if shader_server and remote_error is None:
-        try:
-            shader_server.poll()
-        except (OSError, RuntimeError, ValueError) as error:
-            remote_error = str(error)
-    if remote_error is not None:
-        return server_failure(out, args, remote_error)
     result, exit_code = finish(out, gate, args.mode, proc.returncode, timed_out,
                                interrupted, budget_stopped)
     publish(out, args.report_to, "exit")

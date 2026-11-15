@@ -1,0 +1,84 @@
+usage: run-game.py [-h] [--build] [--cpu-limit PERCENT] [--host-bda-ledger]
+                   [--expected-compiler-id EXPECTED_COMPILER_ID]
+                   [--native-fault-source SHA256]
+                   [--gpu-telemetry-pci GPU_TELEMETRY_PCI]
+                   [--gpu-telemetry-after GPU_TELEMETRY_AFTER]
+                   [--gpu-dpm-compare] [--native-code NATIVE_CODE]
+                   [--frame-causal-on-input [SECONDS]]
+                   [--frame-trigger-on-video | --frame-trigger-manual |
+                   --capture-glyph] [--report-to SCOPE=TERMINAL]
+                   [--checkpoint-to SCOPE=TERMINAL] [--memory-gib MEMORY_GIB]
+                   [--watch-address WATCH_ADDRESS] [--seconds SECONDS]
+                   [--preparation-seconds PREPARATION_SECONDS]
+                   [--input-delay INPUT_DELAY] [--input-pulses INPUT_PULSES]
+                   [--interrupt-at INTERRUPT_AT] [--game-root GAME_ROOT]
+                   {performance,load}
+
+Run a real game session with bounded first-present evidence and optional GDB.
+
+positional arguments:
+  {performance,load}
+
+options:
+  -h, --help            show this help message and exit
+  --build
+  --cpu-limit PERCENT   aggregate workload CPU budget on each machine (1-75
+                        percent; default: 75)
+  --host-bda-ledger     retain a bounded host buffer-address ledger for GPU
+                        fault diagnosis
+  --expected-compiler-id EXPECTED_COMPILER_ID
+                        require this exact native compiler identity in the
+                        release executable before launch
+  --native-fault-source SHA256
+                        retain fault scalars and pointer admission evidence
+                        for one exact native source; diagnostic, not timing
+                        acceptance
+  --gpu-telemetry-pci GPU_TELEMETRY_PCI
+                        read-only AMD telemetry for this PCI device over the
+                        first guest-present 60-second window
+  --gpu-telemetry-after GPU_TELEMETRY_AFTER
+                        delay the 60-second telemetry window after first guest
+                        present
+  --gpu-dpm-compare     explicitly activate one auto/profile_peak stock DPM
+                        comparison; requires AMD telemetry, restores original
+                        auto on exit
+  --native-code NATIVE_CODE
+                        compiled guest library passed to host; default:
+                        baseline oot-update.so
+  --frame-causal-on-input [SECONDS]
+                        load mode: capture eight causal frames after first A
+                        input plus this delay (default 1s); bounded to 2s
+  --frame-trigger-on-video
+                        retain frame capture settings and trigger after
+                        nonblank movie delivery
+  --frame-trigger-manual
+                        retain frame capture settings without automatically
+                        creating the trigger
+  --capture-glyph       prepare one manually triggered glyph operation capture
+                        with its actual first matching target
+  --report-to SCOPE=TERMINAL
+                        deliver one area-specific hc report after run exit (or
+                        build failure); repeat per owner
+  --checkpoint-to SCOPE=TERMINAL
+                        stage and 60-second reports to the integrating agent,
+                        not the workers
+  --memory-gib MEMORY_GIB
+                        optional tighter game RAM limit in GiB; aggregate run
+                        capped at 75 percent of physical RAM
+  --watch-address WATCH_ADDRESS
+                        load mode: log hardware write-watchpoint hits at this
+                        guest address
+  --seconds SECONDS     runtime budget from first guest present (default:
+                        performance 60, load 180)
+  --preparation-seconds PREPARATION_SECONDS
+                        separate startup preparation ceiling (default 3600)
+  --input-delay INPUT_DELAY
+                        load mode: seconds after pipeline readiness before
+                        pressing A (default 30)
+  --input-pulses INPUT_PULSES
+                        stop automatic A input after this many presses; leave
+                        the scene for inspection
+  --interrupt-at INTERRUPT_AT
+                        load mode: interrupt the real game at this second for
+                        all-thread GDB stacks
+  --game-root GAME_ROOT

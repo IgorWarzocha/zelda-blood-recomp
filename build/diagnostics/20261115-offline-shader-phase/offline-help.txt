@@ -1,0 +1,25 @@
+usage: prepare-shaders-offline.py [-h] --request-tsv REQUEST_TSV
+                                  [--source-files SOURCE_FILES]
+                                  --expected-compiler-id EXPECTED_COMPILER_ID
+                                  --out OUT [--server SERVER]
+                                  [--game-root GAME_ROOT]
+                                  [--cpu-limit CPU_LIMIT]
+
+Precompile CPU shader artifacts on the server, then release it before playing.
+Use an actual captured request TSV and its source-files.tsv for known scope.
+The compiler identity, optimiser policy and all five execution-device facts
+must match the intended game. No game, Vulkan device or live service is
+started. The next local game startup validates and consumes the ordinary
+artifact store.
+
+options:
+  -h, --help            show this help message and exit
+  --request-tsv REQUEST_TSV
+  --source-files SOURCE_FILES
+                        exact known-request manifest, default beside request
+                        TSV
+  --expected-compiler-id EXPECTED_COMPILER_ID
+  --out OUT             fresh offline evidence directory
+  --server SERVER       offline CPU producer SSH alias
+  --game-root GAME_ROOT
+  --cpu-limit CPU_LIMIT

@@ -1,0 +1,6 @@
+tools/run-game.py: AST valid, 451 lines
+tools/server_preparation.py: AST valid, 432 lines
+tools/server_preparation_setup.py: AST valid, 70 lines
+tools/server_cold.py: AST valid, 142 lines
+tools/prepare-shaders-offline.py: AST valid, 67 lines
+No build, game, remote preparation or benchmark run.

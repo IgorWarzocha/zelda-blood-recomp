@@ -1,4 +1,4 @@
-"""Live exact requests reuse the run's lease, frozen producer and artifact pipe."""
+"""Captured CPU-only benchmark transport, never attached to a running game."""
 
 from server_preparation_setup import mirror
 from server_preparation_transport import HEX, atomic_text, relative_path, safe_destination

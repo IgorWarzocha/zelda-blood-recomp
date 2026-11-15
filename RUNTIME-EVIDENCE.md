@@ -634,9 +634,15 @@ memory peaks were 4,509,913,088 and 3,910,615,040 bytes. These include kernel
 accounted cache and are not process RSS or proof of reduced compiler memory.
 
 The single pair used 14.581 seconds including artifact validation, then exited
-successfully. Ten is now the normal exact-worker ceiling, still clipped to the
-CPU quota's whole-core count and subject to unchanged whole-job memory admission.
-This establishes batch throughput, not a recommendation for desktop Vulkan
+successfully. This is offline server CPU evidence only. The server-connected
+game route has since been removed: `run-game.py` runs startup and every live
+cold compile on the desktop, strips remote transport variables and no longer
+accepts `--shader-server`. Explicit server precompilation uses
+`prepare-shaders-offline.py`, which must exit and release its lease before the
+separate game launch. That phase split has static validation only so far.
+The ten-worker exact transport remains a CPU-only captured benchmark mechanism,
+clipped to the quota and subject to whole-job memory admission.
+These timings are not a recommendation for desktop Vulkan
 workers, improved required-job latency, loading duration or gameplay FPS.
 Raw worker logs, quota records, resource samples and results accompany the capture.
 
