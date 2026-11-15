@@ -192,11 +192,24 @@ record!(ImageBinding {
     instructions,
     texel_swizzle
 });
-record!(SamplerBinding {
-    binding,
-    count,
-    address_modes
-});
+impl Codec for SamplerBinding {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.binding.put(out);
+        self.count.put(out);
+        self.address_modes.put(out);
+    }
+    fn get(input: &mut &[u8]) -> ReadResult<Self> {
+        let sampler = Self {
+            binding: Codec::get(input)?,
+            count: Codec::get(input)?,
+            address_modes: Codec::get(input)?,
+        };
+        if !sampler.valid_policy() {
+            return Err("native sampler policy layout");
+        }
+        Ok(sampler)
+    }
+}
 record!(ImageUse {
     instruction,
     opcode,
