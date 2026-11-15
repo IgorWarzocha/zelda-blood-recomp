@@ -19,10 +19,12 @@ mod optimizer;
 mod persistence;
 mod preparation;
 mod prepared;
+mod scene;
 
 pub use cache::Compiler;
 pub use eligibility::{ArchiveEligibility, ArchiveProgress};
 pub use preparation::*;
+pub use scene::ScenePostprocessStage;
 
 #[derive(Clone, Debug)]
 pub struct Source {
@@ -32,6 +34,7 @@ pub struct Source {
     task_identity: Option<u64>,
     identity: OnceLock<[u8; 32]>,
     original_identity: OnceLock<Result<u64, Error>>,
+    scene_stage: OnceLock<Result<Option<ScenePostprocessStage>, Error>>,
     decoded: OnceLock<Result<ampere_spirv::DecodedSource, Error>>,
     info: OnceLock<Result<ProgramInfo, Error>>,
 }
@@ -62,6 +65,7 @@ impl Source {
             task_identity,
             identity: OnceLock::new(),
             original_identity: OnceLock::new(),
+            scene_stage: OnceLock::new(),
             decoded: OnceLock::new(),
             info: OnceLock::new(),
         }
