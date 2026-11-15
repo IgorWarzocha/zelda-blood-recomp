@@ -103,12 +103,6 @@ impl<'a> Words<'a> {
         if pool.serial != proof.pool.serial || pool.generation != proof.pool.generation {
             return Ok(None);
         }
-        if self
-            .executor
-            .queued_candidate_available(self.runtime, range)?
-        {
-            return Ok(Some(range));
-        }
         // Reconcile a retained alternative even when its selecting pointer is
         // GPU-opaque. Discovering only newly resolved pointers misses captured
         // leaves whose CPU slices were invalidated after queue capture.
@@ -128,6 +122,12 @@ impl<'a> Words<'a> {
                     .then_some(Range { address, size })
             })
             .unwrap_or(range);
+        if self
+            .executor
+            .queued_candidate_available(self.runtime, selected)?
+        {
+            return Ok(Some(selected));
+        }
         // Only the packet's original CPU history and ordered GPU generations
         // may fill this window. No unchanged-current-RAM capture or new stamp.
         self.executor

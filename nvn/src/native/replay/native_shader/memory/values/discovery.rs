@@ -18,30 +18,6 @@ impl Words<'_> {
                     .is_some_and(|offset| offset < range.size)
             })
             .min_by_key(|range| range.size);
-        if let Some(pool) = self.runtime.queued_native_pool_range(pointer)? {
-            let object = declared.unwrap_or(pool);
-            if object
-                .address
-                .checked_sub(pool.address)
-                .and_then(|offset| offset.checked_add(object.size))
-                .is_some_and(|end| end <= pool.size)
-                && self
-                    .generation_attempts
-                    .insert((object.address, object.size))
-            {
-                // GPU-selected indices can have no compiler scalar bound.
-                // Retain the complete real object generation; this does not
-                // make uncovered bytes or current arena contents admissible.
-                match self
-                    .executor
-                    .materialize_queued_cpu_generation(self.runtime, object)
-                {
-                    Ok(_) => {}
-                    Err(error) if unavailable_memory(&error) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-        }
         if let Some(displacement) = &origin.extent.displacement
             && origin.extent.bytes != 0
             && let Some(offsets) = self.displacement_bounds(displacement)?
@@ -60,6 +36,30 @@ impl Words<'_> {
                 },
                 true,
             );
+        }
+        if let Some(pool) = self.runtime.queued_native_pool_range(pointer)? {
+            let object = declared.unwrap_or(pool);
+            if object
+                .address
+                .checked_sub(pool.address)
+                .and_then(|offset| offset.checked_add(object.size))
+                .is_some_and(|end| end <= pool.size)
+                && self
+                    .generation_attempts
+                    .insert((object.address, object.size))
+            {
+                // Only an unknown access window needs the complete real
+                // object generation. A proven tiny leaf above must not first
+                // restore its entire containing pool on every queued packet.
+                match self
+                    .executor
+                    .materialize_queued_cpu_generation(self.runtime, object)
+                {
+                    Ok(_) => {}
+                    Err(error) if unavailable_memory(&error) => {}
+                    Err(error) => return Err(error),
+                }
+            }
         }
         let range = if let Some(range) = declared {
             range
