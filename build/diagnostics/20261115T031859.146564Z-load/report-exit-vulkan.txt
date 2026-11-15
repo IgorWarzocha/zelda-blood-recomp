@@ -1,0 +1,21 @@
+vulkan / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T031859.146564Z-load
+Revision: d4f8d56f760b2b84c0271e9a6ae868de07a5ad7f
+Run: crash
+Stage: {"stage": "menu-gameplay-input-started", "elapsed": 157.43042110500392, "meaning": "A input only; menu and gameplay not verified"}
+Stage: {"stage": "interactive-input-observed", "elapsed": 157.43042110500392, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 164.17758852300176, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 164.17758852300176, "image": "window-164.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 176.2466562799964, "image": "window-176.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 202.1001898800023, "image": "window-202.png", "pipeline_ids": ["graphics:155601"], "artifact_jobs": {}, "remote_jobs": {}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Latest capture: window-224.json, elapsed=224.4s
+No gameplay/visual acceptance inferred from counters or process exit.
+Sampled RSS peak=11.56GiB; latest process={'Threads': '20'}
+Image for inspection: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T031859.146564Z-load/window-224.png
+game.err:27: vk: KHR device fault monitoring enabled masked_reports=true device_lost_on_masked=false; watchdog coverage additionally requires native reset observation
+game.err:22381: vk.pipeline_cache artifact_retired jobs=256 seeded_bytes=31684 saved_bytes=None rss_before=Some(9072132096) rss_after=Some(9072132096); driver cache destroyed, executable lifetime independent
+game.err:23367: vk buffer pool: requests=180224 reused=176504 misses=3720 idle_bytes=534369024 idle_buffers=1947 budget_bytes=536870912
+game.err:23411: vk.native_compile returned id=375 kind=graphics pipelines=1 thread=vk-stream-0 elapsed_ms=0 success=Some(false); native object creation only, not execution or presentation
+game.err:23412: vk: native-compute streaming compiler worker=0 job=77 id=169170 typed=true spirv_words=67945 start_ms=128616 elapsed_ms=0 success=false compile_required=true
+game.err:23413: nvn: optional native state variant DECLINED id=169170 pending=0 reason=PipelineCompileRequired; exact generic retained, no retry this session
+game.err:23424: nvn.resource_traffic interval_ms=5008 completed_readbacks=440 readback_bytes=156192560 completed_source_uploads=130 upload_bytes=1481728 completed_resident_edges=147 resident_bytes=197619632 proven_completed_roundtrips=0 roundtrip_bytes=0 total_readbacks=1006 total_readback_bytes=1169578416 total_uploads=22696 total_upload_bytes=830065386 total_resident_edges=1216 total_resident_bytes=5300245386 total_proven_roundtrips=2 total_roundtrip_bytes=1966080 untracked_records=0; readbacks=checked_canonical_buffer_and_image_tickets uploads=logical_texture_source_feeds_and_shadow_inputs GPU_chunk_feeds_are_not_CPU_staging resident=selected_image_to_buf [truncated; see raw log]
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T031859.146564Z-load (report is selective, not a complete diagnosis)

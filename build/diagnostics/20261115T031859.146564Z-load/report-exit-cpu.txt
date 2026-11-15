@@ -1,0 +1,16 @@
+cpu / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T031859.146564Z-load
+Revision: d4f8d56f760b2b84c0271e9a6ae868de07a5ad7f
+Run: crash
+Stage: {"stage": "menu-gameplay-input-started", "elapsed": 157.43042110500392, "meaning": "A input only; menu and gameplay not verified"}
+Stage: {"stage": "interactive-input-observed", "elapsed": 157.43042110500392, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 164.17758852300176, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 164.17758852300176, "image": "window-164.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 176.2466562799964, "image": "window-176.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 202.1001898800023, "image": "window-202.png", "pipeline_ids": ["graphics:155601"], "artifact_jobs": {}, "remote_jobs": {}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Latest capture: window-224.json, elapsed=224.4s
+No gameplay/visual acceptance inferred from counters or process exit.
+game.err:15073: CPU cost capture elapsed_ms=60000 final=true native_threads=70 thread_cpu_s=90.710; sampled native-thread coverage only, excludes replay/completion workers
+game.err:15074: kind=host samples=97203 cpu_mean_us=7.294 wall_s=1.169 condvar_s=0.151; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+game.err:15075: kind=svc samples=52705 cpu_mean_us=7.841 wall_s=40.671 condvar_s=39.847; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+game.err:15076: kind=checkpoint samples=12913 cpu_mean_us=2.050 wall_s=0.162 condvar_s=0.125; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T031859.146564Z-load (report is selective, not a complete diagnosis)

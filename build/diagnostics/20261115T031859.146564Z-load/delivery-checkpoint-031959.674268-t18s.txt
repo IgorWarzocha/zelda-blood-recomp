@@ -1,0 +1,28 @@
+Verification: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T031859.146564Z-load
+Revision: d4f8d56f760b2b84c0271e9a6ae868de07a5ad7f
+Build: not-run; process: unknown
+Release compiler identity: True
+Guest present: not observed; nonblank window: not observed
+Gameplay / forest / 60 FPS acceptance: UNVERIFIED
+DPM restoration: not-run
+
+vulkan / checkpoint: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T031859.146564Z-load
+Revision: d4f8d56f760b2b84c0271e9a6ae868de07a5ad7f
+Stage: {"stage": "runner-started", "elapsed": 0}
+Stage: {"stage": "server-preparation-enabled", "elapsed": 0, "server": "server", "meaning": "CPU offload requested; artifacts and GPU pipelines not yet ready"}
+Stage: {"stage": "shader-preparation-started", "elapsed": 2.4612539219961036, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+Stage: {"stage": "preparation-progress-check", "elapsed": 60.179633255000226, "meaning": "inspect preparation progress and resources; no guest frame yet"}
+Latest capture: window-60.json, elapsed=60.2s
+No gameplay/visual acceptance inferred from counters or process exit.
+Sampled RSS peak=1.30GiB; latest process={'VmRSS': '1357924 kB', 'VmHWM': '1357924 kB', 'VmSwap': '0 kB', 'Threads': '39'}
+DRM 0000:2d:00.0:	849: resident VRAM=12 KiB; GTT=2 MiB (allocation, not utilisation)
+DRM 0000:2d:00.0:	848: resident VRAM=73968 KiB; GTT=67592 KiB (allocation, not utilisation)
+Image for inspection: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T031859.146564Z-load/window-60.png
+game.err:27: vk: KHR device fault monitoring enabled masked_reports=true device_lost_on_masked=false; watchdog coverage additionally requires native reset observation
+game.err:279: vk.pipeline_cache artifact_retired jobs=64 seeded_bytes=4748 saved_bytes=None rss_before=Some(235941888) rss_after=Some(236204032); driver cache destroyed, executable lifetime independent
+game.err:36: vk buffer pool: requests=1 reused=0 misses=1 idle_bytes=0 idle_buffers=0 budget_bytes=536870912
+game.err:335: vk: native-compute streaming compiler worker=0 job=89 id=90 typed=true spirv_words=218746 start_ms=3162 elapsed_ms=445 success=true compile_required=false
+game.err:337: vk: native-compute streaming compiler worker=11 job=90 id=91 typed=true spirv_words=218354 start_ms=3218 elapsed_ms=609 success=true compile_required=false
+game.err:339: hud.live: unix_ms=1794712797735 Guest presents: Not observed | Movie delivery: Not observed
+game.err:340: hud.live: unix_ms=1794712798741 Guest presents: Not observed | Movie delivery: Not observed
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T031859.146564Z-load (report is selective, not a complete diagnosis)

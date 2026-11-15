@@ -23,12 +23,24 @@ A private full-resolution companion runs composite, tile processing and neural
 processing before the original UI. Depth-attachment qualification and neural
 coordinate-bias errors found in the game have been corrected.
 
-The latest `030102` run rendered the title correctly at about 44 FPS, then
-remained black during forest loading. The visual watchdog interrupted it after
-240 seconds without a usable scene image. Required cold shader jobs were still
-completing. This was an intentional interruption, not a crash or evidence that
-shader work alone explains the black output. Reconstruction records do not
-establish correct pixels, playable forest gameplay or working FSR visual quality.
+The latest `031859` run rendered the title correctly at about 44 FPS, then aborted
+during forest loading. An executed compute-shader read hit the nested-resource
+guard at the same unresolved target as the earlier fragment failure, through a
+different shader and queue. This was a real `SIGABRT`, not a visual-watchdog stop.
+No playable forest frame or correct FSR image has been established.
+
+The preceding `030102` attempt remained black and was deliberately interrupted
+after 240 seconds without a usable scene image while cold shader work continued.
+Those interruptions did not prove that compilation alone explained the black
+output. Reconstruction records do not establish visual correctness or gameplay.
+
+GitHub PRs 95 to 98 are integrated with the video and warning cleanup. The combined
+release build passed in 43.79 seconds with zero Rust warnings. During the first
+run with the new descriptor capacities, preparation completed in 82.23 seconds.
+The existing server lease ran up to eight independent exact jobs, with successful
+overlapping completions. The stack also coalesces emitter-equivalent variants and
+checks required driver readiness before live resource staging. The run's later
+resource fault prevents a successful loading-time or forest-FPS result.
 
 The `021448` attempt aborted on a recurring nested resource read. Queue capture
 now retains validated completed GPU payloads as well as pending writers, under

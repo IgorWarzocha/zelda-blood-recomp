@@ -1,0 +1,27 @@
+nvn / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T031859.146564Z-load
+Revision: d4f8d56f760b2b84c0271e9a6ae868de07a5ad7f
+Run: crash
+Stage: {"stage": "menu-gameplay-input-started", "elapsed": 157.43042110500392, "meaning": "A input only; menu and gameplay not verified"}
+Stage: {"stage": "interactive-input-observed", "elapsed": 157.43042110500392, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 164.17758852300176, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 164.17758852300176, "image": "window-164.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 176.2466562799964, "image": "window-176.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 202.1001898800023, "image": "window-202.png", "pipeline_ids": ["graphics:155601"], "artifact_jobs": {}, "remote_jobs": {}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Latest capture: window-224.json, elapsed=224.4s
+No gameplay/visual acceptance inferred from counters or process exit.
+Sampled RSS peak=11.56GiB; latest process={'Threads': '20'}
+game.err:22313: source=b13a394e190d12c28d2169938347ed08f3b24ecb47a7752ac7288c5c2df250a7 compiler_unresolved=0x3 candidates=258 checked=0 covered=0 missing_inputs=29 pointer_changed=0 unbounded_offset=0 outside_allocation=0; sampled operation/candidates, not executed stores
+game.err:22314: source=06202b99a06040b60ec424a4aff44dd20fbe496270344c0b36688e5d7833cdb1 compiler_unresolved=0x3 candidates=262 checked=0 covered=0 missing_inputs=28 pointer_changed=0 unbounded_offset=0 outside_allocation=0; sampled operation/candidates, not executed stores
+game.err:22315: source=42ea05a444ac520183709619102b0e797104530b04b9f46071f5140d75a1b329 compiler_unresolved=0x3 candidates=163 checked=0 covered=0 missing_inputs=14 pointer_changed=0 unbounded_offset=0 outside_allocation=0; sampled operation/candidates, not executed stores
+game.err:22321: source=9a6f3753f6ad7d51383b831ffb583305d0eab441aa8e4033e63972db75adeaf6 global_access=0x3 unresolved_access=0x3 bound_ranges=4 bound_bytes=33182240 written_ranges=4 written_bytes=33182240; declared binding sums may overlap, not bytes transferred
+game.err:22322: source=e54d3ae4c4a2d68de65b280f3306150f27e303fc6aab3176c59da2aae33e7ebe global_access=0x3 unresolved_access=0x3 bound_ranges=4 bound_bytes=33182240 written_ranges=4 written_bytes=33182240; declared binding sums may overlap, not bytes transferred
+game.err:22316: source=2be2c87542c348c06d252d2f3de3456309ba9dd67d673d80c88067432aabb79d global_access=0x3 unresolved_access=0x3 bound_ranges=8 bound_bytes=153600 written_ranges=48 written_bytes=26154120; declared binding sums may overlap, not bytes transferred
+game.err:14092: completion-prefix windows=11 interval_ms=5..54999 calls=38956 wall_s=29.674 phases=hardware-proof:29.085s,counter-events:0.343s,GPU-fault-verdicts:0.132s; nested/concurrent/wait-inclusive, not additive CPU busy time
+game.err:14096: replay-job windows=11 interval_ms=5..54994 calls=34416 wall_s=19.974 phases=resume-submission:19.977s; nested/concurrent/wait-inclusive, not additive CPU busy time
+game.err:14107: native-stage windows=11 interval_ms=24..54994 calls=77581 wall_s=6.618 phases=global-span-admission:4.141s,image-resources:1.128s,constant-banks:0.903s; nested/concurrent/wait-inclusive, not additive CPU busy time
+game.err:14110: native-draw windows=11 interval_ms=24..54994 calls=25002 wall_s=5.378 phases=prepare-stages:3.355s,sources-targets:1.006s,draw-record:0.591s; nested/concurrent/wait-inclusive, not additive CPU busy time
+game.err:14095: nvn.replay_progress sample=12 elapsed_ms=55003 wall_ns=1794712887680239197 active_queue=0x13d695020 submit=16018 next_cursor=0 commands=4 next_op=Some("BIND_STATE") pending=[queue,submit,cursor,commands,blocked_epoch,wait]:[] pending_omitted=0 recorded=None submitted=Some(Submitted { owner: 1, value: 74b6 }) observed_physical_complete=29877 observed_canonical=[completed_epoch,active_epoch,faulted]:Some((39102, Some(ReplayEpoch(39103)), false)) last_wait=[(queue,submit,cursor),wait,current,ready,elapsed_ms]:Some((Some((5325365280, 16016, 2)), WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 2287 }, 2287, true, 54983)) last_released_signal=[signal,canonical_epoch,source_ticket,e
+game.err:23312: nvn: persistent exact image owner reuse=128 replaced_allocations=0; canonical owner and physical lifetime retained
+game.err:23104: nvn: native texture residency budget adjusted previous=15126838016 current=15054551040 logical_bytes=880884224 physical_bytes=1016276992; actual device heap headroom, CPU shadow budget independent
+game.err:23186: nvn: native texture residency budget adjusted previous=15054551040 current=14981326848 logical_bytes=883096064 physical_bytes=1032337408; actual device heap headroom, CPU shadow budget independent
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T031859.146564Z-load (report is selective, not a complete diagnosis)

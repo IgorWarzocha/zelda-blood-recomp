@@ -1,0 +1,15 @@
+{"stage": "runner-started", "elapsed": 0}
+{"stage": "server-preparation-enabled", "elapsed": 0, "server": "server", "meaning": "CPU offload requested; artifacts and GPU pipelines not yet ready"}
+{"stage": "shader-preparation-started", "elapsed": 2.4612539219961036, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+{"stage": "preparation-progress-check", "elapsed": 60.179633255000226, "meaning": "inspect preparation progress and resources; no guest frame yet"}
+{"stage": "shader-preparation-complete", "elapsed": 82.2321367389959, "source": "game.err", "marker": "pipeline preparation finished"}
+{"stage": "first-guest-present", "elapsed": 93.2720708889974, "source": "game.err", "marker": "first guest image successfully presented"}
+{"stage": "video-delivery-started", "elapsed": 98.64210270799231, "source": "game.err", "marker": "guest-delivered movie progress"}
+{"stage": "nonblank-video-source-delivered", "elapsed": 103.0639426389971, "source": "game.err", "marker": "video: nonblank picture delivered"}
+{"stage": "video-nonblank-observed", "elapsed": 104.27981867900235, "image": "window-104.png", "meaning": "pixel content only; scene correctness unverified"}
+{"stage": "menu-gameplay-input-started", "elapsed": 157.43042110500392, "meaning": "A input only; menu and gameplay not verified"}
+{"stage": "interactive-input-observed", "elapsed": 157.43042110500392, "meaning": "requested input only; guest receipt and scene unverified"}
+{"stage": "automatic-input-complete", "elapsed": 164.17758852300176, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+{"stage": "unverified-loading-indicator", "elapsed": 164.17758852300176, "image": "window-164.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+{"stage": "unverified-interactive-transition", "elapsed": 176.2466562799964, "image": "window-176.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+{"stage": "unverified-required-shader-preparation", "elapsed": 202.1001898800023, "image": "window-202.png", "pipeline_ids": ["graphics:155601"], "artifact_jobs": {}, "remote_jobs": {}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}

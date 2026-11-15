@@ -1,0 +1,299 @@
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+prepare-shaders: discovery_ms=0 execution_target=CpuPreparationTarget { dynamic_texture_offsets: true, cooperative_matrix: true, preserved_float16: true, denorm_flush_32: true, compute_subgroup_size: 32 } compiler=e4b206bb83185576ec576bb7c4c8a4adb32b159ab538d19ba2fc8c7c672e99c1; CPU-only producer
+nvn: known native compute recipes=97 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: server CPU claimed chunk=0 jobs=0..97 chunk_size=5000 global_jobs=97
+nvn: original Ampere source compilation workers=10 sources=0 typed_recipes=97 global_jobs=97 assigned=97 compiler=independent driver=streamed
+nvn: known native compute begin worker=0 recipe=0 source=[61, 4e, a3, bf, e8, 87, 31, ea, c9, 58, 20, 0b, 98, 63, 5a, 36, 14, f3, dc, 80, d8, d2, f8, 37, 72, e5, e7, 1f, 0e, b3, 60, 4f]
+nvn: known native compute begin worker=5 recipe=1 source=[d2, 19, a2, af, d4, 8b, 6d, 18, 73, cf, fc, 5a, 30, fa, 9b, f6, a9, 1c, 7e, f1, 36, 4a, 1f, 9a, d7, 8d, 78, 0c, 57, e1, 56, 6a]
+nvn: known native compute begin worker=6 recipe=3 source=[42, ea, 05, a4, 44, ac, 52, 01, 83, 70, 96, 19, 10, 2b, 0e, 79, 71, 04, 53, 0b, 04, b9, f4, 60, 71, f5, 14, 0d, 75, a1, b3, 29]
+nvn: known native compute begin worker=2 recipe=2 source=[fa, 25, b6, da, e3, c9, 30, 70, c0, c3, 83, df, fc, dd, e8, b0, a6, 1f, 1b, 18, 26, b0, c3, da, 94, b7, 81, e2, 67, 2c, cf, 19]
+nvn: known native compute begin worker=7 recipe=4 source=[2b, e2, c8, 75, 42, c3, 48, c0, 6d, 25, 2d, 2f, 3d, e3, 45, 63, 09, ba, 9d, d6, 7d, 67, 3d, 80, c8, 80, 67, 43, 2a, ab, b7, 9d]
+nvn: known native compute begin worker=9 recipe=5 source=[f7, f0, fe, 0c, 6b, db, b0, f6, 8a, 79, e1, 4e, ec, 16, 1c, 4e, c8, 00, 15, d4, 1f, 2d, 90, e3, 3b, e9, 9b, a6, 7b, e5, d7, 22]
+nvn: known native compute begin worker=3 recipe=6 source=[f6, ef, 4e, 90, d7, 0b, 19, a1, 7f, fe, 15, 0f, 81, b3, 13, bd, 22, 9a, 15, d8, f2, f7, 10, 28, 0c, 3d, 28, b3, fc, ca, bf, c5]
+nvn: known native compute begin worker=1 recipe=7 source=[97, f1, ed, a9, c0, ac, 9f, 64, 74, e6, cd, b8, 68, 98, c8, e3, 28, 5c, 3a, 16, f8, 2c, d8, 13, b1, 91, f0, 1f, e1, 84, 7c, a3]
+nvn: known native compute begin worker=4 recipe=8 source=[1d, e7, 16, 86, 54, 5d, 33, 2f, 35, f3, 15, ca, 1e, 11, 8b, 90, 67, 08, 9e, a1, 39, 40, 7e, 04, 51, e8, 51, 3b, da, 55, 6e, f6]
+nvn: known native compute begin worker=8 recipe=9 source=[2b, e4, af, 8e, 9b, 26, eb, d7, 0e, 88, a2, 6e, 78, a6, c8, b5, 06, 08, b8, 02, 96, 5b, 13, 7d, dc, 37, 63, 2a, 19, cf, c3, 65]
+nvn: known native compute end worker=0 recipe=0 source=[61, 4e, a3, bf, e8, 87, 31, ea, c9, 58, 20, 0b, 98, 63, 5a, 36, 14, f3, dc, 80, d8, d2, f8, 37, 72, e5, e7, 1f, 0e, b3, 60, 4f] success=true elapsed_ms=0
+nvn: known native compute begin worker=0 recipe=10 source=[e5, 4d, 3a, e4, c4, a2, d6, 8d, e6, 5b, 28, 0f, 33, 06, 15, 0f, 27, e3, 03, fc, 6a, ab, 31, 76, c5, 9d, a2, aa, e3, 3e, 7e, be]
+nvn: known native compute end worker=9 recipe=5 source=[f7, f0, fe, 0c, 6b, db, b0, f6, 8a, 79, e1, 4e, ec, 16, 1c, 4e, c8, 00, 15, d4, 1f, 2d, 90, e3, 3b, e9, 9b, a6, 7b, e5, d7, 22] success=true elapsed_ms=1
+nvn: known native compute begin worker=9 recipe=11 source=[a2, e4, e7, 48, 0d, bd, 37, e5, 80, 74, 51, c1, 14, d0, 42, bc, 13, 03, 7d, 20, 2a, 72, b2, 50, bc, ed, c8, fe, 63, 52, 0e, 5c]
+nvn: known native compute end worker=8 recipe=9 source=[2b, e4, af, 8e, 9b, 26, eb, d7, 0e, 88, a2, 6e, 78, a6, c8, b5, 06, 08, b8, 02, 96, 5b, 13, 7d, dc, 37, 63, 2a, 19, cf, c3, 65] success=true elapsed_ms=0
+nvn: known native compute begin worker=8 recipe=12 source=[60, 1d, f7, 48, 8c, ab, 96, 08, 4a, 19, 56, 4f, a4, 9a, bd, ad, c1, 8a, 95, f1, 02, a9, 11, 9a, 3e, 6b, ff, 29, 75, 2f, a4, 5f]
+nvn: known native compute end worker=8 recipe=12 source=[60, 1d, f7, 48, 8c, ab, 96, 08, 4a, 19, 56, 4f, a4, 9a, bd, ad, c1, 8a, 95, f1, 02, a9, 11, 9a, 3e, 6b, ff, 29, 75, 2f, a4, 5f] success=true elapsed_ms=0
+nvn: known native compute begin worker=8 recipe=13 source=[a5, 6f, 99, 97, ae, d5, 97, 1d, 20, 7b, 80, 58, 4d, e7, 4c, 73, 77, 7a, 9a, f1, dc, 7c, c7, 74, d4, 30, 76, 29, 73, 71, b6, c8]
+nvn: known native compute end worker=5 recipe=1 source=[d2, 19, a2, af, d4, 8b, 6d, 18, 73, cf, fc, 5a, 30, fa, 9b, f6, a9, 1c, 7e, f1, 36, 4a, 1f, 9a, d7, 8d, 78, 0c, 57, e1, 56, 6a] success=true elapsed_ms=2
+nvn: known native compute begin worker=5 recipe=14 source=[52, 4b, 8f, c7, 20, db, 4a, 78, 5d, ee, c3, f6, d2, f8, b2, f8, 2c, 93, 4b, c1, 0b, c4, 3b, 5d, ac, fa, e5, 91, c6, 5e, ce, f9]
+nvn: known native compute end worker=8 recipe=13 source=[a5, 6f, 99, 97, ae, d5, 97, 1d, 20, 7b, 80, 58, 4d, e7, 4c, 73, 77, 7a, 9a, f1, dc, 7c, c7, 74, d4, 30, 76, 29, 73, 71, b6, c8] success=true elapsed_ms=15
+nvn: known native compute begin worker=8 recipe=15 source=[6b, ba, ee, 00, 19, c2, 1f, 0c, 28, ed, 06, 9e, e1, 1b, c7, ae, d2, 89, 39, 80, a5, 86, 73, 74, 69, e4, a1, 1b, 6c, ce, d0, 6f]
+nvn: known native compute end worker=4 recipe=8 source=[1d, e7, 16, 86, 54, 5d, 33, 2f, 35, f3, 15, ca, 1e, 11, 8b, 90, 67, 08, 9e, a1, 39, 40, 7e, 04, 51, e8, 51, 3b, da, 55, 6e, f6] success=true elapsed_ms=16
+nvn: known native compute begin worker=4 recipe=16 source=[e0, 5b, fe, 9b, db, 08, 94, 1a, ab, 7c, 34, 6f, 02, ad, c8, b2, c5, 6a, c3, 3d, 3b, 94, 2a, 35, 92, f2, 04, c5, d9, c0, 37, 0a]
+nvn: known native compute end worker=3 recipe=6 source=[f6, ef, 4e, 90, d7, 0b, 19, a1, 7f, fe, 15, 0f, 81, b3, 13, bd, 22, 9a, 15, d8, f2, f7, 10, 28, 0c, 3d, 28, b3, fc, ca, bf, c5] success=true elapsed_ms=17
+nvn: known native compute begin worker=3 recipe=17 source=[88, a2, 53, 73, f1, d4, 37, 7f, 2b, e3, 75, 74, d4, 9c, d2, 4b, 52, d2, 55, ef, bd, 6f, 8d, 76, f8, 52, a8, d1, 75, 20, 86, 29]
+nvn: known native compute end worker=9 recipe=11 source=[a2, e4, e7, 48, 0d, bd, 37, e5, 80, 74, 51, c1, 14, d0, 42, bc, 13, 03, 7d, 20, 2a, 72, b2, 50, bc, ed, c8, fe, 63, 52, 0e, 5c] success=true elapsed_ms=17
+nvn: known native compute begin worker=9 recipe=18 source=[32, ef, 13, 34, 8c, 0e, 05, 1f, b5, 66, 7c, 97, d2, 8f, 1d, 3e, 39, ec, 91, ce, 89, c3, 6e, ed, 5b, 52, 5a, ae, 9d, 97, b4, aa]
+nvn: known native compute end worker=8 recipe=15 source=[6b, ba, ee, 00, 19, c2, 1f, 0c, 28, ed, 06, 9e, e1, 1b, c7, ae, d2, 89, 39, 80, a5, 86, 73, 74, 69, e4, a1, 1b, 6c, ce, d0, 6f] success=true elapsed_ms=2
+nvn: known native compute begin worker=8 recipe=19 source=[d0, 9b, d0, fe, ae, 64, bb, 1e, 7f, bc, 8e, 93, 77, 9e, 7f, 9f, b9, 7c, c6, 23, 22, 6a, cf, fb, 73, a0, 48, d4, dd, 83, 51, f4]
+nvn: known native compute end worker=2 recipe=2 source=[fa, 25, b6, da, e3, c9, 30, 70, c0, c3, 83, df, fc, dd, e8, b0, a6, 1f, 1b, 18, 26, b0, c3, da, 94, b7, 81, e2, 67, 2c, cf, 19] success=true elapsed_ms=19
+nvn: known native compute begin worker=2 recipe=20 source=[5f, a0, 2f, 97, 45, 16, 29, 10, c5, 81, 4f, 3b, 11, 65, 52, b0, f8, 81, a4, 0d, c8, 35, f6, 6d, b4, 85, 9c, ee, 50, ee, cf, 43]
+nvn: known native compute end worker=0 recipe=10 source=[e5, 4d, 3a, e4, c4, a2, d6, 8d, e6, 5b, 28, 0f, 33, 06, 15, 0f, 27, e3, 03, fc, 6a, ab, 31, 76, c5, 9d, a2, aa, e3, 3e, 7e, be] success=true elapsed_ms=19
+nvn: known native compute begin worker=0 recipe=21 source=[87, 3e, 54, 3e, 58, b1, 12, 0e, 42, 1f, 7c, b8, dd, 9b, d3, 75, 62, 1b, 5b, ac, e0, 58, f8, 0d, 09, 92, 22, e2, 37, a7, 18, 20]
+nvn: known native compute end worker=0 recipe=21 source=[87, 3e, 54, 3e, 58, b1, 12, 0e, 42, 1f, 7c, b8, dd, 9b, d3, 75, 62, 1b, 5b, ac, e0, 58, f8, 0d, 09, 92, 22, e2, 37, a7, 18, 20] success=true elapsed_ms=0
+nvn: known native compute begin worker=0 recipe=22 source=[16, a3, 8f, 14, f2, 65, 55, 55, a9, c0, 72, 84, 1c, 3f, 50, 56, 2f, 2c, 76, b2, cd, dd, 54, ac, f7, a5, 4d, 52, f4, ee, 37, 50]
+nvn: known native compute end worker=4 recipe=16 source=[e0, 5b, fe, 9b, db, 08, 94, 1a, ab, 7c, 34, 6f, 02, ad, c8, b2, c5, 6a, c3, 3d, 3b, 94, 2a, 35, 92, f2, 04, c5, d9, c0, 37, 0a] success=true elapsed_ms=4
+nvn: known native compute begin worker=4 recipe=23 source=[ea, 82, b8, 99, 9c, c1, 25, 40, 1c, b0, ee, cb, 09, 6f, e8, ef, d6, e8, c6, e9, 44, 4c, 65, 12, 49, 7e, c0, 0b, 16, 8c, fe, e5]
+nvn: known native compute end worker=8 recipe=19 source=[d0, 9b, d0, fe, ae, 64, bb, 1e, 7f, bc, 8e, 93, 77, 9e, 7f, 9f, b9, 7c, c6, 23, 22, 6a, cf, fb, 73, a0, 48, d4, dd, 83, 51, f4] success=true elapsed_ms=2
+nvn: known native compute begin worker=8 recipe=24 source=[09, 2a, ef, 53, f7, fe, ee, 95, 55, f1, 53, 1c, f4, 97, 37, 1f, fd, ef, 75, 54, 2b, 2d, 77, c2, 99, b9, ae, 95, 5d, 3c, d6, ea]
+nvn: known native compute end worker=3 recipe=17 source=[88, a2, 53, 73, f1, d4, 37, 7f, 2b, e3, 75, 74, d4, 9c, d2, 4b, 52, d2, 55, ef, bd, 6f, 8d, 76, f8, 52, a8, d1, 75, 20, 86, 29] success=true elapsed_ms=5
+nvn: known native compute begin worker=3 recipe=25 source=[0c, 6e, b0, 92, 56, dd, 6d, 1e, e4, 6e, df, 1d, 36, 83, 34, 50, 83, 43, 30, b8, 72, e4, 26, 80, e1, 22, c4, b8, f3, 5e, f6, 06]
+nvn: known native compute end worker=9 recipe=18 source=[32, ef, 13, 34, 8c, 0e, 05, 1f, b5, 66, 7c, 97, d2, 8f, 1d, 3e, 39, ec, 91, ce, 89, c3, 6e, ed, 5b, 52, 5a, ae, 9d, 97, b4, aa] success=true elapsed_ms=5
+nvn: known native compute begin worker=9 recipe=26 source=[0e, a4, 43, 02, b7, e9, bf, 74, ed, 71, 44, 28, 62, 35, cc, 9b, e7, 49, dc, da, 01, de, e9, ad, 7f, e3, af, ef, 4c, fb, 86, f4]
+nvn: native CPU isolated begin kind=recipe token=native-direct/564dba070a8a345d.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=12482248704 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute end worker=7 recipe=4 source=[2b, e2, c8, 75, 42, c3, 48, c0, 6d, 25, 2d, 2f, 3d, e3, 45, 63, 09, ba, 9d, d6, 7d, 67, 3d, 80, c8, 80, 67, 43, 2a, ab, b7, 9d] success=true elapsed_ms=25
+nvn: known native compute begin worker=7 recipe=27 source=[38, 59, 01, f0, 1c, 56, ce, fa, db, 73, 08, ce, 70, e2, 28, 1c, 80, 00, 95, a2, 26, 9c, a2, 01, 58, 5d, 0b, ca, 0e, f5, 58, ec]
+nvn: known native compute end worker=6 recipe=3 source=[42, ea, 05, a4, 44, ac, 52, 01, 83, 70, 96, 19, 10, 2b, 0e, 79, 71, 04, 53, 0b, 04, b9, f4, 60, 71, f5, 14, 0d, 75, a1, b3, 29] success=true elapsed_ms=25
+nvn: known native compute begin worker=6 recipe=28 source=[a9, 82, c9, d9, 4c, 11, 2b, 85, 2c, 16, 6a, aa, e8, 70, 6e, 6b, 59, b3, 76, 66, 55, b5, 60, 65, d0, de, 85, 92, dd, 7b, 52, a1]
+nvn: known native compute end worker=5 recipe=14 source=[52, 4b, 8f, c7, 20, db, 4a, 78, 5d, ee, c3, f6, d2, f8, b2, f8, 2c, 93, 4b, c1, 0b, c4, 3b, 5d, ac, fa, e5, 91, c6, 5e, ce, f9] success=true elapsed_ms=23
+nvn: known native compute begin worker=5 recipe=29 source=[13, 4e, 3f, a1, ef, 68, 50, 36, 4f, 8e, 77, 13, 6c, 1b, e8, 35, 04, 70, 2f, ee, ca, af, 6e, 4c, 4d, 82, 5f, 43, a6, 1c, fb, 18]
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: native CPU isolated begin kind=recipe token=native-direct/59918d90b2ed7ddb.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=22011707392 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute end worker=7 recipe=27 source=[38, 59, 01, f0, 1c, 56, ce, fa, db, 73, 08, ce, 70, e2, 28, 1c, 80, 00, 95, a2, 26, 9c, a2, 01, 58, 5d, 0b, ca, 0e, f5, 58, ec] success=true elapsed_ms=2
+nvn: known native compute begin worker=7 recipe=30 source=[84, 89, 10, 05, 96, 07, 0c, cf, 71, 70, 02, 84, f6, 1b, 88, e9, 59, 14, d0, 65, f5, 55, 41, 3f, 39, 06, a9, d5, c4, 4e, ea, 16]
+nvn: known native compute end worker=8 recipe=24 source=[09, 2a, ef, 53, f7, fe, ee, 95, 55, f1, 53, 1c, f4, 97, 37, 1f, fd, ef, 75, 54, 2b, 2d, 77, c2, 99, b9, ae, 95, 5d, 3c, d6, ea] success=true elapsed_ms=8
+nvn: known native compute begin worker=8 recipe=31 source=[e0, e1, 52, 7d, b2, 04, 9b, 3a, 8d, b7, e4, 4f, b0, 51, 91, d9, 05, d1, 68, f8, bc, 9e, 6f, db, da, 1d, 82, ab, 32, 30, db, 61]
+nvn: known native compute end worker=0 recipe=22 source=[16, a3, 8f, 14, f2, 65, 55, 55, a9, c0, 72, 84, 1c, 3f, 50, 56, 2f, 2c, 76, b2, cd, dd, 54, ac, f7, a5, 4d, 52, f4, ee, 37, 50] success=true elapsed_ms=9
+nvn: known native compute begin worker=0 recipe=32 source=[a9, 82, c9, d9, 4c, 11, 2b, 85, 2c, 16, 6a, aa, e8, 70, 6e, 6b, 59, b3, 76, 66, 55, b5, 60, 65, d0, de, 85, 92, dd, 7b, 52, a1]
+nvn: known native compute end worker=3 recipe=25 source=[0c, 6e, b0, 92, 56, dd, 6d, 1e, e4, 6e, df, 1d, 36, 83, 34, 50, 83, 43, 30, b8, 72, e4, 26, 80, e1, 22, c4, b8, f3, 5e, f6, 06] success=true elapsed_ms=8
+nvn: known native compute begin worker=3 recipe=33 source=[a9, 86, cd, 4a, 1b, d9, dd, ea, 70, 4e, 83, 5c, bd, 01, 01, 84, 73, 53, 94, 7b, 61, cf, af, d0, 2c, 5d, 61, 9d, 39, 6c, 15, 82]
+nvn: native CPU isolated begin kind=recipe token=native-direct/614330160ff21bd2.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=22011707392 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute end worker=5 recipe=29 source=[13, 4e, 3f, a1, ef, 68, 50, 36, 4f, 8e, 77, 13, 6c, 1b, e8, 35, 04, 70, 2f, ee, ca, af, 6e, 4c, 4d, 82, 5f, 43, a6, 1c, fb, 18] success=true elapsed_ms=6
+nvn: known native compute begin worker=5 recipe=34 source=[09, e7, 55, ca, b9, fb, 17, a4, c3, c7, d5, 47, 26, e4, 59, 62, 3e, 02, 7a, fb, 21, a1, 45, cb, 00, 23, a6, 40, 9f, 92, e6, 94]
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute end worker=8 recipe=31 source=[e0, e1, 52, 7d, b2, 04, 9b, 3a, 8d, b7, e4, 4f, b0, 51, 91, d9, 05, d1, 68, f8, bc, 9e, 6f, db, da, 1d, 82, ab, 32, 30, db, 61] success=true elapsed_ms=4
+nvn: known native compute begin worker=8 recipe=35 source=[73, d7, 81, 61, 8f, d5, cc, dd, ec, d3, 42, 62, cd, 27, 7b, 98, 5e, 13, 37, f7, f7, 10, 50, 28, 61, c2, f2, be, 21, 8d, d3, 69]
+nvn: known native compute end worker=7 recipe=30 source=[84, 89, 10, 05, 96, 07, 0c, cf, 71, 70, 02, 84, f6, 1b, 88, e9, 59, 14, d0, 65, f5, 55, 41, 3f, 39, 06, a9, d5, c4, 4e, ea, 16] success=true elapsed_ms=7
+nvn: known native compute begin worker=7 recipe=36 source=[39, 57, 0f, aa, 82, 19, 35, b6, 5c, a3, 29, 51, d8, 5c, 9d, d6, 21, 5b, 19, 3e, c1, 9a, eb, 72, 36, a6, 67, 5c, 17, 9c, 1b, b6]
+nvn: known native compute end worker=7 recipe=36 source=[39, 57, 0f, aa, 82, 19, 35, b6, 5c, a3, 29, 51, d8, 5c, 9d, d6, 21, 5b, 19, 3e, c1, 9a, eb, 72, 36, a6, 67, 5c, 17, 9c, 1b, b6] success=true elapsed_ms=1
+nvn: known native compute begin worker=7 recipe=37 source=[dd, 49, 7c, c6, 0e, 49, e0, c2, 60, 20, 65, cc, 00, 3a, 85, bb, 33, a3, 33, 58, 22, 5f, 6b, c3, 95, 16, cb, 10, 6c, 77, 25, 12]
+nvn: known native compute end worker=2 recipe=20 source=[5f, a0, 2f, 97, 45, 16, 29, 10, c5, 81, 4f, 3b, 11, 65, 52, b0, f8, 81, a4, 0d, c8, 35, f6, 6d, b4, 85, 9c, ee, 50, ee, cf, 43] success=true elapsed_ms=17
+nvn: known native compute begin worker=2 recipe=38 source=[00, 5e, 0a, 60, 27, 0d, ba, e5, 41, c7, b9, c6, 82, 4d, 70, 2b, e3, 33, 1e, 9b, 81, 54, a9, 87, 82, 4c, eb, ae, 2e, 76, ab, 09]
+nvn: native CPU isolated begin kind=recipe token=native-direct/72b11b559c9962a7.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=21072183296 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute end worker=2 recipe=38 source=[00, 5e, 0a, 60, 27, 0d, ba, e5, 41, c7, b9, c6, 82, 4d, 70, 2b, e3, 33, 1e, 9b, 81, 54, a9, 87, 82, 4c, eb, ae, 2e, 76, ab, 09] success=true elapsed_ms=1
+nvn: known native compute begin worker=2 recipe=39 source=[30, 11, 5e, d4, 1c, a7, 08, 59, 95, f2, 54, 2f, a9, 2a, 9c, 7b, 5b, 2d, 43, dd, d7, ee, c9, 40, 91, 0e, 2e, ef, c4, e0, dd, 8c]
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute end worker=1 recipe=7 source=[97, f1, ed, a9, c0, ac, 9f, 64, 74, e6, cd, b8, 68, 98, c8, e3, 28, 5c, 3a, 16, f8, 2c, d8, 13, b1, 91, f0, 1f, e1, 84, 7c, a3] success=true elapsed_ms=39
+nvn: known native compute begin worker=1 recipe=40 source=[a6, 13, 71, e5, 4b, cf, 6c, 1f, df, fa, 4d, ce, 7e, 51, f1, dd, aa, 1c, ef, 0c, fe, 8a, 8e, 01, 9e, c5, ca, 15, 20, 8a, 62, 4c]
+nvn: known native compute end worker=1 recipe=40 source=[a6, 13, 71, e5, 4b, cf, 6c, 1f, df, fa, 4d, ce, 7e, 51, f1, dd, aa, 1c, ef, 0c, fe, 8a, 8e, 01, 9e, c5, ca, 15, 20, 8a, 62, 4c] success=true elapsed_ms=1
+nvn: known native compute begin worker=1 recipe=41 source=[c5, 0f, 09, 8d, 98, 8e, 5f, e1, 7f, ca, 6e, 6f, 80, 40, 91, d8, e4, 7f, b1, 6c, 00, ee, 3d, ea, f1, d4, f4, d0, f5, 25, 49, 5f]
+nvn: known native compute end worker=8 recipe=35 source=[73, d7, 81, 61, 8f, d5, cc, dd, ec, d3, 42, 62, cd, 27, 7b, 98, 5e, 13, 37, f7, f7, 10, 50, 28, 61, c2, f2, be, 21, 8d, d3, 69] success=true elapsed_ms=7
+nvn: known native compute begin worker=8 recipe=42 source=[0a, d1, ab, 76, 82, 2a, e5, 59, 6e, 8a, 28, d1, 52, 2e, 12, ca, 3d, 07, 4f, 1e, e1, 5c, 33, c5, 3d, 47, 50, 78, f4, d7, 2c, 96]
+nvn: known native compute end worker=3 recipe=33 source=[a9, 86, cd, 4a, 1b, d9, dd, ea, 70, 4e, 83, 5c, bd, 01, 01, 84, 73, 53, 94, 7b, 61, cf, af, d0, 2c, 5d, 61, 9d, 39, 6c, 15, 82] success=true elapsed_ms=10
+nvn: known native compute begin worker=3 recipe=43 source=[77, 48, 6b, d4, 56, 99, 4a, e2, 8a, f0, 25, a7, b7, 01, 1d, b0, 41, 92, 1c, 75, fd, d6, e9, 01, 3c, cf, b3, 92, 10, ab, 19, b6]
+nvn: known native compute end worker=3 recipe=43 source=[77, 48, 6b, d4, 56, 99, 4a, e2, 8a, f0, 25, a7, b7, 01, 1d, b0, 41, 92, 1c, 75, fd, d6, e9, 01, 3c, cf, b3, 92, 10, ab, 19, b6] success=true elapsed_ms=0
+nvn: known native compute begin worker=3 recipe=44 source=[75, 05, 60, cb, 3b, 2e, 29, 28, b8, 03, 49, 97, b0, 5f, 49, 9e, c4, 95, 5b, 12, 0d, 55, cf, 8d, 4a, 57, a5, 2b, 5c, 52, c8, 53]
+nvn: known native compute end worker=1 recipe=41 source=[c5, 0f, 09, 8d, 98, 8e, 5f, e1, 7f, ca, 6e, 6f, 80, 40, 91, d8, e4, 7f, b1, 6c, 00, ee, 3d, ea, f1, d4, f4, d0, f5, 25, 49, 5f] success=true elapsed_ms=0
+nvn: known native compute begin worker=1 recipe=45 source=[b1, 3a, 39, 4e, 19, 0d, 12, c2, 8d, 21, 69, 93, 83, 47, ed, 08, f3, b2, 4e, cb, 47, a7, 75, 2a, c7, 28, 8c, 5c, 2d, f2, 50, a7]
+nvn: known native compute end worker=2 recipe=39 source=[30, 11, 5e, d4, 1c, a7, 08, 59, 95, f2, 54, 2f, a9, 2a, 9c, 7b, 5b, 2d, 43, dd, d7, ee, c9, 40, 91, 0e, 2e, ef, c4, e0, dd, 8c] success=true elapsed_ms=4
+nvn: known native compute begin worker=2 recipe=46 source=[a9, 8b, 71, 07, 3b, 35, 20, df, f7, d9, 81, 5e, cb, 45, 8a, 31, 24, aa, d6, 83, 33, 12, 05, d0, 13, 61, 4e, bf, 15, 2c, b4, f9]
+nvn: known native compute end worker=4 recipe=23 source=[ea, 82, b8, 99, 9c, c1, 25, 40, 1c, b0, ee, cb, 09, 6f, e8, ef, d6, e8, c6, e9, 44, 4c, 65, 12, 49, 7e, c0, 0b, 16, 8c, fe, e5] success=true elapsed_ms=24
+nvn: known native compute begin worker=4 recipe=47 source=[47, 0a, 2b, 8d, 70, 19, 9d, 63, e0, f3, 3c, 7c, 96, 5f, 2a, 11, 14, 07, 2f, d8, fb, 83, c3, ec, 8c, 6e, af, f2, ea, ae, 41, 69]
+nvn: known native compute end worker=8 recipe=42 source=[0a, d1, ab, 76, 82, 2a, e5, 59, 6e, 8a, 28, d1, 52, 2e, 12, ca, 3d, 07, 4f, 1e, e1, 5c, 33, c5, 3d, 47, 50, 78, f4, d7, 2c, 96] success=true elapsed_ms=4
+nvn: known native compute begin worker=8 recipe=48 source=[65, e6, 54, d1, d9, 91, b0, ec, d8, f9, e8, 10, 7d, 1a, df, 5e, 10, f9, e7, 96, 51, 6a, b0, 03, 3f, bf, dc, ae, 50, 52, 23, 13]
+nvn: known native compute end worker=3 recipe=44 source=[75, 05, 60, cb, 3b, 2e, 29, 28, b8, 03, 49, 97, b0, 5f, 49, 9e, c4, 95, 5b, 12, 0d, 55, cf, 8d, 4a, 57, a5, 2b, 5c, 52, c8, 53] success=true elapsed_ms=5
+nvn: known native compute begin worker=3 recipe=49 source=[06, 20, 2b, 99, a0, 60, 40, b6, 0e, c4, 24, a4, af, f4, 4d, d2, 0f, be, 49, 62, 70, 34, 4c, 0b, 36, 68, 8e, 5d, 78, 33, cd, b1]
+nvn: known native compute end worker=2 recipe=46 source=[a9, 8b, 71, 07, 3b, 35, 20, df, f7, d9, 81, 5e, cb, 45, 8a, 31, 24, aa, d6, 83, 33, 12, 05, d0, 13, 61, 4e, bf, 15, 2c, b4, f9] success=true elapsed_ms=4
+nvn: known native compute begin worker=2 recipe=50 source=[56, 87, c3, 1e, 30, d3, 58, 67, e0, 8c, 60, 97, 08, 06, 61, bb, 15, da, 73, 43, 8d, 8e, 2e, b8, 39, b6, db, 7c, 8c, 53, c9, 01]
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=5393001455026176 source=0ea44302b7e9bf74ed7144286235cc9be749dcda01dee9ad7fe3afef4cfb86f4 key=72b94c1199d68dfb367246a859a7fbceeb342b2c6809ac627729453da310e041 stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=5393010044960768 source=a982c9d94c112b852c166aaae8706e6b59b3766655b56065d0de8592dd7b52a1 key=60f3444bdb55a517e9f7f8894ccb5a45ec2ab2e44b275f9fa867efc329f34304 stage=Compute
+nvn: known native compute end worker=8 recipe=48 source=[65, e6, 54, d1, d9, 91, b0, ec, d8, f9, e8, 10, 7d, 1a, df, 5e, 10, f9, e7, 96, 51, 6a, b0, 03, 3f, bf, dc, ae, 50, 52, 23, 13] success=true elapsed_ms=5
+nvn: known native compute begin worker=8 recipe=51 source=[05, d0, 23, d9, a7, f4, a8, fe, 08, af, cd, 71, b6, 09, fc, 46, 96, 38, f7, a4, ae, a2, cf, 5d, 34, 3f, 2d, 3a, 7c, 90, af, 3d]
+nvn: known native compute end worker=8 recipe=51 source=[05, d0, 23, d9, a7, f4, a8, fe, 08, af, cd, 71, b6, 09, fc, 46, 96, 38, f7, a4, ae, a2, cf, 5d, 34, 3f, 2d, 3a, 7c, 90, af, 3d] success=true elapsed_ms=0
+nvn: known native compute begin worker=8 recipe=52 source=[33, 8d, 10, 7c, 24, 54, 00, f9, 09, f7, 31, 74, 40, 56, 9e, bc, 60, 95, a2, 85, 82, e7, 2c, b0, 7f, 23, 89, 0f, 50, 6f, 99, 77]
+nvn: known native compute end worker=4 recipe=47 source=[47, 0a, 2b, 8d, 70, 19, 9d, 63, e0, f3, 3c, 7c, 96, 5f, 2a, 11, 14, 07, 2f, d8, fb, 83, c3, ec, 8c, 6e, af, f2, ea, ae, 41, 69] success=true elapsed_ms=6
+nvn: known native compute begin worker=4 recipe=53 source=[fd, 01, a0, c0, c3, 88, 70, fd, 6d, 6f, 32, 3e, 29, f4, 26, 51, fc, fb, e7, 2b, a5, 8a, 51, 7a, 97, f2, 00, 93, cc, 4e, 6c, 81]
+nvn: known native compute end worker=5 recipe=34 source=[09, e7, 55, ca, b9, fb, 17, a4, c3, c7, d5, 47, 26, e4, 59, 62, 3e, 02, 7a, fb, 21, a1, 45, cb, 00, 23, a6, 40, 9f, 92, e6, 94] success=true elapsed_ms=20
+nvn: known native compute begin worker=5 recipe=54 source=[f7, 64, 26, 94, 7c, 5c, 2a, e0, 7b, 41, 60, e4, 9f, 1d, ce, 7c, 2f, 75, 62, 1d, 3f, 1b, fb, 3d, 57, 2d, 5a, bf, 67, 2f, b2, af]
+nvn: known native compute end worker=2 recipe=50 source=[56, 87, c3, 1e, 30, d3, 58, 67, e0, 8c, 60, 97, 08, 06, 61, bb, 15, da, 73, 43, 8d, 8e, 2e, b8, 39, b6, db, 7c, 8c, 53, c9, 01] success=true elapsed_ms=5
+nvn: known native compute begin worker=2 recipe=55 source=[7b, 15, 2a, 8d, 2c, ae, ec, fd, 4d, cc, ff, b7, 4a, b4, 72, 0b, 04, 61, e5, 64, 5f, ab, 70, fe, 71, 9d, 34, e0, c8, 65, e8, 84]
+nvn: known native compute end worker=8 recipe=52 source=[33, 8d, 10, 7c, 24, 54, 00, f9, 09, f7, 31, 74, 40, 56, 9e, bc, 60, 95, a2, 85, 82, e7, 2c, b0, 7f, 23, 89, 0f, 50, 6f, 99, 77] success=true elapsed_ms=1
+nvn: known native compute begin worker=8 recipe=56 source=[d0, 9b, d0, fe, ae, 64, bb, 1e, 7f, bc, 8e, 93, 77, 9e, 7f, 9f, b9, 7c, c6, 23, 22, 6a, cf, fb, 73, a0, 48, d4, dd, 83, 51, f4]
+nvn: native CPU isolated begin kind=recipe token=native-direct/9c4ab8c1bbd8673c.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute end worker=5 recipe=54 source=[f7, 64, 26, 94, 7c, 5c, 2a, e0, 7b, 41, 60, e4, 9f, 1d, ce, 7c, 2f, 75, 62, 1d, 3f, 1b, fb, 3d, 57, 2d, 5a, bf, 67, 2f, b2, af] success=true elapsed_ms=1
+nvn: known native compute end worker=2 recipe=55 source=[7b, 15, 2a, 8d, 2c, ae, ec, fd, 4d, cc, ff, b7, 4a, b4, 72, 0b, 04, 61, e5, 64, 5f, ab, 70, fe, 71, 9d, 34, e0, c8, 65, e8, 84] success=true elapsed_ms=1
+nvn: known native compute begin worker=2 recipe=58 source=[a9, 82, c9, d9, 4c, 11, 2b, 85, 2c, 16, 6a, aa, e8, 70, 6e, 6b, 59, b3, 76, 66, 55, b5, 60, 65, d0, de, 85, 92, dd, 7b, 52, a1]
+nvn: known native compute begin worker=5 recipe=57 source=[c3, 7a, 05, 58, e4, 33, 48, c7, 37, bd, 28, 18, 03, 79, 7c, 28, 0a, f8, 12, a7, 51, e5, 90, 8c, 4c, 3f, 47, d4, 47, bb, c1, fd]
+native.compiler_budget worker_as=244023296 tool_as=695500800 total_as=939524096
+nvn: known native compute end worker=4 recipe=53 source=[fd, 01, a0, c0, c3, 88, 70, fd, 6d, 6f, 32, 3e, 29, f4, 26, 51, fc, fb, e7, 2b, a5, 8a, 51, 7a, 97, f2, 00, 93, cc, 4e, 6c, 81] success=true elapsed_ms=3
+nvn: known native compute begin worker=4 recipe=59 source=[24, 7b, 05, c4, 10, 5a, 73, 29, ed, 59, 0e, 82, 27, 5c, bf, aa, d6, 01, a5, 12, 2b, c4, c6, 0e, 55, c8, 9b, 93, e7, 23, 0a, 2e]
+nvn: native CPU isolated begin kind=recipe token=native-direct/a5cb312ac17e2d22.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=22011707392 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=5393018634895360 source=a982c9d94c112b852c166aaae8706e6b59b3766655b56065d0de8592dd7b52a1 key=dae8ae9b409b0bfc325fb6955697bc392ec759b3bf784eb895cc462bdccabc9b stage=Compute
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute end worker=4 recipe=59 source=[24, 7b, 05, c4, 10, 5a, 73, 29, ed, 59, 0e, 82, 27, 5c, bf, aa, d6, 01, a5, 12, 2b, c4, c6, 0e, 55, c8, 9b, 93, e7, 23, 0a, 2e] success=true elapsed_ms=2
+nvn: known native compute begin worker=4 recipe=60 source=[0a, 11, 74, 75, f2, 37, 8b, de, c5, 72, d4, 04, b9, bf, c3, cb, c7, 90, ef, dc, 5e, 49, 6a, d0, ae, b8, 9d, 63, a0, 19, 14, f5]
+nvn: known native compute end worker=5 recipe=57 source=[c3, 7a, 05, 58, e4, 33, 48, c7, 37, bd, 28, 18, 03, 79, 7c, 28, 0a, f8, 12, a7, 51, e5, 90, 8c, 4c, 3f, 47, d4, 47, bb, c1, fd] success=true elapsed_ms=3
+nvn: known native compute begin worker=5 recipe=61 source=[a5, 33, 89, fa, dc, ca, 18, f4, 82, c3, b4, 87, ff, 2f, 2b, fa, 29, 19, bf, 44, bd, 95, 4c, 7a, 1a, db, fb, 8c, 52, 25, 0b, 84]
+nvn: native CPU isolated begin kind=recipe token=native-direct/abda1e953845a5a9.compute attempt=0 requested=1224736768 initial_budget=1224736768 retry_budget=46170898432 credits=1224736768 address_limit=1071644672 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute end worker=4 recipe=60 source=[0a, 11, 74, 75, f2, 37, 8b, de, c5, 72, d4, 04, b9, bf, c3, cb, c7, 90, ef, dc, 5e, 49, 6a, d0, ae, b8, 9d, 63, a0, 19, 14, f5] success=true elapsed_ms=3
+nvn: known native compute begin worker=4 recipe=62 source=[81, 1c, c9, 7f, 39, 65, ce, 6c, 97, 99, 6c, 6d, e6, fe, 71, 72, d5, 60, 59, 96, 0a, 50, 65, 71, 61, 9d, c3, 4c, 81, dd, ab, 90]
+nvn: known native compute end worker=3 recipe=49 source=[06, 20, 2b, 99, a0, 60, 40, b6, 0e, c4, 24, a4, af, f4, 4d, d2, 0f, be, 49, 62, 70, 34, 4c, 0b, 36, 68, 8e, 5d, 78, 33, cd, b1] success=true elapsed_ms=13
+nvn: known native compute begin worker=3 recipe=63 source=[20, 66, 5a, 94, 42, 40, 6d, 57, b5, 2c, 0a, 0c, 7a, 52, 73, 5a, 21, 02, 0b, da, 32, 7c, 59, b8, 7b, 49, a3, a1, b6, bd, 61, c4]
+nvn: known native compute end worker=4 recipe=62 source=[81, 1c, c9, 7f, 39, 65, ce, 6c, 97, 99, 6c, 6d, e6, fe, 71, 72, d5, 60, 59, 96, 0a, 50, 65, 71, 61, 9d, c3, 4c, 81, dd, ab, 90] success=true elapsed_ms=1
+nvn: known native compute begin worker=4 recipe=64 source=[f6, 5e, 2b, 53, 14, 97, 5b, b1, 81, e1, a9, b6, 03, 35, 08, 7d, d1, 38, f7, 79, f9, 5c, 77, 9c, ef, 39, e6, fd, e5, da, 1e, 67]
+nvn: known native compute end worker=3 recipe=63 source=[20, 66, 5a, 94, 42, 40, 6d, 57, b5, 2c, 0a, 0c, 7a, 52, 73, 5a, 21, 02, 0b, da, 32, 7c, 59, b8, 7b, 49, a3, a1, b6, bd, 61, c4] success=true elapsed_ms=1
+nvn: known native compute begin worker=3 recipe=65 source=[bd, 64, 25, f6, 21, 7a, 13, 8c, 5b, 80, 3b, e3, 8d, 66, c4, bf, a3, 4b, e2, dc, 44, 9d, 40, 49, 0d, 62, 27, 56, c4, c7, b3, 04]
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=5393027224829952 source=dd497cc60e49e0c2602065cc003a85bb33a33358225f6bc39516cb106c772512 key=86f23822dc5229b80d6d4deb2f0286753a89b3fbdf812f3e5083696ecd0c1b71 stage=Compute
+nvn: known native compute end worker=1 recipe=45 source=[b1, 3a, 39, 4e, 19, 0d, 12, c2, 8d, 21, 69, 93, 83, 47, ed, 08, f3, b2, 4e, cb, 47, a7, 75, 2a, c7, 28, 8c, 5c, 2d, f2, 50, a7] success=true elapsed_ms=21
+nvn: known native compute begin worker=1 recipe=66 source=[52, 02, f1, 4f, 2b, 73, c2, 3a, f9, e6, 4d, f0, 77, 29, 89, 62, db, 1b, c7, 0b, 5a, 15, 04, eb, 6a, 4a, a9, bd, a6, 6a, 13, 75]
+nvn: known native compute end worker=1 recipe=66 source=[52, 02, f1, 4f, 2b, 73, c2, 3a, f9, e6, 4d, f0, 77, 29, 89, 62, db, 1b, c7, 0b, 5a, 15, 04, eb, 6a, 4a, a9, bd, a6, 6a, 13, 75] success=true elapsed_ms=0
+nvn: known native compute begin worker=1 recipe=67 source=[7d, 11, 0b, d0, 38, cb, 95, 8f, b3, 89, cb, 44, 6b, 3c, f3, ab, 74, fa, 3f, dd, ce, c5, 3e, 6a, 42, 96, 01, ab, af, d3, 33, b8]
+nvn: known native compute end worker=4 recipe=64 source=[f6, 5e, 2b, 53, 14, 97, 5b, b1, 81, e1, a9, b6, 03, 35, 08, 7d, d1, 38, f7, 79, f9, 5c, 77, 9c, ef, 39, e6, fd, e5, da, 1e, 67] success=true elapsed_ms=1
+nvn: known native compute begin worker=4 recipe=68 source=[d3, 00, 44, 50, 3e, 79, e2, 5d, 46, 28, ab, 17, 9b, f9, d5, a2, cb, e9, 55, ed, 1c, 32, c0, 62, 57, a8, f3, 1c, 6f, 5e, 3a, 65]
+nvn: known native compute end worker=3 recipe=65 source=[bd, 64, 25, f6, 21, 7a, 13, 8c, 5b, 80, 3b, e3, 8d, 66, c4, bf, a3, 4b, e2, dc, 44, 9d, 40, 49, 0d, 62, 27, 56, c4, c7, b3, 04] success=true elapsed_ms=1
+nvn: known native compute begin worker=3 recipe=69 source=[23, d6, 2b, b8, 8c, fc, 5e, 79, c3, 42, f9, a9, da, c2, bf, de, b6, 95, 4d, 2c, 55, be, 1b, e4, f8, 0f, 40, e5, 1d, 59, ea, 3f]
+nvn: known native compute end worker=1 recipe=67 source=[7d, 11, 0b, d0, 38, cb, 95, 8f, b3, 89, cb, 44, 6b, 3c, f3, ab, 74, fa, 3f, dd, ce, c5, 3e, 6a, 42, 96, 01, ab, af, d3, 33, b8] success=true elapsed_ms=1
+nvn: known native compute begin worker=1 recipe=70 source=[dd, 49, 7c, c6, 0e, 49, e0, c2, 60, 20, 65, cc, 00, 3a, 85, bb, 33, a3, 33, 58, 22, 5f, 6b, c3, 95, 16, cb, 10, 6c, 77, 25, 12]
+nvn: known native compute end worker=3 recipe=69 source=[23, d6, 2b, b8, 8c, fc, 5e, 79, c3, 42, f9, a9, da, c2, bf, de, b6, 95, 4d, 2c, 55, be, 1b, e4, f8, 0f, 40, e5, 1d, 59, ea, 3f] success=true elapsed_ms=1
+nvn: known native compute begin worker=3 recipe=71 source=[04, b1, 0e, b5, a9, 94, be, a4, 8f, 5f, f2, 42, 0b, 61, fd, ea, 76, 5e, 64, 71, 47, 15, 29, a0, ef, fd, 57, b8, 26, 89, 05, e7]
+nvn: native CPU isolated begin kind=recipe token=native-direct/c25e6bd66f173bd9.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute end worker=1 recipe=70 source=[dd, 49, 7c, c6, 0e, 49, e0, c2, 60, 20, 65, cc, 00, 3a, 85, bb, 33, a3, 33, 58, 22, 5f, 6b, c3, 95, 16, cb, 10, 6c, 77, 25, 12] success=true elapsed_ms=12
+nvn: known native compute begin worker=1 recipe=72 source=[36, fa, ad, 4c, 5b, 28, 66, 63, ed, d6, cc, e5, e5, fa, 3f, de, 13, 75, 2c, 31, 02, 39, fd, 8c, 56, d4, 45, 03, c6, 43, 9a, 76]
+nvn: known native compute end worker=1 recipe=72 source=[36, fa, ad, 4c, 5b, 28, 66, 63, ed, d6, cc, e5, e5, fa, 3f, de, 13, 75, 2c, 31, 02, 39, fd, 8c, 56, d4, 45, 03, c6, 43, 9a, 76] success=true elapsed_ms=0
+nvn: known native compute begin worker=1 recipe=73 source=[0a, 61, 62, 2a, 01, 13, a9, 83, 16, 7e, 9c, 59, f5, 1c, 6e, 67, f4, 09, 14, 0a, 8d, 92, 63, 06, 16, 51, f7, d1, 0e, 71, a0, cc]
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=5393044404699136 source=d09bd0feae64bb1e7fbc8e93779e7f9fb97cc623226acffb73a048d4dd8351f4 key=3e0d537774f9d7540975cbf54f3624263c9557432880e9a0a9a2f3c8a6bc9906 stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=5393074469470208 source=a53389fadcca18f482c3b487ff2f2bfa2919bf44bd954c7a1adbfb8c52250b84 key=a0bd441da595eae7627844433be24694531de08e6d000cfbf9ee979c01d08c30 stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=5393061584568320 source=a982c9d94c112b852c166aaae8706e6b59b3766655b56065d0de8592dd7b52a1 key=dae8ae9b409b0bfc325fb6955697bc392ec759b3bf784eb895cc462bdccabc9b stage=Compute
+nvn: known native compute end worker=4 recipe=68 source=[d3, 00, 44, 50, 3e, 79, e2, 5d, 46, 28, ab, 17, 9b, f9, d5, a2, cb, e9, 55, ed, 1c, 32, c0, 62, 57, a8, f3, 1c, 6f, 5e, 3a, 65] success=true elapsed_ms=16
+nvn: known native compute begin worker=4 recipe=74 source=[da, ca, 2e, 62, bb, 1d, 64, ef, 4e, 98, d4, a7, 02, b9, 73, 90, 8c, 1d, 40, 98, 25, f1, 33, c0, 2a, 2c, 36, 09, bc, 5a, 31, a1]
+native.compiler_budget worker_as=243744768 tool_as=695779328 total_as=939524096
+nvn: known native compute end worker=4 recipe=74 source=[da, ca, 2e, 62, bb, 1d, 64, ef, 4e, 98, d4, a7, 02, b9, 73, 90, 8c, 1d, 40, 98, 25, f1, 33, c0, 2a, 2c, 36, 09, bc, 5a, 31, a1] success=true elapsed_ms=0
+nvn: known native compute begin worker=4 recipe=75 source=[0b, 5e, d0, db, fb, 21, 44, a5, ca, 81, 87, fb, 94, 25, bb, 64, 11, 59, af, 27, 5d, 47, 4a, 6e, 01, 06, 53, 2c, 5d, 3b, c0, 63]
+nvn: known native compute end worker=4 recipe=75 source=[0b, 5e, d0, db, fb, 21, 44, a5, ca, 81, 87, fb, 94, 25, bb, 64, 11, 59, af, 27, 5d, 47, 4a, 6e, 01, 06, 53, 2c, 5d, 3b, c0, 63] success=true elapsed_ms=1
+nvn: known native compute begin worker=4 recipe=76 source=[4b, 62, ba, 60, d5, 40, 5c, 7a, ff, 38, 24, 6b, 31, af, 14, 08, 04, 60, ee, 1d, 85, 14, a8, 19, fb, 1d, 8d, e7, 28, 3f, d9, b8]
+nvn: native CPU isolated begin kind=recipe token=native-direct/c6ceb02e02147af5.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=5393083059404800 source=04b10eb5a994bea48f5ff2420b61fdea765e6471471529a0effd57b8268905e7 key=54726c2cecff120fb5996a30b9531d9507db8166cb95761d65dcdb48040eff60 stage=Compute
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native.compiler_budget worker_as=243740672 tool_as=695783424 total_as=939524096
+nvn: known native compute end worker=1 recipe=73 source=[0a, 61, 62, 2a, 01, 13, a9, 83, 16, 7e, 9c, 59, f5, 1c, 6e, 67, f4, 09, 14, 0a, 8d, 92, 63, 06, 16, 51, f7, d1, 0e, 71, a0, cc] success=true elapsed_ms=11
+nvn: known native compute begin worker=1 recipe=77 source=[c1, 7e, b1, 24, 8e, 56, 83, e5, c4, 7d, d4, 2e, 9b, e6, 3e, d0, 1d, 0d, 21, 33, 6a, e9, e8, e1, 3d, 91, 13, d8, 32, de, 54, a3]
+nvn: known native compute end worker=1 recipe=77 source=[c1, 7e, b1, 24, 8e, 56, 83, e5, c4, 7d, d4, 2e, 9b, e6, 3e, d0, 1d, 0d, 21, 33, 6a, e9, e8, e1, 3d, 91, 13, d8, 32, de, 54, a3] success=true elapsed_ms=3
+nvn: known native compute begin worker=1 recipe=78 source=[9a, 6f, 37, 53, f6, ad, 7d, 51, 38, 3b, 83, 1f, fb, 58, 33, 05, d0, ea, b4, 41, aa, 8e, 40, 33, e6, 39, 72, db, 75, ad, ea, f6]
+nvn: known native compute end worker=1 recipe=78 source=[9a, 6f, 37, 53, f6, ad, 7d, 51, 38, 3b, 83, 1f, fb, 58, 33, 05, d0, ea, b4, 41, aa, 8e, 40, 33, e6, 39, 72, db, 75, ad, ea, f6] success=true elapsed_ms=9
+nvn: known native compute begin worker=1 recipe=79 source=[2c, b1, 47, e3, 8d, c9, 0c, a8, dc, 7d, 61, a9, ff, f2, b7, 3c, f2, 94, fc, ac, c9, b7, b7, 2e, 69, 91, ec, a1, bb, e5, 28, 84]
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=5393104534241280 source=4b62ba60d5405c7aff38246b31af14080460ee1d8514a819fb1d8de7283fd9b8 key=0089b507cd5cc044e9f54abd53feff58eda626a7000931b8cb3ba1f802687b82 stage=Compute
+native.compiler_budget worker_as=243740672 tool_as=695783424 total_as=939524096
+native optimizer: large-CFG policy=maintained-O/local-redundancy input_words=428510 function_blocks>8192; global value-numbering exceeded 19GiB on captured native CFG; input/output validation retained
+native.compiler_budget worker_as=247250944 tool_as=692273152 total_as=939524096
+nvn: known native compute end worker=1 recipe=79 source=[2c, b1, 47, e3, 8d, c9, 0c, a8, dc, 7d, 61, a9, ff, f2, b7, 3c, f2, 94, fc, ac, c9, b7, b7, 2e, 69, 91, ec, a1, bb, e5, 28, 84] success=true elapsed_ms=26
+nvn: known native compute begin worker=1 recipe=80 source=[e4, bd, 22, b3, 26, d5, 6b, 35, 6c, 80, 82, ec, 20, 4d, ca, e6, 3b, 89, d1, 12, 82, 5d, 61, 03, f0, 80, b8, 3a, 5c, 64, 57, 02]
+nvn: known native compute end worker=1 recipe=80 source=[e4, bd, 22, b3, 26, d5, 6b, 35, 6c, 80, 82, ec, 20, 4d, ca, e6, 3b, 89, d1, 12, 82, 5d, 61, 03, f0, 80, b8, 3a, 5c, 64, 57, 02] success=true elapsed_ms=1
+nvn: known native compute begin worker=1 recipe=81 source=[23, 81, f5, a0, e3, d2, aa, 17, 04, 73, 9e, c6, 6d, 52, 44, fa, 37, ca, 3e, 3d, a2, c9, 43, 07, 9a, 82, 8a, be, 8b, ed, fd, e3]
+nvn: known native compute end worker=1 recipe=81 source=[23, 81, f5, a0, e3, d2, aa, 17, 04, 73, 9e, c6, 6d, 52, 44, fa, 37, ca, 3e, 3d, a2, c9, 43, 07, 9a, 82, 8a, be, 8b, ed, fd, e3] success=true elapsed_ms=0
+nvn: known native compute begin worker=1 recipe=82 source=[20, e7, 37, 12, de, 17, 4a, 41, fc, bd, 85, 6b, 79, 77, 8d, 4f, c3, 13, 29, 97, 68, 62, 5a, 89, 2b, cf, fe, a7, a2, d5, 28, 5d]
+nvn: known native compute end worker=1 recipe=82 source=[20, e7, 37, 12, de, 17, 4a, 41, fc, bd, 85, 6b, 79, 77, 8d, 4f, c3, 13, 29, 97, 68, 62, 5a, 89, 2b, cf, fe, a7, a2, d5, 28, 5d] success=true elapsed_ms=2
+nvn: known native compute begin worker=1 recipe=83 source=[b5, 1d, 54, fb, e8, 78, 2e, 38, 1a, 1e, e4, 2a, 27, 23, cc, 2d, 37, b7, 32, 5f, 72, 6a, 1d, d4, 41, 32, b0, 34, 0e, ef, c3, 69]
+nvn: known native compute end worker=1 recipe=83 source=[b5, 1d, 54, fb, e8, 78, 2e, 38, 1a, 1e, e4, 2a, 27, 23, cc, 2d, 37, b7, 32, 5f, 72, 6a, 1d, d4, 41, 32, b0, 34, 0e, ef, c3, 69] success=true elapsed_ms=1
+nvn: known native compute begin worker=1 recipe=84 source=[d5, 5e, bd, be, 35, 12, 66, 62, b3, c6, 40, fd, a4, 20, c4, 50, a1, 50, ab, 72, 11, f7, cd, fb, 3f, 57, 2b, ee, 75, 50, d5, 89]
+nvn: known native compute end worker=1 recipe=84 source=[d5, 5e, bd, be, 35, 12, 66, 62, b3, c6, 40, fd, a4, 20, c4, 50, a1, 50, ab, 72, 11, f7, cd, fb, 3f, 57, 2b, ee, 75, 50, d5, 89] success=true elapsed_ms=9
+nvn: known native compute begin worker=1 recipe=85 source=[2a, 1b, b9, 53, a1, 75, 59, 61, 0d, b5, 99, 58, 8a, 51, 92, 7e, ef, d5, 62, 8a, 2e, a5, de, f3, 9b, 39, 22, 5a, da, cd, d4, 8d]
+native optimizer: optimized=1 input_bytes=71400 output_bytes=36656 accumulated_cpu_wall_ms=61 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=5393083059404800 success=true elapsed_ms=62
+nvn: known native compute end worker=1 recipe=85 source=[2a, 1b, b9, 53, a1, 75, 59, 61, 0d, b5, 99, 58, 8a, 51, 92, 7e, ef, d5, 62, 8a, 2e, a5, de, f3, 9b, 39, 22, 5a, da, cd, d4, 8d] success=true elapsed_ms=2
+nvn: known native compute begin worker=1 recipe=86 source=[87, 8b, e1, b1, f2, da, c1, 88, 5e, 51, 9b, ed, f5, ed, c8, c6, bc, e1, 4a, 18, 47, d7, 99, ce, ee, 93, f1, c3, 18, 74, cf, 04]
+nvn: known native compute end worker=1 recipe=86 source=[87, 8b, e1, b1, f2, da, c1, 88, 5e, 51, 9b, ed, f5, ed, c8, c6, bc, e1, 4a, 18, 47, d7, 99, ce, ee, 93, f1, c3, 18, 74, cf, 04] success=true elapsed_ms=8
+nvn: known native compute begin worker=1 recipe=87 source=[74, 92, dc, 82, 88, aa, dd, 51, 6b, c2, 2e, c4, ec, 8d, dc, 25, 49, ee, ce, a0, 1a, 4b, f9, 7e, 68, d6, 22, 2f, 47, dc, f9, 59]
+nvn: known native compute end worker=1 recipe=87 source=[74, 92, dc, 82, 88, aa, dd, 51, 6b, c2, 2e, c4, ec, 8d, dc, 25, 49, ee, ce, a0, 1a, 4b, f9, 7e, 68, d6, 22, 2f, 47, dc, f9, 59] success=true elapsed_ms=1
+nvn: known native compute begin worker=1 recipe=88 source=[dd, 49, 7c, c6, 0e, 49, e0, c2, 60, 20, 65, cc, 00, 3a, 85, bb, 33, a3, 33, 58, 22, 5f, 6b, c3, 95, 16, cb, 10, 6c, 77, 25, 12]
+native optimizer: optimized=1 input_bytes=76204 output_bytes=38924 accumulated_cpu_wall_ms=57 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=5393104534241280 success=true elapsed_ms=59
+nvn: native CPU isolated end kind=recipe token=native-direct/c25e6bd66f173bd9.compute attempt=0 status=exit status: 0 elapsed_ms=101 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=1 recipe=88 source=[dd, 49, 7c, c6, 0e, 49, e0, c2, 60, 20, 65, cc, 00, 3a, 85, bb, 33, a3, 33, 58, 22, 5f, 6b, c3, 95, 16, cb, 10, 6c, 77, 25, 12] success=true elapsed_ms=9
+nvn: known native compute begin worker=1 recipe=89 source=[e7, 3c, 77, 7c, 79, 12, e4, cf, 07, 20, d3, 48, a5, 89, 8d, 54, f1, 39, 08, 29, d9, 32, 11, 23, 25, bd, a3, 4e, af, d9, a8, 8b]
+nvn: known native compute end worker=3 recipe=71 source=[04, b1, 0e, b5, a9, 94, be, a4, 8f, 5f, f2, 42, 0b, 61, fd, ea, 76, 5e, 64, 71, 47, 15, 29, a0, ef, fd, 57, b8, 26, 89, 05, e7] success=true elapsed_ms=102
+nvn: known native compute begin worker=3 recipe=90 source=[b3, 95, 2b, a6, 14, 2a, 05, 57, 20, e9, f2, 51, 6a, 3c, 38, 50, 22, 3c, 5d, 51, 89, d1, d2, 22, 25, 68, f4, b2, c6, 88, 19, 27]
+nvn: native CPU isolated begin kind=recipe token=native-direct/dbc0c4a1191db4b7.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=24830279680 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: native CPU isolated end kind=recipe token=native-direct/c6ceb02e02147af5.compute attempt=0 status=exit status: 0 elapsed_ms=101 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=4 recipe=76 source=[4b, 62, ba, 60, d5, 40, 5c, 7a, ff, 38, 24, 6b, 31, af, 14, 08, 04, 60, ee, 1d, 85, 14, a8, 19, fb, 1d, 8d, e7, 28, 3f, d9, b8] success=true elapsed_ms=102
+nvn: known native compute begin worker=4 recipe=91 source=[49, 11, ba, bd, 6d, 4c, a1, b7, 01, e1, 44, bf, 22, 0e, 6c, db, 94, 9b, b1, 4e, bc, 24, c9, ce, 43, 93, e2, 24, 9f, 93, 62, c7]
+nvn: known native compute end worker=4 recipe=91 source=[49, 11, ba, bd, 6d, 4c, a1, b7, 01, e1, 44, bf, 22, 0e, 6c, db, 94, 9b, b1, 4e, bc, 24, c9, ce, 43, 93, e2, 24, 9f, 93, 62, c7] success=true elapsed_ms=1
+nvn: known native compute begin worker=4 recipe=92 source=[2f, 65, 2d, 87, f4, b2, 96, 82, 48, 2d, 04, 32, 99, db, 0d, 5d, 54, 82, 43, e7, 70, f6, 22, 33, 75, cd, 6e, d9, 5f, 8b, b5, 51]
+nvn: known native compute end worker=3 recipe=90 source=[b3, 95, 2b, a6, 14, 2a, 05, 57, 20, e9, f2, 51, 6a, 3c, 38, 50, 22, 3c, 5d, 51, 89, d1, d2, 22, 25, 68, f4, b2, c6, 88, 19, 27] success=true elapsed_ms=19
+nvn: known native compute begin worker=3 recipe=93 source=[ac, 04, c6, 04, bd, 9b, 81, 35, 30, 95, e9, 2d, 5e, 79, 02, 4e, 0b, da, 33, 31, 1a, 7e, 1f, 0c, 29, 9a, 79, 10, aa, fe, da, 6f]
+nvn: known native compute end worker=3 recipe=93 source=[ac, 04, c6, 04, bd, 9b, 81, 35, 30, 95, e9, 2d, 5e, 79, 02, 4e, 0b, da, 33, 31, 1a, 7e, 1f, 0c, 29, 9a, 79, 10, aa, fe, da, 6f] success=true elapsed_ms=1
+nvn: known native compute begin worker=3 recipe=94 source=[60, 1d, f7, 48, 8c, ab, 96, 08, 4a, 19, 56, 4f, a4, 9a, bd, ad, c1, 8a, 95, f1, 02, a9, 11, 9a, 3e, 6b, ff, 29, 75, 2f, a4, 5f]
+nvn: known native compute end worker=3 recipe=94 source=[60, 1d, f7, 48, 8c, ab, 96, 08, 4a, 19, 56, 4f, a4, 9a, bd, ad, c1, 8a, 95, f1, 02, a9, 11, 9a, 3e, 6b, ff, 29, 75, 2f, a4, 5f] success=true elapsed_ms=0
+nvn: known native compute begin worker=3 recipe=95 source=[e5, 67, 08, 81, 2c, 5f, 7f, 49, 13, 91, 49, 39, 7d, 65, 1c, ec, 85, e3, 76, 4b, 64, e7, a0, d7, 7f, bb, 89, e4, 07, ee, ab, ef]
+nvn: known native compute end worker=3 recipe=95 source=[e5, 67, 08, 81, 2c, 5f, 7f, 49, 13, 91, 49, 39, 7d, 65, 1c, ec, 85, e3, 76, 4b, 64, e7, a0, d7, 7f, bb, 89, e4, 07, ee, ab, ef] success=true elapsed_ms=3
+nvn: known native compute begin worker=3 recipe=96 source=[73, d7, 81, 61, 8f, d5, cc, dd, ec, d3, 42, 62, cd, 27, 7b, 98, 5e, 13, 37, f7, f7, 10, 50, 28, 61, c2, f2, be, 21, 8d, d3, 69]
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=5393151778881536 source=e73c777c7912e4cf0720d348a5898d54f1390829d932112325bda34eafd9a88b key=d61149791e758aed748cad431f58b4875c81e793dbfb3840f249b7c83bd98181 stage=Compute
+nvn: known native compute end worker=4 recipe=92 source=[2f, 65, 2d, 87, f4, b2, 96, 82, 48, 2d, 04, 32, 99, db, 0d, 5d, 54, 82, 43, e7, 70, f6, 22, 33, 75, cd, 6e, d9, 5f, 8b, b5, 51] success=true elapsed_ms=10
+nvn: original Ampere source compiler worker=4 jobs=15 compute_artifacts=15 eligibility_hits=0 analyzed=0 elapsed_ms=197
+nvn: known native compute end worker=3 recipe=96 source=[73, d7, 81, 61, 8f, d5, cc, dd, ec, d3, 42, 62, cd, 27, 7b, 98, 5e, 13, 37, f7, f7, 10, 50, 28, 61, c2, f2, be, 21, 8d, d3, 69] success=true elapsed_ms=5
+nvn: original Ampere source compiler worker=3 jobs=16 compute_artifacts=16 eligibility_hits=0 analyzed=0 elapsed_ms=198
+native optimizer: large-CFG policy=maintained-O/local-redundancy input_words=406011 function_blocks>8192; global value-numbering exceeded 19GiB on captured native CFG; input/output validation retained
+native.compiler_budget worker_as=249352192 tool_as=690171904 total_as=939524096
+native optimizer: large-CFG policy=maintained-O/local-redundancy input_words=400579 function_blocks>8192; global value-numbering exceeded 19GiB on captured native CFG; input/output validation retained
+native.compiler_budget worker_as=247427072 tool_as=692097024 total_as=939524096
+native optimizer: large-CFG policy=maintained-O/local-redundancy input_words=405637 function_blocks>8192; global value-numbering exceeded 19GiB on captured native CFG; input/output validation retained
+native.compiler_budget worker_as=249348096 tool_as=690176000 total_as=939524096
+native optimizer: large-CFG policy=maintained-O/local-redundancy input_words=405637 function_blocks>8192; global value-numbering exceeded 19GiB on captured native CFG; input/output validation retained
+native.compiler_budget worker_as=249348096 tool_as=690176000 total_as=939524096
+native optimizer: optimized=1 input_bytes=258952 output_bytes=122176 accumulated_cpu_wall_ms=199 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=5393044404699136 success=true elapsed_ms=202
+nvn: native CPU isolated end kind=recipe token=native-direct/9c4ab8c1bbd8673c.compute attempt=0 status=exit status: 0 elapsed_ms=227 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=56 source=[d0, 9b, d0, fe, ae, 64, bb, 1e, 7f, bc, 8e, 93, 77, 9e, 7f, 9f, b9, 7c, c6, 23, 22, 6a, cf, fb, 73, a0, 48, d4, dd, 83, 51, f4] success=true elapsed_ms=229
+nvn: original Ampere source compiler worker=8 jobs=13 compute_artifacts=13 eligibility_hits=0 analyzed=0 elapsed_ms=283
+native optimizer: large-CFG policy=maintained-O/local-redundancy input_words=656324 function_blocks>8192; global value-numbering exceeded 19GiB on captured native CFG; input/output validation retained
+native.compiler_budget worker_as=290869248 tool_as=780775424 total_as=1071644672
+native optimizer: optimized=1 input_bytes=736368 output_bytes=348816 accumulated_cpu_wall_ms=1166 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=5393001455026176 success=true elapsed_ms=1173
+nvn: native CPU isolated end kind=recipe token=native-direct/564dba070a8a345d.compute attempt=0 status=exit status: 0 elapsed_ms=1205 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=9 recipe=26 source=[0e, a4, 43, 02, b7, e9, bf, 74, ed, 71, 44, 28, 62, 35, cc, 9b, e7, 49, dc, da, 01, de, e9, ad, 7f, e3, af, ef, 4c, fb, 86, f4] success=true elapsed_ms=1211
+nvn: original Ampere source compiler worker=9 jobs=4 compute_artifacts=4 eligibility_hits=0 analyzed=0 elapsed_ms=1236
+native optimizer: optimized=1 input_bytes=1624044 output_bytes=874984 accumulated_cpu_wall_ms=2979 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=5393010044960768 success=true elapsed_ms=3163
+nvn: native CPU isolated end kind=recipe token=native-direct/59918d90b2ed7ddb.compute attempt=0 status=exit status: 0 elapsed_ms=3192 credits=1073741824 address_limit=939524096
+native optimizer: optimized=1 input_bytes=1622548 output_bytes=873416 accumulated_cpu_wall_ms=2981 pipeline=maintained-O-based input_and_output_validated=true
+nvn: known native compute end worker=6 recipe=28 source=[a9, 82, c9, d9, 4c, 11, 2b, 85, 2c, 16, 6a, aa, e8, 70, 6e, 6b, 59, b3, 76, 66, 55, b5, 60, 65, d0, de, 85, 92, dd, 7b, 52, a1] success=true elapsed_ms=3202
+nvn: original Ampere source compiler worker=6 jobs=2 compute_artifacts=2 eligibility_hits=0 analyzed=0 elapsed_ms=3228
+native.artifact_compile end job=5393018634895360 success=true elapsed_ms=3174
+nvn: native CPU isolated end kind=recipe token=native-direct/614330160ff21bd2.compute attempt=0 status=exit status: 0 elapsed_ms=3214 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=0 recipe=32 source=[a9, 82, c9, d9, 4c, 11, 2b, 85, 2c, 16, 6a, aa, e8, 70, 6e, 6b, 59, b3, 76, 66, 55, b5, 60, 65, d0, de, 85, 92, dd, 7b, 52, a1] success=true elapsed_ms=3224
+nvn: original Ampere source compiler worker=0 jobs=5 compute_artifacts=5 eligibility_hits=0 analyzed=0 elapsed_ms=3255
+native optimizer: optimized=1 input_bytes=1602316 output_bytes=1147992 accumulated_cpu_wall_ms=3200 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=5393151778881536 success=true elapsed_ms=3251
+nvn: native CPU isolated end kind=recipe token=native-direct/dbc0c4a1191db4b7.compute attempt=0 status=exit status: 0 elapsed_ms=3292 credits=1073741824 address_limit=939524096
+native optimizer: optimized=1 input_bytes=1622548 output_bytes=873416 accumulated_cpu_wall_ms=3201 pipeline=maintained-O-based input_and_output_validated=true
+nvn: known native compute end worker=1 recipe=89 source=[e7, 3c, 77, 7c, 79, 12, e4, cf, 07, 20, d3, 48, a5, 89, 8d, 54, f1, 39, 08, 29, d9, 32, 11, 23, 25, bd, a3, 4e, af, d9, a8, 8b] success=true elapsed_ms=3304
+nvn: original Ampere source compiler worker=1 jobs=22 compute_artifacts=22 eligibility_hits=0 analyzed=0 elapsed_ms=3472
+native.artifact_compile end job=5393061584568320 success=true elapsed_ms=3395
+nvn: native CPU isolated end kind=recipe token=native-direct/a5cb312ac17e2d22.compute attempt=0 status=exit status: 0 elapsed_ms=3440 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=2 recipe=58 source=[a9, 82, c9, d9, 4c, 11, 2b, 85, 2c, 16, 6a, aa, e8, 70, 6e, 6b, 59, b3, 76, 66, 55, b5, 60, 65, d0, de, 85, 92, dd, 7b, 52, a1] success=true elapsed_ms=3450
+nvn: original Ampere source compiler worker=2 jobs=8 compute_artifacts=8 eligibility_hits=0 analyzed=0 elapsed_ms=3505
+native optimizer: optimized=1 input_bytes=1714040 output_bytes=1116616 accumulated_cpu_wall_ms=3481 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=5393027224829952 success=true elapsed_ms=3542
+nvn: native CPU isolated end kind=recipe token=native-direct/72b11b559c9962a7.compute attempt=0 status=exit status: 0 elapsed_ms=3592 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=7 recipe=37 source=[dd, 49, 7c, c6, 0e, 49, e0, c2, 60, 20, 65, cc, 00, 3a, 85, bb, 33, a3, 33, 58, 22, 5f, 6b, c3, 95, 16, cb, 10, 6c, 77, 25, 12] success=true elapsed_ms=3604
+nvn: original Ampere source compiler worker=7 jobs=5 compute_artifacts=5 eligibility_hits=0 analyzed=0 elapsed_ms=3641
+nvn: native preparation CPU heartbeat sources=0/0 typed_recipes=96/97 compute_artifacts=96 elapsed_ms=5047
+native optimizer: optimized=1 input_bytes=2625296 output_bytes=1420644 accumulated_cpu_wall_ms=6278 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=5393074469470208 success=true elapsed_ms=7378
+nvn: native CPU isolated end kind=recipe token=native-direct/abda1e953845a5a9.compute attempt=0 status=exit status: 0 elapsed_ms=7412 credits=1224736768 address_limit=1071644672
+nvn: known native compute end worker=5 recipe=61 source=[a5, 33, 89, fa, dc, ca, 18, f4, 82, c3, b4, 87, ff, 2f, 2b, fa, 29, 19, bf, 44, bd, 95, 4c, 7a, 1a, db, fb, 8c, 52, 25, 0b, 84] success=true elapsed_ms=7424
+nvn: original Ampere source compiler worker=5 jobs=7 compute_artifacts=7 eligibility_hits=0 analyzed=0 elapsed_ms=7482
+nvn: known native compute requests rebuilt=97; current compiler and device ABI, same live artifact/declaration keys; no roots or guest bindings restored
+nvn: original Ampere source compilation joined workers=10 sources=0 compute_artifacts=97 elapsed_ms=7486
+nvn: streamed native CPU preparation complete CpuPreparationReport { sources: 0, typed_recipes: 97, compute_artifacts: 97, live_typed_specializations: 0, unavailable: 0, eligibility_hits: 0, analyzed: 0, elapsed_ms: 7547 }; per-product checksummed store and durable outcomes, no Vulkan initialization
