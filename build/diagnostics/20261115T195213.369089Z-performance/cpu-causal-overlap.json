@@ -22,7 +22,7 @@
     },
     {
       "name": "token4364",
-      "duration_ms": 15.286997,
+      "duration_ms": 15.285997,
       "samples": 15,
       "observed": "Vulkan descriptor hashing, address ledger, dependency Access sorting and buffer-span trees; NVN captured-input clone, shadow seed trees, allocation and packet-source retirement."
     }
