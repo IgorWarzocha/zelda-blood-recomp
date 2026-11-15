@@ -1,5 +1,6 @@
 //! Discover immutable compile work beyond a parked command. No guest operation
 //! runs here; the real cursor and all live resource admission remain unchanged.
+mod evidence;
 use super::*;
 use crate::native::replay::queue_state::QueueState;
 use crate::record::{BindStateKind, Operand};
@@ -61,7 +62,8 @@ impl Executor {
         original.swap(self);
         let started = std::time::Instant::now();
         let end = commands.len().min(current.saturating_add(COMMANDS + 1));
-        let mut operations = 0;
+        let before = window.cursor;
+        let mut evidence = evidence::Evidence::default();
         let driver_progress = self.native_pipelines.anticipated_progress_ready();
         self.native_pipelines
             .poll_anticipated(&mut self.gpu, &mut self.native_pipeline_counts);
@@ -79,16 +81,14 @@ impl Executor {
             entry.bindings.swap(self);
             let result = self.anticipate_operation(runtime, &entry.command);
             entry.bindings.swap(self);
-            operations += 1;
-            if let Err(error) = result
-                && let Some(signal) = error.native_compilation_pending()
-            {
-                entry.signal = signal.clone();
+            if let Some(signal) = evidence.observe(result) {
+                entry.signal = signal;
                 at += 1;
             } else {
                 window.waiting.remove(at);
             }
-            if operations >= OPERATIONS || started.elapsed() >= std::time::Duration::from_millis(8)
+            if evidence.attempts >= OPERATIONS
+                || started.elapsed() >= std::time::Duration::from_millis(8)
             {
                 break;
             }
@@ -96,7 +96,7 @@ impl Executor {
         window.bindings.swap(self);
         while !window.stopped
             && window.cursor < end
-            && operations < OPERATIONS
+            && evidence.attempts < OPERATIONS
             && window.waiting.len() < WAITING
             && started.elapsed() < std::time::Duration::from_millis(8)
         {
@@ -120,31 +120,42 @@ impl Executor {
                 | Body::DispatchInd(_) => {
                     // Missing future facts are a skipped prediction, not a
                     // guest fault, fallback executable or readiness receipt.
-                    if let Err(error) = self.anticipate_operation(runtime, command)
-                        && let Some(signal) = error.native_compilation_pending()
+                    if let Some(signal) =
+                        evidence.observe(self.anticipate_operation(runtime, command))
                     {
                         window.waiting.push(Waiting {
                             cursor: window.cursor,
                             command: command.clone(),
                             bindings: Box::new(QueueState::bindings(self)),
-                            signal: signal.clone(),
+                            signal,
                         });
                     }
-                    operations += 1;
                 }
-                Body::SignalEvent(_)
-                | Body::WaitEvent(_)
-                | Body::WaitSync(_)
-                | Body::Call(_)
-                | Body::Jump(_)
-                | Body::Begin
-                | Body::End => {
+                Body::SignalEvent(_) | Body::WaitEvent(_) | Body::WaitSync(_) => {
+                    // These records order execution and visibility, not code
+                    // identity. Inspect no event word and perform no acquire:
+                    // immutable_inputs still excludes guest UBO-derived facts.
+                    evidence.synchronization += 1;
+                }
+                Body::Call(_) | Body::Jump(_) => {
+                    evidence.stop = Some(command.op().name());
                     window.stopped = true;
                     break;
                 }
+                // Published Commands normally strips these structural markers.
+                // Neither changes the binding shadow or authorizes execution.
+                Body::Begin | Body::End => {}
                 Body::BindState(bind) if bind.kind == BindStateKind::RecordingMode => {
-                    window.stopped = true;
-                    break;
+                    let mode = u32::from_le_bytes(bind.bytes[..4].try_into().unwrap());
+                    if mode > 4 {
+                        evidence.stop = Some("invalid-recording-mode");
+                        window.stopped = true;
+                        break;
+                    }
+                    // The real cursor alone calls synchronize_engines. This
+                    // owner interprets only the recorded scalar binding state.
+                    self.recording_mode = mode;
+                    evidence.engines += 1;
                 }
                 // These operations change bytes/ownership, never the immutable
                 // binding shadow. Predictions use no guest UBO handle values.
@@ -164,7 +175,9 @@ impl Executor {
                 | Body::ReportCounter(_)
                 | Body::ResetCounter(_) => {}
                 _ => {
-                    if self.anticipate_binding(runtime, command).is_err() {
+                    if let Err(error) = self.anticipate_binding(runtime, command) {
+                        evidence.stop = Some(command.op().name());
+                        evidence.missing(error);
                         window.stopped = true;
                         break;
                     }
@@ -174,11 +187,19 @@ impl Executor {
         }
         window.bindings.swap(self);
         original.swap(self);
-        if operations != 0 {
+        if evidence.attempts != 0 || window.cursor != before || evidence.stop.is_some() {
             eprintln!(
-                "nvn: native compile lookahead cursor={current} through={} operations={operations} waiting={} elapsed_us={}; bindings restored, no future command/resource preparation issued",
+                "nvn: native compile lookahead cursor={current} through={} commands_total={} operations={} deferred={} unavailable={} waiting={} synchronization_crossed={} engine_switches={} stopped={:?} first_missing={:?} elapsed_us={}; binding shadow only, no event acquire, guest operation or resource readiness",
                 window.cursor,
+                commands.len(),
+                evidence.attempts,
+                evidence.deferred,
+                evidence.unavailable,
                 window.waiting.len(),
+                evidence.synchronization,
+                evidence.engines,
+                evidence.stop,
+                evidence.first_missing,
                 started.elapsed().as_micros()
             );
         }
