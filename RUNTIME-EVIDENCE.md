@@ -42,9 +42,9 @@ contains allocation and buffer-to-image import. Actual resident refresh is
 small. The import's full 15 MiB conflict-baseline read is the next identified
 cost, so the earlier attribution to repeated CPU refresh was incomplete.
 
-## Offline preparation and recovery
+## Recent game acceptance
 
-The latest game run, `170555`, used revision `3c39adc7`, native v14 and compiler
+Run `170555` used revision `3c39adc7`, native v14 and compiler
 `33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
 The combined release gate passed in 48.38 seconds with zero warnings. Startup
 and live compilation remained desktop-only. The shared loading surface and
@@ -76,6 +76,34 @@ Both runs exercised native v14. Neither reproduced the earlier canonical
 publication SIGABRT within its captured window. That bounded absence is not
 proof that every publication conflict is resolved. Raw logs, stacks, metadata
 and selected captures accompany both runs.
+
+The next run, `172506`, used revision `8536fb98` with the same native library,
+compiler identity and optimisation policy. Its combined release build passed in
+47.49 seconds with zero warnings. Live allocation was explicitly configured for
+16 workers, including one required driver lane and up to 15 predicted lanes.
+Actual driver concurrency peaked at one, with one completed call taking
+6.171 seconds. Two isolated CPU shader jobs were observed, each with one active
+supervisor and neither anticipated. Increasing the configured ceiling did not
+establish actual parallel throughput. The live lookahead feed remains unfinished.
+
+The title rendered correctly at about 42.5 guest FPS. Forest loading remained
+black with guest presentation stalled for 57.9 seconds at capture. The runner
+deliberately interrupted at about 206 seconds. The final replay thread was
+parked and driver thread 199 was inside RADV graphics pipeline creation.
+Kernel memory peak was 14,894,288,896 bytes, with zero OOM events. This is not
+evidence that 16 simultaneous compiler jobs fit, because they did not run.
+Retained startup graphics products had increased from 273 to 402, so the two
+runs do not provide a controlled cold-compilation throughput comparison.
+
+Per-process DRM graphics-engine time advanced by about 50.4% of wall time over
+seconds 40 to 80, and 8.2% over seconds 146 to 206. These are engine-busy ratios
+from cumulative `drm-engine-gfx`, not shader-unit occupancy or VRAM utilisation.
+They support investigating work supply rather than assuming GPU saturation.
+The detile workspace change retained 18,986 of its first 32,768 source feeds,
+avoiding 51.28 GB of logical copies. That demonstrates reuse, not a measured
+frame-rate improvement. No playable forest or 60 FPS acceptance was obtained.
+
+## Offline preparation and recovery
 
 The `131932` offline run used frozen producer `b3f4ead8` and compiler
 `33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.

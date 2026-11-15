@@ -1,0 +1,1 @@
+{"elapsed": 208.20004464799786, "heartbeat_age_seconds": 2.599250316619873, "status": "Host progress heartbeat stale (2.6s old), current rates unknown", "boundary": "Host progress and independent HUD redraws are not guest frames or rendered-image cadence."}
