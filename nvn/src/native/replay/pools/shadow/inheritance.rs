@@ -98,7 +98,7 @@ impl Shadow {
     pub(in crate::native::replay) fn transfer_baseline(
         &self,
         offset: u64,
-        mut canonical: Vec<u8>,
+        mut canonical: Arc<Vec<u8>>,
     ) -> Result<(Arc<Vec<u8>>, Arc<Vec<u8>>), Error> {
         let range = self.range(offset, canonical.len() as u64)?;
         let mut gpu = None;
@@ -145,8 +145,11 @@ impl Shadow {
                 if lo == hi {
                     return Err(Error::Argument);
                 }
-                canonical[lo - range.start..hi - range.start]
-                    .copy_from_slice(&baseline.canonical[lo - page..hi - page]);
+                let destination = lo - range.start..hi - range.start;
+                let witness = &baseline.canonical[lo - page..hi - page];
+                if canonical[destination.clone()] != *witness {
+                    Arc::make_mut(&mut canonical)[destination].copy_from_slice(witness);
+                }
                 project_gpu(
                     &canonical,
                     &mut gpu,
@@ -183,8 +186,11 @@ impl Shadow {
                 let hi = part.end.min(seed.range.end);
                 if lo < hi {
                     let start = seed.offset + lo - seed.range.start;
-                    canonical[lo - range.start..hi - range.start]
-                        .copy_from_slice(&seed.bytes[start..start + hi - lo]);
+                    let destination = lo - range.start..hi - range.start;
+                    let witness = &seed.bytes[start..start + hi - lo];
+                    if canonical[destination.clone()] != *witness {
+                        Arc::make_mut(&mut canonical)[destination].copy_from_slice(witness);
+                    }
                     project_gpu(
                         &canonical,
                         &mut gpu,
@@ -194,7 +200,6 @@ impl Shadow {
                 }
             }
         }
-        let canonical = Arc::new(canonical);
         let gpu = match gpu {
             Some(gpu) if gpu.as_slice() != canonical.as_slice() => Arc::new(gpu),
             _ => canonical.clone(),

@@ -121,6 +121,26 @@ impl Executor {
         size: u64,
         baseline: Arc<Vec<u8>>,
     ) -> Result<Snapshot, Error> {
+        self.capture_texture_bytes(runtime, address, size, baseline, false)
+    }
+
+    pub(in crate::native::replay::textures) fn capture_texture_baseline(
+        &mut self,
+        runtime: &Runtime,
+        address: u64,
+        size: u64,
+    ) -> Result<Snapshot, Error> {
+        self.capture_texture_bytes(runtime, address, size, Default::default(), true)
+    }
+
+    fn capture_texture_bytes(
+        &mut self,
+        runtime: &Runtime,
+        address: u64,
+        size: u64,
+        baseline: Arc<Vec<u8>>,
+        canonical_only: bool,
+    ) -> Result<Snapshot, Error> {
         self.sync_source_observation(runtime);
         let length = usize::try_from(size).map_err(|_| Error::Argument)?;
         let spans = runtime.gpu_spans(address, size)?;
@@ -136,10 +156,21 @@ impl Executor {
         let key = Key::from(*backing);
         let previous = self.texture_cache.captures.entries.get(&key).cloned();
         if let Some(previous) = &previous {
-            if previous
-                .proof
-                .unchanged(runtime, *backing, version, &mut self.source_observation)?
-            {
+            // A pending private GPU write does not mutate canonical CPU bytes.
+            // Only the conflict witness may ignore that version: its original
+            // CPU stamp still rejects native/host/ABA and canonical stores.
+            // CPU-invisible captures retain the ordinary GPU-version gate.
+            let expected = if canonical_only && backing.cpu_address.is_some() {
+                previous.proof.gpu_version
+            } else {
+                version
+            };
+            if previous.proof.unchanged(
+                runtime,
+                *backing,
+                expected,
+                &mut self.source_observation,
+            )? {
                 if let Some(bytes) = previous.bytes.upgrade() {
                     self.texture_cache
                         .captures
