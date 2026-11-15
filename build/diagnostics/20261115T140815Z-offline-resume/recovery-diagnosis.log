@@ -1,0 +1,14 @@
+2026-11-15T14:23:14Z
+prior_job {"kind": "job", "index": 0, "source": "0025f58e8f319881db0f6e5746a7b38f7f307aa6096adaf8a28227790afc42cd", "outcome": "graphics", "fingerprint": "db3d00115ae45313ca673c202d971e4d38860f8aca15fa73f1563d0e55e3cb86", "detail": null, "files": [{"path": "native-artifacts/a70dfa42be619ae8f9eb634e5cfd1915507908c9c2251147b7eec03c9e4616f3.spv-cache", "sha256": "7b0420063a3b72ed6393b657fc393f10e9f44eb2d3226a1cf5feb51eb4689fb8"}]}
+new_job {"kind": "job", "index": 0, "source": "0025f58e8f319881db0f6e5746a7b38f7f307aa6096adaf8a28227790afc42cd", "outcome": "graphics", "fingerprint": "db3d00115ae45313ca673c202d971e4d38860f8aca15fa73f1563d0e55e3cb86", "detail": null, "files": [{"path": "native-artifacts/a70dfa42be619ae8f9eb634e5cfd1915507908c9c2251147b7eec03c9e4616f3.spv-cache", "sha256": "7b0420063a3b72ed6393b657fc393f10e9f44eb2d3226a1cf5feb51eb4689fb8"}, {"path": "native-eligibility/0a4984fef81a49fadf970ec314a0d885de199cbfb30e223971e07f02a8defffd.eligibility", "sha256": "d71cdb8d54f8a55c55ef9f99844b2597f692120183906b57e0746e76bc6d3e0c"}]}
+frozen_receipt_implementation_id 683f8e4f34ef49877ab49cc4f5ffc4b9dff7a75e231b92c84e06c36a00e3f70e bound_native_source ec13436ea8e44020fce87bd4f0ec3648938af613c245da0a997358e29be4c388 expected_eligibility_key 0a4984fef81a49fadf970ec314a0d885de199cbfb30e223971e07f02a8defffd
+actual_failed_event_revalidation {"resumed_from": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261115T131932Z-offline-generation", "resumed_work": "42b1f0b83a476f79fe52ade1ded2993a1df28fb3585dbb28c8194d68fe7259f3", "prior_published_jobs": 55558, "revalidated_prior_jobs": 1, "revalidated_prior_outcomes": {"graphics": 1}, "additional_checked_eligibility_receipts": 1, "resume_policy": "ordinary checked artifact/eligibility reuse; fresh receipt ledger"}
+failed_controller_absent True
+live_failed_run_native_windows []
+hostname igor-server
+recorded_group {'pid': 1644488, 'start': '88345273', 'run': '/home/igorw/Work/zelda-rust/build/native-server-preparation/33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee/runs/e181ecd0d5564c9fb29142d396ba4421', 'mode': 'run', 'cold_token': None}
+live_owned_group_members []
+active_owner_absent True
+lease_free True
+ActiveState=inactive
+ControlGroup=

@@ -12,6 +12,9 @@ MEANINGS = {
     "producer-check": "Checking shader tools on server",
     "building": "Building shader tools on server",
     "mirroring": "Transferring game inputs to server",
+    "verifying-local": "Verifying game inputs on desktop",
+    "verifying-remote": "Verifying game inputs on server",
+    "transferring": "Transferring changed game inputs to server",
     "discovering": "Discovering shader archives on server",
     "known-requests": "Preparing retained shader requests on server",
     "preparing": "Compiling on server",
@@ -75,7 +78,7 @@ class Progress:
             except json.JSONDecodeError:
                 pass  # An older controller publishes this file without rename.
         snapshot = dict(version=1, phase=phase, placement="server-offline-only",
-                        desktop_pso_phase="not-started", unit="preparation jobs")
+                        desktop_pso_phase="not-started", unit="jobs")
         for key in ("claimed_jobs", "declared_programs", "declared_stages", "unresolved_declarations"):
             if key in raw:
                 snapshot[key] = int(raw[key])
@@ -90,8 +93,16 @@ class Progress:
                                  for key in ("compute", "graphics", "typed", "unavailable")})
             elif "completed_jobs" in raw:
                 snapshot["completed"] = int(raw["completed_jobs"])
-            if phase not in ("failed", "cancelled", "cancelling", "offline-finished"):
+            if phase in ("waiting", "discovering", "known-requests"):
                 phase = "preparing"
+        if phase in ("verifying-local", "verifying-remote", "transferring"):
+            for key in ("files_done", "files_total", "bytes_done", "bytes_total", "hashed_bytes"):
+                if key in raw:
+                    snapshot[key] = int(raw[key])
+            if "bytes_done" in snapshot and "bytes_total" in snapshot:
+                snapshot.update(completed=snapshot["bytes_done"], total=snapshot["bytes_total"], unit="bytes")
+            elif "files_done" in snapshot and "files_total" in snapshot:
+                snapshot.update(completed=snapshot["files_done"], total=snapshot["files_total"], unit="files")
         if (self.backend / "cancelled").exists() and result is None:
             phase = "cancelling"
         released = bool(result and result.get("lease_released")) or legacy_released

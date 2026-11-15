@@ -4,6 +4,7 @@ from pathlib import Path
 
 from server_preparation_transport import atomic_text, remote_command
 from server_verified_files import snapshot, validate
+from server_preparation_transfer import output_records, phase_progress, transfer
 
 
 def sync(session, root, destination, mode, selected=None):
@@ -15,7 +16,8 @@ def sync(session, root, destination, mode, selected=None):
     helper = session.remote + "/verified-files.py"
     mirror(session, [str(Path(__file__).with_name("server_verified_files.py")),
                      session.server + ":" + helper])
-    local = snapshot(root, mode, selected, session._check)
+    local = snapshot(root, mode, selected, session._check,
+                     phase_progress(session, "verifying-local", label))
     wanted = session.directory / (label + "-mirror-wanted.json")
     atomic_text(wanted, json.dumps(local))
     remote_wanted = session.remote + "/" + wanted.name
@@ -23,11 +25,25 @@ def sync(session, root, destination, mode, selected=None):
 
     def inventory(suffix, selection, action="snapshot"):
         output = session.directory / (label + "-mirror-" + suffix + ".json")
-        command = remote_command(["python3", helper, action, destination, remote_mode, selection])
-        with output.open("wb") as stream:
-            session.run(["ssh", *session.ssh_options, session.server,
-                         capped_command(command, session.cpu_limit, session.remote_slice)], stdout=stream)
-        return json.loads(output.read_text())
+        command = remote_command(["python3", helper, action, destination, remote_mode, selection, "--progress"])
+        result = None
+        progress = phase_progress(session, "verifying-remote", label)
+        def receive(line):
+            nonlocal result
+            event = json.loads(line)
+            kind = event.pop("kind")
+            if kind == "verification-progress":
+                progress(event)
+            elif kind == "snapshot" and result is None:
+                result = event["files"]
+            else:
+                raise ValueError("unexpected verified mirror output")
+        output_records(session, ["ssh", *session.ssh_options, session.server,
+                                capped_command(command, session.cpu_limit, session.remote_slice)], receive)
+        if result is None:
+            raise ValueError("verified mirror snapshot is missing")
+        atomic_text(output, json.dumps(result))
+        return result
 
     # A known request touches only its exact union, including on a cold mirror.
     remote = inventory("before", remote_wanted, "snapshot-existing")
@@ -38,7 +54,8 @@ def sync(session, root, destination, mode, selected=None):
         atomic_text(files, "".join(name + "\n" for name in changed))
         arguments = ["-rt", "--ignore-times", "--files-from=" + str(files)]
         arguments += ["-L"] if label == "romfs" else ["--no-links"]
-        mirror(session, [*arguments, str(root) + "/", session.server + ":" + destination + "/"])
+        transfer(session, [*arguments, str(root) + "/", session.server + ":" + destination + "/"],
+                 len(changed), sum(local[name]["identity"][2] for name in changed), label)
     # Never certify an rsync quick-check: changed destinations are hashed once,
     # unchanged ones retain their verified exact inode/nanosecond receipt.
     after = inventory("after", remote_wanted)
@@ -54,4 +71,6 @@ def sync(session, root, destination, mode, selected=None):
     action = "prune" if selected is None else "validate"
     session.ssh(remote_command(["python3", helper, action, destination, remote_mode, remote_verified]))
     validate(root, local, mode, selected)
-    session._status("mirroring", meaning=f"verified {label} inputs; transferred {len(changed)} changed files")
+    atomic_text(session.directory / (label + "-mirror-summary.json"), json.dumps(dict(
+        files_total=len(local), bytes_total=sum(record["identity"][2] for record in local.values()),
+        transferred_files=len(changed), transferred_bytes=sum(local[name]["identity"][2] for name in changed))))

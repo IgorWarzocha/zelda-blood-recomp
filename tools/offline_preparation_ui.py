@@ -122,6 +122,9 @@ class Window:
         while True:
             released = controller.poll() if controller else False
             result = self.progress.update(legacy_released=released)
+            if result is not None and result.get("status") == "failed":
+                self.close()
+                return
             if (self.headless or self.process is None) and (result is not None or released):
                 return
             if self.process and self.process.poll() is not None:

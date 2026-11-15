@@ -59,6 +59,8 @@ class Session:
         self.remote_cancelled = False
         self.processes = set()
         self.error = None
+        self.cleanup_error = None
+        self.lease_released = False
         self.thread = None
         self.remote = None
         self.remote_cache = None
@@ -235,7 +237,7 @@ class Session:
             self.stop.set()
             self._status("cancelling")
             self._cancel_remote()
-            self._status("cancelled", lease_released=self.error is None)
+            self._status("cancelled", lease_released=self.lease_released and self.cleanup_error is None)
         except Exception as error:
             if self.stop.is_set() or (self.directory / "cancelled").exists():
                 self._cancel_remote()
@@ -422,7 +424,10 @@ class Session:
 
     def _cancel_remote(self):
         with self.cancel_lock:
-            if self.lease is None or self.remote_cancelled:
+            if self.lease is None:
+                self.lease_released = True
+                return
+            if self.remote_cancelled:
                 return
             self.remote_cancelled = True
             try:
@@ -438,19 +443,22 @@ class Session:
                             os.read(self.lease.stdout.fileno(), 65536)
                 code = self.lease.wait(timeout=max(0.01, deadline - time.monotonic()))
                 if code:
-                    self.error = self.error or RuntimeError(f"remote lease cleanup exited {code}; see lease.err")
+                    self.cleanup_error = RuntimeError(f"remote lease cleanup exited {code}; see lease.err")
+                else:
+                    self.lease_released = True
             except (OSError, subprocess.TimeoutExpired) as error:
-                self.error = self.error or RuntimeError(f"remote cancellation failed: {error}")
+                self.cleanup_error = RuntimeError(f"remote cancellation failed: {error}")
             finally:
                 self._reap(self.lease)
                 self.lease.stdout.close()
+                self.error = self.error or self.cleanup_error
 
     def close(self):
         if self.closed:
             return
         self.closed = True
         self.stop.set()
-        if self.directory.exists() and not self.completed:
+        if self.directory.exists() and not self.completed and self.error is None:
             atomic_text(self.directory / "cancelled", "cancelled\n")
         with self.lock:
             processes = list(self.processes)
@@ -465,7 +473,8 @@ class Session:
         if self.thread is not None:
             self.thread.join(timeout=12)
             if self.thread.is_alive():
-                self.error = self.error or RuntimeError("shader transport did not join after cancellation")
+                self.cleanup_error = RuntimeError("shader transport did not join after cancellation")
+                self.error = self.error or self.cleanup_error
         if self.thread is None or not self.thread.is_alive():
             self.ssh_directory.cleanup()
         if self.error is not None and self.directory.exists():

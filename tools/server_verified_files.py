@@ -6,6 +6,7 @@ from pathlib import Path, PurePosixPath
 import sqlite3
 import stat
 import sys
+import time
 
 
 EXCLUDED = {"native-artifacts", "native-eligibility", "native-offline-coverage",
@@ -47,7 +48,7 @@ class VerifiedFiles:
         self.database.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?)",
                               (str(path.relative_to(self.root)), json.dumps(stamp), digest))
 
-    def digest(self, path, check=lambda: None):
+    def digest(self, path, check=lambda: None, advance=lambda size, hashed: None):
         check()
         before = path.stat()
         if not stat.S_ISREG(before.st_mode):
@@ -57,6 +58,7 @@ class VerifiedFiles:
                                     (str(path.relative_to(self.root)),)).fetchone()
         if row is not None and json.loads(row[0]) == stamp:
             digest = row[1]
+            advance(before.st_size, False)
         else:
             with path.open("rb") as source:
                 if identity(os.fstat(source.fileno())) != stamp:
@@ -65,6 +67,7 @@ class VerifiedFiles:
                 while chunk := source.read(4 * 1024 * 1024):
                     check()
                     hasher.update(chunk)
+                    advance(len(chunk), True)
                 if identity(os.fstat(source.fileno())) != stamp:
                     raise ValueError(f"file changed while hashing: {path}")
             digest = hasher.hexdigest()
@@ -97,7 +100,7 @@ def names(root, mode):
             yield str(path.relative_to(root))
 
 
-def snapshot(root, mode, selected=None, check=lambda: None):
+def snapshot(root, mode, selected=None, check=lambda: None, progress=lambda facts: None):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     if root.is_symlink():
@@ -105,10 +108,19 @@ def snapshot(root, mode, selected=None, check=lambda: None):
     cache = VerifiedFiles(root)
     try:
         paths = sorted(selected) if selected is not None else list(names(root, mode))
+        facts = dict(files_done=0, files_total=len(paths), bytes_done=0,
+                     bytes_total=sum((root / name).stat().st_size for name in paths), hashed_bytes=0)
+        progress(dict(facts))
+        def advance(size, hashed):
+            facts["bytes_done"] += size
+            facts["hashed_bytes"] += size if hashed else 0
+            progress(dict(facts))
         result = {}
         for name in paths:
             path = root / name if mode == "romfs-source" else checked_path(root, name)
-            result[name] = cache.digest(path, check)
+            result[name] = cache.digest(path, check, advance)
+            facts["files_done"] += 1
+            progress(dict(facts))
         validate(root, result, mode, selected)
         return result
     finally:
@@ -128,11 +140,21 @@ def main():
     action, root, mode, manifest = sys.argv[1:5]
     root = Path(root)
     selected = json.loads(Path(manifest).read_text()) if manifest != "-" else None
+    streaming = sys.argv[5:] == ["--progress"]
+    last = 0
+    def progress(facts):
+        nonlocal last
+        now = time.monotonic()
+        if streaming and (now - last >= 0.25 or facts["files_done"] == facts["files_total"]):
+            print(json.dumps(dict(kind="verification-progress", **facts)), flush=True)
+            last = now
+    def emit(records):
+        print(json.dumps(dict(kind="snapshot", files=records) if streaming else records), flush=True)
     if action == "snapshot-existing":
         selected = [name for name in selected if checked_path(root, name).exists()]
-        print(json.dumps(snapshot(root, mode, selected)))
+        emit(snapshot(root, mode, selected, progress=progress))
     elif action == "snapshot":
-        print(json.dumps(snapshot(root, mode, selected)))
+        emit(snapshot(root, mode, selected, progress=progress))
     elif action == "prune":
         for name in set(names(root, mode)) - set(selected):
             checked_path(root, name).unlink()

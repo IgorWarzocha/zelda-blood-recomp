@@ -53,6 +53,7 @@ class Resume:
                 published.add(index)
         self.jobs = {index: self.jobs[index] for index in published}
         self.revalidated = Counter()
+        self.additional_eligibility = set()
 
     def check_inventory(self, event):
         if any(event.get(key) != value for key, value in self.inventory.items()):
@@ -66,8 +67,17 @@ class Resume:
         if any(prior.get(key) != event.get(key) for key in keys):
             raise ValueError("revalidated outcome differs from its prior frozen work index")
         products = lambda record: {item["path"]: item["sha256"] for item in record["files"]}
-        if products(prior) != products(event):
-            raise ValueError("revalidated products differ from their prior checksums")
+        previous, current = products(prior), products(event)
+        changed = [path for path, digest in previous.items() if current.get(path) != digest]
+        additions = current.keys() - previous.keys()
+        # Earlier graphics products can predate their source's later archive
+        # classification. prepared_eligibility_files validates that receipt's
+        # source/key/program; publish_files has checked its actual producer SHA.
+        # Every prior file, including every artifact, must remain byte-identical.
+        unexpected = [path for path in additions if not path.startswith("native-eligibility/")]
+        if changed or unexpected:
+            raise ValueError(f"revalidated prior files changed or unexpected products added: {changed + unexpected}")
+        self.additional_eligibility.update(additions)
         self.revalidated[event["outcome"]] += 1
 
     def report(self):
@@ -75,6 +85,7 @@ class Resume:
                     prior_published_jobs=len(self.jobs),
                     revalidated_prior_jobs=sum(self.revalidated.values()),
                     revalidated_prior_outcomes=dict(self.revalidated),
+                    additional_checked_eligibility_receipts=len(self.additional_eligibility),
                     resume_policy="ordinary checked artifact/eligibility reuse; fresh receipt ledger")
 
 

@@ -85,7 +85,9 @@ def run(args, resume=None):
         session.close()
         report["status"] = "failed"
         report["error"] = str(error) or type(error).__name__
-    report["lease_released"] = session.closed and session.error is None
+    report["lease_released"] = session.closed and session.lease_released and session.cleanup_error is None
+    if session.cleanup_error is not None:
+        report["cleanup_error"] = str(session.cleanup_error)
     if session.error is not None:
         report.update(status="failed", error=str(session.error))
     if resume is not None:

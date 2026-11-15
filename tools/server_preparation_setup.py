@@ -16,9 +16,13 @@ def capped_command(script, cpu_limit, slice_name):
 
 
 def mirror(session, arguments):
+    session.run(mirror_command(session, arguments))
+
+
+def mirror_command(session, arguments):
     path = capped_command("rsync", session.cpu_limit, session.remote_slice)
-    session.run(["rsync", "-e", remote_command(["ssh", *session.ssh_options]),
-                 "--rsync-path=" + path, "--protect-args", *arguments])
+    return ["rsync", "-e", remote_command(["ssh", *session.ssh_options]),
+            "--rsync-path=" + path, "--protect-args", *arguments]
 
 
 def prepare(session, request):
