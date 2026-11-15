@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "captured_at": "2026-11-15T01:56:06.253477+00:00",
+  "cgroup": {
+    "path": "/user.slice/user-1000.slice/user@1000.service/zeldarun28b99b4befaa4e87b4c219f169a1369e.slice",
+    "values": {
+      "memory.current": 403795968,
+      "memory.peak": 404738048,
+      "memory.swap.current": 0,
+      "memory.swap.peak": 0,
+      "memory.high": 22655455232,
+      "memory.max": 25172729856,
+      "memory.swap.high": "max",
+      "memory.swap.max": 0
+    },
+    "counters": {
+      "memory.events": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.events.local": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.swap.events": {
+        "high": 0,
+        "max": 0,
+        "fail": 0
+      },
+      "cgroup.events": {
+        "populated": 1,
+        "frozen": 0
+      }
+    },
+    "stat_bytes": {
+      "anon": 395366400,
+      "file": 2064384,
+      "kernel": 2887680,
+      "kernel_stack": 425984,
+      "pagetables": 1753088,
+      "sec_pagetables": 0,
+      "percpu": 72000,
+      "sock": 0,
+      "shmem": 4096,
+      "file_mapped": 0,
+      "file_dirty": 12288,
+      "file_writeback": 0,
+      "inactive_anon": 0,
+      "active_anon": 394780672,
+      "inactive_file": 2068480,
+      "active_file": 0,
+      "unevictable": 0,
+      "slab_reclaimable": 86648,
+      "slab_unreclaimable": 504320
+    },
+    "errors": {}
+  },
+  "finite_or_unreadable_ancestors": [],
+  "ancestors_truncated": false,
+  "host": {
+    "meminfo_bytes": {
+      "MemTotal": 33563639808,
+      "MemAvailable": 16976769024,
+      "SwapTotal": 33562816512,
+      "SwapFree": 25260158976
+    },
+    "errors": {}
+  },
+  "meaning": "Values/stat are bytes; counters are counts. Stat categories overlap. Ancestor counters include other workloads; compare with the first sample.",
+  "slice": "zeldarun28b99b4befaa4e87b4c219f169a1369e.slice",
+  "supervisor_pid": 856019,
+  "elapsed_seconds": 1.0018696329934755,
+  "sample_interval_seconds": 1.0,
+  "scope": "aggregate run slice: build, preparation, transport and game",
+  "sample_kind": "first"
+}

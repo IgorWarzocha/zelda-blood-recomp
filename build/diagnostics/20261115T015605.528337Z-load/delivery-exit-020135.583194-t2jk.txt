@@ -1,0 +1,25 @@
+Verification: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T015605.528337Z-load
+Revision: 47409290058fb56d9801649fa120a9e5e10e5e98
+Build: not-run; process: visual-failure
+Release compiler identity: True
+Guest present: observed; nonblank window: observed
+Gameplay / forest / 60 FPS acceptance: UNVERIFIED
+DPM restoration: not-run
+
+cpu / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T015605.528337Z-load
+Revision: 47409290058fb56d9801649fa120a9e5e10e5e98
+Run: no usable image within 240s of black output after input; loading or rendering failure unresolved
+Stage: {"stage": "interactive-input-observed", "elapsed": 78.3542981119972, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 84.24007659600466, "image": "window-84.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 85.18755995600077, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 96.30423119600164, "image": "window-96.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 124.31337333100964, "image": "window-124.png", "pipeline_ids": [], "artifact_jobs": {}, "remote_jobs": {"ac901da2658464dbfbe299eacec4705f3b22cd07404b73dd94870bbadc8ba776": {"started": 122.69726573799562, "code_bytes": 39424}}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Stage: {"stage": "visual-failure", "elapsed": 324.35865265400207, "reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "image": "window-324.png", "blank_seconds": 240.11857605799742, "nonblank_source_observed": true, "delivered_movie_seconds": 42.067, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-324.png"}}
+VISUAL FAILURE: {"reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "elapsed": 324.35865265400207, "image": "window-324.png", "blank_seconds": 240.11857605799742, "nonblank_source_observed": true, "delivered_movie_seconds": 42.067, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-324.png"}}
+Latest capture: window-326.json, elapsed=326.2s
+No gameplay/visual acceptance inferred from counters or process exit.
+game.err:14992: CPU cost capture elapsed_ms=60000 final=true native_threads=69 thread_cpu_s=90.940; sampled native-thread coverage only, excludes replay/completion workers
+game.err:14993: kind=host samples=98135 cpu_mean_us=7.508 wall_s=1.299 condvar_s=0.178; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+game.err:14994: kind=svc samples=52762 cpu_mean_us=7.741 wall_s=36.605 condvar_s=35.755; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+game.err:14995: kind=checkpoint samples=13224 cpu_mean_us=2.058 wall_s=0.123 condvar_s=0.088; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T015605.528337Z-load (report is selective, not a complete diagnosis)

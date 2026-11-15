@@ -1,0 +1,29 @@
+Verification: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T021448.960741Z-load
+Revision: 49bf89a1109bf5d00016307652b212708b4fe0ad
+Build: not-run; process: crash
+Release compiler identity: True
+Guest present: observed; nonblank window: observed
+Gameplay / forest / 60 FPS acceptance: UNVERIFIED
+DPM restoration: not-run
+
+vulkan / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T021448.960741Z-load
+Revision: 49bf89a1109bf5d00016307652b212708b4fe0ad
+Run: crash
+Stage: {"stage": "menu-gameplay-input-started", "elapsed": 79.30102390699903, "meaning": "A input only; menu and gameplay not verified"}
+Stage: {"stage": "interactive-input-observed", "elapsed": 79.30102390699903, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 86.09681198099861, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 86.09681198099861, "image": "window-86.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 96.30211311099993, "image": "window-96.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 126.01355840399629, "image": "window-126.png", "pipeline_ids": [], "artifact_jobs": {}, "remote_jobs": {"39052ed10aa293b615681f1fde78bed34081abbe4617138747eb215dec370506": {"started": 124.80023971600167, "code_bytes": 39424}}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Latest capture: window-164.json, elapsed=164.4s
+No gameplay/visual acceptance inferred from counters or process exit.
+Sampled RSS peak=9.45GiB; latest process={'Threads': '22'}
+Image for inspection: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T021448.960741Z-load/window-164.png
+game.err:27: vk: KHR device fault monitoring enabled masked_reports=true device_lost_on_masked=false; watchdog coverage additionally requires native reset observation
+game.err:22796: vk.pipeline_cache artifact_retired jobs=256 seeded_bytes=26448 saved_bytes=None rss_before=Some(9051672576) rss_after=Some(9051672576); driver cache destroyed, executable lifetime independent
+game.err:23821: vk buffer pool: requests=188416 reused=184573 misses=3843 idle_bytes=533454592 idle_buffers=1941 budget_bytes=536870912
+game.err:23847: vk: ASTC resident workspace uploads=1024 reused=1022 input_capacity=4194304 output_capacity=16777216; queue-ordered scratch and immutable descriptors/tables retained
+game.err:23848: hud.live: unix_ms=1794709052272 Guest presents: 1.1 fps, age 0.7s | Movie delivery: Stalled, PTS age 77.0s
+game.err:23849: vk: ASTC resident workspace uploads=2048 reused=2046 input_capacity=4194304 output_capacity=16777216; queue-ordered scratch and immutable descriptors/tables retained
+game.err:23860: vk.readback arena slices=16 memory_allocations=1 live_pages=1 page_bytes=4194304; distinct VkBuffers, aligned memory leases, completion-owned reuse
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T021448.960741Z-load (report is selective, not a complete diagnosis)

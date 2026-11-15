@@ -1,0 +1,16 @@
+cpu / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T021448.960741Z-load
+Revision: 49bf89a1109bf5d00016307652b212708b4fe0ad
+Run: crash
+Stage: {"stage": "menu-gameplay-input-started", "elapsed": 79.30102390699903, "meaning": "A input only; menu and gameplay not verified"}
+Stage: {"stage": "interactive-input-observed", "elapsed": 79.30102390699903, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 86.09681198099861, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 86.09681198099861, "image": "window-86.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 96.30211311099993, "image": "window-96.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 126.01355840399629, "image": "window-126.png", "pipeline_ids": [], "artifact_jobs": {}, "remote_jobs": {"39052ed10aa293b615681f1fde78bed34081abbe4617138747eb215dec370506": {"started": 124.80023971600167, "code_bytes": 39424}}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Latest capture: window-164.json, elapsed=164.4s
+No gameplay/visual acceptance inferred from counters or process exit.
+game.err:15105: CPU cost capture elapsed_ms=60000 final=true native_threads=69 thread_cpu_s=91.311; sampled native-thread coverage only, excludes replay/completion workers
+game.err:15106: kind=host samples=98342 cpu_mean_us=7.520 wall_s=1.312 condvar_s=0.175; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+game.err:15107: kind=svc samples=52978 cpu_mean_us=7.779 wall_s=40.881 condvar_s=40.055; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+game.err:15108: kind=checkpoint samples=13363 cpu_mean_us=2.105 wall_s=0.176 condvar_s=0.140; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T021448.960741Z-load (report is selective, not a complete diagnosis)
