@@ -89,7 +89,7 @@ impl Traffic {
         let d = self.counts.delta(self.emitted);
         let c = self.counts;
         eprintln!(
-            "nvn.resource_traffic interval_ms={ms} completed_readbacks={} readback_bytes={} completed_source_uploads={} upload_bytes={} completed_resident_edges={} resident_bytes={} proven_completed_roundtrips={} roundtrip_bytes={} total_readbacks={} total_readback_bytes={} total_uploads={} total_upload_bytes={} total_resident_edges={} total_resident_bytes={} total_proven_roundtrips={} total_roundtrip_bytes={} untracked_records={}; readbacks=checked_canonical_buffer_and_image_tickets uploads=normal_texture_sources_and_shadow_inputs resident=selected_image_to_buffer_edges paired=completed_device_only_materialization_followed_by_completed_same_captured_physical_content_version_upload; CPU_generated_uploads_are_not_roundtrips unmatched_transfers_are_not_paired",
+            "nvn.resource_traffic interval_ms={ms} completed_readbacks={} readback_bytes={} completed_source_uploads={} upload_bytes={} completed_resident_edges={} resident_bytes={} proven_completed_roundtrips={} roundtrip_bytes={} total_readbacks={} total_readback_bytes={} total_uploads={} total_upload_bytes={} total_resident_edges={} total_resident_bytes={} total_proven_roundtrips={} total_roundtrip_bytes={} untracked_records={}; readbacks=checked_canonical_buffer_and_image_tickets uploads=logical_texture_source_feeds_and_shadow_inputs GPU_chunk_feeds_are_not_CPU_staging resident=selected_image_to_buffer_edges paired=completed_device_only_materialization_followed_by_completed_same_captured_physical_content_version_CPU_upload; CPU_generated_uploads_are_not_roundtrips unmatched_transfers_are_not_paired",
             d.readbacks,
             d.read_bytes,
             d.uploads,
@@ -176,10 +176,11 @@ pub(in crate::native::replay::textures) fn uploaded(
     recorded: vk::Recorded,
     bytes: u64,
     content: Option<Content>,
+    cpu_staged: bool,
 ) {
     update(|s| {
         let paired = content
-            .filter(|key| key.size == bytes)
+            .filter(|key| cpu_staged && key.size == bytes)
             .is_some_and(|key| s.materialized.remove(&key));
         s.retain(
             Phase::Recorded(recorded),

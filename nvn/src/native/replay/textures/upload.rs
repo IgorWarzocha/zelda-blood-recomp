@@ -95,16 +95,25 @@ impl Executor {
                 let (source, scratch) = self
                     .texture_upload_workspace((geometry.size + 3) & !3, selected.scratch_bytes)?;
                 for range in &selected.ranges {
-                    self.gpu
-                        .upload(source, range.start as u64, &bytes[range.clone()])
-                        .map_err(Error::Renderer)?;
+                    let chunked = self.copy_immutable_source(
+                        source,
+                        range.start as u64,
+                        &bytes,
+                        range.start,
+                        range.len(),
+                    )?;
+                    if !chunked {
+                        self.gpu
+                            .upload(source, range.start as u64, &bytes[range.clone()])
+                            .map_err(Error::Renderer)?;
+                    }
                     if let Some(recorded) = self.gpu.recorded() {
                         // Only a complete capture upload can pair with the
                         // whole-content readback provenance in traffic receipts.
                         let proof = (range.start == 0 && range.end == bytes.len())
                             .then_some(provenance)
                             .flatten();
-                        super::traffic::uploaded(recorded, range.len() as u64, proof);
+                        super::traffic::uploaded(recorded, range.len() as u64, proof, !chunked);
                     }
                 }
                 for part in &selected.parts {
