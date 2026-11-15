@@ -1,15 +1,8 @@
 """Live exact requests reuse the run's lease, frozen producer and artifact pipe."""
-import os
-from pathlib import Path
-import selectors
-import subprocess
-import tempfile
 
 from server_preparation_setup import mirror
-from server_preparation_transport import HEX, atomic_text, relative_path, remote_command, safe_destination
-
-
-MAX_ARTIFACT = 64 * 1024 * 1024
+from server_preparation_transport import HEX, atomic_text, relative_path, safe_destination
+from server_cold_job import Job, MAX_ARTIFACT
 
 
 def parse(path, root):
@@ -58,75 +51,10 @@ def parse(path, root):
     return args, size, files
 
 
-def cancel_job(session, token):
-    session.ssh(remote_command(["python3", session.remote + "/helper.py", "cancel-job",
-                                session.remote_root, session.remote, token]))
-
-
-def execute(session, token, args, size, optimize, cancelled):
-    command = remote_command(["python3", session.remote + "/cold.py",
-                              session.remote + "/prepare-shaders",
-                              session.remote_cache + "/native-source", token, size, optimize, *args])
-    pending = bytearray()
-    with (session.directory / "live-cold" / (token + ".err")).open("ab", buffering=0) as errors:
-        process = session._spawn(session._owned_command(command, cold_token=token), stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=errors)
-        try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(process.stdout, selectors.EVENT_READ)
-                while True:
-                    session._check()
-                    if cancelled.exists():
-                        # The marker closes registration races; verified group
-                        # reaping finishes before any subsequent owned command.
-                        cancel_job(session, token)
-                        return None
-                    if not selector.select(timeout=0.1):
-                        continue
-                    chunk = os.read(process.stdout.fileno(), 65536)
-                    if not chunk:
-                        break
-                    pending.extend(chunk)
-                    if len(pending) > 65536:
-                        cancel_job(session, token)
-                        raise ValueError("oversize cold producer reply")
-            while process.poll() is None:
-                session._check()
-                if cancelled.exists():
-                    cancel_job(session, token)
-                    return None
-                session.stop.wait(0.05)
-            reply = pending.decode("ascii")
-            if reply.startswith("failed\t"):
-                detail = reply.removeprefix("failed\t").strip()
-                if not detail or len(detail) % 2 or any(char not in "0123456789abcdef" for char in detail):
-                    raise ValueError("invalid cold producer failure")
-                return "failed\t" + detail + "\n"
-            parts = reply.rstrip("\n").split("\t")
-            if process.returncode or len(parts) != 3 or parts[0] != "artifact" or any(
-                    not HEX.fullmatch(value) for value in parts[1:]):
-                raise ValueError(f"invalid cold producer outcome; exit={process.returncode}")
-            fingerprint, key = parts[1:]
-            install(session, key)
-            return "artifact\t" + fingerprint + "\n"
-        finally:
-            process.stdout.close()
-            session._reap(process)
-
-
-def install(session, key):
-    relative = relative_path(f"native-artifacts/{key}.spv-cache")
-    target = safe_destination(session.source_root, relative)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    # Fetch directly to a same-filesystem temporary. The Rust consumer validates
-    # complete source/spec/policy identity and fingerprint before installing it.
-    with tempfile.TemporaryDirectory(prefix=".cold-", dir=target.parent) as temporary:
-        staged = Path(temporary) / "artifact"
-        session.fetch_file(relative, staged, max_bytes=MAX_ARTIFACT)
-        with staged.open("rb") as content:
-            os.fsync(content.fileno())
-        session._check()
-        os.replace(staged, target)
+def publish_failure(session, directory, token, error):
+    if not session.stop.is_set() and not (session.directory / "cancelled").exists():
+        detail = str(error) or type(error).__name__
+        atomic_text(directory / (token + ".outcome"), "failed\t" + detail.encode()[:8192].hex() + "\n")
 
 
 def serve(session, request):
@@ -134,52 +62,81 @@ def serve(session, request):
         raise RuntimeError("exact cold service requires the prepared session lease")
     directory = session.directory / "live-cold"
     directory.mkdir(exist_ok=True)
-    seen = set()
+    workers = max(1, min(8, session.remote_cpus * session.cpu_limit // 100))
+    seen, active = set(), {}
     started = completed = failed = 0
-    while True:
-        session._check()
-        for path in sorted(directory.glob("*.request")):
+    try:
+        while True:
             session._check()
-            token = path.stem
-            if token in seen:
-                continue
-            if not HEX.fullmatch(token):
-                raise ValueError("invalid cold request token")
-            seen.add(token)
-            cancelled = directory / (token + ".cancelled")
-            if cancelled.exists():
-                continue
-            outcome = directory / (token + ".outcome")
-            try:
-                args, size, files = parse(path, session.source_root)
-                session._status("live-mirroring",
-                                live_token=token, live_started=started, live_completed=completed,
-                                live_failed=failed, meaning="preparing exact inputs; worker not started")
-                if cancelled.exists():
+            changed = False
+            for token, job in list(active.items()):
+                try:
+                    done, result = job.poll()
+                    if not done:
+                        continue
+                    if result is not None and not job.cancelled.exists():
+                        atomic_text(directory / (token + ".outcome"), result)
+                        if result.startswith("artifact\t"):
+                            completed += 1
+                        else:
+                            failed += 1
+                    job.close()
+                    del active[token]
+                    changed = True
+                except Exception as error:
+                    publish_failure(session, directory, token, error)
+                    raise
+            candidates, files = [], set()
+            for path in sorted(directory.glob("*.request")):
+                if len(active) + len(candidates) >= workers:
+                    break
+                token = path.stem
+                if token in seen:
                     continue
-                manifest = directory / (token + ".files")
-                atomic_text(manifest, "".join(name + "\n" for name in files))
-                session._status("live-mirroring", meaning="selected exact inputs only; worker not started")
-                mirror(session, ["-rt", "--checksum", "--no-links", "--files-from=" + str(manifest),
-                                 str(session.source_root) + "/",
-                                 session.server + ":" + session.remote_cache + "/native-source/"])
-                if cancelled.exists():
+                if not HEX.fullmatch(token):
+                    raise ValueError("invalid cold request token")
+                seen.add(token)
+                if (directory / (token + ".cancelled")).exists():
                     continue
-                started += 1
-                session._status("live-cold", live_started=started,
-                                meaning="owned exact worker emission/optimization; no completed artifact yet")
-                result = execute(session, token, args, size, request["optimize"], cancelled)
-                if result is not None and not cancelled.exists():
-                    atomic_text(outcome, result)
-                    if result.startswith("artifact\t"):
-                        completed += 1
-                    else:
-                        failed += 1
-                session._status("live-ready", live_completed=completed, live_failed=failed,
-                                meaning="waiting for exact requests; completed counts are transported artifacts")
-            except Exception as error:
-                if not session.stop.is_set() and not (session.directory / "cancelled").exists():
-                    detail = str(error) or type(error).__name__
-                    atomic_text(outcome, "failed\t" + detail.encode()[:8192].hex() + "\n")
-                raise
-        session.stop.wait(0.05)
+                try:
+                    args, size, inputs = parse(path, session.source_root)
+                    candidates.append((token, args, size))
+                    files.update(inputs)
+                    atomic_text(directory / (token + ".files"), "".join(name + "\n" for name in inputs))
+                except Exception as error:
+                    publish_failure(session, directory, token, error)
+                    raise
+            if candidates:
+                try:
+                    # Concurrent requests often share their original sources.
+                    # One exact union pays one rsync setup and checksum pass.
+                    manifest = directory / "pending.files"
+                    atomic_text(manifest, "".join(name + "\n" for name in sorted(files)))
+                    session._status("live-mirroring", live_active=len(active), live_workers=workers,
+                                    meaning="selected exact inputs; independent workers continue")
+                    mirror(session, ["-rt", "--checksum", "--no-links", "--files-from=" + str(manifest),
+                                     str(session.source_root) + "/",
+                                     session.server + ":" + session.remote_cache + "/native-source/"])
+                    for token, args, size in candidates:
+                        session._check()
+                        if (directory / (token + ".cancelled")).exists():
+                            continue
+                        active[token] = Job(session, token, args, size, request["optimize"])
+                        started += 1
+                    changed = True
+                except Exception as error:
+                    for token, _, _ in candidates:
+                        publish_failure(session, directory, token, error)
+                    raise
+            if changed:
+                session._status("live-cold" if active else "live-ready", live_started=started,
+                                live_completed=completed, live_failed=failed, live_active=len(active),
+                                live_workers=workers,
+                                meaning="bounded exact workers; completed counts are transported artifacts")
+            session.stop.wait(0.01 if active else 0.05)
+    finally:
+        # Reap every registered remote group, including a start whose local
+        # constructor failed, before abandoning its SSH process or the lease.
+        session._cancel_remote()
+        for job in active.values():
+            job.close()

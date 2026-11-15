@@ -1,4 +1,5 @@
 """SSH pipe lease, verified process ownership, and progressive file reads."""
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import json
 import os
@@ -25,18 +26,21 @@ def process_identity(pid):
         return None
 
 
-def cancel_owned(run):
-    metadata = run / "process.json"
-    if not metadata.exists():
+def cancel_process(run, metadata):
+    try:
+        record = json.loads(metadata.read_text())
+    except FileNotFoundError:
         return
-    record = json.loads(metadata.read_text())
     pid = record["pid"]
     if type(pid) is not int or pid <= 1 or record["run"] != str(run):
         raise ValueError("invalid remote owned-process receipt")
     identity = process_identity(pid)
     if identity is None or identity[2] != record["start"]:
         return  # Exited or PID reused: never signal the replacement process.
-    command = Path(f"/proc/{pid}/cmdline").read_bytes()
+    try:
+        command = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except FileNotFoundError:
+        return
     mode = record.get("mode", "run")
     expected = [str(run / "helper.py"), mode, str(run.parents[2]), str(run)]
     if mode == "run-cold":
@@ -56,15 +60,46 @@ def cancel_owned(run):
     try:
         if process_identity(pid) != identity:
             return
-        os.killpg(pid, signal.SIGTERM)
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
         if select.select([pidfd], [], [], 1.5)[0]:
             return
         if process_identity(pid) == identity:
-            os.killpg(pid, signal.SIGKILL)
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                return
         if not select.select([pidfd], [], [], 2)[0]:
             raise RuntimeError("owned remote group leader did not exit after KILL")
     finally:
         os.close(pidfd)
+
+
+def cancel_owned(run, cold_token=None):
+    if cold_token is None:
+        records = [run / "process.json", *sorted(run.glob("*.process.json"))]
+    else:
+        records = [run / (cold_token + ".process.json")]
+        legacy = run / "process.json"
+        try:
+            if json.loads(legacy.read_text()).get("cold_token") == cold_token:
+                records.append(legacy)
+        except FileNotFoundError:
+            pass
+    # Reap independent groups within one lease cleanup window. Sequential TERM
+    # grace periods would exceed the controller deadline once jobs overlap.
+    with ThreadPoolExecutor(max_workers=min(8, len(records))) as workers:
+        futures = [workers.submit(cancel_process, run, metadata) for metadata in records]
+        failures = []
+        for future in futures:
+            try:
+                future.result()
+            except Exception as error:
+                failures.append(error)
+        if failures:
+            raise failures[0]
 
 
 def run_owned(root, run, command, cold_token=None):
@@ -81,7 +116,7 @@ def run_owned(root, run, command, cold_token=None):
     signal.signal(signal.SIGTERM, terminating)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     pid = os.getpid()
-    metadata = run / "process.json"
+    metadata = run / (cold_token + ".process.json" if cold_token else "process.json")
     registered = False
     try:
         def child_signals():
@@ -232,7 +267,7 @@ def main():
         with (root / "registration.lock").open("a+") as registration:
             fcntl.flock(registration, fcntl.LOCK_EX)
             (run / (token + ".cancelled")).touch()
-            cancel_owned(run)
+            cancel_owned(run, token)
         return 0
     raise ValueError("unsupported preparation helper mode")
 

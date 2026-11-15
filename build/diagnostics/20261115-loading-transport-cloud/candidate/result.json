@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "ok": true,
+  "source_run": "20261115T015605.528337Z-load",
+  "tools_root": "/tmp/zelda-loading-server-a_s7nfzb/src",
+  "producer_sha256": "a348a111295337022f844169769ae847452033fddfa38d5a518cffba9055483a",
+  "jobs_sha256": "99ec042df41eeaf2d29aaabdb550e06f8b204e2cfed10bc46725a709f7acea08",
+  "captured_request_sha256": "554ee44b0905d1e7480e2b5bef76f2ffb84c154a80ff1c07520731ca00016f21",
+  "target": [
+    "32",
+    "1",
+    "1",
+    "1",
+    "1"
+  ],
+  "results": {
+    "6475d6498b4bd6f4fadc9f1943e9d3675a4f5c6f7b755c53ee190dc9abfb281f": {
+      "fingerprint": "3445e61f5cd18617ddb353337b8795806402a8d346833ea41fbadb4be76a0101",
+      "completed_ms": 352.061,
+      "key": "fbc225e05fa4f198fac2b8e1ae47b0433096b03bc2ae0fb2cc5a0adef2f5c920",
+      "artifact_sha256": "f66a5a4945ba9d3c76c1a4bc1e4269ebf0c6e6ca79b548e7b8e0501829e0f2af",
+      "artifact_bytes": 2611
+    },
+    "09d45df0af8403be400a571128e58f69d257f33fdefe3038610a8bfc62682bf5": {
+      "fingerprint": "9fc89dbc82eca37d4478b8b71a072a581ff082deb11b6ca6fc8297e24bbe789b",
+      "completed_ms": 362.343,
+      "key": "24890ddede43814550db97e0a7550dc6dfc897f31e29f0cac0b5172ea7df69ef",
+      "artifact_sha256": "552f07b3ca33f00fb3a87eade65feb85052bf82414f03328d804bc6b8f948c4e",
+      "artifact_bytes": 3162
+    },
+    "03e067b3b9f2e61ba291b45ec403c4abbac208be55900ee1ade778437c68faf1": {
+      "fingerprint": "78b1b4f8c97916ffbab7bde622ae51cb0155e618034686a21def3b36c6cb41da",
+      "completed_ms": 403.266,
+      "key": "5123b59ebdb7249af22a2566f0a8cefc0e9569fe8d25b0d26e8415cc56d30c6d",
+      "artifact_sha256": "03d90b327614a8595a626571c10c73c42a7e822fcf8fa5bb529a6a366e9947bb",
+      "artifact_bytes": 6832
+    },
+    "13c37c81570fa4bcf0f4e56bf0ac6646da4368c5a2826ae9a4e61bb017bf603d": {
+      "fingerprint": "447bf6e748233339745dfb3965cacbdc749d81247716520843fc693c5f2c625b",
+      "completed_ms": 642.41,
+      "key": "67d0670785ac8e373f73d577397407c5e0ef3418148f6b796fdf950b7ca24b31",
+      "artifact_sha256": "41b676ff6ddb473f1e0b50cc928ddd89987585c26234e33a7b690e16c9ad8810",
+      "artifact_bytes": 47053
+    }
+  },
+  "tools_sha256": {
+    "server_cold.py": "3f5755c6330fff3f9c1b934356a0b819c0347d7cb543bdab7552e5ad02424620",
+    "server_cold_budget.py": "cd952e57bdf60b848e90dd28ff5dc5c8fd1175da166dea29986b9fac776e15c1",
+    "server_cold_job.py": "1e638d30e8f7ff0dd28d12e84abae1bd59c67e75d348b265488d56b5942b9e0c",
+    "server_cold_remote.py": "58c1ea43b871fb04c0a93c9044b62963efd4e05e5bf4badfd6ff438f62ad4bfe",
+    "server_preparation.py": "f82899a46ca09a0a6d8075139936f8f3797fc30a98632f25183a6558740adf04",
+    "server_preparation_broker.py": "4cf4c1b4d60236f436de02e8b5b1f9e7528937242de02d942e74b3beb9cb25c5",
+    "server_preparation_remote.py": "17e07f030d1940ad9a9030d7fc1d3915ad2ed3001a75e3e9a55033044fe0b99b",
+    "server_preparation_setup.py": "786dd867000fee35a0964577ad4a18c90dd9ca4dc3560a9b5ad56f7a49e1f6d1",
+    "server_preparation_transport.py": "70ddafa21e92807f0f1265244ff1918678c6cfd02c38094577eccd3ec8e5cb2a",
+    "server_producer.py": "185d2f6298f37c940cd086e1d7ecc3cda2457bf1f142cabfe91a1c1e6dc91f31"
+  },
+  "transport_scope": "igor-server SSH loopback; desktop network latency excluded",
+  "setup_ms": 1728.684,
+  "elapsed_ms": 647.49,
+  "validation_ms": 357.736,
+  "counts": {
+    "requests": 4,
+    "artifacts": 4,
+    "validated": 4,
+    "compiles": 4
+  },
+  "comparison": {
+    "baseline_ms": 2457.319,
+    "speedup": 3.7951458709787023
+  }
+}

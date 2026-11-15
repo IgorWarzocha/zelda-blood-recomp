@@ -7,6 +7,7 @@ import selectors
 import shlex
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -55,12 +56,16 @@ class Session:
         self.thread = None
         self.remote = None
         self.remote_cache = None
+        self.remote_cpus = 1
         self.remote_root = "/home/igorw/Work/zelda-rust/build/native-server-preparation"
         self.lease = None
         self.lease_buffer = bytearray()
         self.source_root = None
         self.completed = False
         self.closed = False
+        self.ssh_directory = tempfile.TemporaryDirectory(prefix="zelda-shader-ssh-")
+        self.ssh_options = ["-oBatchMode=yes", "-oConnectTimeout=10", "-oControlMaster=auto",
+                            "-oControlPath=" + self.ssh_directory.name + "/lease", "-oControlPersist=no"]
 
     def __enter__(self):
         try:
@@ -144,7 +149,7 @@ class Session:
             self.processes.discard(process)
 
     def ssh(self, script):
-        self.run(["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", self.server,
+        self.run(["ssh", *self.ssh_options, self.server,
                   capped_command("sh -c " + shlex.quote(script), self.cpu_limit, self.remote_slice)])
 
     def _owned_command(self, command, *, cold_token=None):
@@ -155,7 +160,7 @@ class Session:
         if cold_token:
             args.append(cold_token)
         script = remote_command([*args, command])
-        return ["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", self.server,
+        return ["ssh", *self.ssh_options, self.server,
                 capped_command(script, self.cpu_limit, self.remote_slice)]
 
     def _acquire_lease(self):
@@ -167,7 +172,7 @@ class Session:
         # and remove its runtime override after the lease process has exited.
         wrapper = ("trap " + shlex.quote(cleanup) + " EXIT; trap 'exit 129' HUP; trap 'exit 143' TERM; (" +
                    capped_command(script, self.cpu_limit, self.remote_slice) + ")")
-        command = ["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", self.server, wrapper]
+        command = ["ssh", *self.ssh_options, self.server, wrapper]
         with (self.directory / "lease.err").open("ab", buffering=0) as errors:
             self.lease = self._spawn(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
         header = self._lease_header()
@@ -177,6 +182,7 @@ class Session:
                 header.get("quota_percent") != self.cpu_limit * header["cpus"] or header.get("slice") != self.remote_slice):
             raise ValueError("server quota does not match available machine CPU count")
         publish_header(self.directory / "quota.tsv", header, ("cpu_limit", "cpus", "quota_percent", "slice"))
+        self.remote_cpus = header["cpus"]
 
     def _lease_read(self):
         with selectors.DefaultSelector() as selector:
@@ -453,6 +459,8 @@ class Session:
             self.thread.join(timeout=12)
             if self.thread.is_alive():
                 self.error = self.error or RuntimeError("shader transport did not join after cancellation")
+        if self.thread is None or not self.thread.is_alive():
+            self.ssh_directory.cleanup()
         if self.error is not None and self.directory.exists():
             try:
                 atomic_text(self.directory / "failed.txt", str(self.error) + "\n")
