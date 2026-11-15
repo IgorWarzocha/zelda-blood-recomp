@@ -104,6 +104,7 @@ impl Executor {
             force_snapshot: false,
             prefix_snapshot: backing.cpu_address.is_some() && !runtime.native_gpu_guard_active(),
             cpu_stamp: stamp,
+            cpu_source_stamp: None,
             overwritten: Vec::new(),
         });
         self.texture_residents.insert(serial, *backing);

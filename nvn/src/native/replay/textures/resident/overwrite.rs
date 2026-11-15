@@ -127,6 +127,9 @@ impl Executor {
             Vec::new()
         };
         let live = self.texture_write_coverage(runtime, owner, &dirty)?;
+        if live.is_empty() {
+            return Ok(false);
+        }
         let requested_texels = self.texture_coverage(serial, d, 0, 0, 0..1)?;
         let requested = project(&requested_texels, *requested, backing)?;
         // Allocation overlap alone is not a dependency: none of this image's

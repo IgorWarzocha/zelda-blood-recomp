@@ -294,6 +294,15 @@ impl Executor {
         description: layout::TexDesc,
         subresources: &std::collections::BTreeMap<(u32, u32), Vec<std::ops::Range<u32>>>,
     ) -> Result<std::sync::Arc<[std::ops::Range<usize>]>, Error> {
+        if subresources.len() == 1 {
+            let (&(layer, level), slices) =
+                subresources.first_key_value().ok_or(Error::Argument)?;
+            if let [slice] = slices.as_slice() {
+                // The cached footprint is already sorted, disjoint and merged.
+                // Only a union of distinct subresources needs another merge.
+                return self.texture_coverage(serial, description, layer, level, slice.clone());
+            }
+        }
         let mut all = Vec::new();
         for (&(layer, level), slices) in subresources {
             for slice in slices {

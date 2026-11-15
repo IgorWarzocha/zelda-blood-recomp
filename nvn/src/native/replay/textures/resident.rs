@@ -30,6 +30,7 @@ pub(super) struct Resident {
     // but records one asynchronous snapshot rather than host-waiting per slice.
     prefix_snapshot: bool,
     cpu_stamp: Option<::memory::CpuWriteStamp>,
+    cpu_source_stamp: Option<::memory::CpuSourceStamp>,
     // Exact canonical bytes superseded by a later clear on another native
     // image. They must not be published from this historical image again.
     pub(super) overwritten: Vec<std::ops::Range<usize>>,

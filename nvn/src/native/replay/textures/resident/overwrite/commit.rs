@@ -59,6 +59,7 @@ impl Executor {
             force_snapshot: false,
             prefix_snapshot: false,
             cpu_stamp: clear.stamp,
+            cpu_source_stamp: None,
             overwritten: Vec::new(),
         });
         self.texture_residents.insert(clear.serial, clear.backing);

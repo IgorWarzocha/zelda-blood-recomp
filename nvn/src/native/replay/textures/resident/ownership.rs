@@ -110,11 +110,48 @@ impl Executor {
         let shadow = self.textures[&serial].shadow.clone();
         timing.advance("cpu-write-watch");
         let mut memory = runtime.memory.lock().map_err(|_| Error::Argument)?;
+        if let Some(source) = &resident.cpu_source_stamp
+            && memory
+                .cpu_source_unchanged_observed(source, &mut self.source_observation)
+                .map_err(|_| Error::Argument)?
+        {
+            return Ok(());
+        }
+        self.textures
+            .get_mut(&serial)
+            .unwrap()
+            .resident
+            .as_mut()
+            .unwrap()
+            .cpu_source_stamp = None;
         if memory
             .cpu_write_unchanged_observed(&stamp, &mut self.source_observation)
             .map_err(|_| Error::Argument)?
         {
-            return Ok(());
+            // Seed exact canonical-byte validity only from the original checked
+            // handoff. A fresh page observation closes native stores racing
+            // capture; never restamp a failed source from current RAM.
+            let source = memory
+                .cpu_source_stamp_observed(
+                    ::memory::GuestAddr::new(address),
+                    size,
+                    &mut self.source_observation,
+                )
+                .map_err(|_| Error::Argument)?;
+            let unchanged = memory
+                .cpu_write_unchanged(&stamp)
+                .map_err(|_| Error::Argument)?;
+            if unchanged {
+                drop(memory);
+                self.textures
+                    .get_mut(&serial)
+                    .unwrap()
+                    .resident
+                    .as_mut()
+                    .unwrap()
+                    .cpu_source_stamp = source;
+                return Ok(());
+            }
         }
         // Page observations include neighbour/equal stores. Only declared GPU
         // texel bytes are conflicting; other CPU bytes need a source refresh.
@@ -382,6 +419,7 @@ impl Executor {
             force_snapshot: false,
             prefix_snapshot: false,
             cpu_stamp,
+            cpu_source_stamp: None,
             overwritten: Vec::new(),
         });
         self.texture_residents.insert(serial, *span);
