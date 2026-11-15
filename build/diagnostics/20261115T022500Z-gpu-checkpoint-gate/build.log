@@ -1,0 +1,33 @@
+   Compiling shader v0.0.0 (/home/igorw/Documents/zelda-rust/shader)
+warning: function `parse_hex32` is never used
+ --> shader/src/identity/mod.rs:3:15
+  |
+3 | pub(crate) fn parse_hex32(text: &str) -> Option<[u8; 32]> {
+  |               ^^^^^^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling nvn v0.0.0 (/home/igorw/Documents/zelda-rust/nvn)
+warning: `shader` (lib) generated 1 warning
+error[E0502]: cannot borrow `covered` as mutable because it is also borrowed as immutable
+   --> nvn/src/native/replay/pools/shadow/generations.rs:251:17
+    |
+244 |               for piece in super::publication::uncovered(range.clone(), &covered) {
+    |               -            ------------------------------------------------------
+    |               |            |                                            |
+    |               |            |                                            immutable borrow occurs here
+    |  _____________|            immutable borrow later used here
+    | |
+245 | |                 parts.push(Part {
+246 | |                     offset: part.offset + piece.start - range.start,
+247 | |                     range: piece.clone(),
+...   |
+251 | |                 covered.push(piece);
+    | |                 ^^^^^^^^^^^^^^^^^^^ mutable borrow occurs here
+252 | |             }
+    | |_____________- this for loop borrows `covered` immutably, preventing mutation within its body
+    |
+    = help: consider using an index-based loop instead, or collecting modifications into a separate collection
+
+For more information about this error, try `rustc --explain E0502`.
+error: could not compile `nvn` (lib) due to 1 previous error
