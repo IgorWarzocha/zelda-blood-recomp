@@ -1,0 +1,12 @@
+version	1
+server	server
+cpu_limit	75
+policy	chunks
+chunk_size	5000
+phase	cancelled
+meaning	bounded exact workers; completed counts are transported artifacts
+live_active	0
+live_workers	8
+live_started	49
+live_completed	49
+live_failed	0

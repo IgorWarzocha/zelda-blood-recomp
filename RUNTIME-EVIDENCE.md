@@ -45,7 +45,7 @@ resolution of the shared resource defect. Igor also reports choppy menu
 transitions. Title screenshots and average FPS do not clear that regression.
 Neither run reached verified forest gameplay. Raw evidence accompanies both runs.
 
-The latest `111514` run includes `93271326`, extending checked GPU scalar sources
+The `111514` run includes `93271326`, extending checked GPU scalar sources
 to their exact packet CPU-acquire cut. The combined release build passed in
 44.53 seconds with zero warnings. Warm preparation finished at 2.89 seconds,
 the first guest image appeared at 14.34 seconds and the title ran at about 44 FPS.
@@ -62,6 +62,24 @@ records or missing GPU results. Their intervals were 38.93 to 60.88 ms, with
 per frame, including one 6.01 ms tail. Those tails explain only part of the menu
 slowdown. The capture is diagnostic, not a menu-specific execution policy.
 Raw trace, logs, screenshots and GDB stacks accompany this run.
+
+The latest `113716` run includes `21c983cf`, batching immutable fault verdicts
+sharing staging storage. Its combined release build passed in 42.78 seconds with
+zero warnings. Warm preparation finished at 3.30 seconds and the first guest image
+appeared at 14.70 seconds. Movie delivery reached about 41 to 43 FPS on the title,
+but host presentation was sparse. The menu trace recorded 39 acquire attempts
+and five successful acquisitions while 39 movie pictures progressed. It reached
+its two-second collection cap with five frames and 10,973 dropped records, so it
+does not establish a clean pacing comparison or an improvement from batching.
+The window being on a background workspace is a possible contributor, not a
+demonstrated explanation of Igor's reported menu hitching.
+
+Forest loading again remained black. The watchdog deliberately interrupted the
+game at 331 seconds while required graphics compilation progressed in submission
+27785 at draw command 34855. No executed native fault or SIGABRT was logged.
+Forest gameplay and correct FSR pixels remain unverified. The larger raw causal
+trace is retained losslessly as `frame-causal.tsv.gz` alongside the other raw
+run evidence.
 
 The earlier `033518` run includes PR 99's bounded filesystem path reads and
 `f84fea1`'s historical ownership fix, at runtime revision `e02d429`. The combined

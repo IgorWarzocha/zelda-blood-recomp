@@ -1,0 +1,3 @@
+{"elapsed": 128.399361666, "previous_elapsed": 126.28636758900029, "resident_vram_kib": 2490392, "previous_vram_kib": 1721972, "delta_kib": 768420, "process": {"VmRSS": "9346444 kB", "VmHWM": "9623768 kB", "VmSwap": "0 kB", "Threads": "110"}}
+{"elapsed": 140.1156560219997, "previous_elapsed": 138.003474825, "resident_vram_kib": 4467572, "previous_vram_kib": 2643104, "delta_kib": 1824468, "process": {"VmRSS": "10257572 kB", "VmHWM": "10264716 kB", "VmSwap": "0 kB", "Threads": "110"}}
+{"elapsed": 148.3547621050002, "previous_elapsed": 146.1924409410003, "resident_vram_kib": 10344856, "previous_vram_kib": 5187408, "delta_kib": 5157448, "process": {"VmRSS": "13047368 kB", "VmHWM": "13047368 kB", "VmSwap": "0 kB", "Threads": "111"}}
