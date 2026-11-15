@@ -80,7 +80,11 @@ impl Executor {
                 .map_err(Error::Renderer)?;
             // Attach baselines only after the complete real body copy records.
             // No widened source chunk may overwrite an authoritative GPU hole.
-            let mut restart = false;
+            let before = shadow.input_copy_snapshot()?;
+            let scope = self.queued_input_scope.get_or_insert_with(Default::default);
+            shadow.seed_inputs(seeds.clone(), scope)?;
+            let after = shadow.input_copy_snapshot()?;
+            let mut copies = Vec::with_capacity(seeds.len());
             for (offset, part) in &seeds {
                 let mut span = shadow.span;
                 span.offset = *offset;
@@ -89,12 +93,14 @@ impl Executor {
                 let size = usize::try_from(span.size).map_err(|_| Error::Argument)?;
                 let end = part.offset.checked_add(size).ok_or(Error::Argument)?;
                 let bytes = part.bytes.get(part.offset..end).ok_or(Error::Argument)?;
-                restart |=
-                    self.native_pointer_reads
-                        .invalidate_inputs(self.command_cursor, span, bytes);
+                copies.push((span, bytes));
             }
-            let scope = self.queued_input_scope.get_or_insert_with(Default::default);
-            shadow.seed_inputs(seeds, scope)?;
+            let restart = self.native_pointer_reads.invalidate_inputs(
+                self.command_cursor,
+                &copies,
+                &before,
+                &after,
+            )?;
             if restart {
                 // An earlier prepared stage may already contain roots derived
                 // from this scalar. Seal the real copies and restart the WHOLE

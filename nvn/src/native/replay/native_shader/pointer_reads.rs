@@ -1,19 +1,23 @@
 //! Ordered scalar discovery parks the consumer before its guest GPU operation.
 use super::*;
+use crate::native::asynchronous::CapturedInputPart;
 use crate::native::{ReplayEpoch, virtual_pool::Span};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 type Command = (u64, u64, usize);
 
 struct Read {
+    address: u64,
     span: Span,
     pool_serial: u64,
     generation: u64,
     version: u64,
+    copies: Option<u64>,
     epoch: ReplayEpoch,
     recorded: Option<vk::RecordedBufferReadback>,
     submitted: Option<vk::BufferReadbackTicket>,
-    bytes: Option<Vec<u8>>,
+    bytes: Option<Arc<Vec<u8>>>,
 }
 
 impl Read {
@@ -96,24 +100,136 @@ impl Reads {
     pub(in crate::native::replay) fn invalidate_inputs(
         &mut self,
         command: Option<Command>,
-        span: Span,
-        bytes: &[u8],
-    ) -> bool {
+        copies: &[(Span, &[u8])],
+        before: &crate::native::range_versions::Versions,
+        after: &crate::native::range_versions::Versions,
+    ) -> Result<bool, Error> {
         // Queued CPU body copies are not guest GPU stores, but they can change
         // a scalar already observed by another suspended queue's consumer.
         let mut restart = false;
         for (owner, reads) in &mut self.commands {
-            reads.retain(|_, read| {
-                let keep = read.unchanged_by_copy(span, bytes);
+            let mut removed = Vec::new();
+            for (key, read) in reads.iter_mut() {
+                let mut keep = copies
+                    .iter()
+                    .all(|&(span, bytes)| read.unchanged_by_copy(span, bytes));
+                if keep
+                    && read.copies.is_some()
+                    && copies
+                        .iter()
+                        .any(|(span, _)| read.span.serial == span.serial)
+                {
+                    let old = before.version(read.span.offset, read.span.size)?;
+                    keep = read.copies == Some(old);
+                    if keep {
+                        read.copies = Some(after.version(read.span.offset, read.span.size)?);
+                    }
+                }
                 restart |= !keep && command == Some(*owner);
-                keep
-            });
+                if !keep {
+                    removed.push(*key);
+                }
+            }
+            for key in removed {
+                reads.remove(&key);
+            }
         }
-        restart
+        Ok(restart)
     }
 }
 
 impl Executor {
+    pub(in crate::native::replay) fn freeze_native_pointer_reads(
+        &mut self,
+        last: vk::Recorded,
+    ) -> Result<(), Error> {
+        for read in self
+            .native_pointer_reads
+            .commands
+            .values_mut()
+            .flat_map(|r| r.values_mut())
+        {
+            if read
+                .recorded
+                .as_ref()
+                .is_some_and(|r| last.same_body(r.recorded()))
+            {
+                let pool = self.pools.get(&read.span.serial).ok_or(Error::Argument)?;
+                read.copies = Some(
+                    pool.shadow
+                        .input_copy_version(read.span.offset, read.span.size)?,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn native_pointer_read_current(&self, runtime: &Runtime, read: &Read) -> Result<bool, Error> {
+        if !runtime
+            .gpu_pool(read.address)
+            .is_ok_and(|pool| pool.serial == read.pool_serial && pool.generation == read.generation)
+            || runtime.native_content_version(read.span.serial, read.span.offset, read.span.size)?
+                != read.version
+        {
+            return Ok(false);
+        }
+        let Some(pool) = self.pools.get(&read.span.serial) else {
+            return Ok(false);
+        };
+        Ok(Some(
+            pool.shadow
+                .input_copy_version(read.span.offset, read.span.size)?,
+        ) == read.copies)
+    }
+
+    pub(in crate::native::replay) fn native_pointer_inputs(
+        &self,
+        runtime: &Runtime,
+        range: Range,
+    ) -> Result<Vec<CapturedInputPart>, Error> {
+        let Some(reads) = self
+            .command_cursor
+            .and_then(|command| self.native_pointer_reads.commands.get(&command))
+        else {
+            return Ok(Vec::new());
+        };
+        let mut parts = Vec::new();
+        for (&(address, size), read) in reads {
+            let lo = address.max(range.address);
+            let hi = address
+                .saturating_add(size)
+                .min(range.address.saturating_add(range.size));
+            if lo >= hi || !self.native_pointer_read_current(runtime, read)? {
+                continue;
+            }
+            if let Some(bytes) = &read.bytes {
+                parts.push(CapturedInputPart {
+                    output: lo - range.address..hi - range.address,
+                    bytes: bytes.clone(),
+                    offset: (lo - address) as usize,
+                    cpu_changed: false,
+                    completed_gpu: true,
+                });
+            }
+        }
+        parts.sort_unstable_by_key(|part| part.output.start);
+        if !parts.is_empty() {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static USED: AtomicU64 = AtomicU64::new(0);
+            let count = USED.fetch_add(1, Ordering::Relaxed) + 1;
+            if count.is_power_of_two() {
+                eprintln!(
+                    "nvn: consumer-local ordered scalar GPU sources={count} command={:?} address={:#x} bytes={} fragments={}; fault-checked immutable output, exact mapping/native/copy lineage, no CPU authority",
+                    self.command_cursor,
+                    range.address,
+                    range.size,
+                    parts.len()
+                );
+            }
+        }
+        Ok(parts)
+    }
+
     pub(in crate::native::replay) fn native_pointer_bytes<const N: usize>(
         &self,
         runtime: &Runtime,
@@ -130,18 +246,13 @@ impl Executor {
         else {
             return Ok(None);
         };
-        if !runtime
-            .gpu_pool(range.address)
-            .is_ok_and(|pool| pool.serial == read.pool_serial && pool.generation == read.generation)
-            || runtime.native_content_version(read.span.serial, read.span.offset, read.span.size)?
-                != read.version
-        {
+        if !self.native_pointer_read_current(runtime, read)? {
             return Ok(None);
         }
         Ok(read
             .bytes
             .as_deref()
-            .and_then(|bytes| bytes.try_into().ok()))
+            .and_then(|bytes| bytes.as_slice().try_into().ok()))
     }
 
     pub(in crate::native::replay) fn poll_native_pointer_reads(
@@ -167,11 +278,11 @@ impl Executor {
                 .poll()
                 .map_err(Error::Renderer)?
                 .ok_or(Error::Argument)?;
-            read.bytes = Some(
+            read.bytes = Some(Arc::new(
                 ticket
                     .with_ranges(&completed, |ranges| ranges[0].to_vec())
                     .map_err(Error::Renderer)?,
-            );
+            ));
             read.submitted = None;
             self.native_pointer_reads.resolved += 1;
         }
@@ -262,10 +373,12 @@ impl Executor {
                 .insert(
                     (range.address, range.size),
                     Read {
+                        address: range.address,
                         span: *span,
                         pool_serial: pool.serial,
                         generation: pool.generation,
                         version,
+                        copies: None,
                         epoch,
                         recorded: Some(recorded),
                         submitted: None,

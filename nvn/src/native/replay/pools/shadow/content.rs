@@ -25,6 +25,16 @@ impl Copies {
 }
 
 impl Shadow {
+    pub(in crate::native::replay) fn input_copy_snapshot(
+        &self,
+    ) -> Result<crate::native::range_versions::Versions, Error> {
+        let state = self.state.lock().map_err(|_| Error::Argument)?;
+        if state.faulted {
+            return Err(Error::Renderer(vk::Error::Device));
+        }
+        Ok(state.copies.snapshot())
+    }
+
     pub(super) fn note_source_change(&self) -> Result<(), Error> {
         use std::sync::atomic::Ordering::{AcqRel, Acquire};
         self.source_changes

@@ -123,6 +123,9 @@ impl Executor {
         continue_allowed: bool,
     ) -> Result<RecordedReplay, Error> {
         let receipt = self.gpu.seal_recorded().map_err(Error::Renderer)?;
+        if let Some(receipt) = &receipt {
+            self.freeze_native_pointer_reads(receipt.recorded())?;
+        }
         // A bodyless job has no native enqueue to amortise. Commit its logical
         // progress before recording another job: an event-only queue can wake
         // guest producers while an unrelated queue prepares its next body.

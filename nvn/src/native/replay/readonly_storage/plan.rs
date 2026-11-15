@@ -119,6 +119,10 @@ impl Executor {
         union(&mut covered);
         let mut completed = Vec::new();
         if !matches!(covered.as_slice(), [r] if r.start == 0 && r.end == range.size) {
+            // A resumed consumer retains its own fault-checked scalar output.
+            // Retiring its writer or later CPU page writes cannot erase that
+            // immutable GPU value; mapping/native/copy lineage still must match.
+            completed.extend(self.native_pointer_inputs(runtime, range)?);
             // These bytes were retained for THIS packet while their original
             // GPU producer was pending, before a later native CPU write could
             // invalidate ordinary current-source reuse. They grant no CPU

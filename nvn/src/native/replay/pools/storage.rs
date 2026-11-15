@@ -41,6 +41,11 @@ impl Executor {
         self.buffer_alias_dependency(runtime, &[span], Some(span.serial))?;
         let pool = &self.pools[&span.serial];
         if self.command_cursor.is_some() {
+            let scope = self.queued_input_scope.get_or_insert_with(Default::default);
+            // Writer retirement does not authorize a later prologue to replace
+            // this command's already-admitted native producer bytes.
+            pool.shadow
+                .protect_gpu_read(span.offset, span.size, scope)?;
             let resident = pool.shadow.resident_ranges(runtime, &[span])?;
             if !resident.is_empty() {
                 let scope = self.queued_input_scope.get_or_insert_with(Default::default);
