@@ -1,5 +1,6 @@
 //! Source-proven global consumers and exact per-interval native permissions.
 use super::*;
+mod bindings;
 mod bounds;
 mod deferred;
 pub(in crate::native::replay) use bounds::Bounds;
@@ -41,6 +42,7 @@ impl Executor {
         let mut hints = Hints::new(&source_plan.hint_keys);
         let mut proof_counts = [0u64; 6];
         let mut narrowed = [0u64; 3];
+        let mut binding_counts = [0u64; 2];
         let mut capture_failures = std::collections::HashMap::new();
         let mut unresolved = analysis.unresolved_global_access;
         if cursor.is_none() {
@@ -200,42 +202,21 @@ impl Executor {
                     false
                 }
             });
-            for (range, access) in ranges {
-                if range.address == 0 || range.size == 0 {
-                    continue;
-                }
-                if runtime.captured_storage_failure(range)?.is_some() {
-                    continue;
-                }
-                let mapping = match runtime.gpu_spans(range.address, range.size) {
-                    Ok(mapping) => mapping,
-                    Err(error) if unavailable_memory(&error) => continue,
-                    Err(error) => return Err(error),
-                };
-                let mut guest = range.address;
-                for mapping in mapping {
-                    let binding = admission.range(
-                        self,
-                        runtime,
-                        Range {
-                            address: guest,
-                            size: mapping.size,
-                        },
-                        transients,
-                    )?;
-                    let write = access & n::ACCESS_WRITE != 0;
-                    let physical = self.native_use(binding, write, info.stage, uses)?;
-                    diagnostic_constants.memory_source(physical, binding);
-                    spans.push(n::MemorySpan {
-                        guest,
-                        physical,
-                        bytes: binding.2,
-                        access,
-                    });
-                    if write {
-                        written.push(binding);
-                    }
-                    guest = guest.checked_add(mapping.size).ok_or(Error::Argument)?;
+            let (bindings, parts) = bindings::coalesced(runtime, ranges)?;
+            binding_counts = [parts, bindings.len() as u64];
+            for prepared in bindings {
+                let binding = admission.range(self, runtime, prepared.range, transients)?;
+                let write = prepared.access & n::ACCESS_WRITE != 0;
+                let physical = self.native_use(binding, write, info.stage, uses)?;
+                diagnostic_constants.memory_source(physical, binding);
+                spans.push(n::MemorySpan {
+                    guest: prepared.range.address,
+                    physical,
+                    bytes: binding.2,
+                    access: prepared.access,
+                });
+                if write {
+                    written.push(binding);
                 }
             }
         }
@@ -251,6 +232,7 @@ impl Executor {
             proof_counts[4],
             proof_counts[5],
             narrowed,
+            binding_counts,
         );
         images::record_buffer_admission(
             source.identity(),

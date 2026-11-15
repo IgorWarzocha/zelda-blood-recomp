@@ -14,12 +14,12 @@ mod device;
 mod events;
 mod fast_map;
 mod frame_dump;
+mod lifecycle;
 mod lifetime;
 mod memory;
 mod names;
 mod objects;
 mod present;
-mod lifecycle;
 mod program;
 mod program_builder;
 mod program_data;
@@ -175,7 +175,9 @@ pub struct Runtime {
     objects: HashMap<u64, objects::Object>,
     programs: replay_catalog::Catalog<u64, program::Program>,
     next_program: u64,
-    renderer: Option<replay::Executor>,
+    // Renderer loans move this unique handle, never the executor's large
+    // register/state arrays. Keep the allocation through every return path.
+    renderer: Option<Box<replay::Executor>>,
     textures: replay_catalog::Catalog<u64, texture::Texture>,
     descriptors: replay_catalog::Catalog<descriptor_slot::Key, descriptor_slot::Registration>,
     present_hooks: Option<(BeforePresent, AfterPresent)>,
