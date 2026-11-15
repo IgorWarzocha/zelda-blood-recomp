@@ -21,7 +21,9 @@ impl Executor {
             for (&serial, gpu) in &self.textures {
                 if let Some(view) = gpu.views.values().find(|view| view.id == view_id) {
                     if let Some(texture) = runtime.textures.get(&serial) {
-                        self.audit.line(format!("image-view view={view_id} serial={serial} gpu={} guest_storage={:#x} desc={:?} native_view={:?}", gpu.id, texture.storage, texture.desc, view.specification));
+                        let native_view =
+                            crate::native::provenance::ImageView::from(&view.specification);
+                        self.audit.line(format!("image-view view={view_id} serial={serial} gpu={} guest_storage={:#x} desc={:?} native_view={native_view:?}", gpu.id, texture.storage, texture.desc));
                     }
                 }
             }
