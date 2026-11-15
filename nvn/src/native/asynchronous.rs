@@ -234,6 +234,7 @@ impl Runtime {
         Ok(())
     }
     pub(super) fn reset_async_queue(&mut self, queue: u64) {
+        self.discard_event_waits(Some(queue));
         self.asynchronous.bindings.remove(&queue);
         self.asynchronous.storage_bindings.remove(&queue);
         self.asynchronous.program_bindings.remove(&queue);
@@ -293,6 +294,7 @@ impl Runtime {
             !self.completion_pending(),
             "drain submitted work before cancelling"
         );
+        self.discard_event_waits(None);
         self.asynchronous.queues.clear();
         self.asynchronous.deferred_presents.clear();
         self.asynchronous.preparing.clear();

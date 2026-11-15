@@ -1,15 +1,24 @@
 //! Recording slices bound host work without waiting for physical completion.
-use super::{Body, Error, Executor};
+use super::{Body, Error, Executor, Runtime};
 use std::time::{Duration, Instant};
 
 const RECORDING_SLICE: Duration = Duration::from_millis(2);
 pub(super) const COMMAND_LIMIT: usize = 2048;
 
 impl Executor {
-    pub(super) fn recording_slice_reached(&mut self, commands: usize) -> bool {
+    pub(in crate::native) fn begin_recording_loan(&mut self, event_attention: u64) {
+        self.workload.event_attention = event_attention;
+    }
+
+    pub(in crate::native) fn recording_attention_pending(&self, runtime: &Runtime) -> bool {
+        self.workload.event_attention != runtime.event_attention_generation()
+    }
+
+    pub(super) fn recording_slice_reached(&mut self, runtime: &Runtime, commands: usize) -> bool {
         self.workload.observe_submission(self.gpu.submitted());
         commands >= COMMAND_LIMIT
             || self.pending_readback_bytes() >= 32 * 1024 * 1024
+            || self.recording_attention_pending(runtime)
             || self.workload.reached(self.gpu.recorded())
     }
 
@@ -40,6 +49,7 @@ pub(super) struct Workload {
     draws: u64,
     submitted: Option<vk::Submitted>,
     recording_started: Option<Instant>,
+    event_attention: u64,
     yields: u64,
 }
 
@@ -70,6 +80,7 @@ impl Workload {
             draws: 0,
             submitted: None,
             recording_started: None,
+            event_attention: 0,
             yields: 0,
         })
     }

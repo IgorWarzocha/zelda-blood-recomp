@@ -8,6 +8,7 @@ mod generations;
 pub(in crate::native) use generations::GpuGeneration;
 mod inheritance;
 mod inputs;
+mod pages;
 mod publication;
 mod queued;
 mod reclaim;
@@ -73,6 +74,9 @@ struct ProducerAuthority {
 
 struct State {
     pages: BTreeMap<usize, Baseline>,
+    // Exact geometric summaries of the page records, changed under this lock.
+    // They grant no CPU visibility or GPU ownership and retain no proof values.
+    page_index: pages::Index,
     touched: Vec<Range<usize>>,
     entry_inputs: entry_inputs::Inputs,
     seeded_inputs: seed_store::Seeds,
@@ -169,6 +173,7 @@ impl Shadow {
             source_changes,
             state: Mutex::new(State {
                 pages: BTreeMap::new(),
+                page_index: Default::default(),
                 touched: Vec::new(),
                 entry_inputs: Default::default(),
                 seeded_inputs: Default::default(),

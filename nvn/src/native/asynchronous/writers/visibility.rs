@@ -15,12 +15,7 @@ impl Writers {
         // Image CPU materialization publishes that retained owner's texels,
         // not just the faulting word. Order every older canonical alias copy
         // it can touch, including outside the originally requested page.
-        dependencies.extend(
-            self.resident_textures
-                .values()
-                .copied()
-                .filter(|&image| ranges.iter().any(|&range| overlaps(range, image))),
-        );
+        dependencies.extend(self.resident_textures.overlapping_ranges(ranges));
         dependencies
     }
 }

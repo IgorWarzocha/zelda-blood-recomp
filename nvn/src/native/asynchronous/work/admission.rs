@@ -118,6 +118,13 @@ impl Runtime {
             runtime.replay_ns = self.replay_ns;
             runtime.frame_dump = self.frame_dump.take();
             runtime.renderer = self.renderer.take();
+            // Capture while this Runtime still owns admission. A completion
+            // committed before execute() starts must interrupt this loan too.
+            runtime
+                .renderer
+                .as_mut()
+                .ok_or(Error::Argument)?
+                .begin_recording_loan(self.event_attention_generation());
             self.asynchronous.in_flight = Some(epoch);
             self.asynchronous.in_flight_present = matches!(jobs[0].job.kind, Kind::Present(_));
             self.asynchronous.recording_packet_epoch =

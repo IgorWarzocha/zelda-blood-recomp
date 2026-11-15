@@ -123,6 +123,10 @@ impl Executor {
         continue_allowed: bool,
     ) -> Result<RecordedReplay, Error> {
         let receipt = self.gpu.seal_recorded().map_err(Error::Renderer)?;
+        // A bodyless job has no native enqueue to amortise. Commit its logical
+        // progress before recording another job: an event-only queue can wake
+        // guest producers while an unrelated queue prepares its next body.
+        let continue_allowed = continue_allowed && receipt.is_some();
         let predecessor = if receipt.is_none() {
             self.gpu.sealed_batch()
         } else {

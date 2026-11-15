@@ -4,6 +4,7 @@
 mod aliases;
 mod capture;
 mod cpu;
+mod event_attention;
 mod intervals;
 mod publication;
 mod visibility;
@@ -14,13 +15,32 @@ pub use cpu::{CpuAccess, CpuAccessReservations};
 use std::sync::{Arc, Condvar, MutexGuard};
 pub(super) use visibility::CpuPublication;
 
-#[derive(Default)]
 pub(super) struct Coordinator {
     state: Mutex<Writers>,
+    failure: Arc<std::sync::OnceLock<Error>>,
     buffer_owners: Mutex<Vec<crate::native::replay::pools::BufferOwner>>,
     released: Condvar,
     cpu_publication: std::sync::atomic::AtomicU64,
+    event_attention: std::sync::atomic::AtomicU64,
     compiler_cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Default for Coordinator {
+    fn default() -> Self {
+        let failure = Arc::new(std::sync::OnceLock::new());
+        Self {
+            state: Mutex::new(Writers {
+                failure: failure.clone(),
+                ..Default::default()
+            }),
+            failure,
+            buffer_owners: Default::default(),
+            released: Default::default(),
+            cpu_publication: Default::default(),
+            event_attention: Default::default(),
+            compiler_cancel: Default::default(),
+        }
+    }
 }
 
 struct Access {
@@ -32,6 +52,18 @@ struct Access {
 impl Coordinator {
     fn lock(&self) -> Result<MutexGuard<'_, Writers>, Error> {
         self.state.lock().map_err(|_| poisoned())
+    }
+
+    /// A retained clean reservation needs no new ownership transaction, but
+    /// must still observe a later first failure or poisoned metadata owner.
+    fn healthy(&self) -> Result<(), Error> {
+        if self.state.is_poisoned() {
+            return Err(poisoned());
+        }
+        if let Some(error) = self.failure.get() {
+            return Err(error.clone());
+        }
+        Ok(())
     }
 }
 
@@ -54,21 +86,23 @@ pub(super) struct Writers {
     // Fault verdicts are physical checks, not canonical/frontier completion.
     // Internal yielded prefixes can validate these before a later CPU release.
     fault_checks: std::collections::BTreeMap<u64, u64>,
-    failure: Option<Error>,
+    failure: Arc<std::sync::OnceLock<Error>>,
     intervals: intervals::Intervals,
     // Semantic byte destinations differ from page-rounded PTE admission.
     destinations: intervals::Intervals,
     publications: aliases::Publications,
     accesses: HashMap<u64, Access>,
     canonical_reads: HashMap<u64, (u64, u64)>,
+    parked_event_waits: HashMap<u64, crate::record::WaitEvent>,
     // Resident ownership survives renderer loans and released epochs.
-    resident_textures: HashMap<u64, (u64, u64)>,
+    // Texture serials key owner ranges independently of replay epoch lifetime.
+    resident_textures: intervals::Intervals,
     next_access: u64,
 }
 
 impl Writers {
     fn healthy(&self) -> Result<(), Error> {
-        if let Some(error) = &self.failure {
+        if let Some(error) = self.failure.get() {
             return Err(error.clone());
         }
         Ok(())
@@ -103,7 +137,7 @@ impl Runtime {
             .state
             .try_lock()
             .ok()
-            .map(|state| (state.completed, state.active, state.failure.is_some()))
+            .map(|state| (state.completed, state.active, state.failure.get().is_some()))
     }
     pub(in crate::native) fn record_fault_checks(&self, count: u64) -> Result<(), Error> {
         let mut writers = self.asynchronous.writers.lock()?;
@@ -293,10 +327,10 @@ impl Runtime {
     }
 
     pub(super) fn fault_pending_writes(&self, error: Error) {
-        if let Ok(mut writers) = self.asynchronous.writers.state.lock() {
+        if let Ok(writers) = self.asynchronous.writers.state.lock() {
             // Publish the original typed cause BEFORE waking another worker.
             // A later observer must not relabel a guest guard miss as device loss.
-            writers.failure.get_or_insert(error);
+            let _ = writers.failure.set(error);
         }
         self.cancel_compilation();
         self.asynchronous.writers.released.notify_all();

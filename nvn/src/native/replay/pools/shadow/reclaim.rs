@@ -60,6 +60,9 @@ impl Shadow {
                 false
             }
         });
+        for range in &released {
+            state.page_index.remove(range);
+        }
         // Without the comparison page a later prologue initializes from CPU
         // canonical bytes, so this buffer's old residency is no longer reusable.
         state.resident.remove(&released);

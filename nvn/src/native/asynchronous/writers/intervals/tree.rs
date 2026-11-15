@@ -175,6 +175,18 @@ fn search(root: &Link, range: (u64, u64), excluded: Option<u64>, best: &mut Opti
     search(second, range, excluded, best);
 }
 
+fn collect_overlaps(root: &Link, range: (u64, u64), output: &mut Vec<(u64, u64)>) {
+    let Some(root) = root else { return };
+    if range.0 >= range.1 || root.max_end <= range.0 || root.min_start >= range.1 {
+        return;
+    }
+    collect_overlaps(&root.left, range, output);
+    if root.start < root.end && root.start < range.1 && range.0 < root.end {
+        output.push((root.start, root.end));
+    }
+    collect_overlaps(&root.right, range, output);
+}
+
 #[derive(Default)]
 pub(super) struct Tree {
     root: Link,
@@ -197,5 +209,15 @@ impl Tree {
             search(&self.root, range, excluded, &mut best);
         }
         best
+    }
+
+    pub(super) fn overlapping_ranges(&self, ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
+        let mut output = Vec::new();
+        for &range in ranges {
+            collect_overlaps(&self.root, range, &mut output);
+        }
+        output.sort_unstable();
+        output.dedup();
+        output
     }
 }

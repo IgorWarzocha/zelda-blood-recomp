@@ -301,6 +301,9 @@ impl Runtime {
         // Catalog reclamation needs the renderer. The replay worker performs
         // it at admission, never from this independent completion path.
         self.prune_writes()?;
+        // The atomic word is stored by CompletionWork before this commit.
+        // Attention follows the actual canonical frontier, never that store.
+        self.committed_event_attention(&submitted.events)?;
         Ok(true)
     }
 }
