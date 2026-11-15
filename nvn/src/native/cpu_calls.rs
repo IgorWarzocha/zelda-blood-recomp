@@ -57,6 +57,14 @@ impl CpuApi {
     /// The caller retains `cpu_operand_ranges` admission through this operation.
     /// CPU dispatch itself establishes neither visibility nor GPU completion.
     pub fn invoke(&self, name: &str, cpu: &mut cpu::Cpu) -> Result<bool, Error> {
+        let _trace = platform::frame_trace::Span::begin(
+            "nvn_cpu_api",
+            format_args!(
+                "operation={name} object={:#x} memory_mutex_BASE={:p}",
+                cpu.x[0],
+                Arc::as_ptr(&self.memory)
+            ),
+        );
         if self.record(name, cpu)? || invoke_handle(name, cpu)? {
             return Ok(true);
         }

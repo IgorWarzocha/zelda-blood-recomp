@@ -6,25 +6,93 @@ pub(super) struct CpuMemory<'a>(pub &'a Mutex<::memory::AddressSpace>);
 impl CpuMemory<'_> {
     pub(super) fn read(&self, address: u64, size: usize) -> Result<Vec<u8>, Error> {
         let mut bytes = vec![0; size];
-        self.0
-            .lock()
-            .map_err(|_| Error::Memory { address, size })?
-            .read(::memory::GuestAddr::new(address), &mut bytes)
-            .map_err(|detail| {
-                Error::Memory { address, size }.context(format!("guest CPU read: {detail:?}"))
-            })?;
+        self.access("read", address, size, |memory| {
+            memory
+                .read(::memory::GuestAddr::new(address), &mut bytes)
+                .map_err(|detail| {
+                    Error::Memory { address, size }.context(format!("guest CPU read: {detail:?}"))
+                })
+        })?;
         Ok(bytes)
     }
 
     pub(super) fn write(&self, address: u64, bytes: &[u8]) -> Result<(), Error> {
         let size = bytes.len();
-        self.0
-            .lock()
-            .map_err(|_| Error::Memory { address, size })?
-            .write(::memory::GuestAddr::new(address), bytes)
-            .map_err(|detail| {
-                Error::Memory { address, size }.context(format!("guest CPU write: {detail:?}"))
-            })
+        self.access("write", address, size, |memory| {
+            memory
+                .write(::memory::GuestAddr::new(address), bytes)
+                .map_err(|detail| {
+                    Error::Memory { address, size }.context(format!("guest CPU write: {detail:?}"))
+                })
+        })
+    }
+
+    fn access<T>(
+        &self,
+        operation: &'static str,
+        address: u64,
+        size: usize,
+        body: impl FnOnce(&mut ::memory::AddressSpace) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        // Declare the observer before the original guard so unwinding releases
+        // the mutex before reporting release. No added acquisition or try-lock.
+        let mut trace = LockTrace::begin(self.0, operation, address, size);
+        let mut memory = self.0.lock().map_err(|_| Error::Memory { address, size })?;
+        if let Some(trace) = &mut trace {
+            trace.acquired = true;
+            trace.event("acquired");
+        }
+        let result = body(&mut memory);
+        drop(memory);
+        drop(trace);
+        result
+    }
+}
+
+struct LockTrace {
+    base: usize,
+    operation: &'static str,
+    address: u64,
+    size: usize,
+    acquired: bool,
+}
+
+impl LockTrace {
+    fn begin(
+        mutex: &Mutex<::memory::AddressSpace>,
+        operation: &'static str,
+        address: u64,
+        size: usize,
+    ) -> Option<Self> {
+        platform::frame_trace::active().then(|| {
+            let trace = Self {
+                base: std::ptr::from_ref(mutex) as usize,
+                operation,
+                address,
+                size,
+                acquired: false,
+            };
+            trace.event("wait");
+            trace
+        })
+    }
+
+    fn event(&self, phase: &'static str) {
+        // BASE is the Rust mutex identity, not an asserted futex-word address.
+        // The trace writer supplies actual TID and CLOCK_MONOTONIC timestamp.
+        platform::frame_trace::tail(
+            "nvn_cpu_memory_lock",
+            format_args!(
+                "phase={phase} memory_mutex_BASE={:#x} operation={} address={:#x} bytes={}",
+                self.base, self.operation, self.address, self.size
+            ),
+        );
+    }
+}
+
+impl Drop for LockTrace {
+    fn drop(&mut self) {
+        self.event(if self.acquired { "released" } else { "failed" });
     }
 }
 
