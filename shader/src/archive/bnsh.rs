@@ -239,50 +239,32 @@ pub(super) fn bahs(
             "{label}: BAHS has no supported native shader records"
         )));
     }
-    if sources
-        .values()
-        .any(|stage| matches!(stage.stage, crate::Stage::Task | crate::Stage::Mesh))
-    {
-        let kinds = sources.iter().map(|(&at, s)| (at, s.stage)).collect();
-        let first = *sources.keys().min().unwrap();
-        let programs = super::bahs::programs(data, first, pool, &kinds)
-            .map_err(|err| Error(format!("{label}: program ownership metadata: {}", err.0)))?;
-        eprintln!(
-            "shader: BAHS proven program metadata archive={label} programs={} variants={}",
-            programs.len(),
-            programs.iter().map(|p| p.variants.len()).sum::<usize>()
-        );
-        for (program, group) in programs.iter().enumerate() {
-            for (variant, entries) in group.variants.iter().enumerate() {
-                let stages = entries.iter().map(|at| *sources[at]).collect::<Vec<_>>();
-                let records = entries
-                    .iter()
-                    .map(|at| format!("{at:#x}"))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                discovery.program(
-                    &format!(
-                        "{label} BAHS program {program} {} variant {variant} records=[{records}]",
-                        group.name
-                    ),
-                    &stages,
-                    pulse,
-                )?;
-            }
+    let kinds = sources.iter().map(|(&at, s)| (at, s.stage)).collect();
+    let first = *sources.keys().min().unwrap();
+    let programs = super::bahs::programs(data, first, pool, &kinds)
+        .map_err(|err| Error(format!("{label}: program ownership metadata: {}", err.0)))?;
+    eprintln!(
+        "shader: BAHS proven program metadata archive={label} programs={} variants={}",
+        programs.len(),
+        programs.iter().map(|p| p.variants.len()).sum::<usize>()
+    );
+    for (program, group) in programs.iter().enumerate() {
+        for (variant, entries) in group.variants.iter().enumerate() {
+            let stages = entries.iter().map(|at| *sources[at]).collect::<Vec<_>>();
+            let records = entries
+                .iter()
+                .map(|at| format!("{at:#x}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            discovery.program(
+                &format!(
+                    "{label} BAHS program {program} {} variant {variant} records=[{records}]",
+                    group.name
+                ),
+                &stages,
+                pulse,
+            )?;
         }
-        return Ok(());
-    }
-    // Ordinary graphics/compute sources need no cross-stage lowering context.
-    // Keep their independent path; task/mesh never take it without metadata.
-    for (at, _, _, stage) in &found {
-        if !sources.contains_key(at) {
-            continue;
-        }
-        discovery.program(
-            &format!("{label} BAHS record {at:#x}"),
-            std::slice::from_ref(stage),
-            pulse,
-        )?;
     }
     Ok(())
 }

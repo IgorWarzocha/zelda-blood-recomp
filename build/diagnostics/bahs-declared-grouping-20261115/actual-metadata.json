@@ -1,0 +1,235 @@
+{
+  "kind": "actual-private-BAHS-static-metadata-analysis",
+  "baseline_inventory_sha256": "caf66aef142addf38eba62a80412b57c09fe0cfc8bad7342585398dd0c1fa655",
+  "samples": 13,
+  "old_groups": 17422,
+  "declared_variants": 10517,
+  "changed_samples": 12,
+  "execution": "Python static decoding of actual BAHS metadata; no Rust build, GPU, tests, compiler or inventory publication",
+  "samples_with_group_count_change": 11,
+  "all_ordinary_exact_stage_digest_sets_unchanged": true,
+  "existing_task_mesh_ordered_grouping_unchanged": true,
+  "validation_boundary": "Actual private archive static analysis, not execution of modified Rust. Aggregate build and current archive discovery belong to integrator.",
+  "stage_ids": {
+    "0": "vertex",
+    "3": "geometry",
+    "4": "fragment",
+    "5": "compute",
+    "6": "task",
+    "7": "mesh"
+  },
+  "receipts": [
+    {
+      "archive": "Lib/Terrain/tera_resource.Nin_Ounce_NVN2.release.sarc.zs/tera_develop.sharcb",
+      "input_sha256": "5c46a43bc583d5084dae9365ad1d0bb48ba695cc9a8463905b5c0e47fa526368",
+      "old_groups": 229,
+      "declared_programs": 34,
+      "declared_variants": 116,
+      "binary_records": 229,
+      "multi_stage_groups": 113,
+      "stage_masks": {
+        "5": 3,
+        "0+4": 113
+      },
+      "ordinary_source_set_unchanged": true,
+      "macro_programs": 18,
+      "old_group_kind": "singletons"
+    },
+    {
+      "archive": "Lib/Terrain/tera_resource.Nin_Ounce_NVN2.release.sarc.zs/tera_common.sharcb",
+      "input_sha256": "ddaeb3377b6ee9f851ea33b3c4beeb49ac468cd9a06ad44b2990021b33b75ab9",
+      "old_groups": 364,
+      "declared_programs": 13,
+      "declared_variants": 182,
+      "binary_records": 364,
+      "multi_stage_groups": 182,
+      "stage_masks": {
+        "0+4": 182
+      },
+      "ordinary_source_set_unchanged": true,
+      "macro_programs": 12,
+      "old_group_kind": "singletons"
+    },
+    {
+      "archive": "Lib/Terrain/tera_resource.Nin_Ounce_NVN2.release.sarc.zs/tera_debug.sharcb",
+      "input_sha256": "aef3f5bd15646252b8e4bc499a7cad5d6d7ca9616fcb3242150befe886a4ec4d",
+      "old_groups": 34,
+      "declared_programs": 9,
+      "declared_variants": 17,
+      "binary_records": 34,
+      "multi_stage_groups": 17,
+      "stage_masks": {
+        "0+4": 17
+      },
+      "ordinary_source_set_unchanged": true,
+      "macro_programs": 3,
+      "old_group_kind": "singletons"
+    },
+    {
+      "archive": "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb",
+      "input_sha256": "fd78cdb5aa1e30ac54c8e06ada357c6daecce95a8f6aa0b924daf566d9675537",
+      "old_groups": 6893,
+      "declared_programs": 63,
+      "declared_variants": 3468,
+      "binary_records": 6893,
+      "multi_stage_groups": 3425,
+      "stage_masks": {
+        "0+4": 3425,
+        "5": 43
+      },
+      "ordinary_source_set_unchanged": true,
+      "macro_programs": 49,
+      "old_group_kind": "singletons"
+    },
+    {
+      "archive": "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_shdw.sharcb",
+      "input_sha256": "7a39eb9e634cfe5970070a5f7558f9a3db9dd37f169986c6aee85bb3ba4fbeae",
+      "old_groups": 1932,
+      "declared_programs": 16,
+      "declared_variants": 967,
+      "binary_records": 1932,
+      "multi_stage_groups": 965,
+      "stage_masks": {
+        "5": 2,
+        "0+4": 965
+      },
+      "ordinary_source_set_unchanged": true,
+      "macro_programs": 14,
+      "old_group_kind": "singletons"
+    },
+    {
+      "archive": "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_common.sharcb",
+      "input_sha256": "0d9a9de990d5a546a7e64afcf714def9b63e25bfa6bc73c3c4f29ad500f0321f",
+      "old_groups": 1683,
+      "declared_programs": 112,
+      "declared_variants": 926,
+      "binary_records": 1683,
+      "multi_stage_groups": 757,
+      "stage_masks": {
+        "0+4": 757,
+        "5": 169
+      },
+      "ordinary_source_set_unchanged": true,
+      "macro_programs": 64,
+      "old_group_kind": "singletons"
+    },
+    {
+      "archive": "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_lght_lpp.sharcb",
+      "input_sha256": "aac9e0bae8ecacfc2d65217b8a873f95fa018db7d80da3ab3d4464d464bff14d",
+      "old_groups": 206,
+      "declared_programs": 4,
+      "declared_variants": 103,
+      "binary_records": 206,
+      "multi_stage_groups": 103,
+      "stage_masks": {
+        "0+4": 103
+      },
+      "ordinary_source_set_unchanged": true,
+      "macro_programs": 3,
+      "old_group_kind": "singletons"
+    },
+    {
+      "archive": "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique.sharcb",
+      "input_sha256": "4719b9acafebd4e60cbb6be9206ed2fdbb4024b3c2204f87c66fddce6a9cf975",
+      "old_groups": 1099,
+      "declared_programs": 30,
+      "declared_variants": 566,
+      "binary_records": 1099,
+      "multi_stage_groups": 533,
+      "stage_masks": {
+        "0+4": 533,
+        "5": 33
+      },
+      "ordinary_source_set_unchanged": true,
+      "macro_programs": 23,
+      "old_group_kind": "singletons"
+    },
+    {
+      "archive": "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_proc.sharcb",
+      "input_sha256": "149ffe4ff214a332a230d3eb810cd70a2a5a99c450e8a43dd8cacb1c28ec7c3b",
+      "old_groups": 244,
+      "declared_programs": 15,
+      "declared_variants": 133,
+      "binary_records": 244,
+      "multi_stage_groups": 111,
+      "stage_masks": {
+        "0+4": 111,
+        "5": 22
+      },
+      "ordinary_source_set_unchanged": true,
+      "macro_programs": 13,
+      "old_group_kind": "singletons"
+    },
+    {
+      "archive": "Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_lght.sharcb",
+      "input_sha256": "820ed6d22c07b26527335cbe5a8a4c5fd71c96a1922ad5487a8aa14a5dc07ca1",
+      "old_groups": 852,
+      "declared_programs": 29,
+      "declared_variants": 426,
+      "binary_records": 852,
+      "multi_stage_groups": 426,
+      "stage_masks": {
+        "0+4": 426
+      },
+      "ordinary_source_set_unchanged": true,
+      "macro_programs": 21,
+      "old_group_kind": "singletons"
+    },
+    {
+      "archive": "Lib/gsys/gsys_resource.Nin_Ounce_NVN2.release.sarc.zs/common.sharcb",
+      "input_sha256": "3bb1a990011b4b0713bed1837a1bd00e2426062a9eabc8637c2646f974b65aba",
+      "old_groups": 549,
+      "declared_programs": 10,
+      "declared_variants": 276,
+      "binary_records": 549,
+      "multi_stage_groups": 273,
+      "stage_masks": {
+        "0+4": 273,
+        "5": 3
+      },
+      "ordinary_source_set_unchanged": true,
+      "macro_programs": 4,
+      "old_group_kind": "singletons"
+    },
+    {
+      "archive": "Shader/ApplicationPackage.Nin_Ounce_NVN2.release.sarc.zs/AglShader.sharcb",
+      "input_sha256": "f30935581e0b9983f7ac6aa48dbf26567e913eff9407fe2fa53b8b8294307071",
+      "old_groups": 2984,
+      "declared_programs": 55,
+      "declared_variants": 2984,
+      "binary_records": 5893,
+      "multi_stage_groups": 2867,
+      "stage_masks": {
+        "0+4": 2824,
+        "5": 117,
+        "4+6+7": 42,
+        "4+7": 1
+      },
+      "ordinary_source_set_unchanged": null,
+      "macro_programs": 33,
+      "old_group_kind": "declared",
+      "existing_ordered_grouping_unchanged": true
+    },
+    {
+      "archive": "Shader/ApplicationPackage.Nin_Ounce_NVN2.release.sarc.zs/FoliageShader.sharcb",
+      "input_sha256": "4efa418ec5ee5badb5fc81e29201be5f9e0c340ec6d33d36e54c70a68aefd39b",
+      "old_groups": 353,
+      "declared_programs": 6,
+      "declared_variants": 353,
+      "binary_records": 353,
+      "multi_stage_groups": 0,
+      "stage_masks": {
+        "5": 353
+      },
+      "ordinary_source_set_unchanged": true,
+      "macro_programs": 5,
+      "old_group_kind": "singletons"
+    }
+  ],
+  "archive_discovery_identity": {
+    "before": "e611854c26ef893bc111cfb718112f828cdf4453171a86b3b25a961c46c40e91",
+    "after": "9acf70622a80a4dc1d77b0e705affe8d5d61337b2c51335009ab1ce9b34cc394"
+  },
+  "receipt_effect": "Changed parser identity causes ordinary archive receipt rebuild; direct emission/compiler identity is unchanged by this parser-only change.",
+  "baseline_commit": "b650d496799413a2ffff048e212ff0f43fcd7df2"
+}
