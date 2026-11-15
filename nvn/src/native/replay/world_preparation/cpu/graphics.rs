@@ -4,9 +4,8 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{
-        Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc,
+        mpsc, Mutex,
     },
 };
 
@@ -248,7 +247,7 @@ fn compile_mode(
                         let (request, source, spec) =
                             variant_inputs(root, key, target, device, fault, generic)?
                                 .ok_or("offline graphics variant eligibility changed")?;
-                        isolated::graphics_offline(
+                        isolated::graphics(
                             root,
                             &request,
                             source,

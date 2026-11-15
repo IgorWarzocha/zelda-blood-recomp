@@ -205,39 +205,6 @@ pub(super) fn graphics(
     cancel: &AtomicBool,
     claimed: &std::sync::Mutex<HashSet<[u8; 32]>>,
 ) -> Result<GraphicsOutcome, String> {
-    graphics_mode(
-        root, request, source, spec, target, compiler, cancel, claimed, false,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn graphics_offline(
-    root: &Path,
-    request: &n::GraphicsRequest,
-    source: n::Source,
-    spec: n::Specialization,
-    target: CpuPreparationTarget,
-    compiler: &mut n::Compiler,
-    cancel: &AtomicBool,
-    claimed: &std::sync::Mutex<HashSet<[u8; 32]>>,
-) -> Result<GraphicsOutcome, String> {
-    graphics_mode(
-        root, request, source, spec, target, compiler, cancel, claimed, true,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn graphics_mode(
-    root: &Path,
-    request: &n::GraphicsRequest,
-    source: n::Source,
-    spec: n::Specialization,
-    target: CpuPreparationTarget,
-    compiler: &mut n::Compiler,
-    cancel: &AtomicBool,
-    claimed: &std::sync::Mutex<HashSet<[u8; 32]>>,
-    offline: bool,
-) -> Result<GraphicsOutcome, String> {
     if source.info().map_err(|e| e.to_string())?.stage == n::Stage::Compute {
         return Err("compute source in native graphics request".into());
     }
@@ -267,28 +234,18 @@ fn graphics_mode(
         compute_subgroup_size: spec.subgroup_size,
         ..target
     };
-    let reply = if offline {
-        process::run(
-            &request_root,
-            "exact",
-            &hex(&token),
-            exact_target,
-            None,
-            weight,
-            cancel,
-        )?
-    } else if let Some(directory) = remote_directory() {
-        remote::run(
-            &directory,
-            &request_root,
-            &token,
-            exact_target,
-            weight,
-            cancel,
-        )?
-    } else {
-        process::run_live(&request_root, &hex(&token), exact_target, weight, cancel)?
-    };
+    // Startup/headless owners can wait for independently completing workers.
+    // Only replay's LiveCompiler needs nonblocking admission: it may own the
+    // unsubmitted prefix whose retirement would otherwise release the credits.
+    let reply = process::run(
+        &request_root,
+        "exact",
+        &hex(&token),
+        exact_target,
+        None,
+        weight,
+        cancel,
+    )?;
     let source = request.load_source(root)?;
     checked_artifact(compiler, &source, &spec, &reply, "artifact\t")?;
     Ok(GraphicsOutcome::Rebuilt)
