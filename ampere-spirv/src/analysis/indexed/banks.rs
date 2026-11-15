@@ -42,10 +42,21 @@ impl<T: Clone, const PAGES: usize, const WORDS: usize> Bank<T, PAGES, WORDS> {
     pub(super) fn update(&mut self, mut replace: impl FnMut(usize, &T) -> Option<T>) -> bool {
         let mut changed = false;
         for (page_index, page) in self.0.iter_mut().enumerate() {
-            for word in 0..WORDS {
+            let first = (0..WORDS).find_map(|word| {
+                replace(page_index * WORDS + word, &page[word]).map(|value| (word, value))
+            });
+            let Some((word, value)) = first else {
+                continue;
+            };
+            // After the first actual write, retain this page's exclusive COW
+            // reference instead of repeating Arc's atomic uniqueness probe for
+            // every remaining word in the same page.
+            let page = Arc::make_mut(page);
+            page[word] = value;
+            changed = true;
+            for word in word + 1..WORDS {
                 if let Some(value) = replace(page_index * WORDS + word, &page[word]) {
-                    Arc::make_mut(page)[word] = value;
-                    changed = true;
+                    page[word] = value;
                 }
             }
         }
