@@ -1,5 +1,5 @@
 //! Prepare original archive sources and retained typed native requests.
-use super::{Error, Executor, native_shader, preparation};
+use super::{native_shader, preparation, Error, Executor};
 use shader::native as n;
 use std::{collections::HashSet, path::Path};
 
@@ -22,21 +22,29 @@ pub enum NativePreparationScope {
         recipe_files: Vec<std::path::PathBuf>,
     },
     Archive,
+    PreparedArchive {
+        recipe_files: Vec<std::path::PathBuf>,
+        graphics_keys: Vec<[u8; 32]>,
+    },
 }
 
 impl NativePreparationScope {
+    pub fn is_archive(&self) -> bool {
+        matches!(self, Self::Archive | Self::PreparedArchive { .. })
+    }
+
     fn digests(&self, root: &Path) -> Result<Vec<[u8; 32]>, Error> {
         match self {
             Self::Known { .. } => Ok(Vec::new()),
-            Self::Archive => archive_digests(root),
+            Self::Archive | Self::PreparedArchive { .. } => archive_digests(root),
         }
     }
 }
 
-pub use cpu::{CpuPreparationReport, prepare_native_cpu, stream_native_cpu};
+pub use cpu::{prepare_native_cpu, stream_native_cpu, CpuPreparationReport};
 pub use isolated::native_preparation_worker;
 pub(in crate::native::replay) use isolated::{
-    LiveCompiler, LiveProduct, compile_anticipated, compile_live, live_compilation_is_local,
+    compile_anticipated, compile_live, live_compilation_is_local, LiveCompiler, LiveProduct,
 };
 pub use target::CpuPreparationTarget;
 

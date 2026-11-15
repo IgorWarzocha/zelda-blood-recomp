@@ -37,16 +37,23 @@ pub(super) fn run(
 ) -> Result<CpuPreparationReport, Error> {
     let started = Instant::now();
     let digests = scope.digests(root)?;
-    let recipes = match &scope {
+    let mut recipes = match &scope {
         NativePreparationScope::Archive => native_shader::recipes::Recipes::open(root)?,
-        NativePreparationScope::Known { recipe_files } => {
+        NativePreparationScope::Known { recipe_files }
+        | NativePreparationScope::PreparedArchive { recipe_files, .. } => {
             native_shader::recipes::Recipes::open_selected(root, recipe_files)?
         }
+    };
+    if let Some((_, capacity)) = graphics_device {
+        recipes.prepare_sampled_capacities(capacity)?;
     }
-    .take_pending();
+    let recipes = recipes.take_pending();
     let mut compiler = n::Compiler::default();
     compiler.set_directory(root);
-    let graphics_keys = graphics::inventory(root, &mut compiler)?;
+    let graphics_keys = match &scope {
+        NativePreparationScope::PreparedArchive { graphics_keys, .. } => graphics_keys.clone(),
+        _ => graphics::inventory(root, &mut compiler)?,
+    };
     let candidates =
         candidates::Candidates::new(root, assets, target, graphics_device, fault_source)?;
     let mut work_bytes = work_identity(root, &digests, &recipes)?.into_bytes();
@@ -72,7 +79,7 @@ pub(super) fn run(
         graphics_keys.len(),
         candidates.len()
     );
-    if matches!(scope, NativePreparationScope::Archive) {
+    if scope.is_archive() {
         inventory(root, &digests, &recipes, &graphics_keys, receipts)?;
     }
     write(
@@ -81,7 +88,7 @@ pub(super) fn run(
     )?;
     let mut coverage = coverage::Coverage::new(
         root,
-        matches!(scope, NativePreparationScope::Archive),
+        scope.is_archive(),
         &work,
         target,
         graphics_device,
