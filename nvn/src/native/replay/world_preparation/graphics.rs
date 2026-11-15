@@ -102,13 +102,17 @@ impl Session {
                                     &mut spec.images,
                                     sampled_capacity,
                                 );
-                                let mut generic = spec.clone();
-                                let generic = (sampled_capacity >= 4
-                                    && n::SingleSampledImage::specialize(
-                                        &source.analysis().map_err(|e| e.to_string())?,
+                                let generic = if sampled_capacity >= 4 {
+                                    let analysis = source.analysis().map_err(|e| e.to_string())?;
+                                    let mut generic = spec.clone();
+                                    n::SingleSampledImage::specialize(
+                                        analysis.as_ref(),
                                         &mut generic,
-                                    ))
-                                .then_some(generic);
+                                    )
+                                    .then_some(generic)
+                                } else {
+                                    None
+                                };
                                 let outcome = isolated::graphics(
                                     root,
                                     &request,

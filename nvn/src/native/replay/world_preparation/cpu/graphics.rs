@@ -166,14 +166,14 @@ fn variant_inputs(
     generic: bool,
 ) -> Result<Option<(n::GraphicsRequest, n::Source, n::Specialization)>, String> {
     let (request, source, mut spec) = inputs(root, key, target, device, fault)?;
-    if generic
-        && (device.1 < 4
-            || !n::SingleSampledImage::specialize(
-                &source.analysis().map_err(|e| e.to_string())?,
-                &mut spec,
-            ))
-    {
-        return Ok(None);
+    if generic {
+        if device.1 < 4 {
+            return Ok(None);
+        }
+        let analysis = source.analysis().map_err(|e| e.to_string())?;
+        if !n::SingleSampledImage::specialize(analysis.as_ref(), &mut spec) {
+            return Ok(None);
+        }
     }
     Ok(Some((request, source, spec)))
 }
