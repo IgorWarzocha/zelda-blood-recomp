@@ -96,11 +96,6 @@ impl Runtime {
                     .collect::<Vec<_>>()
             )
         });
-        for stage in &program.stages {
-            if let Some(source) = &stage.native {
-                source.queue_analysis();
-            }
-        }
         Ok(())
     }
 }

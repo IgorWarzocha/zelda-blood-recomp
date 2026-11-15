@@ -26,13 +26,28 @@ impl Runtime {
                 None => return Ok(false),
             },
         };
+        let prepare = match &body {
+            Body::BindProgram(binding) => Some(binding.program.value()),
+            _ => None,
+        };
         self.commands.with(x[0], |command| {
             if !command.is_recording() {
                 return Err(Error::Recording(crate::RecordError::NotRecording));
             }
             command.emit(body);
-            Ok(true)
-        })
+            Ok(())
+        })?;
+        // Guest preload constructs whole catalogues. Prepare only after an
+        // actual recorded bind, outside the command owner and before submit.
+        if let Some(serial) = prepare {
+            let program = self.programs.get(&serial).expect("recorded program retained");
+            for stage in &program.stages {
+                if let Some(source) = &stage.native {
+                    source.queue_analysis();
+                }
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn submit(&mut self, cpu: &cpu::Cpu) -> Result<Outcome, Error> {
