@@ -1,25 +1,23 @@
 """Content-verified mirroring without re-reading unchanged game containers."""
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from server_preparation_transport import atomic_text, remote_command
-from server_verified_files import snapshot, validate
+from server_verified_files import names, snapshot, validate
 from server_preparation_transfer import output_records, phase_progress, transfer
 
 
-def sync(session, root, destination, mode, selected=None):
+def sync(session, root, destination, mode, selected=None, *, prune=False):
     from server_preparation_setup import capped_command, mirror
 
     root = Path(root)
     label = "romfs" if mode == "romfs-source" else "native"
     remote_mode = "romfs" if label == "romfs" else "native-destination"
     helper = session.remote + "/verified-files.py"
-    mirror(session, [str(Path(__file__).with_name("server_verified_files.py")),
-                     session.server + ":" + helper])
-    local = snapshot(root, mode, selected, session._check,
-                     phase_progress(session, "verifying-local", label))
+    selection = tuple(sorted(selected)) if selected is not None else tuple(sorted(names(root, mode)))
     wanted = session.directory / (label + "-mirror-wanted.json")
-    atomic_text(wanted, json.dumps(list(local), separators=(",", ":")))
+    atomic_text(wanted, json.dumps(selection, separators=(",", ":")))
     remote_wanted = session.remote + "/" + wanted.name
     mirror(session, [str(wanted), session.server + ":" + remote_wanted])
 
@@ -44,7 +42,16 @@ def sync(session, root, destination, mode, selected=None):
         return result
 
     # A known request touches only its exact union, including on a cold mirror.
-    remote = inventory("before", remote_wanted, "snapshot-existing")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(inventory, "before", remote_wanted, "snapshot-existing")
+        pending.add_done_callback(session.pipeline.setup_result)
+        try:
+            local = snapshot(root, mode, selection, session._check,
+                             phase_progress(session, "verifying-local", label))
+            remote = pending.result()
+        except Exception as error:
+            session.pipeline.setup_error(error)
+            raise
     changed = [name for name, record in local.items()
                if remote.get(name, {}).get("sha256") != record["sha256"]]
     if changed:
@@ -73,7 +80,7 @@ def sync(session, root, destination, mode, selected=None):
     remote_verified = session.remote + "/" + label + "-mirror-verified.json"
     mirror(session, [str(session.directory / (label + "-mirror-after.json")),
                      session.server + ":" + remote_verified])
-    action = "prune" if selected is None else "validate"
+    action = "prune" if selected is None or prune else "validate"
     session.ssh(remote_command(["python3", helper, action, destination, remote_mode, remote_verified]))
     validate(root, local, mode, selected)
     atomic_text(session.directory / (label + "-mirror-summary.json"), json.dumps(dict(

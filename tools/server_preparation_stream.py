@@ -3,7 +3,9 @@ import json
 import os
 import queue
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from server_preparation_broker import Broker
 from server_preparation_coverage import progress as coverage_progress, completed as coverage_completed
@@ -11,7 +13,7 @@ from server_preparation_desktop import Desktop
 from server_preparation_events import header, terminal_counts
 from server_preparation_node import Node
 from server_preparation_transport import HEX, atomic_text, publish_files, publish_header, remote_command
-from server_verified_files import VerifiedFiles
+from server_verified_files import VerifiedFiles, names
 
 
 class Pipeline:
@@ -21,6 +23,14 @@ class Pipeline:
         self.inbox = queue.Queue(maxsize=64)
         self.desktop = Desktop(session)
         self.nodes = {}
+        self.expected = {"desktop"} if session.desktop_only else {"desktop", "server"}
+        self.started = []
+        self.startup_threads = []
+        self.startup_lock = threading.Lock()
+        self.discovery_ready = threading.Event()
+        self.native_selection = None
+        self.metadata_pool = ThreadPoolExecutor(max_workers=len(self.expected))
+        self.metadata = {}
         self.inventory = None
         self.indices = set()
         self.sequence = 0
@@ -35,19 +45,15 @@ class Pipeline:
             "ZELDA_NATIVE_SPIRV_OPTIMIZE=" + self.request["optimize"],
             session.cpu_executable, "--stream", session.directory / "request.tsv",
             session.game_root / "oot-update/romfs", session.source_root.parent], work=True)
-        self.nodes["desktop"] = Node(session, "desktop", command, self.inbox)
         session._status("desktop-discovery")
+        Node(session, "desktop", command, self.inbox, self.register)
 
     def wait_desktop_discovery(self):
-        # Discovery writes the input inventory. Do not mirror those inputs while
-        # the desktop is still generating them; no chunk is assigned yet.
-        node = self.nodes["desktop"]
-        while not node.discovery_ready.wait(0.1):
+        # Only the owner-validated final inventory header freezes this selection,
+        # not the reader's first partial inventory-files batch.
+        while not self.discovery_ready.wait(0.1):
             self.session._check()
-            if node.failure is not None:
-                raise node.failure
-            if node.process.poll() is not None:
-                raise RuntimeError("desktop discovery exited before publishing its inventory; see desktop-producer.err")
+        return self.native_selection
 
     def start_server(self):
         session = self.session
@@ -58,7 +64,47 @@ class Pipeline:
             "ZELDA_OFFLINE_PRODUCER_REVISION=" + revision, "ZELDA_NATIVE_SPIRV_OPTIMIZE=" + self.request["optimize"],
             session.remote + "/prepare-shaders", "--stream", session.remote + "/request.tsv",
             session.remote_romfs, session.remote_cache])
-        self.nodes["server"] = Node(session, "server", session._owned_command(command), self.inbox)
+        Node(session, "server", session._owned_command(command), self.inbox, self.register)
+
+    def register(self, node):
+        with self.startup_lock:
+            self.started.append(node)
+        while not self.session.stop.is_set():
+            try:
+                self.inbox.put((node, {"kind": "node-started"}), timeout=0.1)
+                return
+            except queue.Full:
+                continue
+
+    def start(self, name, body):
+        def startup():
+            try:
+                body()
+            except Exception as error:
+                self.setup_error(error)
+        thread = threading.Thread(target=startup, name=name + "-offline-startup")
+        self.startup_threads.append(thread)
+        thread.start()
+
+    def setup_error(self, error):
+        while not self.session.stop.is_set():
+            try:
+                self.inbox.put((None, error), timeout=0.1)
+                return
+            except queue.Full:
+                continue
+
+    def setup_result(self, task):
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            self.setup_error(error)
+
+    def setup_server(self):
+        from server_preparation_setup import prepare
+        prepare(self.session, self.request)
+        self.start_server()
 
     def claim(self, node, event, ready):
         broker = self.session.broker
@@ -86,6 +132,7 @@ class Pipeline:
         facts = dict(completed_jobs=self.sequence, total_jobs=broker.total,
                      claimed_jobs=sum(broker.claimed_jobs(name) for name in self.nodes),
                      live_nodes=sum(node.process.poll() is None for node in self.nodes.values()))
+        facts["pending_nodes"] = len(self.expected - self.nodes.keys())
         for name, node in self.nodes.items():
             facts[name + "_claimed_jobs"] = broker.claimed_jobs(name)
             facts[name + "_completed_jobs"] = node.events
@@ -106,6 +153,12 @@ class Pipeline:
             session._status("preparing", compute_completed=0, graphics_completed=0, candidate_completed=0,
                 typed_completed=0, unavailable_completed=0, **self.facts())
         publish_files(session, event["files"], node=node.name, verified=self.verified)
+        if node.name == "desktop":
+            # Freeze names before the first claim. New content-addressed products
+            # may appear during mirroring, but cannot alter this input selection.
+            if not session.desktop_only and self.request["scope"] == "archive":
+                self.native_selection = tuple(sorted(names(session.source_root, "native")))
+            self.discovery_ready.set()
 
     def job(self, node, event, ready):
         session = self.session
@@ -149,9 +202,22 @@ class Pipeline:
     def run(self):
         session = self.session
         self.verified = VerifiedFiles(session.source_root, bulk=True)
+        self.start("desktop", self.start_desktop)
+        if not session.desktop_only:
+            self.start("server", self.setup_server)
+        try:
+            self.consume()
+        except BaseException as error:
+            if not session.stop.is_set() and not (session.directory / "cancelled").exists():
+                session.error = error
+            session.stop.set()
+            raise
+
+    def consume(self):
+        session = self.session
         with (session.directory / "ready.tsv").open("xb", buffering=0) as ready, \
              (session.directory / "producer.jsonl").open("ab", buffering=0) as raw:
-            while not all(node.closed for node in self.nodes.values()):
+            while self.nodes.keys() != self.expected or not all(node.closed for node in self.nodes.values()):
                 session._check()
                 try:
                     node, event = self.inbox.get(timeout=0.1)
@@ -159,6 +225,11 @@ class Pipeline:
                     continue
                 if isinstance(event, Exception):
                     raise event
+                if event == {"kind": "node-started"}:
+                    if node.name not in self.expected or node.name in self.nodes:
+                        raise ValueError("duplicate or unexpected offline node registration")
+                    self.nodes[node.name] = node
+                    continue
                 if event is None:
                     code = node.process.wait()
                     if code or node.done is None:
@@ -168,10 +239,14 @@ class Pipeline:
                     session.node_reports[node.name] = dict(events=node.events, exit_code=code,
                         claimed_jobs=session.broker.claimed_jobs(node.name),
                         compiler=node.inventory["compiler"], work=node.inventory["work"],
-                        unresolved_declarations=node.done["unresolved_declarations"],
-                        coverage_files=coverage_completed(session, node.name, node.done, node.inventory))
-                    files = [record for report in session.node_reports.values() for record in report["coverage_files"]]
-                    atomic_text(session.directory / "coverage-files.json", json.dumps(files) + "\n")
+                        unresolved_declarations=node.done["unresolved_declarations"])
+                    # Each node has a distinct final-metadata destination. Once
+                    # server stdout exits, no ordinary server fetch remains;
+                    # its final coverage can use that lease pipe while desktop
+                    # results continue draining through the single broker owner.
+                    self.metadata[node.name] = self.metadata_pool.submit(
+                        coverage_completed, session, node.name, node.done, node.inventory)
+                    self.metadata[node.name].add_done_callback(self.setup_result)
                     continue
                 raw.write((json.dumps(dict(node=node.name, **event), separators=(",", ":")) + "\n").encode())
                 kind = event.get("kind")
@@ -194,12 +269,17 @@ class Pipeline:
                     self.done_event(node, event)
                 else:
                     raise ValueError(f"unexpected {node.name} offline producer event: {kind}")
-                if all(node.inventory is not None for node in self.nodes.values()):
-                    for peer in self.nodes.values():
-                        if peer.pending_claim is not None:
-                            self.claim(peer, peer.pending_claim, ready)
-                            peer.pending_claim = None
+                for peer in self.nodes.values():
+                    if peer.inventory is not None and peer.pending_claim is not None:
+                        self.claim(peer, peer.pending_claim, ready)
+                        peer.pending_claim = None
             os.fsync(ready.fileno())
+        files = []
+        for name, future in self.metadata.items():
+            checked = future.result()
+            session.node_reports[name]["coverage_files"] = checked
+            files.extend(checked)
+        atomic_text(session.directory / "coverage-files.json", json.dumps(files) + "\n")
         if len(self.indices) != session.broker.total:
             raise ValueError("combined offline producers did not cover every unique owned job")
         totals = {key: sum(node.done.get(key, 0) for node in self.nodes.values()) for key in
@@ -213,11 +293,16 @@ class Pipeline:
 
     def close(self):
         failure = None
+        for thread in self.startup_threads:
+            thread.join(timeout=12)
+            if thread.is_alive():
+                failure = RuntimeError("offline startup did not join after cancellation")
+        self.metadata_pool.shutdown(wait=True, cancel_futures=True)
         try:
             self.desktop.close()
         except Exception as error:
             failure = error
-        for node in self.nodes.values():
+        for node in self.started:
             try:
                 node.close(self.session)
             except Exception as error:

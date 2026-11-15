@@ -1,5 +1,6 @@
 """Frozen producer builds and exact selected game-input mirroring."""
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import re
 import subprocess
 
@@ -44,10 +45,35 @@ def prepare(session, request):
     helper = Path(__file__).with_name("server_preparation_remote.py")
     mirror(session, [str(helper.with_name("cpu_envelope.py")), session.server + ":" + session.remote + "/cpu_envelope.py"])
     mirror(session, [str(helper), session.server + ":" + session.remote + "/helper.py"])
+    mirror(session, [str(helper.with_name("server_verified_files.py")),
+                     session.server + ":" + session.remote + "/verified-files.py"])
     session._acquire_lease()
-    ensure(session, identity, revision, source, base)
-    session._status("mirroring")
-    session.pipeline.wait_desktop_discovery()
+    # Producer checking/building, immutable RomFS verification and desktop
+    # discovery have no data dependency. Only native inputs await discovery.
+    romfs = session.game_root / "oot-update/romfs"
+    if request["scope"] != "known" and (
+            not (romfs / "index.json").is_file() or not (romfs / "romfs.bin").is_file()):
+        raise ValueError("selected game root lacks actual RomFS index/blob")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tasks = [pool.submit(ensure, session, identity, revision, source, base)]
+        if request["scope"] != "known":
+            tasks.append(pool.submit(sync, session, romfs, session.remote_romfs, "romfs-source"))
+        # Report an independent setup failure immediately to the actor, not
+        # after it has waited for unrelated discovery or file hashing.
+        for task in tasks:
+            task.add_done_callback(session.pipeline.setup_result)
+        try:
+            native_inputs(session, request, sync)
+            for task in tasks:
+                task.result()
+        except Exception as error:
+            session.pipeline.setup_error(error)
+            raise
+    session._status("discovering")
+
+
+def native_inputs(session, request, sync):
+    files = session.pipeline.wait_desktop_discovery()
     if request["scope"] == "known":
         manifest = session.directory / "source-files.tsv"
         files = manifest.read_text().splitlines()
@@ -59,15 +85,7 @@ def prepare(session, request):
                 raise ValueError("unexpected known request input directory")
             if not safe_destination(session.source_root, relative).is_file():
                 raise ValueError("known request input is not a regular file")
-        sync(session, session.source_root, session.remote_cache + "/native-source", "native", files)
         mirror(session, [str(manifest), session.server + ":" + session.remote + "/source-files.tsv"])
-        mirror(session, [str(session.directory / "request.tsv"), session.server + ":" + session.remote + "/request.tsv"])
-        session._status("known-requests", meaning="exact request inputs only; no RomFS mirroring or archive discovery")
-        return
-    sync(session, session.source_root, session.remote_cache + "/native-source", "native")
-    romfs = session.game_root / "oot-update/romfs"
-    if not (romfs / "index.json").is_file() or not (romfs / "romfs.bin").is_file():
-        raise ValueError("selected game root lacks actual RomFS index/blob")
-    sync(session, romfs, session.remote_romfs, "romfs-source")
+    sync(session, session.source_root, session.remote_cache + "/native-source", "native", files,
+         prune=request["scope"] != "known")
     mirror(session, [str(session.directory / "request.tsv"), session.server + ":" + session.remote + "/request.tsv"])
-    session._status("discovering")

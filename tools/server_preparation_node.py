@@ -6,15 +6,13 @@ import threading
 
 
 class Node:
-    def __init__(self, session, name, command, inbox):
+    def __init__(self, session, name, command, inbox, register):
         self.name = name
         self.inventory = None
         self.done = None
         self.pending_claim = None
         self.events = 0
         self.closed = False
-        self.discovery_ready = threading.Event()
-        self.failure = None
         self.stopping = threading.Event()
         self.error_name = "producer.err" if name == "server" else "desktop-producer.err"
         self.errors = (session.directory / self.error_name).open("ab", buffering=0)
@@ -35,15 +33,13 @@ class Node:
                     if len(line) > 128 * 1024 * 1024 or not line.endswith(b"\n"):
                         raise ValueError(f"{name} producer sent an oversized or truncated record")
                     event = json.loads(line)
-                    if event.get("kind") in ("inventory-files", "inventory"):
-                        self.discovery_ready.set()
                     deliver(event)
             except Exception as error:
-                self.failure = error
                 deliver(error)
             finally:
                 deliver(None)
         self.reader = threading.Thread(target=receive, name=name + "-offline-receipts")
+        register(self)
         self.reader.start()
 
     def reply(self, response):

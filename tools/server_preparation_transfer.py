@@ -52,9 +52,10 @@ def phase_progress(session, phase, label):
         now = time.monotonic()
         if now - last >= 0.25 or facts["files_done"] == facts["files_total"]:
             facts["stage_elapsed_ms"] = int((now - started) * 1000)
-            session._status(phase, input_group=label, **facts)
-            with (session.directory / "preparation-stages.jsonl").open("a") as output:
-                output.write(json.dumps(dict(time=time.time(), phase=phase, input_group=label, **facts)) + "\n")
+            with session.status_lock:
+                session._status(phase, input_group=label, **facts)
+                with (session.directory / "preparation-stages.jsonl").open("a") as output:
+                    output.write(json.dumps(dict(time=time.time(), phase=phase, input_group=label, **facts)) + "\n")
             last = now
     return publish
 

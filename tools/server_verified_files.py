@@ -57,16 +57,27 @@ class Parents:
         self.directory(target.parent)
         return target
 
-    def validate(self):
+    def validate(self, allow_additions=False):
         for path, stamp in self.identities.items():
-            if identity(path.stat(follow_symlinks=False)) != stamp:
+            current = path.stat(follow_symlinks=False)
+            actual = identity(current)
+            # A frozen explicit file selection can coexist with new immutable
+            # outputs. Its parent must remain the same real directory; every
+            # selected file still retains its complete identity/content guard.
+            unchanged = actual[:2] == stamp[:2] if allow_additions else actual == stamp
+            if not stat.S_ISDIR(current.st_mode) or not unchanged:
                 raise ValueError(f"verified input directory changed: {path}")
 
 
 class VerifiedFiles:
     def __init__(self, root, bulk=False):
         self.root = Path(root)
-        self.database = sqlite3.connect(self.root.parent / ("." + self.root.name + ".verified.sqlite3"))
+        self.database = sqlite3.connect(self.root.parent / ("." + self.root.name + ".verified.sqlite3"),
+                                       isolation_level=None, timeout=30)
+        # Publication and mirror verification have separate thread-owned
+        # connections. Never retain a writer transaction across hashing/IO.
+        self.database.execute("PRAGMA journal_mode=WAL")
+        self.database.execute("PRAGMA synchronous=NORMAL")
         self.database.execute("CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, identity TEXT, digest TEXT)")
         self.index = dict((name, (stamp, digest)) for name, stamp, digest in self.database.execute(
             "SELECT path, identity, digest FROM files")) if bulk else None
@@ -158,7 +169,7 @@ def snapshot(root, mode, selected=None, check=lambda: None, progress=lambda fact
             facts["files_done"] += 1
             progress(dict(facts))
         validate(root, result, mode, selected)
-        parents.validate()
+        parents.validate(allow_additions=selected is not None)
         return result
     finally:
         cache.close()
@@ -172,7 +183,7 @@ def validate(root, records, mode, selected=None):
         path = parents.target(name)
         if identity(path.stat(follow_symlinks=mode == "romfs-source")) != record["identity"]:
             raise ValueError(f"verified input changed: {path}")
-    parents.validate()
+    parents.validate(allow_additions=selected is not None)
 
 
 def main():

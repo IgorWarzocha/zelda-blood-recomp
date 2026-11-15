@@ -15,7 +15,7 @@ import uuid
 from server_preparation_transport import (
     HEX, atomic_text, parse_request, publish_header, remote_command,
 )
-from server_preparation_setup import capped_command, prepare
+from server_preparation_setup import capped_command
 from server_preparation_broker import CHUNK_SIZE
 from offline_preparation_progress import phase_meaning
 from server_preparation_stream import Pipeline
@@ -63,6 +63,7 @@ class Session:
         self.remote_romfs = "/home/igorw/Work/zelda-rust/build/native-preparation-assets/oot-update/romfs"
         self.stop = threading.Event()
         self.lock = threading.Lock()
+        self.status_lock = threading.RLock()
         self.cancel_lock = threading.Lock()
         self.remote_cancelled = False
         self.processes = set()
@@ -98,10 +99,11 @@ class Session:
         self.close()
 
     def _status(self, phase, **facts):
-        meaning = facts.pop("meaning", phase_meaning(phase))
-        self.progress.update(phase=phase, meaning=meaning, **facts)
-        publish_header(self.directory / "progress.tsv", self.progress, self.progress.keys())
-        self.progress_at = time.monotonic()
+        with self.status_lock:
+            meaning = facts.pop("meaning", phase_meaning(phase))
+            self.progress.update(phase=phase, meaning=meaning, **facts)
+            publish_header(self.directory / "progress.tsv", self.progress, self.progress.keys())
+            self.progress_at = time.monotonic()
 
     def poll(self):
         if self.error is not None:
@@ -242,10 +244,6 @@ class Session:
             else:
                 self.pipeline = Pipeline(self, request)
                 try:
-                    self.pipeline.start_desktop()
-                    if not self.desktop_only:
-                        prepare(self, request)
-                        self.pipeline.start_server()
                     self.pipeline.run()
                 finally:
                     self.pipeline.close()
@@ -256,7 +254,7 @@ class Session:
             self._cancel_remote()
             self._status("cancelled", lease_released=self.lease_released and self.cleanup_error is None)
         except Exception as error:
-            if self.stop.is_set() or (self.directory / "cancelled").exists():
+            if self.error is None and (self.stop.is_set() or (self.directory / "cancelled").exists()):
                 self._cancel_remote()
                 return
             self.error = error
