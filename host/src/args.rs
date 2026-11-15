@@ -7,6 +7,7 @@ use crate::error::Error;
 
 pub const USAGE: &str = "\
 Usage: host <exefs-dir> <romfs-dir> <fsr-assets> [--native-code <library.so>] [--profile <directory>]
+       host --preparation-ui <run-directory>
 
 exefs-dir contains prepared main, subsdk0, and sdk.
 romfs-dir contains index.json and romfs.bin. The image may be a link.
@@ -20,6 +21,7 @@ Unsupported runtime or graphics operations stop with a named error.
 
 pub enum Command {
     Help,
+    PreparationUi(PathBuf),
     Launch {
         exefs: PathBuf,
         romfs: PathBuf,
@@ -34,6 +36,9 @@ where
     I: IntoIterator<Item = OsString>,
 {
     let args: Vec<OsString> = args.into_iter().collect();
+    if args.len() == 2 && args[0] == "--preparation-ui" && !args[1].is_empty() {
+        return Ok(Command::PreparationUi(PathBuf::from(&args[1])));
+    }
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         return Ok(Command::Help);
     }

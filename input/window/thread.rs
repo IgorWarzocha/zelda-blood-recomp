@@ -19,6 +19,7 @@ use crate::wake;
 
 pub static VIDEO_OK: AtomicBool = AtomicBool::new(false);
 pub static CLOSED: AtomicBool = AtomicBool::new(false);
+pub(super) static LOADING: AtomicBool = AtomicBool::new(false);
 
 pub fn ensure() {
     static START: std::sync::Once = std::sync::Once::new();
@@ -40,11 +41,18 @@ fn main() {
     // Safety: this is the thread that owns SDL video. Hints are set before init.
     // The event is a local SDL_Event; WaitEventTimeout writes into it.
     unsafe {
-        SDL_SetHint(SDL_HINT_APP_ID, c"zelda-rust-recomp".as_ptr());
+        SDL_SetHint(
+            SDL_HINT_APP_ID,
+            if LOADING.load(Ordering::Acquire) {
+                c"zelda-rust-preparation".as_ptr()
+            } else {
+                c"zelda-rust-recomp".as_ptr()
+            },
+        );
         SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, c"0".as_ptr());
         if !SDL_Init(SDL_INIT_VIDEO) {
             eprintln!("gfx: SDL video init failed ({})", sdl_error());
-        } else if !SDL_Vulkan_LoadLibrary(std::ptr::null()) {
+        } else if !LOADING.load(Ordering::Acquire) && !SDL_Vulkan_LoadLibrary(std::ptr::null()) {
             eprintln!("gfx: SDL cannot load Vulkan ({})", sdl_error());
         } else {
             wake::set_event(SDL_RegisterEvents(1));

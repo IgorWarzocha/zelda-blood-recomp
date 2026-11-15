@@ -7,6 +7,7 @@ mod api;
 mod dispatch;
 mod frame;
 mod hooks;
+mod loading;
 mod log;
 mod open;
 pub(crate) mod pad;

@@ -9,6 +9,7 @@ mod install;
 mod log;
 mod menu;
 mod overlay;
+pub mod preparation;
 mod runtime;
 mod session;
 

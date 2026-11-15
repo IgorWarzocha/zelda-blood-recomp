@@ -28,6 +28,29 @@ impl GameWindow {
         Self
     }
 
+    /// Native loading screen before any guest or Vulkan device exists.
+    pub fn open_loading() -> Result<Self, String> {
+        if slot::thread_running() {
+            return Err("loading screen must open before the game window".into());
+        }
+        thread::LOADING.store(true, Ordering::Release);
+        let window = Self::open();
+        if !VIDEO_OK.load(Ordering::Acquire) || slot::window_ptr() == 0 {
+            return Err("cannot open preparation window".into());
+        }
+        Ok(window)
+    }
+
+    pub fn paint_loading(&self, width: u32, height: u32, rgba: Vec<u8>) -> Result<(), String> {
+        slot::call(Err("window thread unavailable".into()), move || {
+            super::loading::paint(width, height, &rgba)
+        })
+    }
+
+    pub fn reset_close_request(&self) {
+        CLOSED.store(false, Ordering::SeqCst);
+    }
+
     pub fn density(&self) -> PixelDensity {
         PixelDensity(frame::density())
     }

@@ -71,6 +71,13 @@ fn main() -> ExitCode {
             print!("{}", args::USAGE);
             ExitCode::SUCCESS
         }
+        Ok(args::Command::PreparationUi(directory)) => match player::preparation::run(&directory) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("preparation UI: {error}");
+                ExitCode::from(1)
+            }
+        },
         Ok(args::Command::Launch {
             exefs,
             romfs,

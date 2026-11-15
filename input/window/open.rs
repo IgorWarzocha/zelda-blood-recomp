@@ -21,7 +21,11 @@ pub fn open() -> bool {
             c"Zelda Rust Recomp".as_ptr(),
             width,
             height,
-            SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY,
+            (if super::thread::LOADING.load(std::sync::atomic::Ordering::Acquire) {
+                SDL_WINDOW_RESIZABLE
+            } else {
+                SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE
+            }) | SDL_WINDOW_HIGH_PIXEL_DENSITY,
         )
     };
     if window.is_null() {
