@@ -91,6 +91,24 @@ Safe logs, manifests, memory snapshots and selected images accompany both
 short-movie runs. Full causal traces and captured pipeline inventories remain
 private.
 
+The next combined gate at `63682d47` passed in 47.95 seconds with zero warnings.
+An initial gate failed on private presentation ownership access, corrected by
+that revision. Run `185404` exercised the general resource, dependency tracking,
+kernel scheduling, ready-picture acquisition and presentation changes together.
+The 40-second v16 movie check ended normally. Inspected moon and title captures
+rendered correctly at 19.0 and 21.8 FPS. Most early samples remained around
+16 to 22 FPS, with a later peak of 42.7 and a final sample of 34.3 FPS. This
+does not recover the historical 48 FPS or establish a combined FPS gain.
+Kernel memory peaked at 5,369,233,408 bytes with no memory-high or OOM events.
+
+The ready-picture acquisition change is active in the captured real path.
+Seven acquisitions totalled 0.673 ms with a 0.191 ms maximum and no scheduler
+parks inside acquisition. The earlier eight-call capture totalled 8.085 ms
+with a 3.296 ms maximum. These unequal captured windows demonstrate removal
+of that handoff cost, not an isolated FPS improvement. The decoder remained
+supplied with two ready pictures. General producer and replay costs remain.
+Safe raw evidence accompanies this run. Its full causal trace remains private.
+
 Run `170555` used revision `3c39adc7`, native v14 and compiler
 `33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
 The combined release gate passed in 48.38 seconds with zero warnings. Startup
