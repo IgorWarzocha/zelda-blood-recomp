@@ -53,6 +53,8 @@ def main():
     parser.add_argument("pid", nargs="?", type=int, help="exact live host PID from this run")
     parser.add_argument("--wait-evidence", action="store_true",
                         help="collect deep CPU/futex stacks and system scheduler wake/switch events in the same bounded window")
+    parser.add_argument("--whole-run", action="store_true",
+                        help="profile CPU and process scheduler continuously until the game exits")
     parser.add_argument("--after-present", type=float, default=10,
                         help="seconds after first guest present before capture (default: 10)")
     parser.add_argument("--launch", nargs=argparse.REMAINDER,
@@ -60,6 +62,8 @@ def main():
     args = parser.parse_args()
     if args.after_present < 0:
         parser.error("--after-present must be nonnegative")
+    if args.whole_run and args.wait_evidence:
+        parser.error("--whole-run and --wait-evidence are separate captures")
     runner = None
     if args.launch:
         if args.run or args.pid:
@@ -92,7 +96,7 @@ def main():
         parser.error("synchronization already attempted for this run")
     evidence = dict(pid=args.pid, clock="CLOCK_MONOTONIC", trigger=str(trigger),
                     status="starting", timing_acceptance=False,
-                    after_present_seconds=args.after_present)
+                    after_present_seconds=args.after_present, whole_run=args.whole_run)
 
     def save():
         metadata.write_text(json.dumps(evidence, indent=2) + "\n")
@@ -100,7 +104,10 @@ def main():
     save()
     stack = "16384" if args.wait_evidence else "4096"
     configurations = [("perf", ["-p", str(args.pid), "-e", "cpu-clock:u",
-                                 "-F", "999", "--call-graph", "dwarf," + stack])]
+                                 "-F", "199" if args.whole_run else "999", "--call-graph", "dwarf," + stack])]
+    if args.whole_run:
+        configurations.append(("scheduler", ["-p", str(args.pid), "-e", "sched:sched_switch",
+                                             "-e", "sched:sched_waking", "-e", "sched:sched_wakeup"]))
     if args.wait_evidence:
         configurations += [
             ("futex", ["-p", str(args.pid), "-e", "syscalls:sys_enter_futex",
@@ -114,10 +121,14 @@ def main():
     evidence["recordings"] = {name: {} for name, _ in configurations}
     recordings = [Recording(output, name, arguments, evidence["recordings"][name], save)
                   for name, arguments in configurations]
-    pressure = Pressure(args.pid, output / "cpu-pressure.jsonl") if args.wait_evidence else None
+    pressure = Pressure(args.pid, output / "cpu-pressure.jsonl") if args.wait_evidence or args.whole_run else None
     try:
         for recording in recordings:
             recording.start()
+        if args.whole_run:
+            pressure.start()
+            for recording in reversed(recordings):
+                recording.control("enable")
         deadline, ready_at = time.monotonic() + 60, None
         while ready_at is None or time.monotonic() < ready_at:
             if any(r.process.poll() is not None for r in recordings) or not proc_root.exists() or (run / "result.json").exists():
@@ -129,18 +140,26 @@ def main():
                 if checkpoints.exists() and '"stage": "first-guest-present"' in checkpoints.read_text():
                     ready_at = time.monotonic() + args.after_present
             time.sleep(0.05)
-        if pressure:
+        if pressure and not args.whole_run:
             pressure.start()
         # Enable scheduler and wait evidence before CPU sampling and the trigger.
-        for recording in reversed(recordings):
-            recording.control("enable")
+        if not args.whole_run:
+            for recording in reversed(recordings):
+                recording.control("enable")
         time.sleep(0.1)
         trigger.touch(exist_ok=False)
         evidence.update(trigger_ns=time.monotonic_ns(), status="triggered")
         save()
-        time.sleep(4)
+        if args.whole_run:
+            while proc_root.exists() and not (run / "result.json").exists():
+                if any(r.process.poll() is not None for r in recordings):
+                    raise RuntimeError("profiler ended before game")
+                time.sleep(0.1)
+        else:
+            time.sleep(4)
         for recording in recordings:
-            recording.control("disable")
+            if recording.process.poll() is None:
+                recording.control("disable")
         evidence["status"] = "recorded; actual sample/causal overlap awaits verification"
     except BaseException as error:
         evidence.update(status="failed", error=str(error))
