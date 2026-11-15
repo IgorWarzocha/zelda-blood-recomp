@@ -176,6 +176,12 @@ impl Shadow {
         runtime: &Runtime,
     ) -> Result<Option<Arc<GpuGeneration>>, Error> {
         let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        // A completed source is valid at this cut under its ORIGINAL CPU
+        // proof. Freeze that immutable payload now, before a later CPU store
+        // can invalidate current-source reuse. It is not live GPU ownership.
+        // Completion cannot retire a writer between this payload capture and
+        // the pending-writer subscription below: both use this Shadow lock.
+        let completed = self.completed_generation_parts(runtime, &[self.span], &state)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
@@ -185,7 +191,7 @@ impl Shadow {
             .map(|writer| writer.range.clone())
             .collect();
         union(&mut owned);
-        if owned.is_empty() {
+        if owned.is_empty() && completed.is_empty() {
             return Ok(None);
         }
         // Validate the ORIGINAL writer proof at the packet's capture cut.
@@ -219,6 +225,36 @@ impl Shadow {
             owned = valid;
             union(&mut owned);
         }
+        let mut parts = Vec::new();
+        let mut covered = Vec::new();
+        let completed_ranges: Vec<_> = completed
+            .iter()
+            .map(|(part, _)| (part.output.start, part.output.end - part.output.start))
+            .collect();
+        for ((part, version), current) in completed
+            .into_iter()
+            .zip(runtime.native_content_versions(self.span.serial, &completed_ranges)?)
+        {
+            if current != version {
+                continue;
+            }
+            // Completed envelopes are newest first and may overlap. Keep
+            // their exact retained versions without duplicating map entries.
+            let range = part.output.start as usize..part.output.end as usize;
+            for piece in super::publication::uncovered(range.clone(), &covered) {
+                parts.push(Part {
+                    offset: part.offset + piece.start - range.start,
+                    range: piece.clone(),
+                    version,
+                    bytes: part.bytes.clone(),
+                });
+                covered.push(piece);
+            }
+            union(&mut covered);
+        }
+        parts.sort_unstable_by_key(|part| part.range.start);
+        owned.extend(covered);
+        union(&mut owned);
         let ranges: Vec<_> = owned
             .iter()
             .map(|range| (range.start as u64, range.len() as u64))
@@ -231,7 +267,7 @@ impl Shadow {
             span: self.span,
             original,
             copies: state.copies.snapshot(),
-            parts: Default::default(),
+            parts: Mutex::new(parts),
         });
         state
             .generations

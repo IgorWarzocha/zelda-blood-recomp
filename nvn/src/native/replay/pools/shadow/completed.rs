@@ -135,6 +135,27 @@ impl Shadow {
         spans: &[Span],
     ) -> Result<Vec<CapturedInputPart>, Error> {
         let state = self.state.lock().map_err(|_| Error::Argument)?;
+        let mut valid: Vec<CapturedInputPart> = Vec::new();
+        for (part, _) in self.completed_generation_parts(runtime, spans, &state)? {
+            if let Some(last) = valid.last_mut()
+                && last.output.end == part.output.start
+                && Arc::ptr_eq(&last.bytes, &part.bytes)
+                && last.offset + (last.output.end - last.output.start) as usize == part.offset
+            {
+                last.output.end = part.output.end;
+            } else {
+                valid.push(part);
+            }
+        }
+        Ok(valid)
+    }
+
+    pub(super) fn completed_generation_parts(
+        &self,
+        runtime: &Runtime,
+        spans: &[Span],
+        state: &State,
+    ) -> Result<Vec<(CapturedInputPart, u64)>, Error> {
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
         }
@@ -226,21 +247,13 @@ impl Shadow {
             parts = validated;
         }
         let ranges: Vec<_> = parts.iter().map(|p| (p.3, p.4 - p.3)).collect();
-        let mut valid: Vec<CapturedInputPart> = Vec::new();
+        let mut valid = Vec::new();
         for ((part, _, version, _, _), current) in parts
             .into_iter()
             .zip(runtime.native_content_versions(self.span.serial, &ranges)?)
         {
             if current == version {
-                if let Some(last) = valid.last_mut()
-                    && last.output.end == part.output.start
-                    && Arc::ptr_eq(&last.bytes, &part.bytes)
-                    && last.offset + (last.output.end - last.output.start) as usize == part.offset
-                {
-                    last.output.end = part.output.end;
-                } else {
-                    valid.push(part);
-                }
+                valid.push((part, version));
             }
         }
         if !valid.is_empty() {
@@ -249,7 +262,7 @@ impl Shadow {
                 self.span.serial,
                 valid
                     .iter()
-                    .map(|p| (p.output.end - p.output.start) as usize)
+                    .map(|(p, _)| (p.output.end - p.output.start) as usize)
                     .sum(),
                 0,
             );
