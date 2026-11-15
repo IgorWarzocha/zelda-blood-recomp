@@ -224,6 +224,10 @@ impl GameRenderer {
         self.logical.core_features.fragment_stores_and_atomics == vk::TRUE
     }
 
+    pub fn native_compute_group_limits(&self) -> [u32; 3] {
+        self.adapter.limits.max_compute_work_group_count
+    }
+
     pub fn native_capabilities(&self) -> NativeCapabilities {
         NativeCapabilities {
             dynamic_texture_offsets: self.logical.dynamic_texture_offsets,
