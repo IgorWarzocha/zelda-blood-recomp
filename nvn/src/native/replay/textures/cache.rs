@@ -7,7 +7,6 @@ const CANONICAL_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 const PROCESS_HEADROOM: u64 = 3 * 1024 * 1024 * 1024;
 const MIN_CANONICAL_BUDGET: u64 = 64 * 1024 * 1024;
 const CANONICAL_HYSTERESIS: u64 = 128 * 1024 * 1024;
-const RESIDENT_GROWTH: u64 = 256 * 1024 * 1024;
 
 #[derive(Default)]
 pub(in crate::native::replay) struct TextureCache {
@@ -25,7 +24,6 @@ pub(in crate::native::replay) struct TextureCache {
     last_pressure: Option<std::time::Instant>,
     last_heap_release: Option<std::time::Instant>,
     heap_release_interval: std::time::Duration,
-    heap_resident_gap_after_release: Option<u64>,
     pressure_low: bool,
     readonly_releases: u64,
     protected_pressure: u64,
@@ -36,10 +34,8 @@ pub(in crate::native::replay) struct TextureCache {
 impl Executor {
     fn release_texture_heap(&mut self, phase: &str) {
         self.texture_cache.last_heap_release = Some(std::time::Instant::now());
+        let started = std::time::Instant::now();
         if let Some(release) = platform::memory::release_idle_heap() {
-            self.texture_cache.heap_resident_gap_after_release = release
-                .rss_after
-                .map(|rss| rss.saturating_sub(release.after.live_bytes));
             let reclaimed = release
                 .rss_before
                 .zip(release.rss_after)
@@ -53,7 +49,8 @@ impl Executor {
                     30
                 });
             eprintln!(
-                "nvn: host idle-heap release phase={phase} live_before={} live_after={} free_arena_before={} free_arena_after={} rss_before={:?} rss_after={:?} released={}; native GPU work and live allocations retained",
+                "nvn: host idle-heap release phase={phase} elapsed_us={} live_before={} live_after={} free_arena_before={} free_arena_after={} rss_before={:?} rss_after={:?} released={}; native GPU work and live allocations retained",
+                started.elapsed().as_micros(),
                 release.before.live_bytes,
                 release.after.live_bytes,
                 release.before.free_arena_bytes,
@@ -77,44 +74,26 @@ impl Executor {
             return Ok(());
         }
         self.texture_cache.last_pressure = Some(std::time::Instant::now());
-        let Some(mut pressure) = platform::memory::memory_pressure() else {
+        let Some(mut pressure) = platform::memory::memory_headroom() else {
             static UNAVAILABLE: std::sync::Once = std::sync::Once::new();
             UNAVAILABLE.call_once(|| eprintln!("nvn: host memory pressure sampling unavailable; retaining the last bounded canonical cache budget"));
             return Ok(());
         };
-        // Free arena bytes include decommitted pages, while RSS also includes
-        // non-libc mappings. Growth of their measured gap is a reclaim attempt
-        // trigger, not a claim that all of that gap is reclaimable. Feedback
-        // below backs off ineffective attempts without dropping live owners.
-        let resident_gap_growth =
-            pressure
-                .rss_bytes
-                .zip(pressure.heap)
-                .is_some_and(|(rss, heap)| {
-                    self.texture_cache
-                        .heap_resident_gap_after_release
-                        .is_some_and(|previous| {
-                            rss.saturating_sub(heap.live_bytes)
-                                >= previous.saturating_add(RESIDENT_GROWTH)
-                        })
-                });
-        if (pressure.available_bytes < PROCESS_HEADROOM || resident_gap_growth)
-            && pressure
-                .heap
-                .is_some_and(|heap| heap.free_arena_bytes >= 128 * 1024 * 1024)
+        // mallinfo2 and malloc_trim lock libc arenas shared with guest/native
+        // producers. Sample kernel headroom normally; allocator introspection
+        // and trimming belong only to actual pressure, not RSS growth alone.
+        if pressure.available_bytes < PROCESS_HEADROOM
             && self
                 .texture_cache
                 .last_heap_release
                 .is_none_or(|at| at.elapsed() >= self.texture_cache.heap_release_interval)
+            && platform::memory::heap_usage()
+                .is_some_and(|heap| heap.free_arena_bytes >= 128 * 1024 * 1024)
         {
             // Reclaim already-free native compiler/driver/Rust arena pages
             // before evicting useful texture data. This never frees live work.
-            self.release_texture_heap(if resident_gap_growth {
-                "resident-free-page-growth"
-            } else {
-                "resident-pressure"
-            });
-            pressure = platform::memory::memory_pressure().unwrap_or(pressure);
+            self.release_texture_heap("resident-pressure");
+            pressure = platform::memory::memory_headroom().unwrap_or(pressure);
         }
         let released = self
             .reclaim_buffer_baselines(PROCESS_HEADROOM.saturating_sub(pressure.available_bytes))?;
@@ -127,7 +106,7 @@ impl Executor {
             {
                 self.release_texture_heap("unowned-buffer-baseline-release");
             }
-            pressure = platform::memory::memory_pressure().unwrap_or(pressure);
+            pressure = platform::memory::memory_headroom().unwrap_or(pressure);
         }
         let budget = self
             .texture_cache
