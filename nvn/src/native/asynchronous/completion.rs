@@ -118,24 +118,53 @@ impl CompletionWork {
             }
             if let Some(completed) = completed {
                 timing.advance("GPU-fault-verdicts");
-                let mut count = 0;
-                for fault in &self.submitted.faults {
-                    fault.validate(&completed)?;
-                    count += fault.count();
-                }
+                let trace = platform::frame_trace::Span::begin(
+                    "completion_faults",
+                    format_args!(
+                        "ticket={} epoch={} tickets={}",
+                        self.submitted.source_ticket,
+                        self.submitted.epoch.0,
+                        self.submitted.faults.len()
+                    ),
+                );
+                let count = crate::native::replay::storage_fault::Submitted::validate_prefix(
+                    &self.submitted.faults,
+                    &completed,
+                )?;
                 // Physical verdicts may complete on an internal prefix. This
                 // does not publish canonical bytes or advance any guest epoch.
                 self.runtime
                     .complete_fault_checks(self.submitted.epoch, count)?;
+                drop(trace);
                 timing.advance("ordered-canonical-publication");
+                let trace = platform::frame_trace::Span::begin(
+                    "completion_canonical",
+                    format_args!(
+                        "ticket={} epoch={} publications={}",
+                        self.submitted.source_ticket,
+                        self.submitted.epoch.0,
+                        self.submitted.publications.len()
+                    ),
+                );
                 crate::native::replay::canonical::apply_prefix(
                     &self.submitted.publications,
                     &self.runtime,
                     &completed,
                 )?;
+                drop(trace);
                 crate::native::replay::textures::traffic::completed(completed);
             }
             timing.advance("counter-events");
+            let trace = platform::frame_trace::Span::begin(
+                "completion_cpu_results",
+                format_args!(
+                    "ticket={} epoch={} counters={} events={}",
+                    self.submitted.source_ticket,
+                    self.submitted.epoch.0,
+                    self.submitted.counters.len(),
+                    self.submitted.events.len()
+                ),
+            );
             for counters in std::mem::take(&mut self.submitted.counters) {
                 counters.apply(&self.runtime, &completed.ok_or(Error::Argument)?)?;
             }
@@ -144,6 +173,7 @@ impl CompletionWork {
             for signal in &self.submitted.events {
                 self.runtime.event_release(signal, self.submitted.epoch)?;
             }
+            drop(trace);
             timing.advance("presentation");
             if let Some(presentation) = self.submitted.presentation {
                 presentation

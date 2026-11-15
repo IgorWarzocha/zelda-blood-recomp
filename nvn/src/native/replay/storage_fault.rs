@@ -9,6 +9,7 @@ mod recording;
 mod scalars;
 mod scene;
 mod validation;
+mod validation_batch;
 pub(super) use ledger::GraphicsLaunch;
 pub(in crate::native) use ledger::{Pending, PendingSources};
 pub(super) use native::NativeContext;
@@ -119,24 +120,31 @@ impl Submitted {
     pub(in crate::native) fn validate(&self, completed: &vk::Completed) -> Result<(), Error> {
         let result = self
             .ticket
-            .with_ranges(completed, |ranges| {
-                if self.scene_receipt.is_some() {
-                    return scene::validate(ranges);
-                }
-                if ranges.len() != self.checks.iter().map(Check::range_count).sum::<usize>() {
-                    return Err(Error::Argument);
-                }
-                let mut offset = 0;
-                for check in &self.checks {
-                    let end = offset + check.range_count();
-                    check.validate_ranges(&ranges[offset..end])?;
-                    offset = end;
-                }
-                Ok(())
-            })
+            .with_ranges(completed, |ranges| self.validate_ranges(ranges))
             .map_err(Error::Renderer)
             .and_then(|result| result);
         association::validate(&self.ticket, completed, self.evidence_required, result)?;
+        self.finish_validation();
+        Ok(())
+    }
+
+    fn validate_ranges(&self, ranges: &[&[u8]]) -> Result<(), Error> {
+        if self.scene_receipt.is_some() {
+            return scene::validate(ranges);
+        }
+        if ranges.len() != self.checks.iter().map(Check::range_count).sum::<usize>() {
+            return Err(Error::Argument);
+        }
+        let mut offset = 0;
+        for check in &self.checks {
+            let end = offset + check.range_count();
+            check.validate_ranges(&ranges[offset..end])?;
+            offset = end;
+        }
+        Ok(())
+    }
+
+    fn finish_validation(&self) {
         for pending in self
             .checks
             .iter()
@@ -144,7 +152,6 @@ impl Submitted {
         {
             pending.complete();
         }
-        Ok(())
     }
 }
 

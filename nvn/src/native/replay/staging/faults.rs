@@ -90,11 +90,7 @@ impl RecordedFaults {
         {
             return Err(Error::Renderer(vk::Error::Phase));
         }
-        let mut count = 0;
-        for fault in &self.submitted {
-            fault.validate(completed)?;
-            count += fault.count();
-        }
+        let count = storage_fault::Submitted::validate_prefix(&self.submitted, completed)?;
         if count != 0 {
             runtime.complete_fault_checks(self.epoch.ok_or(Error::Argument)?, count)?;
         }

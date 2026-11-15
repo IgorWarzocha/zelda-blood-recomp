@@ -94,11 +94,7 @@ impl Executor {
     ) -> Result<(), Error> {
         runtime.validate_recorded_prefix_faults(completed)?;
         runtime.wait_previous_fault_checks()?;
-        let mut count = 0;
-        for check in &self.storage_faults {
-            check.validate(completed)?;
-            count += check.count();
-        }
+        let count = Submitted::validate_prefix(&self.storage_faults, completed)?;
         if count != 0 {
             runtime.complete_fault_checks(runtime.active_replay_epoch()?, count)?;
         }
