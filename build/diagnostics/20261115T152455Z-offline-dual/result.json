@@ -1,0 +1,54 @@
+{
+  "ok": false,
+  "compiler": "33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee",
+  "scope": "archive",
+  "source_root": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source",
+  "placement": "desktop-and-server-offline",
+  "captured_compiler": "33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee",
+  "captured_request_sha256": "c1aa7b91f1f0e9c0787dd27a2a4925fd4fe85e0880b751f581f70d870170f18a",
+  "gameplay_verified": false,
+  "local_startup_validation": "required",
+  "producer_completed": true,
+  "lease_released": true,
+  "status": "coverage-incomplete",
+  "whole_title_ready": false,
+  "completed_jobs": 57851,
+  "graphics_artifacts": 1440,
+  "generic_graphics_artifacts": 151,
+  "candidate_artifacts": 0,
+  "candidate_cache_hits": 0,
+  "declared_programs": 110608,
+  "declared_stages": 200875,
+  "unresolved_declarations": null,
+  "producer_revision": "41cc9b81cde254a0284e17dfb8315862cf8c865e",
+  "nodes": {
+    "desktop": {
+      "events": 37851,
+      "exit_code": 0,
+      "claimed_jobs": 37851,
+      "compiler": "33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee",
+      "work": "ab91c5cb24f846942658661e3f30f2fd3b749135685579a583c7dcdaf4cce59b",
+      "unresolved_declarations": 183595,
+      "coverage_files": [
+        {
+          "path": "coverage/desktop/native-offline-coverage/33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee/ab91c5cb24f846942658661e3f30f2fd3b749135685579a583c7dcdaf4cce59b/7cb431e017238e421ae0ebddb21bfbcf995d2c2d2b7a34e727cc9dea36b8bfec.json",
+          "sha256": "7cb431e017238e421ae0ebddb21bfbcf995d2c2d2b7a34e727cc9dea36b8bfec"
+        }
+      ]
+    },
+    "server": {
+      "events": 20000,
+      "exit_code": 0,
+      "claimed_jobs": 20000,
+      "compiler": "33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee",
+      "work": "ab91c5cb24f846942658661e3f30f2fd3b749135685579a583c7dcdaf4cce59b",
+      "unresolved_declarations": 195872,
+      "coverage_files": [
+        {
+          "path": "coverage/server/native-offline-coverage/33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee/ab91c5cb24f846942658661e3f30f2fd3b749135685579a583c7dcdaf4cce59b/b88b6dd915a62206c9ea69b23441baa4b9a077d96227c65a51c84cdd1fc61acf.json",
+          "sha256": "b88b6dd915a62206c9ea69b23441baa4b9a077d96227c65a51c84cdd1fc61acf"
+        }
+      ]
+    }
+  }
+}

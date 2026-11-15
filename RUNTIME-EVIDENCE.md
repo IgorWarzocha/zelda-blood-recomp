@@ -69,18 +69,43 @@ eligibility receipt enlarged the product set. The compiled artifact and its
 fingerprint were unchanged. Recovery now preserves every prior file checksum
 and accepts only additional source-validated eligibility receipts. The failed
 window was closed at Igor's request, and remote cleanup confirmed a free lease.
-The `143428` attempt resumes the original ledger with the original cached
-producer. Its native window uses the established workspace-5 game identity.
-Input verification reports actual byte and file totals. Revalidated products
-and whole-title completion are not yet established for this attempt.
+The `143428` attempt revalidated all 1,440 prior graphics outcomes and 340
+additional eligibility receipts, then failed transporting coverage metadata.
+A producer checkpoint overwrote the same coverage filename before transport
+fetched the earlier bytes. Compiled artifacts were not the cause. Current
+producers publish immutable content-addressed coverage snapshots. Legacy
+producers require final coverage retrieval after exit. Cleanup released the lease.
 
 That recovery's file manifests show zero changed game-image bytes. Both RomFS
 files already matched on the server. The changed native-cache set contained
 1,450 files totalling 18,857,761 bytes. A generic transfer label hid input
 verification and did not report those known quantities. Native phase progress
 now supports bytes, files and preparation jobs. The new attempt projects measured
-verification counters into that interface. Transfer and resumed product checks
-still require acceptance.
+verification counters into that interface. The measured 19 MB transfer and
+destination verification took 1.20 seconds. The earlier 138.52-second interval
+was verification and manifest work, not that transfer. Redundant manifest logging
+and metadata work were removed. Later setup changes overlap independent local
+and remote checks, discovery, producer setup and ready-node compilation.
+
+The `152455` run restored both offline CPU producers on the same fixed 5,000-job
+broker. Desktop completed 37,851 outcomes and server completed 20,000, totalling
+57,851. Both producers exited zero and released the lease. The result remained
+coverage-incomplete, with 1,440 retained graphics artifacts and 151 generic
+graphics artifacts, not whole-title readiness. Completed products remain cached.
+Shared per-machine parent slices cap aggregate compilation CPU at 75%.
+
+Asset-derived candidates were zero because discovery failed before compiler
+eligibility: 5,625 dictionary-header errors and 779 shape ownership errors left
+only 15 profiles, all missing ShaderModel links. Parser repairs now recognise
+the shipped reserved-zero dictionary header and valid empty vertex records,
+without inventing absent types. The `155744` host and preparation build passed
+in 42.56 seconds with zero warnings and unchanged compiler identity. Fresh run
+`155836` uses those repairs. Actual corrected candidate counts remain pending.
+
+The completed incomplete-coverage window incorrectly waited for user dismissal.
+It was detached without cancellation after lease release. The launcher now
+closes naturally on completed terminal results while preserving exit code 2
+for incomplete coverage. Actual automatic-close acceptance remains pending.
 
 Future currentness checks retain verified SHA256 results behind exact file
 identity, size and nanosecond modification/change times on both machines.
