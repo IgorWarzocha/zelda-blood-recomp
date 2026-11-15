@@ -31,6 +31,27 @@ fn complete_cpu(inputs: &[CapturedInputPart], size: u64) -> bool {
     size != 0 && end == size
 }
 
+impl Admitted {
+    fn unchanged(&self, executor: &Executor, runtime: &Runtime) -> Result<bool, Error> {
+        executor.pools.ensure_healthy(runtime)?;
+        if self.mapping == runtime.pool_catalog()?.mapping_generation()
+            && executor
+                .gpu
+                .recorded()
+                .is_some_and(|r| r.same_body(self.recorded))
+            && let Some(pool) = executor.pools.by_id(self.binding.0)
+            && self.copy_version
+                == pool
+                    .shadow
+                    .input_copy_version(self.binding.1, self.binding.2)?
+            && Some(self.revision) == runtime.queued_input_revision()?
+        {
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
 impl Admission {
     pub(in crate::native::replay) fn range(
         &mut self,
@@ -43,24 +64,33 @@ impl Admission {
             return executor.range_with_queued_inputs(runtime, range, transients);
         }
         let key = (range.address, range.size);
-        if let Some(previous) = self.ranges.get(&key) {
-            executor.pools.ensure_healthy(runtime)?;
-            if previous.mapping == runtime.pool_catalog()?.mapping_generation()
-                && executor
-                    .gpu
-                    .recorded()
-                    .is_some_and(|r| r.same_body(previous.recorded))
-                && let Some(pool) = executor.pools.by_id(previous.binding.0)
-                && previous.copy_version
-                    == pool
-                        .shadow
-                        .input_copy_version(previous.binding.1, previous.binding.2)?
-                && Some(previous.revision) == runtime.queued_input_revision()?
-            {
-                return Ok(previous.binding);
-            }
+        if let Some(previous) = self.ranges.get(&key)
+            && previous.unchanged(executor, runtime)?
+        {
+            return Ok(previous.binding);
         }
         self.ranges.remove(&key);
+        // A completely seeded owner also admits its subwindows. Revalidate the
+        // WHOLE original copy lineage: its version cannot be compared with a
+        // projected subrange's version. Keep consumer uses and guards separate.
+        for (&(address, size), previous) in &self.ranges {
+            let Some(delta) = range.address.checked_sub(address) else {
+                continue;
+            };
+            if delta <= size
+                && range.size <= size - delta
+                && previous.unchanged(executor, runtime)?
+            {
+                let offset = previous
+                    .binding
+                    .1
+                    .checked_add(delta)
+                    .ok_or(Error::Argument)?;
+                static REPORTED: std::sync::Once = std::sync::Once::new();
+                REPORTED.call_once(|| eprintln!("nvn: same-operation contained CPU-input admission reused; whole-owner mapping, queued revision and physical copy lineage validated; consumer access and fault guards retained"));
+                return Ok((previous.binding.0, offset, range.size));
+            }
+        }
         let mapping = runtime.pool_catalog()?.mapping_generation();
         let binding = executor.range(runtime, range)?;
         // Use the ACTUAL admitted plan once. Reconstructing raw packet parts
