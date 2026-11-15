@@ -92,22 +92,47 @@ impl<'a> Words<'a> {
         Ok(gpu)
     }
 
-    pub(super) fn candidate_available(
+    pub(super) fn candidate_range(
         &self,
         proof: &NativeRootProof,
         range: Range,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<Range>, Error> {
         let Ok(pool) = self.runtime.gpu_pool(range.address) else {
-            return Ok(false);
+            return Ok(None);
         };
         if pool.serial != proof.pool.serial || pool.generation != proof.pool.generation {
-            return Ok(false);
+            return Ok(None);
         }
-        // An opaque GPU pointer does not invalidate a captured allocation
-        // alternative. Its bytes still require complete immutable CPU inputs
-        // or ordered GPU owners; an unowned hole must not read a later arena.
+        if self
+            .executor
+            .queued_candidate_available(self.runtime, range)?
+        {
+            return Ok(Some(range));
+        }
+        // Reconcile a retained alternative even when its selecting pointer is
+        // GPU-opaque. Discovering only newly resolved pointers misses captured
+        // leaves whose CPU slices were invalidated after queue capture.
+        let selected = proof
+            .origin
+            .extent
+            .displacement
+            .as_ref()
+            .filter(|offset| {
+                proof.leaf && offset.terms.is_empty() && proof.origin.extent.bytes != 0
+            })
+            .and_then(|offset| {
+                let address = proof.pointer.checked_add_signed(offset.constant)?;
+                let size = u64::from(proof.origin.extent.bytes);
+                let end = address.checked_add(size)?;
+                (address >= range.address && end <= range.address.checked_add(range.size)?)
+                    .then_some(Range { address, size })
+            })
+            .unwrap_or(range);
+        // Only the packet's original CPU history and ordered GPU generations
+        // may fill this window. No unchanged-current-RAM capture or new stamp.
         self.executor
-            .queued_candidate_available(self.runtime, range)
+            .materialize_queued_cpu_generation(self.runtime, selected)
+            .map(|available| available.then_some(selected))
     }
 
     fn word(&mut self, bank: u8, byte: u32) -> Result<Option<u32>, Error> {

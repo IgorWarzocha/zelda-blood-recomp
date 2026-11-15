@@ -25,6 +25,17 @@ impl Executor {
             roots.first().and_then(|root| root.groups),
             cached_bounds,
         );
+        // Reconcile captured pointer-table prefixes before evaluating their
+        // nested words. A lost CPU slice does not erase the packet's retained
+        // generation, and a mapped native buffer alone is not source coverage.
+        for root in roots.iter_mut().filter(|root| root.captured_cpu) {
+            if let (Some(proof), Some(range)) = (&root.proof, root.range)
+                && !proof.leaf
+                && let Some(range) = values.candidate_range(proof, range)?
+            {
+                root.range = Some(range);
+            }
+        }
         for root in roots.iter_mut() {
             let Some(origin) = root.deferred.as_ref() else {
                 continue;
@@ -36,8 +47,9 @@ impl Executor {
                 }
                 if let (Some(proof), Some(range)) = (&root.proof, root.range)
                     && proof.pointer == pointer
-                    && values.candidate_available(proof, range)?
+                    && let Some(range) = values.candidate_range(proof, range)?
                 {
+                    root.range = Some(range);
                     continue;
                 }
                 if let Some(range) = values.discovered_range(pointer, origin)? {
