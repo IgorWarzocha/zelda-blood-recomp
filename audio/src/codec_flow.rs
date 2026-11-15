@@ -47,6 +47,32 @@ impl VideoDecoder {
         Ok(())
     }
 
+    /// Keep exclusive decoder ownership between this probe and submit.
+    pub fn can_submit_without_wait(&self) -> bool {
+        if self.phase != crate::codec::Phase::Live {
+            return true;
+        }
+        if self.kind != crate::codec::Kind::Av1 {
+            return !self.queue.is_empty() || oldest_wait(self).is_none();
+        }
+        if self.queue.len() >= QUEUED {
+            return true;
+        }
+        let waiting = self
+            .slots
+            .iter()
+            .filter(|slot| slot.state == SlotState::Waiting)
+            .count();
+        // No reservation means drain only feeds the bounded input queue.
+        // Otherwise retain enough completed pictures for every reservation;
+        // this decoder alone can consume them or flush their generation.
+        waiting == 0
+            || self
+                .av1
+                .as_ref()
+                .is_some_and(|engine| engine.pictures_ready(waiting).unwrap_or(false))
+    }
+
     pub fn submit(&mut self, packet: Packet) -> Result<(), Error> {
         if self.phase != crate::codec::Phase::Live {
             return Err(Error::Rejected("codec decoder is not live"));

@@ -195,22 +195,21 @@ pub(super) extern "C" fn submit(cpu: *mut cpu::Cpu) {
         } else {
             Vec::new()
         };
-        let (submitted, sequence, wakes) = blocking(cpu, || {
-            let audit = state(|state| Ok(state.audit.clone()))?;
-            let sample = video_audit::begin(&audit, Phase::Submit, key)?;
-            let (submitted, sequence, wakes, observation) = state(|state| {
+        let audit = state(|state| Ok(state.audit.clone()))?;
+        let sample = video_audit::begin(&audit, Phase::Submit, key)?;
+        let attempt = |packet, allow_wait| {
+            state(|state| {
                 let decoder = state.decoders.get_mut(key).map_err(fault)?;
+                if !allow_wait && !decoder.can_submit_without_wait() {
+                    return Ok(Err(packet));
+                }
                 // Packet guest-memory read and state/scheduler waits are outside this interval.
                 let timing = sample.map(|_| Instant::now());
                 let trace = platform::frame_trace::Span::begin(
                     "video_decode_submit",
                     format_args!("decoder={key} bytes={size} pts_ns={pts}"),
                 );
-                let submitted = decoder.submit(Packet {
-                    pts_ns: pts,
-                    end_of_stream: end,
-                    data,
-                });
+                let submitted = decoder.submit(packet);
                 drop(trace);
                 let observation =
                     timing.map(|started| (started.elapsed(), CodecObservation::new(decoder, None)));
@@ -218,22 +217,32 @@ pub(super) extern "C" fn submit(cpu: *mut cpu::Cpu) {
                 if submitted.is_ok() && (size != 0 || end) {
                     state.movie_mut(key)?.submitted(end);
                 }
-                Ok((submitted, sequence, wake_ready(state), observation))
-            })?;
-            if let (Some(audit), Some(sample), Some((elapsed, observation))) =
-                (&audit, sample, observation)
-            {
-                video_audit::lock(audit)?.codec(
-                    Phase::Submit,
-                    sample,
-                    elapsed,
-                    &observation,
-                    Some((size, pts, end)),
-                    &submitted,
-                )?;
-            }
-            Ok((submitted, sequence, wakes))
-        })?;
+                Ok(Ok((submitted, sequence, wake_ready(state), observation)))
+            })
+        };
+        let packet = Packet {
+            pts_ns: pts,
+            end_of_stream: end,
+            data,
+        };
+        let (submitted, sequence, wakes, observation) = match attempt(packet, false)? {
+            Ok(ready) => ready,
+            Err(packet) => blocking(cpu, || {
+                attempt(packet, true)?.map_err(|_| fault("codec: blocking submit did not run"))
+            })?,
+        };
+        if let (Some(audit), Some(sample), Some((elapsed, observation))) =
+            (&audit, sample, observation)
+        {
+            video_audit::lock(audit)?.codec(
+                Phase::Submit,
+                sample,
+                elapsed,
+                &observation,
+                Some((size, pts, end)),
+                &submitted,
+            )?;
+        }
         platform::frame_trace::event(
             "video_submit_result",
             format_args!("decoder={key} sequence={sequence} result={submitted:?}"),
