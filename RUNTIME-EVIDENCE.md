@@ -81,6 +81,12 @@ attribution. The remaining delay is outside decoder acquisition. Kernel memory
 peaked at 5,312,106,496 bytes with zero memory-high events or OOM events.
 Recovering to 41 FPS is not an improvement over the captured 48 FPS baseline.
 
+The 20-second `184642` control loaded the original v13 library on the same
+`85acf7bf` host with hardware decoding. Its early movie delivery samples were
+also slow, roughly 6 to 19 FPS. Reverting the native library alone did not
+restore the old result. This control and the preceding 40-second v16 hardware
+run completed the bounded comparison. No additional baseline rerun was made.
+
 Safe logs, manifests, memory snapshots and selected images accompany both
 short-movie runs. Full causal traces and captured pipeline inventories remain
 private.
