@@ -173,6 +173,21 @@ def main():
             os.close(fd)
         ctl_path.unlink()
         ack_path.unlink()
+        data = output / "perf.data"
+        if data.exists():
+            # perf alone runs privileged; return only its owned evidence file
+            # to the controller user while this TTY's sudo ticket is live.
+            try:
+                owner = subprocess.run(["sudo", "-n", "chown", "--",
+                                        f"{os.getuid()}:{os.getgid()}", str(data)],
+                                       capture_output=True, text=True, timeout=10)
+                evidence["ownership_returncode"] = owner.returncode
+                if owner.returncode:
+                    evidence["ownership_error"] = owner.stderr.strip()
+                    print(f"Private perf ownership transfer failed: {owner.stderr.strip()}", flush=True)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                evidence["ownership_error"] = str(error)
+                print(f"Private perf ownership transfer failed: {error}", flush=True)
         save()
     print(metadata, flush=True)
     if runner is not None:
