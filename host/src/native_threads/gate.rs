@@ -1,11 +1,11 @@
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use cpu::Cpu;
 use kernel::{Phase, Registers, Stop, SvcHandled, SvcStep};
 
-use super::{fault, Wake, Workers};
+use super::{Wake, Workers, fault};
 use crate::active;
 use crate::fault::BootFault;
 
@@ -16,7 +16,8 @@ impl Workers {
         self: &Arc<Self>,
         cpu: &mut Cpu,
         regs: &mut Registers,
-    ) -> Result<SvcHandled, BootFault> {
+        imm: u32,
+    ) -> Result<(SvcHandled, bool), BootFault> {
         let thread = active::with_rest(|rest| rest.thread);
         let _trace = platform::frame_trace::Interval::begin(
             "guest_gate",
@@ -31,7 +32,7 @@ impl Workers {
         loop {
             let observed = wake.snapshot();
             self.check_stop(cpu.pc)?;
-            let (step, deadline) = active::with_kernel(|kernel| {
+            let (step, retained, deadline) = active::with_kernel(|kernel| {
                 kernel
                     .advance_to(self.now())
                     .map_err(|detail| BootFault::Kernel {
@@ -44,6 +45,8 @@ impl Workers {
                         pc: regs.pc,
                         detail,
                     })?;
+                let (step, retained) =
+                    super::svc::retain_return(kernel, thread, imm, regs.pc, step)?;
                 if !trace_wait_recorded && platform::frame_trace::active() {
                     if let Some(guest) = kernel.threads.get(thread) {
                         platform::frame_trace::event(
@@ -63,7 +66,7 @@ impl Workers {
                 } else {
                     None
                 };
-                Ok((step, deadline))
+                Ok((step, retained, deadline))
             })?;
             match step {
                 SvcStep::Returned(handled) => {
@@ -77,7 +80,7 @@ impl Workers {
                             regs.x[0]
                         ),
                     );
-                    return Ok(handled);
+                    return Ok((handled, retained));
                 }
                 SvcStep::Stopped(stop) => return Err(BootFault::Stopped { pc: regs.pc, stop }),
                 SvcStep::Parked => self.wait_progress(&wake, observed, deadline, None, None),

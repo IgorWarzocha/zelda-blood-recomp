@@ -1,11 +1,13 @@
 //! Native object compiler: no C instruction intermediate. Native call frames
 //! use the C continuation ABI, with stack-bounded external tail dispatch.
 mod a64;
+mod calls;
 mod coverage;
 mod discover;
 mod emit;
 mod immediates;
 mod integer;
+mod leaf;
 mod registers;
 mod scalar_extra;
 mod shim;
@@ -13,6 +15,7 @@ mod validate;
 mod writeback;
 pub use coverage::RegionCoverage;
 pub use discover::{CodeSpace, discover};
+pub use leaf::{direct_call_targets, is_leaf};
 
 use cranelift_codegen::{
     Context,
@@ -22,6 +25,7 @@ use cranelift_codegen::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
+use std::{collections::BTreeMap, sync::Arc};
 
 pub struct NativeCompiler {
     module: ObjectModule,
@@ -30,6 +34,8 @@ pub struct NativeCompiler {
     dispatch: FuncId,
     svc: FuncId,
     trampoline: FuncId,
+    leaf_admit: FuncId,
+    leaves: BTreeMap<u64, leaf::Leaf>,
 }
 
 impl NativeCompiler {
@@ -65,6 +71,11 @@ impl NativeCompiler {
         let trampoline = module
             .declare_function("cg_native_entry", Linkage::Import, &sig)
             .map_err(|e| e.to_string())?;
+        let mut leaf_sig = sig.clone();
+        leaf_sig.returns.push(AbiParam::new(types::I32));
+        let leaf_admit = module
+            .declare_function("cg_native_leaf_admit", Linkage::Import, &leaf_sig)
+            .map_err(|e| e.to_string())?;
         sig.params
             .extend([AbiParam::new(types::I32), AbiParam::new(types::I64)]);
         let svc = module
@@ -78,6 +89,8 @@ impl NativeCompiler {
             dispatch,
             svc,
             trampoline,
+            leaf_admit,
+            leaves: BTreeMap::new(),
         })
     }
 
@@ -122,9 +135,23 @@ impl NativeCompiler {
         let svc = self
             .module
             .declare_func_in_func(self.svc, &mut self.ctx.func);
+        let leaf_admit = self
+            .module
+            .declare_func_in_func(self.leaf_admit, &mut self.ctx.func);
+        let mut leaves = BTreeMap::new();
+        for target in direct_call_targets(&insns) {
+            if let Some(leaf) = self.leaves.get(&target) {
+                leaves.entry(target).or_insert_with(|| leaf::LeafCall {
+                    function: self
+                        .module
+                        .declare_func_in_func(leaf.function, &mut self.ctx.func),
+                    fields: Arc::clone(&leaf.fields),
+                });
+            }
+        }
         {
             let mut b = FunctionBuilder::new(&mut self.ctx.func, &mut self.frontend);
-            emit::function(&mut b, &insns, dispatch, svc);
+            emit::function(&mut b, &insns, dispatch, svc, leaf_admit, &leaves);
             b.seal_all_blocks();
             b.finalize(self.module.target_config());
         }
@@ -133,7 +160,23 @@ impl NativeCompiler {
             .map_err(|e| e.to_string())?;
         shim::define(&mut self.module, entry_id, core, self.trampoline)?;
         self.module.clear_context(&mut self.ctx);
-        Ok(coverage::inventory(&insns))
+        // Register effects only after both native definitions exist. A weak
+        // baseline body, an unselected entry or an undeclared future function
+        // can never satisfy this proof.
+        if is_leaf(&insns) {
+            self.leaves.insert(
+                entry,
+                leaf::Leaf {
+                    function: entry_id,
+                    fields: Arc::new(leaf::Fields::new(&insns)),
+                },
+            );
+        }
+        let mut coverage = coverage::inventory(&insns);
+        coverage.direct_leaf_calls = direct_call_targets(&insns)
+            .filter(|target| leaves.contains_key(target))
+            .count();
+        Ok(coverage)
     }
 
     pub fn finish(self) -> Result<Vec<u8>, String> {

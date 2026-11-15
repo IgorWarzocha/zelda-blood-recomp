@@ -1,6 +1,7 @@
 //! Dedicated ASTC LDR decode, independent of guest compute pipelines.
 //! Sources, precompiled shader provenance and MIT terms are in LICENSE.
 mod pipeline;
+mod record;
 mod resources;
 mod tables;
 mod upload;
@@ -14,7 +15,8 @@ pub(in super::super) struct Decoder {
     descriptors: vk::DescriptorSetLayout,
     // Queue-ordered resident uploads reuse one decoder workspace. Teardown is
     // device-idle; growth retires the previous workspace through submission.
-    workspace: Option<upload::Resources>,
+    workspace: Option<resources::Resources>,
+    stats: record::Stats,
 }
 
 impl Decoder {

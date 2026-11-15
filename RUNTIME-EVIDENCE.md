@@ -900,3 +900,27 @@ entries. Safe build logs are retained under `150332`, `150417`, `150441` and
 The library was subsequently exercised in `165719` and `170555`, described above.
 Actual forest gameplay remains unverified. The integrating owner retains game
 acceptance.
+
+## 2026-11-15 gameplay throughput PR server gate
+
+PRs #108 to #111 add native leaf admission, direct leaf calls with selective
+Cpu exchange, SVC return/core-retention fusion, and resident ASTC decoding
+with scoped dependencies. The four crate-local PRs share frozen canonical
+base `d9bd122e`. Their combined igor-server release build passed in 113.196
+seconds with zero warnings. The C bridge compiled with production flags and
+`-Wall -Wextra -Werror`. This did not execute a mixed guest library or the GPU.
+
+One bounded comparison against original v14 inputs preserved all 105,375
+native entries in the same order and found 21,752 eligible direct leaf call
+sites. Its 71 whole original regions produced matching strong exports and
+57 guarded direct calls in candidate objects. The comparison took 1.122
+seconds including scope startup. Static coverage is not a dynamic hit rate
+or a speed measurement. Private inputs and address-bearing outputs remain
+private. Raw build logs, commands, source hashes and aggregate results are in
+`build/diagnostics/20261115T1748Z-gameplay-throughput`.
+
+Runtime PR #108 precedes lifter PR #109. Activation requires rebuilding and
+relinking the native guest library with the new compiler while retaining the
+v14 entry inventory. A host rebuild alone does not activate that path.
+Combined game acceptance remains with the integrating owner. No candidate
+FPS gain, 60 FPS or playable forest result is established by this gate.

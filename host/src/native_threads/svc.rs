@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use cpu::Cpu;
-use kernel::{Phase, Registers, Stop, SvcStep};
+use kernel::{Kernel, Phase, Registers, Stop, SvcHandled, SvcStep, ThreadId};
 
 use super::Workers;
 use crate::{active, fault::BootFault};
@@ -14,7 +14,7 @@ impl Workers {
         cpu: &Cpu,
         imm: u32,
         regs: &mut Registers,
-    ) -> Result<SvcStep, BootFault> {
+    ) -> Result<(SvcStep, bool), BootFault> {
         let thread = active::with_rest(|rest| rest.thread);
         let traced = platform::frame_trace::active()
             && matches!(imm, 0x0b | 0x11 | 0x18..=0x1d | 0x34 | 0x35 | 0x43 | 0x44);
@@ -40,13 +40,13 @@ impl Workers {
                 let failure = |detail| BootFault::Kernel { pc, detail };
                 kernel.advance_to(self.now()).map_err(failure)?;
                 if let Some(code) = kernel.process_exit_code() {
-                    return Ok((Some(SvcStep::Stopped(Stop::Process(code))), None));
+                    return Ok((Some((SvcStep::Stopped(Stop::Process(code)), false)), None));
                 }
                 let Some(guest) = kernel.threads.get(thread) else {
-                    return Ok((Some(SvcStep::Stopped(Stop::Thread)), None));
+                    return Ok((Some((SvcStep::Stopped(Stop::Thread), false)), None));
                 };
                 if guest.phase == Phase::Exited {
-                    return Ok((Some(SvcStep::Stopped(Stop::Thread)), None));
+                    return Ok((Some((SvcStep::Stopped(Stop::Thread), false)), None));
                 }
                 if guest.phase != Phase::Running {
                     return Ok((None, kernel.next_wake_ns(thread)));
@@ -57,11 +57,13 @@ impl Workers {
                 let yielding = imm == kernel::Svc::SleepThread as u32
                     && crate::quiet_yield::is_yield(regs.x[0]);
                 let step = kernel.call_svc(thread, imm, regs).map_err(failure)?;
+                let (step, retained) = retain_return(kernel, thread, imm, pc, step)?;
                 let kept = yielding
+                    && retained
                     && matches!(step, SvcStep::Returned(_))
                     && kernel.yield_keeps(thread).map_err(failure)?;
                 crate::quiet_yield::stage(kept);
-                Ok((Some(step), None))
+                Ok((Some((step, retained)), None))
             })?;
             if let Some(step) = step {
                 return Ok(step);
@@ -70,4 +72,39 @@ impl Workers {
             self.wait_progress(&wake, observed, deadline, None, None);
         }
     }
+}
+
+/// Complete an ordinary kernel return under the same guard that produced its
+/// registers. Host services and lifecycle work still checkpoint after that work.
+/// A false result retains the completed SVC while its caller reacquires a core;
+/// it must never be interpreted as permission to execute the SVC again.
+pub(super) fn retain_return(
+    kernel: &mut Kernel,
+    thread: ThreadId,
+    imm: u32,
+    pc: u64,
+    step: SvcStep,
+) -> Result<(SvcStep, bool), BootFault> {
+    if !matches!(step, SvcStep::Returned(handled) if !matches!(handled, SvcHandled::Routed(_)))
+        || matches!(imm, 0x09 | 0x16 | 0x27)
+    {
+        return Ok((step, false));
+    }
+    if let Some(code) = kernel.process_exit_code() {
+        return Ok((SvcStep::Stopped(Stop::Process(code)), false));
+    }
+    if kernel
+        .threads
+        .get(thread)
+        .is_none_or(|thread| thread.phase == Phase::Exited)
+    {
+        return Ok((SvcStep::Stopped(Stop::Thread), false));
+    }
+    let retained = kernel
+        .native_checkpoint(thread)
+        .map_err(|detail| BootFault::Kernel { pc, detail })?;
+    if !retained {
+        crate::quiet_yield::disarm();
+    }
+    Ok((step, retained))
 }

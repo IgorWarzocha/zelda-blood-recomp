@@ -1,0 +1,39 @@
+{
+  "label": "baseline",
+  "canonical_base": "d9bd122e44dda59eee7d7c1830775516765c94c9",
+  "source": "6fcec1085b825465a23f71ff1cf48fda1f4b3479",
+  "command": [
+    "cargo",
+    "build",
+    "--release",
+    "--locked",
+    "--offline",
+    "-p",
+    "lifter",
+    "--features",
+    "native",
+    "--bin",
+    "native-object",
+    "--jobs",
+    "2"
+  ],
+  "scope": [
+    "systemd-run",
+    "--user",
+    "--scope",
+    "--quiet",
+    "--slice=zelda_cpu.slice",
+    "-p",
+    "CPUQuota=200%",
+    "-p",
+    "MemoryHigh=6G",
+    "-p",
+    "MemoryMax=8G",
+    "-p",
+    "MemorySwapMax=0",
+    "--"
+  ],
+  "exit_code": 0,
+  "seconds": 60.451,
+  "warnings": []
+}
