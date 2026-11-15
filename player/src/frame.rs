@@ -16,7 +16,8 @@ pub enum MovieState {
 pub struct OverlayFrame {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    /// Immutable painted version shared by all presentation consumers.
+    pub rgba: std::sync::Arc<Vec<u8>>,
 }
 
 /// Measured by the actual renderer, never by the SDL event-loop tick.

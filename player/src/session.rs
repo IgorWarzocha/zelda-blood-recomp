@@ -3,6 +3,7 @@
 
 mod audio;
 mod controls;
+mod pixels;
 
 use controls::Held;
 use std::path::PathBuf;
@@ -26,7 +27,7 @@ pub struct Session {
     rate: WindowRate,
     metrics: Metrics,
     log: PerfLog,
-    pixels: Vec<u8>,
+    pixels: pixels::Pixels,
     held: Held,
     frame: u64,
     last_present_ns: u64,
@@ -52,7 +53,7 @@ impl Session {
             rate: WindowRate::default(),
             metrics: Metrics::default(),
             log: PerfLog::new(log_path),
-            pixels: vec![0; 1280 * 720 * 4],
+            pixels: pixels::Pixels::new(1280 * 720 * 4),
             held: Held::default(),
             frame: 0,
             last_present_ns: 0,
@@ -74,9 +75,7 @@ impl Session {
             .and_then(|pixels| pixels.checked_mul(4))
             .filter(|bytes| *bytes <= 256 * 1024 * 1024)
             .ok_or(Error::Dimensions)?;
-        if self.pixels.len() != bytes {
-            self.pixels.resize(bytes, 0);
-        }
+        self.pixels.prepare(bytes);
         let controls = self.controls();
         let was_open = self.menu.open;
         let effects = apply(&mut self.menu, &mut self.settings, &controls);
@@ -134,7 +133,7 @@ impl Session {
             overlay.push_str(notice);
         }
         paint(
-            &mut self.pixels,
+            self.pixels.paint(),
             &self.menu,
             &self.settings,
             &overlay,
@@ -206,7 +205,7 @@ impl Session {
         Ok(Some(OverlayFrame {
             width: self.menu.width,
             height: self.menu.height,
-            rgba: self.pixels.clone(),
+            rgba: self.pixels.snapshot(),
         }))
     }
 

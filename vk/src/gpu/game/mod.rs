@@ -89,7 +89,8 @@ pub struct ComputeCaps {
 pub struct PresentOverlay {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    /// Immutable RGBA8 version; cloning a handoff never copies its pixels.
+    pub rgba: Arc<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
