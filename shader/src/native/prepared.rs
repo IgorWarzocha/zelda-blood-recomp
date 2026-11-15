@@ -11,10 +11,13 @@ impl Compiler {
         let canonical = artifact_store::specialization(source, specialization)?;
         let normal = artifact_store::key(source, &canonical, optimize);
         let large = optimizer::policy::cache_key(&normal);
-        for key in [large, normal].into_iter().skip(usize::from(!optimize)) {
+        let keys = [large, normal];
+        for key in keys.into_iter().skip(usize::from(!optimize)) {
             if let Some(artifact) = self.cached_artifact(&key)? {
                 return Ok(Some((key, artifact)));
             }
+        }
+        for key in keys.into_iter().skip(usize::from(!optimize)) {
             let Some(artifact) = self.stored_artifact(&key, source, optimize && key == normal)?
             else {
                 continue;
@@ -22,13 +25,21 @@ impl Compiler {
             return Ok(Some((key, artifact)));
         }
         if canonical.as_ref() != specialization {
+            let previous = artifact_store::previous_specialization(source, specialization)?;
+            if previous.as_ref() != specialization && previous.as_ref() != canonical.as_ref() {
+                if let Some(product) =
+                    self.promote_equivalent(source, &previous, &canonical, optimize)?
+                {
+                    return Ok(Some(product));
+                }
+            }
             return self.promote_equivalent(source, specialization, &canonical, optimize);
         }
         Ok(None)
     }
 
-    /// Old exact requests retain useful code. These two removed inputs never
-    /// reach emission, so only copied image metadata changes, not SPIR-V or its
+    /// Old exact requests retain useful code. Removed inputs never affect
+    /// emission, so only copied image/sampler metadata changes, not SPIR-V or its
     /// fingerprint. Publish through the same complete checked artifact store.
     fn promote_equivalent(
         &mut self,
@@ -63,6 +74,7 @@ impl Compiler {
             }
             let mut artifact = Arc::unwrap_or_clone(artifact);
             artifact.interface.images.clone_from(&canonical.images);
+            artifact.interface.samplers.clone_from(&canonical.samplers);
             if let Some(root) = &self.directory {
                 artifact_store::remember(root, &new, &artifact)
                     .map_err(CompileFailure::SourcePersistence)?;

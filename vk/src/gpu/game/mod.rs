@@ -211,6 +211,21 @@ impl GameRenderer {
             .min(limits.max_descriptor_set_samplers)
     }
 
+    /// Extra sampled slots require null descriptors on the actual heap route.
+    /// Descriptor-set fallback retains exact counts across all graphics stages.
+    pub fn native_sampled_capacity_limit(&self, graphics: bool) -> u32 {
+        if self.logical.null_descriptor
+            && self.logical.native_graphics.as_ref().is_some_and(|device| {
+                (!graphics || !device.diagnostic_sets)
+                    && device.heap.properties.max_push_data >= native::NATIVE_HEAP_END
+            })
+        {
+            self.native_sampled_descriptor_limit()
+        } else {
+            0
+        }
+    }
+
     pub fn retain_until_complete<T: Send + 'static>(&mut self, value: T) {
         self.defer_release(move |_| drop(value));
     }

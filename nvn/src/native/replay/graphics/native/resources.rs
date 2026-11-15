@@ -2,6 +2,28 @@
 use super::*;
 
 impl Executor {
+    pub(super) fn native_graphics_samples(
+        &self,
+        runtime: &Runtime,
+        attached: &[crate::record::AttachedTexture],
+    ) -> Result<u32, Error> {
+        let mut samples = None;
+        for attached in attached {
+            let texture = runtime
+                .textures
+                .get(&attached.serial.value())
+                .ok_or(Error::Object(attached.serial.value()))?;
+            let count = texture.desc.samples.max(1);
+            if samples.is_some_and(|old| old != count) {
+                return Err(Error::Unsupported(
+                    "native graphics attachments have different sample counts".into(),
+                ));
+            }
+            samples = Some(count);
+        }
+        Ok(samples.unwrap_or(1))
+    }
+
     pub(super) fn prepare_native_graphics_resources(
         &mut self,
         runtime: &Runtime,

@@ -126,7 +126,7 @@ impl Plans {
         }
         if self.uses.is_power_of_two() {
             eprintln!(
-                "nvn: EXPERIMENT dependency-keyed image/sampler plans uses={} reused={} rebuilt={} cached={} misses=[cold:{},definitions:{},mappings:{},null:{},race:{}] outside_changes_reused={} definition_checks={} mapping_checks={} lru_evicted={} raced_builds={} latest_groups={} latest_images={} latest_samplers={}; exact mutation ranges, live queued handles/counter/null/resource admission retained",
+                "nvn: EXPERIMENT dependency-keyed image/sampler plans uses={} reused={} rebuilt={} cached={} misses=[cold:{},definitions:{},mappings:{},null:{},race:{}] outside_changes_reused={} definition_checks={} mapping_checks={} lru_evicted={} raced_builds={} latest_groups={} latest_images={} latest_descriptor_capacity={} latest_samplers={}; exact mutation ranges, live queued handles/counter/null/resource admission retained",
                 self.uses,
                 self.hits,
                 self.uses - self.hits,
@@ -142,6 +142,11 @@ impl Plans {
                 self.evicted,
                 self.raced_builds,
                 plan.specializations.len(),
+                plan.entries
+                    .iter()
+                    .flatten()
+                    .filter(|entry| entry.handle != u32::MAX)
+                    .count(),
                 plan.entries.iter().map(Vec::len).sum::<usize>(),
                 plan.sampler_entries.len(),
             );
@@ -221,7 +226,12 @@ impl Executor {
         let (mut plan, admissions) =
             self.build_native_image_plan(runtime, analysis, key.words())?;
         let admissions: Arc<[diagnostics::Admission]> = admissions.into();
-        plan.finish(runtime, analysis.program.stage)?;
+        plan.finish(
+            runtime,
+            analysis.program.stage,
+            self.gpu
+                .native_sampled_capacity_limit(analysis.program.stage != n::Stage::Compute),
+        )?;
         let plan = Arc::new(plan);
         // Frontend publications can proceed while the renderer is lent. Never
         // memoize a construction that straddled a definition or mapping change.

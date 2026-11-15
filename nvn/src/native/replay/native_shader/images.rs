@@ -5,6 +5,8 @@ use crate::record::{AttachedTexture, DescriptorPoolRef};
 
 mod backing;
 mod cache;
+mod capacity;
+pub(in crate::native::replay) use capacity::sampled_capacities;
 mod dependencies;
 mod diagnostics;
 mod directories;

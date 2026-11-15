@@ -6,34 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-
-MIB = 1024 * 1024
-
-
-def available_bytes():
-    values = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
-    available = int(values["MemAvailable"].split()[0]) * 1024
-    group = next(line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines()
-                 if line.startswith("0::"))
-    base = Path("/sys/fs/cgroup")
-    current = base / group.lstrip("/")
-    if not current.is_relative_to(base) or ".." in current.parts:
-        raise ValueError("invalid compiler cgroup")
-    while True:
-        for name in ("memory.max", "memory.high"):
-            try:
-                limit = (current / name).read_text().strip()
-            except FileNotFoundError:
-                # The root cgroup has no memory limit, and controllers can be
-                # absent below a non-delegating ancestor. Still walk upward.
-                continue
-            if limit != "max":
-                used = int((current / "memory.current").read_text())
-                available = min(available, max(0, int(limit) - used))
-        if current == base:
-            break
-        current = current.parent
-    return max(0, available - 2048 * MIB)
+from server_cold_budget import MIB, reservation
 
 
 def run():
@@ -45,29 +18,28 @@ def run():
     for attempt in range(2):
         if Path(executable).with_name(token + ".cancelled").exists():
             raise RuntimeError("native server cold job cancelled")
-        credits = min(estimate * (1 if attempt == 0 else 4), available_bytes())
-        if credits < 256 * MIB or (attempt and credits <= previous):
-            raise RuntimeError("native server cold job lacks physical memory headroom")
-        budget = credits - min(credits // 8, 256 * MIB)
+        with reservation(Path(executable).parent, token,
+                         estimate * (1 if attempt == 0 else 4), previous) as credits:
+            budget = credits - min(credits // 8, 256 * MIB)
 
-        def limits():
-            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-            resource.setrlimit(resource.RLIMIT_AS, (budget, budget))
+            def limits():
+                resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+                resource.setrlimit(resource.RLIMIT_AS, (budget, budget))
 
-        env = dict(os.environ, ZELDA_NATIVE_COMPILER_BUDGET=str(budget),
-                   ZELDA_NATIVE_SPIRV_OPTIMIZE=optimize)
-        env.pop("ZELDA_NATIVE_PREP_STREAM", None)
-        print(f"native.server_cold token={token} attempt={attempt} credits={credits} address_limit={budget}",
-              file=sys.stderr, flush=True)
-        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
-            child = subprocess.run([executable, "--native-preparation-job", root,
-                                    "exact-record", token, *target, "-"],
-                                   stdin=subprocess.DEVNULL, stdout=output, stderr=errors,
-                                   env=env, preexec_fn=limits)
-            output.seek(0)
-            reply = output.read(65537)
-            errors.seek(0)
-            detail = errors.read(65536)
+            env = dict(os.environ, ZELDA_NATIVE_COMPILER_BUDGET=str(budget),
+                       ZELDA_NATIVE_SPIRV_OPTIMIZE=optimize)
+            env.pop("ZELDA_NATIVE_PREP_STREAM", None)
+            print(f"native.server_cold token={token} attempt={attempt} credits={credits} address_limit={budget}",
+                  file=sys.stderr, flush=True)
+            with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+                child = subprocess.run([executable, "--native-preparation-job", root,
+                                        "exact-record", token, *target, "-"],
+                                       stdin=subprocess.DEVNULL, stdout=output, stderr=errors,
+                                       env=env, preexec_fn=limits)
+                output.seek(0)
+                reply = output.read(65537)
+                errors.seek(0)
+                detail = errors.read(65536)
         sys.stderr.buffer.write(detail)
         sys.stderr.flush()
         print(f"native.server_cold token={token} attempt={attempt} status={child.returncode}",

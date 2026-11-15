@@ -1,0 +1,32 @@
+{
+  "source": "/tmp/zelda-loading-server-a_s7nfzb/candidate",
+  "revision": "5e6d83e2d517943617a8fa6befb0a92b1eed01f7",
+  "target": "/home/igorw/Work/zelda-rust/build/cloud-loading-20261115-target",
+  "ok": false,
+  "source_tree": "cb5be570d3300dc048852376c9329fb55c094ef6",
+  "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13) (Arch Linux rust 1:1.99.1-1)",
+  "cargo": "cargo 1.99.1 (5f94df478 2026-08-27) (Arch Linux rust 1:1.99.1-1)",
+  "cache_copy_ms": 98.319,
+  "command": [
+    "cargo",
+    "build",
+    "--release",
+    "--locked",
+    "--offline",
+    "-p",
+    "host",
+    "--bin",
+    "host",
+    "--bin",
+    "prepare-shaders",
+    "--jobs",
+    "4"
+  ],
+  "cpu_limit_percent": 75,
+  "cpu_slice": "zelda-loading-20261115.slice",
+  "compile_ms": 71952.609,
+  "exit_code": 0,
+  "error": "build changed the frozen source",
+  "traceback": "Traceback (most recent call last):\n  File \"/tmp/zelda-loading-server-a_s7nfzb/run-frozen-build.py\", line 41, in <module>\n    raise RuntimeError('build changed the frozen source')\nRuntimeError: build changed the frozen source\n",
+  "total_ms": 72062.544
+}

@@ -8,6 +8,7 @@ use vk::graphics::{self as g, api as v};
 mod indirect;
 mod key;
 mod pipeline;
+mod preflight;
 pub(super) mod recipe;
 mod resources;
 mod sources;
@@ -40,21 +41,7 @@ impl Executor {
             let sources = self.native_graphics_sources(runtime, state, mesh.is_some())?;
             self.prepare_native_graphics_resources(runtime, state, &sources)?;
             let targets = self.graphics_targets(runtime, state)?;
-            let mut samples = None;
-            for attached in &targets.written {
-                let texture = runtime
-                    .textures
-                    .get(&attached.serial.value())
-                    .ok_or(Error::Object(attached.serial.value()))?;
-                let count = texture.desc.samples.max(1);
-                if samples.is_some_and(|old| old != count) {
-                    return Err(Error::Unsupported(
-                        "native graphics attachments have different sample counts".into(),
-                    ));
-                }
-                samples = Some(count);
-            }
-            let samples = samples.unwrap_or(1);
+            let samples = self.native_graphics_samples(runtime, &targets.written)?;
             let fragment = if self.gpu.scene_enabled() {
                 sources
                     .iter()
@@ -88,19 +75,43 @@ impl Executor {
                 7
             };
             timing.advance("prepare-stages");
-            let stages = self.prepare_native_graphics_stages(
+            let products = self.native_graphics_products(
                 runtime,
                 state,
                 draw,
                 &sources,
                 &targets.color_formats,
-                &mut transients,
             )?;
+            let (mut plan, layout) = self.preflight_native_graphics_pipeline(
+                runtime,
+                state,
+                draw,
+                &products,
+                &targets.color_formats,
+                targets.depth_format,
+                targets.stencil_format,
+                mesh.is_some(),
+                samples,
+            )?;
+            let stages =
+                self.prepare_native_graphics_stages(runtime, &sources, products, &mut transients)?;
             timing.advance("vertex-index");
-            let recipe = self.native_draw_recipes.get(&stages);
-            let inputs = recipe.inputs.clone()?;
+            let recipe = if plan
+                .recipe
+                .matches(stages.iter().map(|stage| &stage.product))
+            {
+                plan.recipe.clone()
+            } else {
+                self.native_draw_recipes
+                    .get(stages.iter().map(|stage| &stage.product))
+            };
+            let layout = if Arc::ptr_eq(&recipe, &plan.recipe) {
+                layout
+            } else {
+                vertex::Layout::new(state, &recipe.inputs.clone()?)?
+            };
             let vertices =
-                self.graphics_vertices_inputs(runtime, state, &inputs, &mut transients)?;
+                self.graphics_vertices_layout(runtime, state, layout, &mut transients)?;
             let index = self.graphics_index(
                 runtime,
                 state,
@@ -132,7 +143,22 @@ impl Executor {
             } else {
                 draw.primitive
             };
-            let mut invocations = if pipeline::glyph_capture_selected(&stages) {
+            if !Arc::ptr_eq(&recipe, &plan.recipe) {
+                plan = self.native_graphics_plan(
+                    state,
+                    primitive,
+                    recipe.clone(),
+                    &targets.color_formats,
+                    targets.depth_format,
+                    targets.stencil_format,
+                    &vertices.bindings,
+                    &vertices.attributes,
+                    shading,
+                    mesh.is_some(),
+                    samples,
+                )?;
+            }
+            let mut invocations = if pipeline::glyph_capture_selected(recipe.products.iter()) {
                 self.prepare_vertex_invocations(
                     runtime,
                     &stages,
@@ -149,17 +175,20 @@ impl Executor {
                 runtime,
                 state,
                 primitive,
-                &stages,
-                &recipe,
+                &plan,
+                Some(
+                    stages
+                        .iter()
+                        .map(|stage| stage.state_specialization.clone())
+                        .collect(),
+                ),
                 &targets.color_formats,
                 targets.depth_format,
                 targets.stencil_format,
                 &vertices.bindings,
                 &vertices.attributes,
-                &masks,
                 shading,
                 mesh.is_some(),
-                samples,
                 invocations.as_ref().map(|capture| capture.address),
             )?;
             if let Some(capture) = &mut invocations {

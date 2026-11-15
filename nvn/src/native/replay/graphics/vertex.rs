@@ -3,6 +3,9 @@ use super::{Error, Executor, Runtime, state::Snapshot};
 use shader::ScalarType;
 use vk::graphics::{self as g, api as v};
 
+mod layout;
+pub(super) use layout::Layout;
+
 pub(super) fn format(nvn: u32) -> Result<(v::Format, ScalarType), Error> {
     use v::Format as F;
     let format = match nvn {
@@ -114,77 +117,30 @@ impl Executor {
         self.range_with_queued_inputs(runtime, range, transients)
     }
 
-    pub(super) fn graphics_vertices_inputs(
+    pub(super) fn graphics_vertices_layout(
         &mut self,
         runtime: &Runtime,
         state: &Snapshot,
-        inputs: &shader::Locations,
+        layout: Layout,
         transients: &mut Vec<u64>,
     ) -> Result<Vertices, Error> {
         let mut out = Vertices {
-            bindings: Vec::new(),
-            attributes: Vec::new(),
+            bindings: layout.bindings,
+            attributes: layout.attributes,
             buffers: Vec::new(),
         };
-        let mut fixed = None;
-        for location in 0..32 {
-            if inputs.mask & (1 << location) == 0 {
+        for binding in &out.bindings {
+            if binding.binding == 16 {
+                let (buffer, _, _) = self.transient(&[0; 16], transients)?;
+                out.buffers.push(g::VertexBuffer {
+                    binding: 16,
+                    buffer,
+                    offset: 0,
+                    size: 16,
+                });
                 continue;
             }
-            let attribute = state.attributes.get(location).copied().unwrap_or_default();
-            let nvn = attribute & 0xff;
-            if nvn == 0 {
-                let (buffer, _, _) = if let Some(fixed) = fixed {
-                    fixed
-                } else {
-                    let range = self.transient(&[0; 16], transients)?;
-                    fixed = Some(range);
-                    range
-                };
-                let format = match inputs.slots[location].scalar {
-                    ScalarType::Float => v::Format::R32_SFLOAT,
-                    ScalarType::Uint => v::Format::R32_UINT,
-                    ScalarType::Sint => v::Format::R32_SINT,
-                };
-                out.attributes.push(
-                    v::VertexInputAttributeDescription::default()
-                        .location(location as u32)
-                        .binding(16)
-                        .format(format),
-                );
-                if !out.bindings.iter().any(|b| b.binding == 16) {
-                    out.bindings.push(
-                        v::VertexInputBindingDescription::default()
-                            .binding(16)
-                            .stride(0)
-                            .input_rate(v::VertexInputRate::VERTEX),
-                    );
-                    out.buffers.push(g::VertexBuffer {
-                        binding: 16,
-                        buffer,
-                        offset: 0,
-                        size: 16,
-                    });
-                }
-                continue;
-            }
-            let stream = (attribute >> 27) as usize;
-            let config = state.streams.get(stream).ok_or(Error::Argument)?;
-            if config.divisor > 1 {
-                return Err(Error::Unsupported(
-                    "NVN vertex stream divisor greater than one".into(),
-                ));
-            }
-            out.attributes.push(
-                v::VertexInputAttributeDescription::default()
-                    .location(location as u32)
-                    .binding(stream as u32)
-                    .format(format(nvn)?.0)
-                    .offset((attribute >> 8) & 0x7ffff),
-            );
-            if out.bindings.iter().any(|b| b.binding == stream as u32) {
-                continue;
-            }
+            let stream = binding.binding as usize;
             let range = state.vertices[stream];
             let (buffer, offset, size) = self
                 .fixed_buffer_input(
@@ -202,16 +158,6 @@ impl Executor {
                         range.size
                     ))
                 })?;
-            out.bindings.push(
-                v::VertexInputBindingDescription::default()
-                    .binding(stream as u32)
-                    .stride(config.stride)
-                    .input_rate(if config.divisor == 0 {
-                        v::VertexInputRate::VERTEX
-                    } else {
-                        v::VertexInputRate::INSTANCE
-                    }),
-            );
             out.buffers.push(g::VertexBuffer {
                 binding: stream as u32,
                 buffer,

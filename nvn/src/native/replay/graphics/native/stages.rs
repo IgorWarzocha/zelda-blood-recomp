@@ -2,15 +2,14 @@
 use super::*;
 
 impl Executor {
-    pub(super) fn prepare_native_graphics_stages(
+    pub(super) fn native_graphics_products(
         &mut self,
         runtime: &Runtime,
         state: &Snapshot,
         draw: &Draw,
         sources: &[BoundSource],
         color_formats: &[v::Format],
-        transients: &mut Vec<u64>,
-    ) -> Result<Vec<Prepared>, Error> {
+    ) -> Result<Vec<native_shader::StageProduct>, Error> {
         let mut specifications = Vec::with_capacity(sources.len());
         for bound in sources {
             let source = &bound.source;
@@ -89,6 +88,19 @@ impl Executor {
         if let Some(error) = pending {
             return Err(error);
         }
+        Ok(products)
+    }
+
+    pub(super) fn prepare_native_graphics_stages(
+        &mut self,
+        runtime: &Runtime,
+        sources: &[BoundSource],
+        products: Vec<native_shader::StageProduct>,
+        transients: &mut Vec<u64>,
+    ) -> Result<Vec<Prepared>, Error> {
+        if sources.len() != products.len() {
+            return Err(Error::Argument);
+        }
         let mut stages = Vec::with_capacity(sources.len());
         let mut admission = native_shader::Admission::default();
         for (bound, product) in sources.iter().zip(products) {
@@ -96,7 +108,7 @@ impl Executor {
                 runtime,
                 bound.serial,
                 &bound.source,
-                native_shader::ProductInput::Preflight(product),
+                product,
                 None,
                 transients,
                 &mut admission,

@@ -89,9 +89,13 @@ impl Executor {
         let source_root = cache.join("native-source");
         let mut native_compiler = shader::native::Compiler::default();
         native_compiler.set_directory(&source_root);
+        let mut native_compute_recipes = native_shader::recipes::Recipes::open(&source_root)?;
+        native_compute_recipes
+            .prepare_sampled_capacities(gpu.native_sampled_capacity_limit(false))?;
         let mut remote = if native_startup {
             let plan = world_preparation::Plan::inspect(
                 &source_root,
+                native_compute_recipes.pending(),
                 gpu.native_capabilities(),
                 native_fault_source,
                 &mut native_compiler,
@@ -116,9 +120,7 @@ impl Executor {
             gpu,
             native_compiler,
             native_cold_compiler: Default::default(),
-            native_compute_recipes: native_shader::recipes::Recipes::open(
-                &cache.join("native-source"),
-            )?,
+            native_compute_recipes,
             native_fault_source,
             native_pipelines: Default::default(),
             native_products: Default::default(),

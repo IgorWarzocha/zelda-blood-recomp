@@ -15,6 +15,7 @@ pub(in crate::native::replay) enum LiveProduct {
 
 struct Job {
     root: PathBuf,
+    request: [u8; 32],
     ready: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
     thread: JoinHandle<Result<String, String>>,
@@ -58,7 +59,8 @@ impl LiveCompiler {
         let (root, request) = compiler
             .persist_cold_request(source, spec)
             .map_err(|e| e.to_string())?;
-        if let Some(job) = self.jobs.get(&request) {
+        let identity = n::compilation_identity(source, spec).map_err(|e| e.to_string())?;
+        if let Some(job) = self.jobs.get(&identity) {
             if job.root != root {
                 return Err("native cold compiler source directory changed during a job".into());
             }
@@ -67,7 +69,7 @@ impl LiveCompiler {
             }
             let job = self
                 .jobs
-                .remove(&request)
+                .remove(&identity)
                 .ok_or("native cold compiler job vanished")?;
             let reply = job
                 .thread
@@ -76,7 +78,7 @@ impl LiveCompiler {
             let artifact = checked_artifact(compiler, source, spec, &reply, "artifact\t")?;
             eprintln!(
                 "nvn: native CPU cold resumed token={}; exact artifact checked before command retry",
-                hex(&request)
+                hex(&job.request)
             );
             return Ok(LiveProduct::Ready(artifact));
         }
@@ -109,9 +111,10 @@ impl LiveCompiler {
             }
         }).map_err(|e| format!("spawn native cold supervisor: {e}"))?;
         self.jobs.insert(
-            request,
+            identity,
             Job {
                 root,
+                request,
                 ready: ready.clone(),
                 cancel,
                 thread,

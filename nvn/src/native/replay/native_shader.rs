@@ -12,7 +12,7 @@ mod pointer_reads;
 mod product;
 pub(super) use memory::Bounds as ScalarBounds;
 pub(super) use pointer_reads::Reads as PointerReads;
-pub(super) use product::{ProductInput, StageProduct};
+pub(super) use product::StageProduct;
 pub(super) mod metadata;
 pub(super) mod pipeline;
 pub(super) mod recipes;
@@ -109,7 +109,7 @@ impl Executor {
         runtime: &Runtime,
         serial: u64,
         source: &n::Source,
-        input: ProductInput,
+        input: StageProduct,
         dispatch_groups: Option<[u32; 3]>,
         transients: &mut Vec<u64>,
     ) -> Result<Prepared, Error> {
@@ -129,7 +129,7 @@ impl Executor {
         runtime: &Runtime,
         serial: u64,
         source: &n::Source,
-        input: ProductInput,
+        input: StageProduct,
         dispatch_groups: Option<[u32; 3]>,
         transients: &mut Vec<u64>,
         admission: &mut Admission,
@@ -140,14 +140,7 @@ impl Executor {
             product,
             image_plan,
             mut banks,
-        } = match input {
-            ProductInput::Fresh(specialization) => {
-                self.native_shader_product(runtime, source, specialization)?
-            }
-            ProductInput::Preflight(prepared) => {
-                self.refresh_native_shader_product(runtime, source, prepared)?
-            }
-        };
+        } = self.refresh_native_shader_product(runtime, source, input)?;
         let identity = source.identity();
         let info = product.source_plan.analysis.program;
         let capture_scalars = product.specialization.fault_capture;

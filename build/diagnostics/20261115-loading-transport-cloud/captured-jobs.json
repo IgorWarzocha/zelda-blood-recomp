@@ -1,0 +1,92 @@
+{
+  "purpose": "One bounded comparison of old and concurrent remote transport on real captured exact requests",
+  "source_run": "20261115T015605.528337Z-load",
+  "jobs": [
+    {
+      "token": "03e067b3b9f2e61ba291b45ec403c4abbac208be55900ee1ade778437c68faf1",
+      "run": "20261115T015605.528337Z-load",
+      "begin_line": 24697,
+      "code_bytes": 768,
+      "end_line": 24698,
+      "remote_ms": 650,
+      "attempts": [
+        {
+          "source": "ebe44893be0c26f1fb53c6a6075b017ddcc7c8426f7d1a28040c45c3e37de2ec",
+          "key": "59ced644d8837449a655a0c9e7cd9451497b674041a012732e7eabe8be52de27",
+          "stage": "Vertex",
+          "compile_ms": 33,
+          "success": "true"
+        }
+      ],
+      "compile_ms": 33,
+      "outside_compile_ms": 617
+    },
+    {
+      "token": "6475d6498b4bd6f4fadc9f1943e9d3675a4f5c6f7b755c53ee190dc9abfb281f",
+      "run": "20261115T015605.528337Z-load",
+      "begin_line": 24702,
+      "code_bytes": 512,
+      "end_line": 24704,
+      "remote_ms": 625,
+      "attempts": [
+        {
+          "source": "98abd42275f77a1ec0519dd07607c21eb575d69de24cdf27884425680d3c559e",
+          "key": "fbc225e05fa4f198fac2b8e1ae47b0433096b03bc2ae0fb2cc5a0adef2f5c920",
+          "stage": "Fragment",
+          "compile_ms": 11,
+          "success": "true"
+        }
+      ],
+      "compile_ms": 11,
+      "outside_compile_ms": 614
+    },
+    {
+      "token": "09d45df0af8403be400a571128e58f69d257f33fdefe3038610a8bfc62682bf5",
+      "run": "20261115T015605.528337Z-load",
+      "begin_line": 26823,
+      "code_bytes": 512,
+      "end_line": 26825,
+      "remote_ms": 600,
+      "attempts": [
+        {
+          "source": "601df7488cab96084a19564fa49abdadc18a95f102a9119a3e6bff29752fa45f",
+          "key": "24890ddede43814550db97e0a7550dc6dfc897f31e29f0cac0b5172ea7df69ef",
+          "stage": "Compute",
+          "compile_ms": 12,
+          "success": "true"
+        }
+      ],
+      "compile_ms": 12,
+      "outside_compile_ms": 588
+    },
+    {
+      "token": "13c37c81570fa4bcf0f4e56bf0ac6646da4368c5a2826ae9a4e61bb017bf603d",
+      "run": "20261115T015605.528337Z-load",
+      "begin_line": 24366,
+      "code_bytes": 6912,
+      "end_line": 24368,
+      "remote_ms": 875,
+      "attempts": [
+        {
+          "source": "4a3644a3295326a3c3ee844be8751763de0db178cf77652d086d0225fbec4941",
+          "key": "907921840a24d9fa0fbdbb97dbe84129e8a70e68ff03e402a77e5afab369c594",
+          "stage": "Fragment",
+          "compile_ms": 263,
+          "success": "true"
+        }
+      ],
+      "compile_ms": 263,
+      "outside_compile_ms": 612
+    }
+  ],
+  "recorded_remote_ms": 2750,
+  "recorded_compile_ms": 319,
+  "recorded_outside_compile_ms": 2431,
+  "notes": [
+    "These recorded durations are cumulative per-request times, not a measured new batch result.",
+    "Use copied retained source/request records and isolated per-comparison artifact outputs. Do not remove durable user caches.",
+    "Use the same frozen prepare-shaders binary for transport comparison, keeping compiler/key changes separate.",
+    "All selected recorded jobs requested 2147483648 bytes credits; actual shared host admission still governs concurrency.",
+    "No benchmark was run by evidence investigator."
+  ]
+}

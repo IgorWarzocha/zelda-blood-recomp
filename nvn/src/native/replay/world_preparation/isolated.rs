@@ -79,7 +79,6 @@ pub(super) fn original(
 
 pub(super) fn recipe(
     root: &Path,
-    index: usize,
     recipe: &native_shader::recipes::Recipe,
     target: CpuPreparationTarget,
     fault: Option<[u8; 32]>,
@@ -93,17 +92,11 @@ pub(super) fn recipe(
     {
         return Ok(variants::product(&source, &spec, artifact));
     }
-    let weight = source.code().len();
+    let weight = n::cold_source_bytes(&source);
     drop(source);
-    let reply = process::run(
-        root,
-        "recipe",
-        &index.to_string(),
-        target,
-        fault,
-        weight,
-        cancel,
-    )?;
+    let file = recipe.file().map_err(|e| format!("{e:?}"))?;
+    let token = file.to_str().ok_or("native recipe path encoding")?;
+    let reply = process::run(root, "recipe", token, target, fault, weight, cancel)?;
     let (source, spec) = variants::inputs(root, recipe, target, fault)?;
     product(compiler, &source, &spec, &reply)
 }
@@ -139,39 +132,67 @@ fn checked_artifact(
     Ok(artifact)
 }
 
+pub(super) enum GraphicsOutcome {
+    Warm,
+    Rebuilt,
+    Shared,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn graphics(
     root: &Path,
     request: &n::GraphicsRequest,
+    source: n::Source,
+    spec: n::Specialization,
     target: CpuPreparationTarget,
-    subgroup_size: u32,
     compiler: &mut n::Compiler,
     cancel: &AtomicBool,
-) -> Result<bool, String> {
-    let source = request.load_source(root)?;
+    claimed: &std::sync::Mutex<HashSet<[u8; 32]>>,
+) -> Result<GraphicsOutcome, String> {
     if source.info().map_err(|e| e.to_string())?.stage == n::Stage::Compute {
         return Err("compute source in native graphics request".into());
     }
-    let spec = request.for_device(
-        subgroup_size,
-        target.dynamic_texture_offsets,
-        target.cooperative_matrix,
-        target.preserved_float16,
-        target.denorm_flush_32,
-    );
     if compiler
         .load_prepared(&source, &spec)
         .map_err(|e| e.to_string())?
         .is_some()
     {
-        return Ok(false);
+        return Ok(GraphicsOutcome::Warm);
     }
-    let weight = source.code().len();
+    let identity = n::compilation_identity(&source, &spec).map_err(|e| e.to_string())?;
+    if !claimed
+        .lock()
+        .map_err(|_| "graphics compile claims poisoned")?
+        .insert(identity)
+    {
+        // The session joins every owner before publishing completion. A failed
+        // owner cancels the session, including its equivalent retained requests.
+        return Ok(GraphicsOutcome::Shared);
+    }
+    let weight = n::cold_source_bytes(&source);
+    let (request_root, token) = compiler
+        .persist_cold_request(&source, &spec)
+        .map_err(|e| e.to_string())?;
     drop(source);
-    let token = format!("{}:{subgroup_size}", hex(&request.identity));
-    let reply = process::run(root, "graphics", &token, target, None, weight, cancel)?;
+    let exact_target = CpuPreparationTarget {
+        compute_subgroup_size: spec.subgroup_size,
+        ..target
+    };
+    let reply = if let Some(directory) = remote_directory() {
+        remote::run(
+            &directory,
+            &request_root,
+            &token,
+            exact_target,
+            weight,
+            cancel,
+        )?
+    } else {
+        process::run_live(&request_root, &hex(&token), exact_target, weight, cancel)?
+    };
     let source = request.load_source(root)?;
     checked_artifact(compiler, &source, &spec, &reply, "artifact\t")?;
-    Ok(true)
+    Ok(GraphicsOutcome::Rebuilt)
 }
 
 fn hex(bytes: &[u8]) -> String {

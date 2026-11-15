@@ -17,7 +17,8 @@ def capped_command(script, cpu_limit, slice_name):
 
 def mirror(session, arguments):
     path = capped_command("rsync", session.cpu_limit, session.remote_slice)
-    session.run(["rsync", "--rsync-path=" + path, "--protect-args", *arguments])
+    session.run(["rsync", "-e", remote_command(["ssh", *session.ssh_options]),
+                 "--rsync-path=" + path, "--protect-args", *arguments])
 
 
 def prepare(session, request, *, live_only=False):
@@ -37,6 +38,8 @@ def prepare(session, request, *, live_only=False):
     mirror(session, [str(helper), session.server + ":" + session.remote + "/helper.py"])
     mirror(session, [str(helper.with_name("server_cold_remote.py")),
                      session.server + ":" + session.remote + "/cold.py"])
+    mirror(session, [str(helper.with_name("server_cold_budget.py")),
+                     session.server + ":" + session.remote + "/server_cold_budget.py"])
     session._acquire_lease()
     ensure(session, identity, revision, source, base)
     if live_only:
