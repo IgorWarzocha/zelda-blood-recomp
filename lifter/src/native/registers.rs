@@ -14,6 +14,10 @@ pub(super) struct Registers {
 }
 
 impl Registers {
+    pub fn field_count(&self) -> usize {
+        self.vars.len()
+    }
+
     pub fn new(b: &mut FunctionBuilder<'_>, cpu: Value, insns: &BTreeMap<u64, Insn>) -> Self {
         let vars = used_fields(insns)
             .into_iter()

@@ -13,6 +13,7 @@ pub(super) struct Emitter<'a, 'b> {
     pub b: &'a mut FunctionBuilder<'b>,
     pub cpu: Value,
     pub context: Value,
+    pub suspended: Option<ir::StackSlot>,
     pub(super) registers: Registers,
 }
 
@@ -38,6 +39,7 @@ pub(super) fn function(
         b,
         cpu,
         context,
+        suspended: None,
         registers,
     };
     let mut edges = blocks.clone();

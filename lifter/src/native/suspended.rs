@@ -15,12 +15,15 @@ const PAIRS: i32 = 24;
 
 impl Emitter<'_, '_> {
     pub(super) fn suspend(&mut self, held: &Dirty) -> Value {
-        let size = PAIRS as u32 + held.len() as u32 * 16;
-        let slot = self.b.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            size,
-            3,
-        ));
+        // Only one callee is active at a time in this native frame. Reuse
+        // its slot across call sites instead of multiplying the stack frame.
+        let slot = *self.suspended.get_or_insert_with(|| {
+            self.b.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                PAIRS as u32 + self.registers.field_count() as u32 * 16,
+                3,
+            ))
+        });
         let frame = self.b.ins().stack_addr(types::I64, slot, 0);
         self.b
             .ins()
@@ -88,7 +91,7 @@ impl Emitter<'_, '_> {
             .b
             .ins()
             .load(types::I64, MemFlagsData::trusted(), frame, COUNT);
-        let start = self.b.ins().iadd_imm(frame, PAIRS as i64);
+        let start = self.b.ins().iadd_imm_s(frame, PAIRS as i64);
         self.b.ins().jump(pairs, &[start.into(), count.into()]);
         self.b.switch_to_block(pairs);
         let pair = self.b.block_params(pairs)[0];
@@ -107,8 +110,8 @@ impl Emitter<'_, '_> {
         self.b
             .ins()
             .store(MemFlagsData::trusted(), value, address, 0);
-        let pair = self.b.ins().iadd_imm(pair, 16);
-        let remaining = self.b.ins().iadd_imm(remaining, -1);
+        let pair = self.b.ins().iadd_imm_s(pair, 16);
+        let remaining = self.b.ins().iadd_imm_s(remaining, -1);
         self.b.ins().jump(pairs, &[pair.into(), remaining.into()]);
         self.b.switch_to_block(next);
         let parent = self
