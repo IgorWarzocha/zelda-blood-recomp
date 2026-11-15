@@ -1,5 +1,7 @@
 //! A native view transfer retains the producer's original conflict witness.
 use super::*;
+mod projection;
+use projection::Projection;
 
 impl Shadow {
     pub(in crate::native::replay) fn inherit_image_producer(
@@ -98,10 +100,11 @@ impl Shadow {
     pub(in crate::native::replay) fn transfer_baseline(
         &self,
         offset: u64,
-        mut canonical: Arc<Vec<u8>>,
+        canonical: Arc<Vec<u8>>,
     ) -> Result<(Arc<Vec<u8>>, Arc<Vec<u8>>), Error> {
         let range = self.range(offset, canonical.len() as u64)?;
-        let mut gpu = None;
+        let mut expected = Projection::default();
+        let mut gpu = Projection::default();
         let state = self.state.lock().map_err(|_| Error::Argument)?;
         if state.faulted {
             return Err(Error::Renderer(vk::Error::Device));
@@ -147,15 +150,8 @@ impl Shadow {
                 }
                 let destination = lo - range.start..hi - range.start;
                 let witness = &baseline.canonical[lo - page..hi - page];
-                if canonical[destination.clone()] != *witness {
-                    Arc::make_mut(&mut canonical)[destination].copy_from_slice(witness);
-                }
-                project_gpu(
-                    &canonical,
-                    &mut gpu,
-                    lo - range.start..hi - range.start,
-                    &baseline.gpu[lo - page..hi - page],
-                );
+                expected.insert(destination.clone(), witness);
+                gpu.insert(destination, &baseline.gpu[lo - page..hi - page]);
                 lo = hi;
             }
         }
@@ -169,9 +165,7 @@ impl Shadow {
                 let lo = range.start.max(seed.range.start);
                 let hi = range.end.min(seed.range.end);
                 let start = seed.offset + lo - seed.range.start;
-                project_gpu(
-                    &canonical,
-                    &mut gpu,
+                gpu.insert(
                     lo - range.start..hi - range.start,
                     &seed.bytes[start..start + hi - lo],
                 );
@@ -188,30 +182,16 @@ impl Shadow {
                     let start = seed.offset + lo - seed.range.start;
                     let destination = lo - range.start..hi - range.start;
                     let witness = &seed.bytes[start..start + hi - lo];
-                    if canonical[destination.clone()] != *witness {
-                        Arc::make_mut(&mut canonical)[destination].copy_from_slice(witness);
-                    }
-                    project_gpu(
-                        &canonical,
-                        &mut gpu,
-                        lo - range.start..hi - range.start,
-                        &source.gpu_baseline[start..start + hi - lo],
-                    );
+                    expected.insert(destination.clone(), witness);
+                    gpu.insert(destination, &source.gpu_baseline[start..start + hi - lo]);
                 }
             }
         }
-        let gpu = match gpu {
-            Some(gpu) if gpu.as_slice() != canonical.as_slice() => Arc::new(gpu),
-            _ => canonical.clone(),
-        };
+        // Resolve E before deriving G: later image seeds replace page
+        // witnesses, and queued copies change G only. No intermediate image
+        // clone or whole-image equality pass is needed to resolve that order.
+        let canonical = expected.materialize(canonical);
+        let gpu = gpu.materialize(canonical.clone());
         Ok((canonical, gpu))
-    }
-}
-
-/// Equal E/G is the ordinary physical-source case. Allocate a second image
-/// only when a real input copy makes the GPU comparison diverge from E.
-fn project_gpu(canonical: &[u8], gpu: &mut Option<Vec<u8>>, range: Range<usize>, bytes: &[u8]) {
-    if gpu.is_some() || canonical[range.clone()] != *bytes {
-        gpu.get_or_insert_with(|| canonical.to_vec())[range].copy_from_slice(bytes);
     }
 }
