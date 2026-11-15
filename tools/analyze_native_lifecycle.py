@@ -139,16 +139,16 @@ def main():
                 "left_only_pso_keys": len(a["pso"] - b["pso"]),
                 "right_only_pso_keys": len(b["pso"] - a["pso"]),
                 "earlier_pso_ids_retained_at_later_snapshot": len(a["ids"] & later_catalog),
-                "shared_source_digests": sorted(digest(source) for source in common),
-                "left_only_source_digests": sorted(digest(source) for source in a["sources"] - b["sources"]),
-                "right_only_source_digests": sorted(digest(source) for source in b["sources"] - a["sources"]),
-                "shared_pso_key_digests": sorted(a["pso"] & b["pso"])}
+                "sample_shared_source_digests": sorted(digest(source) for source in common)[:8],
+                "sample_left_only_source_digests": sorted(digest(source) for source in a["sources"] - b["sources"])[:8],
+                "sample_right_only_source_digests": sorted(digest(source) for source in b["sources"] - a["sources"])[:8],
+                "sample_shared_pso_key_digests": sorted(a["pso"] & b["pso"])[:8]}
     if len(names) > 1:
         common_sources = set.intersection(*(phases[name]["sources"] for name in names))
         common_pso = set.intersection(*(phases[name]["pso"] for name in names))
         output["all_phases"] = {"sources": len(common_sources), "exact_pso_keys": len(common_pso),
-            "source_digests": sorted(digest(source) for source in common_sources),
-            "pso_key_digests": sorted(common_pso)}
+            "sample_source_digests": sorted(digest(source) for source in common_sources)[:8],
+            "sample_pso_key_digests": sorted(common_pso)[:8]}
     args.output.write_text(json.dumps(output, indent=2) + "\n")
 
 
