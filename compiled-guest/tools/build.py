@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Build generated guest code plus the continuation island; never link a C runtime."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 from native_regions import build_native
 from execution_objects import reuse
+from distributed_clang import compile_jobs, enter_budget
 
 GENERATED_MARKER = 'TOTK_RECOMP_' + 'GENERATED_FROM_GAME_CODE'
 
@@ -84,8 +85,16 @@ def main():
                         help='native compilation budget per module (default: 4096)')
     parser.add_argument('--native-retain-entries', type=Path,
                         help='prior native-*.entries inventory to retain within the native budget')
-    parser.add_argument('--jobs', type=int, default=1,
-                        help='maximum concurrent generated C compilations (default: 1)')
+    parser.add_argument('--jobs', type=int,
+                        help='desktop Clang workers (default and ceiling: 75%% of available CPUs)')
+    parser.add_argument('--compile-server', default='server',
+                        help='SSH alias for matching Clang workers (default: server)')
+    parser.add_argument('--server-jobs', type=int,
+                        help='server Clang workers (default and ceiling: 75%% of its available CPUs)')
+    parser.add_argument('--server-clang', default='clang',
+                        help='server Clang executable; its compiler bytes/version/target must match')
+    parser.add_argument('--desktop-only', action='store_true',
+                        help='explicit single-machine compilation; no silent server fallback')
     parser.add_argument('--tick-hz', type=int, required=True,
                         help='guest counter frequency, pinned into the library metadata')
     args = parser.parse_args()
@@ -93,12 +102,17 @@ def main():
         parser.error('execution reuse cannot be combined with --objects or --native-compiler')
     if args.native_retain_entries and not args.native_compiler:
         parser.error('native entry retention requires --native-compiler')
-    if args.jobs < 1:
+    if args.jobs is not None and args.jobs < 1:
         parser.error('--jobs must be positive')
+    if args.server_jobs is not None and args.server_jobs < 1:
+        parser.error('--server-jobs must be positive')
     if args.native_functions < 1:
         parser.error('--native-functions must be positive')
     if not 1 <= args.tick_hz <= 0xffffffff:
         raise ValueError('guest counter frequency must fit a nonzero uint32')
+    status = enter_budget()
+    if status is not None:
+        return status
     root = Path(__file__).resolve().parents[1]
     generated = args.generated.resolve()
     layout = json.loads((generated / 'layout.json').read_text())
@@ -149,10 +163,9 @@ def main():
                 routing = ['-include', native.header, '-ffunction-sections'] if native and generated / name / source in native.definitions else []
                 compilations.append([args.clang, *flags, *routing, '-c', generated / name / source, '-o', obj])
             objects.append(obj)
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for index, _ in enumerate(pool.map(run, compilations), 1):
-            if index % 50 == 0 or index == len(compilations):
-                print(f'compiled {index}/{len(compilations)} generated sources', flush=True)
+    compile_jobs(compilations, args.jobs or max(1, len(os.sched_getaffinity(0)) * 3 // 4),
+                 None if args.desktop_only else args.compile_server,
+                 args.server_jobs, args.server_clang, work)
     generated_glue = work / 'tables.c'
     generated_glue.write_text(table_source)
     for source in [root / 'native/island.c', root / 'native/execution.c', root / 'native/services.c',
@@ -185,4 +198,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())
