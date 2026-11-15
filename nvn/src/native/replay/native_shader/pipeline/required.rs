@@ -67,7 +67,16 @@ impl vk::NativeComputeJob for Job {
         Some(self.signal.clone())
     }
     fn driver_memory_pressure(&self, required_bytes: u64) {
-        self.pressure.store(required_bytes, Ordering::Release);
+        if self.pressure.swap(required_bytes, Ordering::AcqRel) == 0 {
+            crate::native::replay::live_compilation::driver_credit_wait();
+        }
+    }
+    fn driver_started(&self) {
+        self.pressure.store(0, Ordering::Release);
+        crate::native::replay::live_compilation::driver_started();
+    }
+    fn driver_returned(&self, success: bool) {
+        crate::native::replay::live_compilation::driver_returned(success);
     }
 }
 
@@ -86,6 +95,13 @@ pub(super) struct Required {
 }
 
 impl Pipelines {
+    pub(super) fn required_credit_wait_signal(&self) -> Option<Arc<AtomicBool>> {
+        self.required.pending.iter().find_map(|job| {
+            (job.pressure.load(Ordering::Acquire) != 0 && !job.signal.load(Ordering::Acquire))
+                .then(|| job.signal.clone())
+        })
+    }
+
     pub(in crate::native::replay) fn required_memory_pressure(&self, generation: u64) -> bool {
         self.anticipated_memory_pressure(generation)
             || self.required.pending.iter().any(|job| {
@@ -155,6 +171,7 @@ impl Pipelines {
         gpu: &mut vk::GameRenderer,
         key: &Key,
     ) -> Result<vk::NativePreparationPermit<Job>, Error> {
+        crate::native::replay::live_compilation::workers().map_err(Error::Unsupported)?;
         self.require_anticipated(key)?;
         if let Some(job) = self.required.pending.iter().find(|job| &job.key == key) {
             return Err(Error::NativeCompilationPending(job.signal.clone()));

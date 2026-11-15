@@ -39,7 +39,17 @@ impl Pipelines {
         {
             return Ok(None);
         }
-        if self.anticipated.pending.len() >= 3 {
+        let workers =
+            crate::native::replay::live_compilation::workers().map_err(Error::Unsupported)?;
+        if workers == 1 {
+            return Ok(None);
+        }
+        // Keep new predictions from taking released credits while the required
+        // lane is waiting. Already admitted calls retain their real ownership.
+        if let Some(signal) = self.required_credit_wait_signal() {
+            return Err(Error::NativeCompilationPending(signal));
+        }
+        if self.anticipated.pending.len() >= workers - 1 {
             // Retain this future command for a real slot release instead of
             // dropping a known recipe. Any returned prediction can free a slot;
             // lookahead also observes the other completion signals below.
@@ -113,8 +123,9 @@ impl Pipelines {
             serviced: None,
         });
         eprintln!(
-            "nvn: native lookahead driver QUEUED id={id} pending={}; immutable recipe only, future command not issued",
-            self.anticipated.pending.len()
+            "nvn: native lookahead driver QUEUED id={id} pending={} configured_workers={}; one required lane reserved, immutable recipe only, future command not issued",
+            self.anticipated.pending.len(),
+            crate::native::replay::live_compilation::workers().map_err(Error::Unsupported)?
         );
         Ok(())
     }

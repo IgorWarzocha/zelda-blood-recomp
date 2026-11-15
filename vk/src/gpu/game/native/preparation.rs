@@ -41,6 +41,10 @@ pub trait NativeComputeJob: Send + 'static {
     /// Request renderer-owned reclamation without publishing a result or
     /// entering the driver. Repeated requests may be coalesced by the owner.
     fn driver_memory_pressure(&self, _required_bytes: u64) {}
+    /// Optional live-job telemetry. These bracket admitted host creation, not
+    /// executable installation or GPU completion; unwind still reports return.
+    fn driver_started(&self) {}
+    fn driver_returned(&self, _success: bool) {}
 }
 
 enum Compiled {

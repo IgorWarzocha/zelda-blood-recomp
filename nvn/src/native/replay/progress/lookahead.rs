@@ -8,6 +8,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+const COMMANDS: usize = 4096;
+const WAITING: usize = 64;
+const OPERATIONS: usize = 32;
+
 struct Waiting {
     cursor: usize,
     command: Body,
@@ -28,8 +32,8 @@ impl Window {
             .iter()
             .any(|entry| entry.cursor > current && entry.signal.load(Ordering::Acquire))
             || (!self.stopped
-                && self.cursor < commands.min(current.saturating_add(1025))
-                && self.waiting.len() < 16)
+                && self.cursor < commands.min(current.saturating_add(COMMANDS + 1))
+                && self.waiting.len() < WAITING)
     }
 }
 
@@ -56,7 +60,7 @@ impl Executor {
         let mut original = QueueState::bindings(self);
         original.swap(self);
         let started = std::time::Instant::now();
-        let end = commands.len().min(current.saturating_add(1025));
+        let end = commands.len().min(current.saturating_add(COMMANDS + 1));
         let mut operations = 0;
         let driver_progress = self.native_pipelines.anticipated_progress_ready();
         self.native_pipelines
@@ -84,15 +88,16 @@ impl Executor {
             } else {
                 window.waiting.remove(at);
             }
-            if operations >= 16 || started.elapsed() >= std::time::Duration::from_millis(8) {
+            if operations >= OPERATIONS || started.elapsed() >= std::time::Duration::from_millis(8)
+            {
                 break;
             }
         }
         window.bindings.swap(self);
         while !window.stopped
             && window.cursor < end
-            && operations < 16
-            && window.waiting.len() < 16
+            && operations < OPERATIONS
+            && window.waiting.len() < WAITING
             && started.elapsed() < std::time::Duration::from_millis(8)
         {
             if let Some((registers, count, _)) =

@@ -28,6 +28,36 @@ pub(super) fn run<J: NativeComputeJob>(
         Some(admit(job, cancel)?)
     };
     progress.admitted();
+    job.driver_started();
+    let mut activity = Activity {
+        job,
+        success: false,
+    };
+    let result = create(logical, job, graphics_compile);
+    activity.success = result.is_ok();
+    result
+}
+
+struct Activity<'a, J: NativeComputeJob> {
+    job: &'a J,
+    success: bool,
+}
+
+impl<J: NativeComputeJob> Drop for Activity<'_, J> {
+    fn drop(&mut self) {
+        self.job.driver_returned(self.success);
+    }
+}
+
+fn create<J: NativeComputeJob>(
+    logical: &crate::gpu::logical::Logical,
+    job: &J,
+    graphics_compile: &impl Fn(
+        &graphics::GraphicsPipelinePreparation,
+        NativePipelineOptions,
+    ) -> Result<graphics::PreparedNative, Error>,
+) -> Result<Compiled, Error> {
+    let options = job.options();
     if let Some(recipe) = job.graphics() {
         return graphics_compile(recipe, options).map(Compiled::Graphics);
     }

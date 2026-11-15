@@ -16,6 +16,7 @@ mod graphics;
 mod image_consumer;
 mod images;
 mod indirect;
+mod live_compilation;
 pub(in crate::native) mod native_shader;
 mod operation_textures;
 pub(super) mod phase_profile;

@@ -64,8 +64,24 @@ impl LiveCompiler {
         {
             return Ok(LiveProduct::Ready(artifact));
         }
-        if anticipated && self.jobs.len() >= 8 && !self.jobs.contains_key(&identity) {
-            return Err("native lookahead CPU admission full".into());
+        let workers = crate::native::replay::live_compilation::workers()?;
+        let active = self
+            .jobs
+            .values()
+            .filter(|job| !job.ready.load(Ordering::Acquire))
+            .count();
+        let limit = workers - usize::from(anticipated);
+        if !self.jobs.contains_key(&identity) && active >= limit {
+            if let Some(job) = self
+                .jobs
+                .values()
+                .find(|job| !job.ready.load(Ordering::Acquire))
+            {
+                // A slot release retries this exact future request; it is not
+                // the request's product or permission to execute its consumer.
+                return Ok(LiveProduct::Pending(job.ready.clone()));
+            }
+            return Err("live CPU prediction allocation disabled".into());
         }
         let (root, request) = compiler
             .persist_cold_request(source, spec)
@@ -133,8 +149,9 @@ impl LiveCompiler {
             },
         );
         eprintln!(
-            "nvn: native CPU cold pending token={} code_bytes={code_bytes} anticipated={anticipated}; compiler owns no renderer or guest bytes, consuming command not issued",
-            hex(&request)
+            "nvn: native CPU cold pending token={} code_bytes={code_bytes} anticipated={anticipated} active_supervisors={} configured_workers={workers}; compiler owns no renderer or guest bytes, consuming command not issued",
+            hex(&request),
+            active + 1
         );
         Ok(LiveProduct::Pending(ready))
     }
