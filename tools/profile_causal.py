@@ -55,6 +55,10 @@ def main():
                         help="collect deep CPU/futex stacks and system scheduler wake/switch events in the same bounded window")
     parser.add_argument("--whole-run", action="store_true",
                         help="profile CPU and process scheduler continuously until the game exits")
+    parser.add_argument("--record-window", action="store_true",
+                        help="record the game window during a whole-run capture")
+    parser.add_argument("--record-seconds", type=float, default=61,
+                        help="stop window recording this many seconds after first present (default: 61)")
     parser.add_argument("--after-present", type=float, default=10,
                         help="seconds after first guest present before capture (default: 10)")
     parser.add_argument("--launch", nargs=argparse.REMAINDER,
@@ -64,6 +68,8 @@ def main():
         parser.error("--after-present must be nonnegative")
     if args.whole_run and args.wait_evidence:
         parser.error("--whole-run and --wait-evidence are separate captures")
+    if args.record_window and (not args.whole_run or args.record_seconds <= 0):
+        parser.error("--record-window requires --whole-run and positive --record-seconds")
     runner = None
     if args.launch:
         if args.run or args.pid:
@@ -122,6 +128,7 @@ def main():
     recordings = [Recording(output, name, arguments, evidence["recordings"][name], save)
                   for name, arguments in configurations]
     pressure = Pressure(args.pid, output / "cpu-pressure.jsonl") if args.wait_evidence or args.whole_run else None
+    video = None
     try:
         for recording in recordings:
             recording.start()
@@ -129,6 +136,10 @@ def main():
             pressure.start()
             for recording in reversed(recordings):
                 recording.control("enable")
+            if args.record_window:
+                from window_recording import GameRecording
+                video = GameRecording(run, args.pid)
+                video.start()
         deadline, ready_at = time.monotonic() + 60, None
         while ready_at is None or time.monotonic() < ready_at:
             if any(r.process.poll() is not None for r in recordings) or not proc_root.exists() or (run / "result.json").exists():
@@ -152,6 +163,10 @@ def main():
         save()
         if args.whole_run:
             while proc_root.exists() and not (run / "result.json").exists():
+                if video and time.monotonic() >= ready_at - args.after_present + args.record_seconds:
+                    evidence["window_recording"] = video.stop()
+                    video = None
+                    save()
                 if any(r.process.poll() is not None for r in recordings):
                     evidence["profiler_ended_before_result"] = True
                     break
@@ -166,6 +181,8 @@ def main():
         evidence.update(status="failed", error=str(error))
         raise
     finally:
+        if video:
+            evidence["window_recording"] = video.stop()
         if pressure:
             pressure.close()
         for recording in recordings:
