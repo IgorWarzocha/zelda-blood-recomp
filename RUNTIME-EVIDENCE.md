@@ -23,21 +23,31 @@ A private full-resolution companion runs composite, tile processing and neural
 processing before the original UI. Depth-attachment qualification and neural
 coordinate-bias errors found in the game have been corrected.
 
-The latest `015605` run rendered the title correctly at about 44 FPS, then
+The latest `022644` run rendered the title correctly at about 44 FPS, then
 remained black during forest loading. The visual watchdog interrupted it after
 240 seconds without a usable scene image. Required cold shader jobs were still
 completing. This was an intentional interruption, not a crash or evidence that
 shader work alone explains the black output. Reconstruction records do not
 establish correct pixels, playable forest gameplay or working FSR visual quality.
 
-An earlier attempt aborted on an executed nested resource read. Restoring the
-retained pointer-table and leaf generations passed that boundary in subsequent
-runs. Proven constant leaf windows now narrow captures before copying, and
-large immutable captures reuse existing GPU chunks. The latest combined release
-build passed in 40.42 seconds. The game still reported about 105.8 GB of source
-uploads during loading, so chunk reuse has not eliminated the remaining transfer
-overhead. Neither these changes nor the title observations establish a controlled
-FPS gain.
+The `021448` attempt aborted on a recurring nested resource read. Queue capture
+now retains validated completed GPU payloads as well as pending writers, under
+one lock so retirement cannot leave a gap. The combined release build passed in
+40.77 seconds. The subsequent `022644` run exercised that checkpoint path without
+a logged recurrence before its visual timeout. This does not establish reliable
+fault resolution or gameplay correctness.
+
+Proven constant leaf windows narrow captures before copying. Large immutable
+captures and texture source feeds now reuse existing GPU chunks. In the saved
+loading logs, sealed upload records with at least 16 staging pages fell from
+1,891 records totalling 86.7 GiB in `015605` to seven totalling 0.415 GiB in
+`022644`. These runs cover different work and durations. The counts establish
+less large CPU staging, not a controlled FPS gain. Logical texture-feed counters
+still include GPU chunk feeds and must not be described as CPU upload bytes.
+
+Raw logs, screenshots, producer logs and frame dependency traces for these runs
+are tracked under `build/diagnostics/`. The generated directory's ignore rule
+does not exclude those explicitly committed evidence files.
 
 The `223446` eight-frame intro trace contains 23.74 to 45.59 ms present intervals
 and 11 to 15 ms CPU replay envelopes. Queue gaps include periods before a replay
