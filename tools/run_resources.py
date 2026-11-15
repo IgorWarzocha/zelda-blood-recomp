@@ -7,10 +7,11 @@ import sys
 import uuid
 
 import run_memory
+import cpu_envelope
 
 
 SLICE_ENV = "_ZELDA_RUN_CPU_SLICE"
-SLICE_NAME = re.compile(r"zeldarun[0-9a-f]{32}\.slice\Z")
+SLICE_NAME = re.compile(r"zelda_cpu-run[0-9a-f]{32}\.slice\Z")
 
 
 def current_slice():
@@ -49,13 +50,14 @@ def settings(percent):
                 scope="aggregate build, preparation, transport and game")
 
 
-def enter(percent):
+def enter(percent, entrypoint=None):
     """Re-exec once inside an owned slice; return its status only in the caller."""
     if not 1 <= percent <= 75:
         raise ValueError("CPU limit must be between 1 and 75 percent")
     if SLICE_ENV not in os.environ:
-        return run_scoped(percent)
+        return run_scoped(percent, entrypoint)
     budget = settings(percent)
+    cpu_envelope.configure_parent()
     name = budget["slice"]
     # The outer scope has already caused systemd to create this private slice.
     # Set its quota before any source hashing, build or server setup starts.
@@ -85,15 +87,15 @@ def enter(percent):
     return None
 
 
-def run_scoped(percent):
-    name = "zeldarun" + uuid.uuid4().hex + ".slice"
+def run_scoped(percent, entrypoint=None):
+    name = cpu_envelope.child_slice("run", uuid.uuid4().hex)
     evidence = run_memory.Evidence(name)
     env = dict(os.environ, **{SLICE_ENV: name})
     env.pop(run_memory.HANDOFF_ENV, None)
     env.update(evidence.environment())
     command = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
                "--slice=" + name, "--unit=" + name.removesuffix(".slice") + "launcher",
-               "--", sys.executable, str(Path(__file__).with_name("run-game.py").resolve()), *sys.argv[1:]]
+               "--", sys.executable, str(Path(entrypoint or Path(__file__).with_name("run-game.py")).resolve()), *sys.argv[1:]]
     status = 1
     process = None
     try:
