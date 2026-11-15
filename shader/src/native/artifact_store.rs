@@ -5,9 +5,85 @@ use std::{borrow::Cow, fs, io::Read, path::Path};
 const MAGIC: &[u8; 8] = b"TKNSPV01";
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Remove only facts the emitter never reads for this source. Physical view
-/// formats remain live runtime facts; sampled SPIR-V images have Unknown format.
+/// Collapse only facts with identical emitted code and interface for this source.
+/// Physical views and sampler objects remain live runtime facts.
 pub(super) fn specialization<'a>(
+    source: &Source,
+    requested: &'a Specialization,
+) -> Result<Cow<'a, Specialization>, Error> {
+    let mut canonical = previous_specialization(source, requested)?;
+    let hardware_sampler = |sampler: &SamplerBinding| {
+        sampler.address_modes.len() == sampler.count as usize
+            && sampler
+                .address_modes
+                .iter()
+                .flatten()
+                .all(|&mode| matches!(mode, 1 | 3 | 5 | 6 | 7))
+    };
+    if canonical.samplers.iter().any(|sampler| {
+        hardware_sampler(sampler) && sampler.address_modes.iter().any(|modes| *modes != [7; 3])
+    }) {
+        for sampler in canonical
+            .to_mut()
+            .samplers
+            .iter_mut()
+            .filter(|s| hardware_sampler(s))
+        {
+            // native_sampler_policy emits no software policy or fault payload
+            // when every element uses hardware-native wrap modes. The actual
+            // Vulkan sampler retains these modes at the live binding boundary.
+            sampler.address_modes.fill([7; 3]);
+        }
+    }
+    let default_input = |io: &Io| io.scalar == Scalar::Float && !io.flat;
+    let default_inputs = canonical.inputs.iter().any(default_input);
+    let unique_inputs = default_inputs && {
+        let mut selectors = std::collections::HashSet::with_capacity(canonical.inputs.len());
+        canonical
+            .inputs
+            .iter()
+            .all(|io| selectors.insert((io.location as u8, io.component)))
+    };
+    if canonical.inputs.iter().any(|io| io.per_primitive) || unique_inputs {
+        let inputs = &mut canonical.to_mut().inputs;
+        // Native declarations and attribute loads default missing slots to
+        // Float. Keep duplicate selectors intact because declaration lookup
+        // and input-type lookup choose their first and last entries separately.
+        if unique_inputs {
+            inputs.retain(|io| !default_input(io));
+        }
+        // PerPrimitive is reflected from emitted outputs, never read from
+        // the input override table by this compiler.
+        for input in inputs {
+            input.per_primitive = false;
+        }
+    }
+    if source.info()?.stage == Stage::Fragment {
+        let mask = source.info()?.fragment_mask;
+        let outputs = &canonical.fragment_outputs;
+        let changes = outputs.iter().enumerate().any(|(location, scalar)| {
+            (location >= 8 || (mask >> (location * 4)) & 15 == 0) && *scalar != Scalar::Float
+        }) || outputs.last() == Some(&Scalar::Float);
+        if changes {
+            let outputs = &mut canonical.to_mut().fragment_outputs;
+            for (location, scalar) in outputs.iter_mut().enumerate() {
+                if location >= 8 || (mask >> (location * 4)) & 15 == 0 {
+                    *scalar = Scalar::Float;
+                }
+            }
+            // fragment_declarations also defaults absent exported locations
+            // to Float. Attachment count and formats remain PSO/live state.
+            while outputs.last() == Some(&Scalar::Float) {
+                outputs.pop();
+            }
+        }
+    }
+    Ok(canonical)
+}
+
+/// Keys written before sampler/default-IO normalization remain usable without
+/// rerunning emission or the external optimizer.
+pub(super) fn previous_specialization<'a>(
     source: &Source,
     requested: &'a Specialization,
 ) -> Result<Cow<'a, Specialization>, Error> {

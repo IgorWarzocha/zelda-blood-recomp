@@ -15,6 +15,20 @@ pub fn preparation_digest(bytes: &[u8]) -> [u8; 32] {
     crate::sha256::sha256(bytes)
 }
 
+/// Current code-equivalent inputs, before selecting the effective optimizer
+/// policy. Schedulers may share their job; this is never a readiness receipt.
+pub fn compilation_identity(
+    source: &Source,
+    specialization: &Specialization,
+) -> Result<[u8; 32], CompileFailure> {
+    let canonical = artifact_store::specialization(source, specialization)?;
+    Ok(artifact_store::key(
+        source,
+        &canonical,
+        optimizer::enabled()?,
+    ))
+}
+
 pub fn cold_source_bytes(source: &Source) -> usize {
     source
         .code()
