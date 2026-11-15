@@ -2,6 +2,7 @@
 use super::GameRenderer;
 use ash::vk::{self, Handle};
 use platform::frame_trace as trace;
+use std::sync::{Arc, Mutex};
 
 const QUERIES: u32 = 8192;
 pub(super) struct Queries {
@@ -9,6 +10,7 @@ pub(super) struct Queries {
     next: u32,
     period: f64,
     bits: u32,
+    free: Arc<Mutex<Vec<u32>>>,
 }
 pub(super) struct Mark {
     owner: u64,
@@ -19,6 +21,7 @@ pub(super) struct Mark {
     command: u64,
     period: f64,
     bits: u32,
+    free: Arc<Mutex<Vec<u32>>>,
 }
 
 impl Queries {
@@ -78,13 +81,16 @@ impl GameRenderer {
                 next: 0,
                 period,
                 bits,
+                free: Arc::new(Mutex::new(Vec::new())),
             });
         }
         let queries = self.submissions.trace_queries.as_mut()?;
         if queries.pool == vk::QueryPool::null() {
             return None;
         }
-        if queries.next + 2 > QUERIES {
+        let mut free = queries.free.lock().unwrap_or_else(|p| p.into_inner());
+        let recycled = free.pop();
+        if recycled.is_none() && queries.next + 2 > QUERIES {
             if queries.next == QUERIES {
                 trace::event(
                     "missing_edge",
@@ -94,11 +100,17 @@ impl GameRenderer {
             }
             return None;
         }
-        let first = queries.next;
+        let first = recycled.unwrap_or(queries.next);
         if !trace::gpu_pending() {
+            if recycled.is_some() {
+                free.push(first);
+            }
             return None;
         }
-        queries.next += 2;
+        drop(free);
+        if recycled.is_none() {
+            queries.next += 2;
+        }
         unsafe {
             self.logical
                 .device
@@ -127,6 +139,7 @@ impl GameRenderer {
             command: command.as_raw(),
             period: queries.period,
             bits: queries.bits,
+            free: queries.free.clone(),
         })
     }
 
@@ -146,6 +159,12 @@ impl GameRenderer {
             let mut ticks = [0u64; 2];
             let result = unsafe { device.get_query_pool_results(mark.pool, mark.first, &mut ticks, vk::QueryResultFlags::TYPE_64) };
             trace::gpu_done(format_args!("owner={} generation={} command={} label={} query={} ticks_begin={} ticks_end={} period_ns={} valid_bits={} result={result:?}", mark.owner, mark.generation, mark.command, mark.label, mark.first, ticks[0], ticks[1], mark.period, mark.bits));
+            // This callback follows real physical retirement and reads the
+            // result before recycling. Long overview captures need bounded
+            // live queries, not an ever-growing pool or premature resets.
+            if result.is_ok() {
+                mark.free.lock().unwrap_or_else(|p| p.into_inner()).push(mark.first);
+            }
         });
     }
 

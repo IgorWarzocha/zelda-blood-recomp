@@ -20,6 +20,7 @@ const CLOSED: u8 = 3;
 const FRAMES: u64 = 8;
 const CAP: Duration = Duration::from_secs(2);
 const RECORDS: usize = 262144;
+mod whole;
 
 struct Control {
     first: Option<Instant>,
@@ -32,6 +33,7 @@ struct Control {
 struct Trace {
     path: PathBuf,
     trigger: Option<PathBuf>,
+    whole: Option<Duration>,
     state: AtomicU8,
     control: Mutex<Control>,
     sender: OnceLock<mpsc::SyncSender<String>>,
@@ -46,9 +48,13 @@ fn trace() -> Option<&'static Trace> {
     TRACE.get_or_init(|| {
         let path = std::env::var_os("ZELDA_FRAME_CAUSAL_TRACE")?;
         let trigger = std::env::var_os("ZELDA_FRAME_CAUSAL_TRIGGER").map(PathBuf::from);
-        eprintln!("frame.causal armed path={path:?} trigger={trigger:?} default_after_first_present_s=10 frames={FRAMES} collection_cap_s=2; private opt-in timing capture, no added waits");
+        let whole = match whole::duration() {
+            Ok(whole) => whole,
+            Err(error) => { eprintln!("frame.causal FAILED {error}"); return None; }
+        };
+        eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s=2; whole mode starts first present and filters per-SVC events; private opt-in timing capture, no added waits");
         Some(Trace {
-            path: path.into(), trigger, state: AtomicU8::new(ARMED),
+            path: path.into(), trigger, whole, state: AtomicU8::new(ARMED),
             control: Mutex::new(Control { first: None, guest_window: 0, guest_frame: 0, window: 0, last_frame: 0, frames: 0 }),
             sender: OnceLock::new(),
             dropped: AtomicU64::new(0), pending_gpu: AtomicU64::new(0), ids: AtomicU64::new(1), records: AtomicU64::new(0),
@@ -82,11 +88,19 @@ pub fn thread_cpu_ns() -> Option<u64> {
 }
 
 fn send(trace: &Trace, kind: &str, detail: Arguments<'_>, tail: bool) {
+    if trace.whole.is_some() && !whole::event(kind) {
+        return;
+    }
     let state = trace.state.load(Ordering::Acquire);
     if state != ACTIVE && !(tail && state == DRAINING) {
         return;
     }
-    if trace.records.fetch_add(1, Ordering::Relaxed) >= RECORDS as u64 {
+    let limit = if trace.whole.is_some() {
+        2_000_000
+    } else {
+        RECORDS as u64
+    };
+    if trace.records.fetch_add(1, Ordering::Relaxed) >= limit {
         trace.dropped.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -133,7 +147,10 @@ pub struct Span {
 impl Span {
     pub fn begin(kind: &'static str, detail: Arguments<'_>) -> Self {
         let id = trace()
-            .filter(|t| t.state.load(Ordering::Acquire) == ACTIVE)
+            .filter(|t| {
+                t.state.load(Ordering::Acquire) == ACTIVE
+                    && (t.whole.is_none() || whole::span(kind))
+            })
             .map_or(0, |t| t.ids.fetch_add(1, Ordering::Relaxed));
         if id != 0 {
             event("span_begin", format_args!("id={id} kind={kind} {detail}"));
@@ -178,7 +195,7 @@ pub struct Interval {
 }
 impl Interval {
     pub fn begin(kind: &'static str, detail: Arguments<'_>) -> Self {
-        if active() {
+        if trace().is_some_and(|t| t.whole.is_none() && t.state.load(Ordering::Acquire) == ACTIVE) {
             Self {
                 started: now_ns(),
                 kind,
@@ -230,19 +247,23 @@ pub fn guest_presented(
     };
     if control.guest_window != window {
         control.guest_window = window;
-        control.guest_frame = 0;
+        if trace.whole.is_none() {
+            control.guest_frame = 0;
+        }
     }
     control.guest_frame += 1;
     let frame = control.guest_frame;
     let first = *control.first.get_or_insert_with(Instant::now);
     match trace.state.load(Ordering::Acquire) {
         ARMED
-            if trace.trigger.as_ref().map_or_else(
-                || first.elapsed() >= Duration::from_secs(10),
-                |trigger| trigger.is_file(),
-            ) =>
+            if trace.whole.is_some()
+                || trace.trigger.as_ref().map_or_else(
+                    || first.elapsed() >= Duration::from_secs(10),
+                    |trigger| trigger.is_file(),
+                ) =>
         {
-            let (sender, receiver) = mpsc::sync_channel(RECORDS);
+            let capacity = if trace.whole.is_some() { 8192 } else { RECORDS };
+            let (sender, receiver) = mpsc::sync_channel(capacity);
             if trace.sender.set(sender).is_err() {
                 eprintln!("frame.causal FAILED capture activated twice");
                 trace.state.store(CLOSED, Ordering::Release);
@@ -261,15 +282,16 @@ pub fn guest_presented(
                 return;
             }
             drop(control);
+            let requested_frames = if trace.whole.is_some() { 0 } else { FRAMES };
             event(
                 "capture_start",
                 format_args!(
-                    "window={window} boundary_frame={frame} host_frame={host_frame} source={source} displayed={displayed} scope=guest completed_ns={completed_ns} requested_frames={FRAMES} missing_edges=preexisting_jobs_before_capture"
+                    "window={window} boundary_frame={frame} host_frame={host_frame} source={source} displayed={displayed} scope=guest completed_ns={completed_ns} requested_frames={requested_frames} missing_edges=preexisting_jobs_before_capture"
                 ),
             );
         }
         ACTIVE => {
-            let same = control.window == window;
+            let same = trace.whole.is_some() || control.window == window;
             let consecutive = same && frame == control.last_frame + 1;
             if same {
                 control.last_frame = frame;
@@ -289,7 +311,7 @@ pub fn guest_presented(
                     "window={window} frame={frame} host_frame={host_frame} source={source} displayed={displayed} scope=guest completed_ns={completed_ns} count={count} consecutive={consecutive}"
                 ),
             );
-            if count >= FRAMES || !consecutive {
+            if trace.whole.is_none() && (count >= FRAMES || !consecutive) {
                 trace.state.store(DRAINING, Ordering::Release);
             }
         }
@@ -314,13 +336,22 @@ fn writer(trace: &Trace, receiver: mpsc::Receiver<String>, started: Instant) {
     let mut file = BufWriter::new(file);
     let mut drain = None;
     let result = (|| -> std::io::Result<()> {
+        let cap = trace.whole.unwrap_or(CAP);
+        let frame_limit = if trace.whole.is_some() { 0 } else { FRAMES };
+        let record_limit = if trace.whole.is_some() {
+            2_000_000
+        } else {
+            RECORDS
+        };
         writeln!(
             file,
-            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames=8 collection_cap_ns=2000000000 records_limit={RECORDS} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true"
+            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
+            trace.whole.is_some(),
+            cap.as_nanos()
         )?;
         loop {
             let control = trace.control.lock().unwrap_or_else(|p| p.into_inner());
-            if trace.state.load(Ordering::Acquire) == ACTIVE && started.elapsed() >= CAP {
+            if trace.state.load(Ordering::Acquire) == ACTIVE && started.elapsed() >= cap {
                 trace.state.store(DRAINING, Ordering::Release);
             }
             if trace.state.load(Ordering::Acquire) == DRAINING {
@@ -354,7 +385,7 @@ fn writer(trace: &Trace, receiver: mpsc::Receiver<String>, started: Instant) {
             frames,
             trace.dropped.load(Ordering::Relaxed),
             trace.pending_gpu.load(Ordering::Acquire),
-            started.elapsed() >= CAP
+            started.elapsed() >= cap
         )?;
         file.flush()
     })();

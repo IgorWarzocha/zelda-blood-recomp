@@ -31,10 +31,12 @@ def coverage(intervals, start, end):
 
 
 def analyze(path):
-    events, footer = [], None
+    events, footer, whole = [], None, False
     for line in path.read_text().splitlines():
         if line.startswith("# capture_end"):
             footer = line
+        elif line.startswith("# frame-causal-"):
+            whole = "whole_run=true" in line
         elif line and not line.startswith("#"):
             fields = line.split("\t", 3)
             if len(fields) != 4:
@@ -48,7 +50,7 @@ def analyze(path):
         for key in ("dropped", "missing_gpu_results"):
             if number(footer, key, 0):
                 issues.append(f"{key}={number(footer, key)}")
-        if number(footer, "frames") != 8:
+        if not whole and number(footer, "frames") != 8:
             issues.append(f"captured frames={number(footer, 'frames')}, expected 8")
     if any(time == 0 for time, _, _, _ in events):
         issues.append("missing CPU clock")
@@ -119,8 +121,11 @@ def analyze(path):
             jobs[number(detail, "ticket")] = detail
     if not clocks:
         issues.append("no host/GPU calibration")
-    if len(boundaries) != 9:
-        issues.append(f"present boundaries={len(boundaries)}, expected 9 including capture start")
+    if (not whole and len(boundaries) != 9) or (whole and len(boundaries) < 2):
+        expected = "at least 2" if whole else "9 including capture start"
+        issues.append(f"present boundaries={len(boundaries)}, expected {expected}")
+    if whole and footer and number(footer, "frames") != len(boundaries) - 1:
+        issues.append("whole-run footer and present-boundary counts disagree")
     envelopes = []
     if clocks:
         for owner, clock in clocks.items():
@@ -153,6 +158,8 @@ def analyze(path):
     if guest_sources:
         roots = guest_roots
     scope = "guest-present completion (independent of WSI)" if guest_sources else "successful host present (legacy capture)"
+    if whole and boundaries:
+        print(f"Whole-run overview: {len(boundaries) - 1} guest intervals, {(boundaries[-1][0] - boundaries[0][0]) / 1e9:.3f} seconds; filtered queue/frame edges, not per-SVC detail.")
     print(f"Per {scope} interval; CPU/queue envelopes overlap and MUST NOT be added.")
     if outcomes:
         print("WSI outcomes:", dict(outcomes))
@@ -212,7 +219,7 @@ def collect(out, phase):
     lines = output.getvalue().splitlines()
     # Keep recurring health/frame facts; the standalone entry retains exact edges.
     summary = [line for line in lines if (
-        line.startswith(("GPU owner", "Per ", "frame interval", "WSI outcomes:", "Phase ", "Observed waits", "INCOMPLETE:", "GPU envelopes"))
+        line.startswith(("Whole-run", "GPU owner", "Per ", "frame interval", "WSI outcomes:", "Phase ", "Observed waits", "INCOMPLETE:", "GPU envelopes"))
         or re.match(r"^[0-9]+ [0-9.]+ ", line)
     )]
     return [f"Private frame-causal evidence: {path}"] + summary
