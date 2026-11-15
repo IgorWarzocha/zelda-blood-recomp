@@ -10,6 +10,7 @@ use crate::fault::BootFault;
 
 pub(super) struct Output {
     pub decoder: u64,
+    pub movie_source: u64,
     pub index: usize,
     pub slot: audio::codec::Slot,
     pub pictures: Arc<Mutex<Pictures>>,
@@ -20,6 +21,7 @@ impl Output {
     pub(super) fn copy(&self, a: &[u64]) -> Result<u64, BootFault> {
         let Self {
             decoder,
+            movie_source,
             index,
             slot,
             pictures,
@@ -89,7 +91,7 @@ impl Output {
                     slot.sequence, slot.pts_ns
                 ),
             );
-            player::movie_picture(decoder, u64::from(slot.sequence), slot.pts_ns);
+            player::movie_picture(*movie_source, u64::from(slot.sequence), slot.pts_ns);
             let capture_pending = audit
                 .as_ref()
                 .map(|audit| Ok::<_, BootFault>(video_audit::lock(audit)?.wants_frame()))

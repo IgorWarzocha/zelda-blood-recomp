@@ -22,11 +22,11 @@ pub(crate) const OVERRIDES: &[HostEntry] = &[
     },
     HostEntry {
         name: "_ZN2nn5codec15StartAv1DecoderEPNS0_14Av1DecoderTypeE",
-        function: c::start_stop,
+        function: c::start,
     },
     HostEntry {
         name: "_ZN2nn5codec14StopAv1DecoderEPNS0_14Av1DecoderTypeE",
-        function: c::start_stop,
+        function: c::stop,
     },
     HostEntry {
         name: "_ZN2nn5codec15FlushAv1DecoderEPNS0_14Av1DecoderTypeE",

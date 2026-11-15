@@ -1,4 +1,4 @@
-use audio::codec::{Kind, NOT_READY, Packet, Registry};
+use audio::codec::{Kind, Packet, Registry, NOT_READY};
 use std::time::Instant;
 
 use super::video::{arg, blocking, fault, read, result, run, state, write};
@@ -19,6 +19,10 @@ pub(super) extern "C" fn video_finalize(cpu: *mut cpu::Cpu) {
         blocking(cpu, || {
             state(|state| {
                 state.decoders = Registry::new();
+                for movie in state.movies.values_mut() {
+                    movie.transition(player::MovieState::Closed);
+                }
+                state.movies.clear();
                 state.pictures.clear();
                 state.waiters.clear();
                 state.initialized = false;
@@ -45,6 +49,12 @@ pub(super) extern "C" fn initialize_av1(cpu: *mut cpu::Cpu) {
                     .decoders
                     .initialize(key, Kind::Av1, width, height)
                     .map_err(fault)?;
+                if let Some(movie) = state.movies.get_mut(&key) {
+                    movie.transition(player::MovieState::Closed);
+                }
+                state
+                    .movies
+                    .insert(key, super::video_lifecycle::Movie::new());
                 state.pictures.remove(&key);
                 let token = state.decoders.get(key).map_err(fault)?.fence(0);
                 state
@@ -71,6 +81,8 @@ pub(super) extern "C" fn finalize(cpu: *mut cpu::Cpu) {
                     .waiters
                     .retain(|token, _| ((token >> 8) & 0xff) as usize != index);
                 state.decoders.finalize(key).map_err(fault)?;
+                state.movie_mut(key)?.transition(player::MovieState::Closed);
+                state.movies.remove(&key);
                 state.pictures.remove(&key);
                 Ok(0)
             })
@@ -84,17 +96,42 @@ pub(super) extern "C" fn flush(cpu: *mut cpu::Cpu) {
         blocking(cpu, || {
             state(|state| {
                 // Completed pictures and their fences survive flush until the guest releases them.
-                result(state.decoders.get_mut(key).map_err(fault)?.flush())
+                let decoder = state.decoders.get_mut(key).map_err(fault)?;
+                let flushed = decoder.flush();
+                let retained_eos = decoder
+                    .slots
+                    .iter()
+                    .filter(|slot| {
+                        slot.end_of_stream && slot.state == audio::codec::SlotState::Filled
+                    })
+                    .map(|slot| slot.sequence)
+                    .collect();
+                if flushed.is_ok() {
+                    state.movie_mut(key)?.reset(retained_eos);
+                }
+                result(flushed)
             })
         })
     });
 }
 
-pub(super) extern "C" fn start_stop(cpu: *mut cpu::Cpu) {
+pub(super) extern "C" fn start(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
         state(|state| {
-            // Decoding is demand-driven inside Submit/Acquire; there is no codec worker to suspend.
             state.decoders.get(cpu.x[0]).map_err(fault)?;
+            state.movie_mut(cpu.x[0])?.start();
+            Ok(0)
+        })
+    });
+}
+
+pub(super) extern "C" fn stop(cpu: *mut cpu::Cpu) {
+    run(cpu, |cpu| {
+        state(|state| {
+            state.decoders.get(cpu.x[0]).map_err(fault)?;
+            state
+                .movie_mut(cpu.x[0])?
+                .transition(player::MovieState::Stopped);
             Ok(0)
         })
     });
@@ -178,6 +215,9 @@ pub(super) extern "C" fn submit(cpu: *mut cpu::Cpu) {
                 let observation =
                     timing.map(|started| (started.elapsed(), CodecObservation::new(decoder, None)));
                 let sequence = decoder.sequence();
+                if submitted.is_ok() && (size != 0 || end) {
+                    state.movie_mut(key)?.submitted(end);
+                }
                 Ok((submitted, sequence, wake_ready(state), observation))
             })?;
             if let (Some(audit), Some(sample), Some((elapsed, observation))) =
@@ -283,13 +323,22 @@ pub(super) extern "C" fn acquire(cpu: *mut cpu::Cpu) {
 pub(super) extern "C" fn release(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
         state(|state| {
-            result(
-                state
-                    .decoders
-                    .get_mut(cpu.x[0])
-                    .map_err(fault)?
-                    .release(cpu.x[1] as u32),
-            )
+            let key = cpu.x[0];
+            let index = cpu.x[1] as u32;
+            let decoder = state.decoders.get_mut(key).map_err(fault)?;
+            let terminal = decoder.slots.get(index as usize).map(|slot| {
+                (
+                    slot.sequence,
+                    slot.end_of_stream && slot.state == audio::codec::SlotState::Filled,
+                )
+            });
+            let released = decoder.release(index);
+            if released.is_ok() {
+                if let Some((sequence, terminal)) = terminal {
+                    state.movie_mut(key)?.released(sequence, terminal);
+                }
+            }
+            result(released)
         })
     });
 }

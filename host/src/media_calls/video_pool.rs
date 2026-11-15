@@ -139,8 +139,10 @@ pub(super) extern "C" fn read_nv12(cpu: *mut cpu::Cpu) {
             // Resetting a decoder drops only the registry's progress owner.
             // In-flight copies keep the exact old picture and incarnation.
             let pictures = state.pictures.entry(decoder).or_default().clone();
+            let movie_source = state.movie_mut(decoder)?.source();
             Ok(Some(Output {
                 decoder,
+                movie_source,
                 index,
                 slot,
                 pictures,

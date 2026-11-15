@@ -32,6 +32,7 @@ pub(super) struct State {
     pub initialized: bool,
     pub audit: Option<super::video_audit::Shared>,
     pub pictures: HashMap<u64, Arc<Mutex<super::video_progress::Pictures>>>,
+    pub movies: HashMap<u64, super::video_lifecycle::Movie>,
 }
 
 impl Default for State {
@@ -45,11 +46,21 @@ impl Default for State {
             initialized: false,
             audit: None,
             pictures: Default::default(),
+            movies: Default::default(),
         }
     }
 }
 
 impl State {
+    pub(super) fn movie_mut(
+        &mut self,
+        key: u64,
+    ) -> Result<&mut super::video_lifecycle::Movie, BootFault> {
+        self.movies
+            .get_mut(&key)
+            .ok_or_else(|| fault("codec: missing movie lifecycle"))
+    }
+
     pub(super) fn with_symbols(symbols: &rt_module::SymbolTable) -> Result<Self, BootFault> {
         let get = |name| {
             symbols
