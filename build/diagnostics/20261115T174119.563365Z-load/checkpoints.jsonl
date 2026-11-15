@@ -1,0 +1,11 @@
+{"stage": "runner-started", "elapsed": 0}
+{"stage": "shader-placement-local", "elapsed": 0, "startup": "desktop", "live_cold": "desktop"}
+{"stage": "shader-preparation-started", "elapsed": 1.6859291100008704, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+{"stage": "shader-preparation-complete", "elapsed": 5.337371794001228, "source": "game.err", "marker": "pipeline preparation finished"}
+{"stage": "first-guest-present", "elapsed": 17.586627183001838, "source": "game.err", "marker": "first guest image successfully presented"}
+{"stage": "video-delivery-started", "elapsed": 23.86041805900095, "source": "game.err", "marker": "guest-delivered movie progress"}
+{"stage": "video-nonblank-observed", "elapsed": 24.27222475200324, "image": "window-24.png", "meaning": "pixel content only; scene correctness unverified"}
+{"stage": "nonblank-video-source-delivered", "elapsed": 31.82194449900271, "source": "game.err", "marker": "video: nonblank picture delivered"}
+{"stage": "menu-gameplay-input-started", "elapsed": 81.20236426200063, "meaning": "A input only; menu and gameplay not verified"}
+{"stage": "interactive-input-observed", "elapsed": 81.20236426200063, "meaning": "requested input only; guest receipt and scene unverified"}
+{"stage": "automatic-input-complete", "elapsed": 87.78446647500095, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}

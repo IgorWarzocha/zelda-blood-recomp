@@ -1,0 +1,24 @@
+   Compiling shader v0.0.0 (/home/igorw/Documents/zelda-rust/shader)
+   Compiling nvn v0.0.0 (/home/igorw/Documents/zelda-rust/nvn)
+error[E0599]: `native::Error` doesn't implement `std::fmt::Display`
+  --> nvn/src/native/replay/progress/lookahead/evidence.rs:34:45
+   |
+34 |             self.first_missing = Some(error.to_string());
+   |                                             ^^^^^^^^^ method cannot be called on `native::Error` due to unsatisfied trait bounds
+   |
+  ::: nvn/src/native/mod.rs:80:1
+   |
+80 | pub enum Error {
+   | -------------- method `to_string` not found for this enum because it doesn't satisfy `native::Error: ToString` or `native::Error: std::fmt::Display`
+   |
+   = note: the following trait bounds were not satisfied:
+           `native::Error: std::fmt::Display`
+           which is required by `native::Error: ToString`
+note: the trait `std::fmt::Display` must be implemented
+  --> library/core/src/fmt/mod.rs:1187:0
+   = help: items from traits can only be used if the trait is implemented and in scope
+   = note: the following trait defines an item `to_string`, perhaps you need to implement it:
+           candidate #1: `ToString`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `nvn` (lib) due to 1 previous error

@@ -1,0 +1,92 @@
+{
+  "schema": 1,
+  "captured_at": "2026-11-15T17:44:48.969366+00:00",
+  "cgroup": {
+    "path": "/user.slice/user-1000.slice/user@1000.service/zelda_cpu.slice/zelda_cpu-run657710a6865242128715caa39cb1e122.slice",
+    "values": {
+      "memory.current": 134340608,
+      "memory.peak": 21455785984,
+      "memory.swap.current": 0,
+      "memory.swap.peak": 0,
+      "memory.high": 22655447040,
+      "memory.max": 25172721664,
+      "memory.swap.high": "max",
+      "memory.swap.max": 0
+    },
+    "counters": {
+      "memory.events": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.events.local": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.swap.events": {
+        "high": 0,
+        "max": 0,
+        "fail": 0
+      },
+      "cgroup.events": {
+        "populated": 0,
+        "frozen": 0
+      }
+    },
+    "stat_bytes": {
+      "anon": 0,
+      "file": 129318912,
+      "kernel": 3956736,
+      "kernel_stack": 0,
+      "pagetables": 147456,
+      "sec_pagetables": 0,
+      "percpu": 70848,
+      "sock": 0,
+      "shmem": 4096,
+      "file_mapped": 217088,
+      "file_dirty": 53248,
+      "file_writeback": 0,
+      "inactive_anon": 4096,
+      "active_anon": 0,
+      "inactive_file": 111931392,
+      "active_file": 17215488,
+      "unevictable": 0,
+      "slab_reclaimable": 3675288,
+      "slab_unreclaimable": 23296
+    },
+    "errors": {}
+  },
+  "finite_or_unreadable_ancestors": [],
+  "ancestors_truncated": false,
+  "host": {
+    "meminfo_bytes": {
+      "MemTotal": 33563631616,
+      "MemAvailable": 22117441536,
+      "SwapTotal": 33562816512,
+      "SwapFree": 19510284288
+    },
+    "errors": {}
+  },
+  "meaning": "Values/stat are bytes; counters are counts. Stat categories overlap. Ancestor counters include other workloads; compare with the first sample.",
+  "slice": "zelda_cpu-run657710a6865242128715caa39cb1e122.slice",
+  "supervisor_pid": 1960637,
+  "elapsed_seconds": 209.78444081299676,
+  "sample_interval_seconds": 1.0,
+  "scope": "aggregate run slice: build, preparation, transport and game",
+  "launcher_returncode": 0,
+  "launcher_exited": true,
+  "live_samples": 209,
+  "sampled_peak_current_bytes": 21454479360,
+  "collection_errors": {},
+  "exit_meaning": "before slice cleanup; remaining children may still hold memory. Post-exit current/stat are not peak attribution; see live and sampled-peak",
+  "sample_kind": "exit"
+}

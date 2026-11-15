@@ -124,6 +124,34 @@ This contrast does not establish decoder, guest CPU or GPU dependency ownership
 of the lost time. The separate live compilation feed work remains necessary for
 forest loading. No playable forest or 60 FPS acceptance was obtained here.
 
+Run `174119` exercised the next live feed implementation, `2c703422` with
+diagnostic formatting correction `f7851acf`. The combined release retry passed
+in 46.16 seconds with zero warnings. The preceding build failed because the
+diagnostic called `to_string` on an error without `Display`; it now uses `Debug`.
+The manifest revision is `a7067d6d`, containing both changes. Later lifecycle
+source edits were not built into this run.
+
+Lookahead crossed execution-only event and engine-switch records in a binding
+shadow, leaving real execution and resource validation intact. Actual driver
+concurrency reached four, versus one in `172506`. It queued six predicted driver
+jobs and spawned 33 live CPU shader supervisors over the run, not simultaneously.
+Forest loading still remained black, with guest presentation stalled for about
+57 seconds before the deliberate 203-second interruption. No gameplay gain is
+established by the higher admitted concurrency.
+
+Late driver admission reported about 752 MB available against a 2.097 GB reserve,
+with four jobs active and further predictions waiting. GDB caught one admission
+sleeper, another thread inside `mallinfo2` during pressure evaluation, and several
+RADV creation calls. Kernel memory peak was 21,455,785,984 bytes. CPU admission
+`WouldBlock` also appeared as cached anticipated-shader failures, an incorrect
+terminal treatment of temporary pressure. The live owner is fixing that boundary
+without removing whole-job memory admission.
+
+Read-only GPU telemetry sampled seconds 107.9 to 167.5, during the forest attempt.
+Across 136 device-wide samples, busy percentage had median 12, mean 13.1 and
+maximum 53. This is direct evidence of low GPU activity during that interval,
+not evidence that higher clocks alone would resolve the work-supply problem.
+
 ## Offline preparation and recovery
 
 The `131932` offline run used frozen producer `b3f4ead8` and compiler
