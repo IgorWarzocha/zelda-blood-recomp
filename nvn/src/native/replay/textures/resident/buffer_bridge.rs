@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) enum Bridge {
     Recorded,
-    Unsupported,
+    Unsupported(&'static str),
 }
 
 impl Executor {
@@ -22,7 +22,7 @@ impl Executor {
             if dirty
                 && matches!(
                     self.move_image_to_buffer(runtime, owner)?,
-                    Bridge::Unsupported
+                    Bridge::Unsupported(_)
                 )
             {
                 self.materialize_texture(runtime, owner)?;
@@ -65,12 +65,12 @@ impl Executor {
                 524288,
                 "image-to-buffer original CPU observation changed; canonical consumer retains source ownership",
             );
-            return Ok(Bridge::Unsupported);
+            return Ok(Bridge::Unsupported("original-cpu-proof-changed"));
         }
         self.refresh_mapped_owner(runtime, serial)?;
         let native = self.textures.get(&serial).ok_or(Error::Object(serial))?;
         let Some(resident) = native.resident.as_ref() else {
-            return Ok(Bridge::Unsupported);
+            return Ok(Bridge::Unsupported("no-native-resident"));
         };
         // Only an actual active CPU guard permits mapped authority to move
         // without publication; native accesses must fault into real admission.
@@ -79,20 +79,29 @@ impl Executor {
                 65536,
                 "GPU image-to-buffer path retains canonical release for native-mapped CPU backing",
             );
-            return Ok(Bridge::Unsupported);
+            return Ok(Bridge::Unsupported("mapped-without-native-guard"));
         }
-        if !runtime.replay_recording
-            || self.audit.enabled()
-            || !resident.unsnapshotted
-            || native.progress.pending()
-            || self.image_consumers.pinned(serial)
-            || self.operation_textures.view_prepared(serial)
-        {
+        let blocked = if !runtime.replay_recording {
+            Some("synchronous-consumer")
+        } else if self.audit.enabled() {
+            Some("image-audit")
+        } else if !resident.unsnapshotted {
+            Some("no-unsnapshotted-generation")
+        } else if native.progress.pending() {
+            Some("pending-canonical-ticket")
+        } else if self.image_consumers.pinned(serial) {
+            Some("image-consumer-pin")
+        } else if self.operation_textures.view_prepared(serial) {
+            Some("prepared-operation-view")
+        } else {
+            None
+        };
+        if let Some(reason) = blocked {
             eager(
                 131072,
                 "GPU image-to-buffer path retains pending, audited, synchronous or same-operation prepared image consumers",
             );
-            return Ok(Bridge::Unsupported);
+            return Ok(Bridge::Unsupported(reason));
         }
         let backing = resident.backing;
         let writes = resident.pending_writes.clone();
@@ -112,11 +121,11 @@ impl Executor {
                 262144,
                 "GPU image-to-buffer path retains multisample, converted/depth/ASTC or oversized canonical consumers",
             );
-            return Ok(Bridge::Unsupported);
+            return Ok(Bridge::Unsupported("unsupported-storage-conversion"));
         }
         let spans = runtime.gpu_spans(texture.storage, allocation.size)?;
         let [current] = spans.as_slice() else {
-            return Ok(Bridge::Unsupported);
+            return Ok(Bridge::Unsupported("split-current-backing"));
         };
         if (
             current.serial,
@@ -129,14 +138,14 @@ impl Executor {
             backing.size,
             backing.cpu_address,
         ) {
-            return Ok(Bridge::Unsupported);
+            return Ok(Bridge::Unsupported("current-backing-changed"));
         }
         runtime.counter_span_dependency(&[backing])?;
         runtime.pending_gpu_spans(&[backing])?;
         self.buffer_alias_dependency(runtime, &[backing], Some(backing.serial))?;
         let coverage = self.texture_write_coverage(runtime, serial, &writes)?;
         if coverage.is_empty() {
-            return Ok(Bridge::Unsupported);
+            return Ok(Bridge::Unsupported("no-surviving-dirty-texels"));
         }
         let source = &self.textures[&serial];
         let source_baseline = source.shadow.lock().map_err(|_| Error::Argument)?;

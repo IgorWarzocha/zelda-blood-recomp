@@ -11,6 +11,27 @@ fn absent_mapping(error: &Error) -> bool {
     }
 }
 
+fn observe_cut_route(fallback: Option<&'static str>) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static GPU: AtomicU64 = AtomicU64::new(0);
+    static CANONICAL: AtomicU64 = AtomicU64::new(0);
+    let (route, count) = if fallback.is_some() {
+        (
+            "canonical-consumer-required",
+            CANONICAL.fetch_add(1, Relaxed) + 1,
+        )
+    } else {
+        ("gpu-bridge-recorded", GPU.fetch_add(1, Relaxed) + 1)
+    };
+    if count.is_power_of_two() {
+        eprintln!(
+            "nvn: requested cut-owner route={route} route_attempts={count} gpu_recorded={} canonical_attempts={} fallback={fallback:?}; exact surviving texels merge through actual buffer authority, recording is not completion",
+            GPU.load(Relaxed),
+            CANONICAL.load(Relaxed),
+        );
+    }
+}
+
 impl Executor {
     pub(in crate::native::replay::textures) fn prepare_texture_residency(
         &mut self,
@@ -19,8 +40,8 @@ impl Executor {
         size: u64,
     ) -> Result<(), Error> {
         let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        // Exact native aliases retain one image owner; incompatible layouts
-        // still consume canonical bytes, never a guessed image conversion.
+        // Exact aliases retain one image owner. Other layouts merge through
+        // the actual native pool writer or an explicit canonical fallback.
         let spans = runtime.gpu_spans(texture.storage, size)?;
         runtime.counter_span_dependency(&spans)?;
         let owners: Vec<_> = self
@@ -55,15 +76,22 @@ impl Executor {
             .and_then(|t| t.resident.as_ref())
             .is_some_and(|r| !r.overwritten.is_empty())
         {
-            // This image still owns only its unoverwritten bytes. A real read
-            // must merge those with newer aliases, then reload canonical data;
-            // retaining the old native image is not proof its cut bytes match.
-            self.materialize_texture(runtime, serial)?;
-            let texture = self.textures.get_mut(&serial).unwrap();
-            texture.resident = None;
-            texture.source = None;
-            self.texture_residents.remove(&serial);
-            runtime.track_resident_texture(serial, None)?;
+            // A cut image is stale only in superseded texels. Scatter its
+            // surviving owned bytes into the same native pool as newer aliases,
+            // then let ordinary view admission import that merged GPU version.
+            // The bridge retires the stale image, not its guest definition.
+            match self.move_image_to_buffer(runtime, serial)? {
+                super::buffer_bridge::Bridge::Recorded => observe_cut_route(None),
+                super::buffer_bridge::Bridge::Unsupported(reason) => {
+                    observe_cut_route(Some(reason));
+                    self.materialize_texture(runtime, serial)?;
+                    let texture = self.textures.get_mut(&serial).unwrap();
+                    texture.resident = None;
+                    texture.source = None;
+                    self.texture_residents.remove(&serial);
+                    runtime.track_resident_texture(serial, None)?;
+                }
+            }
         }
         if let Some(r) = self.textures.get(&serial).and_then(|t| t.resident.as_ref()) {
             if spans.len() != 1
