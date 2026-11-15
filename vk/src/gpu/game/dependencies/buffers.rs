@@ -103,6 +103,9 @@ impl Buffer {
             self.insert_fresh(start, end, stage, write);
             return;
         }
+        if !write && self.read_covered(start, end, stage) {
+            return;
+        }
         if self.ranges.len() == 1 {
             let mut entry = self.ranges.first_entry().unwrap();
             if *entry.key() == start && entry.get().end == end {
@@ -112,24 +115,44 @@ impl Buffer {
         }
         self.split(start);
         self.split(end);
-        let covered: Vec<_> = self
-            .ranges
-            .range(start..end)
-            .map(|(&start, &span)| (start, span))
-            .collect();
         let mut cursor = start;
-        for (at, mut span) in covered {
+        let mut gaps = Vec::new();
+        for (&at, span) in self.ranges.range_mut(start..end) {
             if cursor < at {
-                self.insert_fresh(cursor, at, stage, write);
+                gaps.push((cursor, at));
             }
             barrier.include(span.state.record(stage, write));
             cursor = span.end;
-            self.ranges.insert(at, span);
         }
         if cursor < end {
-            self.insert_fresh(cursor, end, stage, write);
+            gaps.push((cursor, end));
+        }
+        for (start, end) in gaps {
+            self.insert_fresh(start, end, stage, write);
         }
         self.coalesce(start, end);
+    }
+
+    fn read_covered(&self, start: u64, end: u64, stage: vk::PipelineStageFlags2) -> bool {
+        let Some((&first, _)) = self.ranges.range(..=start).next_back() else {
+            return false;
+        };
+        let mut cursor = start;
+        for (&at, span) in self.ranges.range(first..end) {
+            // A hit may cross several states, but never a byte gap or an
+            // unseen reader stage. No ledger mutation or new barrier remains.
+            if at > cursor
+                || !span.state.readers.contains(stage)
+                || (!span.state.writer.is_empty() && !span.state.visible.contains(stage))
+            {
+                return false;
+            }
+            cursor = cursor.max(span.end);
+            if cursor >= end {
+                return true;
+            }
+        }
+        false
     }
 
     fn insert_fresh(&mut self, start: u64, end: u64, stage: vk::PipelineStageFlags2, write: bool) {
@@ -154,12 +177,14 @@ impl Buffer {
             .range(..start)
             .next_back()
             .map_or(start, |(&at, _)| at);
-        let keys: Vec<_> = self.ranges.range(first..=end).map(|(&at, _)| at).collect();
-        let Some(&first) = keys.first() else { return };
         let mut previous = first;
-        for at in keys.into_iter().skip(1) {
+        use std::ops::Bound::{Excluded, Included};
+        while let Some((&at, &right)) = self
+            .ranges
+            .range((Excluded(previous), Included(end)))
+            .next()
+        {
             let left = self.ranges[&previous];
-            let right = self.ranges[&at];
             if left.end == at && left.state == right.state {
                 self.ranges.get_mut(&previous).unwrap().end = right.end;
                 self.ranges.remove(&at);
