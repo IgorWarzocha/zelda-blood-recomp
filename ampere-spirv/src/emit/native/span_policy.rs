@@ -8,9 +8,6 @@ pub(super) enum Strategy {
 }
 
 pub(super) fn select(guest: &Guest) -> Strategy {
-    if guest.stage != Stage::Compute {
-        return Strategy::Inline;
-    }
     let lookups: usize = guest
         .words
         .iter()

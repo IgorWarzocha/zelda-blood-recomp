@@ -15,6 +15,7 @@ mod constants;
 mod control;
 mod conversions;
 mod declarations;
+mod dispatch;
 mod flow;
 mod half;
 mod instructions;
@@ -137,72 +138,12 @@ fn module_inner(
             code.module.ret();
         }
     } else {
-        let steps = &dispatch.steps;
-        let mut labels = Vec::with_capacity(steps.len());
-        for _ in steps {
-            labels.push(code.module.id());
-        }
-        let case_labels: BTreeMap<_, _> = steps
-            .iter()
-            .zip(&labels)
-            .map(|(step, &label)| (step.index, label))
-            .collect();
-        let head = code.module.id();
-        let dispatch = code.module.id();
-        let after = code.module.id();
-        let missing = code.module.id();
-        let cont = code.module.id();
-        let exit = code.module.id();
-        code.module.branch(head);
-        code.module.label_id(head);
-        code.module.loop_merge(exit, cont);
-        code.module.branch(dispatch);
-        code.module.label_id(dispatch);
-        let pc = code.load(code.fn_uint, code.pc);
-        let cases: Vec<(u32, u32)> = steps
-            .iter()
-            .enumerate()
-            .map(|(ordinal, step)| (step.index as u32, labels[ordinal]))
-            .collect();
-        code.module.selection_merge(after);
-        code.module.switch(pc, missing, &cases);
-        code.module.label_id(missing);
-        if code.native.is_some() {
-            let shift = code.uconst(4);
-            let byte = code.module.with_id(196, code.uint_ty, &[pc, shift]);
-            let address = code.native_widen(byte);
-            code.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
-        }
-        code.module.ret();
-        for (ordinal, step) in steps.iter().enumerate() {
-            code.module.label_id(labels[ordinal]);
-            let mut index = step.index;
-            while index < step.body_end {
-                let available = step.body_end - index;
-                index += code.guest_sequence(guest, insts, index, available)?;
-            }
-            if code.shared_branch_barrier.contains(&step.body_end) {
-                code.subgroup_shared_barrier();
-            }
-            // Switch cases may fall through to subsequent case heads. Keep
-            // every indirect entry, but redispatch only guest control changes.
-            if let Term::Fall(next) = step.term
-                && let Some(&label) = case_labels.get(&next)
-            {
-                code.module.branch(label);
-            } else {
-                code.term(&step.term, exit, after)?;
-            }
-        }
-        code.module.label_id(after);
-        code.module.branch(cont);
-        code.module.label_id(cont);
-        code.module.branch(head);
-        code.module.label_id(exit);
-        code.native_return();
+        code.dispatch_flow(guest, insts, dispatch)?;
     }
     code.module.function_end();
     code.native_outlined_spans_emit();
+    code.native_constant_loads_emit();
+    code.native_fault_report_emit();
     code.native_fault_capture_emit();
     let mut interface = Vec::new();
     interface.extend(code.inputs.values().copied());

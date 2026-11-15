@@ -1,7 +1,9 @@
 //! Executed constant-bank accesses retain per-load alignment and extent guards.
 use super::*;
 mod load;
+mod outlined;
 mod vector;
+pub(super) use outlined::Load;
 
 impl Gen {
     pub(in crate::emit) fn native_cbuf(&mut self, bank: u32, byte: u32, site: u32) -> u32 {
@@ -9,6 +11,9 @@ impl Gen {
     }
 
     pub(super) fn native_cbuf_typed(&mut self, bank: u32, byte: u32, site: u32, bytes: u32) -> u32 {
+        if let Some(value) = self.native_outlined_cbuf(bank, byte, site, bytes) {
+            return value;
+        }
         let result = self.native.as_ref().unwrap().cb_result;
         self.store(result, self.zero);
         let count = self.uconst(CBUF_COUNT as u32);

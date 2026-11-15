@@ -27,40 +27,19 @@ impl Gen {
             None
         };
         let address = self.native_root64(ROOT_FAULT_WORD);
-        let four = self.native_u64(4);
-        let count_address = self.native_add(address, four);
-        let pointer =
-            self.module
-                .with_id(120, self.native.as_ref().unwrap().ptr32, &[count_address]);
-        let scope = self.uconst(1); // Device
-        let semantics = self.uconst(0); // The completion dependency orders the payload.
-        let old = self
-            .module
-            .with_id(234, self.uint_ty, &[pointer, scope, semantics, self.one]);
-        let first = self.module.with_id(170, self.bool_ty, &[old, self.zero]);
-        let write = self.module.id();
-        let merge = self.module.id();
-        self.module.selection_merge(merge);
-        self.module.branch_cond(first, write, merge);
-        self.module.label_id(write);
-        let ty = self.native.as_ref().unwrap().uint64;
-        let shift = self.native_u64(32);
-        let high = self.module.with_id(194, ty, &[guest, shift]);
-        let low = self.module.with_id(113, self.uint_ty, &[guest]);
-        let high = self.module.with_id(113, self.uint_ty, &[high]);
         let site = self.uconst(site);
         let bytes = self.uconst(bytes);
-        for (word, value) in [(2, low), (3, high), (4, site), (5, access), (6, bytes)] {
-            let offset = self.native_u64(word * 4);
-            let at = self.native_add(address, offset);
-            let pointer = self
-                .module
-                .with_id(120, self.native.as_ref().unwrap().ptr32, &[at]);
-            self.module.store_aligned(pointer, value, 4);
+        let first = self.native_fault_report(address, guest, bytes, access, site);
+        if self.native.as_ref().unwrap().fault_capture.is_some() {
+            let write = self.module.id();
+            let merge = self.module.id();
+            self.module.selection_merge(merge);
+            self.module.branch_cond(first, write, merge);
+            self.module.label_id(write);
+            self.native_capture_fault(address);
+            self.module.branch(merge);
+            self.module.label_id(merge);
         }
-        self.native_capture_fault(address);
-        self.module.branch(merge);
-        self.module.label_id(merge);
         if let Some(merge) = helper_merge {
             self.module.branch(merge);
             self.module.label_id(merge);
