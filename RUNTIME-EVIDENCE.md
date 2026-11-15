@@ -17,12 +17,27 @@ before/after performance characterisation. Neither full-speed 60 FPS nor playabl
 forest gameplay has been established. Black loading frames and presentation
 counters are not gameplay acceptance.
 
-The latest combined run selected FSR Quality and captured an actual 1280x720
-HDR scene with accepted depth and camera data. It then exited because no proven
-scene-to-canvas consumer was found before presentation. Earlier swizzle,
-zero-mip-view and full-resolution scene failures have been passed. No FSR
-reconstruction or playable forest frame has been established.
-Enabling the device features and selecting a preset do not establish working FSR.
+FSR Quality now records reconstruction from an actual 1280x720 HDR scene to
+1920x1080 across multiple frames. The original postprocessing remains intact.
+A private full-resolution companion runs composite, tile processing and neural
+processing before the original UI. Depth-attachment qualification and neural
+coordinate-bias errors found in the game have been corrected.
+
+The latest `015605` run rendered the title correctly at about 44 FPS, then
+remained black during forest loading. The visual watchdog interrupted it after
+240 seconds without a usable scene image. Required cold shader jobs were still
+completing. This was an intentional interruption, not a crash or evidence that
+shader work alone explains the black output. Reconstruction records do not
+establish correct pixels, playable forest gameplay or working FSR visual quality.
+
+An earlier attempt aborted on an executed nested resource read. Restoring the
+retained pointer-table and leaf generations passed that boundary in subsequent
+runs. Proven constant leaf windows now narrow captures before copying, and
+large immutable captures reuse existing GPU chunks. The latest combined release
+build passed in 40.42 seconds. The game still reported about 105.8 GB of source
+uploads during loading, so chunk reuse has not eliminated the remaining transfer
+overhead. Neither these changes nor the title observations establish a controlled
+FPS gain.
 
 The `223446` eight-frame intro trace contains 23.74 to 45.59 ms present intervals
 and 11 to 15 ms CPU replay envelopes. Queue gaps include periods before a replay
@@ -55,7 +70,8 @@ These observations establish less repeated work, not a controlled FPS gain.
 GitHub PRs 93 and 94 now add earlier scheduling attention for committed event
 releases, prompt bodyless completion, interval-based page planning and retained
 read-only operand admission. The combined release build passed in 40.04 seconds.
-This newer batch has not had a real-game run. Its compiler identity is
+This batch is included in the subsequent title and forest-loading attempts.
+Its compiler identity is
 `e4b206bb83185576ec576bb7c4c8a4adb32b159ab538d19ba2fc8c7c672e99c1`.
 
 The desktop has a Ryzen 7 5800X3D with 16 logical CPUs and about 32 GiB RAM.
