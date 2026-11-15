@@ -90,14 +90,16 @@ impl Executor {
             return Err(error);
         }
         let mut stages = Vec::with_capacity(sources.len());
+        let mut admission = native_shader::Admission::default();
         for (bound, product) in sources.iter().zip(products) {
-            stages.push(self.prepare_native_shader(
+            stages.push(self.prepare_native_shader_admitted(
                 runtime,
                 bound.serial,
                 &bound.source,
                 native_shader::ProductInput::Preflight(product),
                 None,
                 transients,
+                &mut admission,
             )?);
         }
         Ok(stages)

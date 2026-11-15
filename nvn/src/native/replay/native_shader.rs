@@ -1,4 +1,6 @@
 //! Original Ampere sources and queue-owned physical resource roots.
+mod admission;
+pub(super) use admission::Admission;
 mod banks;
 pub(super) mod compute;
 pub(super) mod constants;
@@ -111,6 +113,27 @@ impl Executor {
         dispatch_groups: Option<[u32; 3]>,
         transients: &mut Vec<u64>,
     ) -> Result<Prepared, Error> {
+        self.prepare_native_shader_admitted(
+            runtime,
+            serial,
+            source,
+            input,
+            dispatch_groups,
+            transients,
+            &mut Admission::default(),
+        )
+    }
+
+    pub(super) fn prepare_native_shader_admitted(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+        source: &n::Source,
+        input: ProductInput,
+        dispatch_groups: Option<[u32; 3]>,
+        transients: &mut Vec<u64>,
+        admission: &mut Admission,
+    ) -> Result<Prepared, Error> {
         let mut timing = super::phase_profile::Span::begin("native-stage", "analysis-capabilities");
         timing.resource(serial, source.code().len() as u64);
         let StageProduct {
@@ -190,7 +213,7 @@ impl Executor {
                     if range.size == 0 || range.address == 0 {
                         continue;
                     }
-                    let binding = self.range_with_queued_inputs(runtime, range, transients)?;
+                    let binding = admission.range(self, runtime, range, transients)?;
                     root.constants[bank] = n::ConstantBank {
                         address: self.native_use(binding, false, info.stage, &mut uses)?,
                         bytes: u32::try_from(range.size).map_err(|_| Error::Argument)?,
@@ -233,6 +256,7 @@ impl Executor {
             &mut diagnostic_constants,
             transients,
             &mut fault_context,
+            admission,
         )?;
         timing.advance("image-resources");
         let (images, image_writes) = self

@@ -21,6 +21,7 @@ impl Executor {
         diagnostic_constants: &mut crate::native::frame_dump::physical::Constants,
         transients: &mut Vec<u64>,
         fault_context: &mut storage_fault::NativeContext,
+        admission: &mut Admission,
     ) -> Result<(u32, Hints<'a>), Error> {
         let analysis = &source_plan.analysis;
         let info = analysis.program;
@@ -185,7 +186,8 @@ impl Executor {
                 };
                 let mut guest = range.address;
                 for mapping in mapping {
-                    let binding = self.range_with_queued_inputs(
+                    let binding = admission.range(
+                        self,
                         runtime,
                         Range {
                             address: guest,
