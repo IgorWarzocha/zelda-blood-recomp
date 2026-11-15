@@ -26,11 +26,11 @@ pub(in crate::gpu::game) struct Stage {
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(super) struct StagePlan {
     pub push_offset: u32,
-    pub bindings: Vec<Binding>,
+    pub bindings: Arc<[Binding]>,
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
 pub(in crate::gpu::game) struct Plan {
-    pub(super) stages: Vec<StagePlan>,
+    pub(super) stages: Arc<[StagePlan]>,
     pub push_base: u32,
 }
 
@@ -44,6 +44,10 @@ pub(in crate::gpu::game) struct Bound {
     root_count: usize,
 }
 impl Bound {
+    pub(in crate::gpu::game::graphics) fn same_snapshot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.storage, &other.storage)
+    }
+
     pub(in crate::gpu::game) unsafe fn bind(
         &self,
         heap: &descriptor_heap::Heap,
@@ -90,10 +94,11 @@ impl Plan {
                 .map(|stage| {
                     Ok(StagePlan {
                         push_offset: stage.push_offset,
-                        bindings: stage.bindings.clone(),
+                        bindings: stage.bindings.clone().into(),
                     })
                 })
-                .collect::<Result<_, Error>>()?,
+                .collect::<Result<Vec<_>, Error>>()?
+                .into(),
             push_base: if stages
                 .iter()
                 .any(|s| s.push_offset >= super::super::native::NATIVE_HEAP_BASE)

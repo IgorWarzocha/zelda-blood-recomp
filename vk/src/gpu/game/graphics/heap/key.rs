@@ -48,7 +48,7 @@ impl Key {
                 .iter()
                 .map(|stage| {
                     std::mem::size_of::<super::StagePlan>()
-                        + stage.bindings.capacity() * std::mem::size_of::<super::Binding>()
+                        + stage.bindings.len() * std::mem::size_of::<super::Binding>()
                 })
                 .sum::<usize>()
     }

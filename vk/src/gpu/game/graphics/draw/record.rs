@@ -321,10 +321,20 @@ impl GameRenderer {
                 .shading_rate_attachment_texel_size(rate.texel);
             rendering = rendering.push_next(&mut rate_attachment);
         }
-        if let Some(heap) = heap {
-            let native = self.logical.native_graphics.as_ref().ok_or(Error::Phase)?;
-            unsafe {
-                heap.bind(&native.heap, command);
+        {
+            let driver_state = &mut self
+                .submissions
+                .recording
+                .as_mut()
+                .ok_or(Error::Phase)?
+                .draw_state;
+            driver_state.bind_pipeline(&device, command, pipeline);
+            if let Some(heap) = heap {
+                driver_state.bind_heap(
+                    self.logical.native_graphics.as_ref().ok_or(Error::Phase)?,
+                    command,
+                    heap,
+                );
             }
         }
         if let Some(native) = native {
@@ -340,7 +350,6 @@ impl GameRenderer {
                 .as_mut()
                 .ok_or(Error::Phase)?
                 .draw_state;
-            driver_state.bind_pipeline(&device, command, pipeline);
             if let Some((raster, negative_one, rate)) = &raster {
                 driver_state.raster(
                     self.logical.native_graphics.as_ref().ok_or(Error::Phase)?,

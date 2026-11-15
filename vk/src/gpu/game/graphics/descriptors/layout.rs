@@ -1,3 +1,4 @@
+use super::index::{Elements, is_buffer};
 use super::*;
 
 impl GameRenderer {
@@ -9,38 +10,26 @@ impl GameRenderer {
         limits: &vk::PhysicalDeviceLimits,
         validation: &mut Validation,
     ) -> ResolvedDescriptors {
-        // Runtime sampled-image arrays can contain thousands of elements.
-        // Index each supplied element once rather than rescanning the whole
-        // descriptor array for every declaration element. Duplicates still fail.
-        let mut buffer_index = std::collections::HashMap::new();
-        for bound in bound_buffers {
-            let entry = buffer_index
-                .entry((bound.binding, bound.element))
-                .or_insert((bound, 0usize));
-            entry.1 += 1;
-        }
-        let mut image_index = std::collections::HashMap::new();
-        for bound in bound_images {
-            let entry = image_index
-                .entry((bound.binding, bound.element))
-                .or_insert((bound, 0usize));
-            entry.1 += 1;
-        }
-        let mut buffers = Vec::new();
-        let mut images = Vec::new();
-        let mut texels = Vec::new();
-        let mut buffer_keys = Vec::new();
-        let mut buffer_sources = Vec::new();
-        let mut image_keys = Vec::new();
-        let mut image_sources = Vec::new();
+        // Native callers already emit complete arrays in declaration order.
+        // Prove that shape without allocating element maps. Current resource
+        // validity still belongs to the ordinary validators below.
+        let mut buffer_index = Elements::new(declared, bound_buffers, true, |bound| {
+            (bound.binding, bound.element)
+        });
+        let mut image_index = Elements::new(declared, bound_images, false, |bound| {
+            (bound.binding, bound.element)
+        });
+        let mut buffers = Vec::with_capacity(bound_buffers.len());
+        let mut images = Vec::with_capacity(bound_images.len());
+        let mut texels = Vec::with_capacity(bound_images.len());
+        let mut buffer_keys = Vec::with_capacity(bound_buffers.len());
+        let mut buffer_sources = Vec::with_capacity(bound_buffers.len());
+        let mut image_keys = Vec::with_capacity(bound_images.len());
+        let mut image_sources = Vec::with_capacity(bound_images.len());
         for binding in declared {
-            let is_buffer = matches!(
-                binding.kind,
-                vk::DescriptorType::UNIFORM_BUFFER | vk::DescriptorType::STORAGE_BUFFER
-            );
             for element in 0..binding.count {
-                if is_buffer {
-                    let matches = buffer_index.get(&(binding.binding, element));
+                if is_buffer(binding.kind) {
+                    let matches = buffer_index.next(binding.binding, element);
                     let count = matches.map_or(0, |v| v.1);
                     validation.require(
                         count != 0,
@@ -51,7 +40,7 @@ impl GameRenderer {
                         ),
                     );
                     validation.require(count <= 1, Error::Pipeline, format_args!("descriptor binding={} element={element} duplicate_buffers count={count}", binding.binding));
-                    if let Some(&(bound, _)) = matches {
+                    if let Some((bound, _)) = matches {
                         if let Some(info) = self.validate_buffer_descriptor(
                             Some(binding.kind),
                             bound,
@@ -64,7 +53,7 @@ impl GameRenderer {
                         }
                     }
                 } else {
-                    let matches = image_index.get(&(binding.binding, element));
+                    let matches = image_index.next(binding.binding, element);
                     let count = matches.map_or(0, |v| v.1);
                     validation.require(
                         count != 0,
@@ -75,7 +64,7 @@ impl GameRenderer {
                         ),
                     );
                     validation.require(count <= 1, Error::Pipeline, format_args!("descriptor binding={} element={element} duplicate_images count={count}", binding.binding));
-                    if let Some(&(bound, _)) = matches {
+                    if let Some((bound, _)) = matches {
                         if super::super::texel::is_texel(binding.kind) {
                             texels.push(self.validate_texel_descriptor(
                                 binding.kind,
@@ -97,14 +86,15 @@ impl GameRenderer {
                 }
             }
         }
-        for bound in bound_buffers {
-            let declaration = declared.iter().find(|b| {
-                b.binding == bound.binding
-                    && matches!(
-                        b.kind,
-                        vk::DescriptorType::UNIFORM_BUFFER | vk::DescriptorType::STORAGE_BUFFER
-                    )
-            });
+        let unchecked_buffers = if buffer_index.ordered() {
+            &[][..]
+        } else {
+            bound_buffers
+        };
+        for bound in unchecked_buffers {
+            let declaration = declared
+                .iter()
+                .find(|b| b.binding == bound.binding && is_buffer(b.kind));
             let declared_element = declaration.is_some_and(|b| bound.element < b.count);
             validation.require(
                 declared_element,
@@ -123,14 +113,15 @@ impl GameRenderer {
                 );
             }
         }
-        for bound in bound_images {
-            let declaration = declared.iter().find(|b| {
-                b.binding == bound.binding
-                    && !matches!(
-                        b.kind,
-                        vk::DescriptorType::UNIFORM_BUFFER | vk::DescriptorType::STORAGE_BUFFER
-                    )
-            });
+        let unchecked_images = if image_index.ordered() {
+            &[][..]
+        } else {
+            bound_images
+        };
+        for bound in unchecked_images {
+            let declaration = declared
+                .iter()
+                .find(|b| b.binding == bound.binding && !is_buffer(b.kind));
             let declared_element = declaration.is_some_and(|b| bound.element < b.count);
             validation.require(
                 declared_element,
