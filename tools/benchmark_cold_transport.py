@@ -192,7 +192,7 @@ def run(args):
         session._acquire_lease()
         report["workers"] = dict(requested=args.workers,
                                  quota_floor=session.remote_cpus * session.cpu_limit // 100,
-                                 configured=args.workers)
+                                 configured=min(args.workers, session.remote_cpus * session.cpu_limit // 100))
         resources = Resources(session)
         shutil.copyfile(request_path, session.directory / "request.tsv")
         report["setup_ms"] = round((time.monotonic() - setup_at) * 1000, 3)
@@ -282,7 +282,7 @@ if __name__ == "__main__":
     parser.add_argument("--seconds", type=float, default=30)
     parser.add_argument("--compare", type=Path)
     parser.add_argument("--workers", type=int, default=8,
-                        help="exact worker bound; aggregate CPU quota and memory admission still apply")
+                        help="exact worker bound, further limited by the production CPU quota")
     options = parser.parse_args()
     if not 0 < options.seconds <= 30:
         parser.error("each timed batch must be bounded to at most 30 seconds")

@@ -62,7 +62,7 @@ def serve(session, request):
         raise RuntimeError("exact cold service requires the prepared session lease")
     directory = session.directory / "live-cold"
     directory.mkdir(exist_ok=True)
-    workers = session.cold_workers
+    workers = max(1, min(session.cold_workers, session.remote_cpus * session.cpu_limit // 100))
     seen, active = set(), {}
     started = completed = failed = 0
     try:
