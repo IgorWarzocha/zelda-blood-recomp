@@ -1,10 +1,7 @@
 //! Ordered scalar discovery parks the consumer before its guest GPU operation.
 use super::*;
-use crate::native::asynchronous::CapturedInputPart;
 use crate::native::{ReplayEpoch, virtual_pool::Span};
 use std::collections::HashMap;
-use std::sync::Arc;
-mod retained;
 
 type Command = (u64, u64, usize);
 type Cut = (u64, u64);
@@ -20,7 +17,7 @@ struct Read {
     epoch: ReplayEpoch,
     recorded: Option<vk::RecordedBufferReadback>,
     submitted: Option<vk::BufferReadbackTicket>,
-    bytes: Option<Arc<Vec<u8>>>,
+    bytes: Option<Vec<u8>>,
 }
 
 impl Read {
@@ -89,7 +86,6 @@ impl Read {
 #[derive(Default)]
 pub(in crate::native::replay) struct Reads {
     commands: HashMap<Command, HashMap<(u64, u64), Read>>,
-    retained: retained::Sources,
     requested: u64,
     resolved: u64,
     unavailable: u64,
@@ -122,13 +118,8 @@ impl Reads {
         Ok(())
     }
 
-    pub(in crate::native::replay) fn finish(&mut self, command: Command) -> Result<(), Error> {
-        if let Some(reads) = self.commands.remove(&command) {
-            for read in reads.into_values() {
-                self.retained.insert(read)?;
-            }
-        }
-        Ok(())
+    pub(in crate::native::replay) fn finish(&mut self, command: Command) {
+        self.commands.remove(&command);
     }
 
     pub(in crate::native::replay) fn invalidate_inputs(
@@ -154,7 +145,6 @@ impl Reads {
                 reads.remove(&key);
             }
         }
-        self.retained.invalidate_inputs(copies, before, after)?;
         Ok(restart)
     }
 }
@@ -209,63 +199,6 @@ impl Executor {
         ) == read.copies)
     }
 
-    pub(in crate::native::replay) fn native_pointer_inputs(
-        &self,
-        runtime: &Runtime,
-        range: Range,
-        spans: &[Span],
-    ) -> Result<Vec<CapturedInputPart>, Error> {
-        let Some(cut) = runtime
-            .queued_input_revision()?
-            .map(|(ticket, cpu, _, _)| (ticket, cpu))
-        else {
-            return Ok(Vec::new());
-        };
-        let reads = self
-            .command_cursor
-            .and_then(|command| self.native_pointer_reads.commands.get(&command));
-        let mut parts = Vec::new();
-        for read in reads
-            .into_iter()
-            .flat_map(|reads| reads.values())
-            .chain(self.native_pointer_reads.retained.at(cut, spans))
-        {
-            let (address, size) = (read.address, read.span.size);
-            let lo = address.max(range.address);
-            let hi = address
-                .saturating_add(size)
-                .min(range.address.saturating_add(range.size));
-            if lo >= hi || !self.native_pointer_read_current(runtime, read, Some(cut))? {
-                continue;
-            }
-            if let Some(bytes) = &read.bytes {
-                parts.push(CapturedInputPart {
-                    output: lo - range.address..hi - range.address,
-                    bytes: bytes.clone(),
-                    offset: (lo - address) as usize,
-                    cpu_changed: false,
-                    completed_gpu: true,
-                });
-            }
-        }
-        parts.sort_unstable_by_key(|part| part.output.start);
-        if !parts.is_empty() {
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static USED: AtomicU64 = AtomicU64::new(0);
-            let count = USED.fetch_add(1, Ordering::Relaxed) + 1;
-            if count.is_power_of_two() {
-                eprintln!(
-                    "nvn: packet-cut ordered scalar GPU sources={count} command={:?} address={:#x} bytes={} fragments={}; fault-checked immutable output, exact CPU-acquire/mapping/native/copy lineage, no CPU authority",
-                    self.command_cursor,
-                    range.address,
-                    range.size,
-                    parts.len()
-                );
-            }
-        }
-        Ok(parts)
-    }
-
     pub(in crate::native::replay) fn native_pointer_bytes<const N: usize>(
         &self,
         runtime: &Runtime,
@@ -291,7 +224,7 @@ impl Executor {
         Ok(read
             .bytes
             .as_deref()
-            .and_then(|bytes| bytes.as_slice().try_into().ok()))
+            .and_then(|bytes| bytes.try_into().ok()))
     }
 
     pub(in crate::native::replay) fn poll_native_pointer_reads(
@@ -317,11 +250,11 @@ impl Executor {
                 .poll()
                 .map_err(Error::Renderer)?
                 .ok_or(Error::Argument)?;
-            read.bytes = Some(Arc::new(
+            read.bytes = Some(
                 ticket
                     .with_ranges(&completed, |ranges| ranges[0].to_vec())
                     .map_err(Error::Renderer)?,
-            ));
+            );
             read.submitted = None;
             self.native_pointer_reads.resolved += 1;
         }
@@ -384,8 +317,17 @@ impl Executor {
                 self.native_pointer_reads.unavailable += 1;
                 let count = self.native_pointer_reads.unavailable;
                 if selected || count.is_power_of_two() {
+                    let native_sources = self
+                        .pools
+                        .by_id(binding.0)
+                        .ok_or(Error::Object(binding.0))?
+                        .shadow
+                        .packet_source_facts(runtime, binding.1, binding.2)?;
+                    let cut = runtime
+                        .queued_input_revision()?
+                        .map(|(ticket, cpu, _, _)| (ticket, cpu));
                     eprintln!(
-                        "nvn: ordered native pointer source unavailable count={count} command={command:?} address={:#x} bytes={} backing={} offset={:#x} native_binding={binding:?} queued_cpu_retired_copy_gpu_hole_bytes={coverage:?}; no complete exact queued CPU/live GPU/checked retired-output coverage, read not issued",
+                        "nvn: ordered native pointer source unavailable count={count} command={command:?} address={:#x} bytes={} backing={} offset={:#x} native_binding={binding:?} queued_cpu_retired_copy_gpu_hole_bytes={coverage:?} cut={cut:?} packet_native_sources={native_sources:?}; no complete exact queued CPU/live GPU/checked retired-output coverage, read not issued",
                         range.address, range.size, span.serial, span.offset,
                     );
                 }

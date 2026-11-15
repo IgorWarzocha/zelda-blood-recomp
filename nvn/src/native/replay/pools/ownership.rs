@@ -42,6 +42,16 @@ impl BufferOwner {
         self.owns_cpu_ranges(&[range])
     }
 
+    pub(in crate::native) fn cpu_generation_exclusions(
+        &self,
+        spans: &[Span],
+    ) -> Result<Vec<std::ops::Range<u64>>, Error> {
+        match self.0.upgrade() {
+            Some(shadow) => shadow.owned_capture_ranges(spans),
+            None => Ok(Vec::new()),
+        }
+    }
+
     pub(in crate::native) fn owns(&self, spans: &[Span]) -> Result<bool, Error> {
         let Some(shadow) = self.0.upgrade() else {
             return Ok(false);

@@ -54,6 +54,19 @@ impl Executor {
             .ok_or(Error::Object(binding.0))?
             .shadow
             .clone();
+        let admitted: Vec<_> = inputs
+            .iter()
+            .map(|part| {
+                Ok(binding
+                    .1
+                    .checked_add(part.output.start)
+                    .ok_or(Error::Argument)?
+                    ..binding
+                        .1
+                        .checked_add(part.output.end)
+                        .ok_or(Error::Argument)?)
+            })
+            .collect::<Result<_, Error>>()?;
         let inputs = shadow.unseeded_inputs(binding.1, inputs)?;
         let mut pieces = Vec::new();
         let mut seeds = Vec::with_capacity(inputs.len());
@@ -74,6 +87,7 @@ impl Executor {
             }
             seeds.push((offset, part));
         }
+        let mut restart = false;
         if !pieces.is_empty() {
             self.gpu
                 .copy_buffer_pack(binding.0, &pieces, true)
@@ -95,18 +109,22 @@ impl Executor {
                 let bytes = part.bytes.get(part.offset..end).ok_or(Error::Argument)?;
                 copies.push((span, bytes));
             }
-            let restart = self.native_pointer_reads.invalidate_inputs(
+            restart = self.native_pointer_reads.invalidate_inputs(
                 self.command_cursor,
                 &copies,
                 &before,
                 &after,
             )?;
-            if restart {
-                // An earlier prepared stage may already contain roots derived
-                // from this scalar. Seal the real copies and restart the WHOLE
-                // operation; never issue it with stale prepared dependencies.
-                return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
-            }
+        }
+        if let Some(cut) = runtime.queued_native_input_cut()? {
+            // These are complete admitted source intervals, not just scalar
+            // words discovered by a later shader. Reused exact copy seeds have
+            // already passed the same original-input identity checks above.
+            shadow.remember_packet_sources(runtime, &cut, &admitted)?;
+        }
+        if restart {
+            // Seal real copies and restart the WHOLE prepared operation.
+            return Err(Error::ReplayDependency(runtime.active_replay_epoch()?));
         }
         Ok(binding)
     }

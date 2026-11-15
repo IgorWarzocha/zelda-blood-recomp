@@ -46,6 +46,10 @@ impl Executor {
             // this command's already-admitted native producer bytes.
             pool.shadow
                 .protect_gpu_read(span.offset, span.size, scope)?;
+            if let Some(cut) = runtime.queued_native_input_cut()? {
+                pool.shadow
+                    .protect_packet_sources(runtime, &cut, span.offset, span.size, scope)?;
+            }
             let resident = pool.shadow.resident_ranges(runtime, &[span])?;
             if !resident.is_empty() {
                 let scope = self.queued_input_scope.get_or_insert_with(Default::default);

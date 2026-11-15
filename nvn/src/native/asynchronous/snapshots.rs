@@ -47,11 +47,32 @@ pub(super) struct Packet {
     // Reconciliation progress is independent of capture provenance/history retention.
     applied_epoch: u64,
     cpu_epoch: u64,
+    native_input_lifetime: std::sync::Arc<()>,
     ranges: Vec<Snapshot>,
     index: index::Index,
     missing_storage: Vec<(crate::native::replay::Range, Error)>,
     native_roots: roots::Roots,
     target_checkpoint: Option<std::sync::Arc<checkpoint::Checkpoint>>,
+}
+
+#[derive(Clone)]
+// Value-only scope for one queued CPU-acquire generation. Weak handles retain
+// neither the packet nor its captures and convey no CPU/GPU ownership.
+pub(in crate::native) struct NativeInputCut {
+    key: (u64, u64),
+    lifetime: std::sync::Weak<()>,
+}
+
+impl NativeInputCut {
+    pub(in crate::native) fn key(&self) -> (u64, u64) {
+        self.key
+    }
+    pub(in crate::native) fn alive(&self) -> bool {
+        self.lifetime.strong_count() != 0
+    }
+    pub(in crate::native) fn same(&self, other: &Self) -> bool {
+        self.key == other.key && std::sync::Weak::ptr_eq(&self.lifetime, &other.lifetime)
+    }
 }
 
 #[derive(Clone)]

@@ -2,6 +2,20 @@
 use super::*;
 
 impl Runtime {
+    pub(in crate::native) fn queued_native_input_cut(
+        &self,
+    ) -> Result<Option<NativeInputCut>, Error> {
+        let visibility = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?;
+        Ok(visibility.active.as_ref().map(|packet| NativeInputCut {
+            key: (packet.ticket, packet.cpu_epoch),
+            lifetime: std::sync::Arc::downgrade(&packet.native_input_lifetime),
+        }))
+    }
+
     // A coarse proof of unchanged queued values, not new CPU authority.
     // Mutations advance visibility.epoch; renewal advances cpu_epoch;
     // historical target materialization only appends packet ranges.
@@ -39,6 +53,7 @@ impl Runtime {
             epoch: visibility.epoch,
             applied_epoch: visibility.epoch,
             cpu_epoch: visibility.cpu_epoch,
+            native_input_lifetime: Default::default(),
             ranges: Vec::new(),
             index: index::Index::default(),
             missing_storage: Vec::new(),

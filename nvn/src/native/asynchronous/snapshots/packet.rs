@@ -122,6 +122,7 @@ impl Runtime {
                 p.index = index::Index::build(&p.ranges);
             }
             p.cpu_epoch = epoch;
+            p.native_input_lifetime = Default::default();
             p.epoch = read_epoch;
             // Renewal cleared old invalidations. Reconcile the entire copy
             // window, not just events newer than the previous applied mark.

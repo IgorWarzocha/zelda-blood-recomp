@@ -8,6 +8,7 @@ mod generations;
 pub(in crate::native) use generations::GpuGeneration;
 mod inheritance;
 mod inputs;
+mod packet_sources;
 mod pages;
 mod publication;
 mod queued;
@@ -88,6 +89,7 @@ struct State {
     writers: Vec<Writer>,
     writer_index: writer_index::Index,
     copies: content::Copies,
+    packet_sources: packet_sources::Sources,
     publications: BTreeMap<u64, Publication>,
     completed: completed::Cache,
     resident: resident::Lineage,
@@ -185,6 +187,7 @@ impl Shadow {
                 writers: Vec::new(),
                 writer_index: Default::default(),
                 copies: Default::default(),
+                packet_sources: Default::default(),
                 publications: BTreeMap::new(),
                 completed: completed::Cache::default(),
                 resident: Default::default(),

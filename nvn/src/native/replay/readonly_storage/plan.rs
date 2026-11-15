@@ -67,12 +67,18 @@ impl Executor {
 
     pub(super) fn queued_input_plan(&self, runtime: &Runtime, range: Range) -> Result<Plan, Error> {
         let spans = runtime.gpu_spans(range.address, range.size)?;
+        let cut = runtime.queued_native_input_cut()?;
         let mut owners = Vec::new();
         // Captures made after recording can still contain old canonical RAM.
         // Exact actual GPU-owned bytes override them, not an entire pool bit.
         self.pools.ensure_healthy(runtime)?;
         for pool in self.pools.overlapping(&spans) {
-            owners.extend(pool.shadow.owned_capture_ranges(&spans)?);
+            let coverage = pool.shadow.owned_capture_ranges(&spans)?;
+            if let Some(cut) = &cut {
+                pool.shadow
+                    .remember_packet_capture(runtime, cut, &spans, &coverage)?;
+            }
+            owners.extend(coverage);
         }
         union(&mut owners);
         // Completion holds the shadow state while publishing invalidations,
@@ -119,10 +125,6 @@ impl Executor {
         union(&mut covered);
         let mut completed = Vec::new();
         if !matches!(covered.as_slice(), [r] if r.start == 0 && r.end == range.size) {
-            // Commands in one CPU capture cut retain checked scalar output.
-            // Writer retirement and later native CPU page writes cannot erase
-            // that value. CPU acquire, mapping/native/copy lineage still gate it.
-            completed.extend(self.native_pointer_inputs(runtime, range, &spans)?);
             // These bytes were retained for THIS packet while their original
             // GPU producer was pending, before a later native CPU write could
             // invalidate ordinary current-source reuse. They grant no CPU
@@ -164,7 +166,13 @@ impl Executor {
         // every captured CPU interval above keeps priority, including equal
         // values and captures without a cpu_changed claim.
         for pool in self.pools.overlapping(&spans) {
-            owners.extend(pool.shadow.resident_ranges(runtime, &spans)?);
+            let coverage = pool.shadow.resident_ranges(runtime, &spans)?;
+            if let Some(cut) = &cut {
+                pool.shadow
+                    .remember_packet_capture(runtime, cut, &spans, &coverage)?;
+                owners.extend(pool.shadow.packet_capture_ranges(runtime, cut, &spans)?);
+            }
+            owners.extend(coverage);
         }
         union(&mut owners);
         let mut gpu = Vec::new();

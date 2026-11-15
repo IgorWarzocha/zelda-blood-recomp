@@ -2,6 +2,65 @@
 use super::*;
 
 impl Runtime {
+    fn historical_cpu_intersections(&self, spans: &[Span]) -> Result<Vec<Span>, Error> {
+        if spans.is_empty() {
+            return Ok(Vec::new());
+        }
+        let metadata = self.captured_gpu_metadata_ownership()?;
+        let mut excluded = Vec::new();
+        let mut base = 0;
+        for span in spans {
+            let address = span.cpu_address.ok_or(Error::Argument)?;
+            let end = address.checked_add(span.size).ok_or(Error::Argument)?;
+            for &(lo, hi) in &metadata {
+                let lo = address.max(lo);
+                let hi = end.min(hi);
+                if lo < hi {
+                    excluded.push(base + lo - address..base + hi - address);
+                }
+            }
+            base += span.size;
+        }
+        for owner in self.asynchronous.writers.buffer_owner_snapshot()? {
+            excluded.extend(owner.cpu_generation_exclusions(spans)?);
+        }
+        excluded.sort_unstable_by_key(|range| range.start);
+        let mut owned: Vec<std::ops::Range<u64>> = Vec::new();
+        for range in excluded {
+            if let Some(last) = owned.last_mut().filter(|last| range.start <= last.end) {
+                last.end = last.end.max(range.end);
+            } else {
+                owned.push(range);
+            }
+        }
+        let mut result = Vec::new();
+        let mut base = 0;
+        for span in spans {
+            let end = base + span.size;
+            let mut at = base;
+            let first = owned.partition_point(|range| range.end <= base);
+            for cut in owned[first..]
+                .iter()
+                .take_while(|range| range.start < end)
+                .cloned()
+                .chain(std::iter::once(end..end))
+            {
+                let hi = cut.start.min(end);
+                if at < hi {
+                    result.push(Span {
+                        offset: span.offset + at - base,
+                        size: hi - at,
+                        cpu_address: span.cpu_address.map(|address| address + at - base),
+                        ..*span
+                    });
+                }
+                at = at.max(cut.end).min(end);
+            }
+            base = end;
+        }
+        Ok(result)
+    }
+
     pub(in crate::native) fn queued_native_pool_range(
         &self,
         address: u64,
@@ -166,6 +225,10 @@ impl Runtime {
                 });
             }
         }
+        // One current GPU-owned fragment cannot erase the rest of this
+        // object's original CPU generation. Materialise independent CPU holes
+        // beside their actual GPU complements, then recheck exact ownership.
+        let covered = self.historical_cpu_intersections(&covered)?;
         if covered.is_empty() || !self.retained_generation_cpu_owned(&covered)? {
             return Ok(Some(false));
         }
