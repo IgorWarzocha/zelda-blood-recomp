@@ -112,17 +112,20 @@ def main():
                 os.write(ctl_write, (command + "\n").encode())
                 deadline = time.monotonic() + 20
                 answer = b""
-                while not answer.endswith(b"\n"):
+                # perf's evlist__ctlfd_ack writes sizeof("ack\n"), including
+                # the terminating NUL. Consume it too, including split reads.
+                expected = b"ack\n\0"
+                while len(answer) < len(expected):
                     if perf.poll() is not None:
                         raise RuntimeError(f"perf exited {perf.returncode} before {command} acknowledgement")
                     if time.monotonic() >= deadline:
                         raise TimeoutError(f"perf {command} acknowledgement timed out; causal remains untriggered")
                     if select.select([ack_read], [], [], 0.1)[0]:
-                        part = os.read(ack_read, 64)
+                        part = os.read(ack_read, len(expected) - len(answer))
                         if not part:
                             raise RuntimeError("perf acknowledgement pipe closed")
                         answer += part
-                if answer != b"ack\n":
+                if answer != expected:
                     raise RuntimeError(f"unexpected perf acknowledgement: {answer!r}")
                 evidence[command + "_ack_ns"] = time.monotonic_ns()
                 save()
