@@ -197,7 +197,7 @@ pub(super) extern "C" fn submit(cpu: *mut cpu::Cpu) {
         };
         let audit = state(|state| Ok(state.audit.clone()))?;
         let sample = video_audit::begin(&audit, Phase::Submit, key)?;
-        let attempt = |packet, allow_wait| {
+        let attempt = |packet: Packet, allow_wait: bool| {
             state(|state| {
                 let decoder = state.decoders.get_mut(key).map_err(fault)?;
                 if !allow_wait && !decoder.can_submit_without_wait() {
@@ -267,7 +267,7 @@ pub(super) extern "C" fn acquire(cpu: *mut cpu::Cpu) {
         let (out, fence, key) = (cpu.x[0], cpu.x[1], cpu.x[2]);
         let audit = state(|state| Ok(state.audit.clone()))?;
         let sample = video_audit::begin(&audit, Phase::Acquire, key)?;
-        let attempt = |allow_wait| {
+        let attempt = |allow_wait: bool| {
             state(|state| {
                 let decoder = state.decoders.get_mut(key).map_err(fault)?;
                 let timing = sample.map(|_| Instant::now());
