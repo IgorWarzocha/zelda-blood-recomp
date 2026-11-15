@@ -51,6 +51,7 @@ pub(crate) static SECTIONS: &[(&str, Section)] = &[
     ("RUMBLE_STRENGTH", Section::Input),
     ("RUMBLE_CURVE", Section::Input),
     ("RUMBLE_TRIGGERS", Section::Input),
+    ("PAD_DEVICE", Section::Input),
     ("PAD_LAYOUT", Section::Input),
     ("STICK_DEADZONE", Section::Input),
     ("MOUSE_SENS", Section::Input),

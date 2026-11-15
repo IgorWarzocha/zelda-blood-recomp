@@ -50,6 +50,7 @@ pub(crate) static KNOWN: &[&str] = &[
     "MOUSE_SENS",
     "OPERATION_MODE",
     "OUTPUT_RES",
+    "PAD_DEVICE",
     "PAD_LAYOUT",
     "PERF_OVERLAY",
     "RENDER_SCALE",

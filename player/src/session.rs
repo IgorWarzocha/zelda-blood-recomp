@@ -223,6 +223,7 @@ impl Session {
         for key in [
             "FULLSCREEN",
             "WINDOW_SIZE",
+            "PAD_DEVICE",
             "PAD_LAYOUT",
             "STICK_DEADZONE",
             "MOUSE_SENS",

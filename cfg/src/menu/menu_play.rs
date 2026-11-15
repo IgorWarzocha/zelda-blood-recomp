@@ -54,6 +54,12 @@ pub(crate) const ROWS: &[SettingMeta] = &[
         apply: Apply::Live,
     },
     SettingMeta {
+        key: "PAD_DEVICE",
+        default_value: "auto",
+        values: None,
+        apply: Apply::Live,
+    },
+    SettingMeta {
         key: "PAD_LAYOUT",
         default_value: "auto",
         values: Some("auto|nintendo|xbox|xbox_prompts"),

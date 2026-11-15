@@ -79,6 +79,7 @@ pub fn value(name: &str) -> String {
         "WINDOW_SIZE" => "1920x1080",
         "MOTION" => "1",
         "RUMBLE_TRIGGERS" => "0",
+        "PAD_DEVICE" => "auto",
         "PAD_LAYOUT" => "auto",
         "STICK_DEADZONE" => "8",
         "MOUSE_SENS" => "1",

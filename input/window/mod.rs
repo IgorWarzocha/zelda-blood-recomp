@@ -12,6 +12,8 @@ mod loading;
 mod log;
 mod open;
 pub(crate) mod pad;
+mod pad_choose;
+mod pad_devices;
 pub(crate) mod pad_read;
 pub(crate) mod pad_scan;
 mod probe;
