@@ -8,6 +8,7 @@ mod imm;
 pub mod ir;
 mod memory;
 pub mod ops;
+pub(super) mod ordered;
 pub(super) mod pointer_auth;
 mod register;
 mod transfers;

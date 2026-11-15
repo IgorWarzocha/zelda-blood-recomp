@@ -1,7 +1,7 @@
 // SSA register caching adapted from Kirikae clif.rs @
 // 304a1093114f9ddbe268897e2ddb5576676d9b11.
 // Copyright (c) 2026 The Kirikae authors. MIT; see ../../LICENSE-Kirikae.
-use super::a64::ir::{Expr, Insn, Stmt};
+use super::a64::ir::{Expr, Insn, Stmt, SysReg};
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Value, types};
 use cranelift_frontend::{FunctionBuilder, Variable};
 use std::{
@@ -26,12 +26,13 @@ impl Registers {
                     | Stmt::SetReg(_, e)
                     | Stmt::SetSp(e)
                     | Stmt::SetNzcv(e)
+                    | Stmt::SetSysReg(_, e)
                     | Stmt::SetV { value: e, .. }
                     | Stmt::JumpIf(e, _)
                     | Stmt::JumpIndirect(e)
                     | Stmt::CallIndirect(e)
                     | Stmt::Return(e) => reads(e, &mut used),
-                    Stmt::Store { addr, value, .. } => {
+                    Stmt::Store { addr, value, .. } | Stmt::AtomicStore { addr, value, .. } => {
                         reads(addr, &mut used);
                         reads(value, &mut used);
                     }
@@ -86,6 +87,7 @@ pub(super) fn written_field(stmt: &Stmt) -> Option<usize> {
         Stmt::SetReg(n, _) => Some(offset_of!(cpu::Cpu, x) + *n as usize * 8),
         Stmt::SetSp(_) => Some(offset_of!(cpu::Cpu, sp)),
         Stmt::SetNzcv(_) => Some(offset_of!(cpu::Cpu, nzcv)),
+        Stmt::SetSysReg(SysReg::TpidrEl0, _) => Some(offset_of!(cpu::Cpu, tpidr)),
         Stmt::SetV { reg, hi, .. } => Some(vector_offset(*reg, *hi)),
         _ => None,
     }
@@ -93,6 +95,14 @@ pub(super) fn written_field(stmt: &Stmt) -> Option<usize> {
 
 pub(super) fn vector_offset(reg: u8, hi: bool) -> usize {
     offset_of!(cpu::Cpu, v) + reg as usize * 16 + usize::from(hi) * 8
+}
+
+pub(super) fn tls_offset(reg: SysReg) -> usize {
+    match reg {
+        SysReg::TpidrEl0 => offset_of!(cpu::Cpu, tpidr),
+        SysReg::TpidrroEl0 => offset_of!(cpu::Cpu, tpidrro),
+        _ => unreachable!("validated private TLS register"),
+    }
 }
 
 fn reads(e: &Expr, used: &mut BTreeSet<usize>) {
@@ -109,12 +119,25 @@ fn reads(e: &Expr, used: &mut BTreeSet<usize>) {
         Expr::V { reg, hi } => {
             used.insert(vector_offset(*reg, *hi));
         }
+        Expr::SysReg(reg) => {
+            used.insert(tls_offset(*reg));
+        }
         Expr::Op(_, args) => {
             for arg in args {
                 reads(arg, used);
             }
         }
-        Expr::Load { addr, .. } => reads(addr, used),
+        Expr::Load { addr, .. } | Expr::AtomicLoad { addr, .. } => reads(addr, used),
+        Expr::AtomicCas {
+            addr,
+            expected,
+            value,
+            ..
+        } => {
+            reads(addr, used);
+            reads(expected, used);
+            reads(value, used);
+        }
         _ => {}
     }
 }

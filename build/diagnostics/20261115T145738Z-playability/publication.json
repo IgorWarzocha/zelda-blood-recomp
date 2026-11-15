@@ -1,0 +1,76 @@
+{
+  "canonical_base": "699055a3801bc722d0738c0ac0a77ee46e9da655",
+  "branches": [
+    {
+      "crate": "host",
+      "branch": "perf/concurrent-fs-reads-20261115",
+      "sha": "3135bf45d92605b7ac0b93e0e4457d0d146c5abb",
+      "tree": "c01ebd48b10535171730268d6017a04cd3c46562"
+    },
+    {
+      "crate": "kernel",
+      "branch": "perf/kernel-waiter-order-20261115",
+      "sha": "55e1a9a694b8f70c2587a74d17d0fe9ccafedf87",
+      "tree": "1c5683bad15defce62ba5558fb3ff222a64b266b"
+    },
+    {
+      "crate": "lifter",
+      "branch": "perf/native-ordered-tls-20261115",
+      "sha": "7cb02b28f77c023bba40da8befcca67251beaad5",
+      "tree": "1924cf4ee8bee18462137e25a67c3ea59dfbb132"
+    },
+    {
+      "crate": "vk",
+      "branch": "perf/descriptor-state-reuse-20261115",
+      "sha": "e5c10e2c1383704810c2632a7f3ae2f89ed03bea",
+      "tree": "a61777fd837822acafe3c3e84e478c25be8107a6"
+    }
+  ],
+  "source_sha256": {
+    "host/src/active.rs": "f0ccdcb957785d620571da6ae105b93ec159c52166e57b661bc662c93e6ac25c",
+    "host/src/content.rs": "e16b9b916cbd2214414ce83f3326cfca2e9a61cc31ac85f778225be261a1f114",
+    "host/src/fs_calls/AGENTS.md": "bd20c698c294ba491fc937d5ec7beb8705e179ae7dd8f9e0a499416ad849b7f8",
+    "host/src/fs_calls/directory.rs": "35a9dc9ff8c8afc7a3d31bd55a8df85e030f8582d86524b78483b9a2daa2c9b7",
+    "host/src/fs_calls/file.rs": "6a2fa864d613423511e272fb62cc86cfd3db78316970b074401387c4c82d763c",
+    "host/src/fs_calls/mod.rs": "c6b6498ac590d8e22c63ef0937a2c79ec94d0454cfc9b8420fd53b3790a10756",
+    "kernel/AGENTS.md": "34463ed37acbeee2e71fd7224324245875521b764bf743204c5d3cf6f05bf538",
+    "kernel/src/address.rs": "bd6e6d96718380d58201d12db33e56501e9deff0c17ccc8239ea7c3f507e9941",
+    "kernel/src/address_queue.rs": "d7dad411415505b477a30a69eb93d8d3b110a5a7dcdadc0e3883a4b5e6306477",
+    "kernel/src/coresched.rs": "9d5005c1879b317010d6e520e6a672312a7aa2bd1f374ddd5d15f4918f677413",
+    "kernel/src/lib.rs": "751ed0c8fd8c9d95ced93dd1234f5ac7afbd6b490cbe3bbe3025e1aaff26828b",
+    "kernel/src/lock.rs": "96b09233164609dda1644dc357d81ca314f211bdf62ba57673184b93bc1dd224",
+    "kernel/src/lock_queue.rs": "d5103dd7070f13cf90fb3cab583e50c7c6eed456c3e79629785eeced3474d6fb",
+    "kernel/src/priorities.rs": "299bf65cf1d91660978f4db8f97fdd048cbbc031fe3c120d89049422d327c9d7",
+    "kernel/src/wait.rs": "5f300cb440b89ff4fdb644230a015aed7caea500f3305906fb8123754bfcab78",
+    "lifter/AGENTS.md": "568d426063bb6c15485cab46417652adea2bacb779ddae28a56d104c5c2f0ccc",
+    "lifter/src/native/a64/ir.rs": "029516dc24c363fb9f0c19fe789d7ff2e51d5ab02f908689fea78fd9f1705062",
+    "lifter/src/native/a64/memory.rs": "b37e358065f0272459c139edb832b652b070cedd064f5155a1d01609379f835b",
+    "lifter/src/native/a64/mod.rs": "fff4964435c38d18adc5db4acf0db279f4e58a5ebf470a050eaab72eee51e1eb",
+    "lifter/src/native/a64/ordered.rs": "3b3f23465a6dc58a5897e2fe703c382efcf0982c305b68b0ff1372870581f679",
+    "lifter/src/native/coverage.rs": "b4e825b617739d3ae993cdd2fdc7318c61d1b6cbba7ff7c5483e7476775ce6d7",
+    "lifter/src/native/emit.rs": "3cfdafc7546d74da658715209efebff62c63db8d67ccc73c15b679b34f4b2a20",
+    "lifter/src/native/registers.rs": "7b89388edb183fcf1f735bf5a35108b9797ee058ba06556f9802f50f8096914e",
+    "lifter/src/native/validate.rs": "dc32ab10ed0cebc87ce05d28ae7c9ea7183b6ba39fd4edc3afbd25ac838bacf0",
+    "lifter/tools/compare_native_coverage.py": "4148e66a5a3515a3f47cb728aa570eddb36de828c468f3a687e11e19d3dc5955",
+    "vk/src/gpu/game/graphics/AGENTS.md": "2940348080cad1dcae58788297c2b817604337a1d77b79514369538e15ebe918",
+    "vk/src/gpu/game/graphics/descriptors.rs": "98bb41e495050fbda98df67dfc724116f388befdf09ecb436b8734d31131214c",
+    "vk/src/gpu/game/graphics/descriptors/index.rs": "1a0829e6699e7fa7b7495abfc76565ff74bb185c352d8565246bfdbda502c78f",
+    "vk/src/gpu/game/graphics/descriptors/layout.rs": "c0bfef97daae16cda07ac47766073d174106410cef578955485a333d5a15caea",
+    "vk/src/gpu/game/graphics/draw/record.rs": "f74d69b370486d5238231319d5bb5152257b0ab83e0af254024e8d5b2cb948ec",
+    "vk/src/gpu/game/graphics/draw/state.rs": "953fbb3707fb152459f39503d321f6b0b500451fac23b627c5ae962f34b520d2",
+    "vk/src/gpu/game/graphics/heap.rs": "98700c6f887ea9b175a7b3e369e79efc4619c66c10ae09b3479b7449e57cad9b",
+    "vk/src/gpu/game/graphics/heap/AGENTS.md": "1bd0a34b8147a4817a3e3f948b4aa31ab45b5b2a71fb35912fe39b984a38cd74",
+    "vk/src/gpu/game/graphics/heap/key.rs": "f8fd8e6a3b352bb8ddae3e6b2a402fd9ab1f564fc6864309d307f243f8ec3422",
+    "vk/src/gpu/game/graphics/heap/write.rs": "c9ddf71d1bfea522e16e1ec973dad8831e44533b69f046c718b5ffee86a0f5dd"
+  },
+  "server_source_commit": "33bd38052a43ee6daa4a709944eceea390955085",
+  "combined_build_source": "385f12d96363104344ef359f5e748be08f783906",
+  "validation": {
+    "combined_build": "passed",
+    "baseline_build": "passed",
+    "rust_warnings": 0,
+    "native_coverage": "18 new whole regions in a targeted 64-region selection",
+    "runtime_execution": false,
+    "speedup_measured": false
+  }
+}

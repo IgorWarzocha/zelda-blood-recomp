@@ -1,0 +1,30 @@
+{
+  "status": "passed",
+  "original_spans_scanned": 286338,
+  "scan_complete": true,
+  "selected_whole_regions": 64,
+  "admitted_regions": {
+    "baseline": 0,
+    "candidate": 18
+  },
+  "new_regions": 18,
+  "regressed_regions": 0,
+  "static_instruction_sites": {
+    "baseline": {},
+    "candidate": {
+      "instructions": 1370,
+      "direct_calls": 51,
+      "indirect_calls": 9,
+      "svc_sites": 0,
+      "external_tails": 5,
+      "indirect_tails": 10,
+      "atomic_loads": 14,
+      "atomic_stores": 5,
+      "atomic_cas": 15,
+      "tls_reads": 3,
+      "tls_writes": 1
+    }
+  },
+  "runtime_execution": false,
+  "speedup_measured": false
+}

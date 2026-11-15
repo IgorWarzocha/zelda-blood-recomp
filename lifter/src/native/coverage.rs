@@ -1,5 +1,5 @@
 //! Static instruction-site inventory, never a claim of runtime execution.
-use super::a64::ir::{Control, Insn, Stmt};
+use super::a64::ir::{Control, Expr, Insn, Stmt, SysReg};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -10,6 +10,11 @@ pub struct RegionCoverage {
     pub svc_sites: usize,
     pub external_tails: usize,
     pub indirect_tails: usize,
+    pub atomic_loads: usize,
+    pub atomic_stores: usize,
+    pub atomic_cas: usize,
+    pub tls_reads: usize,
+    pub tls_writes: usize,
 }
 
 impl RegionCoverage {
@@ -20,6 +25,11 @@ impl RegionCoverage {
         self.svc_sites += other.svc_sites;
         self.external_tails += other.external_tails;
         self.indirect_tails += other.indirect_tails;
+        self.atomic_loads += other.atomic_loads;
+        self.atomic_stores += other.atomic_stores;
+        self.atomic_cas += other.atomic_cas;
+        self.tls_reads += other.tls_reads;
+        self.tls_writes += other.tls_writes;
     }
 }
 
@@ -31,6 +41,13 @@ pub(super) fn inventory(insns: &BTreeMap<u64, Insn>) -> RegionCoverage {
     for insn in insns.values() {
         for stmt in &insn.stmts {
             match stmt {
+                Stmt::Let(_, Expr::AtomicLoad { .. }) => counts.atomic_loads += 1,
+                Stmt::Let(_, Expr::AtomicCas { .. }) => counts.atomic_cas += 1,
+                Stmt::AtomicStore { .. } => counts.atomic_stores += 1,
+                Stmt::SetReg(_, Expr::SysReg(SysReg::TpidrEl0 | SysReg::TpidrroEl0)) => {
+                    counts.tls_reads += 1;
+                }
+                Stmt::SetSysReg(SysReg::TpidrEl0, _) => counts.tls_writes += 1,
                 Stmt::Call(_) => counts.direct_calls += 1,
                 Stmt::CallIndirect(_) => counts.indirect_calls += 1,
                 Stmt::Svc(_) => counts.svc_sites += 1,

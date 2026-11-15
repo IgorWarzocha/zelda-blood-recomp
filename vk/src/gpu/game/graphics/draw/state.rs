@@ -1,11 +1,12 @@
 //! Driver command state belongs to one command buffer, never to guest resources.
-use super::super::{DepthState, NativeOutputState, RasterState, ShadingRateState};
+use super::super::{DepthState, NativeOutputState, RasterState, ShadingRateState, heap::Bound};
 use crate::gpu::native_graphics::Native;
 use ash::vk;
 
 #[derive(Default)]
 pub(in crate::gpu::game) struct DrawState {
     pipeline: Option<vk::Pipeline>,
+    heap: Option<Bound>,
     raster: Option<RasterKey>,
     fragment: Option<FragmentKey>,
     viewport: Option<[u32; 6]>,
@@ -67,6 +68,26 @@ struct FragmentKey {
 }
 
 impl DrawState {
+    pub(in crate::gpu::game) fn bind_heap(
+        &mut self,
+        native: &Native,
+        command: vk::CommandBuffer,
+        heap: &Bound,
+    ) {
+        if self
+            .heap
+            .as_ref()
+            .is_some_and(|old| old.same_snapshot(heap))
+        {
+            return;
+        }
+        // This key belongs to one command buffer and is cleared at every
+        // pipeline/non-draw boundary. Non-heap descriptor commands invalidate
+        // both heap binds and push data, so they may never preserve this key.
+        unsafe { heap.bind(&native.heap, command) };
+        self.heap = Some(heap.clone());
+    }
+
     pub(in crate::gpu::game) fn output(
         &mut self,
         native: &Native,

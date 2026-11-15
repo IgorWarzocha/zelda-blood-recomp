@@ -1,4 +1,5 @@
 mod bindings;
+mod index;
 mod layout;
 mod lifetime;
 mod write;

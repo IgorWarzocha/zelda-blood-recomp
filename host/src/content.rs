@@ -1,12 +1,12 @@
 //! Real content and a separate persistent profile for the Rust runtime.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use crate::error::Error;
 
 pub struct Ready {
-    pub files: Arc<Mutex<fs::FileSystem>>,
+    pub files: Arc<RwLock<fs::FileSystem>>,
     pub system: Arc<Mutex<crate::system_calls::State>>,
     pub fsr_assets: PathBuf,
     rom_files: u64,
@@ -30,7 +30,7 @@ impl Ready {
         let mut system = crate::system_calls::State::new(account);
         system.set_font_dir(romfs);
         Ok(Self {
-            files: Arc::new(Mutex::new(fs::FileSystem::new(rom, host))),
+            files: Arc::new(RwLock::new(fs::FileSystem::new(rom, host))),
             system: Arc::new(Mutex::new(system)),
             fsr_assets: assets.to_path_buf(),
             rom_files,
