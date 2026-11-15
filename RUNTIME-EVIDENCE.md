@@ -1,8 +1,8 @@
 # Runtime evidence
 
-Updated 2026-11-15 UTC. This is a curated public handoff for implementation
-agents, not a raw log archive. Times below are seconds since each run started.
-The full captures remain private under `build/diagnostics/<run-id>`.
+Updated 2026-11-15 UTC. This summary accompanies the tracked raw evidence for
+implementation agents in this private repository. Times below are seconds since
+each run started. Captures live under `build/diagnostics/<run-id>`.
 
 ## What works and what does not
 
@@ -555,9 +555,11 @@ revision, compiler identity, warm/cold distinction, actual termination cause and
 short decisive excerpts. Separate observed behaviour from proposed mechanisms.
 Keep unresolved failures visible when reporting local successes.
 
-Do not commit raw `game.err`, GDB dumps, shader words, disassembly, guest register
-dumps, memory snapshots, generated guest code, saves, screenshots, package files
-or private patch manifests. Text format and small size do not make those safe
-to publish. Guest virtual addresses and source digests above identify a failure
-without distributing guest instructions or content. Retain full captures locally
-and share only a deliberately reviewed, minimal excerpt when needed.
+Publish relevant, reasonably sized raw logs, GDB diagnostics, screenshots,
+metadata, producer logs and traces alongside the changes. Stage exact evidence
+paths under the ignored `build/` directory and retain each run's `.keep`. This
+summary supplements those files rather than replacing them with excerpts.
+
+Keep game inputs, generated guest code, saves, package files, private patch
+manifests, binary caches and large binary artefacts private. Repository access
+does not authorise changing its visibility.
