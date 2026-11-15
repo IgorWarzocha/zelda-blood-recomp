@@ -131,6 +131,17 @@ with no scheduler parks inside submit or acquire. Decoder lookahead stayed
 supplied. Kernel memory peaked at 5,392,764,928 bytes with no memory-high or OOM
 events. Safe logs, quota snapshots and selected captures accompany the run.
 
+Igor requested a 5 ms quota experiment. `af4810ef` changed only the quota policy,
+using the same built host and v16 guest library. Run `190634` verified
+`cpu.max=60000 5000` in both cgroups and completed a 20-second movie window.
+Movie delivery remained around 12 to 20 FPS, while guest presentation repeatedly
+fell to roughly 0.4 to 5 FPS with image ages above one second. The inspected
+`window-36.png` showed the dim moon scene at 5.1 guest and 11.8 movie FPS.
+This was worse pacing, so the 5 ms setting was rejected in favour of 10 ms.
+No additional timing loop was run. The run and previous 40-second window
+complete the bounded comparison. The shorter window does not compare title FPS.
+Raw evidence records the failed experiment rather than claiming an improvement.
+
 Run `170555` used revision `3c39adc7`, native v14 and compiler
 `33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
 The combined release gate passed in 48.38 seconds with zero warnings. Startup
