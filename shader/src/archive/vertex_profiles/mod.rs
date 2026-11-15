@@ -1,11 +1,24 @@
 //! Asset-declared vertex candidates, never inferred active material bindings.
 mod bfres;
 mod bfsha;
+pub mod persistence;
 mod read;
 
 use super::{Error, container};
 use crate::ScalarType;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+/// One model declaration in one exact FSHA payload. Identical copies retain
+/// every supplying archive path without repeating their source arrays.
+#[derive(Clone, Debug)]
+pub struct VertexDeclaration {
+    pub providers: Vec<String>,
+    pub shader_archive: String,
+    pub shader_model: String,
+    pub digest: [u8; 32],
+    pub sources: Arc<Vec<[u8; 32]>>,
+}
 
 #[derive(Clone, Debug)]
 pub struct VertexAttribute {
@@ -21,7 +34,9 @@ pub struct VertexProfile {
     pub shader_archive: String,
     pub shader_model: String,
     /// Original-source digest namespace, not native-direct identity.
-    pub sources: Vec<[u8; 32]>,
+    pub sources: Arc<Vec<[u8; 32]>>,
+    /// Index into Inventory::declarations; never a selected draw binding.
+    pub declaration: Option<usize>,
     pub inputs: Vec<VertexAttribute>,
     /// Unresolved ownership/remapping invalidates this profile, not other assets.
     pub issues: Vec<String>,
@@ -30,6 +45,7 @@ pub struct VertexProfile {
 }
 
 pub struct Inventory {
+    pub declarations: Vec<Arc<VertexDeclaration>>,
     pub profiles: Vec<VertexProfile>,
     pub issues: Vec<String>,
     /// Parser contract plus exact selected archive names/contents/dictionaries.
@@ -44,6 +60,7 @@ struct Material {
 }
 
 struct Model {
+    providers: Vec<String>,
     archive: String,
     name: String,
     locations: BTreeMap<String, u32>,
@@ -131,7 +148,13 @@ impl Assets {
                             .entry((model.archive.clone(), model.name.clone()))
                             .or_default();
                         if !group.iter().any(|old| old.digest == model.digest) {
+                            let mut model = model;
+                            model.providers.push(name.into());
                             group.push(model);
+                        } else if let Some(old) =
+                            group.iter_mut().find(|old| old.digest == model.digest)
+                        {
+                            old.providers.push(name.into());
                         }
                     }
                 }
@@ -142,38 +165,63 @@ impl Assets {
     }
 
     pub fn finish(mut self) -> Inventory {
+        let mut declarations = Vec::new();
+        let mut owners = BTreeMap::new();
+        for (key, models) in &mut self.models {
+            models.sort_by_key(|model| model.digest);
+            let mut entries = Vec::new();
+            for model in models {
+                model.providers.sort();
+                model.providers.dedup();
+                let index = declarations.len();
+                declarations.push(Arc::new(VertexDeclaration {
+                    providers: model.providers.clone(),
+                    shader_archive: model.archive.clone(),
+                    shader_model: model.name.clone(),
+                    digest: model.digest,
+                    sources: Arc::new(std::mem::take(&mut model.sources)),
+                }));
+                entries.push((index, std::mem::take(&mut model.locations)));
+            }
+            owners.insert(key.clone(), entries);
+        }
         let mut profiles = Vec::with_capacity(self.materials.len());
         for material in self.materials {
-            let mut profile = VertexProfile {
-                asset: material.asset,
+            let base = VertexProfile {
+                asset: material.asset.clone(),
                 shader_archive: material.archive.clone(),
                 shader_model: material.model.clone(),
-                sources: Vec::new(),
+                sources: Arc::new(Vec::new()),
+                declaration: None,
                 inputs: Vec::new(),
                 issues: Vec::new(),
                 slot_issues: Vec::new(),
             };
-            match self.models.get(&(material.archive, material.model)) {
-                Some(models) if models.len() == 1 => {
-                    let model = &models[0];
-                    profile.sources.clone_from(&model.sources);
-                    for (name, &location) in &model.locations {
-                        match material.attributes.get(name).and_then(|&f| attribute_format(f)) {
+            match owners.get(&(material.archive, material.model)) {
+                Some(models) => {
+                    for (index, locations) in models {
+                        let mut profile = base.clone();
+                        profile.declaration = Some(*index);
+                        profile.sources = Arc::clone(&declarations[*index].sources);
+                        for (name, &location) in locations {
+                            match material.attributes.get(name).and_then(|&f| attribute_format(f)) {
                             Some((components, scalar)) => profile.inputs.push(VertexAttribute {
                                 name: name.clone(), location, components, scalar }),
                             None => profile.slot_issues.push(format!("location={location} name={name}: absent or unsupported asset format")),
                         }
+                        }
+                        profile.inputs.sort_by_key(|input| input.location);
+                        profiles.push(profile);
                     }
-                    profile.inputs.sort_by_key(|input| input.location);
                 }
-                Some(_) => profile
-                    .issues
-                    .push("ambiguous ShaderModel archive declaration".into()),
-                None => profile
-                    .issues
-                    .push("missing ShaderModel archive declaration".into()),
+                None => {
+                    let mut profile = base;
+                    profile
+                        .issues
+                        .push("missing ShaderModel archive declaration".into());
+                    profiles.push(profile);
+                }
             }
-            profiles.push(profile);
         }
         profiles.sort_by(|a, b| a.asset.cmp(&b.asset));
         self.issues.sort();
@@ -184,6 +232,7 @@ impl Assets {
             identity.extend_from_slice(&digest);
         }
         Inventory {
+            declarations,
             profiles,
             issues: self.issues,
             identity: crate::sha256::sha256(&identity),

@@ -94,6 +94,7 @@ pub(super) fn parse(data: &[u8]) -> Result<Vec<Model>, Error> {
             }
         }
         result.push(Model {
+            providers: Vec::new(),
             archive: archive.clone(),
             name: model_name,
             locations,
