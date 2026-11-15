@@ -1,32 +1,128 @@
-"""Frozen producer binaries are reusable only for the complete source revision."""
+"""Verified producers bind exact compiled sources, not unrelated controller edits."""
+import hashlib
+import json
+from pathlib import PurePosixPath
+import re
 import shlex
+import subprocess
 import time
 
 from server_preparation_setup import capped_command, mirror
 from server_preparation_transport import publish_header, remote_command
 
 
+_CACHE_PROBE = """
+import json, os, re, sys
+from pathlib import Path
+base, compiler, requested = sys.argv[1:]
+directory = Path(base) / "producers"
+try:
+    with os.scandir(directory) as scan:
+        entries = list(scan)
+except FileNotFoundError:
+    entries = []
+verified = []
+for entry in entries:
+    revision = entry.name
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
+        continue
+    path = Path(entry.path)
+    receipt = path / "verified"
+    binary = path / "prepare-shaders"
+    try:
+        valid = (entry.is_dir(follow_symlinks=False) and not receipt.is_symlink()
+                 and not binary.is_symlink() and binary.is_file()
+                 and receipt.read_text().rstrip("\\n") ==
+                 f"revision\\t{revision}\\ncompiler\\t{compiler}")
+    except FileNotFoundError:
+        valid = False
+    if not valid:
+        if revision == requested and (receipt.exists() or receipt.is_symlink()):
+            raise ValueError("invalid exact frozen producer cache receipt")
+        continue
+    verified.append((receipt.stat().st_mtime_ns, revision))
+print(json.dumps([revision for _, revision in sorted(verified, reverse=True)]))
+"""
+
+
+def controller_only(name):
+    """Unknown paths, native source, manifests and build inputs always rebuild."""
+    if any(ord(char) < 32 or ord(char) == 127 for char in name):
+        return False
+    path = PurePosixPath(name)
+    if path.name in {"AGENTS.md", "README", "README.md", "README.rst", "README.txt"}:
+        return True
+    if path.parts[0] == "docs" and path.suffix in {
+            ".md", ".txt", ".rst", ".adoc", ".png", ".jpg", ".jpeg", ".svg", ".gif", ".webp"}:
+        return True
+    if path.parent == PurePosixPath("compiled-guest/tools") and path.suffix == ".py":
+        return True
+    if path.parent != PurePosixPath("tools") or path.suffix != ".py":
+        return False
+    return (path.name in {"prepare-shaders-offline.py", "server_preparation.py",
+                          "server_producer.py", "server_verified_files.py", "cpu_envelope.py",
+                          "run_resources.py", "run_memory.py"} or
+            path.name.startswith(("server_preparation_", "offline_preparation_")))
+
+
+def equivalence(session, cached, requested):
+    difference = subprocess.run([
+        "git", "-C", str(session.root), "diff", "--no-ext-diff", "--no-renames",
+        "--no-textconv", "--name-only", "-z", cached, requested, "--"], capture_output=True)
+    if difference.returncode:
+        return None  # A remote cache may predate the available local Git history.
+    try:
+        paths = [name.decode("utf-8") for name in difference.stdout.split(b"\0") if name]
+    except UnicodeDecodeError:
+        return None
+    if not all(controller_only(name) for name in paths):
+        return None
+    return dict(equivalence_policy="controller-docs-v1",
+                equivalence_paths=json.dumps(paths, separators=(",", ":")),
+                equivalence_paths_sha256=hashlib.sha256(difference.stdout).hexdigest())
+
+
 def ensure(session, identity, revision, source, base):
     started = time.monotonic()
-    receipt = dict(version=1, revision=revision, compiler=identity, status="checking", elapsed_ms=0)
+    receipt = dict(version=2, revision=revision, requested_revision=revision,
+                   binary_revision=revision, compiler=identity, status="checking", elapsed_ms=0)
     receipt_path = session.directory / "build.tsv"
     publish_header(receipt_path, receipt, receipt.keys())
-    session._status("producer-check", meaning="checking exact source-revision producer; worker not started")
+    session._status("producer-check", meaning="checking verified compiled-source producer; worker not started")
     cached = base + "/producers/" + revision
     executable = session.remote + "/prepare-shaders"
     expected = f"revision\t{revision}\ncompiler\t{identity}"
-    probe = ("if test -f " + shlex.quote(cached + "/verified") + "; then "
-             "test \"$(cat " + shlex.quote(cached + "/verified") + ")\" = " + shlex.quote(expected) +
-             " || exit 1; " + remote_command(["cp", cached + "/prepare-shaders", executable]) +
-             " && printf 'reused\\n'; else printf 'build\\n'; fi")
+    probe = remote_command(["python3", "-c", _CACHE_PROBE, base, identity, revision])
     mode_path = session.directory / "producer-mode"
     with mode_path.open("xb") as output:
         session.run(["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", session.server,
-                     capped_command("sh -c " + shlex.quote(probe), session.cpu_limit,
+                     capped_command(probe, session.cpu_limit,
                                     session.remote_slice)], stdout=output)
-    mode = mode_path.read_text().strip()
-    if mode not in ("reused", "build"):
+    candidates = json.loads(mode_path.read_text())
+    if not isinstance(candidates, list) or any(
+            not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value)
+            for value in candidates):
         raise ValueError("invalid frozen producer cache receipt")
+    mode = "reused" if revision in candidates else "build"
+    if mode == "build" and session.producer_revision is None:
+        for candidate in candidates:
+            session._check()
+            proof = equivalence(session, candidate, revision)
+            if proof is not None:
+                receipt.update(binary_revision=candidate, **proof)
+                mode = "reused-equivalent"
+                break
+    receipt.update(mode=mode)
+    publish_header(receipt_path, receipt, receipt.keys())
+    if mode != "build":
+        binary_revision = receipt["binary_revision"]
+        binary_cache = base + "/producers/" + binary_revision
+        # Recheck the selected receipt at copy time; never publish an alias cache
+        # entry under requested_revision for a different binary_revision.
+        verified = f"revision\t{binary_revision}\ncompiler\t{identity}"
+        session.ssh("test \"$(cat " + shlex.quote(binary_cache + "/verified") + ")\" = " +
+                    shlex.quote(verified) + " && " +
+                    remote_command(["cp", binary_cache + "/prepare-shaders", executable]))
     if mode == "build":
         if session.producer_revision is not None:
             raise ValueError("explicit frozen producer is not cached and verified; refusing a rebuild")
