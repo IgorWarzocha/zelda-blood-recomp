@@ -64,17 +64,23 @@ Programmatic UI detachment now has a separate protocol. Preparation windows agai
 share the game identity and its established workspace-5 silent routing.
 
 The `140815` recovery run selected the same cached producer, compiler and work
-identity. It failed before revalidating its first outcome because the resumed
-product checksums differed from the prior publication ledger. The error is not
-being treated as successful reuse or bypassed. The failed window was closed at
-Igor's request. No resumed compilation or whole-title readiness is established.
+identity. It failed before revalidating its first outcome because a newly created
+eligibility receipt enlarged the product set. The compiled artifact and its
+fingerprint were unchanged. Recovery now preserves every prior file checksum
+and accepts only additional source-validated eligibility receipts. The failed
+window was closed at Igor's request, and remote cleanup confirmed a free lease.
+The `143428` attempt resumes the original ledger with the original cached
+producer. Its native window uses the established workspace-5 game identity.
+Input verification reports actual byte and file totals. Revalidated products
+and whole-title completion are not yet established for this attempt.
 
 That recovery's file manifests show zero changed game-image bytes. Both RomFS
 files already matched on the server. The changed native-cache set contained
 1,450 files totalling 18,857,761 bytes. A generic transfer label hid input
 verification and did not report those known quantities. Native phase progress
-now supports bytes, files and preparation jobs. Its new backend counters and
-recovery checks still require validation together.
+now supports bytes, files and preparation jobs. The new attempt projects measured
+verification counters into that interface. Transfer and resumed product checks
+still require acceptance.
 
 Future currentness checks retain verified SHA256 results behind exact file
 identity, size and nanosecond modification/change times on both machines.
@@ -85,8 +91,13 @@ the full emitter identity. Host ExeFS verification also has an unchanged-file
 receipt for its five inputs, about 97 MB in total. Warm reuse benefits remain
 unmeasured. The `140439` host build passed in 46.14 seconds with zero warnings,
 including independent host HUD redraws and the ExeFS receipt. Actual in-game
-HUD refresh and lifecycle acceptance remain pending. Later asset-derived vertex
-profile and compiler-candidate changes have not yet passed the combined build.
+HUD refresh and lifecycle acceptance remain pending. The `143336` combined host
+and preparation build passed in 43.24 seconds with zero warnings, including
+asset-derived vertex profiles, ordinary compiler candidates and producer wiring.
+The compiler identity remains `33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
+Those candidates are not part of the frozen producer used for the resumed ledger.
+They still need actual generation and coverage acceptance, and are not proof of
+selected runtime variants or complete pipeline coverage.
 
 ## Earlier rendering evidence
 
