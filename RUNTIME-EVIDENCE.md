@@ -152,6 +152,46 @@ Across 136 device-wide samples, busy percentage had median 12, mean 13.1 and
 maximum 53. This is direct evidence of low GPU activity during that interval,
 not evidence that higher clocks alone would resolve the work-supply problem.
 
+The latest clean v15 run, `180637`, **failed whole-game acceptance and froze
+Igor's desktop badly enough that he killed it**. The runner recorded a window
+capture timeout at 235.5 seconds and eventually exited with failure. This was
+not a successful benchmark or a deliberate budget interruption. Its GDB file
+contains no usable final thread stacks.
+
+The admitted driver peak reached 14 concurrent jobs. Ten driver returns were
+reported and no CPU credit waits became cached shader failures. Those are local
+mechanism observations, not a performance win. The last driver receipt reported
+13 calls running with only 1.594 GB reserved. Available headroom reached zero.
+Process sampled RSS reached 22.80 GiB. The kernel cgroup peak was
+23,396,626,432 bytes, with 253,837 `memory.high` events and zero OOM events or
+OOM kills. The peak sample included 17.668 GB anonymous memory and 5.489 GB file
+memory, of which 5.477 GB was shared memory. This establishes severe memory
+pressure despite the absence of an OOM kill. The live owner is correcting real
+driver-memory accounting and testing worker settings, rather than treating
+the larger worker count as an optimisation by itself.
+
+The native v15 library used in that run retained all 105,375 v14 entries and
+exercised the merged leaf-call path, but no playable forest or FPS improvement
+was established. The separate v16 library is built with Cranelift 0.137.1 and
+guarded transitive summaries. It retains the same entry set, v15 inventory order
+and byte-identical guest dispatch tables. All three native objects were rebuilt;
+551 baseline C objects were reused after exact content and toolchain checks.
+v16 SHA256 is `786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2`.
+Its build evidence is in `build/diagnostics/20261115-native-v16`. It has not yet
+been executed in the game. v14 and v15 remain available.
+
+Private lifecycle captures now distinguish recorded phase use from retained
+executor catalog entries. All 14 sources and 13 exact PSO keys sampled in an
+early movie window also appeared in title, confirmation and save-selection
+windows. All 13 movie PSOs remained catalogued later. In the failed load capture,
+the sampled loading transition shared two sources and one PSO with the early
+movie; a later blank stalled-output window shared none of those sampled movie
+identities. The movie PSOs still remained catalogued. Menus retained their
+background movie, so this does not identify decoder shaders or prove whole-game
+reuse. Guest program finalization is distinct from cached executable retirement
+and physical Vulkan destruction. Bounded aggregate receipts accompany the private
+traces; captured inventories and game inputs remain private.
+
 ## Offline preparation and recovery
 
 The `131932` offline run used frozen producer `b3f4ead8` and compiler
@@ -1047,5 +1087,6 @@ seconds. These counts do not establish dynamic hits or speedup.
 Raw build logs, compiler hashes, the exact comparison command and aggregate
 results are in `build/diagnostics/20261115T180838Z-native-dag`. Original inputs,
 objects and address-bearing outputs remain private. The compiler binary is
-ready for a fresh private v16 guest-library build. The immutable v15 library
-does not contain these changes. No candidate game execution has occurred.
+was used for the fresh private v16 guest-library build described above. The
+immutable v15 library does not contain these changes. No v16 game execution
+has occurred.

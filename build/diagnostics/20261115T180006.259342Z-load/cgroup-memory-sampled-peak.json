@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "captured_at": "2026-11-15T18:05:41.460817+00:00",
+  "cgroup": {
+    "path": "/user.slice/user-1000.slice/user@1000.service/zelda_cpu.slice/zelda_cpu-runbb56346125d74f63ab7fae3b99acb934.slice",
+    "values": {
+      "memory.current": 7213633536,
+      "memory.peak": 7233216512,
+      "memory.swap.current": 0,
+      "memory.swap.peak": 0,
+      "memory.high": 22655447040,
+      "memory.max": 25172721664,
+      "memory.swap.high": "max",
+      "memory.swap.max": 0
+    },
+    "counters": {
+      "memory.events": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.events.local": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.swap.events": {
+        "high": 0,
+        "max": 0,
+        "fail": 0
+      },
+      "cgroup.events": {
+        "populated": 1,
+        "frozen": 0
+      }
+    },
+    "stat_bytes": {
+      "anon": 3099537408,
+      "file": 3829805056,
+      "kernel": 211988480,
+      "kernel_stack": 409600,
+      "pagetables": 178769920,
+      "sec_pagetables": 0,
+      "percpu": 73008,
+      "sock": 0,
+      "shmem": 3129470976,
+      "file_mapped": 1820520448,
+      "file_dirty": 5140480,
+      "file_writeback": 0,
+      "inactive_anon": 4119678976,
+      "active_anon": 2179551232,
+      "inactive_file": 690040832,
+      "active_file": 10248192,
+      "unevictable": 139264,
+      "slab_reclaimable": 29204992,
+      "slab_unreclaimable": 3501872
+    },
+    "errors": {}
+  },
+  "finite_or_unreadable_ancestors": [],
+  "ancestors_truncated": false,
+  "host": {
+    "meminfo_bytes": {
+      "MemTotal": 33563631616,
+      "MemAvailable": 8449527808,
+      "SwapTotal": 33562816512,
+      "SwapFree": 26229772288
+    },
+    "errors": {}
+  },
+  "meaning": "Values/stat are bytes; counters are counts. Stat categories overlap. Ancestor counters include other workloads; compare with the first sample.",
+  "slice": "zelda_cpu-runbb56346125d74f63ab7fae3b99acb934.slice",
+  "supervisor_pid": 2065102,
+  "elapsed_seconds": 335.57428242199967,
+  "sample_interval_seconds": 1.0,
+  "scope": "aggregate run slice: build, preparation, transport and game",
+  "peak_meaning": "highest sampled memory.current, not the exact kernel memory.peak composition",
+  "sample_kind": "sampled-peak"
+}
