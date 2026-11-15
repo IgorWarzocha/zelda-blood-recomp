@@ -1,0 +1,44 @@
+{
+  "instructions": 2808,
+  "calls": [
+    {
+      "at": 1297,
+      "target": 1299,
+      "predicate": 1,
+      "link_candidates": [],
+      "target_previous_opcode": "0x947",
+      "target_previous_predicate": 7
+    },
+    {
+      "at": 1980,
+      "target": 1982,
+      "predicate": 0,
+      "link_candidates": [],
+      "target_previous_opcode": "0x947",
+      "target_previous_predicate": 7
+    }
+  ],
+  "indirects": [
+    {
+      "at": 924,
+      "opcode": "0x949",
+      "register": 22,
+      "predicate": 7,
+      "relative_target": 0
+    },
+    {
+      "at": 1131,
+      "opcode": "0x949",
+      "register": 22,
+      "predicate": 7,
+      "relative_target": 0
+    },
+    {
+      "at": 1690,
+      "opcode": "0x949",
+      "register": 30,
+      "predicate": 7,
+      "relative_target": 0
+    }
+  ]
+}
