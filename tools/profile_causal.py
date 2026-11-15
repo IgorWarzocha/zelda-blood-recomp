@@ -153,7 +153,8 @@ def main():
         if args.whole_run:
             while proc_root.exists() and not (run / "result.json").exists():
                 if any(r.process.poll() is not None for r in recordings):
-                    raise RuntimeError("profiler ended before game")
+                    evidence["profiler_ended_before_result"] = True
+                    break
                 time.sleep(0.1)
         else:
             time.sleep(4)
