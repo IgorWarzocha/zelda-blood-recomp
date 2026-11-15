@@ -31,7 +31,7 @@ impl Evidence {
 
     pub fn missing(&mut self, error: Error) {
         if self.first_missing.is_none() {
-            self.first_missing = Some(error.to_string());
+            self.first_missing = Some(format!("{error:?}"));
         }
     }
 }
