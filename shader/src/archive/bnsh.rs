@@ -8,18 +8,16 @@ pub(super) struct Stage<'a> {
     pub code: &'a [u8],
 }
 
-const STAGES: [crate::Stage; 8] = [
+const STAGES: [crate::Stage; 6] = [
     crate::Stage::Vertex,
     crate::Stage::TessControl,
     crate::Stage::TessEval,
     crate::Stage::Geometry,
     crate::Stage::Fragment,
     crate::Stage::Compute,
-    crate::Stage::Task,
-    crate::Stage::Mesh,
 ];
 
-fn descriptor(data: &[u8], at: usize, stage: crate::Stage) -> Result<Stage<'_>, Error> {
+fn descriptor(data: &[u8], at: usize, slot: usize) -> Result<Stage<'_>, Error> {
     let ctl = pointer(data, at + 8)?;
     let code = pointer(data, at + 16)?;
     let code_len = u32(data, at + 24)? as usize;
@@ -32,6 +30,25 @@ fn descriptor(data: &[u8], at: usize, stage: crate::Stage) -> Result<Stage<'_>, 
     let control = span(data, ctl, ctl_len)?;
     let code = span(data, code, code_len)?;
     validate(control, code)?;
+    let stage = if let Some(&stage) = STAGES.get(slot) {
+        stage
+    } else {
+        // Native extension slots are not stage ordinals: shipped task sources
+        // also occupy slot 7. Keep the descriptor's actual program ownership.
+        match control
+            .get(0x56)
+            .copied()
+            .filter(|_| crate::ampere::is_native(control))
+        {
+            Some(6) => crate::Stage::Task,
+            Some(7) => crate::Stage::Mesh,
+            _ => {
+                return Err(Error(
+                    "BNSH extension is not a native task/mesh stage".into(),
+                ))
+            }
+        }
+    };
     Ok(Stage {
         stage,
         control,
@@ -78,7 +95,7 @@ pub(super) fn bnsh(
             continue;
         }
         let mut stages = Vec::with_capacity(8);
-        for (slot, stage) in STAGES.into_iter().enumerate() {
+        for slot in 0..8 {
             let at = program
                 .checked_add(8 + slot * 8)
                 .ok_or_else(|| Error("BNSH program offset overflow".into()))?;
@@ -91,16 +108,11 @@ pub(super) fn bnsh(
             if ptr == 0 {
                 continue;
             }
-            let extracted = descriptor(data, ptr, stage);
+            let extracted = descriptor(data, ptr, slot);
             let source = if slot < 6 {
                 extracted?
             } else {
                 let Ok(source) = extracted else { continue };
-                if !crate::ampere::is_native(source.control)
-                    || source.control.get(0x56) != Some(&(slot as u8))
-                {
-                    continue;
-                }
                 source
             };
             stages.push(source);
