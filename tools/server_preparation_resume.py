@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from server_preparation_transport import parse_request
+from server_producer import equivalence
 
 
 def fields(path):
@@ -25,6 +26,25 @@ class Resume:
                 build.get("compiler") != self.request["compiler"] or
                 self.inventory.get("compiler") != self.request["compiler"]):
             raise ValueError("resume needs an exact verified producer revision and matching request/inventory")
+        self.requested_revision = self.revision
+        version = build.get("version", "1")
+        if version == "2":
+            binary = build.get("binary_revision", "")
+            if (build.get("requested_revision") != self.requested_revision or
+                    not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", binary)):
+                raise ValueError("resume producer receipt lacks exact requested/binary revisions")
+            if binary != self.requested_revision:
+                if (build.get("mode") != "reused-equivalent" or
+                        build.get("equivalence_policy") != "controller-docs-v1"):
+                    raise ValueError("resume source-equivalent producer lacks a supported proof")
+                proof = equivalence(Path(__file__).resolve().parents[1], binary, self.requested_revision)
+                if proof is None or any(build.get(key) != value for key, value in proof.items()):
+                    raise ValueError("resume producer equivalence differs from committed source proof")
+            # Freeze the real cached binary, not a nonexistent requested-revision
+            # alias. Explicit --producer-revision remains exact at configuration.
+            self.revision = binary
+        elif version != "1":
+            raise ValueError("unsupported resume producer receipt version")
         for key in ("version", "sources", "recipes", "graphics", "optimize", "chunk_size"):
             self.inventory[key] = int(self.inventory[key])
         if "candidates" in self.inventory:
@@ -84,6 +104,8 @@ class Resume:
 
     def report(self):
         return dict(resumed_from=str(self.run), resumed_work=self.inventory["work"],
+                    resumed_requested_revision=self.requested_revision,
+                    resumed_binary_revision=self.revision,
                     prior_published_jobs=len(self.jobs),
                     revalidated_prior_jobs=sum(self.revalidated.values()),
                     revalidated_prior_outcomes=dict(self.revalidated),

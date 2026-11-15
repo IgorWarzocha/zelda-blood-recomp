@@ -65,9 +65,9 @@ def controller_only(name):
             path.name.startswith(("server_preparation_", "offline_preparation_")))
 
 
-def equivalence(session, cached, requested):
+def equivalence(root, cached, requested):
     difference = subprocess.run([
-        "git", "-C", str(session.root), "diff", "--no-ext-diff", "--no-renames",
+        "git", "-C", str(root), "diff", "--no-ext-diff", "--no-renames",
         "--no-textconv", "--name-only", "-z", cached, requested, "--"], capture_output=True)
     if difference.returncode:
         return None  # A remote cache may predate the available local Git history.
@@ -107,7 +107,7 @@ def ensure(session, identity, revision, source, base):
     if mode == "build" and session.producer_revision is None:
         for candidate in candidates:
             session._check()
-            proof = equivalence(session, candidate, revision)
+            proof = equivalence(session.root, candidate, revision)
             if proof is not None:
                 receipt.update(binary_revision=candidate, **proof)
                 mode = "reused-equivalent"
