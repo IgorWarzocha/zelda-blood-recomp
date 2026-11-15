@@ -1,4 +1,4 @@
-//! Prepare real constructors through Ampere's existing byte-accounted cache.
+//! Prepare recorded program binds through Ampere's existing byte-accounted cache.
 //! Only demand fills a Source OnceLock; unused speculation must be evictable.
 use super::*;
 use std::{
@@ -182,7 +182,7 @@ impl Pool {
 
     fn report(&self, p: &Progress) {
         eprintln!(
-            "native.source_analysis_progress submitted={} completed={} queued={} input_bytes={} active={} ready_receipts={} coalesced={} superseded={} retired_unused_receipts={} pressure={} expired={} failures={} requests={} observed={} shared_analysis={} evicted_before_use={} pending_requests={} enqueue_skipped={} workers={}; newest real constructors first; unused IR owned only by ordinary byte-accounted Ampere cache, not Source OnceLocks",
+            "native.source_analysis_progress submitted={} completed={} queued={} input_bytes={} active={} ready_receipts={} coalesced={} superseded={} retired_unused_receipts={} pressure={} expired={} failures={} requests={} observed={} shared_analysis={} evicted_before_use={} pending_requests={} enqueue_skipped={} workers={}; newest recorded program binds first; unused IR owned only by ordinary byte-accounted Ampere cache, not Source OnceLocks",
             p.submitted,
             p.completed,
             p.queued,
@@ -285,7 +285,7 @@ impl Pool {
 }
 
 impl Source {
-    /// Enqueue after publication; no analysis, I/O or waiting under frontend ownership.
+    /// Enqueue after a recorded bind; no analysis, I/O or waiting under frontend ownership.
     pub fn queue_analysis(self: &Arc<Self>) {
         if self.decoded.get().is_some() {
             return;
@@ -318,7 +318,7 @@ impl Source {
             pool.enqueue_skipped.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        // A full backlog admits fresh constructors by superseding only an
+        // A full backlog admits fresh recorded binds by superseding only an
         // unstarted old job. Running work and actual guest operations survive.
         while queue.jobs.len() >= BACKLOG || bytes > INPUT_BYTES - queue.bytes {
             let old = queue.jobs.pop_front().unwrap();
