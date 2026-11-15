@@ -241,11 +241,20 @@ impl Executor {
                 .map(|v| (owner, texture, v))
         });
         if let Some((owner, texture, native_view)) = found {
+            let spec = &native_view.specification;
             format!(
-                "view={view} owner={owner} image={} pre_write_generation={:?} view_spec={:?} storage_description={:?}",
+                "view={view} owner={owner} image={} pre_write_generation={:?} view_format={:?} view_kind={:?} view_aspect={:?} view_base_level={} view_levels={} view_base_layer={} view_layers={} view_components={:?} view_usage={:?} storage_description={:?}",
                 texture.id,
                 self.gpu.texture_write_generation(texture.id),
-                native_view.specification,
+                spec.format,
+                spec.kind,
+                spec.aspect,
+                spec.base_level,
+                spec.levels,
+                spec.base_layer,
+                spec.layers,
+                spec.components,
+                spec.usage,
                 runtime.textures.get(&owner).map(|t| (t.storage, t.desc))
             )
         } else {

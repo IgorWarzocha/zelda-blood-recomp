@@ -29,7 +29,7 @@ impl Runtime {
         {
             return;
         }
-        let Ok(record) = RECORDS.fetch_update(Relaxed, Relaxed, |count| {
+        let Ok(record) = RECORDS.try_update(Relaxed, Relaxed, |count| {
             (count < LIMIT).then_some(count + 1)
         }) else {
             return;
