@@ -1,0 +1,10 @@
+{
+  "status": "ended",
+  "runner_exit": 0,
+  "signal": null,
+  "outcome": "ended",
+  "intentional_interrupt": false,
+  "gameplay_verified": false,
+  "forest_verified": false,
+  "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+}

@@ -142,6 +142,44 @@ No additional timing loop was run. The run and previous 40-second window
 complete the bounded comparison. The shorter window does not compare title FPS.
 Raw evidence records the failed experiment rather than claiming an improvement.
 
+## Instruction profiling and shader-analysis contention
+
+Timing scopes and saved checkpoint PCs did not identify the code consuming CPU.
+The first official `perf` attachment at `191335` failed with permission denied.
+The privileged five-second `191714` capture succeeded without changing system
+security settings. It recorded 5,410 user CPU samples with none lost. Source
+analysis workers accounted for 91.70 percent. Scalar bank updates in block
+entry accounted for 84.30 percent, with 78.95 percent of all samples attributed
+to the inline atomic update used by `fresh_identity`.
+
+`47022bbf` reserves disjoint blocks of 4,096 unique odd identities per analysis
+thread. It preserves uniqueness and checked exhaustion without sharing shader
+facts or dropping analysis work. This removes per-identity contention on the
+single global counter. The owning source is part of compiler identity, so the
+normal compiler ID changed to
+`5d74bac4fcd11080025c9a3a2e5e05b78d116075aff6cefe8f65b71d321d4ec0`.
+Old artifacts were retained without aliases. The native v16 library is unchanged.
+
+The `5502c235` release gate passed in 47.25 seconds with zero warnings. The first
+new-identity run at `192406` performed legitimate cold preparation, reaching
+ready at 100.2 seconds and first guest presentation at 111.7 seconds. The
+40-second movie window ended normally with correct inspected moon and title
+pixels. The dim moon capture showed 27.3 movie FPS and 29.2 percent CPU usage.
+A brighter moon capture showed 34.9 FPS and 15.3 percent CPU usage. Earlier
+slow captures had reached roughly 75 percent CPU usage. Later delivery peaked
+at 48.5 FPS and settled around 42 to 43 FPS. This is a useful CPU-cost reduction,
+not sustained 60 FPS or recovery of the historical 48 FPS moon-scene result.
+Kernel memory peaked at 5,433,520,128 bytes with no memory-high or OOM events.
+
+The warm `192733` follow-up reached readiness at 4.9 seconds and first guest
+presentation at 16.4 seconds. Its 20-second diagnostic window completed another
+five-second privileged profile. Its early movie samples were around 21 to
+34 FPS. Profiling overhead and unequal scenes prevent comparing its end counter
+with the preceding title peak. The new profile is for attributing remaining
+CPU cost, not FPS acceptance. Safe aggregates, raw run logs and selected captures
+are published. Raw perf recordings, native maps and address-bearing stacks
+remain private.
+
 Run `170555` used revision `3c39adc7`, native v14 and compiler
 `33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
 The combined release gate passed in 48.38 seconds with zero warnings. Startup
