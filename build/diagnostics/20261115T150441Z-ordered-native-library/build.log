@@ -1,0 +1,27 @@
+native-cranelift functions=65536 instructions=2507705 control_regions=55046 cap=65536
+static sites=RegionCoverage { instructions: 2507705, direct_calls: 114586, indirect_calls: 33092, svc_sites: 0, external_tails: 14288, indirect_tails: 41531, atomic_loads: 0, atomic_stores: 0, atomic_cas: 0, tls_reads: 0, tls_writes: 0 }
+baseline capability rejections={}
+main: native candidates=240410 baseline size/continuation exclusions=9551 retained=65536
+native-cranelift functions=1289 instructions=39976 control_regions=1045 cap=65536
+static sites=RegionCoverage { instructions: 39976, direct_calls: 1634, indirect_calls: 361, svc_sites: 0, external_tails: 159, indirect_tails: 1033, atomic_loads: 4, atomic_stores: 3, atomic_cas: 0, tls_reads: 0, tls_writes: 0 }
+baseline capability rejections={"instruction class": 145}
+subsdk0: native candidates=1434 baseline size/continuation exclusions=113 retained=1284
+native-cranelift functions=38550 instructions=914406 control_regions=31989 cap=65536
+static sites=RegionCoverage { instructions: 914406, direct_calls: 43489, indirect_calls: 8995, svc_sites: 57, external_tails: 9889, indirect_tails: 27148, atomic_loads: 330, atomic_stores: 291, atomic_cas: 155, tls_reads: 108, tls_writes: 1 }
+baseline capability rejections={"instruction class": 5811, "non-NOP system hint": 4, "scalar operation Crc32": 1, "scalar operation Crc32c": 1, "service, system state, exclusive, or fence": 1, "system-register expression": 40, "unsupported exclusive memory instruction or barrier": 86}
+sdk: native candidates=44494 baseline size/continuation exclusions=1413 retained=38040
+native routing: strong entries=105375 baseline definition chunks requiring weak/noinline rebuild=268
+compiled 50/551 generated sources
+compiled 100/551 generated sources
+compiled 150/551 generated sources
+compiled 200/551 generated sources
+compiled 250/551 generated sources
+compiled 300/551 generated sources
+compiled 350/551 generated sources
+compiled 400/551 generated sources
+compiled 450/551 generated sources
+compiled 500/551 generated sources
+compiled 550/551 generated sources
+compiled 551/551 generated sources
+backend=mixed native-cranelift strong entries + baseline-c unsupported/unselected entries; no selected same-object baseline escape
+/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v14.so

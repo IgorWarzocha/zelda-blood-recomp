@@ -1,0 +1,14 @@
+Traceback (most recent call last):
+  File "/home/igorw/Documents/zelda-rust/compiled-guest/tools/build.py", line 188, in <module>
+    main()
+    ~~~~^^
+  File "/home/igorw/Documents/zelda-rust/compiled-guest/tools/build.py", line 132, in main
+    native = build_native(args.native_compiler.resolve(), generated, args.exefs.resolve(),
+             ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                          layout, work, args.native_functions,
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                          args.native_retain_entries) if args.native_compiler else None
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/igorw/Documents/zelda-rust/compiled-guest/tools/native_regions.py", line 69, in build_native
+    raise ValueError('invalid retained native entry inventory or budget')
+ValueError: invalid retained native entry inventory or budget

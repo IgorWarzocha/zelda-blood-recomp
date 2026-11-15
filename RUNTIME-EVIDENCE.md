@@ -789,6 +789,21 @@ not estimate whole-game coverage. Its zero admitted baseline regions also make
 zero regressions uninformative about existing selections. The emitted game code
 was not executed, and no FPS or loading-time improvement is established.
 
-Activation requires rebuilding the mixed native guest library while retaining
-the previous native entry inventory. The integrating owner retains actual game
-acceptance. Existing forest and canonical publication findings above are unchanged.
+The desktop integration at `b7c91397` passed the combined host and prepare-shaders
+release build in 47.65 seconds with zero warnings. Shader compiler identity
+remains `33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
+The native compiler built separately in 4.30 seconds with zero warnings.
+
+The private `native-calls-v14.so` rebuild completed with 105,375 native entries,
+retaining all 104,860 previous entries. The additional 515 comprise five subsdk0
+entries and 510 sdk entries. Main remains at its existing 65,536-entry budget.
+All 551 generated baseline chunks were rebuilt, including the 268 chunks needing
+weak/noinline routing for selected native definitions. An initial invocation used
+the wrong 16,384-entry budget and failed its retention guard before compilation.
+The successful invocation restored the existing 65,536 budget without dropping
+entries. Safe build logs are retained under `150332`, `150417`, `150441` and
+`151320` timestamped diagnostic directories.
+
+This library has not been exercised in the game. The integrating owner retains
+actual game acceptance. Existing forest and canonical publication findings above
+are unchanged.
