@@ -117,7 +117,11 @@ def snapshot(group):
     checked = 0
     while directory != CGROUP_ROOT and parent != CGROUP_ROOT and checked < 32:
         limits, errors = values(parent, LIMITS)
-        if errors or any(type(value) is int for value in limits.values()):
+        try:
+            cpu_limited = read_text(parent / "cpu.max").split()[0] != "max"
+        except (OSError, ValueError, IndexError):
+            cpu_limited = True  # Preserve an unreadable ancestor as evidence.
+        if errors or cpu_limited or any(type(value) is int for value in limits.values()):
             ancestors.append(group_snapshot(parent))
         parent = parent.parent
         checked += 1
