@@ -43,9 +43,9 @@ def main():
                 time.sleep(min(.05, max(0, until - time.monotonic())))
             return True
 
-        def press(button):
+        def press(button, hold=.18):
             held(button)
-            active = wait(.18)
+            active = wait(hold)
             held("")
             return active and wait(.5)
 
@@ -70,11 +70,14 @@ def main():
                 else:
                     if wait(8):
                         for button in ("Down", "Down", "Up", "Up"):
-                            if not press(button):
+                            if not press(button, hold=.75):
                                 break
                         else:
                             if wait(5):
-                                press("B")
+                                # Live-file input is refreshed every sixth HID
+                                # poll. A title-rate pulse can vanish entirely
+                                # between those reads in the slow Options scene.
+                                press("B", hold=.75)
             held("")
             return controller.wait()
         finally:
