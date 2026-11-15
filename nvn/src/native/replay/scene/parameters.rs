@@ -173,7 +173,12 @@ fn neural(
             promoted = Some(after);
         }
     }
-    let words = promoted.ok_or("neural roots do not match the original full-input writer")?;
+    let words = promoted.ok_or_else(|| {
+        let words: Vec<_> = (0x10..0x80).step_by(4).map(|at| roots.word(at)).collect();
+        format!(
+            "neural roots do not match the original full-input writer: input={old:?} output={output:?} groups={original_groups:?} model_tile={tile:?} C0[0x10..0x80]={words:08x?}"
+        )
+    })?;
     for axis in 0..2 {
         plan.words.push((0x18 + axis * 4, new[axis] - 1));
     }
@@ -215,20 +220,24 @@ fn model_k(input_h: u32, output_h: u32, ay: u32, u: u32, quarter: u32) -> Option
 }
 
 fn model_tiles(q: [u32; 2], u: [u32; 2], k: u32) -> Option<Vec<(usize, u32)>> {
-    let mut words = Vec::with_capacity(4);
+    let mut words = Vec::with_capacity(6);
     for axis in 0..2 {
         let stride = u[axis].checked_sub((q[axis] >> 2).checked_mul(k)?)?;
         if stride == 0 {
             return None;
         }
         words.push((0x58 + axis * 4, stride));
-        words.push((0x60 + axis * 4, (u[axis] as f32 / stride as f32).to_bits()));
+        let scale = u[axis] as f32 / stride as f32;
+        words.push((0x60 + axis * 4, scale.to_bits()));
+        // f14e4020 writes the FMA destination from the model tile scale,
+        // not from the earlier valid-input/physical-texture ratio at C0+48.
+        words.push((0x68 + axis * 4, scale.mul_add(0.5, -0.5).to_bits()));
     }
     Some(words)
 }
 
 fn neural_words(extent: [u32; 2], n: u32, m: u32) -> Vec<(usize, u32)> {
-    let mut words = Vec::with_capacity(14);
+    let mut words = Vec::with_capacity(10);
     for axis in 0..2 {
         let size = extent[axis] as f32;
         let valid = (extent[axis] - 1) as f32;
@@ -239,7 +248,6 @@ fn neural_words(extent: [u32; 2], n: u32, m: u32) -> Vec<(usize, u32)> {
             (0x40, n as f32 / (valid * m as f32)),
             (0x48, ratio),
             (0x50, 0.5 / size),
-            (0x68, ratio.mul_add(0.5, -0.5)),
         ] {
             words.push((base + axis * 4, value.to_bits()));
         }
