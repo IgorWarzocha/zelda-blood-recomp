@@ -92,7 +92,7 @@ impl GameRenderer {
         }
         let gpu_frame_ns = self.frame_timing.completed_ns();
         let retained = if owned_source {
-            if self.graphics.image_view_owners.contains(id) {
+            if self.has_texture_views(id) {
                 return Err(Error::Phase);
             }
             id

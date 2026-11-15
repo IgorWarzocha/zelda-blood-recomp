@@ -2,6 +2,10 @@
 use super::*;
 
 impl GameRenderer {
+    pub(in crate::gpu::game) fn has_texture_views(&self, id: u64) -> bool {
+        self.graphics.image_view_owners.contains(id)
+    }
+
     pub fn destroy_sampler(&mut self, id: u64) -> Result<(), Error> {
         if self.is_faulted() {
             return Err(Error::Device);
