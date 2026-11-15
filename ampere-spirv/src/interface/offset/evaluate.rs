@@ -1,6 +1,7 @@
 //! One queued operation's dense scalar DAG and authoritative input snapshot.
 use super::*;
 mod domain;
+mod extrema;
 mod plan;
 mod point;
 use plan::{Operation, Plan, Variable};
@@ -18,11 +19,12 @@ pub struct ScalarEvaluator {
     local: [u32; 3],
     words: Vec<Option<Option<u32>>>,
     ranges: Vec<Option<Option<Bounds>>>,
+    total_ranges: Vec<Option<Option<Bounds>>>,
     variable_ranges: Vec<Option<Option<Bounds>>>,
     variable_values: Vec<u32>,
     point_values: Vec<u32>,
     point_epochs: Vec<u64>,
-    point_tables: Vec<Option<Vec<Option<u32>>>>,
+    point_tables: Vec<Option<point::Table>>,
     epoch: u64,
     valid: bool,
 }
@@ -35,6 +37,7 @@ impl ScalarEvaluator {
             local,
             words: Vec::new(),
             ranges: Vec::new(),
+            total_ranges: Vec::new(),
             variable_ranges: Vec::new(),
             variable_values: Vec::new(),
             point_values: Vec::new(),
@@ -53,11 +56,13 @@ impl ScalarEvaluator {
         let root = self.plan.compile(expression);
         self.words.resize(self.plan.words.len(), None);
         self.ranges.resize(self.plan.nodes.len(), None);
+        self.total_ranges.resize(self.plan.nodes.len(), None);
         self.variable_ranges.resize(self.plan.variables.len(), None);
         self.variable_values.resize(self.plan.variables.len(), 0);
         self.point_values.resize(self.plan.nodes.len(), 0);
         self.point_epochs.resize(self.plan.nodes.len(), 0);
-        self.point_tables.resize(self.plan.nodes.len(), None);
+        self.point_tables
+            .resize_with(self.plan.nodes.len(), || None);
         let mut complete = true;
         // Replay every dependency through the callback, including cache hits.
         // Runtime caches recording observed inputs must not miss a CB word

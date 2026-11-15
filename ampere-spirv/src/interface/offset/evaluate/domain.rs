@@ -26,16 +26,30 @@ impl ScalarEvaluator {
         let Some(combinations) = combinations else {
             return self.interval(id);
         };
-        let mut result = (u32::MAX, 0);
-        for mut ordinal in 0..combinations {
-            for &(variable, min, count) in &domains {
-                self.variable_values[variable] = min + (ordinal % count) as u32;
-                ordinal /= count;
+        if combinations > 64 {
+            if let Some(bounds) = self.witnessed_bounds(id, &domains) {
+                return Some(bounds);
             }
+        }
+        for &(variable, min, _) in &domains {
+            self.variable_values[variable] = min;
+        }
+        let mut result = (u32::MAX, 0);
+        for _ in 0..combinations {
             self.next_point();
-            let value = self.point(id)?;
+            let value = self.point::<true>(id)?;
             result.0 = result.0.min(value);
             result.1 = result.1.max(value);
+            // Preserve the original mixed-radix order without dividing every
+            // coordinate for every point. Only the carried digits change.
+            for &(variable, min, count) in &domains {
+                let current = self.variable_values[variable];
+                if u64::from(current - min) + 1 < count {
+                    self.variable_values[variable] = current + 1;
+                    break;
+                }
+                self.variable_values[variable] = min;
+            }
         }
         Some(result)
     }
