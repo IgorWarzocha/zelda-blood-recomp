@@ -1,0 +1,2 @@
+c73fac431cd1666bc21b2b2d9d4ac8953359c97cf35bf9d5ad7ad5600f2c361f  target/release/host
+f6af5b19e740f1ec552ac753d7fe40d41a95929c40c3f165adf345ffc59b22d1  target/release/prepare-shaders

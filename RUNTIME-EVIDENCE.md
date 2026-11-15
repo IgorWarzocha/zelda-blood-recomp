@@ -23,7 +23,18 @@ A private full-resolution companion runs composite, tile processing and neural
 processing before the original UI. Depth-attachment qualification and neural
 coordinate-bias errors found in the game have been corrected.
 
-The latest `031859` run rendered the title correctly at about 44 FPS, then aborted
+The latest `033518` run includes PR 99's bounded filesystem path reads and
+`f84fea1`'s historical ownership fix, at runtime revision `e02d429`. The combined
+release build passed in 40.32 seconds with zero Rust warnings. Warm preparation
+finished in 3.27 seconds and the first guest image appeared at 14.32 seconds.
+The title rendered correctly at about 44 FPS. After load input, output remained
+black and the visual watchdog deliberately interrupted the game at 327 seconds.
+Shader preparation was still progressing through draw commands in submission
+28135. No native shader fault or `SIGABRT` was logged, but this bounded run does
+not establish reliable fault resolution, correct FSR pixels or forest gameplay.
+Raw logs, GDB stacks, screenshots and producer receipts accompany the change.
+
+The preceding `031859` run rendered the title correctly at about 44 FPS, then aborted
 during forest loading. An executed compute-shader read hit the nested-resource
 guard at the same unresolved target as the earlier fragment failure, through a
 different shader and queue. This was a real `SIGABRT`, not a visual-watchdog stop.
