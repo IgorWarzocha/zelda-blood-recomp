@@ -24,8 +24,8 @@ required-features = ["native"]
 cpu = { path = "../cpu" }
 guest-fn = { path = "../guest-fn" }
 layout = { path = "../layout" }
-cranelift-codegen = { version = "0.136", optional = true }
-cranelift-frontend = { version = "0.136", optional = true }
-cranelift-module = { version = "0.136", optional = true }
-cranelift-object = { version = "0.136", optional = true }
-cranelift-native = { version = "0.136", optional = true }
+cranelift-codegen = { version = "0.137.1", optional = true }
+cranelift-frontend = { version = "0.137.1", optional = true }
+cranelift-module = { version = "0.137.1", optional = true }
+cranelift-object = { version = "0.137.1", optional = true }
+cranelift-native = { version = "0.137.1", optional = true }
