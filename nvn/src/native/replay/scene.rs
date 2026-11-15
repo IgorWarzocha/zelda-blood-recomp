@@ -1,5 +1,6 @@
 //! Scene reconstruction follows guest resources and logical present sources.
 mod admission;
+mod color;
 mod consumer;
 mod graph;
 mod views;
@@ -23,6 +24,7 @@ pub(super) struct State {
 struct Captured {
     owner: u64,
     image: u64,
+    color_cut: u64,
     extent: [u32; 2],
     _leases: Vec<crate::texture_lifetime::Leases>,
 }
@@ -122,6 +124,9 @@ impl Executor {
                 .map_err(Error::Renderer)?;
         }
         if let Some(captured) = self.scene.captured.take() {
+            self.gpu
+                .destroy_texture(captured.color_cut)
+                .map_err(Error::Renderer)?;
             if !self.operation_textures.residency_pinned(captured.owner)
                 && !self.image_consumers.visibility_pinned(captured.owner)
             {

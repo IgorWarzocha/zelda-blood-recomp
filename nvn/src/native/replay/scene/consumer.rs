@@ -47,7 +47,7 @@ impl Executor {
         {
             return Ok(());
         }
-        let (image, input) = (captured.image, captured.extent);
+        let (image, color_cut, input) = (captured.image, captured.color_cut, captured.extent);
         let Some(targets) = &state.targets else {
             return Ok(());
         };
@@ -72,7 +72,10 @@ impl Executor {
         if texture.id != image {
             return Err(Error::Argument);
         }
-        let generation = texture.generation();
+        let generation = self
+            .gpu
+            .texture_write_generation(color_cut)
+            .map_err(Error::Renderer)?;
         if self
             .scene
             .resolved
@@ -80,7 +83,7 @@ impl Executor {
             .is_some_and(|r| r.source_generation != generation)
         {
             return Err(Error::Unsupported(
-                "scene HDR changed while its qualified consumer was suspended".into(),
+                "immutable scene color cut changed while its consumer was suspended".into(),
             ));
         }
         if self.scene.resolved.is_none() {
@@ -90,7 +93,7 @@ impl Executor {
             };
             let scene = self
                 .gpu
-                .resolve_scene(image, self.scene.frame, output_ids)
+                .resolve_scene(color_cut, self.scene.frame, output_ids)
                 .map_err(Error::Renderer)?;
             self.record_scene_status(runtime, scene.status, scene.sealed)?;
             self.scene.resolved = Some(Resolved {

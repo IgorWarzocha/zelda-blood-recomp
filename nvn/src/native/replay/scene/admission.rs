@@ -116,9 +116,11 @@ impl Executor {
                 },
             )
             .map_err(Error::Renderer)?;
+        let color_cut = self.snapshot_scene_color(image, size)?;
         self.scene.captured = Some(Captured {
             owner,
             image,
+            color_cut,
             extent: size,
             _leases: vec![
                 runtime
@@ -129,7 +131,7 @@ impl Executor {
         self.texture_cache.inactive.pin(owner);
         self.scene.trace.begin(self.scene.frame, image);
         eprintln!(
-            "nvn: FSR HDR scene captured frame={} queue={:?} image={image} extent={size:?}; immutable GPU depth/camera, original pre-composite draw retained",
+            "nvn: FSR HDR scene captured frame={} queue={:?} image={image} color_cut={color_cut} extent={size:?}; immutable GPU color/depth/camera, original pre-composite draw retained",
             self.scene.frame,
             self.command_cursor.map(|key| key.0)
         );
