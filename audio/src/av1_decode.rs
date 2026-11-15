@@ -71,7 +71,7 @@ pub struct PictureOut {
 pub(crate) struct Surface {
     pub width: u16,
     pub height: u16,
-    pub nv12: Vec<u8>,
+    pub nv12: crate::codec::Pixels,
 }
 
 struct Held {
@@ -339,7 +339,7 @@ fn copy_picture(picture: &Dav1dPicture) -> Result<(Surface, i64), Error> {
     let image = Surface {
         width: picture.width as u16,
         height: picture.height as u16,
-        nv12,
+        nv12: nv12.into(),
     };
     Ok((image, picture.timestamp))
 }

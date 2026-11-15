@@ -3,7 +3,7 @@
 //! OoT movies are AV1. The guest demuxer stays in guest code. Submit, acquire,
 //! and NV12 reads follow `ov_codec.c`; pictures come from libvpx or dav1d.
 
-use std::sync::Arc;
+pub use crate::codec_pixels::Pixels;
 
 pub const SLOTS: usize = 16;
 pub const DECODERS: usize = 4;
@@ -42,7 +42,7 @@ pub struct Slot {
     pub end_of_stream: bool,
     /// Published pixels are immutable. Cloning a slot retains its exact
     /// picture and metadata after the caller releases decoder state.
-    pub nv12: Arc<Vec<u8>>,
+    pub nv12: Pixels,
 }
 
 impl Slot {
@@ -55,7 +55,7 @@ impl Slot {
             height: 0,
             pts_ns: 0,
             end_of_stream: false,
-            nv12: Arc::new(Vec::new()),
+            nv12: Vec::new().into(),
         }
     }
 }

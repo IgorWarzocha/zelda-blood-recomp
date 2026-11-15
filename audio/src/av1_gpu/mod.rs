@@ -20,7 +20,10 @@ use admission::{DecodeWork, ReadbackWork};
 pub(crate) use admission::{IN_FLIGHT, ReadbackTicket};
 mod decode;
 pub(crate) mod movie;
+mod published;
 mod readback;
+pub(crate) use published::PublishedReadback;
+use published::ReadbackStorage;
 mod session;
 fn vk_error(context: &str) -> impl Fn(vk::Result) -> String + '_ {
     move |error| format!("{context}: {error}")
@@ -70,7 +73,8 @@ pub struct Av1Decoder {
     decoded: [Option<vk::Extent2D>; SLOTS as usize],
 }
 
-// SAFETY: the mapped pointers are used only through `&mut Av1Decoder`.
+// SAFETY: decoder writes require exclusive physical mapping ownership;
+// immutable published mappings independently pin their allocation and device.
 unsafe impl Send for Av1Decoder {}
 
 /// One DPB slot's picture: its image, memory and view.
@@ -108,7 +112,7 @@ impl Drop for Av1Decoder {
             work.bitstream.destroy(&video);
         }
         for work in &mut self.readbacks {
-            work.buffer.destroy(&video);
+            work.buffer.take();
         }
         // SAFETY: all admitted commands retired, or the device is lost.
         unsafe {

@@ -4,7 +4,6 @@ use crate::Error;
 use crate::codec::{Packet, QUEUED, Slot, SlotState, VideoDecoder, fence_token};
 use crate::codec_nv12;
 use crate::picture::{I420, i420_to_nv12};
-use std::sync::Arc;
 
 impl VideoDecoder {
     pub fn init(&mut self, width: u16, height: u16) -> Result<(), Error> {
@@ -183,9 +182,9 @@ fn pump_av1(decoder: &mut VideoDecoder) -> Result<(), Error> {
         let slot = oldest_wait(decoder).ok_or(Error::Rejected(
             "codec: decoded AV1 picture has no reserved slot",
         ))?;
-        // The worker packed this real display-order picture before returning
-        // it. Move its private NV12 storage; only now may its guest fence pass.
-        decoder.slots[slot].nv12 = Arc::new(frame.nv12);
+        // The worker completed this display-order picture. Retain its immutable
+        // CPU bytes or mapped lease; only now may its guest fence pass.
+        decoder.slots[slot].nv12 = frame.nv12;
         decoder.slots[slot].width = frame.width;
         decoder.slots[slot].height = frame.height;
         fill(&mut decoder.slots[slot], frame.pts, frame.end);
@@ -247,7 +246,7 @@ fn publish(
     end: bool,
 ) -> Result<(), Error> {
     if let Some(picture) = shown {
-        let nv12 = Arc::new(i420_to_nv12(picture));
+        let nv12: crate::codec::Pixels = i420_to_nv12(picture).into();
         // AV1 publishes through pump_av1. VP9 keeps its last real picture for
         // an EOS packet that shows no new picture.
         if decoder.kind == crate::codec::Kind::Vp9 {

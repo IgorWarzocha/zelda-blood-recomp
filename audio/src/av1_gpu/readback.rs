@@ -13,7 +13,7 @@ impl Av1Decoder {
     }
 
     /// Enqueues a real NV12 transfer. The ticket leases the mapped storage
-    /// until finish_readback waits for and copies its actual bytes.
+    /// through completion and every published picture reader.
     pub fn enqueue_readback(&mut self, slot: u32, pitch: u32) -> Result<ReadbackTicket, String> {
         let extent = self
             .decoded
@@ -31,18 +31,25 @@ impl Av1Decoder {
         let index = self
             .readbacks
             .iter()
-            .position(|work| !work.leased)
+            .position(ReadbackWork::available)
             .ok_or("all video readback slots are leased")?;
-        if size as u64 > self.readbacks[index].buffer.size {
-            let video = self.video.clone();
-            self.readbacks[index].buffer.destroy(&video);
-            self.readbacks[index].buffer = Mapped::new(
-                &video,
-                size as u64,
-                vk::BufferUsageFlags::TRANSFER_DST,
-                true,
-            )?;
+        // Command-buffer and allocation reuse are separate from publication:
+        // a completed mapping can still belong to guest slots or host readers.
+        self.wait(self.readbacks[index].last)?;
+        if self.readbacks[index]
+            .buffer
+            .as_ref()
+            .is_none_or(|buffer| size as u64 > buffer.mapped.size)
+        {
+            self.readbacks[index].buffer = Some(ReadbackStorage::new(self.video.clone(), size)?);
         }
+        let buffer = self.readbacks[index]
+            .buffer
+            .as_mut()
+            .and_then(Arc::get_mut)
+            .ok_or("video readback mapping still has readers")?
+            .mapped
+            .buffer;
         let image = self.pictures[slot as usize].image;
         let layer = |aspect| {
             vk::ImageSubresourceLayers::default()
@@ -98,12 +105,15 @@ impl Av1Decoder {
             .dst_access_mask(vk::AccessFlags2::HOST_READ)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .buffer(self.readbacks[index].buffer.buffer)
+            .buffer(buffer)
             .size(vk::WHOLE_SIZE)];
         let device = &self.video.device;
         let command = self.readbacks[index].command;
         // SAFETY: the command buffer is idle; the image and buffer are live.
         unsafe {
+            device
+                .reset_command_buffer(command, vk::CommandBufferResetFlags::empty())
+                .map_err(vk_error("vkResetCommandBuffer (video readback)"))?;
             device
                 .begin_command_buffer(
                     command,
@@ -119,7 +129,7 @@ impl Av1Decoder {
                 command,
                 image,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                self.readbacks[index].buffer.buffer,
+                buffer,
                 &regions,
             );
             device.cmd_pipeline_barrier2(

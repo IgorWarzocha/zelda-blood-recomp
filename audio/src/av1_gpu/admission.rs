@@ -2,6 +2,9 @@
 use super::*;
 
 pub(crate) const IN_FLIGHT: usize = 3;
+// Guest slots retain released pictures; worker output and GPU admission each
+// retain three more, plus the current publication. Clones exert real pressure.
+const READBACKS: usize = crate::codec::SLOTS + 2 * IN_FLIGHT + 2;
 
 pub(super) struct DecodeWork {
     pub command: vk::CommandBuffer,
@@ -11,7 +14,7 @@ pub(super) struct DecodeWork {
 
 pub(super) struct ReadbackWork {
     pub command: vk::CommandBuffer,
-    pub buffer: Mapped,
+    pub buffer: Option<Arc<ReadbackStorage>>,
     pub last: u64,
     pub leased: bool,
 }
@@ -75,7 +78,7 @@ impl Av1Decoder {
             let info = vk::CommandBufferAllocateInfo::default()
                 .command_pool(*pool)
                 .level(vk::CommandBufferLevel::PRIMARY)
-                .command_buffer_count(IN_FLIGHT as u32);
+                .command_buffer_count(if decode { IN_FLIGHT } else { READBACKS } as u32);
             // SAFETY: the live pool owns the returned command buffers.
             let commands = unsafe { video.device.allocate_command_buffers(&info) }
                 .map_err(vk_error("vkAllocateCommandBuffers (video)"))?;
@@ -89,7 +92,7 @@ impl Av1Decoder {
                 } else {
                     self.readbacks.push(ReadbackWork {
                         command,
-                        buffer: Mapped::NONE,
+                        buffer: None,
                         last: 0,
                         leased: false,
                     });
@@ -103,16 +106,19 @@ impl Av1Decoder {
         self.semaphore = unsafe { video.device.create_semaphore(&info, None) }
             .map_err(vk_error("vkCreateSemaphore (video timeline)"))?;
         eprintln!(
-            "codec.av1 video_admission=timeline decode_ring={IN_FLIGHT} readback_ring={IN_FLIGHT} host_wait=byte-consumer-or-resource-reuse GPU_dependency=coincident-DPB-layout-order"
+            "codec.av1 video_admission=timeline decode_ring={IN_FLIGHT} readback_ring={READBACKS} host_wait=byte-consumer-or-resource-reuse GPU_dependency=coincident-DPB-layout-order picture_storage=completed-mapped-lease"
         );
         Ok(())
     }
 
     pub fn readback_available(&self) -> bool {
-        self.readbacks.iter().any(|work| !work.leased)
+        self.readbacks.iter().any(ReadbackWork::available)
     }
 
-    pub fn finish_readback(&mut self, ticket: ReadbackTicket) -> Result<Vec<u8>, String> {
+    pub fn finish_readback(
+        &mut self,
+        ticket: ReadbackTicket,
+    ) -> Result<crate::codec::Pixels, String> {
         let work = self
             .readbacks
             .get(ticket.index)
@@ -121,18 +127,34 @@ impl Av1Decoder {
             return Err("stale video readback ticket".into());
         }
         self.wait(ticket.value)?;
-        if !work.buffer.coherent {
+        let storage = work
+            .buffer
+            .as_ref()
+            .ok_or("missing video readback mapping")?;
+        if ticket.size as u64 > storage.mapped.size {
+            return Err("video readback exceeds mapped allocation".into());
+        }
+        if !storage.mapped.coherent {
             let range = vk::MappedMemoryRange::default()
-                .memory(work.buffer.memory)
+                .memory(storage.mapped.memory)
                 .size(vk::WHOLE_SIZE);
             // SAFETY: the mapped allocation is complete and remains leased.
             unsafe { self.video.device.invalidate_mapped_memory_ranges(&[range]) }
                 .map_err(vk_error("vkInvalidateMappedMemoryRanges (video)"))?;
         }
-        // SAFETY: this ticket owns completed bytes until they have been copied.
         let bytes =
-            unsafe { std::slice::from_raw_parts(work.buffer.pointer, ticket.size) }.to_vec();
+            crate::codec::Pixels::mapped(PublishedReadback::new(storage.clone(), ticket.size));
         self.readbacks[ticket.index].leased = false;
         Ok(bytes)
+    }
+}
+
+impl ReadbackWork {
+    pub(super) fn available(&self) -> bool {
+        !self.leased
+            && self
+                .buffer
+                .as_ref()
+                .is_none_or(|buffer| Arc::strong_count(buffer) == 1)
     }
 }

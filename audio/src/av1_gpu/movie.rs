@@ -312,7 +312,7 @@ impl MovieDecoder {
     pub fn readback_available(&self) -> bool {
         self.decoder
             .as_ref()
-            .is_some_and(|decoder| decoder.readback_available())
+            .is_none_or(|decoder| decoder.readback_available())
     }
 
     pub fn enqueue_readback(
@@ -326,7 +326,10 @@ impl MovieDecoder {
             .enqueue_readback(shown.slot, pitch)
     }
 
-    pub fn finish_readback(&mut self, ticket: super::ReadbackTicket) -> Result<Vec<u8>, String> {
+    pub fn finish_readback(
+        &mut self,
+        ticket: super::ReadbackTicket,
+    ) -> Result<crate::codec::Pixels, String> {
         self.decoder
             .as_mut()
             .ok_or("no AV1 session")?

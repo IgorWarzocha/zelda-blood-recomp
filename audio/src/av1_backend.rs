@@ -50,6 +50,10 @@ impl Engine {
         }
     }
 
+    pub(crate) fn backpressured(&self) -> bool {
+        matches!(self, Self::Video(video) if !video.movie.readback_available())
+    }
+
     pub(crate) fn drain(
         &mut self,
         waiting: usize,
@@ -71,11 +75,17 @@ struct Pending {
     end: bool,
 }
 
+struct Showing {
+    picture: crate::av1_gpu::movie::Shown,
+    pts: i64,
+    end: bool,
+}
+
 pub(crate) struct Video {
     device: Arc<VideoDevice>,
     movie: MovieDecoder,
     pending: VecDeque<Pending>,
-    completed: VecDeque<PictureOut>,
+    showing: VecDeque<Showing>,
     ended: bool,
     produced: bool,
     trailing_eos: bool,
@@ -88,7 +98,7 @@ impl Video {
             movie: MovieDecoder::new(device.clone()),
             device,
             pending: VecDeque::new(),
-            completed: VecDeque::new(),
+            showing: VecDeque::new(),
             ended: false,
             produced: false,
             trailing_eos: false,
@@ -106,17 +116,22 @@ impl Video {
             // Admit independently owned bitstreams/transfers before waiting for
             // the oldest host-visible pixels. The worker separately bounds its
             // published lookahead; this private GPU window is three pictures.
-            while self.pending.len() + self.completed.len() < crate::av1_gpu::IN_FLIGHT
-                && !self.ended
+            while self.pending.len() < crate::av1_gpu::IN_FLIGHT && self.movie.readback_available()
             {
-                let Some(packet) = packets.pop_front() else {
-                    break;
-                };
-                self.admit(packet)?;
+                if self.showing.is_empty() {
+                    if self.ended {
+                        break;
+                    }
+                    let Some(packet) = packets.pop_front() else {
+                        break;
+                    };
+                    self.admit(packet)?;
+                }
+                if let Some(shown) = self.showing.pop_front() {
+                    self.enqueue(shown)?;
+                }
             }
-            let picture = if let Some(picture) = self.completed.pop_front() {
-                picture
-            } else if !self.pending.is_empty() {
+            let picture = if !self.pending.is_empty() {
                 self.finish_oldest()?
             } else {
                 break;
@@ -135,45 +150,22 @@ impl Video {
     fn admit(&mut self, packet: Packet) -> Result<(), Error> {
         if !packet.data.is_empty() {
             let shown = self.movie.decode(&packet.data).map_err(video_error)?;
-            // Queue every shown surface's copy before admitting another temporal
-            // unit. Subsequent DPB reuse must follow those transfers on the timeline.
+            // Hold the remaining shown surfaces if physical mappings are pinned.
+            // No later temporal unit may reuse their DPB before their transfers.
             for picture in shown {
-                let width = u16::try_from(picture.width)
-                    .map_err(|_| Error::Rejected("codec: AV1 width overflows"))?;
-                let height = u16::try_from(picture.height)
-                    .map_err(|_| Error::Rejected("codec: AV1 height overflows"))?;
-                let pitch = picture.width.next_multiple_of(2);
-                if !self.movie.readback_available() {
-                    let oldest = self.finish_oldest()?;
-                    self.completed.push_back(oldest);
-                }
-                let ticket = self
-                    .movie
-                    .enqueue_readback(picture, pitch)
-                    .map_err(video_error)?;
-                self.pending.push_back(Pending {
-                    ticket,
-                    width,
-                    height,
-                    pitch,
+                self.showing.push_back(Showing {
+                    picture,
                     pts: packet.pts_ns,
                     end: false,
                 });
-                if !self.admission_reported && self.pending.len() == crate::av1_gpu::IN_FLIGHT {
-                    eprintln!(
-                        "codec.av1 video_admission queued_readbacks={} before_host_consumption=true; admitted work, not physical concurrency",
-                        self.pending.len()
-                    );
-                    self.admission_reported = true;
-                }
                 self.produced = true;
             }
         }
         if packet.end_of_stream {
             self.ended = true;
-            if let Some(last) = self.pending.back_mut() {
+            if let Some(last) = self.showing.back_mut() {
                 last.end = true;
-            } else if let Some(last) = self.completed.back_mut() {
+            } else if let Some(last) = self.pending.back_mut() {
                 last.end = true;
             } else if self.produced {
                 self.trailing_eos = true;
@@ -182,6 +174,35 @@ impl Video {
                     "codec: AV1 end of movie without a decoded picture",
                 ));
             }
+        }
+        Ok(())
+    }
+
+    fn enqueue(&mut self, shown: Showing) -> Result<(), Error> {
+        let Showing { picture, pts, end } = shown;
+        let width = u16::try_from(picture.width)
+            .map_err(|_| Error::Rejected("codec: AV1 width overflows"))?;
+        let height = u16::try_from(picture.height)
+            .map_err(|_| Error::Rejected("codec: AV1 height overflows"))?;
+        let pitch = picture.width.next_multiple_of(2);
+        let ticket = self
+            .movie
+            .enqueue_readback(picture, pitch)
+            .map_err(video_error)?;
+        self.pending.push_back(Pending {
+            ticket,
+            width,
+            height,
+            pitch,
+            pts,
+            end,
+        });
+        if !self.admission_reported && self.pending.len() == crate::av1_gpu::IN_FLIGHT {
+            eprintln!(
+                "codec.av1 video_admission queued_readbacks={} before_host_consumption=true; admitted work, not physical concurrency",
+                self.pending.len()
+            );
+            self.admission_reported = true;
         }
         Ok(())
     }
@@ -203,16 +224,19 @@ impl Video {
             end,
             ..
         } = pending;
-        // Vulkan requires even NV12 pitch; the guest's luma is tightly packed.
+        // Vulkan requires even NV12 pitch; odd guest widths require compact
+        // luma rows. Normal even-width movies retain the completed mapping.
         if pitch != u32::from(width) {
+            let mut packed = nv12.as_slice().to_vec();
             let w = usize::from(width);
             let h = usize::from(height);
             let p = pitch as usize;
             for row in 0..h {
-                nv12.copy_within(row * p..row * p + w, row * w);
+                packed.copy_within(row * p..row * p + w, row * w);
             }
-            nv12.copy_within(p * h.., w * h);
-            nv12.truncate(w * h + p * h.div_ceil(2));
+            packed.copy_within(p * h.., w * h);
+            packed.truncate(w * h + p * h.div_ceil(2));
+            nv12 = packed.into();
         }
         Ok(PictureOut {
             image: Surface {

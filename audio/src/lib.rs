@@ -18,6 +18,7 @@ mod clock;
 pub mod codec;
 mod codec_flow;
 mod codec_nv12;
+mod codec_pixels;
 mod codec_registry;
 mod device;
 pub mod effects;
