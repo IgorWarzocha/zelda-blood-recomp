@@ -26,7 +26,7 @@ class Cancelled(Exception):
 
 class Session:
     def __init__(self, root, out, server, expected_compiler_id, *, game_root=None,
-                 cpu_limit=75):
+                 cpu_limit=75, cold_workers=8):
         self.root = Path(root).resolve()
         self.directory = Path(out).resolve() / "shader-server"
         self.server = server
@@ -39,6 +39,9 @@ class Session:
             raise ValueError("CPU limit must be an integer percentage from 1 to 75")
         cpu_limit = int(cpu_limit)
         self.cpu_limit = cpu_limit
+        if type(cold_workers) is not int or not 1 <= cold_workers <= 32:
+            raise ValueError("cold workers must be an integer from 1 to 32")
+        self.cold_workers = cold_workers
         self.token = uuid.uuid4().hex
         self.remote_slice = "zelda_shader_" + self.token + ".slice"
         self.progress = dict(version=1, server=server, cpu_limit=cpu_limit, policy="chunks", chunk_size=CHUNK_SIZE)

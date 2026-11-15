@@ -127,6 +127,7 @@ def run(args):
     import server_preparation_setup as setup
     import server_preparation_transport as transport
     import server_cold as cold
+    from benchmark_cold_resources import Resources
 
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -134,8 +135,8 @@ def run(args):
     source.mkdir()
     captured = json.loads(args.jobs_json.read_text())
     jobs = captured["jobs"]
-    if len(jobs) != 4 or len({job["token"] for job in jobs}) != 4:
-        raise ValueError("select exactly four distinct real captured requests")
+    if not 4 <= len(jobs) <= 32 or len({job["token"] for job in jobs}) != len(jobs):
+        raise ValueError("select four to 32 distinct real captured requests")
     request_path = output / "request.tsv"
     original = args.request_tsv.read_text()
     request_path.write_text("\n".join("source_root\t" + str(source) if line.startswith("source_root\t")
@@ -151,7 +152,8 @@ def run(args):
     if previous and (not previous["ok"] or any(previous[key] != report[key] for key in
                     ("producer_sha256", "jobs_sha256", "captured_request_sha256", "target"))):
         raise ValueError("comparison must use the same validated captured workload and frozen producer")
-    session = preparation.Session(tools_root, output, args.server, request["compiler"])
+    session = preparation.Session(tools_root, output, args.server, request["compiler"],
+                                  cold_workers=args.workers)
     timer = None
     try:
         setup_at = time.monotonic()
@@ -186,6 +188,10 @@ def run(args):
         setup.mirror(session, ["-p", str(args.producer.resolve()),
                               args.server + ":" + session.remote + "/prepare-shaders"])
         session._acquire_lease()
+        report["workers"] = dict(requested=args.workers,
+                                 quota_floor=session.remote_cpus * session.cpu_limit // 100,
+                                 configured=min(args.workers, session.remote_cpus * session.cpu_limit // 100))
+        resources = Resources(session)
         shutil.copyfile(request_path, session.directory / "request.tsv")
         report["setup_ms"] = round((time.monotonic() - setup_at) * 1000, 3)
 
@@ -199,7 +205,8 @@ def run(args):
 
         worker = threading.Thread(target=serve, name="captured-cold-transport")
         live = session.directory / "live-cold"
-        budget = min(args.seconds, (60000 - previous["elapsed_ms"]) / 1000) if previous else args.seconds
+        spent = previous["elapsed_ms"] + previous["validation_ms"] if previous else 0
+        budget = min(args.seconds, (60000 - spent) / 1000)
         if budget <= 0:
             raise ValueError("comparison has exhausted its 60 second timed budget")
         timer = threading.Timer(budget, session.stop.set)
@@ -209,6 +216,7 @@ def run(args):
         worker.start()
         session.thread = worker
         while len(report["results"]) < len(jobs):
+            resources.sample((time.monotonic() - started) * 1000)
             session.poll()
             if session.stop.is_set():
                 raise TimeoutError("captured transport exceeded its timed budget")
@@ -223,9 +231,12 @@ def run(args):
                 report["results"][token] = dict(fingerprint=parts[1], completed_ms=round((time.monotonic() - started) * 1000, 3))
             session.stop.wait(0.005)
         report["elapsed_ms"] = round((time.monotonic() - started) * 1000, 3)
+        report["resources"] = resources.finish(output, live, jobs)
+        report["jobs_per_second"] = len(jobs) * 1000 / report["elapsed_ms"]
         timer.cancel()
         validation_at = time.monotonic()
-        timer = threading.Timer(10, session.stop.set)
+        timer = threading.Timer(min(10, max(0, (60000 - spent - report["elapsed_ms"]) / 1000)),
+                                session.stop.set)
         timer.start()
         while session.progress.get("live_completed") != len(jobs):
             session._check()
@@ -268,6 +279,8 @@ if __name__ == "__main__":
     parser.add_argument("--server", default="server")
     parser.add_argument("--seconds", type=float, default=30)
     parser.add_argument("--compare", type=Path)
+    parser.add_argument("--workers", type=int, default=8,
+                        help="exact worker bound, further limited by the production CPU quota")
     options = parser.parse_args()
     if not 0 < options.seconds <= 30:
         parser.error("each timed batch must be bounded to at most 30 seconds")

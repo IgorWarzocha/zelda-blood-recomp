@@ -5,6 +5,7 @@ import resource
 import subprocess
 import sys
 import tempfile
+import time
 
 from server_cold_budget import MIB, reservation
 
@@ -18,6 +19,7 @@ def run():
     for attempt in range(2):
         if Path(executable).with_name(token + ".cancelled").exists():
             raise RuntimeError("native server cold job cancelled")
+        admission_at = time.monotonic()
         with reservation(Path(executable).parent, token,
                          estimate * (1 if attempt == 0 else 4), previous) as credits:
             budget = credits - min(credits // 8, 256 * MIB)
@@ -29,7 +31,8 @@ def run():
             env = dict(os.environ, ZELDA_NATIVE_COMPILER_BUDGET=str(budget),
                        ZELDA_NATIVE_SPIRV_OPTIMIZE=optimize)
             env.pop("ZELDA_NATIVE_PREP_STREAM", None)
-            print(f"native.server_cold token={token} attempt={attempt} credits={credits} address_limit={budget}",
+            wait_ms = (time.monotonic() - admission_at) * 1000
+            print(f"native.server_cold token={token} attempt={attempt} credits={credits} address_limit={budget} admission_ms={wait_ms:.3f}",
                   file=sys.stderr, flush=True)
             with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
                 child = subprocess.run([executable, "--native-preparation-job", root,
