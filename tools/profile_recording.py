@@ -19,8 +19,9 @@ class Recording:
         self.process = None
         self.fds = []
         self.log = None
+        pages = "4096" if name.startswith("futex") else "1024"
         self.command = ["sudo", "-n", "perf", "record", *arguments,
-                        "-k", "mono", "-N", "-B", "-m", "1024", "-D", "-1",
+                        "-k", "mono", "-N", "-B", "-m", pages, "-D", "-1",
                         "--control", f"fifo:{self.ctl},{self.ack}", "-o", str(self.data)]
 
     def start(self):
