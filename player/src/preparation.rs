@@ -132,18 +132,37 @@ fn paint(values: &BTreeMap<String, String>, seconds: f64, cancelling: bool) -> V
                 grouped(total),
                 100.0 * done as f64 / total as f64
             ),
-            _ => match status {
-                "connecting" => "Connecting to compiler",
-                "producer-check" => "Checking shader compiler",
-                "building" => "Building shader compiler",
-                "mirroring" => "Reading shader inputs",
-                "discovering" => "Scanning shaders",
-                _ => "",
-            }
-            .into(),
+            _ => String::new(),
         },
     };
     centered(&font, &mut pixels, 293, &subtitle, [144, 154, 153, 255]);
+    if !cancelling && !matches!(status, "failed" | "incomplete" | "cancelled" | "done") {
+        let fallback = match status {
+            "connecting" => "Connecting to compiler",
+            "producer-check" => "Checking shader compiler",
+            "building" => "Building shader compiler",
+            "mirroring" => "Reading shader inputs",
+            "discovering" => "Scanning shaders",
+            _ => "",
+        };
+        let detail = values
+            .get("detail")
+            .map(|s| s.trim())
+            .filter(|s| {
+                !s.is_empty()
+                    && s.is_ascii()
+                    && !s.eq_ignore_ascii_case(title)
+                    && font.width(s) <= 800
+            })
+            .unwrap_or(fallback);
+        centered(
+            &font,
+            &mut pixels,
+            if subtitle.is_empty() { 293 } else { 330 },
+            detail,
+            [144, 154, 153, 255],
+        );
+    }
     pixels
 }
 
