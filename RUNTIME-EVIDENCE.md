@@ -180,6 +180,28 @@ CPU cost, not FPS acceptance. Safe aggregates, raw run logs and selected capture
 are published. Raw perf recordings, native maps and address-bearing stacks
 remain private.
 
+The next combined gate at `78436433` passed in 50.43 seconds with zero warnings.
+It includes `e2e594bf`, which performs register-page copy-on-write admission once
+per changed page instead of once per changed word. Vulkan pure-transfer
+recording also preserves graphics bindings that copies and barriers do not
+modify. Compiler identity changed normally to
+`46972637aab4fc0933ab5f23a4fde87489cd10161ec9db0d3334b3cbe30299b0`.
+
+Run `193356` completed cold preparation at 99.7 seconds and first guest
+presentation at 111.2 seconds. Fourteen optimiser subprocess allocation failures
+recovered through their bounded retries. None was a game-process crash. The
+40-second movie window ended normally. Inspected dim and bright moon captures
+showed 24.7 and 35.7 movie FPS. Later delivery peaked at 48.4 and settled near
+42 to 43 FPS. There is no clear additional FPS gain from this batch. Kernel
+memory peaked at 5,431,197,696 bytes without memory-high or OOM events.
+
+The warm `193801` 20-second diagnostic run reached readiness at 4.9 seconds and
+first presentation at 16.3 seconds. Both its bounded frame trace and five-second
+official CPU profile completed. The CPU samples began about 701 ms after the
+frame trace ended, so they cannot establish sample-to-ticket attribution.
+Thread-level correlations must remain labelled as such. The two windows are
+retained privately for analysis. Safe raw run evidence accompanies both runs.
+
 Run `170555` used revision `3c39adc7`, native v14 and compiler
 `33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
 The combined release gate passed in 48.38 seconds with zero warnings. Startup

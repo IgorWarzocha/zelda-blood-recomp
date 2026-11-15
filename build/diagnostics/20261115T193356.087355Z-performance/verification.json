@@ -1,0 +1,32 @@
+{
+  "revision": "78436433d6df19721eaab339eb26d81143e80754",
+  "native_code": {
+    "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+    "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+  },
+  "executable": {
+    "path": "/home/igorw/Documents/zelda-rust/target/release/host",
+    "sha256": "087cbbb408788016330957d7a79af3490a65ec8b951bec9ab4f0f700e9b4c96c",
+    "expected_compiler_id": "46972637aab4fc0933ab5f23a4fde87489cd10161ec9db0d3334b3cbe30299b0",
+    "compiler_id_verified": true
+  },
+  "build": "not-run",
+  "process": "ended",
+  "first_present": {
+    "stage": "first-guest-present",
+    "elapsed": 111.15665082299529,
+    "source": "game.err",
+    "marker": "first guest image successfully presented"
+  },
+  "nonblank_window": {
+    "stage": "video-nonblank-observed",
+    "elapsed": 116.38716961899627,
+    "image": "window-116.png",
+    "meaning": "pixel content only; scene correctness unverified"
+  },
+  "gameplay": "unverified",
+  "forest": "unverified",
+  "dpm_restore": "not-run",
+  "acceptance": "unverified",
+  "artifacts": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261115T193356.087355Z-performance"
+}
