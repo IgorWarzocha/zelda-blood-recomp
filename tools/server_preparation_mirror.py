@@ -58,7 +58,14 @@ def sync(session, root, destination, mode, selected=None):
                  len(changed), sum(local[name]["identity"][2] for name in changed), label)
     # Never certify an rsync quick-check: changed destinations are hashed once,
     # unchanged ones retain their verified exact inode/nanosecond receipt.
-    after = inventory("after", remote_wanted)
+    after = dict(remote)
+    if changed:
+        changed_manifest = session.directory / (label + "-mirror-changed.json")
+        atomic_text(changed_manifest, json.dumps({name: local[name] for name in changed}))
+        remote_changed = session.remote + "/" + changed_manifest.name
+        mirror(session, [str(changed_manifest), session.server + ":" + remote_changed])
+        after.update(inventory("after", remote_changed))
+    atomic_text(session.directory / (label + "-mirror-after.json"), json.dumps(after))
     if {name: record["sha256"] for name, record in after.items()} != {
             name: record["sha256"] for name, record in local.items()}:
         raise ValueError("mirrored input content differs from selected game inputs")
