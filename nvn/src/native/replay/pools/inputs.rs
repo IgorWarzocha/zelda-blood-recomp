@@ -96,7 +96,7 @@ impl Executor {
             // No widened source chunk may overwrite an authoritative GPU hole.
             let before = shadow.input_copy_snapshot()?;
             let scope = self.queued_input_scope.get_or_insert_with(Default::default);
-            shadow.seed_inputs(seeds.clone(), scope)?;
+            shadow.seed_inputs(&seeds, scope)?;
             let after = shadow.input_copy_snapshot()?;
             let mut copies = Vec::with_capacity(seeds.len());
             for (offset, part) in &seeds {

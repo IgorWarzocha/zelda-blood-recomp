@@ -122,24 +122,45 @@ fn cut(layer: &mut Layer, range: &Range<usize>, visit: &mut impl FnMut(Seed)) {
         .filter(|(_, seed)| seed.range.end > range.start)
         .map(|(&start, _)| start);
     if let Some(start) = previous {
-        split(layer, start, range, visit);
+        cut_predecessor(layer, start, range, visit);
     }
-    while let Some((&start, _)) = layer.range(range.start..range.end).next() {
-        split(layer, start, range, visit);
+    // The layers are disjoint: only the last extracted seed can have a right
+    // tail. Keep one BTree cursor rather than re-searching and removing every
+    // intersecting key separately. Prefix/tail retain their original authority.
+    let mut tail = None;
+    let mut extracted = 0;
+    for (_, mut seed) in layer.extract_if(range.start..range.end, |_, _| true) {
+        if seed.range.end > range.end {
+            tail = Some(seed.slice(range.end, seed.range.end));
+            seed.range.end = range.end;
+        }
+        visit(seed);
+        extracted += 1;
+    }
+    if let Some(seed) = tail {
+        layer.insert(seed.range.start, seed);
+    }
+    if extracted > 1 {
+        static REPORTED: std::sync::Once = std::sync::Once::new();
+        REPORTED.call_once(|| eprintln!("nvn: intersecting input seeds drained by one ordered cursor; original split offsets, generations and publication authority retained"));
     }
 }
 
-fn split(layer: &mut Layer, start: usize, range: &Range<usize>, visit: &mut impl FnMut(Seed)) {
-    let mut seed = layer.remove(&start).expect("indexed seed identity");
-    let lo = range.start.max(seed.range.start);
+fn cut_predecessor(
+    layer: &mut Layer,
+    start: usize,
+    range: &Range<usize>,
+    visit: &mut impl FnMut(Seed),
+) {
+    let seed = layer.get_mut(&start).expect("indexed seed identity");
     let hi = range.end.min(seed.range.end);
-    if seed.range.start < lo {
-        layer.insert(seed.range.start, seed.slice(seed.range.start, lo));
+    let selected = seed.slice(range.start, hi);
+    let tail = (hi < seed.range.end).then(|| seed.slice(hi, seed.range.end));
+    // This key precedes the cut, so its left fragment always survives. Shorten
+    // it in place instead of deleting and rebuilding the same BTree entry.
+    seed.range.end = range.start;
+    if let Some(seed) = tail {
+        layer.insert(seed.range.start, seed);
     }
-    if hi < seed.range.end {
-        layer.insert(hi, seed.slice(hi, seed.range.end));
-    }
-    seed.offset += lo - seed.range.start;
-    seed.range = lo..hi;
-    visit(seed);
+    visit(selected);
 }

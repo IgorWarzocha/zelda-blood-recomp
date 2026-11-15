@@ -33,12 +33,12 @@ impl Shadow {
 
     pub(in crate::native::replay) fn seed_inputs(
         &self,
-        inputs: Vec<(u64, CapturedInputPart)>,
+        inputs: &[(u64, CapturedInputPart)],
         scope: &InputScope,
     ) -> Result<(), Error> {
         let mut prepared = Vec::with_capacity(inputs.len());
         for (offset, part) in inputs {
-            let range = self.range(offset, part.output.end - part.output.start)?;
+            let range = self.range(*offset, part.output.end - part.output.start)?;
             if part
                 .offset
                 .checked_add(range.len())
@@ -71,7 +71,7 @@ impl Shadow {
         for (range, part) in prepared {
             state.seeded_inputs.insert(Seed {
                 range,
-                bytes: part.bytes,
+                bytes: part.bytes.clone(),
                 offset: part.offset,
                 input_generation,
                 write_generation,
