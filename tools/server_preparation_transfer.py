@@ -1,4 +1,5 @@
 """Observed process output and real content-byte progress for selected transfers."""
+import json
 import os
 import re
 import selectors
@@ -7,7 +8,7 @@ import subprocess
 import time
 
 
-def output_records(session, command, receive):
+def output_records(session, command, receive, *, log_output=True):
     with (session.directory / "transport.log").open("ab", buffering=0) as log:
         log.write((shlex.join(command) + "\n").encode())
         process = session._spawn(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log)
@@ -22,7 +23,8 @@ def output_records(session, command, receive):
                     chunk = os.read(process.stdout.fileno(), 65536)
                     if not chunk:
                         break
-                    log.write(chunk)
+                    if log_output:
+                        log.write(chunk)
                     lines = re.split(b"[\r\n]", pending + chunk)
                     pending = lines.pop()
                     if len(pending) > 128 * 1024 * 1024:
@@ -44,11 +46,15 @@ def output_records(session, command, receive):
 
 def phase_progress(session, phase, label):
     last = 0
+    started = time.monotonic()
     def publish(facts):
         nonlocal last
         now = time.monotonic()
         if now - last >= 0.25 or facts["files_done"] == facts["files_total"]:
+            facts["stage_elapsed_ms"] = int((now - started) * 1000)
             session._status(phase, input_group=label, **facts)
+            with (session.directory / "preparation-stages.jsonl").open("a") as output:
+                output.write(json.dumps(dict(time=time.time(), phase=phase, input_group=label, **facts)) + "\n")
             last = now
     return publish
 

@@ -42,10 +42,12 @@ def prepare(session, request):
     atomic_text(session.directory / "source-revision", revision + "\n")
     session.ssh("mkdir -p " + remote_command([session.remote, source, session.remote_cache + "/native-source"]))
     helper = Path(__file__).with_name("server_preparation_remote.py")
+    mirror(session, [str(helper.with_name("cpu_envelope.py")), session.server + ":" + session.remote + "/cpu_envelope.py"])
     mirror(session, [str(helper), session.server + ":" + session.remote + "/helper.py"])
     session._acquire_lease()
     ensure(session, identity, revision, source, base)
     session._status("mirroring")
+    session.pipeline.wait_desktop_discovery()
     if request["scope"] == "known":
         manifest = session.directory / "source-files.tsv"
         files = manifest.read_text().splitlines()

@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import time
+import cpu_envelope
 
 
 def write_json(path, value):
@@ -171,8 +172,9 @@ def safe_source(cache, value):
 
 
 def configure_quota(cpu_limit, slice_name):
-    if not 1 <= cpu_limit <= 75 or not re.fullmatch(r"zelda_shader_[0-9a-f]{32}\.slice", slice_name):
+    if not 1 <= cpu_limit <= 75 or not re.fullmatch(r"zelda_cpu-shader[0-9a-f]{32}\.slice", slice_name):
         raise ValueError("invalid server workload CPU envelope")
+    cpu_envelope.configure_parent()
     cpus = len(os.sched_getaffinity(0))
     quota_percent = cpu_limit * cpus
     subprocess.run(["systemctl", "--user", "set-property", "--runtime", slice_name,
@@ -183,7 +185,8 @@ def configure_quota(cpu_limit, slice_name):
     limit, period = (Path("/sys/fs/cgroup") / group.lstrip("/") / "cpu.max").read_text().split()
     if limit == "max" or int(limit) * 100 > quota_percent * int(period):
         raise RuntimeError("server common cgroup CPU quota was not applied")
-    return dict(cpu_limit=cpu_limit, cpus=cpus, quota_percent=quota_percent, slice=slice_name)
+    return dict(cpu_limit=cpu_limit, cpus=cpus, quota_percent=quota_percent, slice=slice_name,
+                common_parent=cpu_envelope.COMMON)
 
 
 def control(root, run, cache, cpu_limit, slice_name):

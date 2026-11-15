@@ -10,6 +10,8 @@ MEANINGS = {
     "waiting": "Waiting to start shader preparation",
     "connecting": "Connecting to shader server",
     "producer-check": "Checking shader tools on server",
+    "desktop-producer-check": "Checking shader tools on desktop",
+    "desktop-discovery": "Discovering shader archives on desktop",
     "building": "Building shader tools on server",
     "mirroring": "Transferring game inputs to server",
     "verifying-local": "Verifying game inputs on desktop",
@@ -77,9 +79,11 @@ class Progress:
                 result = json.loads(path.read_text())
             except json.JSONDecodeError:
                 pass  # An older controller publishes this file without rename.
-        snapshot = dict(version=1, phase=phase, placement="server-offline-only",
+        snapshot = dict(version=1, phase=phase, placement=raw.get("placement", "server-offline-only"),
                         desktop_pso_phase="not-started", unit="jobs")
-        for key in ("claimed_jobs", "declared_programs", "declared_stages", "unresolved_declarations"):
+        for key in ("claimed_jobs", "declared_programs", "declared_stages", "unresolved_declarations", "live_nodes",
+                    "desktop_claimed_jobs", "desktop_completed_jobs", "desktop_pending_jobs",
+                    "server_claimed_jobs", "server_completed_jobs", "server_pending_jobs"):
             if key in raw:
                 snapshot[key] = int(raw[key])
         if inventory:
@@ -116,7 +120,13 @@ class Progress:
         failure = self.backend / "failed.txt"
         if failure.exists():
             snapshot["last_error"] = failure.read_text()[:8192]
-        snapshot.update(phase=phase, detail=phase_meaning(phase), meaning=phase_meaning(phase),
+        detail = phase_meaning(phase)
+        if phase == "preparing" and "live_nodes" in snapshot:
+            nodes = [node for node in ("desktop", "server") if snapshot.get(node + "_pending_jobs", 0) > 0]
+            detail = "Preparing shaders on " + " and ".join(nodes) if nodes else "Waiting for offline shader workers"
+            if snapshot.get("completed") == snapshot.get("total") and snapshot.get("total", 0) > 0:
+                detail = "Verifying preparation results on desktop"
+        snapshot.update(phase=phase, detail=detail, meaning=detail,
                         lease_released="true" if released else "false")
         if legacy_released:
             snapshot["lease_release_evidence"] = "legacy-controller-cleanup-returned; owned SSH processes exited"

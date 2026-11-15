@@ -17,13 +17,18 @@ def identity(value):
     return [value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns]
 
 
-def checked_path(root, name):
+def relative_target(root, name):
     relative = PurePosixPath(name)
     if (not name or relative.is_absolute() or "\\" in name or
             any(part in ("", ".", "..") for part in name.split("/")) or
             any(ord(c) < 32 or ord(c) == 127 for c in name)):
         raise ValueError("unsafe verified-file path")
     target = root.joinpath(*relative.parts)
+    return target
+
+
+def checked_path(root, name):
+    target = relative_target(root, name)
     for path in (target, *target.parents):
         if path == root.parent:
             break
@@ -32,11 +37,39 @@ def checked_path(root, name):
     return target
 
 
-class VerifiedFiles:
+class Parents:
     def __init__(self, root):
+        self.root = root
+        self.identities = {}
+
+    def directory(self, path):
+        if path in self.identities:
+            return
+        if path != self.root:
+            self.directory(path.parent)
+        value = path.stat(follow_symlinks=False)
+        if not stat.S_ISDIR(value.st_mode):
+            raise ValueError(f"symlink or non-directory in verified tree: {path}")
+        self.identities[path] = identity(value)
+
+    def target(self, name):
+        target = relative_target(self.root, name)
+        self.directory(target.parent)
+        return target
+
+    def validate(self):
+        for path, stamp in self.identities.items():
+            if identity(path.stat(follow_symlinks=False)) != stamp:
+                raise ValueError(f"verified input directory changed: {path}")
+
+
+class VerifiedFiles:
+    def __init__(self, root, bulk=False):
         self.root = Path(root)
         self.database = sqlite3.connect(self.root.parent / ("." + self.root.name + ".verified.sqlite3"))
         self.database.execute("CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, identity TEXT, digest TEXT)")
+        self.index = dict((name, (stamp, digest)) for name, stamp, digest in self.database.execute(
+            "SELECT path, identity, digest FROM files")) if bulk else None
 
     def close(self):
         self.database.commit()
@@ -47,15 +80,18 @@ class VerifiedFiles:
             raise ValueError(f"file changed before receipt publication: {path}")
         self.database.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?)",
                               (str(path.relative_to(self.root)), json.dumps(stamp), digest))
+        if self.index is not None:
+            self.index[str(path.relative_to(self.root))] = (json.dumps(stamp), digest)
 
-    def digest(self, path, check=lambda: None, advance=lambda size, hashed: None):
+    def digest(self, path, check=lambda: None, advance=lambda size, hashed: None, follow=False):
         check()
-        before = path.stat()
+        before = path.stat(follow_symlinks=follow)
         if not stat.S_ISREG(before.st_mode):
             raise ValueError(f"not a regular verified file: {path}")
         stamp = identity(before)
-        row = self.database.execute("SELECT identity, digest FROM files WHERE path=?",
-                                    (str(path.relative_to(self.root)),)).fetchone()
+        name = str(path.relative_to(self.root))
+        row = self.index.get(name) if self.index is not None else self.database.execute(
+            "SELECT identity, digest FROM files WHERE path=?", (name,)).fetchone()
         if row is not None and json.loads(row[0]) == stamp:
             digest = row[1]
             advance(before.st_size, False)
@@ -72,32 +108,31 @@ class VerifiedFiles:
                     raise ValueError(f"file changed while hashing: {path}")
             digest = hasher.hexdigest()
             self.remember(path, digest, stamp)
-        if identity(path.stat()) != stamp:
+        if identity(path.stat(follow_symlinks=follow)) != stamp:
             raise ValueError(f"file changed during validation: {path}")
         return {"identity": stamp, "sha256": digest}
 
 
 def names(root, mode):
-    def failed(error):
-        raise error
-
-    for directory, dirs, files in os.walk(root, followlinks=False, onerror=failed):
-        if Path(directory) == root and mode.startswith("native"):
-            dirs[:] = [name for name in dirs if name not in EXCLUDED and
-                       not (len(name) == 64 and all(c in "0123456789abcdef" for c in name))]
-        if mode not in ("native", "romfs-source"):
-            for name in dirs:
-                if (Path(directory) / name).is_symlink():
-                    raise ValueError(f"symlink in verified mirror: {Path(directory) / name}")
-        dirs[:] = sorted(name for name in dirs if not (Path(directory) / name).is_symlink())
-        for name in sorted(files):
-            path = Path(directory) / name
-            # RomFS staging deliberately uses a symlink to the immutable game blob.
-            if path.is_symlink() and mode != "romfs-source":
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as scan:
+            entries = sorted(scan, key=lambda entry: entry.name)
+        for entry in entries:
+            path = Path(entry.path)
+            if directory == root and mode.startswith("native") and entry.is_dir(follow_symlinks=False) and (
+                    entry.name in EXCLUDED or len(entry.name) == 64 and all(c in "0123456789abcdef" for c in entry.name)):
+                continue
+            if entry.is_symlink():
                 if mode == "native":
                     continue
-                raise ValueError(f"symlink in verified mirror: {path}")
-            yield str(path.relative_to(root))
+                if mode != "romfs-source" or entry.is_dir():
+                    raise ValueError(f"symlink in verified mirror: {path}")
+            if entry.is_dir(follow_symlinks=False):
+                pending.append(path)
+            else:
+                yield str(path.relative_to(root))
 
 
 def snapshot(root, mode, selected=None, check=lambda: None, progress=lambda facts: None):
@@ -105,11 +140,12 @@ def snapshot(root, mode, selected=None, check=lambda: None, progress=lambda fact
     root.mkdir(parents=True, exist_ok=True)
     if root.is_symlink():
         raise ValueError("verified root must not be a symlink")
-    cache = VerifiedFiles(root)
+    cache = VerifiedFiles(root, bulk=True)
+    parents = Parents(root)
     try:
         paths = sorted(selected) if selected is not None else list(names(root, mode))
         facts = dict(files_done=0, files_total=len(paths), bytes_done=0,
-                     bytes_total=sum((root / name).stat().st_size for name in paths), hashed_bytes=0)
+                     bytes_total=sum(parents.target(name).stat(follow_symlinks=mode == "romfs-source").st_size for name in paths), hashed_bytes=0)
         progress(dict(facts))
         def advance(size, hashed):
             facts["bytes_done"] += size
@@ -117,23 +153,26 @@ def snapshot(root, mode, selected=None, check=lambda: None, progress=lambda fact
             progress(dict(facts))
         result = {}
         for name in paths:
-            path = root / name if mode == "romfs-source" else checked_path(root, name)
-            result[name] = cache.digest(path, check, advance)
+            path = parents.target(name)
+            result[name] = cache.digest(path, check, advance, follow=mode == "romfs-source")
             facts["files_done"] += 1
             progress(dict(facts))
         validate(root, result, mode, selected)
+        parents.validate()
         return result
     finally:
         cache.close()
 
 
 def validate(root, records, mode, selected=None):
+    parents = Parents(root)
     if selected is None and set(names(root, mode)) != set(records):
         raise ValueError("verified input directory changed during snapshot")
     for name, record in records.items():
-        path = root / name if mode == "romfs-source" else checked_path(root, name)
-        if identity(path.stat()) != record["identity"]:
+        path = parents.target(name)
+        if identity(path.stat(follow_symlinks=mode == "romfs-source")) != record["identity"]:
             raise ValueError(f"verified input changed: {path}")
+    parents.validate()
 
 
 def main():
@@ -151,7 +190,15 @@ def main():
     def emit(records):
         print(json.dumps(dict(kind="snapshot", files=records) if streaming else records), flush=True)
     if action == "snapshot-existing":
-        selected = [name for name in selected if checked_path(root, name).exists()]
+        root.mkdir(parents=True, exist_ok=True)
+        parents = Parents(root)
+        def exists(name):
+            try:
+                return parents.target(name).exists()
+            except FileNotFoundError:
+                return False
+        selected = [name for name in selected if exists(name)]
+        parents.validate()
         emit(snapshot(root, mode, selected, progress=progress))
     elif action == "snapshot":
         emit(snapshot(root, mode, selected, progress=progress))

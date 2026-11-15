@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Show shader preparation in the native loading window; server work is offline.
+"""Show desktop/server offline shader preparation in the native loading window.
 
 Discover the current whole-title archive inventory and compile source-eligible
 compute plus every fully specified retained compute/graphics request. An actual
 captured request supplies source paths, optimiser policy and device facts, not
 the work scope. Graphics additionally needs actual per-stage subgroup widths and
 the sampled capacity limit. Exit 2 means artifacts were retained but coverage is
-incomplete. No game, Vulkan device or live service is started.
+incomplete. Both machines share 5000-job chunks, each capped at 75% aggregate CPU.
+Use --desktop-only for one computer. No game, Vulkan device or live service starts.
 Use --attach RUN for an existing job, or --headless for explicit automation.
 """
 import argparse
@@ -20,6 +21,7 @@ from server_preparation import Cancelled, Session
 from server_preparation_transport import HEX, atomic_text, parse_request
 from offline_preparation_ui import Controller, Window, register
 from server_preparation_resume import configure
+import run_resources
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,14 +44,16 @@ def run(args, resume=None):
     if out == source or out.is_relative_to(source) or source.is_relative_to(out):
         raise ValueError("offline evidence must be separate from the shader source cache")
     out.mkdir(parents=True, exist_ok=False)
+    run_resources.register_evidence(out)
     selected = out / "request.tsv"
     atomic_text(selected, "".join(f"{key}\t{value}\n" for key, value in request.items()))
     parse_request(selected, args.expected_compiler_id)
     session = Session(ROOT, out, args.server, args.expected_compiler_id,
                       game_root=args.game_root.resolve(), cpu_limit=args.cpu_limit,
-                      producer_revision=args.producer_revision, resume=resume)
+                      producer_revision=args.producer_revision, resume=resume,
+                      desktop_only=args.desktop_only, cpu_executable=args.cpu_executable)
     report = dict(ok=False, compiler=request["compiler"], scope=request["scope"],
-                  source_root=str(source), placement="server-offline-only",
+                  source_root=str(source), placement="desktop-only" if args.desktop_only else "desktop-and-server-offline",
                   captured_compiler=captured_compiler,
                   captured_request_sha256=hashlib.sha256(args.request_tsv.read_bytes()).hexdigest(),
                   gameplay_verified=False, local_startup_validation="required")
@@ -78,7 +82,8 @@ def run(args, resume=None):
                           "completed_jobs", "graphics_artifacts", "generic_graphics_artifacts",
                           "candidate_artifacts", "candidate_cache_hits",
                           "declared_programs", "declared_stages", "unresolved_declarations")})
-        report["producer_revision"] = (session.directory / "source-revision").read_text().strip()
+        revision = session.directory / "source-revision"
+        report["producer_revision"] = revision.read_text().strip() if revision.exists() else None
     except (Cancelled, KeyboardInterrupt):
         session.close()
         report.update(status="cancelled", error="Cancelled")
@@ -93,6 +98,7 @@ def run(args, resume=None):
         report.update(status="failed", error=str(session.error))
     if resume is not None:
         report.update(resume.report())
+    report["nodes"] = session.node_reports
     atomic_text(out / "result.json", json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
     try:
@@ -148,11 +154,17 @@ if __name__ == "__main__":
     parser.add_argument("--expected-compiler-id")
     parser.add_argument("--out", type=Path, help="fresh offline evidence directory")
     parser.add_argument("--server", default="server", help="offline CPU producer SSH alias")
+    parser.add_argument("--desktop-only", action="store_true", help="prepare on this computer without connecting to the server")
+    parser.add_argument("--cpu-executable", type=Path, default=ROOT / "target/release/prepare-shaders",
+                        help="matching desktop offline CPU producer")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
     parser.add_argument("--cpu-limit", type=int, default=75)
     options = parser.parse_args()
     if options.attach:
         sys.exit(attach(options))
+    scoped_status = run_resources.enter(options.cpu_limit, entrypoint=__file__)
+    if scoped_status is not None:
+        sys.exit(scoped_status)
     try:
         resume = configure(options)
     except (OSError, ValueError, KeyError) as error:

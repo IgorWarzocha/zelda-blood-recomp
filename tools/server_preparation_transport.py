@@ -52,15 +52,22 @@ def safe_destination(root, relative):
     return target
 
 
-def publish_files(session, records):
-    verified = VerifiedFiles(session.source_root)
+def publish_files(session, records, *, node="server", destination_root=None, verified=None):
+    root = Path(destination_root) if destination_root is not None else session.source_root
+    root.mkdir(parents=True, exist_ok=True)
+    owned = verified is None
+    if owned:
+        verified = VerifiedFiles(root)
+    elif verified.root != root:
+        raise ValueError("verified file owner differs from publication destination")
     try:
-        _publish_files(session, records, verified)
+        _publish_files(session, records, verified, root, node)
     finally:
-        verified.close()
+        if owned:
+            verified.close()
 
 
-def _publish_files(session, records, verified):
+def _publish_files(session, records, verified, root, node):
     if not isinstance(records, list):
         raise ValueError("producer files must be a checksum manifest")
     checked = []
@@ -74,10 +81,12 @@ def _publish_files(session, records, verified):
         if str(relative) in seen:
             raise ValueError("duplicate producer file")
         seen.add(str(relative))
-        target = safe_destination(session.source_root, relative)
+        target = safe_destination(root, relative)
         if target.is_file():
             if verified.digest(target, session._check)["sha256"] == digest:
                 continue
+        if node == "desktop" and root == session.source_root:
+            raise ValueError(f"desktop producer file checksum mismatch: {relative}")
         checked.append((relative, digest))
     if not checked:
         return
@@ -88,7 +97,14 @@ def _publish_files(session, records, verified):
             session._check()
             source = stage.joinpath(*relative.parts)
             source.parent.mkdir(parents=True, exist_ok=True)
-            session.fetch_file(relative, source)
+            if node == "desktop":
+                local = safe_destination(session.source_root, relative)
+                with local.open("rb") as incoming, source.open("xb") as output:
+                    while chunk := incoming.read(1024 * 1024):
+                        session._check()
+                        output.write(chunk)
+            else:
+                session.fetch_file(relative, source)
             if not source.is_file() or source.is_symlink():
                 raise ValueError(f"producer file absent or not regular: {relative}")
             with source.open("rb") as stream:
@@ -97,7 +113,7 @@ def _publish_files(session, records, verified):
                 raise ValueError(f"producer file checksum mismatch: {relative}")
         for relative, expected in checked:
             session._check()
-            target = safe_destination(session.source_root, relative)
+            target = safe_destination(root, relative)
             target.parent.mkdir(parents=True, exist_ok=True)
             # Cache and session may be on different filesystems. The replacement
             # file must live beside its final destination for atomic visibility.

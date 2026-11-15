@@ -19,12 +19,11 @@ def sync(session, root, destination, mode, selected=None):
     local = snapshot(root, mode, selected, session._check,
                      phase_progress(session, "verifying-local", label))
     wanted = session.directory / (label + "-mirror-wanted.json")
-    atomic_text(wanted, json.dumps(local))
+    atomic_text(wanted, json.dumps(list(local), separators=(",", ":")))
     remote_wanted = session.remote + "/" + wanted.name
     mirror(session, [str(wanted), session.server + ":" + remote_wanted])
 
     def inventory(suffix, selection, action="snapshot"):
-        output = session.directory / (label + "-mirror-" + suffix + ".json")
         command = remote_command(["python3", helper, action, destination, remote_mode, selection, "--progress"])
         result = None
         progress = phase_progress(session, "verifying-remote", label)
@@ -39,10 +38,9 @@ def sync(session, root, destination, mode, selected=None):
             else:
                 raise ValueError("unexpected verified mirror output")
         output_records(session, ["ssh", *session.ssh_options, session.server,
-                                capped_command(command, session.cpu_limit, session.remote_slice)], receive)
+                                capped_command(command, session.cpu_limit, session.remote_slice)], receive, log_output=False)
         if result is None:
             raise ValueError("verified mirror snapshot is missing")
-        atomic_text(output, json.dumps(result))
         return result
 
     # A known request touches only its exact union, including on a cold mirror.
@@ -61,7 +59,7 @@ def sync(session, root, destination, mode, selected=None):
     after = dict(remote)
     if changed:
         changed_manifest = session.directory / (label + "-mirror-changed.json")
-        atomic_text(changed_manifest, json.dumps({name: local[name] for name in changed}))
+        atomic_text(changed_manifest, json.dumps(changed))
         remote_changed = session.remote + "/" + changed_manifest.name
         mirror(session, [str(changed_manifest), session.server + ":" + remote_changed])
         after.update(inventory("after", remote_changed))

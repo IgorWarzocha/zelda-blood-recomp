@@ -30,10 +30,10 @@ class Broker:
         previous = self.active[owner]
         if completed != previous:
             raise ValueError(f"{owner} did not complete its exact previous chunk")
-        if owner == "server" and previous is not None:
+        if previous is not None:
             _, start, end, _ = self.claims[previous]
             if self.published.get(previous, 0) != end - start:
-                raise ValueError("server requested another chunk before publishing every prior outcome")
+                raise ValueError(f"{owner} requested another chunk before publishing every prior outcome")
         self.active[owner] = None
         self.sequence[owner] += 1
         chunk = len(self.claims)
@@ -86,20 +86,29 @@ class Broker:
         return True
 
     def check_server_job(self, index):
-        chunk = self.active["server"]
+        self.check_job("server", index)
+
+    def check_job(self, node, index):
+        chunk = self.active[node]
         if chunk is None:
             raise ValueError("server outcome without a current chunk")
         _, start, end, owner = self.claims[chunk]
-        if owner != "server" or not start <= index < end:
-            raise ValueError("server outcome lies outside its current claimed chunk")
+        if owner != node or not start <= index < end:
+            raise ValueError(f"{node} outcome lies outside its current claimed chunk")
 
     def published_server_job(self, index):
-        self.check_server_job(index)
-        chunk = self.active["server"]
+        self.published_job("server", index)
+
+    def published_job(self, node, index):
+        self.check_job(node, index)
+        chunk = self.active[node]
         self.published[chunk] = self.published.get(chunk, 0) + 1
 
     def finish_server(self, events):
-        if not self.exhausted["server"] or self.active["server"] is not None:
-            raise ValueError("server completed without its final no-work claim")
-        if events != self.claimed_jobs("server"):
-            raise ValueError("server completion does not cover its exact claimed jobs")
+        self.finish_node("server", events)
+
+    def finish_node(self, node, events):
+        if not self.exhausted[node] or self.active[node] is not None:
+            raise ValueError(f"{node} completed without its final no-work claim")
+        if events != self.claimed_jobs(node):
+            raise ValueError(f"{node} completion does not cover its exact claimed jobs")

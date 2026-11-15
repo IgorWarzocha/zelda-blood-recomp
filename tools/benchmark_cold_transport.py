@@ -181,6 +181,7 @@ def run(args):
                     "import socket; assert socket.gethostname().split('.')[0] == 'igor-server'"]))
         session.ssh("mkdir -p " + transport.remote_command([session.remote_cache + "/native-source"]))
         for name, destination in (("server_preparation_remote.py", "helper.py"),
+                                  ("cpu_envelope.py", "cpu_envelope.py"),
                                   ("server_cold_remote.py", "cold.py"),
                                   ("server_cold_budget.py", "server_cold_budget.py")):
             helper = modules / name

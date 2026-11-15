@@ -1,4 +1,4 @@
-"""Offline SSH-owned CPU preparation, joined and released before any game launch."""
+"""Offline CPU preparation, joined and released before any game launch."""
 import json
 import os
 from pathlib import Path
@@ -13,12 +13,13 @@ import time
 import uuid
 
 from server_preparation_transport import (
-    HEX, atomic_text, parse_request, publish_files, publish_header, remote_command,
+    HEX, atomic_text, parse_request, publish_header, remote_command,
 )
 from server_preparation_setup import capped_command, prepare
-from server_preparation_broker import Broker, CHUNK_SIZE
+from server_preparation_broker import CHUNK_SIZE
 from offline_preparation_progress import phase_meaning
-from server_preparation_events import header, terminal_counts
+from server_preparation_stream import Pipeline
+import cpu_envelope
 
 
 class Cancelled(Exception):
@@ -27,7 +28,8 @@ class Cancelled(Exception):
 
 class Session:
     def __init__(self, root, out, server, expected_compiler_id, *, game_root=None,
-                 cpu_limit=75, cold_workers=10, producer_revision=None, resume=None):
+                 cpu_limit=75, cold_workers=10, producer_revision=None, resume=None,
+                 desktop_only=False, cpu_executable=None):
         self.root = Path(root).resolve()
         self.directory = Path(out).resolve() / "shader-server"
         self.server = server
@@ -40,6 +42,10 @@ class Session:
             raise ValueError("producer revision must be a complete committed object ID")
         self.producer_revision = producer_revision
         self.resume = resume
+        self.desktop_only = desktop_only
+        self.cpu_executable = Path(cpu_executable or self.root / "target/release/prepare-shaders").resolve()
+        self.pipeline = None
+        self.node_reports = {}
         if type(cpu_limit) not in (int, float) or not 1 <= cpu_limit <= 75 or cpu_limit != int(cpu_limit):
             raise ValueError("CPU limit must be an integer percentage from 1 to 75")
         cpu_limit = int(cpu_limit)
@@ -48,8 +54,9 @@ class Session:
             raise ValueError("cold workers must be an integer from 1 to 32")
         self.cold_workers = cold_workers
         self.token = uuid.uuid4().hex
-        self.remote_slice = "zelda_shader_" + self.token + ".slice"
+        self.remote_slice = cpu_envelope.child_slice("shader", self.token)
         self.progress = dict(version=1, server=server, cpu_limit=cpu_limit, policy="chunks", chunk_size=CHUNK_SIZE)
+        self.progress["placement"] = "desktop-only" if desktop_only else "desktop-and-server-offline"
         self.progress_at = 0
         self.broker = None
         self.game_root = Path(game_root or self.root.parent / "zelda_pc/build").resolve()
@@ -175,9 +182,10 @@ class Session:
         if header.get("kind") != "lease" or header.get("version") != 1 or header.get("cpu_limit") != self.cpu_limit:
             raise ValueError("invalid remote lease handshake")
         if (type(header.get("cpus")) is not int or header["cpus"] < 1 or
-                header.get("quota_percent") != self.cpu_limit * header["cpus"] or header.get("slice") != self.remote_slice):
+                header.get("quota_percent") != self.cpu_limit * header["cpus"] or header.get("slice") != self.remote_slice or
+                header.get("common_parent") != cpu_envelope.COMMON):
             raise ValueError("server quota does not match available machine CPU count")
-        publish_header(self.directory / "quota.tsv", header, ("cpu_limit", "cpus", "quota_percent", "slice"))
+        publish_header(self.directory / "quota.tsv", header, ("cpu_limit", "cpus", "quota_percent", "slice", "common_parent"))
         self.remote_cpus = header["cpus"]
 
     def _lease_read(self):
@@ -228,11 +236,19 @@ class Session:
                 self._check()
                 self.stop.wait(0.1)
             request, self.source_root = parse_request(self.directory / "request.tsv", self.expected)
+            self.expected = request["compiler"]
             if request["scope"] == "warm":
                 self._status("complete", meaning="captured warm inventory needs no offline work")
             else:
-                prepare(self, request)
-                self._stream(request)
+                self.pipeline = Pipeline(self, request)
+                try:
+                    self.pipeline.start_desktop()
+                    if not self.desktop_only:
+                        prepare(self, request)
+                        self.pipeline.start_server()
+                    self.pipeline.run()
+                finally:
+                    self.pipeline.close()
             self.completed = True
         except Cancelled:
             self.stop.set()
@@ -247,168 +263,6 @@ class Session:
             self._status("failed")
             atomic_text(self.directory / "failed.txt", str(error) + "\n")
             self._cancel_remote()
-
-    def _header(self, event, request, inventory=None):
-        return header(event, request, inventory, self.resume)
-
-    def _lines(self, stream):
-        pending = bytearray()
-        with selectors.DefaultSelector() as selector:
-            selector.register(stream, selectors.EVENT_READ)
-            while True:
-                self._check()
-                if not selector.select(timeout=0.1):
-                    continue
-                chunk = os.read(stream.fileno(), 65536)
-                if not chunk:
-                    if pending:
-                        raise ValueError("truncated producer event")
-                    return
-                pending.extend(chunk)
-                while (end := pending.find(b"\n")) >= 0:
-                    if end > 128 * 1024 * 1024:
-                        raise ValueError("oversize producer event")
-                    line = bytes(pending[:end + 1])
-                    del pending[:end + 1]
-                    yield line
-                if len(pending) > 128 * 1024 * 1024:
-                    raise ValueError("oversize producer event")
-
-    def _stream(self, request):
-        revision = (self.directory / "source-revision").read_text().strip()
-        if not re.fullmatch(r"[0-9a-f]{40,64}", revision):
-            raise ValueError("offline producer lacks a complete committed source revision")
-        command = remote_command(["env", "-u", "ZELDA_NATIVE_PREP_STREAM", "-u", "ZELDA_NATIVE_PREP_SERVER_SHARE",
-                                  "ZELDA_OFFLINE_PRODUCER_REVISION=" + revision,
-                                  "ZELDA_NATIVE_SPIRV_OPTIMIZE=" + request["optimize"],
-                                  self.remote + "/prepare-shaders", "--stream", self.remote + "/request.tsv",
-                                  self.remote_romfs,
-                                  self.remote_cache])
-        inventory = None
-        done = None
-        sequence = 0
-        indices = set()
-        with (self.directory / "producer.err").open("ab", buffering=0) as errors, \
-             (self.directory / "producer.jsonl").open("ab", buffering=0) as raw, \
-             (self.directory / "ready.tsv").open("xb", buffering=0) as ready:
-            process = self._spawn(self._owned_command(command), stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=errors)
-            try:
-                for line in self._lines(process.stdout):
-                    self._check()
-                    raw.write(line)
-                    event = json.loads(line)
-                    if done is not None:
-                        raise ValueError("producer event after completion")
-                    kind = event.get("kind")
-                    if kind == "inventory-files" and inventory is None:
-                        files = event["files"]
-                        if not isinstance(files, list) or not 1 <= len(files) <= 256:
-                            raise ValueError("invalid producer inventory chunk")
-                        publish_files(self, files)
-                    elif kind == "inventory" and inventory is None:
-                        keys = self._header(event, request)
-                        publish_files(self, event["files"])
-                        self.broker = Broker(self.directory, event)
-                        publish_header(self.directory / "inventory-ready", event, keys)
-                        inventory = event
-                        self._status("preparing", completed_jobs=0, claimed_jobs=0,
-                                     total_jobs=self.broker.total, sources_total=event["sources"],
-                                     recipes_total=event["recipes"], graphics_total=event["graphics"],
-                                     candidates_total=event.get("candidates", 0), candidate_completed=0,
-                                     compute_completed=0, graphics_completed=0,
-                                     typed_completed=0, unavailable_completed=0)
-                    elif kind == "claim-next" and inventory is not None:
-                        response = self.broker.server_next(event)
-                        try:
-                            process.stdin.write(response.encode())
-                            process.stdin.flush()
-                        except BrokenPipeError as error:
-                            code = process.poll()
-                            raise RuntimeError(
-                                f"remote producer closed claim input before response sequence={event['sequence']} "
-                                f"chunk={self.broker.active['server']} exit={code if code is not None else 'pending'}; "
-                                "see producer.err for the remote failure") from error
-                        self._status("preparing", claimed_jobs=self.broker.claimed_jobs("server"))
-                    elif kind == "coverage" and inventory is not None:
-                        for key in ("declared_programs", "declared_stages", "unresolved_declarations"):
-                            if type(event.get(key)) is not int or event[key] < 0:
-                                raise ValueError("invalid offline coverage progress count")
-                        publish_files(self, event["files"])
-                        atomic_text(self.directory / "coverage-files.json", json.dumps(event["files"]) + "\n")
-                        self._status("offline-coverage", declared_programs=event["declared_programs"],
-                                     declared_stages=event["declared_stages"],
-                                     unresolved_declarations=event["unresolved_declarations"],
-                                     whole_title_ready=False)
-                    elif kind == "job" and inventory is not None:
-                        index = event["index"]
-                        source = event["source"]
-                        outcome = event["outcome"]
-                        fingerprint = event.get("fingerprint") or "-"
-                        if type(index) is not int or index < 0 or index >= self.broker.total or index in indices:
-                            raise ValueError("invalid or duplicate producer job index")
-                        self.broker.check_server_job(index)
-                        if not isinstance(source, str) or not HEX.fullmatch(source):
-                            raise ValueError("invalid producer source identity")
-                        if outcome not in ("compute", "graphics", "candidate", "typed", "unavailable"):
-                            raise ValueError("invalid producer outcome")
-                        if fingerprint != "-" and not HEX.fullmatch(fingerprint):
-                            raise ValueError("invalid producer fingerprint")
-                        publish_files(self, event["files"])
-                        detail = event.get("detail") or ""
-                        if self.resume is not None:
-                            self.resume.checked(event)
-                        encoded = detail.encode("utf-8").hex() or "-"
-                        ready.write(f"{sequence}\t{index}\t{source}\t{outcome}\t{fingerprint}\t{encoded}\n".encode())
-                        os.fsync(ready.fileno())
-                        indices.add(index)
-                        self.broker.published_server_job(index)
-                        self.progress[outcome + "_completed"] += 1
-                        sequence += 1
-                        if time.monotonic() - self.progress_at >= 1:
-                            self._status("preparing", completed_jobs=sequence)
-                    elif kind == "done" and inventory is not None:
-                        keys = self._header(event, request, inventory)
-                        for key in (*terminal_counts(event), "artifacts", "graphics_artifacts", "generic_graphics_artifacts", "typed", "unavailable", "events",
-                                    "declared_programs", "declared_stages", "unresolved_declarations"):
-                            if type(event.get(key)) is not int or event[key] < 0:
-                                raise ValueError("invalid producer terminal count")
-                        if event["events"] != sequence:
-                            raise ValueError("producer completed with missing job outcomes")
-                        self.broker.finish_server(sequence)
-                        if event["artifacts"] + event["graphics_artifacts"] + event.get("candidate_artifacts", 0) + event["typed"] + event["unavailable"] != sequence:
-                            raise ValueError("producer terminal outcome counts differ")
-                        if type(event.get("whole_title_ready")) is not bool:
-                            raise ValueError("producer omitted whole-title coverage status")
-                        publish_files(self, event["coverage_files"])
-                        atomic_text(self.directory / "coverage-files.json", json.dumps(event["coverage_files"]) + "\n")
-                        done = (event, (*keys, *terminal_counts(event), "artifacts", "graphics_artifacts", "generic_graphics_artifacts",
-                                        "typed", "unavailable", "events", "declared_programs", "declared_stages",
-                                        "unresolved_declarations", "whole_title_ready"))
-                    else:
-                        raise ValueError(f"unexpected producer event: {kind}")
-                while process.poll() is None:
-                    self._check()
-                    self.stop.wait(0.05)
-                code = process.returncode
-                if code or done is None:
-                    raise RuntimeError(f"remote producer exited {code}; jobs={sequence}; completion={done is not None}; see producer.err")
-                publish_header(self.directory / "done.tsv", *done)
-                self._status("offline-finished", completed_jobs=sequence, total_jobs=sequence,
-                             graphics_artifacts=done[0]["graphics_artifacts"],
-                             generic_graphics_artifacts=done[0]["generic_graphics_artifacts"],
-                             candidate_artifacts=done[0].get("candidate_artifacts", 0),
-                             candidate_cache_hits=done[0].get("candidate_cache_hits", 0),
-                             declared_programs=done[0]["declared_programs"], declared_stages=done[0]["declared_stages"],
-                             unresolved_declarations=done[0]["unresolved_declarations"],
-                             whole_title_ready=done[0]["whole_title_ready"])
-            finally:
-                process.stdout.close()
-                try:
-                    process.stdin.close()
-                except BrokenPipeError:
-                    pass
-                self._reap(process)
 
     def _cancel_remote(self):
         with self.cancel_lock:
