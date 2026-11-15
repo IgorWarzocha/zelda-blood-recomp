@@ -11,6 +11,8 @@ use std::{
     },
 };
 
+mod pending;
+
 #[derive(Debug)]
 pub(in crate::host) struct GenerationMapping {
     pub identity: Arc<()>,
@@ -20,9 +22,15 @@ pub(in crate::host) struct GenerationMapping {
 }
 
 #[derive(Debug)]
+struct SavedPages {
+    pages: BTreeMap<u64, Arc<Vec<u8>>>,
+    pending: pending::PendingPages,
+}
+
+#[derive(Debug)]
 pub(crate) struct ReadGeneration {
     pub(in crate::host) mappings: Vec<GenerationMapping>,
-    saved: Mutex<BTreeMap<u64, Arc<Vec<u8>>>>,
+    saved: Mutex<SavedPages>,
     retained: AtomicUsize,
 }
 
@@ -34,9 +42,14 @@ impl ReadGeneration {
                 bytes.saturating_add(mapping.ranges.capacity() * size_of::<(u64, u64)>())
             },
         );
+        let pending = pending::PendingPages::new(&mappings);
+        let bytes = bytes.saturating_add(pending.metadata_bytes());
         Self {
             mappings,
-            saved: Mutex::new(BTreeMap::new()),
+            saved: Mutex::new(SavedPages {
+                pages: BTreeMap::new(),
+                pending,
+            }),
             retained: AtomicUsize::new(bytes),
         }
     }
@@ -70,13 +83,17 @@ impl ReadGeneration {
         })
     }
 
-    pub(in crate::host) fn saved(&self, page: u64) -> io::Result<Option<Arc<Vec<u8>>>> {
+    pub(in crate::host) fn pending_ranges(
+        &self,
+        start: u64,
+        end: u64,
+    ) -> io::Result<Vec<(u64, u64)>> {
         Ok(self
             .saved
             .lock()
             .map_err(|_| io::Error::other("CPU generation poisoned"))?
-            .get(&page)
-            .cloned())
+            .pending
+            .intersections(start, end))
     }
 
     pub(in crate::host) fn save(&self, page: u64, bytes: Arc<Vec<u8>>) -> io::Result<()> {
@@ -84,7 +101,7 @@ impl ReadGeneration {
             .saved
             .lock()
             .map_err(|_| io::Error::other("CPU generation poisoned"))?;
-        if let std::collections::btree_map::Entry::Vacant(entry) = saved.entry(page) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = saved.pages.entry(page) {
             // Conservatively charge a shared page to every independent capture
             // retaining it; clones of this capture share the same accounting.
             self.retained.fetch_add(
@@ -92,6 +109,7 @@ impl ReadGeneration {
                 Ordering::Relaxed,
             );
             entry.insert(bytes);
+            saved.pending.saved(page);
         }
         Ok(())
     }
@@ -109,7 +127,7 @@ impl ReadGeneration {
                 .map_err(|_| io::Error::other("CPU generation poisoned"))?;
             let mut pages = Vec::new();
             for page in ((addr & !(PAGE_SIZE - 1))..end).step_by(PAGE_SIZE as usize) {
-                let Some(bytes) = saved.get(&page) else {
+                let Some(bytes) = saved.pages.get(&page) else {
                     return Ok(false);
                 };
                 pages.push(bytes.clone());
@@ -144,7 +162,7 @@ impl ReadGeneration {
             let count = rest.len().min(PAGE_SIZE as usize - offset);
             let (part, tail) = rest.split_at_mut(count);
             rest = tail;
-            if let Some(bytes) = saved.get(&page) {
+            if let Some(bytes) = saved.pages.get(&page) {
                 part.copy_from_slice(&bytes[offset..offset + count]);
             } else {
                 let Some(source) = self.page_source(page) else {

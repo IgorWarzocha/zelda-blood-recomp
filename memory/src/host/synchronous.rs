@@ -16,6 +16,8 @@ mod dirty;
 pub(super) struct Synchronous {
     ranges: Vec<(u64, u64)>,
     dirty: dirty::DirtyRanges,
+    // Conservative PTE permission state, separate from unharvested writes.
+    writable: dirty::DirtyRanges,
     generations: Vec<Weak<ReadGeneration>>,
 }
 
@@ -26,10 +28,7 @@ struct PreservedPage<'a> {
     owners: Vec<&'a Arc<ReadGeneration>>,
 }
 
-fn preserve_batch(
-    pages: &mut Vec<PreservedPage<'_>>,
-    preserved: &mut Vec<(u64, u64)>,
-) -> io::Result<()> {
+fn preserve_batch(pages: &mut Vec<PreservedPage<'_>>) -> io::Result<()> {
     {
         let mut copies: Vec<_> = pages
             .iter_mut()
@@ -43,11 +42,6 @@ fn preserve_batch(
         let bytes = Arc::new(page.bytes);
         for owner in page.owners {
             owner.save(page.page, bytes.clone())?;
-        }
-        if let Some((_, end)) = preserved.last_mut().filter(|(_, end)| *end == page.page) {
-            *end += PAGE_SIZE;
-        } else {
-            preserved.push((page.page, page.page + PAGE_SIZE));
         }
     }
     Ok(())
@@ -108,6 +102,7 @@ impl Synchronous {
                     promoted.push((start, end));
                     self.ranges.push((start, end));
                     merge(&mut self.ranges);
+                    self.writable.remove(start, end);
                 }
             }
         }
@@ -116,50 +111,66 @@ impl Synchronous {
 
     /// Preserving history is not a CPU store. GPU arming/publication must not
     /// remove WP or manufacture native dirty epochs before real CPU access.
-    fn preserve(&mut self, addr: u64, size: u64) -> io::Result<Vec<(u64, u64)>> {
+    fn preserve(&mut self, addr: u64, size: u64) -> io::Result<()> {
         if size == 0 {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let end = addr
             .checked_add(size)
             .ok_or_else(|| io::Error::other("COW write overflow"))?;
         self.generations.retain(|entry| entry.strong_count() != 0);
-        let generations: Vec<_> = self.generations.iter().filter_map(Weak::upgrade).collect();
-        if generations.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut copies = Vec::with_capacity(READ_BATCH_LIMIT);
-        let mut preserved = Vec::new();
-        for (lo, hi, sync) in self.spans(addr & !(PAGE_SIZE - 1), round_end(end)?) {
-            if !sync {
-                continue;
+        let start = addr & !(PAGE_SIZE - 1);
+        let end = round_end(end)?;
+        let mut generations = Vec::new();
+        let mut needed = Vec::new();
+        for generation in self.generations.iter().filter_map(Weak::upgrade) {
+            let pending = generation.pending_ranges(start, end)?;
+            if !pending.is_empty() {
+                needed.extend_from_slice(&pending);
+                generations.push((generation, pending));
             }
-            for page in (lo..hi).step_by(PAGE_SIZE as usize) {
-                let mut pending = Vec::new();
-                let mut source = None;
-                for generation in &generations {
-                    if let Some(at) = generation.page_source(page) {
-                        if generation.saved(page)?.is_none() {
-                            source = Some(at);
-                            pending.push(generation);
+        }
+        if needed.is_empty() {
+            return Ok(());
+        }
+        // The index changes only after a successful original-page copy under
+        // this history lock. Fully saved generations require no page walk or
+        // per-page mutex/search on later GPU arms and canonical mutations.
+        merge(&mut needed);
+        let mut copies = Vec::with_capacity(READ_BATCH_LIMIT);
+        for (first, end) in needed {
+            for (lo, hi, sync) in self.spans(first, end) {
+                if !sync {
+                    continue;
+                }
+                for page in (lo..hi).step_by(PAGE_SIZE as usize) {
+                    let mut owners = Vec::new();
+                    let mut source = None;
+                    for (generation, pending) in &generations {
+                        let next = pending.partition_point(|&(lo, _)| lo <= page);
+                        if next != 0 && page < pending[next - 1].1 {
+                            source =
+                                Some(generation.page_source(page).expect(
+                                    "pending CPU page retains its original capture mapping",
+                                ));
+                            owners.push(generation);
+                        }
+                    }
+                    if let Some(source) = source {
+                        copies.push(PreservedPage {
+                            page,
+                            source,
+                            bytes: vec![0; PAGE_SIZE as usize],
+                            owners,
+                        });
+                        if copies.len() == READ_BATCH_LIMIT {
+                            preserve_batch(&mut copies)?;
                         }
                     }
                 }
-                if let Some(source) = source {
-                    copies.push(PreservedPage {
-                        page,
-                        source,
-                        bytes: vec![0; PAGE_SIZE as usize],
-                        owners: pending,
-                    });
-                    if copies.len() == READ_BATCH_LIMIT {
-                        preserve_batch(&mut copies, &mut preserved)?;
-                    }
-                }
             }
         }
-        preserve_batch(&mut copies, &mut preserved)?;
-        Ok(preserved)
+        preserve_batch(&mut copies)
     }
 
     pub(super) fn before_write(&mut self, fd: i32, addr: u64, size: u64) -> io::Result<()> {
@@ -194,9 +205,26 @@ impl Synchronous {
         for (lo, hi, sync) in self.spans(addr & !(PAGE_SIZE - 1), round_end(end)?) {
             if sync {
                 self.dirty.insert(lo, hi);
+                self.writable.insert(lo, hi);
             }
         }
         Ok(())
+    }
+
+    fn protect_writable(&mut self, fd: i32, start: u64, end: u64) -> io::Result<()> {
+        for (lo, hi) in self.writable.intersections(start, end) {
+            native_watch::write_protect(fd, lo, hi - lo, true)?;
+            // A failed or partial ioctl leaves its entire interval pending.
+            // Successful protection does not consume unharvested dirty epochs.
+            self.writable.remove(lo, hi);
+        }
+        Ok(())
+    }
+
+    pub(super) fn pages_revoked(&mut self, start: u64, end: u64) {
+        // Called under history ownership after successful PTE revocation.
+        // Native writes still require the broker before a writable PTE returns.
+        self.writable.remove(start, end);
     }
 }
 
@@ -212,9 +240,17 @@ impl CpuGuard {
         let end = addr
             .checked_add(size)
             .ok_or_else(|| io::Error::other("watch arm overflow"))?;
-        let state = self.state()?;
+        let mut state = self.state()?;
         for (lo, hi, sync) in state.sync.spans(addr, end) {
+            // Explicit topology/permission changes require a real re-arm.
+            // Record uncertainty before an ioctl that may only partly succeed.
+            if sync {
+                state.sync.writable.insert(lo, hi);
+            }
             native_watch::write_protect(self.fd(sync), lo, hi - lo, true)?;
+            if sync {
+                state.sync.writable.remove(lo, hi);
+            }
         }
         Ok(())
     }
@@ -223,46 +259,46 @@ impl CpuGuard {
         let mut state = self.state()?;
         let dirty = state.sync.dirty.intersections(start, end);
         for &(lo, hi) in &dirty {
-            native_watch::write_protect(self.fd(true), lo, hi - lo, true)?;
+            state.sync.protect_writable(self.fd(true), lo, hi)?;
         }
         state.sync.dirty.remove(start, end);
         Ok(dirty)
     }
 
     pub(super) fn preserve_generations(&self, addr: u64, size: u64) -> io::Result<()> {
-        self.state()?.sync.preserve(addr, size).map(|_| ())
+        self.state()?.sync.preserve(addr, size)
     }
 
     /// A pinned host copy will store through guest PTEs after releasing
-    /// AddressSpace. Preserve in batches, then avoid a second WP fault for
-    /// precisely the pages this call saved. Other callers keep preservation
-    /// independent of CPU write admission.
+    /// AddressSpace. Preserve history, then admit its unguarded synchronous
+    /// destination pages in runs instead of faulting the copy on each page.
     pub(super) fn preserve_copy_write(&self, addr: u64, size: u64) -> io::Result<()> {
+        if size == 0 {
+            return Ok(());
+        }
+        let end = round_end(
+            addr.checked_add(size)
+                .ok_or_else(|| io::Error::other("CPU copy write overflow"))?,
+        )?;
         let mut state = self.state()?;
-        let preserved = state.sync.preserve(addr, size)?;
-        let mut writable = Vec::new();
-        for (start, end) in preserved {
-            let mut at = start;
-            for (&page, _) in state.pages.range(start..end) {
-                if at < page {
-                    writable.push((at, page));
+        state.sync.preserve(addr, size)?;
+        let mut protected = Vec::new();
+        for (lo, hi, synchronous) in state.sync.spans(addr & !(PAGE_SIZE - 1), end) {
+            if synchronous {
+                for (start, end) in state.sync.writable.gaps(lo, hi) {
+                    protected.extend(state.pages.gaps(start, end));
                 }
-                at = page + PAGE_SIZE;
-            }
-            if at < end {
-                writable.push((at, end));
             }
         }
-        // Capture re-arms WP under this same lock before publishing its new
-        // generation. Every existing WP-release path first preserves history.
-        // Newly saved pages therefore select real COW work, while ordinary
-        // copies add no permission ioctl. Dirtiness alone is not that proof:
-        // older dirty records can survive a newer capture's WP re-arming.
-        for (start, end) in writable {
+        // Captures, permission changes and GPU revocation update this ledger
+        // under the same owner. Already-writable pages need no ioctl, even if
+        // old dirty records remain. Saved history alone says nothing about WP.
+        for (start, end) in protected {
             // Account stores before WP release, including any partially
             // successful ioctl. Retain history and dirtiness on failure; no
             // copy executes and no GPU guard or missing PTE is released here.
             state.sync.dirty.insert(start, end);
+            state.sync.writable.insert(start, end);
             native_watch::write_protect(self.fd(true), start, end - start, false)?;
         }
         Ok(())
@@ -297,7 +333,7 @@ impl CpuGuard {
         merge(&mut all);
         let promoted = state.sync.promote(self.fd(false), self.fd(true), &all)?;
         for &(lo, hi) in &all {
-            if let Err(error) = native_watch::write_protect(self.fd(true), lo, hi - lo, true) {
+            if let Err(error) = state.sync.protect_writable(self.fd(true), lo, hi) {
                 if !promoted.is_empty() {
                     eprintln!(
                         "memory: native COW capture failed after promotion, before proof invalidation: {error}"
@@ -343,7 +379,7 @@ impl CpuGuard {
 
 fn supported(
     sync: &Synchronous,
-    guarded: &std::collections::BTreeMap<u64, u64>,
+    guarded: &super::guard::pages::GuardedPages,
     ranges: &[(u64, u64)],
 ) -> io::Result<Vec<(u64, u64)>> {
     let exact = supported_exact(sync, guarded, ranges)?;
@@ -357,22 +393,24 @@ fn supported(
 
 fn supported_exact(
     sync: &Synchronous,
-    guarded: &std::collections::BTreeMap<u64, u64>,
+    guarded: &super::guard::pages::GuardedPages,
     ranges: &[(u64, u64)],
 ) -> io::Result<Vec<(u64, u64)>> {
     let mut result = Vec::new();
     let mut skipped = 0;
     for &(lo, hi) in ranges {
         let mut at = lo;
-        for (&page, _) in guarded.range((lo & !(PAGE_SIZE - 1))..round_end(hi)?) {
-            if sync.contains(page) {
-                continue;
+        for (first, end) in guarded.intersections(lo & !(PAGE_SIZE - 1), round_end(hi)?) {
+            for (start, end, synchronous) in sync.spans(first, end) {
+                if synchronous {
+                    continue;
+                }
+                if at < start {
+                    result.push((at, start));
+                }
+                at = hi.min(end);
+                skipped += (end - start) / PAGE_SIZE;
             }
-            if at < page {
-                result.push((at, page));
-            }
-            at = hi.min(page + PAGE_SIZE);
-            skipped += 1;
         }
         if at < hi {
             result.push((at, hi));

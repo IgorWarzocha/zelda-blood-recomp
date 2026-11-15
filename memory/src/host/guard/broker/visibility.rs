@@ -110,7 +110,7 @@ pub(super) fn run(
 fn poll(guard: &CpuGuard, pending: &mut Pending, callback: &Callback) -> io::Result<Progress> {
     if pending.attempt.is_none() {
         pending.attempt = Some(Attempt {
-            generation: guard.state()?.pages.get(&pending.event.address).copied(),
+            generation: guard.state()?.pages.generation(pending.event.address),
             started: Instant::now(),
         });
     }
@@ -136,7 +136,7 @@ fn poll(guard: &CpuGuard, pending: &mut Pending, callback: &Callback) -> io::Res
         }
     }
     let mut state = guard.state()?;
-    if state.pages.get(&pending.event.address).copied() != generation {
+    if state.pages.generation(pending.event.address) != generation {
         // Keep the original attempt and its deadline until it is Ready. Only
         // then can a newer guard begin its own publication attempt.
         pending.attempt = None;
