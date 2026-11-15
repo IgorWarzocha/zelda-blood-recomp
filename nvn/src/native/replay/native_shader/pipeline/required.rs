@@ -11,6 +11,8 @@ pub(in crate::native::replay) struct Job {
     pub(super) options: vk::NativePipelineOptions,
     pub(super) signal: Arc<AtomicBool>,
     pub(super) pressure: Arc<AtomicU64>,
+    pub(super) required: Arc<AtomicBool>,
+    pub(super) ceiling: usize,
 }
 
 pub(super) enum Program {
@@ -67,7 +69,7 @@ impl vk::NativeComputeJob for Job {
         Some(self.signal.clone())
     }
     fn driver_memory_pressure(&self, required_bytes: u64) {
-        if self.pressure.swap(required_bytes, Ordering::AcqRel) == 0 {
+        if self.pressure.swap(required_bytes, Ordering::AcqRel) == 0 && required_bytes != 0 {
             crate::native::replay::live_compilation::driver_credit_wait();
         }
     }
@@ -77,6 +79,9 @@ impl vk::NativeComputeJob for Job {
     }
     fn driver_returned(&self, success: bool) {
         crate::native::replay::live_compilation::driver_returned(success);
+    }
+    fn live_admission(&self) -> Option<(usize, bool)> {
+        Some((self.ceiling, self.required.load(Ordering::Acquire)))
     }
 }
 
@@ -239,6 +244,9 @@ impl Pipelines {
             options,
             signal: signal.clone(),
             pressure: pressure.clone(),
+            required: Arc::new(AtomicBool::new(true)),
+            ceiling: crate::native::replay::live_compilation::workers()
+                .map_err(Error::Unsupported)?,
         };
         let id = job.id();
         let class = if job.graphics().is_some() {

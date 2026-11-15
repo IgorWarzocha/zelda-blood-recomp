@@ -45,6 +45,11 @@ pub trait NativeComputeJob: Send + 'static {
     /// executable installation or GPU completion; unwind still reports return.
     fn driver_started(&self) {}
     fn driver_returned(&self, _success: bool) {}
+    /// Gameplay allocation ceiling and current required-consumer priority.
+    /// Startup jobs retain their separate policy by returning None.
+    fn live_admission(&self) -> Option<(usize, bool)> {
+        None
+    }
 }
 
 enum Compiled {

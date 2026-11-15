@@ -21,7 +21,7 @@ pub(super) fn acquire(
                 return Ok(permit);
             }
             DriverAdmission::Waiting(wait) => {
-                pressure.store(wait.required_bytes(), Ordering::Release);
+                pressure.store(wait.pressure_bytes(), Ordering::Release);
                 if reported.is_none_or(|last| last.elapsed() >= Duration::from_secs(5)) {
                     eprintln!(
                         "nvn: live CPU credit wait token={token} elapsed_ms={} {wait:?}; retained exact request, no child started, no shader failure cached",

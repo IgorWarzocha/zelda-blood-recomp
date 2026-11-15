@@ -12,6 +12,7 @@ struct Pending {
     signal: Arc<AtomicBool>,
     pressure: Arc<AtomicU64>,
     claimed: bool,
+    priority: Arc<AtomicBool>,
     serviced: Option<(u64, u64)>,
 }
 
@@ -102,11 +103,15 @@ impl Pipelines {
         options.cache_only = false;
         let signal = Arc::new(AtomicBool::new(false));
         let pressure = Arc::new(AtomicU64::new(0));
+        let priority = Arc::new(AtomicBool::new(false));
         let job = Job {
             program,
             options,
             signal: signal.clone(),
             pressure: pressure.clone(),
+            required: priority.clone(),
+            ceiling: crate::native::replay::live_compilation::workers()
+                .map_err(Error::Unsupported)?,
         };
         let id = job.id();
         permit
@@ -120,6 +125,7 @@ impl Pipelines {
             signal,
             pressure,
             claimed: false,
+            priority,
             serviced: None,
         });
         eprintln!(
@@ -192,6 +198,7 @@ impl Pipelines {
             .find(|job| &job.key == key)
         {
             job.claimed = true;
+            job.priority.store(true, Ordering::Release);
             return Err(Error::NativeCompilationPending(job.signal.clone()));
         }
         Ok(())

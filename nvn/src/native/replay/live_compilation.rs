@@ -9,12 +9,13 @@ pub(super) fn workers() -> Result<usize, String> {
     static WORKERS: OnceLock<Result<usize, String>> = OnceLock::new();
     WORKERS.get_or_init(|| {
         let workers = match std::env::var("ZELDA_LIVE_SHADER_WORKERS") {
-            Err(std::env::VarError::NotPresent) => 16,
+            Err(std::env::VarError::NotPresent) => std::thread::available_parallelism()
+                .map_or_else(|error| { eprintln!("nvn: live CPU capacity unknown={error}; single-lane fallback"); 1 }, usize::from).min(16),
             Ok(value) => value.parse::<usize>().ok().filter(|n| (1..=32).contains(n))
                 .ok_or("ZELDA_LIVE_SHADER_WORKERS must be 1..32")?,
             Err(_) => return Err("ZELDA_LIVE_SHADER_WORKERS must be 1..32".into()),
         };
-        eprintln!("nvn: live shader allocation workers={workers} cpu_unfinished_limit={workers} driver_required=1 driver_predictions={} memory=shared-real-credits cpu=existing-aggregate-envelope; gameplay only, known immutable recipes only", workers - 1);
+        eprintln!("nvn: live shader allocation ceiling={workers} cpu_unfinished_limit={workers} driver_required=1 driver_prediction_capacity={} driver_admission=adaptive-cohorts-start-one memory=whole-call-envelopes cpu=existing-aggregate-envelope; explicit ZELDA_LIVE_SHADER_WORKERS=4/8/16 selects a ceiling, not proven busy jobs", workers - 1);
         Ok(workers)
     }).clone()
 }

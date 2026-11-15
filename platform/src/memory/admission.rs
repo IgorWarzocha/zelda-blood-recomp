@@ -1,4 +1,7 @@
 //! Shared host-memory admission for CPU IR heaps and native driver creation.
+mod driver;
+mod request;
+pub use request::{DriverAdmissionRequest, IsolatedAdmissionRequest};
 use std::{
     io,
     sync::{
@@ -17,6 +20,7 @@ struct State {
     last_reclaim: Option<Instant>,
     last_heap_probe: Option<Instant>,
     heap_probe_active: bool,
+    drivers: driver::Budget,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -27,6 +31,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     last_reclaim: None,
     last_heap_probe: None,
     heap_probe_active: false,
+    drivers: driver::Budget::new(),
 });
 static CHANGED: Condvar = Condvar::new();
 
@@ -36,6 +41,7 @@ static CHANGED: Condvar = Condvar::new();
 pub struct CompilationPermit {
     bytes: u64,
     exclusive: bool,
+    driver: Option<driver::Reservation>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +52,7 @@ pub struct CompilationWait {
     pub reserved_bytes: u64,
     pub active: usize,
     pub ordered: bool,
+    pub allocation_limited: bool,
 }
 
 impl CompilationWait {
@@ -53,6 +60,15 @@ impl CompilationWait {
         self.reserve_bytes
             .saturating_add(self.reserved_bytes)
             .saturating_add(self.requested_bytes)
+    }
+
+    pub fn pressure_bytes(self) -> u64 {
+        let required = self.required_bytes();
+        if self.available_bytes < required {
+            required
+        } else {
+            0
+        }
     }
 }
 
@@ -62,65 +78,6 @@ impl CompilationWait {
 pub enum DriverAdmission {
     Granted(CompilationPermit),
     Waiting(CompilationWait),
-}
-
-/// One logical driver's admission lifetime, including all owner-attention
-/// polls. It owns no compilation credits until `Granted` returns a permit.
-#[derive(Debug)]
-pub struct DriverAdmissionRequest {
-    estimate: u64,
-    bounded: bool,
-    file_reclaimed: bool,
-    finished: bool,
-}
-
-impl DriverAdmissionRequest {
-    pub fn new(words: usize) -> Self {
-        Self {
-            estimate: CompilationPermit::driver_estimate(words),
-            bounded: false,
-            file_reclaimed: false,
-            finished: false,
-        }
-    }
-
-    pub fn poll(&mut self, cancel: &AtomicBool) -> io::Result<DriverAdmission> {
-        if self.finished {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "compiler admission request already finished",
-            ));
-        }
-        let result = CompilationPermit::admit(
-            self.estimate,
-            false,
-            self.bounded,
-            false,
-            cancel,
-            &mut self.file_reclaimed,
-        );
-        self.finished = !matches!(&result, Ok(DriverAdmission::Waiting(_)));
-        result
-    }
-}
-
-/// A retained isolated CPU request. Waiting is typed and owns no credits; a
-/// grant still reserves the complete enforced worker/optimizer address budget.
-pub struct IsolatedAdmissionRequest(DriverAdmissionRequest);
-
-impl IsolatedAdmissionRequest {
-    pub fn new(estimate: u64) -> Self {
-        Self(DriverAdmissionRequest {
-            estimate,
-            bounded: true,
-            file_reclaimed: false,
-            finished: false,
-        })
-    }
-
-    pub fn poll(&mut self, cancel: &AtomicBool) -> io::Result<DriverAdmission> {
-        self.0.poll(cancel)
-    }
 }
 
 impl DriverAdmission {
@@ -137,7 +94,7 @@ impl DriverAdmission {
 
 impl CompilationPermit {
     pub fn acquire(estimate: u64, exclusive: bool, cancel: &AtomicBool) -> io::Result<Self> {
-        Self::admit(estimate, exclusive, false, true, cancel, &mut false)
+        Self::admit(estimate, exclusive, false, true, cancel, &mut false, None)
             .and_then(DriverAdmission::into_permit)
     }
 
@@ -194,14 +151,14 @@ impl CompilationPermit {
         exclusive: bool,
         cancel: &AtomicBool,
     ) -> io::Result<Self> {
-        Self::admit(estimate, exclusive, true, true, cancel, &mut false)
+        Self::admit(estimate, exclusive, true, true, cancel, &mut false, None)
             .and_then(DriverAdmission::into_permit)
     }
 
     /// A live dependency may use a bounded isolated probe but cannot wait for
     /// memory held by its own unsubmitted replay prefix.
     pub fn try_acquire_isolated(estimate: u64, cancel: &AtomicBool) -> io::Result<Self> {
-        Self::admit(estimate, false, true, false, cancel, &mut false)
+        Self::admit(estimate, false, true, false, cancel, &mut false, None)
             .and_then(DriverAdmission::into_permit)
     }
 
@@ -212,6 +169,7 @@ impl CompilationPermit {
         wait: bool,
         cancel: &AtomicBool,
         file_reclaimed: &mut bool,
+        live: Option<driver::Work>,
     ) -> io::Result<DriverAdmission> {
         let mut state = STATE
             .lock()
@@ -226,12 +184,20 @@ impl CompilationPermit {
             let available = pressure.map_or(0, |p| p.available_bytes);
             let total = system_total();
             let reserve = (total / 16).max(256 * 1024 * 1024);
+            let reserved = state.reserved;
+            state.drivers.observe(pressure, reserve, reserved);
+            let estimate = live.map_or(estimate, |work| state.drivers.estimate(work));
+            let allocation_limited = live.map_or_else(
+                || state.drivers.priority(),
+                |work| !state.drivers.eligible(work),
+            );
             // Outstanding credits are conservative: resident portions may
             // already be charged in MemAvailable. Never count swap as RAM.
             let headroom = available
                 .saturating_sub(reserve)
                 .saturating_sub(state.reserved);
-            let ordered = !state.exclusive
+            let ordered = !allocation_limited
+                && !state.exclusive
                 && if exclusive {
                     state.active == 0
                 } else {
@@ -347,9 +313,11 @@ impl CompilationPermit {
                 }
                 state.active += 1;
                 state.reserved += bytes;
+                let driver = live.map(|work| state.drivers.admit(work, pressure, bytes));
                 return Ok(DriverAdmission::Granted(Self {
                     bytes,
                     exclusive: isolated,
+                    driver,
                 }));
             }
             if !wait {
@@ -364,6 +332,7 @@ impl CompilationPermit {
                     reserved_bytes: state.reserved,
                     active: state.active,
                     ordered,
+                    allocation_limited,
                 }));
             }
             if reported.is_none_or(|last| last.elapsed() >= Duration::from_secs(5)) {
@@ -391,15 +360,29 @@ impl CompilationPermit {
     pub fn bytes(&self) -> u64 {
         self.bytes
     }
+
+    pub fn driver_completed(&mut self) {
+        if let Some(driver) = &mut self.driver {
+            driver.successful = true;
+        }
+    }
 }
 
 impl Drop for CompilationPermit {
     fn drop(&mut self) {
+        let pressure = self.driver.and_then(|_| super::memory_headroom());
         let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
         state.active -= 1;
         state.reserved -= self.bytes;
         if self.exclusive {
             state.exclusive = false;
+        }
+        if let Some(driver) = self.driver {
+            let headroom = pressure
+                .map_or(0, |p| p.available_bytes)
+                .saturating_sub(system_reserve())
+                .saturating_sub(state.reserved);
+            state.drivers.complete(driver, pressure, headroom);
         }
         CHANGED.notify_all();
     }

@@ -22,7 +22,7 @@ pub(super) fn run<J: NativeComputeJob>(
     // Cache-only creation forbids driver compilation. It needs no cold-driver
     // heap reservation, just like direct native cache probes; reserving one
     // would make optional hits/misses compete with required compilation.
-    let _permit = if options.cache_only {
+    let mut permit = if options.cache_only {
         None
     } else {
         Some(admit(job, cancel)?)
@@ -35,6 +35,11 @@ pub(super) fn run<J: NativeComputeJob>(
     };
     let result = create(logical, job, graphics_compile);
     activity.success = result.is_ok();
+    if result.is_ok()
+        && let Some(permit) = &mut permit
+    {
+        permit.driver_completed();
+    }
     result
 }
 
@@ -85,8 +90,15 @@ fn admit<J: NativeComputeJob>(
     // installed GPU memory. Shared headroom also covers cold CPU compilation.
     let waiting_since = std::time::Instant::now();
     let mut last_report = None;
-    let mut request = platform::memory::DriverAdmissionRequest::new(job.spirv_words());
+    let mut request = if let Some((ceiling, required)) = job.live_admission() {
+        platform::memory::DriverAdmissionRequest::live(job.spirv_words(), ceiling, required)
+    } else {
+        platform::memory::DriverAdmissionRequest::new(job.spirv_words())
+    };
     loop {
+        if let Some((_, required)) = job.live_admission() {
+            request.set_required(required);
+        }
         let admission = request.poll(cancel).map_err(|error| {
             eprintln!("vk: native compilation memory admission failed: {error}");
             Error::Memory
@@ -103,7 +115,7 @@ fn admit<J: NativeComputeJob>(
                     );
                     last_report = Some(std::time::Instant::now());
                 }
-                job.driver_memory_pressure(wait.required_bytes());
+                job.driver_memory_pressure(wait.pressure_bytes());
                 // Admission polling is cancellation-bounded, not a deadline for
                 // external pressure or permission to enter the driver early.
                 std::thread::sleep(std::time::Duration::from_millis(100));
