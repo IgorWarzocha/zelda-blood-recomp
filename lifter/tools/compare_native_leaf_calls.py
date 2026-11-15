@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect retained native calls and compile bounded whole real caller/leaf pairs.
+"""Inspect retained native calls and compile bounded whole real call chains.
 
 Inputs are original native-*.image/.spans/.entries and matching layout.json.
 Only summary.json is shareable. All other output stays with the private inputs.
@@ -90,7 +90,7 @@ def main():
         summary = {'status': 'passed', 'retained_entry_inventory_unchanged': True,
                    'retained_entries_revalidated': retained, 'inventory': inventory,
                    'selected_whole_regions': selected, 'static_instruction_sites': totals,
-                   'selection': 'earliest retained caller and native leaf pairs per module',
+                   'selection': 'whole retained transitive call chains, then native leaf pairs per module',
                    'runtime_execution': False, 'speedup_measured': False}
         (args.out / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
         record['status'] = 'passed'

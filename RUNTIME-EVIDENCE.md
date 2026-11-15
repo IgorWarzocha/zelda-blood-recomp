@@ -1020,3 +1020,32 @@ relinking the native guest library with the new compiler while retaining the
 v14 entry inventory. A host rebuild alone does not activate that path.
 Combined game acceptance remains with the integrating owner. No candidate
 FPS gain, 60 FPS or playable forest result is established by this gate.
+
+## Cranelift upgrade and closed native call chains, 2026-11-15
+
+`f4cb3a86` updates all five optional Cranelift dependencies from 0.136.5 to
+stable 0.137.1. Its isolated server release build passed in 38.93 seconds.
+Guest-memory alias analysis remains disabled to preserve mutable cross-core
+polling, so upstream alias-analysis improvements are not an active gain here.
+The shader compiler and its identity inputs are unchanged.
+
+`927ec046` adapts Echora's return-only transitive effect summaries to closed,
+acyclic native call graphs. Every nested call retains admission. Stack-owned
+ancestor snapshots publish held Cpu fields before a failed nested admission
+enters ordinary dispatch, then force complete ancestor reloads. `65cfb49c`
+reuses one snapshot slot per frame. The frozen compiler's release build passed
+in 2.96 seconds with zero warnings.
+
+One bounded server comparison against the v15 compiler revalidated all 105,375
+retained v14 entries. The unchanged inventory contains 2,481 newly summarised
+nonleaf entries and 4,208 eligible direct call sites to them. Both compilers
+produced matching strong entry sets for 72 whole original regions containing
+6,708 instructions. Candidate objects contain 49 new transitive summary call
+sites alongside the same 46 direct leaf sites. The comparison took 1.199
+seconds. These counts do not establish dynamic hits or speedup.
+
+Raw build logs, compiler hashes, the exact comparison command and aggregate
+results are in `build/diagnostics/20261115T180838Z-native-dag`. Original inputs,
+objects and address-bearing outputs remain private. The compiler binary is
+ready for a fresh private v16 guest-library build. The immutable v15 library
+does not contain these changes. No candidate game execution has occurred.
