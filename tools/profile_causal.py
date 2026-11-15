@@ -137,8 +137,8 @@ def main():
             for recording in reversed(recordings):
                 recording.control("enable")
             if args.record_window:
-                from window_recording import GameRecording
-                video = GameRecording(run, args.pid)
+                from profile_video import Video
+                video = Video(run, args.pid)
                 video.start()
         deadline, ready_at = time.monotonic() + 60, None
         while ready_at is None or time.monotonic() < ready_at:
@@ -164,7 +164,7 @@ def main():
         if args.whole_run:
             while proc_root.exists() and not (run / "result.json").exists():
                 if video and time.monotonic() >= ready_at - args.after_present + args.record_seconds:
-                    evidence["window_recording"] = video.stop()
+                    evidence["window_recording"] = video.close()
                     video = None
                     save()
                 if any(r.process.poll() is not None for r in recordings):
@@ -182,7 +182,7 @@ def main():
         raise
     finally:
         if video:
-            evidence["window_recording"] = video.stop()
+            evidence["window_recording"] = video.close()
         if pressure:
             pressure.close()
         for recording in recordings:
