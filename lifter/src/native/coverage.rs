@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 pub struct RegionCoverage {
     pub instructions: usize,
     pub direct_calls: usize,
+    pub direct_leaf_calls: usize,
     pub indirect_calls: usize,
     pub svc_sites: usize,
     pub external_tails: usize,
@@ -21,6 +22,7 @@ impl RegionCoverage {
     pub fn add(&mut self, other: Self) {
         self.instructions += other.instructions;
         self.direct_calls += other.direct_calls;
+        self.direct_leaf_calls += other.direct_leaf_calls;
         self.indirect_calls += other.indirect_calls;
         self.svc_sites += other.svc_sites;
         self.external_tails += other.external_tails;

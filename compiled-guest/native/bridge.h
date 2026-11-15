@@ -75,6 +75,7 @@ typedef struct CgFrame {
     CgCounters counters;
     CgOverrideEntry override_cache[64];
     int fused_dispatch;
+    int native_leaf_clock_failed;
 } CgFrame;
 
 extern _Thread_local CgFrame *cg_frame;
@@ -83,6 +84,7 @@ _Noreturn void cg_fault(Cpu *, const char *, ...);
 GuestFn cg_lookup(uint64_t);
 GuestFn cg_cached_lookup(uint64_t);
 int cg_overridden(uint64_t);
+int cg_native_leaf_admit(uint64_t);
 void cg_checkpoint(Cpu *);
 int cg_checkpoint_host_call(Cpu *, uint64_t);
 void cg_stop_check(Cpu *);

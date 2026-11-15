@@ -61,12 +61,12 @@ pub(super) fn run(workers: Arc<Workers>, mut boot: Boot, start: Start) {
             pc: cpu.pc,
         };
         regs.x.copy_from_slice(&cpu.x[..31]);
-        let step = workers.call_svc(&cpu, 0x0a, &mut regs)?;
+        let (step, _) = workers.call_svc(&cpu, 0x0a, &mut regs)?;
         match step {
             SvcStep::Stopped(Stop::Thread) => Ok(()),
             SvcStep::Stopped(stop) => Err(BootFault::Stopped { pc: cpu.pc, stop }),
             SvcStep::Parked => {
-                workers.wait_gate(&mut cpu, &mut regs)?;
+                workers.wait_gate(&mut cpu, &mut regs, 0x0a)?;
                 Err(fault("ExitThread unexpectedly returned"))
             }
             SvcStep::Returned(_) => Err(fault("ExitThread unexpectedly returned")),

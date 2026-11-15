@@ -1,24 +1,19 @@
-pub(super) use super::resources::Resources;
-use super::resources::barrier;
-use super::tables::TABLES;
+use super::resources::{Resources, Source};
 use crate::{
     Error,
-    gpu::{
-        buffer::Buffer,
-        game::{GameRenderer, graphics::TextureUpload},
-    },
+    gpu::game::{GameRenderer, graphics::TextureUpload},
 };
 use ash::vk;
 
 // Both decoded output and compressed scratch are bounded independently of mip size.
 const CHUNK_BYTES: u64 = 32 * 1024 * 1024;
 
-struct Chunk {
-    source: u64,
-    input: u64,
-    width: u32,
-    height: u32,
-    copy: vk::BufferImageCopy,
+pub(super) struct Chunk {
+    pub(super) source: u64,
+    pub(super) input: u64,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) copy: vk::BufferImageCopy,
 }
 
 impl GameRenderer {
@@ -196,8 +191,7 @@ impl GameRenderer {
         if chunks.is_empty() {
             return Ok(());
         }
-        let handle = image.handle;
-        let resident_handle = if let Some((buffer, offset)) = resident {
+        let direct = if let Some((buffer, offset)) = resident {
             let source = self.buffers.get(&buffer).ok_or(Error::Missing)?;
             if offset % 4 != 0
                 || offset
@@ -206,7 +200,7 @@ impl GameRenderer {
             {
                 return Err(Error::Memory);
             }
-            Some(source.buffer)
+            Source::direct(source, offset, source_size, &self.adapter.limits)
         } else {
             None
         };
@@ -214,257 +208,60 @@ impl GameRenderer {
         self.graphics
             .astc
             .prepare(&device, &self.logical.pipeline_cache)?;
-        let decoder = &self.graphics.astc;
-        let pipeline = decoder.pipeline;
-        let layout = decoder.layout;
-        let set_layout = decoder.descriptors;
         let cached = if resident.is_some() {
             self.graphics.astc.workspace.take()
         } else {
             None
         };
+        let input = direct.is_none().then_some(cap_input);
+        let reused = cached
+            .as_ref()
+            .is_some_and(|old| old.fits(input, cap_output));
         let mut resources = match cached {
-            Some(old) if old.buffers[0].size >= cap_input && old.buffers[1].size >= cap_output => {
-                old
-            }
-            Some(old) => {
-                // Grow both capacities monotonically. Pending command buffers
-                // retain the old immutable set and buffers until completion.
-                cap_input = cap_input.max(old.buffers[0].size);
-                cap_output = cap_output.max(old.buffers[1].size);
-                self.defer_release(move |device| old.destroy(device));
-                Resources::default()
-            }
-            None => Resources::default(),
-        };
-        if resident.is_some() {
-            cap_input = cap_input.next_power_of_two();
-            cap_output = cap_output.next_power_of_two();
-        }
-        let reused = resources.set != vk::DescriptorSet::null();
-        let allocated = (|| {
-            if reused {
-                return Ok(resources.set);
-            }
-            for (size, usage, flags) in [
-                (
-                    cap_input,
-                    vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::STORAGE_BUFFER,
-                    vk::MemoryPropertyFlags::DEVICE_LOCAL,
-                ),
-                (
+            Some(old) if reused => old,
+            old => {
+                if let Some(old) = old {
+                    cap_input = cap_input.max(old.input_capacity());
+                    cap_output = cap_output.max(old.pixels.size);
+                    self.retire_astc_resources(old);
+                }
+                if resident.is_some() {
+                    cap_input = cap_input.next_power_of_two();
+                    cap_output = cap_output.next_power_of_two();
+                }
+                Resources::create(
+                    &device,
+                    &self.adapter.memory,
+                    direct.is_none().then_some(cap_input),
                     cap_output,
-                    vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::STORAGE_BUFFER,
-                    vk::MemoryPropertyFlags::DEVICE_LOCAL,
-                ),
-                (
-                    TABLES.len() as u64,
-                    vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::STORAGE_BUFFER,
-                    vk::MemoryPropertyFlags::DEVICE_LOCAL,
-                ),
-            ] {
-                resources.buffers.push(Buffer::create(
-                    &device,
-                    &self.adapter.memory,
-                    size,
-                    usage,
-                    flags,
-                )?);
-            }
-            if resident.is_none() {
-                resources.buffers.push(Buffer::create(
-                    &device,
-                    &self.adapter.memory,
+                    resident.is_none().then_some(uploads),
                     source_size,
-                    vk::BufferUsageFlags::TRANSFER_SRC,
-                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-                )?);
-                let mut offset = 0;
-                for upload in uploads {
-                    resources.buffers[3].upload(&device, offset, upload.bytes)?;
-                    offset += upload.bytes.len() as u64;
-                }
-            }
-            resources.pool = unsafe {
-                device.create_descriptor_pool(
-                    &vk::DescriptorPoolCreateInfo::default()
-                        .max_sets(1)
-                        .pool_sizes(&[vk::DescriptorPoolSize::default()
-                            .ty(vk::DescriptorType::STORAGE_BUFFER)
-                            .descriptor_count(3)]),
-                    None,
-                )
-            }
-            .map_err(|_| Error::Memory)?;
-            let set = unsafe {
-                device.allocate_descriptor_sets(
-                    &vk::DescriptorSetAllocateInfo::default()
-                        .descriptor_pool(resources.pool)
-                        .set_layouts(&[set_layout]),
-                )
-            }
-            .map_err(|_| Error::Memory)?[0];
-            let infos: Vec<_> = resources.buffers[..3]
-                .iter()
-                .map(|buffer| {
-                    vk::DescriptorBufferInfo::default()
-                        .buffer(buffer.buffer)
-                        .range(buffer.size)
-                })
-                .collect();
-            let writes: Vec<_> = infos
-                .iter()
-                .enumerate()
-                .map(|(i, info)| {
-                    vk::WriteDescriptorSet::default()
-                        .dst_set(set)
-                        .dst_binding(i as u32)
-                        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                        .buffer_info(std::slice::from_ref(info))
-                })
-                .collect();
-            unsafe { device.update_descriptor_sets(&writes, &[]) };
-            resources.set = set;
-            Ok(set)
-        })();
-        let set = match allocated {
-            Ok(set) => set,
-            Err(error) => {
-                resources.destroy(&device);
-                return Err(error);
+                )?
             }
         };
-
-        let result = (|| {
-            let command = self.begin_graphics()?;
-            self.note_image_uses(command, [handle]);
-            if let Some((buffer, offset)) = resident {
-                self.note_buffer_ranges([(buffer, offset, source_size)])?;
-            }
-            // Includes earlier destination users and host-written immutable staging.
-            super::super::command::memory_barrier(&device, command);
-            let src = resident_handle.unwrap_or_else(|| resources.buffers[3].buffer);
-            let blocks = resources.buffers[0].buffer;
-            let pixels = resources.buffers[1].buffer;
-            unsafe {
-                if !resources.tables_ready {
-                    device.cmd_update_buffer(command, resources.buffers[2].buffer, 0, &TABLES);
-                }
-                device.cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, pipeline);
-                device.cmd_bind_descriptor_sets(
-                    command,
-                    vk::PipelineBindPoint::COMPUTE,
-                    layout,
-                    0,
-                    &[set],
-                    &[],
-                );
-            }
-            for (index, chunk) in chunks.iter().enumerate() {
-                if index != 0 {
-                    // Physical scratch reuse is queue ordered, never host waited.
-                    barrier(
-                        &device,
-                        command,
-                        vk::PipelineStageFlags2::COPY | vk::PipelineStageFlags2::COMPUTE_SHADER,
-                        vk::AccessFlags2::TRANSFER_READ
-                            | vk::AccessFlags2::TRANSFER_WRITE
-                            | vk::AccessFlags2::SHADER_STORAGE_READ
-                            | vk::AccessFlags2::SHADER_STORAGE_WRITE,
-                        vk::PipelineStageFlags2::COPY | vk::PipelineStageFlags2::COMPUTE_SHADER,
-                        vk::AccessFlags2::TRANSFER_WRITE | vk::AccessFlags2::SHADER_STORAGE_WRITE,
-                    );
-                }
-                unsafe {
-                    device.cmd_copy_buffer(
-                        command,
-                        src,
-                        blocks,
-                        &[vk::BufferCopy::default()
-                            .src_offset(chunk.source + resident.map_or(0, |(_, offset)| offset))
-                            .size(chunk.input)],
-                    )
-                };
-                barrier(
-                    &device,
-                    command,
-                    vk::PipelineStageFlags2::ALL_TRANSFER,
-                    vk::AccessFlags2::TRANSFER_WRITE,
-                    vk::PipelineStageFlags2::COMPUTE_SHADER,
-                    vk::AccessFlags2::SHADER_STORAGE_READ,
-                );
-                let bx = chunk.width.div_ceil(bw);
-                let by = chunk.height.div_ceil(bh);
-                let params = [
-                    0,
-                    0,
-                    chunk.width,
-                    chunk.height,
-                    bw,
-                    bh,
-                    bx,
-                    bx * by,
-                    u32::from(srgb),
-                ];
-                let mut push = [0u8; 36];
-                for (bytes, value) in push.chunks_exact_mut(4).zip(params) {
-                    bytes.copy_from_slice(&value.to_ne_bytes());
-                }
-                let bpw = if bw * bh <= 64 { 64 / (bw * bh) } else { 1 };
-                unsafe {
-                    device.cmd_push_constants(
-                        command,
-                        layout,
-                        vk::ShaderStageFlags::COMPUTE,
-                        0,
-                        &push,
-                    );
-                    device.cmd_dispatch(command, bx.div_ceil(bpw), by, 1);
-                }
-                barrier(
-                    &device,
-                    command,
-                    vk::PipelineStageFlags2::COMPUTE_SHADER,
-                    vk::AccessFlags2::SHADER_STORAGE_WRITE,
-                    vk::PipelineStageFlags2::COPY,
-                    vk::AccessFlags2::TRANSFER_READ,
-                );
-                unsafe {
-                    device.cmd_copy_buffer_to_image(
-                        command,
-                        pixels,
-                        handle,
-                        vk::ImageLayout::GENERAL,
-                        &[chunk.copy],
-                    )
-                };
-            }
-            // Publishes the image to subsequent sampling, attachments or transfers.
-            super::super::command::memory_barrier(&device, command);
-            self.finish_graphics()
-        })();
+        let result = self.record_astc_upload(
+            id,
+            block_extent,
+            srgb,
+            &chunks,
+            resident,
+            source_size,
+            direct,
+            &mut resources,
+        );
         if result.is_ok() && resident.is_some() {
             resources.tables_ready = true;
-            static UPLOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            static REUSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let count = UPLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            let hits = REUSES.fetch_add(u64::from(reused), std::sync::atomic::Ordering::Relaxed)
-                + u64::from(reused);
-            if count.is_power_of_two() && count <= 65536 {
-                eprintln!(
-                    "vk: ASTC resident workspace uploads={count} reused={hits} input_capacity={} output_capacity={}; queue-ordered scratch and immutable descriptors/tables retained",
-                    resources.buffers[0].size, resources.buffers[1].size
-                );
-            }
-            // The entry barrier orders scratch reuse against all earlier
-            // decoder copies/dispatches, even across submissions. No host wait.
+            self.graphics.astc.stats.workspace(&resources, reused);
+            // The dependency ledger orders each source/scratch/image use across
+            // submissions; descriptor reuse does not imply source completion.
             self.graphics.astc.workspace = Some(resources);
         } else {
             // CPU source staging and failed recordings still retire through
             // physical completion, never at the recording boundary.
-            self.defer_release(move |device| resources.destroy(device));
+            self.retire_astc_resources(resources);
         }
         result?;
+        self.note_texture_write(id)?;
         for index in full {
             self.graphics
                 .images

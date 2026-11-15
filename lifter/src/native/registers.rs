@@ -15,32 +15,7 @@ pub(super) struct Registers {
 
 impl Registers {
     pub fn new(b: &mut FunctionBuilder<'_>, cpu: Value, insns: &BTreeMap<u64, Insn>) -> Self {
-        let mut used = BTreeSet::new();
-        for insn in insns.values() {
-            for stmt in &insn.stmts {
-                if let Some(off) = written_field(stmt) {
-                    used.insert(off);
-                }
-                match stmt {
-                    Stmt::Let(_, e)
-                    | Stmt::SetReg(_, e)
-                    | Stmt::SetSp(e)
-                    | Stmt::SetNzcv(e)
-                    | Stmt::SetSysReg(_, e)
-                    | Stmt::SetV { value: e, .. }
-                    | Stmt::JumpIf(e, _)
-                    | Stmt::JumpIndirect(e)
-                    | Stmt::CallIndirect(e)
-                    | Stmt::Return(e) => reads(e, &mut used),
-                    Stmt::Store { addr, value, .. } | Stmt::AtomicStore { addr, value, .. } => {
-                        reads(addr, &mut used);
-                        reads(value, &mut used);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let vars = used
+        let vars = used_fields(insns)
             .into_iter()
             .map(|off| (off, b.declare_var(types::I64)))
             .collect();
@@ -80,6 +55,46 @@ impl Registers {
             b.def_var(*var, value);
         }
     }
+
+    pub fn reload_fields(&self, b: &mut FunctionBuilder<'_>, cpu: Value, fields: &BTreeSet<usize>) {
+        for off in fields {
+            if let Some(var) = self.vars.get(off) {
+                let value = b
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), cpu, *off as i32);
+                b.def_var(*var, value);
+            }
+        }
+    }
+}
+
+pub(super) fn used_fields(insns: &BTreeMap<u64, Insn>) -> BTreeSet<usize> {
+    let mut used = BTreeSet::new();
+    for insn in insns.values() {
+        for stmt in &insn.stmts {
+            if let Some(off) = written_field(stmt) {
+                used.insert(off);
+            }
+            match stmt {
+                Stmt::Let(_, e)
+                | Stmt::SetReg(_, e)
+                | Stmt::SetSp(e)
+                | Stmt::SetNzcv(e)
+                | Stmt::SetSysReg(_, e)
+                | Stmt::SetV { value: e, .. }
+                | Stmt::JumpIf(e, _)
+                | Stmt::JumpIndirect(e)
+                | Stmt::CallIndirect(e)
+                | Stmt::Return(e) => reads(e, &mut used),
+                Stmt::Store { addr, value, .. } | Stmt::AtomicStore { addr, value, .. } => {
+                    reads(addr, &mut used);
+                    reads(value, &mut used);
+                }
+                _ => {}
+            }
+        }
+    }
+    used
 }
 
 pub(super) fn written_field(stmt: &Stmt) -> Option<usize> {
