@@ -325,8 +325,9 @@ impl Executor {
                             .flatten()
                             .map(|view| (view, format))
                     });
-            let world_depth = targets
+            let world_depth = packet
                 .depth
+                .as_ref()
                 .map(|target| (target.view, targets.depth_format));
             if let Some(source) = fragment {
                 self.audit_world_prepare_draw(runtime, pipeline, source, world_color, world_depth)?;
@@ -338,7 +339,7 @@ impl Executor {
                     .colors
                     .iter()
                     .filter_map(|target| target.view)
-                    .chain(targets.depth.iter().map(|target| target.view)),
+                    .chain(packet.depth.iter().map(|target| target.view)),
                 || format!("native-draw pipeline={pipeline}"),
             )?;
             timing.advance("draw-record");
