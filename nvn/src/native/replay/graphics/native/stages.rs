@@ -73,8 +73,21 @@ impl Executor {
         // Carry the actual result into preparation instead of repeating source
         // persistence, capability specialization and the same product lookup.
         let mut products = Vec::with_capacity(sources.len());
+        let mut pending = None;
         for (bound, spec) in sources.iter().zip(specifications) {
-            products.push(self.native_shader_product(runtime, &bound.source, spec)?);
+            match self.native_shader_product(runtime, &bound.source, spec) {
+                Ok(product) => products.push(product),
+                Err(error @ Error::NativeCompilationPending(_)) => {
+                    // Independent immutable stage jobs share the existing cold
+                    // session. Discover all of this draw's exact requests before
+                    // parking it, rather than compiling vertex then fragment.
+                    pending.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if let Some(error) = pending {
+            return Err(error);
         }
         let mut stages = Vec::with_capacity(sources.len());
         for (bound, product) in sources.iter().zip(products) {
