@@ -23,6 +23,7 @@ def mirror(session, arguments):
 
 def prepare(session, request):
     from server_producer import ensure
+    from server_preparation_mirror import sync
 
     identity = request["compiler"]
     base = session.remote_root + "/" + identity
@@ -50,22 +51,15 @@ def prepare(session, request):
                 raise ValueError("unexpected known request input directory")
             if not safe_destination(session.source_root, relative).is_file():
                 raise ValueError("known request input is not a regular file")
-        mirror(session, ["-rt", "--checksum", "--no-links", "--files-from=" + str(manifest),
-                         str(session.source_root) + "/", session.server + ":" + session.remote_cache + "/native-source/"])
+        sync(session, session.source_root, session.remote_cache + "/native-source", "native", files)
         mirror(session, [str(manifest), session.server + ":" + session.remote + "/source-files.tsv"])
         mirror(session, [str(session.directory / "request.tsv"), session.server + ":" + session.remote + "/request.tsv"])
         session._status("known-requests", meaning="exact request inputs only; no RomFS mirroring or archive discovery")
         return
-    # Excluded products retain successful work across cancellation and retries.
-    excludes = ["--exclude=/native-artifacts/", "--exclude=/native-eligibility/",
-                "--exclude=/native-offline-coverage/", "--exclude=/native-preparation-outcomes/",
-                "--exclude=/" + "?" * 64 + "/"]
-    mirror(session, ["-rt", "--checksum", "--no-links", "--delete", *excludes,
-                     str(session.source_root) + "/", session.server + ":" + session.remote_cache + "/native-source/"])
+    sync(session, session.source_root, session.remote_cache + "/native-source", "native")
     romfs = session.game_root / "oot-update/romfs"
     if not (romfs / "index.json").is_file() or not (romfs / "romfs.bin").is_file():
         raise ValueError("selected game root lacks actual RomFS index/blob")
-    mirror(session, ["-rL", "--checksum", "--delete", str(romfs) + "/",
-                     session.server + ":" + session.remote_romfs + "/"])
+    sync(session, romfs, session.remote_romfs, "romfs-source")
     mirror(session, [str(session.directory / "request.tsv"), session.server + ":" + session.remote + "/request.tsv"])
     session._status("discovering")

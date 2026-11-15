@@ -6,6 +6,8 @@ import re
 import shlex
 import tempfile
 
+from server_verified_files import VerifiedFiles, identity
+
 
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -51,6 +53,14 @@ def safe_destination(root, relative):
 
 
 def publish_files(session, records):
+    verified = VerifiedFiles(session.source_root)
+    try:
+        _publish_files(session, records, verified)
+    finally:
+        verified.close()
+
+
+def _publish_files(session, records, verified):
     if not isinstance(records, list):
         raise ValueError("producer files must be a checksum manifest")
     checked = []
@@ -66,9 +76,8 @@ def publish_files(session, records):
         seen.add(str(relative))
         target = safe_destination(session.source_root, relative)
         if target.is_file():
-            with target.open("rb") as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() == digest:
-                    continue
+            if verified.digest(target, session._check)["sha256"] == digest:
+                continue
         checked.append((relative, digest))
     if not checked:
         return
@@ -86,7 +95,7 @@ def publish_files(session, records):
                 actual = hashlib.file_digest(stream, "sha256").hexdigest()
             if actual != expected:
                 raise ValueError(f"producer file checksum mismatch: {relative}")
-        for relative, _ in checked:
+        for relative, expected in checked:
             session._check()
             target = safe_destination(session.source_root, relative)
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -94,13 +103,24 @@ def publish_files(session, records):
             # file must live beside its final destination for atomic visibility.
             fd, temporary = tempfile.mkstemp(prefix=".transport-", dir=target.parent)
             try:
+                digest = hashlib.sha256()
                 with os.fdopen(fd, "wb") as output, stage.joinpath(*relative.parts).open("rb") as source:
                     while chunk := source.read(1024 * 1024):
                         session._check()
+                        digest.update(chunk)
                         output.write(chunk)
                     output.flush()
                     os.fsync(output.fileno())
+                    stamp = identity(os.fstat(output.fileno()))
+                if digest.hexdigest() != expected:
+                    raise ValueError(f"producer file changed during publication: {relative}")
                 os.replace(temporary, target)
+                # Rename may update ctime; verify the published object is still
+                # the inode whose copied bytes were checked, then retain it.
+                published = identity(target.stat())
+                if published[:4] != stamp[:4]:
+                    raise ValueError(f"producer destination replaced during publication: {relative}")
+                verified.remember(target, expected, published)
             finally:
                 if os.path.exists(temporary):
                     os.unlink(temporary)
