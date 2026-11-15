@@ -271,14 +271,34 @@ impl Executor {
                 first_instance: draw.first_instance,
                 indirect,
             };
-            let scene_composite = self.prepare_scene_composite(
-                runtime,
-                state,
-                fragment,
-                &stages,
-                &packet,
-                &mut transients,
-            )?;
+            let scene_composite = match fragment {
+                Some(source)
+                    if self.scene_stage(source)? == Some(n::ScenePostprocessStage::Composite) =>
+                {
+                    let depth = if let Some(current) = fixed_state.as_ref() {
+                        current.depth
+                    } else {
+                        self.graphics_fixed_state(
+                            state,
+                            super::enums::topology(primitive)?,
+                            targets.depth_format,
+                            targets.stencil_format,
+                            mesh.is_some(),
+                        )?
+                        .1
+                    };
+                    self.prepare_scene_composite(
+                        runtime,
+                        state,
+                        fragment,
+                        &stages,
+                        &packet,
+                        &depth,
+                        &mut transients,
+                    )?
+                }
+                _ => None,
+            };
             if scene_composite.is_some() && mesh.is_some() {
                 return Err(Error::Unsupported(
                     "scene composite cannot be a mesh launch".into(),

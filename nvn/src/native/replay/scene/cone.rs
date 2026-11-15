@@ -31,7 +31,10 @@ impl Default for Cone {
 }
 
 impl Executor {
-    pub(super) fn scene_stage(&self, source: &n::Source) -> Result<Option<Stage>, Error> {
+    pub(in crate::native::replay) fn scene_stage(
+        &self,
+        source: &n::Source,
+    ) -> Result<Option<Stage>, Error> {
         if self.scene.captured.is_none()
             || self
                 .scene

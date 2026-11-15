@@ -13,6 +13,7 @@ pub(in crate::native::replay) struct Composite {
     stages: Vec<Prepared>,
     images: Vec<g::ImageBinding>,
     color: g::ColorTarget,
+    depth: Option<g::DepthTarget>,
     output: [u32; 2],
 }
 
@@ -24,6 +25,7 @@ impl Executor {
         fragment: Option<&n::Source>,
         stages: &[Prepared],
         packet: &g::DrawPacket<'_>,
+        depth_state: &g::DepthState,
         transients: &mut Vec<u64>,
     ) -> Result<Option<Composite>, Error> {
         let Some(fragment) = fragment else {
@@ -43,8 +45,21 @@ impl Executor {
             return Ok(None);
         }
         let output = self.scene.output.ok_or(Error::Argument)?;
-        if packet.depth.is_some()
-            || packet.colors.len() != 1
+        if packet.depth.is_some() && (depth_state.test || depth_state.write || depth_state.stencil)
+        {
+            return Err(Error::Unsupported(
+                "scene composite has enabled depth/stencil effects; its depth domain cannot be replaced by an unobserved private attachment".into(),
+            ));
+        }
+        if stages.iter().any(|stage| {
+            stage.artifact.interface.global_access & n::ACCESS_WRITE != 0
+                || !stage.image_writes.is_empty()
+        }) {
+            return Err(Error::Unsupported(
+                "scene composite has shader global/image writes".into(),
+            ));
+        }
+        if packet.colors.len() != 1
             || packet.area.offset != v::Offset2D::default()
             || [packet.area.extent.width, packet.area.extent.height] != input
             || packet.viewport.x != 0.0
@@ -54,13 +69,9 @@ impl Executor {
                     && packet.viewport.height == -(input[1] as f32)))
             || packet.scissor.offset != v::Offset2D::default()
             || [packet.scissor.extent.width, packet.scissor.extent.height] != input
-            || stages.iter().any(|stage| {
-                stage.artifact.interface.global_access & n::ACCESS_WRITE != 0
-                    || !stage.image_writes.is_empty()
-            })
         {
             return Err(Error::Unsupported(
-                "scene composite is not a full, side-effect-free HDR colour draw".into(),
+                "scene composite target, viewport or scissor is not the complete HDR domain".into(),
             ));
         }
         self.scene_known_bindings(runtime, fragment)?;
@@ -162,6 +173,17 @@ impl Executor {
             ),
             clear: packet.colors[0].clear,
         };
+        // Disabled tests do not make the attachment absent from the original
+        // pipeline's rendering contract. Keep its format and full-canvas size,
+        // without attaching or modifying the guest's lower-resolution depth.
+        let depth = if let Some(original) = packet.depth.as_ref() {
+            let mut private =
+                self.scene_private_depth(&mut cone.resources, original.view, output)?;
+            private.clear = original.clear;
+            Some(private)
+        } else {
+            None
+        };
         let mut replacements = HashMap::new();
         for binding in packet.images {
             if let Some(view) = binding.view
@@ -216,6 +238,7 @@ impl Executor {
             stages: private_stages,
             images,
             color,
+            depth,
             output,
         })
     }
@@ -271,7 +294,7 @@ impl Executor {
                 kind: index.kind,
             }),
             colors: std::slice::from_ref(&composite.color),
-            depth: None,
+            depth: composite.depth,
             area,
             viewport: v::Viewport {
                 y: if packet.viewport.height < 0.0 {
