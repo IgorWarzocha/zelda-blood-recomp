@@ -5,8 +5,13 @@ mod cold;
 mod graphics_requests;
 mod source_analysis;
 mod source_owners;
+mod vertex;
 pub use cold::ColdRequest;
 pub use graphics_requests::GraphicsRequest;
+pub use vertex::{
+    AssetVertexCandidate, AssetVertexInput, VertexCandidateError, VertexDevice,
+    asset_vertex_candidate,
+};
 
 pub fn compiler_identity() -> &'static str {
     env!("ZELDA_DIRECT_COMPILER_ID")
@@ -101,6 +106,17 @@ impl Compiler {
         self.remember_live_request(source, specialization)?;
         let artifact = self.compile_remembered(source, specialization)?;
         Ok(artifact)
+    }
+
+    /// Same ordinary artifact path, without claiming this candidate was a live
+    /// draw request. Offline callers still own bounded child admission.
+    pub fn compile_candidate(
+        &mut self,
+        source: &Source,
+        specialization: &Specialization,
+    ) -> Result<Arc<Artifact>, CompileFailure> {
+        self.remember(source)?;
+        self.compile_remembered(source, specialization)
     }
 
     /// Retain the actual address-free request before its first cold attempt.

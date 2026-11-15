@@ -14,10 +14,21 @@ pub struct ColdRequest {
 impl ColdRequest {
     /// Complete immutable inputs for the existing exact-request worker.
     pub fn native_files(root: &Path, identity: &[u8; 32]) -> Result<Vec<PathBuf>, String> {
-        let request = Self::load(root, identity)?;
+        Self::files(root, identity, "native-cold-requests")
+    }
+
+    pub fn candidate_native_files(
+        root: &Path,
+        identity: &[u8; 32],
+    ) -> Result<Vec<PathBuf>, String> {
+        Self::files(root, identity, "native-candidate-requests")
+    }
+
+    fn files(root: &Path, identity: &[u8; 32], directory: &str) -> Result<Vec<PathBuf>, String> {
+        let request = Self::load_path(&request_path(root, identity, directory), identity)?;
         let mut files = Source::native_files(root, &request.source)?;
         files.push(
-            PathBuf::from("native-cold-requests")
+            PathBuf::from(directory)
                 .join(format!("{}.request", crate::identity::hex_encode(identity))),
         );
         Ok(files)
@@ -82,7 +93,18 @@ impl ColdRequest {
     }
 
     pub fn load(root: &Path, identity: &[u8; 32]) -> Result<Self, String> {
-        let path = path(root, identity);
+        Self::load_path(&path(root, identity), identity)
+    }
+
+    /// Asset candidates never enter the inventory of observed live requests.
+    pub fn load_candidate(root: &Path, identity: &[u8; 32]) -> Result<Self, String> {
+        Self::load_path(
+            &request_path(root, identity, "native-candidate-requests"),
+            identity,
+        )
+    }
+
+    fn load_path(path: &Path, identity: &[u8; 32]) -> Result<Self, String> {
         let file = fs::File::open(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
         let mut bytes = Vec::new();
         file.take(MAX_BYTES + 1)
@@ -129,6 +151,25 @@ impl Compiler {
         source: &Source,
         specialization: &Specialization,
     ) -> Result<(PathBuf, [u8; 32]), CompileFailure> {
+        self.persist_request(source, specialization, "native-cold-requests")
+    }
+
+    /// Complete speculative inputs use the ordinary checked codec and store,
+    /// without promotion into the observed-request recovery inventory.
+    pub fn persist_candidate_request(
+        &mut self,
+        source: &Source,
+        specialization: &Specialization,
+    ) -> Result<(PathBuf, [u8; 32]), CompileFailure> {
+        self.persist_request(source, specialization, "native-candidate-requests")
+    }
+
+    fn persist_request(
+        &mut self,
+        source: &Source,
+        specialization: &Specialization,
+        directory: &str,
+    ) -> Result<(PathBuf, [u8; 32]), CompileFailure> {
         self.remember(source)?;
         let root = self.directory.as_ref().ok_or_else(|| {
             CompileFailure::SourcePersistence("cold compilation requires a source directory".into())
@@ -145,9 +186,9 @@ impl Compiler {
             ));
         }
         let identity = preparation_digest(&bytes);
-        let path = path(root, &identity);
+        let path = request_path(root, &identity, directory);
         if path.exists() {
-            ColdRequest::load(root, &identity).map_err(CompileFailure::SourcePersistence)?;
+            ColdRequest::load_path(&path, &identity).map_err(CompileFailure::SourcePersistence)?;
         } else {
             publish_preparation_record(&path, &bytes).map_err(CompileFailure::SourcePersistence)?;
         }
@@ -156,6 +197,10 @@ impl Compiler {
 }
 
 fn path(root: &Path, identity: &[u8; 32]) -> PathBuf {
-    root.join("native-cold-requests")
+    request_path(root, identity, "native-cold-requests")
+}
+
+fn request_path(root: &Path, identity: &[u8; 32], directory: &str) -> PathBuf {
+    root.join(directory)
         .join(format!("{}.request", crate::identity::hex_encode(identity)))
 }
