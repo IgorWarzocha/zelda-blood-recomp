@@ -15,6 +15,7 @@ struct Mapping {
 pub(super) struct Resources {
     images: HashMap<u64, Mapping>,
     views: HashMap<(u64, u64), u64>,
+    depths: HashMap<(u64, [u32; 2]), u64>,
     owned_images: Vec<u64>,
     owned_views: Vec<u64>,
 }
@@ -47,6 +48,88 @@ impl Resources {
 }
 
 impl Executor {
+    pub(super) fn scene_private_depth(
+        &mut self,
+        resources: &mut Resources,
+        original: u64,
+        size: [u32; 2],
+    ) -> Result<g::DepthTarget, Error> {
+        let specification = self
+            .textures
+            .values()
+            .flat_map(|texture| texture.views.values())
+            .find(|view| view.id == original)
+            .map(|view| &view.specification)
+            .ok_or(Error::Argument)?;
+        if specification.kind != v::ImageViewType::TYPE_2D
+            || specification.format != v::Format::D32_SFLOAT
+            || specification.aspect != v::ImageAspectFlags::DEPTH
+            || specification.base_level != 0
+            || specification.levels != 1
+            || specification.base_layer != 0
+            || specification.layers != 1
+            || !specification
+                .usage
+                .contains(v::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
+        {
+            return Err(Error::Unsupported(
+                "scene companion depth requires a whole 2D D32 attachment view".into(),
+            ));
+        }
+        let key = (original, size);
+        if let Some(&view) = resources.depths.get(&key) {
+            return Ok(g::DepthTarget { view, clear: None });
+        }
+        let image = self.id()?;
+        self.gpu
+            .create_texture(
+                image,
+                &g::TextureSpec {
+                    format: v::Format::D32_SFLOAT,
+                    extent: v::Extent3D {
+                        width: size[0],
+                        height: size[1],
+                        depth: 1,
+                    },
+                    levels: 1,
+                    layers: 1,
+                    kind: v::ImageType::TYPE_2D,
+                    view_kind: v::ImageViewType::TYPE_2D,
+                    usage: v::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+                        | v::ImageUsageFlags::TRANSFER_DST,
+                    view_formats: &[],
+                },
+            )
+            .map_err(Error::Renderer)?;
+        resources.owned_images.push(image);
+        let view = self.id()?;
+        self.gpu
+            .create_texture_view(
+                view,
+                image,
+                &g::TextureView {
+                    format: v::Format::D32_SFLOAT,
+                    kind: v::ImageViewType::TYPE_2D,
+                    aspect: v::ImageAspectFlags::DEPTH,
+                    base_level: 0,
+                    levels: 1,
+                    base_layer: 0,
+                    layers: 1,
+                    components: v::ComponentMapping::default(),
+                    usage: v::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+                },
+            )
+            .map_err(Error::Renderer)?;
+        resources.owned_views.push(view);
+        // The caller has proved depth/stencil effects disabled. The real D32
+        // attachment still preserves the original PSO's format contract.
+        self.gpu
+            .clear_depth_stencil(view, Some(1.0), None)
+            .map_err(Error::Renderer)?;
+        resources.depths.insert(key, view);
+        Ok(g::DepthTarget { view, clear: None })
+    }
+
     pub(super) fn scene_private_image(
         &mut self,
         resources: &mut Resources,
