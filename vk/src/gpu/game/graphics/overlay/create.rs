@@ -75,6 +75,8 @@ impl Overlay {
             pool: vk::DescriptorPool::null(),
             set: vk::DescriptorSet::null(),
             initialized: false,
+            pixels: None,
+            upload_pending: false,
         };
         let device = &renderer.logical.device;
         let result = (|| {

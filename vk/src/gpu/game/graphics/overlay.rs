@@ -19,6 +19,8 @@ pub(super) struct Overlay {
     pool: vk::DescriptorPool,
     set: vk::DescriptorSet,
     initialized: bool,
+    pixels: Option<std::sync::Arc<Vec<u8>>>,
+    upload_pending: bool,
 }
 impl Overlay {
     pub(super) fn destroy(self, device: &ash::Device) {
@@ -68,11 +70,24 @@ impl GameRenderer {
             self.graphics.overlays[slot] =
                 Some(Overlay::create(self, pixels.width, pixels.height, format)?);
         }
-        self.graphics.overlays[slot]
+        let overlay = self.graphics.overlays[slot]
+            .as_mut()
+            .ok_or(Error::Missing)?;
+        if overlay
+            .pixels
             .as_ref()
-            .and_then(|o| o.staging.as_ref())
-            .ok_or(Error::Memory)?
-            .upload(&self.logical.device, 0, &pixels.rgba)
+            .is_some_and(|previous| std::sync::Arc::ptr_eq(previous, &pixels.rgba))
+        {
+            return Ok(());
+        }
+        overlay.staging.as_ref().ok_or(Error::Memory)?.upload(
+            &self.logical.device,
+            0,
+            &pixels.rgba,
+        )?;
+        overlay.pixels = Some(pixels.rgba.clone());
+        overlay.upload_pending = true;
+        Ok(())
     }
 
     pub(in super::super) fn record_overlay(
@@ -88,75 +103,79 @@ impl GameRenderer {
             .ok_or(Error::Missing)?;
         let pipeline = overlay.pipeline.as_ref().ok_or(Error::Pipeline)?;
         let device = &self.logical.device;
-        let range = vk::ImageSubresourceRange::default()
-            .aspect_mask(vk::ImageAspectFlags::COLOR)
-            .level_count(1)
-            .layer_count(1);
-        let to_copy = vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(if overlay.initialized {
-                vk::PipelineStageFlags2::FRAGMENT_SHADER
-            } else {
-                vk::PipelineStageFlags2::NONE
-            })
-            .src_access_mask(if overlay.initialized {
-                vk::AccessFlags2::SHADER_SAMPLED_READ
-            } else {
-                vk::AccessFlags2::NONE
-            })
-            .dst_stage_mask(vk::PipelineStageFlags2::COPY)
-            .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-            .old_layout(if overlay.initialized {
-                vk::ImageLayout::GENERAL
-            } else {
-                vk::ImageLayout::UNDEFINED
-            })
-            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .image(overlay.image)
-            .subresource_range(range);
-        let copy = vk::BufferImageCopy::default()
-            .image_subresource(
-                vk::ImageSubresourceLayers::default()
-                    .aspect_mask(vk::ImageAspectFlags::COLOR)
-                    .layer_count(1),
-            )
-            .image_extent(vk::Extent3D {
-                width: overlay.width,
-                height: overlay.height,
-                depth: 1,
-            });
-        unsafe {
-            device.cmd_pipeline_barrier2(
-                command,
-                &vk::DependencyInfo::default().image_memory_barriers(&[to_copy]),
-            );
-            // This private staging slot is physically retired before its host
-            // upload. Queue submission publishes those flushed host writes.
-            device.cmd_copy_buffer_to_image(
-                command,
-                overlay.staging.as_ref().ok_or(Error::Missing)?.buffer,
-                overlay.image,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &[copy],
-            );
-            device.cmd_pipeline_barrier2(
-                command,
-                &vk::DependencyInfo::default().image_memory_barriers(&[
-                    vk::ImageMemoryBarrier2::default()
-                        .src_stage_mask(vk::PipelineStageFlags2::COPY)
-                        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                        .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
-                        .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
-                        .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-                        .new_layout(vk::ImageLayout::GENERAL)
-                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .image(overlay.image)
-                        .subresource_range(range),
-                ]),
-            );
-        };
+        if overlay.upload_pending {
+            let range = vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .level_count(1)
+                .layer_count(1);
+            let to_copy = vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(if overlay.initialized {
+                    vk::PipelineStageFlags2::FRAGMENT_SHADER
+                } else {
+                    vk::PipelineStageFlags2::NONE
+                })
+                .src_access_mask(if overlay.initialized {
+                    vk::AccessFlags2::SHADER_SAMPLED_READ
+                } else {
+                    vk::AccessFlags2::NONE
+                })
+                .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+                .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                .old_layout(if overlay.initialized {
+                    vk::ImageLayout::GENERAL
+                } else {
+                    vk::ImageLayout::UNDEFINED
+                })
+                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(overlay.image)
+                .subresource_range(range);
+            let copy = vk::BufferImageCopy::default()
+                .image_subresource(
+                    vk::ImageSubresourceLayers::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .layer_count(1),
+                )
+                .image_extent(vk::Extent3D {
+                    width: overlay.width,
+                    height: overlay.height,
+                    depth: 1,
+                });
+            unsafe {
+                device.cmd_pipeline_barrier2(
+                    command,
+                    &vk::DependencyInfo::default().image_memory_barriers(&[to_copy]),
+                );
+                // This private staging slot is physically retired before its host
+                // upload. Queue submission publishes those flushed host writes.
+                device.cmd_copy_buffer_to_image(
+                    command,
+                    overlay.staging.as_ref().ok_or(Error::Missing)?.buffer,
+                    overlay.image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[copy],
+                );
+                device.cmd_pipeline_barrier2(
+                    command,
+                    &vk::DependencyInfo::default().image_memory_barriers(&[
+                        vk::ImageMemoryBarrier2::default()
+                            .src_stage_mask(vk::PipelineStageFlags2::COPY)
+                            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                            .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                            .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                            .new_layout(vk::ImageLayout::GENERAL)
+                            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                            .image(overlay.image)
+                            .subresource_range(range),
+                    ]),
+                );
+            };
+            overlay.initialized = true;
+            overlay.upload_pending = false;
+        }
         let colors = [vk::RenderingAttachmentInfo::default()
             .image_view(target)
             .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -196,7 +215,6 @@ impl GameRenderer {
             device.cmd_draw(command, 4, 1, 0, 0);
             device.cmd_end_rendering(command);
         }
-        overlay.initialized = true;
         Ok(())
     }
 }
