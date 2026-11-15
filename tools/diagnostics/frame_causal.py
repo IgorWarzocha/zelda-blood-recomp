@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Read one private eight-frame capture; envelopes are not GPU busy time."""
+"""Read private focused or whole-run captures; envelopes are not GPU busy time."""
 import argparse
+import bisect
 import collections
 import contextlib
 import io
@@ -19,15 +20,35 @@ def word(detail, key):
     return match[1] if match else None
 
 
+class Coverage:
+    def __init__(self, intervals):
+        merged = []
+        for left, right in sorted(intervals):
+            if right <= left:
+                continue
+            if merged and left <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], right))
+            else:
+                merged.append((left, right))
+        self.starts = [left for left, _ in merged]
+        self.ends = [right for _, right in merged]
+        self.prefix = [0]
+        for left, right in merged:
+            self.prefix.append(self.prefix[-1] + right - left)
+
+    def before(self, point):
+        completed = bisect.bisect_right(self.ends, point)
+        total = self.prefix[completed]
+        if completed < len(self.starts):
+            total += max(0, point - self.starts[completed])
+        return total
+
+    def between(self, start, end):
+        return max(0, self.before(end) - self.before(start)) / 1e6
+
+
 def coverage(intervals, start, end):
-    total = 0
-    cursor = start
-    for left, right in sorted(intervals):
-        left, right = max(start, left), min(end, right)
-        if right > max(cursor, left):
-            total += right - max(cursor, left)
-            cursor = right
-    return total / 1e6
+    return Coverage(intervals).between(start, end)
 
 
 def analyze(path):
@@ -164,12 +185,16 @@ def analyze(path):
     if outcomes:
         print("WSI outcomes:", dict(outcomes))
     print("frame interval_ms replay_ms packet_ms enqueue_ms video_ms wsi_ms gpu_envelope_ms")
+    kinds = [("replay_job",), ("packet_analysis", "packet_capture"), ("native_enqueue",),
+             ("video_nv12", "video_submit", "video_acquire"), ("wsi_acquire", "wsi_present")]
+    # Whole captures contain thousands of frames. Build each exact interval
+    # union once instead of sorting every span again for every frame.
+    indexes = [Coverage((a, b) for kind in group for a, b, _, _ in spans[kind])
+               for group in kinds]
+    indexes.append(Coverage((a, b) for a, b, _, _ in envelopes))
     for (left, _), (right, frame) in zip(boundaries, boundaries[1:]):
-        def cpu(*kinds):
-            return coverage([(a, b) for kind in kinds for a, b, _, _ in spans[kind]], left, right)
-        row = [frame, (right - left) / 1e6, cpu("replay_job"), cpu("packet_analysis", "packet_capture"),
-               cpu("native_enqueue"), cpu("video_nv12", "video_submit", "video_acquire"), cpu("wsi_acquire", "wsi_present"),
-               coverage([(a, b) for a, b, _, _ in envelopes], left, right)]
+        row = [frame, (right - left) / 1e6,
+               *(index.between(left, right) for index in indexes)]
         print(row[0], *(f"{value:.3f}" for value in row[1:]))
         if frame not in roots:
             issues.append(f"frame {frame} missing original publication ticket")
