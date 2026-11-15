@@ -2,6 +2,9 @@
 use super::*;
 use std::{io::Write, time::Instant};
 mod claims;
+mod coverage;
+mod graphics;
+mod publication;
 mod stream;
 pub use stream::stream_native_cpu;
 
@@ -10,6 +13,17 @@ pub struct CpuPreparationReport {
     pub sources: usize,
     pub typed_recipes: usize,
     pub compute_artifacts: usize,
+    pub retained_graphics: usize,
+    /// Retained requests whose exact and eligible generic artifact sets checked.
+    /// Equivalent requests may share the same immutable store record.
+    pub graphics_artifacts: usize,
+    pub generic_graphics_artifacts: usize,
+    pub graphics_unavailable: usize,
+    pub declared_programs: usize,
+    pub declared_stages: usize,
+    pub unresolved_declarations: usize,
+    pub coverage_manifest: String,
+    pub whole_title_ready: bool,
     pub live_typed_specializations: usize,
     pub unavailable: usize,
     pub eligibility_hits: usize,
@@ -23,58 +37,21 @@ pub fn prepare_native_cpu(
     root: &Path,
     target: CpuPreparationTarget,
     fault_source: Option<[u8; 32]>,
+    graphics_device: Option<([u32; 8], u32)>,
     receipts: &mut dyn Write,
 ) -> Result<CpuPreparationReport, Error> {
     if !target.compute_subgroup_size.is_power_of_two() || target.compute_subgroup_size > 128 {
         return Err(Error::Argument.context("native CPU preparation target subgroup"));
     }
-    let started = Instant::now();
-    let digests = archive_digests(root)?;
-    let recipes = native_shader::recipes::Recipes::open(root)?.take_pending();
-    let mut compiler = n::Compiler::default();
-    compiler.set_directory(root);
-    let mut compute_artifacts = 0;
-    let sources = sources::compile(
+    stream::run(
         root,
-        &digests,
-        &recipes,
+        NativePreparationScope::Archive,
         target,
         fault_source,
-        compiler.fork_worker(),
-        |event| {
-            if let sources::Event::Variant { variant, .. } = event {
-                writeln!(
-                    receipts,
-                    "artifact\t{}\t{}\t{}",
-                    hex(&variant.source),
-                    hex(&variant.artifact.fingerprint),
-                    variant.artifact.spirv.len() * 4,
-                )
-                .map_err(|error| Error::Unsupported(format!("CPU artifact receipt: {error}")))?;
-                compute_artifacts += 1;
-            }
-            Ok(())
-        },
-    )?;
-    for worker in sources.compilers {
-        compiler
-            .merge_prepared(worker)
-            .map_err(|error| Error::Unsupported(format!("native CPU compiler handoff: {error}")))?;
-    }
-    let eligibility = compiler.archive_progress();
-    receipts
-        .flush()
-        .map_err(|error| Error::Unsupported(format!("CPU receipt flush: {error}")))?;
-    Ok(CpuPreparationReport {
-        sources: digests.len(),
-        typed_recipes: recipes.len(),
-        compute_artifacts,
-        live_typed_specializations: sources.typed,
-        unavailable: sources.unavailable,
-        eligibility_hits: eligibility.cache_hits,
-        analyzed: eligibility.analyzed,
-        elapsed_ms: started.elapsed().as_millis(),
-    })
+        graphics_device,
+        None,
+        receipts,
+    )
 }
 
 fn hex(bytes: &[u8; 32]) -> String {

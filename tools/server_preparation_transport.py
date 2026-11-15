@@ -116,7 +116,10 @@ def parse_request(path, expected):
     required = {"version", "compiler", "source_root", "compute_subgroup_size", "dynamic_offsets",
                 "cooperative_matrix", "preserved_float16", "denorm_flush_32", "fault_source",
                 "optimize", "policy", "chunk_size", "scope"}
-    if (set(request) != required or request["version"] != "5" or
+    version = request.get("version")
+    if version == "6":
+        required |= {"graphics_subgroups", "sampled_capacity_limit"}
+    if (set(request) != required or version not in ("5", "6") or
             request["scope"] not in ("known", "archive", "warm") or
             request["policy"] != "chunks" or request["chunk_size"] != "5000"):
         raise ValueError("unsupported preparation request")
@@ -127,6 +130,15 @@ def parse_request(path, expected):
     subgroup = int(request["compute_subgroup_size"])
     if subgroup < 1 or subgroup > 128 or subgroup & (subgroup - 1):
         raise ValueError("invalid requested subgroup")
+    if version == "6":
+        widths = request["graphics_subgroups"].split(",")
+        if (len(widths) != 8 or any(not n.isascii() or not n.isdigit() for n in widths)
+                or any(int(n) > 128 or (int(n) and int(n) & (int(n) - 1)) for n in widths)
+                or int(widths[5]) != subgroup):
+            raise ValueError("invalid V,TC,TE,G,F,C,T,M execution-device subgroup map")
+        capacity = request["sampled_capacity_limit"]
+        if not capacity.isascii() or not capacity.isdigit() or int(capacity) > 0xffffffff:
+            raise ValueError("invalid execution-device sampled capacity limit")
     for key in ("dynamic_offsets", "cooperative_matrix", "preserved_float16", "denorm_flush_32", "optimize"):
         if request[key] not in ("0", "1"):
             raise ValueError(f"invalid requested preparation boolean: {key}")

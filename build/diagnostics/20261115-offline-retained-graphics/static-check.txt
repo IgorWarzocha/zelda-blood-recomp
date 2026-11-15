@@ -1,0 +1,21 @@
+tools/prepare-shaders-offline.py: AST valid, 86 lines
+tools/server_preparation.py: AST valid, 459 lines
+tools/server_preparation_setup.py: AST valid, 71 lines
+tools/server_preparation_broker.py: AST valid, 105 lines
+tools/server_preparation_transport.py: AST valid, 156 lines
+host/src/bin/prepare-shaders.rs: rustfmt parsed, 146 lines
+host/src/shader_stream.rs: rustfmt parsed, 159 lines
+nvn/src/native/replay/world_preparation/cpu.rs: rustfmt parsed, 59 lines
+nvn/src/native/replay/world_preparation/graphics.rs: rustfmt parsed, 236 lines
+nvn/src/native/replay/world_preparation/isolated.rs: rustfmt parsed, 285 lines
+nvn/src/native/replay/world_preparation/isolated/worker.rs: rustfmt parsed, 112 lines
+nvn/src/native/replay/world_preparation/sources.rs: rustfmt parsed, 282 lines
+nvn/src/native/replay/world_preparation/target.rs: rustfmt parsed, 48 lines
+nvn/src/native/replay/world_preparation/cpu/claims.rs: rustfmt parsed, 89 lines
+nvn/src/native/replay/world_preparation/cpu/stream.rs: rustfmt parsed, 379 lines
+nvn/src/native/replay/world_preparation/cpu/graphics.rs: rustfmt parsed, 364 lines
+nvn/src/native/replay/world_preparation/cpu/publication.rs: rustfmt parsed, 158 lines
+nvn/src/native/replay/world_preparation/cpu/coverage.rs: rustfmt parsed, 226 lines
+No Cargo build, synthetic input, game, GPU, remote preparation or benchmark run.
+Actual device target: 20261115T124642.519134Z-load/game.err; subgroup map64,64,64,64,32,32,32,32; graphics sampled capacity8388606.
+Parent must gate and freeze the committed producer before the first actual offline run.

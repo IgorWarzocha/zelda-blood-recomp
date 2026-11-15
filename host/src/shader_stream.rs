@@ -22,8 +22,8 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             .copied()
             .ok_or_else(|| format!("missing preparation request {key}"))
     };
-    if fields.len() != 13
-        || value("version")? != "5"
+    let version = value("version")?;
+    if !((version == "5" && fields.len() == 13) || (version == "6" && fields.len() == 15))
         || value("compiler")? != shader::native::compiler_identity()
     {
         return Err("preparation request schema/compiler identity mismatch".into());
@@ -45,6 +45,17 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         preserved_float16: boolean(value("preserved_float16")?)?,
         denorm_flush_32: boolean(value("denorm_flush_32")?)?,
     };
+    let graphics = if version == "6" {
+        Some(graphics_device(
+            value("graphics_subgroups")?,
+            value("sampled_capacity_limit")?,
+        )?)
+    } else {
+        None
+    };
+    if graphics.is_some_and(|(sizes, _)| sizes[5] != target.compute_subgroup_size) {
+        return Err("graphics device map disagrees with compute subgroup".into());
+    }
     if !target.compute_subgroup_size.is_power_of_two() || target.compute_subgroup_size > 128 {
         return Err("invalid preparation compute subgroup".into());
     }
@@ -94,11 +105,37 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         scope,
         target,
         fault,
+        graphics,
         &mut claims,
         &mut output,
     )
     .map_err(|e| format!("remote production CPU preparation: {e:?}"))?;
     Ok(())
+}
+
+pub(crate) fn graphics_device(
+    subgroups: &str,
+    sampled_limit: &str,
+) -> Result<([u32; 8], u32), String> {
+    let sizes = subgroups
+        .split(',')
+        .map(|s| s.parse::<u32>().map_err(|_| "invalid graphics subgroup"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let sizes: [u32; 8] = sizes
+        .try_into()
+        .map_err(|_| "graphics subgroup map needs V,TC,TE,G,F,C,T,M")?;
+    if sizes
+        .iter()
+        .any(|&n| n != 0 && (!n.is_power_of_two() || n > 128))
+    {
+        return Err(
+            "graphics subgroup widths must be zero (unsupported) or powers of two up to 128".into(),
+        );
+    }
+    let limit = sampled_limit
+        .parse::<u32>()
+        .map_err(|_| "invalid sampled capacity limit")?;
+    Ok((sizes, limit))
 }
 
 fn boolean(value: &str) -> Result<bool, String> {

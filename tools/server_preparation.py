@@ -239,8 +239,8 @@ class Session:
             self._cancel_remote()
 
     def _header(self, event, request, inventory=None):
-        keys = ("version", "compiler", "work", "sources", "recipes", "optimize", "policy", "chunk_size")
-        if event.get("version") != 2 or event.get("compiler") != request["compiler"]:
+        keys = ("version", "compiler", "work", "sources", "recipes", "graphics", "optimize", "policy", "chunk_size")
+        if event.get("version") != 3 or event.get("compiler") != request["compiler"]:
             raise ValueError("producer version/compiler mismatch")
         if type(event.get("optimize")) is not int or event["optimize"] != int(request["optimize"]):
             raise ValueError("producer optimization mode differs from execution request")
@@ -248,7 +248,7 @@ class Session:
             raise ValueError("producer chunk policy differs from execution request")
         if not isinstance(event.get("work"), str) or not HEX.fullmatch(event["work"]):
             raise ValueError("invalid producer work identity")
-        for key in ("sources", "recipes"):
+        for key in ("sources", "recipes", "graphics"):
             if type(event.get(key)) is not int or event[key] < 0:
                 raise ValueError("invalid producer inventory count")
         if inventory and any(event[key] != inventory[key] for key in keys):
@@ -279,7 +279,12 @@ class Session:
                     raise ValueError("oversize producer event")
 
     def _stream(self, request):
-        command = remote_command(["env", "ZELDA_NATIVE_SPIRV_OPTIMIZE=" + request["optimize"],
+        revision = (self.directory / "source-revision").read_text().strip()
+        if not re.fullmatch(r"[0-9a-f]{40,64}", revision):
+            raise ValueError("offline producer lacks a complete committed source revision")
+        command = remote_command(["env", "-u", "ZELDA_NATIVE_PREP_STREAM", "-u", "ZELDA_NATIVE_PREP_SERVER_SHARE",
+                                  "ZELDA_OFFLINE_PRODUCER_REVISION=" + revision,
+                                  "ZELDA_NATIVE_SPIRV_OPTIMIZE=" + request["optimize"],
                                   self.remote + "/prepare-shaders", "--stream", self.remote + "/request.tsv",
                                   self.remote_romfs,
                                   self.remote_cache])
@@ -324,17 +329,27 @@ class Session:
                                 f"chunk={self.broker.active['server']} exit={code if code is not None else 'pending'}; "
                                 "see producer.err for the remote failure") from error
                         self._status("preparing", claimed_jobs=self.broker.claimed_jobs("server"))
+                    elif kind == "coverage" and inventory is not None:
+                        for key in ("declared_programs", "declared_stages", "unresolved_declarations"):
+                            if type(event.get(key)) is not int or event[key] < 0:
+                                raise ValueError("invalid offline coverage progress count")
+                        publish_files(self, event["files"])
+                        atomic_text(self.directory / "coverage-files.json", json.dumps(event["files"]) + "\n")
+                        self._status("offline-coverage", declared_programs=event["declared_programs"],
+                                     declared_stages=event["declared_stages"],
+                                     unresolved_declarations=event["unresolved_declarations"],
+                                     whole_title_ready=False)
                     elif kind == "job" and inventory is not None:
                         index = event["index"]
                         source = event["source"]
                         outcome = event["outcome"]
                         fingerprint = event.get("fingerprint") or "-"
-                        if type(index) is not int or index < 0 or index >= inventory["sources"] + inventory["recipes"] or index in indices:
+                        if type(index) is not int or index < 0 or index >= self.broker.total or index in indices:
                             raise ValueError("invalid or duplicate producer job index")
                         self.broker.check_server_job(index)
                         if not isinstance(source, str) or not HEX.fullmatch(source):
                             raise ValueError("invalid producer source identity")
-                        if outcome not in ("compute", "typed", "unavailable"):
+                        if outcome not in ("compute", "graphics", "typed", "unavailable"):
                             raise ValueError("invalid producer outcome")
                         if fingerprint != "-" and not HEX.fullmatch(fingerprint):
                             raise ValueError("invalid producer fingerprint")
@@ -350,15 +365,22 @@ class Session:
                             self._status("preparing", completed_jobs=sequence)
                     elif kind == "done" and inventory is not None:
                         keys = self._header(event, request, inventory)
-                        for key in ("artifacts", "typed", "unavailable", "events"):
+                        for key in ("artifacts", "graphics_artifacts", "generic_graphics_artifacts", "typed", "unavailable", "events",
+                                    "declared_programs", "declared_stages", "unresolved_declarations"):
                             if type(event.get(key)) is not int or event[key] < 0:
                                 raise ValueError("invalid producer terminal count")
                         if event["events"] != sequence:
                             raise ValueError("producer completed with missing job outcomes")
                         self.broker.finish_server(sequence)
-                        if event["artifacts"] + event["typed"] + event["unavailable"] != sequence:
+                        if event["artifacts"] + event["graphics_artifacts"] + event["typed"] + event["unavailable"] != sequence:
                             raise ValueError("producer terminal outcome counts differ")
-                        done = (event, (*keys, "artifacts", "typed", "unavailable", "events"))
+                        if type(event.get("whole_title_ready")) is not bool:
+                            raise ValueError("producer omitted whole-title coverage status")
+                        publish_files(self, event["coverage_files"])
+                        atomic_text(self.directory / "coverage-files.json", json.dumps(event["coverage_files"]) + "\n")
+                        done = (event, (*keys, "artifacts", "graphics_artifacts", "generic_graphics_artifacts",
+                                        "typed", "unavailable", "events", "declared_programs", "declared_stages",
+                                        "unresolved_declarations", "whole_title_ready"))
                     else:
                         raise ValueError(f"unexpected producer event: {kind}")
                 while process.poll() is None:
@@ -368,7 +390,12 @@ class Session:
                 if code or done is None:
                     raise RuntimeError(f"remote producer exited {code}; jobs={sequence}; completion={done is not None}; see producer.err")
                 publish_header(self.directory / "done.tsv", *done)
-                self._status("complete", completed_jobs=sequence, total_jobs=sequence)
+                self._status("offline-finished", completed_jobs=sequence, total_jobs=sequence,
+                             graphics_artifacts=done[0]["graphics_artifacts"],
+                             generic_graphics_artifacts=done[0]["generic_graphics_artifacts"],
+                             declared_programs=done[0]["declared_programs"], declared_stages=done[0]["declared_stages"],
+                             unresolved_declarations=done[0]["unresolved_declarations"],
+                             whole_title_ready=done[0]["whole_title_ready"])
             finally:
                 process.stdout.close()
                 try:

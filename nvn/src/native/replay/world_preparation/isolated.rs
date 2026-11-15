@@ -55,6 +55,7 @@ pub(super) fn original(
     root: &Path,
     digest: &[u8; 32],
     target: CpuPreparationTarget,
+    fault: Option<[u8; 32]>,
     compiler: &mut n::Compiler,
     cancel: &AtomicBool,
 ) -> Result<sources::Outcome, String> {
@@ -67,7 +68,7 @@ pub(super) fn original(
         }
         Err(error) => return Err(error.to_string()),
     }
-    let spec = target.source_specialization();
+    let spec = target.original_specialization(&source, fault);
     if let Some(artifact) = compiler
         .load_prepared(&source, &spec)
         .map_err(|e| e.to_string())?
@@ -79,7 +80,15 @@ pub(super) fn original(
     let weight = source.code().len();
     // The parent's analysis is not needed while a child owns its IR heap.
     drop(source);
-    let reply = process::run(root, "original", &hex(digest), target, None, weight, cancel)?;
+    let reply = process::run(
+        root,
+        "original",
+        &hex(digest),
+        target,
+        fault,
+        weight,
+        cancel,
+    )?;
     if let Some(detail) = reply.strip_prefix("unavailable\t") {
         return Ok(sources::Outcome::Unavailable(decode(detail.trim())?));
     }
@@ -159,6 +168,39 @@ pub(super) fn graphics(
     cancel: &AtomicBool,
     claimed: &std::sync::Mutex<HashSet<[u8; 32]>>,
 ) -> Result<GraphicsOutcome, String> {
+    graphics_mode(
+        root, request, source, spec, target, compiler, cancel, claimed, false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn graphics_offline(
+    root: &Path,
+    request: &n::GraphicsRequest,
+    source: n::Source,
+    spec: n::Specialization,
+    target: CpuPreparationTarget,
+    compiler: &mut n::Compiler,
+    cancel: &AtomicBool,
+    claimed: &std::sync::Mutex<HashSet<[u8; 32]>>,
+) -> Result<GraphicsOutcome, String> {
+    graphics_mode(
+        root, request, source, spec, target, compiler, cancel, claimed, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn graphics_mode(
+    root: &Path,
+    request: &n::GraphicsRequest,
+    source: n::Source,
+    spec: n::Specialization,
+    target: CpuPreparationTarget,
+    compiler: &mut n::Compiler,
+    cancel: &AtomicBool,
+    claimed: &std::sync::Mutex<HashSet<[u8; 32]>>,
+    offline: bool,
+) -> Result<GraphicsOutcome, String> {
     if source.info().map_err(|e| e.to_string())?.stage == n::Stage::Compute {
         return Err("compute source in native graphics request".into());
     }
@@ -188,7 +230,17 @@ pub(super) fn graphics(
         compute_subgroup_size: spec.subgroup_size,
         ..target
     };
-    let reply = if let Some(directory) = remote_directory() {
+    let reply = if offline {
+        process::run(
+            &request_root,
+            "exact",
+            &hex(&token),
+            exact_target,
+            None,
+            weight,
+            cancel,
+        )?
+    } else if let Some(directory) = remote_directory() {
         remote::run(
             &directory,
             &request_root,

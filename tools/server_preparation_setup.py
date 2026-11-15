@@ -58,6 +58,7 @@ def prepare(session, request):
         return
     # Excluded products retain successful work across cancellation and retries.
     excludes = ["--exclude=/native-artifacts/", "--exclude=/native-eligibility/",
+                "--exclude=/native-offline-coverage/", "--exclude=/native-preparation-outcomes/",
                 "--exclude=/" + "?" * 64 + "/"]
     mirror(session, ["-rt", "--checksum", "--no-links", "--delete", *excludes,
                      str(session.source_root) + "/", session.server + ":" + session.remote_cache + "/native-source/"])

@@ -102,7 +102,14 @@ impl Session {
                                     &mut spec.images,
                                     sampled_capacity,
                                 );
-                                isolated::graphics(
+                                let mut generic = spec.clone();
+                                let generic = (sampled_capacity >= 4
+                                    && n::SingleSampledImage::specialize(
+                                        &source.analysis().map_err(|e| e.to_string())?,
+                                        &mut generic,
+                                    ))
+                                .then_some(generic);
+                                let outcome = isolated::graphics(
                                     root,
                                     &request,
                                     source,
@@ -111,7 +118,20 @@ impl Session {
                                     &mut compiler,
                                     cancel,
                                     claimed,
-                                )
+                                )?;
+                                if let Some(generic) = generic {
+                                    isolated::graphics(
+                                        root,
+                                        &request,
+                                        request.load_source(root)?,
+                                        generic,
+                                        target,
+                                        &mut compiler,
+                                        cancel,
+                                        claimed,
+                                    )?;
+                                }
+                                Ok(outcome)
                             });
                             if tx.send(result).is_err() {
                                 break;

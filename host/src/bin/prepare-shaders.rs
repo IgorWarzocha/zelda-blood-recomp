@@ -34,7 +34,7 @@ fn run() -> Result<(), String> {
     if first == "--stream" {
         return shader_stream::run(args.collect());
     }
-    let usage = "usage: prepare-shaders ROMFS CACHE COMPUTE_SUBGROUP DYNAMIC_OFFSETS COOPERATIVE_MATRIX PRESERVED_FLOAT16 DENORM_FLUSH_32 [FAULT_SOURCE_SHA256]; target facts must come from the execution device; booleans are true/false";
+    let usage = "usage: prepare-shaders ROMFS CACHE COMPUTE_SUBGROUP DYNAMIC_OFFSETS COOPERATIVE_MATRIX PRESERVED_FLOAT16 DENORM_FLUSH_32 [FAULT_SOURCE_SHA256] [--graphics-device V,TC,TE,G,F,C,T,M SAMPLED_CAPACITY_LIMIT]; target facts must come from the execution device; booleans are true/false";
     let romfs = PathBuf::from(first);
     let cache = PathBuf::from(args.next().ok_or(usage)?);
     let subgroup = args
@@ -62,8 +62,24 @@ fn run() -> Result<(), String> {
         .ok_or(usage)?
         .parse::<bool>()
         .map_err(|_| usage)?;
-    let fault_source = args.next().map(|value| digest(&value)).transpose()?;
-    if args.next().is_some() || !subgroup.is_power_of_two() || subgroup > 128 {
+    let tail: Vec<_> = args.collect();
+    let (fault_source, graphics) = match tail.as_slice() {
+        [] => (None, None),
+        [fault] => (Some(digest(fault)?), None),
+        [flag, widths, capacity] if flag == "--graphics-device" => (
+            None,
+            Some(shader_stream::graphics_device(widths, capacity)?),
+        ),
+        [fault, flag, widths, capacity] if flag == "--graphics-device" => (
+            Some(digest(fault)?),
+            Some(shader_stream::graphics_device(widths, capacity)?),
+        ),
+        _ => return Err(usage.into()),
+    };
+    if !subgroup.is_power_of_two()
+        || subgroup > 128
+        || graphics.is_some_and(|(sizes, _)| sizes[5] != subgroup)
+    {
         return Err(usage.into());
     }
     let target = nvn::native::CpuPreparationTarget {
@@ -93,6 +109,7 @@ fn run() -> Result<(), String> {
         &cache.join("native-source"),
         target,
         fault_source,
+        graphics,
         &mut receipts,
     )
     .map_err(|error| format!("CPU preparation: {error:?}"))?;
@@ -107,6 +124,12 @@ fn run() -> Result<(), String> {
         "prepare-shaders: complete discovery_ms={discovery_ms} total_ms={} {report:?}; artifacts persisted by the normal compiler store, no driver or gameplay acceptance",
         started.elapsed().as_millis()
     );
+    if !report.whole_title_ready {
+        return Err(format!(
+            "offline coverage incomplete: unresolved_declarations={} retained_graphics_unavailable={} manifest={}; completed artifacts retained, no whole-title-ready claim",
+            report.unresolved_declarations, report.graphics_unavailable, report.coverage_manifest
+        ));
+    }
     Ok(())
 }
 

@@ -10,6 +10,16 @@ pub struct CpuPreparationTarget {
 }
 
 impl CpuPreparationTarget {
+    pub(super) fn original_specialization(
+        self,
+        source: &shader::native::Source,
+        fault: Option<[u8; 32]>,
+    ) -> shader::native::Specialization {
+        let mut spec = self.source_specialization();
+        spec.fault_capture = fault == Some(source.identity());
+        spec
+    }
+
     pub(super) fn source_specialization(self) -> shader::native::Specialization {
         shader::native::Specialization {
             dynamic_texture_offsets: self.dynamic_texture_offsets,

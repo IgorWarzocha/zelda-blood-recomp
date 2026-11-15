@@ -55,7 +55,8 @@ pub(super) fn run() -> Result<(), String> {
             }
         }
         "original" => {
-            match sources::compile_one_direct(root, &digest(token)?, target, &mut compiler)? {
+            match sources::compile_one_direct(root, &digest(token)?, target, fault, &mut compiler)?
+            {
                 sources::Outcome::Compute(variant) => {
                     println!("compute\t{}", hex(&variant.artifact.fingerprint))
                 }

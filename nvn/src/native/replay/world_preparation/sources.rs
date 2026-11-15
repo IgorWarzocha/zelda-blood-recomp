@@ -133,7 +133,7 @@ pub(super) fn compile_filtered(
                         (recipe.identity, result)
                     } else {
                         let digest = digests[index - recipes.len()];
-                        (digest, super::super::preparation::jobs::supervise(&lifecycle, cancel, || isolated::original(root, &digest, target, &mut compiler, cancel)))
+                        (digest, super::super::preparation::jobs::supervise(&lifecycle, cancel, || isolated::original(root, &digest, target, fault_source, &mut compiler, cancel)))
                     };
                     active.fetch_sub(1, Ordering::AcqRel);
                     jobs += 1;
@@ -251,6 +251,7 @@ pub(super) fn compile_one_direct(
     root: &Path,
     digest: &[u8; 32],
     target: CpuPreparationTarget,
+    fault: Option<[u8; 32]>,
     compiler: &mut n::Compiler,
 ) -> Result<Outcome, String> {
     let source = n::Source::load_original(root, digest)
@@ -263,7 +264,7 @@ pub(super) fn compile_one_direct(
         }
         Err(error) => return Err(format!("native original eligibility: {error}")),
     }
-    let spec = target.source_specialization();
+    let spec = target.original_specialization(&source, fault);
     match compiler.compile(&source, &spec) {
         Ok(artifact) => Ok(Outcome::Compute(ComputeVariant {
             source: source.identity(),
