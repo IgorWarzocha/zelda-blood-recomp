@@ -218,7 +218,9 @@ fn frontend_state<T>(
         Capturing,
         Ticket(u64, bool),
         Wait(nvn::ReplayEpoch),
-        Visibility(nvn::native::VisibilityWork),
+        // A renderer loan is exceptional. Its storage must not enlarge every
+        // Ready result moved through frontend admission and host waits.
+        Visibility(Box<nvn::native::VisibilityWork>),
         Ready(T),
     }
     let mut body = Some(body);
@@ -253,7 +255,7 @@ fn frontend_state<T>(
                 .take_visibility_work(name, cpu)
                 .map_err(&call_error)?
             {
-                return Ok(Admission::Visibility(work));
+                return Ok(Admission::Visibility(Box::new(work)));
             }
             body.take().expect("frontend body executes once")(s, cpu).map(Admission::Ready)
         })?;
