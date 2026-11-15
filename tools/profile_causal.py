@@ -53,9 +53,13 @@ def main():
     parser.add_argument("pid", nargs="?", type=int, help="exact live host PID from this run")
     parser.add_argument("--wait-evidence", action="store_true",
                         help="collect deep CPU/futex stacks and system scheduler wake/switch events in the same bounded window")
+    parser.add_argument("--after-present", type=float, default=10,
+                        help="seconds after first guest present before capture (default: 10)")
     parser.add_argument("--launch", nargs=argparse.REMAINDER,
                         help="exact unprivileged run-game command, including --frame-causal-manual")
     args = parser.parse_args()
+    if args.after_present < 0:
+        parser.error("--after-present must be nonnegative")
     runner = None
     if args.launch:
         if args.run or args.pid:
@@ -87,7 +91,8 @@ def main():
     if metadata.exists():
         parser.error("synchronization already attempted for this run")
     evidence = dict(pid=args.pid, clock="CLOCK_MONOTONIC", trigger=str(trigger),
-                    status="starting", timing_acceptance=False)
+                    status="starting", timing_acceptance=False,
+                    after_present_seconds=args.after_present)
 
     def save():
         metadata.write_text(json.dumps(evidence, indent=2) + "\n")
@@ -122,7 +127,7 @@ def main():
             if ready_at is None:
                 checkpoints = run / "checkpoints.jsonl"
                 if checkpoints.exists() and '"stage": "first-guest-present"' in checkpoints.read_text():
-                    ready_at = time.monotonic() + 10
+                    ready_at = time.monotonic() + args.after_present
             time.sleep(0.05)
         if pressure:
             pressure.start()
