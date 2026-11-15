@@ -44,6 +44,36 @@ cost, so the earlier attribution to repeated CPU refresh was incomplete.
 
 ## Recent game acceptance
 
+The short-movie gate at `183409` exercised native v16 with host `64b84108`.
+The release build passed in 45.02 seconds with zero warnings after fixing two
+typed-view diagnostic consumers. The 45-second movie window used the normal
+decoder default, which selected dav1d with 12 threads. Early visible movie
+samples were about 15 to 21 FPS. Later samples reached 38.6 to 41.5 FPS.
+The same-host v15 control at `183541` also ran about 13 to 20 FPS in its early
+movie window. This does not establish a v16 regression or improvement. Both
+runs ended normally. Neither attempted forest gameplay.
+
+The v16 run's eight-frame causal trace completed without dropped records or
+missing GPU results. Guest-present intervals were 36 to 112 ms, with native
+GPU envelopes of 12 to 18 ms. These envelopes include dependencies and are not
+GPU busy time. Its 79 device-wide telemetry samples averaged 33.8 percent busy
+and 29.6 W. Kernel memory peaked at 6,836,633,600 bytes, with zero memory-high
+events or OOM events. Neither movie run had live shader compilation, so neither
+exercised the new adaptive admission policy or compared live worker counts.
+
+Igor's earlier 48 FPS observation is retained as the historical baseline.
+`111514/window-40.png` shows the moonlit intro at 48.3 guest FPS and 48.2 movie
+FPS, with a 13.9 ms GPU span. That run used Vulkan Video decoding explicitly.
+The newer runs had silently returned to CPU decoding because the hardware path
+was still opt-in. `75f2b6df` promotes Vulkan Video to the default, retaining
+visible capability fallback at open and an explicit dav1d override. Its new
+game validation is pending. Recovering to 41 FPS is not an improvement over
+the captured 48 FPS baseline.
+
+Safe logs, manifests, memory snapshots and selected images accompany both
+short-movie runs. Full causal traces and captured pipeline inventories remain
+private.
+
 Run `170555` used revision `3c39adc7`, native v14 and compiler
 `33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
 The combined release gate passed in 48.38 seconds with zero warnings. Startup
@@ -1086,7 +1116,7 @@ seconds. These counts do not establish dynamic hits or speedup.
 
 Raw build logs, compiler hashes, the exact comparison command and aggregate
 results are in `build/diagnostics/20261115T180838Z-native-dag`. Original inputs,
-objects and address-bearing outputs remain private. The compiler binary is
+objects and address-bearing outputs remain private. The compiler binary
 was used for the fresh private v16 guest-library build described above. The
-immutable v15 library does not contain these changes. No v16 game execution
-has occurred.
+immutable v15 library does not contain these changes. The bounded v16 movie
+execution is described above.

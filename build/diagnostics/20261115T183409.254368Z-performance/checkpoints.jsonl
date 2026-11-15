@@ -1,0 +1,8 @@
+{"stage": "runner-started", "elapsed": 0}
+{"stage": "shader-placement-local", "elapsed": 0, "startup": "desktop", "live_cold": "desktop"}
+{"stage": "shader-preparation-started", "elapsed": 1.2481794349987467, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+{"stage": "shader-preparation-complete", "elapsed": 8.951921701998799, "source": "game.err", "marker": "pipeline preparation finished"}
+{"stage": "first-guest-present", "elapsed": 20.839978045998578, "source": "game.err", "marker": "first guest image successfully presented"}
+{"stage": "video-delivery-started", "elapsed": 27.085423614997126, "source": "game.err", "marker": "guest-delivered movie progress"}
+{"stage": "video-nonblank-observed", "elapsed": 28.357726027999888, "image": "window-28.png", "meaning": "pixel content only; scene correctness unverified"}
+{"stage": "nonblank-video-source-delivered", "elapsed": 34.81518037400019, "source": "game.err", "marker": "video: nonblank picture delivered"}
