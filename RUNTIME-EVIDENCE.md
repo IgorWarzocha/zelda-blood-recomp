@@ -592,6 +592,32 @@ queue work was still progressing. Commit `00096cb` retains the existing
 240-second transition allowance after the indicator clears. It does not fix
 rendering or establish that the game would have reached the forest.
 
+## Server exact-worker sizing
+
+The `20261115-worker-sizing` CPU-only comparison used tools at `f41fbe1a`,
+the committed `21c983cf` producer and compiler identity
+`c2afff9b1b76bd1d1daab7d60b825f95590453b71f0409bb4d3bddf25e543b63`.
+Both sides compiled the same 20 captured requests from `104808`, with unchanged
+source, optimisation and device specialisations, into separate empty private
+output stores. All 40 cold compiles passed SPIR-V and Rust artifact validation.
+The complete artifact hashes matched. The durable cache was not cleared.
+
+On the server's 14 logical CPUs with a shared 1050% CPU quota, raising the exact
+worker ceiling from eight to ten produced eight and ten simultaneously running,
+memory-admitted compiler processes respectively. Batch time fell from 5648.511
+to 5039.004 ms, increasing throughput from 3.541 to 3.969 jobs per second.
+The longest individual compile increased from 1891 to 2298 ms. No credit waiters
+were sampled; maximum admission times were 1.062 and 0.995 ms. Aggregate slice
+memory peaks were 4,509,913,088 and 3,910,615,040 bytes. These include kernel
+accounted cache and are not process RSS or proof of reduced compiler memory.
+
+The single pair used 14.581 seconds including artifact validation, then exited
+successfully. Ten is now the normal exact-worker ceiling, still clipped to the
+CPU quota's whole-core count and subject to unchanged whole-job memory admission.
+This establishes batch throughput, not a recommendation for desktop Vulkan
+workers, improved required-job latency, loading duration or gameplay FPS.
+Raw worker logs, quota records, resource samples and results accompany the capture.
+
 ## Changes already integrated
 
 PRs 35 through 42 are merged. Their source-analysis, immutable-product sharing,

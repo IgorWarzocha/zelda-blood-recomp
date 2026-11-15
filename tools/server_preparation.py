@@ -26,7 +26,7 @@ class Cancelled(Exception):
 
 class Session:
     def __init__(self, root, out, server, expected_compiler_id, *, game_root=None,
-                 cpu_limit=75, cold_workers=8):
+                 cpu_limit=75, cold_workers=10):
         self.root = Path(root).resolve()
         self.directory = Path(out).resolve() / "shader-server"
         self.server = server

@@ -1,0 +1,13 @@
+version	5
+scope	known
+compiler	c2afff9b1b76bd1d1daab7d60b825f95590453b71f0409bb4d3bddf25e543b63
+source_root	/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source
+compute_subgroup_size	32
+dynamic_offsets	1
+cooperative_matrix	1
+preserved_float16	1
+denorm_flush_32	1
+fault_source	-
+optimize	1
+policy	chunks
+chunk_size	5000

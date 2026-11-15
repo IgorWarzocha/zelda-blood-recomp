@@ -2,7 +2,8 @@
 """One <=30s real captured cold batch on igor-server, through production transport.
 
 Run once with frozen baseline --tools-root, then once with candidate --tools-root
-and --compare baseline/result.json. Both use the same --producer, --source-root,
+and --compare baseline/result.json. Select --workers for a sizing comparison.
+Both use the same --producer, --source-root,
 --jobs-json and captured --request-tsv. Setup and Rust validation are timed
 separately. This loopback transport comparison does not measure desktop latency.
 Inputs and outputs stay in fresh owned directories. No durable cache is cleared.
