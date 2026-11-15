@@ -5,7 +5,7 @@ use std::{
     io::Read,
     os::unix::process::ExitStatusExt,
     process::{Child, Command, ExitStatus, Stdio},
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -102,7 +102,7 @@ pub(super) fn run(
     code_bytes: usize,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
-    run_admitted(root, kind, token, target, fault, code_bytes, cancel, false)
+    run_admitted(root, kind, token, target, fault, code_bytes, cancel, None)
 }
 
 pub(super) fn run_live(
@@ -111,8 +111,18 @@ pub(super) fn run_live(
     target: CpuPreparationTarget,
     code_bytes: usize,
     cancel: &AtomicBool,
+    pressure: &AtomicU64,
 ) -> Result<String, String> {
-    run_admitted(root, "exact", token, target, None, code_bytes, cancel, true)
+    run_admitted(
+        root,
+        "exact",
+        token,
+        target,
+        None,
+        code_bytes,
+        cancel,
+        Some(pressure),
+    )
 }
 
 fn run_admitted(
@@ -123,8 +133,9 @@ fn run_admitted(
     fault: Option<[u8; 32]>,
     code_bytes: usize,
     cancel: &AtomicBool,
-    live: bool,
+    live_pressure: Option<&AtomicU64>,
 ) -> Result<String, String> {
+    let live = live_pressure.is_some();
     // Guest bytes expand into SPIR-V and the optimizer's pass IR. Actual cold
     // jobs exceeded the former 300–700 MiB ceilings despite ample host RAM.
     // Credits cover both the worker and its optimizer, not just guest decoding.
@@ -155,12 +166,12 @@ fn run_admitted(
     for attempt in 0..2 {
         jobs::stage(Stage::CreditWait);
         let requested = if attempt == 0 { initial } else { retry_budget };
-        let permit = if live {
-            CompilationPermit::try_acquire_isolated(requested, cancel)
+        let permit = if let Some(pressure) = live_pressure {
+            super::admission::acquire(requested, cancel, pressure, token)?
         } else {
             CompilationPermit::acquire_isolated(requested, false, cancel)
-        }
-        .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())?
+        };
         jobs::admitted();
         // Keep supervisor reply space outside the worker tree. The worker
         // splits its remaining ceiling with each optimizer before spawning it.

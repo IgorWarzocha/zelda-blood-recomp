@@ -3,6 +3,7 @@
 use super::*;
 use std::{process::ExitCode, sync::atomic::AtomicBool};
 
+mod admission;
 mod live;
 mod process;
 mod remote;
@@ -235,8 +236,8 @@ pub(super) fn graphics(
         ..target
     };
     // Startup/headless owners can wait for independently completing workers.
-    // Only replay's LiveCompiler needs nonblocking admission: it may own the
-    // unsubmitted prefix whose retirement would otherwise release the credits.
+    // Replay's LiveCompiler instead retains a nonblocking request in its owned
+    // supervisor and returns the renderer so that prefix retirement can run.
     let reply = process::run(
         &request_root,
         "exact",

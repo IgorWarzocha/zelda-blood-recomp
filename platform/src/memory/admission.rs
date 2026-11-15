@@ -15,6 +15,8 @@ struct State {
     exclusive: bool,
     exclusive_waiters: usize,
     last_reclaim: Option<Instant>,
+    last_heap_probe: Option<Instant>,
+    heap_probe_active: bool,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -23,6 +25,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     exclusive: false,
     exclusive_waiters: 0,
     last_reclaim: None,
+    last_heap_probe: None,
+    heap_probe_active: false,
 });
 static CHANGED: Condvar = Condvar::new();
 
@@ -65,6 +69,7 @@ pub enum DriverAdmission {
 #[derive(Debug)]
 pub struct DriverAdmissionRequest {
     estimate: u64,
+    bounded: bool,
     file_reclaimed: bool,
     finished: bool,
 }
@@ -73,6 +78,7 @@ impl DriverAdmissionRequest {
     pub fn new(words: usize) -> Self {
         Self {
             estimate: CompilationPermit::driver_estimate(words),
+            bounded: false,
             file_reclaimed: false,
             finished: false,
         }
@@ -88,13 +94,32 @@ impl DriverAdmissionRequest {
         let result = CompilationPermit::admit(
             self.estimate,
             false,
-            false,
+            self.bounded,
             false,
             cancel,
             &mut self.file_reclaimed,
         );
         self.finished = !matches!(&result, Ok(DriverAdmission::Waiting(_)));
         result
+    }
+}
+
+/// A retained isolated CPU request. Waiting is typed and owns no credits; a
+/// grant still reserves the complete enforced worker/optimizer address budget.
+pub struct IsolatedAdmissionRequest(DriverAdmissionRequest);
+
+impl IsolatedAdmissionRequest {
+    pub fn new(estimate: u64) -> Self {
+        Self(DriverAdmissionRequest {
+            estimate,
+            bounded: true,
+            file_reclaimed: false,
+            finished: false,
+        })
+    }
+
+    pub fn poll(&mut self, cancel: &AtomicBool) -> io::Result<DriverAdmission> {
+        self.0.poll(cancel)
     }
 }
 
@@ -197,7 +222,7 @@ impl CompilationPermit {
         let started = Instant::now();
         let mut reported: Option<Instant> = None;
         loop {
-            let pressure = super::memory_pressure();
+            let pressure = super::memory_headroom();
             let available = pressure.map_or(0, |p| p.available_bytes);
             let total = system_total();
             let reserve = (total / 16).max(256 * 1024 * 1024);
@@ -248,20 +273,31 @@ impl CompilationPermit {
             }
             if !cancelled
                 && headroom < estimate
-                && pressure
-                    .and_then(|p| p.heap)
-                    .is_some_and(|heap| heap.free_arena_bytes >= 64 * 1024 * 1024)
+                && !state.heap_probe_active
+                && state
+                    .last_heap_probe
+                    .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
                 && state
                     .last_reclaim
                     .is_none_or(|last| last.elapsed() >= Duration::from_secs(30))
             {
-                // Completed jobs leave allocator-free pages while another driver
-                // call still holds credits. Reclaim those pages under pressure;
-                // live permits and grant ordering are unchanged. Pace globally.
-                state.last_reclaim = Some(Instant::now());
-                match super::release_idle_heap() {
+                // mallinfo2/trim can wait on driver allocator arenas. One
+                // globally paced probe may do so, never the credit mutex that
+                // every returning compiler needs to release its reservation.
+                state.last_heap_probe = Some(Instant::now());
+                state.heap_probe_active = true;
+                drop(state);
+                let probe_started = Instant::now();
+                let release = super::heap_usage()
+                    .filter(|heap| heap.free_arena_bytes >= 64 * 1024 * 1024)
+                    .and_then(|_| super::release_idle_heap());
+                state = STATE
+                    .lock()
+                    .map_err(|_| io::Error::other("compiler admission poisoned"))?;
+                state.heap_probe_active = false;
+                match release {
                     Some(release) => eprintln!(
-                        "compiler.memory reclaim released={} free_before={} free_after={} rss_before={:?} rss_after={:?} active={} reserved={}; allocator-free pages only, live admission credits unchanged",
+                        "compiler.memory reclaim released={} free_before={} free_after={} rss_before={:?} rss_after={:?} active={} reserved={} probe_ms={}; allocator-free pages only, live admission credits unchanged",
                         release.released,
                         release.before.free_arena_bytes,
                         release.after.free_arena_bytes,
@@ -269,8 +305,12 @@ impl CompilationPermit {
                         release.rss_after,
                         state.active,
                         state.reserved,
+                        probe_started.elapsed().as_millis(),
                     ),
-                    None => eprintln!("compiler.memory reclaim unsupported"),
+                    None => (),
+                }
+                if release.is_some() {
+                    state.last_reclaim = Some(Instant::now());
                 }
                 continue;
             }

@@ -38,7 +38,7 @@ pub(super) fn driver_returned(success: bool) {
     if !success {
         FAILED.fetch_add(1, Ordering::AcqRel);
     }
-    let rss = platform::memory::memory_pressure().and_then(|pressure| pressure.rss_bytes);
+    let rss = platform::memory::resident_bytes();
     eprintln!(
         "nvn: live driver activity running={} peak_running={} returned={} failed={} credit_wait_jobs={} elapsed_ms={} rss_bytes={rss:?}; admitted host calls only, not installed PSOs or GPU progress",
         RUNNING.load(Ordering::Acquire),

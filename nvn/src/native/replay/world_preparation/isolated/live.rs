@@ -4,7 +4,10 @@ use super::*;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     thread::JoinHandle,
 };
 
@@ -18,6 +21,9 @@ struct Job {
     request: [u8; 32],
     ready: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
+    pressure: Arc<AtomicU64>,
+    required: bool,
+    serviced: Option<(u64, u64)>,
     thread: JoinHandle<Result<String, String>>,
 }
 
@@ -37,6 +43,37 @@ impl Drop for Finished {
 }
 
 impl LiveCompiler {
+    pub(in crate::native::replay) fn required_memory_pressure(&self, generation: u64) -> bool {
+        self.jobs.values().any(|job| {
+            let required = job.pressure.load(Ordering::Acquire);
+            job.required
+                && !job.ready.load(Ordering::Acquire)
+                && required != 0
+                && job.serviced != Some((generation, required))
+        })
+    }
+
+    pub(in crate::native::replay) fn take_required_memory_pressure(
+        &mut self,
+        generation: u64,
+    ) -> Option<u64> {
+        self.jobs
+            .values_mut()
+            .filter_map(|job| {
+                let required = job.pressure.load(Ordering::Acquire);
+                if !job.required
+                    || job.ready.load(Ordering::Acquire)
+                    || required == 0
+                    || job.serviced == Some((generation, required))
+                {
+                    return None;
+                }
+                job.serviced = Some((generation, required));
+                Some(required)
+            })
+            .max()
+    }
+
     pub(super) fn compile(
         &mut self,
         compiler: &mut n::Compiler,
@@ -86,7 +123,8 @@ impl LiveCompiler {
         let (root, request) = compiler
             .persist_cold_request(source, spec)
             .map_err(|e| e.to_string())?;
-        if let Some(job) = self.jobs.get(&identity) {
+        if let Some(job) = self.jobs.get_mut(&identity) {
+            job.required |= !anticipated;
             if job.root != root {
                 return Err("native cold compiler source directory changed during a job".into());
             }
@@ -129,13 +167,15 @@ impl LiveCompiler {
         let directory = remote_directory();
         let worker_root = root.clone();
         let worker_cancel = cancel.clone();
+        let pressure = Arc::new(AtomicU64::new(0));
+        let worker_pressure = pressure.clone();
         let thread = std::thread::Builder::new().name("native-cold-supervisor".into()).spawn(move || {
             let _finished = Finished(finished);
             if let Some(directory) = directory {
                 remote::run(&directory, &worker_root, &request, target, code_bytes, &worker_cancel)
             } else {
-                eprintln!("nvn: native cold CPU locality=desktop reason=no-server-session; immediate bounded worker admission, renderer remains loanable");
-                process::run_live(&worker_root, &hex(&request), target, code_bytes, &worker_cancel)
+                eprintln!("nvn: native cold CPU locality=desktop reason=no-server-session; retained bounded admission, renderer remains loanable");
+                process::run_live(&worker_root, &hex(&request), target, code_bytes, &worker_cancel, &worker_pressure)
             }
         }).map_err(|e| format!("spawn native cold supervisor: {e}"))?;
         self.jobs.insert(
@@ -145,6 +185,9 @@ impl LiveCompiler {
                 request,
                 ready: ready.clone(),
                 cancel,
+                pressure,
+                required: !anticipated,
+                serviced: None,
                 thread,
             },
         );

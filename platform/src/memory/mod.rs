@@ -15,10 +15,14 @@ mod table;
 mod watch;
 
 pub use access::{Aligned, is_readable, read_bytes};
-pub use admission::{CompilationPermit, CompilationWait, DriverAdmission, DriverAdmissionRequest};
+pub use admission::{
+    CompilationPermit, CompilationWait, DriverAdmission, DriverAdmissionRequest,
+    IsolatedAdmissionRequest,
+};
 pub use fault::{Crash, FaultAccess, set_crash_hook, set_write_fault_hook};
 pub use pressure::{
-    HeapRelease, HeapUsage, MemoryPressure, heap_usage, memory_pressure, release_idle_heap,
+    HeapRelease, HeapUsage, MemoryPressure, heap_usage, memory_headroom, memory_pressure,
+    release_idle_heap, resident_bytes,
 };
 pub use region::{
     PageRun, PageState, Protect, alloc_permanent, commit, decommit, page_state, protect, reserve,

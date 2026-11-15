@@ -33,7 +33,7 @@ fn kib_field(text: &str, field: &str) -> Option<u64> {
     })
 }
 
-fn resident_bytes() -> Option<u64> {
+pub fn resident_bytes() -> Option<u64> {
     kib_field(
         &std::fs::read_to_string("/proc/self/status").ok()?,
         "VmRSS:",
@@ -41,6 +41,15 @@ fn resident_bytes() -> Option<u64> {
 }
 
 pub fn memory_pressure() -> Option<MemoryPressure> {
+    let mut pressure = memory_headroom()?;
+    pressure.rss_bytes = resident_bytes();
+    pressure.heap = heap_usage();
+    Some(pressure)
+}
+
+/// Fresh kernel headroom only. Admission must not lock every libc arena on
+/// each poll, especially while holding the shared compilation-credit mutex.
+pub fn memory_headroom() -> Option<MemoryPressure> {
     let host_available_bytes = kib_field(
         &std::fs::read_to_string("/proc/meminfo").ok()?,
         "MemAvailable:",
@@ -53,8 +62,8 @@ pub fn memory_pressure() -> Option<MemoryPressure> {
         host_available_bytes,
         cgroup_limit: cgroup.as_ref().map(|v| v.limit),
         cgroup_charge: cgroup.map(|v| v.charge),
-        rss_bytes: resident_bytes(),
-        heap: heap_usage(),
+        rss_bytes: None,
+        heap: None,
     })
 }
 
