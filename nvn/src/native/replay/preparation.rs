@@ -3,15 +3,13 @@
 use super::{Error, Executor};
 use vk::graphics::{self as g, api as v};
 
-mod font;
 pub(super) mod jobs;
 mod model;
 mod render;
 mod transport;
 pub(super) use model::{HybridProgress, RemoteProgress, SourceProgress};
 
-const WIDTH: u32 = 1200;
-const HEIGHT: u32 = 760;
+use player::preparation::{HEIGHT, WIDTH};
 // Executor's guest resource allocator starts at one. Zero is reserved for this
 // short-lived host image and is destroyed before interactive replay begins.
 const IMAGE: u64 = 0;

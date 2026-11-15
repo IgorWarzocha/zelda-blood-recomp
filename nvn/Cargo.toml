@@ -13,5 +13,6 @@ guest-fn = { path = "../guest-fn" }
 host-cb = { path = "../host-cb" }
 memory = { path = "../memory" }
 platform = { path = "../platform" }
+player = { path = "../player" }
 shader = { path = "../shader" }
 vk = { path = "../vk" }
