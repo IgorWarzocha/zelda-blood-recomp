@@ -73,6 +73,9 @@ impl ImageWriteback {
         completed: &vk::Completed,
         mut audit: Option<&mut crate::native::replay::audit::Audit>,
     ) -> Result<(), Error> {
+        if let Ticket::Tiled(ticket) = &self.ticket {
+            return self.apply_tiled(runtime, completed, ticket);
+        }
         let mut timing = crate::native::replay::phase_profile::Span::begin(
             "image-canonical",
             "baseline-and-generation",
@@ -144,27 +147,8 @@ impl ImageWriteback {
                 return self.publish(runtime, &expected, storage);
             }
             Ticket::Linear(ticket) => ticket,
-            Ticket::Tiled(ticket) => {
-                timing.advance("tiled-read-and-merge");
-                ticket
-                    .with_ranges(completed, |ranges| -> Result<(), Error> {
-                        let [bytes] = ranges else {
-                            return Err(Error::Argument);
-                        };
-                        if bytes.len() != storage.len() {
-                            return Err(Error::Argument);
-                        }
-                        // Raw scratch contains complete selected mip/layers, but
-                        // only declared texels become canonical. Never publish its
-                        // zero padding or unwritten slices over independent CPU bytes.
-                        for range in self.written_ranges.iter() {
-                            storage[range.clone()].copy_from_slice(&bytes[range.clone()]);
-                        }
-                        Ok(())
-                    })
-                    .map_err(Error::Renderer)??;
-                timing.advance("canonical-publication");
-                return self.publish(runtime, &expected, storage);
+            Ticket::Tiled(_) => {
+                return Err(Error::Argument.context("raw ticket in converted readback"));
             }
         };
         timing.advance("linear-ticket-read");
@@ -261,22 +245,7 @@ impl ImageWriteback {
         if !std::sync::Arc::ptr_eq(&state.bytes, expected) {
             return Err(Error::Argument);
         }
-        let current = runtime.gpu_spans(self.storage, storage.len() as u64)?;
-        if current.len() != self.backing.len()
-            || current
-                .iter()
-                .zip(self.backing.iter())
-                .any(|(current, original)| {
-                    current.serial != original.serial
-                        || current.offset != original.offset
-                        || current.size != original.size
-                        || current.cpu_address != original.cpu_address
-                })
-        {
-            return Err(Error::Unsupported(
-                "image canonical publication backing changed after recording".into(),
-            ));
-        }
+        self.validate_publication_backing(runtime, storage.len())?;
         if let Some(inherited) = &state.inherited {
             let proof = runtime.gpu_write_inherited_ranges(
                 self.storage,
@@ -316,13 +285,10 @@ impl ImageWriteback {
         }
         // Keep the GPU image baseline, not independent CPU bytes. Otherwise a
         // later pending GPU subresource write could absorb a genuine conflict.
-        self.progress.finish(self.generation)?;
         let bytes = match &self.ticket {
             Ticket::Linear(ticket) => ticket.byte_len(),
             Ticket::Tiled(ticket) | Ticket::Samples(ticket) => ticket.byte_len(),
         };
-        super::super::traffic::readback(bytes);
-        super::super::traffic::materialized(runtime, self.storage, expected.len() as u64);
-        Ok(())
+        self.finish_publication(runtime, bytes, expected.len())
     }
 }

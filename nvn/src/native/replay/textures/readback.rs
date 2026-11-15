@@ -2,6 +2,7 @@
 use super::*;
 mod complete;
 mod progress;
+mod publication;
 mod record;
 pub(super) use record::write_specs;
 mod tiled;
