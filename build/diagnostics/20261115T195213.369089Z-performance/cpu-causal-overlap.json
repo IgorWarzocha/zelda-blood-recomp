@@ -1,0 +1,51 @@
+{
+  "revision": "f39ad444836a292349e8d96bb56305b39560bf6a",
+  "clock": "CLOCK_MONOTONIC",
+  "samples": 18254,
+  "first_sample_ns": 34307095667087,
+  "last_sample_ns": 34311205786990,
+  "causal_first_record_ns": 34307254394316,
+  "causal_last_record_ns": 34307668849517,
+  "actual_sample_range_encloses_causal": true,
+  "lost_events_emitted": 0,
+  "perf_script_stderr_bytes": 0,
+  "causal_frames": 8,
+  "causal_dropped": 0,
+  "missing_gpu_results": 0,
+  "acceptance": "Instrumentation overlap only; profiled timing is not FPS/gameplay acceptance.",
+  "replay_recording_windows": [
+    {
+      "name": "token4296",
+      "duration_ms": 18.560115,
+      "samples": 13,
+      "observed": "Vulkan buffer residency, descriptor hashing, dependency Access sorting and buffer-span trees; NVN shadow seed ranges and range-version segments."
+    },
+    {
+      "name": "token4364",
+      "duration_ms": 15.286997,
+      "samples": 15,
+      "observed": "Vulkan descriptor hashing, address ledger, dependency Access sorting and buffer-span trees; NVN captured-input clone, shadow seed trees, allocation and packet-source retirement."
+    }
+  ],
+  "producer_windows": [
+    {
+      "name": "token4302",
+      "late_ms": 20.673,
+      "cpu_samples": 1,
+      "guest_gate_ms": 12.831248,
+      "wake_actor_guest": 141,
+      "wake_to_gate_return_ms": 0.198042
+    },
+    {
+      "name": "token4324",
+      "late_ms": 16.114,
+      "cpu_samples": 1,
+      "guest_gate_ms": [
+        6.93274,
+        1.290605
+      ],
+      "wake_actor_guest": 143
+    }
+  ],
+  "interpretation": "Exact replay intervals contain CPU metadata/dependency work, not a demonstrated driver wait. Producer intervals contain explicit guest address waits, promptly notified by actual guest wakers; no hot loop or scheduler bug is established. Raw IPs, stacks, guest wait addresses and perf.data remain private."
+}
