@@ -1,0 +1,34 @@
+{
+  "run": "20261115T193801.268613Z-performance",
+  "host_revision": "78436433d6df19721eaab339eb26d81143e80754",
+  "shader_compiler_id": "46972637aab4fc0933ab5f23a4fde87489cd10161ec9db0d3334b3cbe30299b0",
+  "native_library_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+  "capture": "official perf cpu-clock:u 99Hz DWARF 4096 bytes, 5s, real nonblank movie",
+  "total_samples": 1932,
+  "lost_samples": 0,
+  "approx_sampled_cpu_clock_seconds": 19.51515132,
+  "thread_samples": {
+    "source-analysis": 1166,
+    "guest-164": 222,
+    "nvn-replay": 219
+  },
+  "critical_thread_samples_after_causal_capture": {
+    "producer": 32,
+    "replay": 219
+  },
+  "timing": {
+    "causal_capture_final_monotonic_s": 33454.992747329,
+    "first_perf_sample_monotonic_s": 33455.693552,
+    "gap_seconds": 0.700804671,
+    "overlap": false
+  },
+  "interpretation": "The sampled producer and replay threads are the same threads seen in the earlier causal capture but cannot be attributed to its specific ticket or gap. CPU clock sample totals are not frame wall time. No playable forest or 60 FPS established. Private perf, stacks, native IDs and paths withheld.",
+  "profiler_note": "one post-capture perf script --max-stack 0 analysis invocation aborted with allocator error; independent standard perf report and default-stack script succeeded; not a game failure",
+  "quota": {
+    "run_cpu_max": "120000 10000",
+    "throttled_periods": 230,
+    "total_periods": 3806,
+    "throttled_usec": 1498743,
+    "semantics": "cgroup counters from first to exit snapshot; throttled_usec is aggregate accounting, not wall time"
+  }
+}
