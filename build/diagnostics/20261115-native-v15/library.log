@@ -1,0 +1,31 @@
+CPU budget: 75% of 16 available CPUs (12 CPU equivalents), shared across the entire run
+Memory budget: high=22655447040 max=25172721664 swap_max=0 bytes; run-local containment, not a compilation success guarantee
+native-cranelift functions=65536 instructions=2507705 control_regions=55046 cap=65536
+static sites=RegionCoverage { instructions: 2507705, direct_calls: 114586, direct_leaf_calls: 20358, indirect_calls: 33092, svc_sites: 0, external_tails: 14288, indirect_tails: 41531, atomic_loads: 0, atomic_stores: 0, atomic_cas: 0, tls_reads: 0, tls_writes: 0 }
+baseline capability rejections={}
+main: native candidates=240410 baseline size/continuation exclusions=9551 retained=65536
+native-cranelift functions=1289 instructions=39976 control_regions=1045 cap=65536
+static sites=RegionCoverage { instructions: 39976, direct_calls: 1634, direct_leaf_calls: 226, indirect_calls: 361, svc_sites: 0, external_tails: 159, indirect_tails: 1033, atomic_loads: 4, atomic_stores: 3, atomic_cas: 0, tls_reads: 0, tls_writes: 0 }
+baseline capability rejections={"instruction class": 145}
+subsdk0: native candidates=1434 baseline size/continuation exclusions=113 retained=1289
+native-cranelift functions=38550 instructions=914406 control_regions=31989 cap=65536
+static sites=RegionCoverage { instructions: 914406, direct_calls: 43489, direct_leaf_calls: 1168, indirect_calls: 8995, svc_sites: 57, external_tails: 9889, indirect_tails: 27148, atomic_loads: 330, atomic_stores: 291, atomic_cas: 155, tls_reads: 108, tls_writes: 1 }
+baseline capability rejections={"instruction class": 5811, "non-NOP system hint": 4, "scalar operation Crc32": 1, "scalar operation Crc32c": 1, "service, system state, exclusive, or fence": 1, "system-register expression": 40, "unsupported exclusive memory instruction or barrier": 86}
+sdk: native candidates=44494 baseline size/continuation exclusions=1413 retained=38550
+native routing: strong entries=105375 baseline definition chunks requiring weak/noinline rebuild=268
+Clang placement: desktop=12 server=10; disjoint dynamic claims, both nodes under shared 75% CPU envelopes
+prepared 50/551 generated sources desktop_claims=29 server_claims=21 desktop_emitted=29 server_emitted=21 checked_reuse=0
+prepared 100/551 generated sources desktop_claims=51 server_claims=49 desktop_emitted=51 server_emitted=49 checked_reuse=0
+prepared 150/551 generated sources desktop_claims=72 server_claims=78 desktop_emitted=72 server_emitted=78 checked_reuse=0
+prepared 200/551 generated sources desktop_claims=94 server_claims=106 desktop_emitted=94 server_emitted=106 checked_reuse=0
+prepared 250/551 generated sources desktop_claims=119 server_claims=131 desktop_emitted=119 server_emitted=131 checked_reuse=0
+prepared 300/551 generated sources desktop_claims=143 server_claims=157 desktop_emitted=143 server_emitted=157 checked_reuse=0
+prepared 350/551 generated sources desktop_claims=162 server_claims=188 desktop_emitted=162 server_emitted=188 checked_reuse=0
+prepared 400/551 generated sources desktop_claims=184 server_claims=216 desktop_emitted=184 server_emitted=216 checked_reuse=0
+prepared 450/551 generated sources desktop_claims=209 server_claims=241 desktop_emitted=209 server_emitted=241 checked_reuse=0
+prepared 500/551 generated sources desktop_claims=229 server_claims=271 desktop_emitted=229 server_emitted=271 checked_reuse=0
+prepared 550/551 generated sources desktop_claims=249 server_claims=301 desktop_emitted=249 server_emitted=301 checked_reuse=0
+prepared 551/551 generated sources desktop_claims=250 server_claims=301 desktop_emitted=250 server_emitted=301 checked_reuse=0
+backend=mixed native-cranelift strong entries + baseline-c unsupported/unselected entries; no selected same-object baseline escape
+/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v15.so
+Memory evidence final: no exact artifact directory registered; no run path guessed
