@@ -25,7 +25,14 @@ pub fn run(directory: &Path) -> Result<(), String> {
     let started = Instant::now();
     let mut cancelling = false;
     let mut ready = false;
+    // Programmatic detach must not pass through SDL's close event: that event
+    // means a real user cancellation. The PID scopes this to one attachment.
+    let detach = directory.join(format!("ui-detach-{}", std::process::id()));
     loop {
+        if detach.try_exists().map_err(|error| error.to_string())? {
+            std::fs::remove_file(&detach).map_err(|error| error.to_string())?;
+            return Ok(());
+        }
         let values = read_progress(&directory.join("ui-progress.tsv"));
         let status = values.get("phase").map(String::as_str).unwrap_or("waiting");
         let terminal = matches!(status, "done" | "incomplete" | "failed" | "cancelled")
