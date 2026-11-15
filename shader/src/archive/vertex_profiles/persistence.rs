@@ -5,6 +5,7 @@ use std::{
     collections::{HashMap, hash_map::Entry},
     fs,
     io::Read,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -13,8 +14,119 @@ const MAGIC: &[u8; 8] = b"TKADP001";
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub const POINTER: &str = "asset-discovery-plan.tsv";
 
+/// Target identities, including the actual image behind a prepared symlink.
+/// Reuse requires these same immutable files, not merely the same dump path.
+#[derive(Eq, PartialEq)]
+pub struct PreparedBacking {
+    index: String,
+    image: String,
+}
+
+impl PreparedBacking {
+    pub fn capture(romfs: &Path) -> Result<Self, Error> {
+        fn stamp(path: &Path) -> Result<String, Error> {
+            let meta = fs::metadata(path)
+                .map_err(|e| failure(format!("backing {}: {e}", path.display())))?;
+            if !meta.is_file() {
+                return Err(failure("prepared backing is not a regular file"));
+            }
+            let mtime = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
+            let ctime = i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec());
+            Ok(format!(
+                "{},{},{},{mtime},{ctime}",
+                meta.dev(),
+                meta.ino(),
+                meta.len()
+            ))
+        }
+        Ok(Self {
+            index: stamp(&romfs.join("index.json"))?,
+            image: stamp(&romfs.join("romfs.bin"))?,
+        })
+    }
+
+    fn check(&self, romfs: &Path) -> Result<(), Error> {
+        if self != &Self::capture(romfs)? {
+            return Err(failure("prepared RomFS backing changed"));
+        }
+        Ok(())
+    }
+}
+
+/// An absent or stale local receipt triggers visible real discovery. Explicit
+/// server plans use load_plan instead and never take this fallback.
+pub fn try_load_current(root: &Path, romfs: &Path) -> Option<Inventory> {
+    match load_current(root, romfs) {
+        Ok(inventory) => {
+            eprintln!(
+                "shader: current checked desktop discovery plan; skipping RomFS archive discovery"
+            );
+            Some(inventory)
+        }
+        Err(error) => {
+            eprintln!(
+                "shader: desktop discovery plan absent/stale: {}; rediscovering",
+                error.0
+            );
+            None
+        }
+    }
+}
+
+fn load_current(root: &Path, romfs: &Path) -> Result<Inventory, Error> {
+    let before = PreparedBacking::capture(romfs)?;
+    let pointer =
+        fs::read_to_string(root.join(POINTER)).map_err(|e| failure(format!("pointer: {e}")))?;
+    let mut fields = HashMap::new();
+    for line in pointer.lines() {
+        let (key, value) = line
+            .split_once('\t')
+            .ok_or_else(|| failure("pointer field"))?;
+        if value.is_empty() || value.contains('\t') || fields.insert(key, value).is_some() {
+            return Err(failure("duplicate/invalid pointer field"));
+        }
+    }
+    let get = |key| {
+        fields
+            .get(key)
+            .copied()
+            .ok_or_else(|| failure(format!("missing pointer {key}")))
+    };
+    if fields.len() != 9
+        || get("version")? != "2"
+        || get("parser")? != super::super::discovery_identity()
+        || get("romfs_index")? != before.index
+        || get("romfs_image")? != before.image
+    {
+        return Err(failure("pointer contract/backing identity mismatch"));
+    }
+    let expected_sha = parse_digest(get("plan_sha256")?)?;
+    let relative = format!("asset-plans/{}.plan", hex(&expected_sha));
+    if get("plan")? != relative {
+        return Err(failure("pointer plan path mismatch"));
+    }
+    // This atomic pointer was published only after real discovery with stable
+    // backing stamps. Its digest is external to the immutable plan's bytes.
+    let receipt = (
+        parse_digest(get("inventory_sha256")?)?,
+        parse_digest(get("payload_sha256")?)?,
+    );
+    let inventory = load_checked(root, &root.join(relative), expected_sha, Some(receipt))?;
+    if parse_digest(get("assets_identity")?)? != inventory.identity {
+        return Err(failure("pointer inventory identity mismatch"));
+    }
+    before.check(romfs)?;
+    Ok(inventory)
+}
+
 /// Publish the immutable plan first, then its small atomic discovery pointer.
-pub fn write_plan(root: &Path, inventory: &Inventory) -> Result<PathBuf, Error> {
+pub fn write_plan(
+    root: &Path,
+    inventory: &Inventory,
+    romfs: &Path,
+    before: &PreparedBacking,
+) -> Result<PathBuf, Error> {
+    before.check(romfs)?;
     let payload = encode(inventory)?;
     let payload_sha = sha256(&payload);
     let inventory_sha = source_digest(root)?;
@@ -31,13 +143,16 @@ pub fn write_plan(root: &Path, inventory: &Inventory) -> Result<PathBuf, Error> 
     let path = root.join(&relative);
     atomic(&path, &bytes).map_err(Error)?;
     let pointer = format!(
-        "version\t1\nparser\t{}\nplan_sha256\t{}\npayload_sha256\t{}\ninventory_sha256\t{}\nassets_identity\t{}\nplan\t{relative}\n",
+        "version\t2\nparser\t{}\nplan_sha256\t{}\npayload_sha256\t{}\ninventory_sha256\t{}\nassets_identity\t{}\nplan\t{relative}\nromfs_index\t{}\nromfs_image\t{}\n",
         super::super::discovery_identity(),
         hex(&plan_sha),
         hex(&payload_sha),
         hex(&inventory_sha),
         hex(&inventory.identity),
+        before.index,
+        before.image,
     );
+    before.check(romfs)?;
     atomic(&root.join(POINTER), pointer.as_bytes()).map_err(Error)?;
     Ok(path)
 }
@@ -45,6 +160,15 @@ pub fn write_plan(root: &Path, inventory: &Inventory) -> Result<PathBuf, Error> 
 /// The expected digest must come from the selected desktop input manifest, not
 /// from this file. Exact bytes/current parser do not waive original-source loads.
 pub fn load_plan(root: &Path, path: &Path, expected_sha: [u8; 32]) -> Result<Inventory, Error> {
+    load_checked(root, path, expected_sha, None)
+}
+
+fn load_checked(
+    root: &Path,
+    path: &Path,
+    expected_sha: [u8; 32],
+    receipt: Option<([u8; 32], [u8; 32])>,
+) -> Result<Inventory, Error> {
     let file =
         fs::File::open(path).map_err(|e| failure(format!("open {}: {e}", path.display())))?;
     if file.metadata().map_err(|e| failure(e.to_string()))?.len() > MAX_BYTES {
@@ -61,10 +185,14 @@ pub fn load_plan(root: &Path, path: &Path, expected_sha: [u8; 32]) -> Result<Inv
     if reader.take(8)? != MAGIC || reader.string()? != super::super::discovery_identity() {
         return Err(failure("plan schema/parser contract mismatch"));
     }
-    if reader.digest()? != source_digest(root)? {
+    let inventory_sha = reader.digest()?;
+    if inventory_sha != source_digest(root)? {
         return Err(failure("plan source inventory mismatch"));
     }
     let payload_sha = reader.digest()?;
+    if receipt.is_some_and(|expected| expected != (inventory_sha, payload_sha)) {
+        return Err(failure("pointer/plan checksum mismatch"));
+    }
     if sha256(reader.0) != payload_sha {
         return Err(failure("plan payload checksum mismatch"));
     }
@@ -297,6 +425,17 @@ fn strings(out: &mut Vec<u8>, values: &[String]) -> Result<(), Error> {
 }
 fn hex(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+fn parse_digest(text: &str) -> Result<[u8; 32], Error> {
+    if text.len() != 64 || !text.is_ascii() {
+        return Err(failure("pointer digest encoding"));
+    }
+    let mut digest = [0; 32];
+    for (i, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16)
+            .map_err(|_| failure("pointer digest encoding"))?;
+    }
+    Ok(digest)
 }
 fn failure(detail: impl std::fmt::Display) -> Error {
     Error(format!("asset discovery plan: {detail}"))

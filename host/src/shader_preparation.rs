@@ -9,10 +9,16 @@ pub fn prepare_shader_sources_with_assets(
     progress: &mut dyn FnMut(usize, usize) -> Result<(), nvn::native::Error>,
 ) -> Result<shader::archive::vertex_profiles::Inventory, nvn::native::Error> {
     use nvn::native::Error;
-    use shader::archive::vertex_profiles::{Assets, selected};
-    let mut assets = Assets::default();
+    use shader::archive::vertex_profiles::{Assets, persistence, selected};
     let failure =
         |detail: String| Error::Unsupported(format!("shader archive preparation: {detail}"));
+    let root = cache.join("native-source");
+    if let Some(inventory) = persistence::try_load_current(&root, romfs) {
+        progress(0, 0)?;
+        return Ok(inventory);
+    }
+    let before = persistence::PreparedBacking::capture(romfs).map_err(|err| failure(err.0))?;
+    let mut assets = Assets::default();
     let mut rom =
         fs::romfs::RomFs::open_prepared(romfs).map_err(|err| failure(format!("RomFS: {err:?}")))?;
     let mut archives = Vec::new();
@@ -118,11 +124,8 @@ pub fn prepare_shader_sources_with_assets(
         })
         .map_err(|err| failure(err.0))?;
     let inventory = assets.finish();
-    let plan = shader::archive::vertex_profiles::persistence::write_plan(
-        &cache.join("native-source"),
-        &inventory,
-    )
-    .map_err(|err| failure(err.0))?;
+    let plan =
+        persistence::write_plan(&root, &inventory, romfs, &before).map_err(|err| failure(err.0))?;
     eprintln!("shader: checked asset discovery plan {}", plan.display());
     Ok(inventory)
 }
