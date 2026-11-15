@@ -231,10 +231,14 @@ impl Executor {
             .iter()
             .flatten()
             .filter_map(|serial| runtime.programs.get(serial))
-            .flat_map(|program| &program.stages)
-            .filter_map(|entry| entry.native.as_ref())
-            .find(|source| source.info().is_ok_and(|info| info.stage == stage))
-            .cloned()
+            .find_map(|program| {
+                program
+                    .stages
+                    .iter()
+                    .filter_map(|entry| entry.native.as_ref())
+                    .find(|source| source.info().is_ok_and(|info| info.stage == stage))
+                    .cloned()
+            })
             .ok_or(Error::Argument)
     }
 
