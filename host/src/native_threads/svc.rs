@@ -16,7 +16,7 @@ impl Workers {
         regs: &mut Registers,
     ) -> Result<(SvcStep, bool), BootFault> {
         let thread = active::with_rest(|rest| rest.thread);
-        let traced = platform::frame_trace::active()
+        let traced = platform::frame_trace::event_enabled("guest_wait_svc")
             && matches!(imm, 0x0b | 0x11 | 0x18..=0x1d | 0x34 | 0x35 | 0x43 | 0x44);
         if traced {
             platform::frame_trace::event(

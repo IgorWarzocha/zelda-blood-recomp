@@ -156,7 +156,7 @@ impl Host for Callbacks {
                     Ok(compiled_guest::pacga(data, modifier))
                 }
                 Event::Checkpoint => {
-                    if platform::frame_trace::active() {
+                    if platform::frame_trace::event_enabled("guest_cpu_checkpoint") {
                         let thread = active::with_rest(|rest| rest.thread);
                         platform::frame_trace::event(
                             "guest_cpu_checkpoint",
