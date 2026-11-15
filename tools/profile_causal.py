@@ -4,11 +4,11 @@ import argparse
 import json
 import os
 from pathlib import Path
-import select
-import signal
 import subprocess
 import threading
 import time
+
+from profile_recording import Pressure, Recording, export_recordings
 
 
 def launch(command):
@@ -51,6 +51,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", nargs="?", type=Path)
     parser.add_argument("pid", nargs="?", type=int, help="exact live host PID from this run")
+    parser.add_argument("--wait-evidence", action="store_true",
+                        help="collect deep CPU/futex stacks and system scheduler wake/switch events in the same bounded window")
     parser.add_argument("--launch", nargs=argparse.REMAINDER,
                         help="exact unprivileged run-game command, including --frame-causal-manual")
     args = parser.parse_args()
@@ -91,104 +93,57 @@ def main():
         metadata.write_text(json.dumps(evidence, indent=2) + "\n")
 
     save()
-    # FIFOs survive sudo's descriptor closing. Opening both ends here prevents
-    # open-order deadlocks; only perf writes acknowledgement bytes.
-    ctl_path, ack_path = output / "perf-control.fifo", output / "perf-ack.fifo"
-    os.mkfifo(ctl_path, 0o600)
-    os.mkfifo(ack_path, 0o600)
-    ctl_write = os.open(ctl_path, os.O_RDWR | os.O_NONBLOCK)
-    ack_read = os.open(ack_path, os.O_RDWR | os.O_NONBLOCK)
-    command = ["sudo", "-n", "perf", "record", "-p", str(args.pid), "-e", "cpu-clock:u",
-               "-F", "999", "--call-graph", "dwarf,4096", "-k", "mono", "-N", "-B",
-               "-D", "-1", "--control", f"fifo:{ctl_path},{ack_path}",
-               "-o", str(output / "perf.data")]
-    evidence["command"] = command
-    perf = None
+    stack = "16384" if args.wait_evidence else "4096"
+    configurations = [("perf", ["-p", str(args.pid), "-e", "cpu-clock:u",
+                                 "-F", "999", "--call-graph", "dwarf," + stack])]
+    if args.wait_evidence:
+        configurations += [
+            ("futex", ["-p", str(args.pid), "-e", "syscalls:sys_enter_futex",
+                       "-e", "syscalls:sys_exit_futex", "--call-graph", "dwarf,16384"]),
+            ("scheduler", ["-a", "-e", "sched:sched_switch", "-e", "sched:sched_waking",
+                           "-e", "sched:sched_wakeup"]),
+        ]
+    evidence["recordings"] = {name: {} for name, _ in configurations}
+    recordings = [Recording(output, name, arguments, evidence["recordings"][name], save)
+                  for name, arguments in configurations]
+    pressure = Pressure(args.pid, output / "cpu-pressure.jsonl") if args.wait_evidence else None
     try:
-        with (output / "perf-record.err").open("x") as errors:
-            perf = subprocess.Popen(command, stdout=errors, stderr=errors)
-
-            def control(command):
-                os.write(ctl_write, (command + "\n").encode())
-                deadline = time.monotonic() + 20
-                answer = b""
-                # perf's evlist__ctlfd_ack writes sizeof("ack\n"), including
-                # the terminating NUL. Consume it too, including split reads.
-                expected = b"ack\n\0"
-                while len(answer) < len(expected):
-                    if perf.poll() is not None:
-                        raise RuntimeError(f"perf exited {perf.returncode} before {command} acknowledgement")
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(f"perf {command} acknowledgement timed out; causal remains untriggered")
-                    if select.select([ack_read], [], [], 0.1)[0]:
-                        part = os.read(ack_read, len(expected) - len(answer))
-                        if not part:
-                            raise RuntimeError("perf acknowledgement pipe closed")
-                        answer += part
-                if answer != expected:
-                    raise RuntimeError(f"unexpected perf acknowledgement: {answer!r}")
-                evidence[command + "_ack_ns"] = time.monotonic_ns()
-                save()
-
-            control("ping")
-            # Use the same scene boundary as the old ten-second movie trigger,
-            # but never let this deadline race profiler attachment.
-            deadline = time.monotonic() + 60
-            ready_at = None
-            while ready_at is None or time.monotonic() < ready_at:
-                if perf.poll() is not None or not proc_root.exists() or (run / "result.json").exists():
-                    raise RuntimeError("game/perf ended before trigger")
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("first guest present not observed within 60 seconds")
-                if ready_at is None:
-                    checkpoints = run / "checkpoints.jsonl"
-                    if checkpoints.exists() and '"stage": "first-guest-present"' in checkpoints.read_text():
-                        ready_at = time.monotonic() + 10
-                time.sleep(0.05)
-            control("enable")
-            # Include a short sampled lead-in; the synchronization proof is the
-            # enable acknowledgement, not this delay. Actual sample bounds still
-            # need checking against the causal trace after perf exits.
-            time.sleep(0.1)
-            trigger.touch(exist_ok=False)
-            evidence.update(trigger_ns=time.monotonic_ns(), status="triggered")
-            save()
-            time.sleep(4)
-            control("disable")
-            perf.send_signal(signal.SIGINT)
-            evidence["perf_returncode"] = perf.wait(timeout=15)
-            evidence["status"] = "recorded; actual sample/causal overlap awaits verification"
+        for recording in recordings:
+            recording.start()
+        deadline, ready_at = time.monotonic() + 60, None
+        while ready_at is None or time.monotonic() < ready_at:
+            if any(r.process.poll() is not None for r in recordings) or not proc_root.exists() or (run / "result.json").exists():
+                raise RuntimeError("game/perf ended before trigger")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("first guest present not observed within 60 seconds")
+            if ready_at is None:
+                checkpoints = run / "checkpoints.jsonl"
+                if checkpoints.exists() and '"stage": "first-guest-present"' in checkpoints.read_text():
+                    ready_at = time.monotonic() + 10
+            time.sleep(0.05)
+        if pressure:
+            pressure.start()
+        # Enable scheduler and wait evidence before CPU sampling and the trigger.
+        for recording in reversed(recordings):
+            recording.control("enable")
+        time.sleep(0.1)
+        trigger.touch(exist_ok=False)
+        evidence.update(trigger_ns=time.monotonic_ns(), status="triggered")
+        save()
+        time.sleep(4)
+        for recording in recordings:
+            recording.control("disable")
+        evidence["status"] = "recorded; actual sample/causal overlap awaits verification"
     except BaseException as error:
         evidence.update(status="failed", error=str(error))
         raise
     finally:
-        if perf is not None and perf.poll() is None:
-            perf.send_signal(signal.SIGINT)
-            try:
-                perf.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                perf.kill()
-                perf.wait()
-        for fd in (ctl_write, ack_read):
-            os.close(fd)
-        ctl_path.unlink()
-        ack_path.unlink()
-        data = output / "perf.data"
-        if data.exists():
-            # perf alone runs privileged; return only its owned evidence file
-            # to the controller user while this TTY's sudo ticket is live.
-            try:
-                owner = subprocess.run(["sudo", "-n", "chown", "--",
-                                        f"{os.getuid()}:{os.getgid()}", str(data)],
-                                       capture_output=True, text=True, timeout=10)
-                evidence["ownership_returncode"] = owner.returncode
-                if owner.returncode:
-                    evidence["ownership_error"] = owner.stderr.strip()
-                    print(f"Private perf ownership transfer failed: {owner.stderr.strip()}", flush=True)
-            except (OSError, subprocess.TimeoutExpired) as error:
-                evidence["ownership_error"] = str(error)
-                print(f"Private perf ownership transfer failed: {error}", flush=True)
+        if pressure:
+            pressure.close()
+        for recording in recordings:
+            recording.close()
         save()
+    export_recordings(recordings)
     print(metadata, flush=True)
     if runner is not None:
         raise SystemExit(runner.wait())
