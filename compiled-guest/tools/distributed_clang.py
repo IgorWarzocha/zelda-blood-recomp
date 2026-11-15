@@ -122,7 +122,7 @@ class Remote:
             self.errors.close()
 
 
-def remote_setup(server, work, token, compiler, remote_clang):
+def remote_setup(server, work, token, compiler, remote_clang, server_jobs):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]*', server):
         raise ValueError('compile server must be an SSH host alias')
     from cpu_envelope import child_slice
@@ -147,7 +147,8 @@ def remote_setup(server, work, token, compiler, remote_clang):
         unit = 'zelda_clang_' + token + '_' + str(index) + '.scope'
         command = shlex.join(['systemd-run', '--user', '--scope', '--quiet', '--collect',
                               '--slice=' + slice_name, '--unit=' + unit, '--',
-                              'python3', str(bundle / helper.name), remote_clang, str(cache)])
+                              'python3', str(bundle / helper.name), remote_clang, str(cache),
+                              str(server_jobs or 0)])
         return Remote(server, command, unit, slice_name, work / ('clang-server-' + str(index) + '.log'),
                       compiler, helper_hash, envelope_hash)
     return launch
@@ -264,20 +265,36 @@ def compile_jobs(commands, jobs, server, server_jobs, remote_clang, work):
                           f'server_emitted={completed["server_emitted"]} '
                           f'checked_reuse={completed["reused"]}', flush=True)
 
-    pool = None
+    def guarded_lane(remote=None):
+        try:
+            lane(remote)
+        except BaseException:
+            stopped.set()
+            processes.cancel()
+            raise
+
+    pools = []
     try:
+        # Server provisioning and each verified handshake overlap real local
+        # preprocessing/compilation. A ready remote lane starts immediately.
+        local_pool = ThreadPoolExecutor(max_workers=jobs)
+        pools.append(local_pool)
+        futures = [local_pool.submit(guarded_lane) for _ in range(jobs)]
         if server:
-            launch = remote_setup(server, work, token, compiler, remote_clang)
+            launch = remote_setup(server, work, token, compiler, remote_clang, server_jobs)
             remotes.append(launch(0))
             count = min(server_jobs or max(1, remotes[0].cpus * 3 // 4), len(commands),
                         max(1, remotes[0].cpus * 3 // 4))
+            remote_pool = ThreadPoolExecutor(max_workers=count)
+            pools.append(remote_pool)
+            futures.append(remote_pool.submit(guarded_lane, remotes[0]))
             for index in range(1, count):
+                if stopped.is_set():
+                    break
                 remotes.append(launch(index))
+                futures.append(remote_pool.submit(guarded_lane, remotes[-1]))
         print(f'Clang placement: desktop={jobs} server={len(remotes)}; '
               'disjoint dynamic claims, both nodes under shared 75% CPU envelopes', flush=True)
-        pool = ThreadPoolExecutor(max_workers=jobs + len(remotes))
-        futures = [pool.submit(lane) for _ in range(jobs)]
-        futures += [pool.submit(lane, remote) for remote in remotes]
         for future in as_completed(futures):
             future.result()
     except BaseException:
@@ -293,7 +310,7 @@ def compile_jobs(commands, jobs, server, server_jobs, remote_clang, work):
                     future.result()
                 except Exception as error:
                     failures.append(str(error))
-        if pool:
+        for pool in pools:
             pool.shutdown(wait=True, cancel_futures=True)
         if not failures and not stopped.is_set():
             worker.emit(receipt.buffer, dict(kind='complete', **completed))

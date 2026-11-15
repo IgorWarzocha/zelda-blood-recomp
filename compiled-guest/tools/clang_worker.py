@@ -144,11 +144,30 @@ def main():
     from cpu_envelope import configure_parent
     with redirect_stdout(sys.stderr):
         configure_parent()
-    clang, cache_arg = sys.argv[1:]
+    clang, cache_arg, requested_workers = sys.argv[1:]
+    cpus = len(os.sched_getaffinity(0))
+    workers = min(int(requested_workers) or max(1, cpus * 3 // 4), max(1, cpus * 3 // 4))
+    if workers < 1:
+        raise ValueError('invalid remote Clang worker budget')
+    group = Path('/proc/self/cgroup').read_text().strip().split(':', 2)[2]
+    unit = Path(group).name
+    if not re.fullmatch(r'zelda_clang_[0-9a-f]{32}_[0-9]+\.scope', unit):
+        raise ValueError('Clang worker is not inside its owned scope')
+    total = next(int(line.split()[1]) * 1024 for line in Path('/proc/meminfo').read_text().splitlines()
+                 if line.startswith('MemTotal:'))
+    page = os.sysconf('SC_PAGE_SIZE')
+    memory = (total * 3 // 4 // workers) // page * page
+    subprocess.run(['systemctl', '--user', 'set-property', '--runtime', unit,
+                    f'MemoryMax={memory}', f'MemoryHigh={memory * 9 // 10}',
+                    'MemorySwapMax=0'], check=True, stdout=sys.stderr)
+    scope = Path('/sys/fs/cgroup') / group.lstrip('/')
+    actual = (scope / 'memory.max').read_text().strip()
+    if actual == 'max' or int(actual) > memory or (scope / 'memory.swap.max').read_text().strip() != '0':
+        raise RuntimeError('owned remote Clang memory budget was not applied')
     cache = Path(cache_arg).expanduser().resolve()
     executable, compiler = identity(clang)
     emit(sys.stdout.buffer, dict(kind='hello', version=1, compiler=compiler,
-                                cpus=len(os.sched_getaffinity(0)),
+                                cpus=cpus, memory_max_bytes=int(actual),
                                 cgroup=Path('/proc/self/cgroup').read_text(),
                                 helper=file_hash(__file__),
                                 envelope=file_hash(Path(__file__).with_name('cpu_envelope.py'))))
