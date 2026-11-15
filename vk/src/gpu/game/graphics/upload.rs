@@ -187,7 +187,7 @@ impl GameRenderer {
                 .ok_or(Error::Memory)?;
         }
         let result = (|| {
-            let command = self.begin_graphics()?;
+            let command = self.transfer_recording_command()?;
             self.order_accesses(
                 command,
                 vec![self.texture_access(id, vk::PipelineStageFlags2::COPY, true)],

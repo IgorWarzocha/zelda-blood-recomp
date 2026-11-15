@@ -17,7 +17,7 @@ impl GameRenderer {
         if bytes.is_empty() {
             return Err(Error::Memory);
         }
-        self.recording_command()?;
+        self.transfer_recording_command()?;
         let size = bytes.len() as u64;
         let available = self
             .submissions
@@ -32,7 +32,7 @@ impl GameRenderer {
             offset
         } else {
             self.submit_upload_prefix()?;
-            self.recording_command()?;
+            self.transfer_recording_command()?;
             // Earlier submissions can finish while this body is still being
             // recorded. Retire their pages before growing the mapped arena.
             self.poll_completed()?;

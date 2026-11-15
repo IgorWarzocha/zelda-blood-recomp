@@ -235,7 +235,7 @@ impl GameRenderer {
                 return Err(Error::Memory);
             }
         }
-        let command = self.recording_command()?;
+        let command = self.transfer_recording_command()?;
         super::graphics::command::memory_barrier(&self.logical.device, command);
         self.record_operation()?;
         self.note_buffer_ranges(requests.iter().map(|r| (r.buffer, r.offset, r.size)))?;
@@ -320,7 +320,7 @@ impl GameRenderer {
         }
         let marker_offset = marker_offset + staging.offset;
         let result = (|| {
-            let command = self.recording_command()?;
+            let command = self.transfer_recording_command()?;
             let accesses = requests
                 .iter()
                 .map(|request| {

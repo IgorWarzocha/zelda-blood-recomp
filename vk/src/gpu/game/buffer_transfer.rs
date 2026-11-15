@@ -95,7 +95,7 @@ impl GameRenderer {
             REPORTED.call_once(|| eprintln!("vk: packed scatter uses ordered per-piece dependencies for overlapping or potentially aliased imported destinations"));
         }
         let storage = self.buffers[&packed].buffer;
-        let command = self.begin_graphics()?;
+        let command = self.transfer_recording_command()?;
         self.note_buffer_ranges(reads)?;
         // Admit and retain every destination before recording, without
         // declaring its old bytes as input. Copy coverage is reported below.
@@ -197,7 +197,7 @@ impl GameRenderer {
             None
         };
         let result = (|| {
-            let command = self.begin_graphics()?;
+            let command = self.transfer_recording_command()?;
             // Declare both ranges before recording: all initial CPU inputs
             // join the universal pre-body upload, not an in-body host write.
             self.note_buffer_ranges([(src, src_offset, size), (dst, dst_offset, size)])?;
@@ -331,7 +331,7 @@ impl GameRenderer {
         if size == 0 {
             return Ok(());
         }
-        let command = self.begin_graphics()?;
+        let command = self.transfer_recording_command()?;
         self.note_buffer_ranges([(id, offset, size)])?;
         self.order_accesses(
             command,

@@ -256,7 +256,7 @@ impl GameRenderer {
         }
         let staging = self.pooled_buffer(Kind::Readback, total)?;
         let result = (|| {
-            let buffer = self.begin_graphics()?;
+            let buffer = self.transfer_recording_command()?;
             let accesses = requests
                 .iter()
                 .map(|request| {

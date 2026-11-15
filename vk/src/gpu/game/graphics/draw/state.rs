@@ -81,9 +81,9 @@ impl DrawState {
         {
             return;
         }
-        // This key belongs to one command buffer and is cleared at every
-        // pipeline/non-draw boundary. Non-heap descriptor commands invalidate
-        // both heap binds and push data, so they may never preserve this key.
+        // This key belongs to one command buffer. Pipeline and shader/binding
+        // commands invalidate it; pure transfers preserve it. Non-heap
+        // descriptor commands must invalidate both heap binds and push data.
         unsafe { heap.bind(&native.heap, command) };
         self.heap = Some(heap.clone());
     }

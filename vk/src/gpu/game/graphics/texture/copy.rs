@@ -78,7 +78,7 @@ impl GameRenderer {
         ];
         let destination_id = destination;
         let (source, destination) = (src.handle, dst.handle);
-        let command = self.begin_graphics()?;
+        let command = self.transfer_recording_command()?;
         self.order_accesses(command, accesses);
         unsafe {
             self.logical.device.cmd_copy_image(

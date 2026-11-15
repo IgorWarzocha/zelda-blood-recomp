@@ -165,6 +165,14 @@ impl GameRenderer {
         self.draw_recording_command()
     }
 
+    /// Copies, fills and barriers end rendering but do not change Vulkan's
+    /// graphics bindings, push data or dynamic state. Shader/binding commands
+    /// still use recording_command so their state changes invalidate the cache.
+    pub(super) fn transfer_recording_command(&mut self) -> Result<vk::CommandBuffer, Error> {
+        self.end_rendering_scope();
+        self.draw_recording_command()
+    }
+
     /// Draws may continue a compatible rendering instance; other commands end it.
     pub(super) fn draw_recording_command(&mut self) -> Result<vk::CommandBuffer, Error> {
         if self.is_faulted() {
