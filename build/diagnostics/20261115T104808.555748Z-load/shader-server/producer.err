@@ -1,0 +1,1036 @@
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+prepare-shaders: discovery_ms=0 execution_target=CpuPreparationTarget { dynamic_texture_offsets: true, cooperative_matrix: true, preserved_float16: true, denorm_flush_32: true, compute_subgroup_size: 32 } compiler=c2afff9b1b76bd1d1daab7d60b825f95590453b71f0409bb4d3bddf25e543b63; CPU-only producer
+nvn: known native compute recipes=97 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: server CPU claimed chunk=0 jobs=0..97 chunk_size=5000 global_jobs=97
+nvn: original Ampere source compilation workers=10 sources=0 typed_recipes=97 global_jobs=97 assigned=97 compiler=independent driver=streamed
+nvn: known native compute begin worker=5 recipe=0 source=[61, 4e, a3, bf, e8, 87, 31, ea, c9, 58, 20, 0b, 98, 63, 5a, 36, 14, f3, dc, 80, d8, d2, f8, 37, 72, e5, e7, 1f, 0e, b3, 60, 4f]
+nvn: known native compute begin worker=8 recipe=1 source=[d2, 19, a2, af, d4, 8b, 6d, 18, 73, cf, fc, 5a, 30, fa, 9b, f6, a9, 1c, 7e, f1, 36, 4a, 1f, 9a, d7, 8d, 78, 0c, 57, e1, 56, 6a]
+nvn: known native compute begin worker=9 recipe=2 source=[fa, 25, b6, da, e3, c9, 30, 70, c0, c3, 83, df, fc, dd, e8, b0, a6, 1f, 1b, 18, 26, b0, c3, da, 94, b7, 81, e2, 67, 2c, cf, 19]
+nvn: known native compute begin worker=1 recipe=3 source=[42, ea, 05, a4, 44, ac, 52, 01, 83, 70, 96, 19, 10, 2b, 0e, 79, 71, 04, 53, 0b, 04, b9, f4, 60, 71, f5, 14, 0d, 75, a1, b3, 29]
+nvn: known native compute begin worker=3 recipe=4 source=[2b, e2, c8, 75, 42, c3, 48, c0, 6d, 25, 2d, 2f, 3d, e3, 45, 63, 09, ba, 9d, d6, 7d, 67, 3d, 80, c8, 80, 67, 43, 2a, ab, b7, 9d]
+nvn: native CPU isolated begin kind=recipe token=native-direct/079ab1ddb0d1f5d6.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute begin worker=2 recipe=5 source=[f7, f0, fe, 0c, 6b, db, b0, f6, 8a, 79, e1, 4e, ec, 16, 1c, 4e, c8, 00, 15, d4, 1f, 2d, 90, e3, 3b, e9, 9b, a6, 7b, e5, d7, 22]
+nvn: known native compute begin worker=4 recipe=6 source=[f6, ef, 4e, 90, d7, 0b, 19, a1, 7f, fe, 15, 0f, 81, b3, 13, bd, 22, 9a, 15, d8, f2, f7, 10, 28, 0c, 3d, 28, b3, fc, ca, bf, c5]
+nvn: native CPU isolated begin kind=recipe token=native-direct/07040ec79547a9bf.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute begin worker=0 recipe=7 source=[97, f1, ed, a9, c0, ac, 9f, 64, 74, e6, cd, b8, 68, 98, c8, e3, 28, 5c, 3a, 16, f8, 2c, d8, 13, b1, 91, f0, 1f, e1, 84, 7c, a3]
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute begin worker=7 recipe=8 source=[1d, e7, 16, 86, 54, 5d, 33, 2f, 35, f3, 15, ca, 1e, 11, 8b, 90, 67, 08, 9e, a1, 39, 40, 7e, 04, 51, e8, 51, 3b, da, 55, 6e, f6]
+nvn: known native compute begin worker=6 recipe=9 source=[2b, e4, af, 8e, 9b, 26, eb, d7, 0e, 88, a2, 6e, 78, a6, c8, b5, 06, 08, b8, 02, 96, 5b, 13, 7d, dc, 37, 63, 2a, 19, cf, c3, 65]
+nvn: native CPU isolated begin kind=recipe token=native-direct/0a9b6165e8cbc56e.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: native CPU isolated begin kind=recipe token=native-direct/216fec62d43db17f.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: native CPU isolated begin kind=recipe token=native-direct/158ba25c244e0731.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: native CPU isolated begin kind=recipe token=native-direct/24a66ccaf186933c.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: native CPU isolated begin kind=recipe token=native-direct/24f4e2b50caf19a4.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: native CPU isolated begin kind=recipe token=native-direct/1565a23c86fd73de.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=17850957824 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: native CPU isolated begin kind=recipe token=native-direct/124d13303b6d06ec.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=20803747840 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: native CPU isolated begin kind=recipe token=native-direct/218c8a2f3a1abeb0.compute attempt=0 requested=1306525696 initial_budget=1306525696 retry_budget=51405389824 credits=1306525696 address_limit=1143209984 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6356972504875008 source=2be4af8e9b26ebd70e88a26e78a6c8b50608b802965b137ddc37632a19cfc365 key=2bafa97fddea05627aa0209daa4f3ab1365e81616e1b6524fff7b071d0f09775 stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6356925260234752 source=d219a2afd48b6d1873cffc5a30fa9bf6a91c7ef1364a1f9ad78d780c57e1566a key=d0d4a695dc79750a528c8eae276a36bd4b4308847c6700b3229643784a344126 stage=Compute
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6356989684744192 source=42ea05a444ac520183709619102b0e797104530b04b9f46071f5140d75a1b329 key=8d0140cbddf763ebed94cf8941cd988aaccb100ce15273f7017b77a28ee3a9fb stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6356981094809600 source=2be2c87542c348c06d252d2f3de3456309ba9dd67d673d80c88067432aabb79d key=0d60270e3d8346325ce3d681cec3381f7d8685714beb961bf0e728a65775935a stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6356929555202048 source=614ea3bfe88731eac958200b98635a3614f3dc80d8d2f83772e5e71f0eb3604f key=830152232937e2f0fe78840d5d5ba6a8f1eb401b0f67dbd25e725a0f69e1ff9c stage=Compute
+native.artifact_compile begin job=6356938145136640 source=fa25b6dae3c93070c0c383dffcdde8b0a61f1b1826b0c3da94b781e2672ccf19 key=d362389a7242ea19aa7f110ac46b4f8459b91def68d8eca921a245b18d46c8e3 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6356946735071232 source=f6ef4e90d70b19a17ffe150f81b313bd229a15d8f2f710280c3d28b3fccabfc5 key=2ee770db296b421b2e07ecbb05eb92d3a27fa20070f252231c5f917839769d97 stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6356955325005824 source=f7f0fe0c6bdbb0f68a79e14eec161c4ec80015d41f2d90e33be99ba67be5d722 key=1e7e5ab4854596751163e5ac15b49103519836d477d5ba5a5ad86bba0d7e0072 stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native.artifact_compile begin job=6356963914940416 source=1de71686545d332f35f315ca1e118b9067089ea139407e0451e8513bda556ef6 key=28e97ac7fb007215772b8f318beb98037bc7a9d2b5069c8babeaff065dc38df7 stage=Compute
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6356998274678784 source=97f1eda9c0ac9f6474e6cdb86898c8e3285c3a16f82cd813b191f01fe1847ca3 key=f3dda556a6194c3815a381f636534b622118101db17a0889cbf18de11f013929 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=27508 output_bytes=12388 accumulated_cpu_wall_ms=12 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6356955325005824 success=true elapsed_ms=12
+native optimizer: optimized=1 input_bytes=29892 output_bytes=15032 accumulated_cpu_wall_ms=14 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6356929555202048 success=true elapsed_ms=15
+native optimizer: optimized=1 input_bytes=37364 output_bytes=21788 accumulated_cpu_wall_ms=18 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6356972504875008 success=true elapsed_ms=19
+nvn: native CPU isolated end kind=recipe token=native-direct/07040ec79547a9bf.compute attempt=0 status=exit status: 0 elapsed_ms=51 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=5 recipe=0 source=[61, 4e, a3, bf, e8, 87, 31, ea, c9, 58, 20, 0b, 98, 63, 5a, 36, 14, f3, dc, 80, d8, d2, f8, 37, 72, e5, e7, 1f, 0e, b3, 60, 4f] success=true elapsed_ms=52
+nvn: known native compute begin worker=5 recipe=10 source=[e5, 4d, 3a, e4, c4, a2, d6, 8d, e6, 5b, 28, 0f, 33, 06, 15, 0f, 27, e3, 03, fc, 6a, ab, 31, 76, c5, 9d, a2, aa, e3, 3e, 7e, be]
+nvn: native CPU isolated begin kind=recipe token=native-direct/36d97cef42d3cabb.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: native CPU isolated end kind=recipe token=native-direct/158ba25c244e0731.compute attempt=0 status=exit status: 0 elapsed_ms=50 credits=1073741824 address_limit=939524096
+native.compiler_budget worker_as=243769344 tool_as=695754752 total_as=939524096
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute end worker=2 recipe=5 source=[f7, f0, fe, 0c, 6b, db, b0, f6, 8a, 79, e1, 4e, ec, 16, 1c, 4e, c8, 00, 15, d4, 1f, 2d, 90, e3, 3b, e9, 9b, a6, 7b, e5, d7, 22] success=true elapsed_ms=53
+nvn: known native compute begin worker=2 recipe=11 source=[a2, e4, e7, 48, 0d, bd, 37, e5, 80, 74, 51, c1, 14, d0, 42, bc, 13, 03, 7d, 20, 2a, 72, b2, 50, bc, ed, c8, fe, 63, 52, 0e, 5c]
+nvn: native CPU isolated begin kind=recipe token=native-direct/370abb3258d99a19.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: native CPU isolated end kind=recipe token=native-direct/24f4e2b50caf19a4.compute attempt=0 status=exit status: 0 elapsed_ms=51 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=6 recipe=9 source=[2b, e4, af, 8e, 9b, 26, eb, d7, 0e, 88, a2, 6e, 78, a6, c8, b5, 06, 08, b8, 02, 96, 5b, 13, 7d, dc, 37, 63, 2a, 19, cf, c3, 65] success=true elapsed_ms=53
+nvn: known native compute begin worker=6 recipe=12 source=[60, 1d, f7, 48, 8c, ab, 96, 08, 4a, 19, 56, 4f, a4, 9a, bd, ad, c1, 8a, 95, f1, 02, a9, 11, 9a, 3e, 6b, ff, 29, 75, 2f, a4, 5f]
+nvn: native CPU isolated begin kind=recipe token=native-direct/392029a1b1692ec5.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native optimizer: optimized=1 input_bytes=52880 output_bytes=27828 accumulated_cpu_wall_ms=35 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6356925260234752 success=true elapsed_ms=36
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357118533763072 source=601df7488cab96084a19564fa49abdadc18a95f102a9119a3e6bff29752fa45f key=868313b6a185ca92fc6b3962417bdcbf333840c426da89acf1a3a8d4e7faa5ca stage=Compute
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native.compiler_budget worker_as=265146368 tool_as=674377728 total_as=939524096
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357088468992000 source=e54d3ae4c4a2d68de65b280f3306150f27e303fc6aab3176c59da2aae33e7ebe key=a796d50eff56d65fb8a82275aed7e853f18dea4c6a2d67b9d1f27d23058b6a7c stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357109943828480 source=a2e4e7480dbd37e5807451c114d042bc13037d202a72b250bcedc8fe63520e5c key=e3fd8df735e5a4c419933939df7a909c4aecf55606659f6d53720a0054abe7f3 stage=Compute
+nvn: native CPU isolated end kind=recipe token=native-direct/079ab1ddb0d1f5d6.compute attempt=0 status=exit status: 0 elapsed_ms=76 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=1 source=[d2, 19, a2, af, d4, 8b, 6d, 18, 73, cf, fc, 5a, 30, fa, 9b, f6, a9, 1c, 7e, f1, 36, 4a, 1f, 9a, d7, 8d, 78, 0c, 57, e1, 56, 6a] success=true elapsed_ms=77
+nvn: known native compute begin worker=8 recipe=13 source=[a5, 6f, 99, 97, ae, d5, 97, 1d, 20, 7b, 80, 58, 4d, e7, 4c, 73, 77, 7a, 9a, f1, dc, 7c, c7, 74, d4, 30, 76, 29, 73, 71, b6, c8]
+nvn: native CPU isolated begin kind=recipe token=native-direct/3ce672fa14cbfc27.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native optimizer: optimized=1 input_bytes=21264 output_bytes=8204 accumulated_cpu_wall_ms=8 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357118533763072 success=true elapsed_ms=9
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357152893501440 source=a56f9997aed5971d207b80584de74c73777a9af1dc7cc774d43076297371b6c8 key=75c62481be7564609c3f81976a8dfeef0ee575083b0c8a3658432f45a1b22f8e stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+nvn: native CPU isolated end kind=recipe token=native-direct/392029a1b1692ec5.compute attempt=0 status=exit status: 0 elapsed_ms=50 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=6 recipe=12 source=[60, 1d, f7, 48, 8c, ab, 96, 08, 4a, 19, 56, 4f, a4, 9a, bd, ad, c1, 8a, 95, f1, 02, a9, 11, 9a, 3e, 6b, ff, 29, 75, 2f, a4, 5f] success=true elapsed_ms=51
+nvn: known native compute begin worker=6 recipe=14 source=[52, 4b, 8f, c7, 20, db, 4a, 78, 5d, ee, c3, f6, d2, f8, b2, f8, 2c, 93, 4b, c1, 0b, c4, 3b, 5d, ac, fa, e5, 91, c6, 5e, ce, f9]
+nvn: native CPU isolated begin kind=recipe token=native-direct/3edcfd477948f9ee.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=18656264192 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native.compiler_budget worker_as=243785728 tool_as=695738368 total_as=939524096
+native optimizer: optimized=1 input_bytes=99508 output_bytes=65056 accumulated_cpu_wall_ms=102 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6356963914940416 success=true elapsed_ms=104
+nvn: native CPU isolated end kind=recipe token=native-direct/24a66ccaf186933c.compute attempt=0 status=exit status: 0 elapsed_ms=126 credits=1073741824 address_limit=939524096
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357187253239808 source=524b8fc720db4a785deec3f6d2f8b2f82c934bc10bc43b5dacfae591c65ecef9 key=5d1c7c07c2a7fca3bc866a7b3b91b4efec6c5a91119545afbb43737c21bf0345 stage=Compute
+nvn: known native compute end worker=7 recipe=8 source=[1d, e7, 16, 86, 54, 5d, 33, 2f, 35, f3, 15, ca, 1e, 11, 8b, 90, 67, 08, 9e, a1, 39, 40, 7e, 04, 51, e8, 51, 3b, da, 55, 6e, f6] success=true elapsed_ms=128
+nvn: known native compute begin worker=7 recipe=15 source=[6b, ba, ee, 00, 19, c2, 1f, 0c, 28, ed, 06, 9e, e1, 1b, c7, ae, d2, 89, 39, 80, a5, 86, 73, 74, 69, e4, a1, 1b, 6c, ce, d0, 6f]
+nvn: native CPU isolated begin kind=recipe token=native-direct/3fb2a5fdfa7a1dd6.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native optimizer: optimized=1 input_bytes=111760 output_bytes=69616 accumulated_cpu_wall_ms=112 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6356946735071232 success=true elapsed_ms=114
+nvn: native CPU isolated end kind=recipe token=native-direct/216fec62d43db17f.compute attempt=0 status=exit status: 0 elapsed_ms=151 credits=1073741824 address_limit=939524096
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357208728076288 source=6bbaee0019c21f0c28ed069ee11bc7aed2893980a586737469e4a11b6cced06f key=33bf4fa2c5453f21177fc5f67b1c6168c0ddfe980f12c9ee22edfe05b1babee8 stage=Compute
+nvn: known native compute end worker=4 recipe=6 source=[f6, ef, 4e, 90, d7, 0b, 19, a1, 7f, fe, 15, 0f, 81, b3, 13, bd, 22, 9a, 15, d8, f2, f7, 10, 28, 0c, 3d, 28, b3, fc, ca, bf, c5] success=true elapsed_ms=153
+nvn: known native compute begin worker=4 recipe=16 source=[e0, 5b, fe, 9b, db, 08, 94, 1a, ab, 7c, 34, 6f, 02, ad, c8, b2, c5, 6a, c3, 3d, 3b, 94, 2a, 35, 92, f2, 04, c5, d9, c0, 37, 0a]
+nvn: native CPU isolated begin kind=recipe token=native-direct/40cdc1abe5eaa96d.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native optimizer: optimized=1 input_bytes=69808 output_bytes=39872 accumulated_cpu_wall_ms=60 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357152893501440 success=true elapsed_ms=61
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357217318010880 source=e05bfe9bdb08941aab7c346f02adc8b2c56ac33d3b942a3592f204c5d9c0370a key=e6f7ed0bc126fbdbb0975648f07b7e133c2158177e7f233288d0e9eaa2183e68 stage=Compute
+nvn: native CPU isolated end kind=recipe token=native-direct/3ce672fa14cbfc27.compute attempt=0 status=exit status: 0 elapsed_ms=100 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=13 source=[a5, 6f, 99, 97, ae, d5, 97, 1d, 20, 7b, 80, 58, 4d, e7, 4c, 73, 77, 7a, 9a, f1, dc, 7c, c7, 74, d4, 30, 76, 29, 73, 71, b6, c8] success=true elapsed_ms=101
+nvn: known native compute begin worker=8 recipe=17 source=[88, a2, 53, 73, f1, d4, 37, 7f, 2b, e3, 75, 74, d4, 9c, d2, 4b, 52, d2, 55, ef, bd, 6f, 8d, 76, f8, 52, a8, d1, 75, 20, 86, 29]
+nvn: native CPU isolated begin kind=recipe token=native-direct/4379e427e9ba13b0.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+native.compiler_budget worker_as=243765248 tool_as=695758848 total_as=939524096
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native.compiler_budget worker_as=265969664 tool_as=673554432 total_as=939524096
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357238792847360 source=88a25373f1d4377f2be37574d49cd24b52d255efbd6f8d76f852a8d175208629 key=8ce6af55432de440633233e6150a0a135b298f8e5abb4c1a8fa61a7a9f9af63d stage=Compute
+native.compiler_budget worker_as=243765248 tool_as=695758848 total_as=939524096
+native optimizer: optimized=1 input_bytes=150336 output_bytes=91624 accumulated_cpu_wall_ms=153 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357109943828480 success=true elapsed_ms=156
+nvn: native CPU isolated end kind=recipe token=native-direct/370abb3258d99a19.compute attempt=0 status=exit status: 0 elapsed_ms=201 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=2 recipe=11 source=[a2, e4, e7, 48, 0d, bd, 37, e5, 80, 74, 51, c1, 14, d0, 42, bc, 13, 03, 7d, 20, 2a, 72, b2, 50, bc, ed, c8, fe, 63, 52, 0e, 5c] success=true elapsed_ms=203
+nvn: known native compute begin worker=2 recipe=18 source=[32, ef, 13, 34, 8c, 0e, 05, 1f, b5, 66, 7c, 97, d2, 8f, 1d, 3e, 39, ec, 91, ce, 89, c3, 6e, ed, 5b, 52, 5a, ae, 9d, 97, b4, aa]
+nvn: native CPU isolated begin kind=recipe token=native-direct/4620a81e41769c6f.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native optimizer: optimized=1 input_bytes=111760 output_bytes=69616 accumulated_cpu_wall_ms=124 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357208728076288 success=true elapsed_ms=126
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357286037487616 source=32ef13348c0e051fb5667c97d28f1d3e39ec91ce89c36eed5b525aae9d97b4aa key=43d99a340bc45135dd88265b1d85108b0e28f908b13a82ec162306b640ff4d1c stage=Compute
+nvn: native CPU isolated end kind=recipe token=native-direct/3fb2a5fdfa7a1dd6.compute attempt=0 status=exit status: 0 elapsed_ms=151 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=7 recipe=15 source=[6b, ba, ee, 00, 19, c2, 1f, 0c, 28, ed, 06, 9e, e1, 1b, c7, ae, d2, 89, 39, 80, a5, 86, 73, 74, 69, e4, a1, 1b, 6c, ce, d0, 6f] success=true elapsed_ms=152
+nvn: known native compute begin worker=7 recipe=19 source=[d0, 9b, d0, fe, ae, 64, bb, 1e, 7f, bc, 8e, 93, 77, 9e, 7f, 9f, b9, 7c, c6, 23, 22, 6a, cf, fb, 73, a0, 48, d4, dd, 83, 51, f4]
+nvn: native CPU isolated begin kind=recipe token=native-direct/464879f232061890.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357294627422208 source=d09bd0feae64bb1e7fbc8e93779e7f9fb97cc623226acffb73a048d4dd8351f4 key=eed143146664f3946b92d3af862cf187885dc1554f0acb275269d8578842ff8b stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=232156 output_bytes=170244 accumulated_cpu_wall_ms=300 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6356938145136640 success=true elapsed_ms=331
+native optimizer: optimized=1 input_bytes=83328 output_bytes=42028 accumulated_cpu_wall_ms=64 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357294627422208 success=true elapsed_ms=66
+nvn: native CPU isolated end kind=recipe token=native-direct/0a9b6165e8cbc56e.compute attempt=0 status=exit status: 0 elapsed_ms=377 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=9 recipe=2 source=[fa, 25, b6, da, e3, c9, 30, 70, c0, c3, 83, df, fc, dd, e8, b0, a6, 1f, 1b, 18, 26, b0, c3, da, 94, b7, 81, e2, 67, 2c, cf, 19] success=true elapsed_ms=380
+nvn: known native compute begin worker=9 recipe=20 source=[5f, a0, 2f, 97, 45, 16, 29, 10, c5, 81, 4f, 3b, 11, 65, 52, b0, f8, 81, a4, 0d, c8, 35, f6, 6d, b4, 85, 9c, ee, 50, ee, cf, 43]
+nvn: native CPU isolated begin kind=recipe token=native-direct/476403ffeaf10bc1.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=26843545600 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native.compiler_budget worker_as=244342784 tool_as=695181312 total_as=939524096
+nvn: native CPU isolated end kind=recipe token=native-direct/464879f232061890.compute attempt=0 status=exit status: 0 elapsed_ms=100 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=7 recipe=19 source=[d0, 9b, d0, fe, ae, 64, bb, 1e, 7f, bc, 8e, 93, 77, 9e, 7f, 9f, b9, 7c, c6, 23, 22, 6a, cf, fb, 73, a0, 48, d4, dd, 83, 51, f4] success=true elapsed_ms=101
+nvn: known native compute begin worker=7 recipe=21 source=[87, 3e, 54, 3e, 58, b1, 12, 0e, 42, 1f, 7c, b8, dd, 9b, d3, 75, 62, 1b, 5b, ac, e0, 58, f8, 0d, 09, 92, 22, e2, 37, a7, 18, 20]
+nvn: native CPU isolated begin kind=recipe token=native-direct/485b18e35e183aeb.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357316102258688 source=5fa02f9745162910c5814f3b116552b0f881a40dc835f66db4859cee50eecf43 key=c2eed2ef695a39b581becaea806e96db6974e05c7a0ad275bbd4d8d1e3ee264f stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357337577095168 source=873e543e58b1120e421f7cb8dd9bd375621b5bace058f80d099222e237a71820 key=c2b48a197b06c028ff2ec78d6ce33ac2e827db112e06db78204b12d22e43881f stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=33840 output_bytes=14648 accumulated_cpu_wall_ms=17 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357337577095168 success=true elapsed_ms=17
+nvn: native CPU isolated end kind=recipe token=native-direct/485b18e35e183aeb.compute attempt=0 status=exit status: 0 elapsed_ms=51 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=7 recipe=21 source=[87, 3e, 54, 3e, 58, b1, 12, 0e, 42, 1f, 7c, b8, dd, 9b, d3, 75, 62, 1b, 5b, ac, e0, 58, f8, 0d, 09, 92, 22, e2, 37, a7, 18, 20] success=true elapsed_ms=51
+nvn: known native compute begin worker=7 recipe=22 source=[16, a3, 8f, 14, f2, 65, 55, 55, a9, c0, 72, 84, 1c, 3f, 50, 56, 2f, 2c, 76, b2, cd, dd, 54, ac, f7, a5, 4d, 52, f4, ee, 37, 50]
+nvn: native CPU isolated begin kind=recipe token=native-direct/4b4588c97f45affc.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=12213813248 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native optimizer: optimized=1 input_bytes=220144 output_bytes=166744 accumulated_cpu_wall_ms=260 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357217318010880 success=true elapsed_ms=263
+nvn: native CPU isolated end kind=recipe token=native-direct/40cdc1abe5eaa96d.compute attempt=0 status=exit status: 0 elapsed_ms=301 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=4 recipe=16 source=[e0, 5b, fe, 9b, db, 08, 94, 1a, ab, 7c, 34, 6f, 02, ad, c8, b2, c5, 6a, c3, 3d, 3b, 94, 2a, 35, 92, f2, 04, c5, d9, c0, 37, 0a] success=true elapsed_ms=303
+nvn: known native compute begin worker=4 recipe=23 source=[ea, 82, b8, 99, 9c, c1, 25, 40, 1c, b0, ee, cb, 09, 6f, e8, ef, d6, e8, c6, e9, 44, 4c, 65, 12, 49, 7e, c0, 0b, 16, 8c, fe, e5]
+nvn: native CPU isolated begin kind=recipe token=native-direct/4ee79287cca40857.compute attempt=0 requested=1319108608 initial_budget=1319108608 retry_budget=52210696192 credits=1319108608 address_limit=1154220032 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357359051931648 source=16a38f14f2655555a9c072841c3f50562f2c76b2cddd54acf7a54d52f4ee3750 key=ae737b3f793969b1281a51ea5e4beaedf526af0ba49a05e00f821a968de8d22b stage=Compute
+native.compiler_budget worker_as=244133888 tool_as=695390208 total_as=939524096
+native.compiler_budget worker_as=248131584 tool_as=691392512 total_as=939524096
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357367641866240 source=ea82b8999cc125401cb0eecb096fe8efd6e8c6e9444c6512497ec00b168cfee5 key=41780882bed86646eddf90a8a871166fc5f58bce31c5d0b371c137c7ec77c26a stage=Compute
+native.compiler_budget worker_as=249057280 tool_as=690466816 total_as=939524096
+native optimizer: optimized=1 input_bytes=262448 output_bytes=179124 accumulated_cpu_wall_ms=443 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357238792847360 success=true elapsed_ms=446
+nvn: native CPU isolated end kind=recipe token=native-direct/4379e427e9ba13b0.compute attempt=0 status=exit status: 0 elapsed_ms=478 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=17 source=[88, a2, 53, 73, f1, d4, 37, 7f, 2b, e3, 75, 74, d4, 9c, d2, 4b, 52, d2, 55, ef, bd, 6f, 8d, 76, f8, 52, a8, d1, 75, 20, 86, 29] success=true elapsed_ms=480
+nvn: known native compute begin worker=8 recipe=24 source=[09, 2a, ef, 53, f7, fe, ee, 95, 55, f1, 53, 1c, f4, 97, 37, 1f, fd, ef, 75, 54, 2b, 2d, 77, c2, 99, b9, ae, 95, 5d, 3c, d6, ea]
+nvn: native CPU isolated begin kind=recipe token=native-direct/515539ed54dccf30.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=20266876928 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357414886506496 source=092aef53f7feee9555f1531cf497371ffdef75542b2d77c299b9ae955d3cd6ea key=54b8ab1ffbb439a7561de625d39f6c966786f992e96c0388335c3e252064a714 stage=Compute
+native optimizer: optimized=1 input_bytes=205260 output_bytes=145524 accumulated_cpu_wall_ms=324 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357286037487616 success=true elapsed_ms=428
+nvn: native CPU isolated end kind=recipe token=native-direct/4620a81e41769c6f.compute attempt=0 status=exit status: 0 elapsed_ms=453 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=2 recipe=18 source=[32, ef, 13, 34, 8c, 0e, 05, 1f, b5, 66, 7c, 97, d2, 8f, 1d, 3e, 39, ec, 91, ce, 89, c3, 6e, ed, 5b, 52, 5a, ae, 9d, 97, b4, aa] success=true elapsed_ms=455
+nvn: known native compute begin worker=2 recipe=25 source=[0c, 6e, b0, 92, 56, dd, 6d, 1e, e4, 6e, df, 1d, 36, 83, 34, 50, 83, 43, 30, b8, 72, e4, 26, 80, e1, 22, c4, b8, f3, 5e, f6, 06]
+nvn: native CPU isolated begin kind=recipe token=native-direct/537de9ab8c75a5ae.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=9395240960 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native optimizer: optimized=1 input_bytes=380376 output_bytes=289648 accumulated_cpu_wall_ms=619 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357088468992000 success=true elapsed_ms=657
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357423476441088 source=0c6eb09256dd6d1ee46edf1d36833450834330b872e42680e122c4b8f35ef606 key=089e75b842965e27f86e285c9cad4e005b02a1b1ef826237f7e6f6c2d47d89a5 stage=Compute
+native.compiler_budget worker_as=243765248 tool_as=695758848 total_as=939524096
+nvn: native CPU isolated end kind=recipe token=native-direct/36d97cef42d3cabb.compute attempt=0 status=exit status: 0 elapsed_ms=702 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=5 recipe=10 source=[e5, 4d, 3a, e4, c4, a2, d6, 8d, e6, 5b, 28, 0f, 33, 06, 15, 0f, 27, e3, 03, fc, 6a, ab, 31, 76, c5, 9d, a2, aa, e3, 3e, 7e, be] success=true elapsed_ms=705
+nvn: known native compute begin worker=5 recipe=26 source=[0e, a4, 43, 02, b7, e9, bf, 74, ed, 71, 44, 28, 62, 35, cc, 9b, e7, 49, dc, da, 01, de, e9, ad, 7f, e3, af, ef, 4c, fb, 86, f4]
+nvn: native CPU isolated begin kind=recipe token=native-direct/564dba070a8a345d.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=12482248704 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357444951277568 source=0ea44302b7e9bf74ed7144286235cc9be749dcda01dee9ad7fe3afef4cfb86f4 key=fdccab08cc45de03e0efe2f8e6bf595440ac2bd9cfcdfa7104b0294942a8a536 stage=Compute
+native.compiler_budget worker_as=243781632 tool_as=695742464 total_as=939524096
+native.compiler_budget worker_as=292732928 tool_as=850477056 total_as=1143209984
+native.compiler_budget worker_as=246009856 tool_as=693514240 total_as=939524096
+native optimizer: optimized=1 input_bytes=354036 output_bytes=176352 accumulated_cpu_wall_ms=558 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357444951277568 success=true elapsed_ms=562
+nvn: native CPU isolated end kind=recipe token=native-direct/564dba070a8a345d.compute attempt=0 status=exit status: 0 elapsed_ms=602 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=5 recipe=26 source=[0e, a4, 43, 02, b7, e9, bf, 74, ed, 71, 44, 28, 62, 35, cc, 9b, e7, 49, dc, da, 01, de, e9, ad, 7f, e3, af, ef, 4c, fb, 86, f4] success=true elapsed_ms=605
+nvn: known native compute begin worker=5 recipe=27 source=[38, 59, 01, f0, 1c, 56, ce, fa, db, 73, 08, ce, 70, e2, 28, 1c, 80, 00, 95, a2, 26, 9c, a2, 01, 58, 5d, 0b, ca, 0e, f5, 58, ec]
+nvn: native CPU isolated begin kind=recipe token=native-direct/57e75df01cd7c2a8.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357492195917824 source=385901f01c56cefadb7308ce70e2281c800095a2269ca201585d0bca0ef558ec key=9355e2fd231bd9cac298e240a2966d95200c805cf86c5d03c7e7c79a6a7ab2a1 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=70240 output_bytes=35012 accumulated_cpu_wall_ms=57 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357492195917824 success=true elapsed_ms=59
+nvn: native CPU isolated end kind=recipe token=native-direct/57e75df01cd7c2a8.compute attempt=0 status=exit status: 0 elapsed_ms=101 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=5 recipe=27 source=[38, 59, 01, f0, 1c, 56, ce, fa, db, 73, 08, ce, 70, e2, 28, 1c, 80, 00, 95, a2, 26, 9c, a2, 01, 58, 5d, 0b, ca, 0e, f5, 58, ec] success=true elapsed_ms=102
+nvn: known native compute begin worker=5 recipe=28 source=[a9, 82, c9, d9, 4c, 11, 2b, 85, 2c, 16, 6a, aa, e8, 70, 6e, 6b, 59, b3, 76, 66, 55, b5, 60, 65, d0, de, 85, 92, dd, 7b, 52, a1]
+nvn: native CPU isolated begin kind=recipe token=native-direct/59918d90b2ed7ddb.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=22011707392 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357513670754304 source=a982c9d94c112b852c166aaae8706e6b59b3766655b56065d0de8592dd7b52a1 key=ffdd918c1e682d9e336e0586906b03574393d9275d0c75b7128b59b84b49eb5a stage=Compute
+native optimizer: optimized=1 input_bytes=594464 output_bytes=403116 accumulated_cpu_wall_ms=1085 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357359051931648 success=true elapsed_ms=1095
+nvn: native CPU isolated end kind=recipe token=native-direct/4b4588c97f45affc.compute attempt=0 status=exit status: 0 elapsed_ms=1128 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=7 recipe=22 source=[16, a3, 8f, 14, f2, 65, 55, 55, a9, c0, 72, 84, 1c, 3f, 50, 56, 2f, 2c, 76, b2, cd, dd, 54, ac, f7, a5, 4d, 52, f4, ee, 37, 50] success=true elapsed_ms=1134
+nvn: known native compute begin worker=7 recipe=29 source=[13, 4e, 3f, a1, ef, 68, 50, 36, 4f, 8e, 77, 13, 6c, 1b, e8, 35, 04, 70, 2f, ee, ca, af, 6e, 4c, 4d, 82, 5f, 43, a6, 1c, fb, 18]
+nvn: native CPU isolated begin kind=recipe token=native-direct/5c5915413319bbe4.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=9126805504 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357522260688896 source=134e3fa1ef6850364f8e77136c1be83504702feecaaf6e4c4d825f43a61cfb18 key=673f2137a191a2ac0663b03ee01e9029134afab4ab457fab746e43ed959928ef stage=Compute
+native.compiler_budget worker_as=243765248 tool_as=695758848 total_as=939524096
+native.compiler_budget worker_as=247218176 tool_as=692305920 total_as=939524096
+native.compiler_budget worker_as=292573184 tool_as=861646848 total_as=1154220032
+native optimizer: optimized=1 input_bytes=634084 output_bytes=622188 accumulated_cpu_wall_ms=1763 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6356981094809600 success=true elapsed_ms=1816
+nvn: native CPU isolated end kind=recipe token=native-direct/1565a23c86fd73de.compute attempt=0 status=exit status: 0 elapsed_ms=1856 credits=1073741824 address_limit=939524096
+native optimizer: optimized=1 input_bytes=523424 output_bytes=336028 accumulated_cpu_wall_ms=1306 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6356989684744192 success=true elapsed_ms=1840
+nvn: known native compute end worker=3 recipe=4 source=[2b, e2, c8, 75, 42, c3, 48, c0, 6d, 25, 2d, 2f, 3d, e3, 45, 63, 09, ba, 9d, d6, 7d, 67, 3d, 80, c8, 80, 67, 43, 2a, ab, b7, 9d] success=true elapsed_ms=1866
+nvn: known native compute begin worker=3 recipe=30 source=[84, 89, 10, 05, 96, 07, 0c, cf, 71, 70, 02, 84, f6, 1b, 88, e9, 59, 14, d0, 65, f5, 55, 41, 3f, 39, 06, a9, d5, c4, 4e, ea, 16]
+nvn: native CPU isolated begin kind=recipe token=native-direct/5d398c8bb1c31e3f.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=17045651456 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: native CPU isolated end kind=recipe token=native-direct/124d13303b6d06ec.compute attempt=0 status=exit status: 0 elapsed_ms=1881 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=1 recipe=3 source=[42, ea, 05, a4, 44, ac, 52, 01, 83, 70, 96, 19, 10, 2b, 0e, 79, 71, 04, 53, 0b, 04, b9, f4, 60, 71, f5, 14, 0d, 75, a1, b3, 29] success=true elapsed_ms=1889
+nvn: known native compute begin worker=1 recipe=31 source=[e0, e1, 52, 7d, b2, 04, 9b, 3a, 8d, b7, e4, 4f, b0, 51, 91, d9, 05, d1, 68, f8, bc, 9e, 6f, db, da, 1d, 82, ab, 32, 30, db, 61]
+nvn: native CPU isolated begin kind=recipe token=native-direct/5ebf010253ac51d0.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=81 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+ source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native.artifact_compile begin job=6357586685198336 source=8489100596070ccf71700284f61b88e95914d065f555413f3906a9d5c44eea16 key=f94d689302efbfe297786f85ec4041b0117bd92af984f5310fa1618d8aa60461 stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357595275132928 source=e0e1527db2049b3a8db7e44fb05191d905d168f8bc9e6fdbda1d82ab3230db61 key=9b2d0a04cc6075440051ef6d869950313dd448365ab899227b0244db1431982a stage=Compute
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native optimizer: optimized=1 input_bytes=553816 output_bytes=269608 accumulated_cpu_wall_ms=762 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357414886506496 success=true elapsed_ms=1317
+nvn: native CPU isolated end kind=recipe token=native-direct/515539ed54dccf30.compute attempt=0 status=exit status: 0 elapsed_ms=1355 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=24 source=[09, 2a, ef, 53, f7, fe, ee, 95, 55, f1, 53, 1c, f4, 97, 37, 1f, fd, ef, 75, 54, 2b, 2d, 77, c2, 99, b9, ae, 95, 5d, 3c, d6, ea] success=true elapsed_ms=1361
+nvn: known native compute begin worker=8 recipe=32 source=[a9, 82, c9, d9, 4c, 11, 2b, 85, 2c, 16, 6a, aa, e8, 70, 6e, 6b, 59, b3, 76, 66, 55, b5, 60, 65, d0, de, 85, 92, dd, 7b, 52, a1]
+nvn: native CPU isolated begin kind=recipe token=native-direct/614330160ff21bd2.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=22011707392 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357616749969408 source=a982c9d94c112b852c166aaae8706e6b59b3766655b56065d0de8592dd7b52a1 key=7b52b415989a6a3051a7c0896e2df2b84f87249b058c9f8055ed12db2abe0abc stage=Compute
+native optimizer: optimized=1 input_bytes=685368 output_bytes=662940 accumulated_cpu_wall_ms=2042 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357187253239808 success=true elapsed_ms=2102
+nvn: native CPU isolated end kind=recipe token=native-direct/3edcfd477948f9ee.compute attempt=0 status=exit status: 0 elapsed_ms=2132 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=6 recipe=14 source=[52, 4b, 8f, c7, 20, db, 4a, 78, 5d, ee, c3, f6, d2, f8, b2, f8, 2c, 93, 4b, c1, 0b, c4, 3b, 5d, ac, fa, e5, 91, c6, 5e, ce, f9] success=true elapsed_ms=2139
+nvn: known native compute begin worker=6 recipe=33 source=[a9, 86, cd, 4a, 1b, d9, dd, ea, 70, 4e, 83, 5c, bd, 01, 01, 84, 73, 53, 94, 7b, 61, cf, af, d0, 2c, 5d, 61, 9d, 39, 6c, 15, 82]
+nvn: native CPU isolated begin kind=recipe token=native-direct/673560668e9ab975.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=14495514624 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native.compiler_budget worker_as=247214080 tool_as=692310016 total_as=939524096
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357625339904000 source=a986cd4a1bd9ddea704e835cbd0101847353947b61cfafd02c5d619d396c1582 key=d193ec662d00a6d84f07a1e12027c4d416ad3a9453494df3e06a4cefbc786601 stage=Compute
+native.compiler_budget worker_as=244051968 tool_as=695472128 total_as=939524096
+native.compiler_budget worker_as=247701504 tool_as=691822592 total_as=939524096
+native optimizer: optimized=1 input_bytes=516628 output_bytes=375612 accumulated_cpu_wall_ms=1700 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357423476441088 success=true elapsed_ms=1706
+nvn: native CPU isolated end kind=recipe token=native-direct/537de9ab8c75a5ae.compute attempt=0 status=exit status: 0 elapsed_ms=1733 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=2 recipe=25 source=[0c, 6e, b0, 92, 56, dd, 6d, 1e, e4, 6e, df, 1d, 36, 83, 34, 50, 83, 43, 30, b8, 72, e4, 26, 80, e1, 22, c4, b8, f3, 5e, f6, 06] success=true elapsed_ms=1739
+nvn: known native compute begin worker=2 recipe=34 source=[09, e7, 55, ca, b9, fb, 17, a4, c3, c7, d5, 47, 26, e4, 59, 62, 3e, 02, 7a, fb, 21, a1, 45, cb, 00, 23, a6, 40, 9f, 92, e6, 94]
+nvn: native CPU isolated begin kind=recipe token=native-direct/6ca79ca5de92c24a.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=19864223744 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+native optimizer: optimized=1 input_bytes=304932 output_bytes=221828 accumulated_cpu_wall_ms=537 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357595275132928 success=true elapsed_ms=542
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: native CPU isolated end kind=recipe token=native-direct/5ebf010253ac51d0.compute attempt=0 status=exit status: 0 elapsed_ms=581 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=1 recipe=31 source=[e0, e1, 52, 7d, b2, 04, 9b, 3a, 8d, b7, e4, 4f, b0, 51, 91, d9, 05, d1, 68, f8, bc, 9e, 6f, db, da, 1d, 82, ab, 32, 30, db, 61] success=true elapsed_ms=584
+nvn: known native compute begin worker=1 recipe=35 source=[73, d7, 81, 61, 8f, d5, cc, dd, ec, d3, 42, 62, cd, 27, 7b, 98, 5e, 13, 37, f7, f7, 10, 50, 28, 61, c2, f2, be, 21, 8d, d3, 69]
+nvn: native CPU isolated begin kind=recipe token=native-direct/6df9409722126a04.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=13421772800 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357672584544256 source=09e755cab9fb17a4c3c7d54726e459623e027afb21a145cb0023a6409f92e694 key=eb1d66a0c68a7a2d00dfe60f6ff24a02f08f86b31216350ffb560fbf2d7cc648 stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357681174478848 source=73d781618fd5ccddecd34262cd277b985e1337f7f710502861c2f2be218dd369 key=aca419ff597f2a77dd64757be7c5b372dbbfc7503a1de681363577327809921b stage=Compute
+native.compiler_budget worker_as=244498432 tool_as=695025664 total_as=939524096
+native.compiler_budget worker_as=269197312 tool_as=670326784 total_as=939524096
+native optimizer: optimized=1 input_bytes=641968 output_bytes=354696 accumulated_cpu_wall_ms=864 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357513670754304 success=true elapsed_ms=1090
+nvn: native CPU isolated end kind=recipe token=native-direct/59918d90b2ed7ddb.compute attempt=0 status=exit status: 0 elapsed_ms=1135 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=5 recipe=28 source=[a9, 82, c9, d9, 4c, 11, 2b, 85, 2c, 16, 6a, aa, e8, 70, 6e, 6b, 59, b3, 76, 66, 55, b5, 60, 65, d0, de, 85, 92, dd, 7b, 52, a1] success=true elapsed_ms=1141
+nvn: known native compute begin worker=5 recipe=36 source=[39, 57, 0f, aa, 82, 19, 35, b6, 5c, a3, 29, 51, d8, 5c, 9d, d6, 21, 5b, 19, 3e, c1, 9a, eb, 72, 36, a6, 67, 5c, 17, 9c, 1b, b6]
+nvn: native CPU isolated begin kind=recipe token=native-direct/6ed7bb9b5dfec762.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357715534217216 source=39570faa821935b65ca32951d85c9dd6215b193ec19aeb7236a6675c179c1bb6 key=5ee6b864c26869ae6a39d5f9cf2b02e6c91e4e5b433fcbb7b9bad81bff6c5251 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=105008 output_bytes=76856 accumulated_cpu_wall_ms=129 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357715534217216 success=true elapsed_ms=131
+nvn: native CPU isolated end kind=recipe token=native-direct/6ed7bb9b5dfec762.compute attempt=0 status=exit status: 0 elapsed_ms=177 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=5 recipe=36 source=[39, 57, 0f, aa, 82, 19, 35, b6, 5c, a3, 29, 51, d8, 5c, 9d, d6, 21, 5b, 19, 3e, c1, 9a, eb, 72, 36, a6, 67, 5c, 17, 9c, 1b, b6] success=true elapsed_ms=179
+nvn: known native compute begin worker=5 recipe=37 source=[dd, 49, 7c, c6, 0e, 49, e0, c2, 60, 20, 65, cc, 00, 3a, 85, bb, 33, a3, 33, 58, 22, 5f, 6b, c3, 95, 16, cb, 10, 6c, 77, 25, 12]
+nvn: native CPU isolated begin kind=recipe token=native-direct/72b11b559c9962a7.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=21072183296 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357737009053696 source=dd497cc60e49e0c2602065cc003a85bb33a33358225f6bc39516cb106c772512 key=fef8defc01ae9dd0cae26b91f72984452a15387a01bdad1a323e7f1e8ecf371e stage=Compute
+native.compiler_budget worker_as=245276672 tool_as=694247424 total_as=939524096
+native optimizer: optimized=1 input_bytes=432740 output_bytes=259420 accumulated_cpu_wall_ms=627 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357586685198336 success=true elapsed_ms=1088
+nvn: native CPU isolated end kind=recipe token=native-direct/5d398c8bb1c31e3f.compute attempt=0 status=exit status: 0 elapsed_ms=1132 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=30 source=[84, 89, 10, 05, 96, 07, 0c, cf, 71, 70, 02, 84, f6, 1b, 88, e9, 59, 14, d0, 65, f5, 55, 41, 3f, 39, 06, a9, d5, c4, 4e, ea, 16] success=true elapsed_ms=1136
+nvn: known native compute begin worker=3 recipe=38 source=[00, 5e, 0a, 60, 27, 0d, ba, e5, 41, c7, b9, c6, 82, 4d, 70, 2b, e3, 33, 1e, 9b, 81, 54, a9, 87, 82, 4c, eb, ae, 2e, 76, ab, 09]
+nvn: native CPU isolated begin kind=recipe token=native-direct/75d7449d83016588.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native optimizer: optimized=1 input_bytes=488880 output_bytes=355148 accumulated_cpu_wall_ms=1423 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357522260688896 success=true elapsed_ms=1431
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357814318465024 source=005e0a60270dbae541c7b9c6824d702be3331e9b8154a987824cebae2e76ab09 key=a29729a10bd3d0c089ad52b98347c8c2a956bccfdbbaa21dc85673c2e76442c9 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+nvn: native CPU isolated end kind=recipe token=native-direct/5c5915413319bbe4.compute attempt=0 status=exit status: 0 elapsed_ms=1459 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=7 recipe=29 source=[13, 4e, 3f, a1, ef, 68, 50, 36, 4f, 8e, 77, 13, 6c, 1b, e8, 35, 04, 70, 2f, ee, ca, af, 6e, 4c, 4d, 82, 5f, 43, a6, 1c, fb, 18] success=true elapsed_ms=1463
+nvn: known native compute begin worker=7 recipe=39 source=[30, 11, 5e, d4, 1c, a7, 08, 59, 95, f2, 54, 2f, a9, 2a, 9c, 7b, 5b, 2d, 43, dd, d7, ee, c9, 40, 91, 0e, 2e, ef, c4, e0, dd, 8c]
+nvn: native CPU isolated begin kind=recipe token=native-direct/75eaf89fac4ba42f.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=18253611008 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357835793301504 source=30115ed41ca7085995f2542fa92a9c7b5b2d43ddd7eec940910e2eefc4e0dd8c key=ad15c9a2e3807062caede4f7d1e36c76e5d1a6fd0b57aeacddb05fa39775d41a stage=Compute
+native optimizer: optimized=1 input_bytes=640488 output_bytes=353208 accumulated_cpu_wall_ms=836 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357616749969408 success=true elapsed_ms=1052
+nvn: native CPU isolated end kind=recipe token=native-direct/614330160ff21bd2.compute attempt=0 status=exit status: 0 elapsed_ms=1082 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=32 source=[a9, 82, c9, d9, 4c, 11, 2b, 85, 2c, 16, 6a, aa, e8, 70, 6e, 6b, 59, b3, 76, 66, 55, b5, 60, 65, d0, de, 85, 92, dd, 7b, 52, a1] success=true elapsed_ms=1088
+nvn: known native compute begin worker=8 recipe=40 source=[a6, 13, 71, e5, 4b, cf, 6c, 1f, df, fa, 4d, ce, 7e, 51, f1, dd, aa, 1c, ef, 0c, fe, 8a, 8e, 01, 9e, c5, ca, 15, 20, 8a, 62, 4c]
+nvn: native CPU isolated begin kind=recipe token=native-direct/764d068a3ad46d2b.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357844383236096 source=a61371e54bcf6c1fdffa4dce7e51f1ddaa1cef0cfe8a8e019ec5ca15208a624c key=2f794a2fe52938400a1ed0d8072c65a8728cf45bf8bab01eeb85f9bba884fc5d stage=Compute
+native optimizer: optimized=1 input_bytes=104752 output_bytes=76592 accumulated_cpu_wall_ms=105 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357814318465024 success=true elapsed_ms=108
+native.compiler_budget worker_as=243765248 tool_as=695758848 total_as=939524096
+nvn: native CPU isolated end kind=recipe token=native-direct/75d7449d83016588.compute attempt=0 status=exit status: 0 elapsed_ms=154 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=38 source=[00, 5e, 0a, 60, 27, 0d, ba, e5, 41, c7, b9, c6, 82, 4d, 70, 2b, e3, 33, 1e, 9b, 81, 54, a9, 87, 82, 4c, eb, ae, 2e, 76, ab, 09] success=true elapsed_ms=156
+nvn: known native compute begin worker=3 recipe=41 source=[c5, 0f, 09, 8d, 98, 8e, 5f, e1, 7f, ca, 6e, 6f, 80, 40, 91, d8, e4, 7f, b1, 6c, 00, ee, 3d, ea, f1, d4, f4, d0, f5, 25, 49, 5f]
+nvn: native CPU isolated begin kind=recipe token=native-direct/7b57239572857a10.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native.compiler_budget worker_as=245223424 tool_as=694300672 total_as=939524096
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357865858072576 source=c50f098d988e5fe17fca6e6f804091d8e47fb16c00ee3deaf1d4f4d0f525495f key=626581f53ac68cfbed1c91e3b3ebd0add52ba649e4c16f1a78a094625767a36f stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native.artifact_compile end job=6357316102258688 success=false elapsed_ms=2867
+native preparation job failed: known native compute compile source=[5f, a0, 2f, 97, 45, 16, 29, 10, c5, 81, 4f, 3b, 11, 65, 52, b0, f8, 81, a4, 0d, c8, 35, f6, 6d, b4, 85, 9c, ee, 50, ee, cf, 43]: native SPIRV-Tools optimization: /home/igorw/Work/zelda-rust/build/native-cpu-preparation-target/release/build/shader-266fce7b0579fd97/out/native-spirv-opt exited signal: 6 (SIGABRT) (core dumped): terminate called after throwing an instance of 'std::bad_alloc'
+  what():  std::bad_alloc
+
+native optimizer: optimized=1 input_bytes=155896 output_bytes=62784 accumulated_cpu_wall_ms=143 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357844383236096 success=true elapsed_ms=147
+nvn: native CPU isolated end kind=recipe token=native-direct/764d068a3ad46d2b.compute attempt=0 status=exit status: 0 elapsed_ms=176 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=40 source=[a6, 13, 71, e5, 4b, cf, 6c, 1f, df, fa, 4d, ce, 7e, 51, f1, dd, aa, 1c, ef, 0c, fe, 8a, 8e, 01, 9e, c5, ca, 15, 20, 8a, 62, 4c] success=true elapsed_ms=177
+nvn: known native compute begin worker=8 recipe=42 source=[0a, d1, ab, 76, 82, 2a, e5, 59, 6e, 8a, 28, d1, 52, 2e, 12, ca, 3d, 07, 4f, 1e, e1, 5c, 33, c5, 3d, 47, 50, 78, f4, d7, 2c, 96]
+nvn: native CPU isolated begin kind=recipe token=native-direct/7f3aa8ef4b8ea42f.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: native CPU isolated end kind=recipe token=native-direct/476403ffeaf10bc1.compute attempt=0 status=exit status: 1 elapsed_ms=2911 credits=1073741824 address_limit=939524096
+nvn: native CPU job terminated/allocator failure kind=recipe token=native-direct/476403ffeaf10bc1.compute status=exit status: 1; retry=1 requested_credits=26843545600 completed artifacts retained; signal alone does not establish OOM
+nvn: native CPU isolated begin kind=recipe token=native-direct/476403ffeaf10bc1.compute attempt=1 requested=26843545600 initial_budget=1073741824 retry_budget=26843545600 credits=26843545600 address_limit=26575110144 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native optimizer: optimized=1 input_bytes=102004 output_bytes=72348 accumulated_cpu_wall_ms=116 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357865858072576 success=true elapsed_ms=118
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357934577549312 source=0ad1ab76822ae5596e8a28d1522e12ca3d074f1ee15c33c53d475078f4d72c96 key=e1d93ba5af80d35ff7806fdf47aae4d69b19b5456e022443661b655a76802887 stage=Compute
+nvn: native CPU isolated end kind=recipe token=native-direct/7b57239572857a10.compute attempt=0 status=exit status: 0 elapsed_ms=152 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=41 source=[c5, 0f, 09, 8d, 98, 8e, 5f, e1, 7f, ca, 6e, 6f, 80, 40, 91, d8, e4, 7f, b1, 6c, 00, ee, 3d, ea, f1, d4, f4, d0, f5, 25, 49, 5f] success=true elapsed_ms=154
+nvn: known native compute begin worker=3 recipe=43 source=[77, 48, 6b, d4, 56, 99, 4a, e2, 8a, f0, 25, a7, b7, 01, 1d, b0, 41, 92, 1c, 75, fd, d6, e9, 01, 3c, cf, b3, 92, 10, ab, 19, b6]
+nvn: native CPU isolated begin kind=recipe token=native-direct/86f9a9cc56eb043c.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357943167483904 source=5fa02f9745162910c5814f3b116552b0f881a40dc835f66db4859cee50eecf43 key=c2eed2ef695a39b581becaea806e96db6974e05c7a0ad275bbd4d8d1e3ee264f stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357951757418496 source=77486bd456994ae28af025a7b7011db041921c75fdd6e9013ccfb39210ab19b6 key=d48b3309fa26ec20325197926ab84ff647d1c8c1a14d318658c9f0209e8d0513 stage=Compute
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=29308 output_bytes=15836 accumulated_cpu_wall_ms=16 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357951757418496 success=true elapsed_ms=17
+nvn: native CPU isolated end kind=recipe token=native-direct/86f9a9cc56eb043c.compute attempt=0 status=exit status: 0 elapsed_ms=51 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=43 source=[77, 48, 6b, d4, 56, 99, 4a, e2, 8a, f0, 25, a7, b7, 01, 1d, b0, 41, 92, 1c, 75, fd, d6, e9, 01, 3c, cf, b3, 92, 10, ab, 19, b6] success=true elapsed_ms=52
+nvn: known native compute begin worker=3 recipe=44 source=[75, 05, 60, cb, 3b, 2e, 29, 28, b8, 03, 49, 97, b0, 5f, 49, 9e, c4, 95, 5b, 12, 0d, 55, cf, 8d, 4a, 57, a5, 2b, 5c, 52, c8, 53]
+nvn: native CPU isolated begin kind=recipe token=native-direct/87108be8f2b7222b.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=9529458688 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6357986117156864 source=750560cb3b2e2928b8034997b05f499ec4955b120d55cf8d4a57a52b5c52c853 key=a0109a45d991dbe64f39cbd0875a264f5b31dfd2c28904905c298dd73a7a18ed stage=Compute
+native.compiler_budget worker_as=281686016 tool_as=26293424128 total_as=26575110144
+native.compiler_budget worker_as=244682752 tool_as=694841344 total_as=939524096
+native optimizer: optimized=1 input_bytes=587800 output_bytes=354776 accumulated_cpu_wall_ms=1320 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357625339904000 success=true elapsed_ms=1331
+nvn: native CPU isolated end kind=recipe token=native-direct/673560668e9ab975.compute attempt=0 status=exit status: 0 elapsed_ms=1360 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=6 recipe=33 source=[a9, 86, cd, 4a, 1b, d9, dd, ea, 70, 4e, 83, 5c, bd, 01, 01, 84, 73, 53, 94, 7b, 61, cf, af, d0, 2c, 5d, 61, 9d, 39, 6c, 15, 82] success=true elapsed_ms=1365
+nvn: known native compute begin worker=6 recipe=45 source=[b1, 3a, 39, 4e, 19, 0d, 12, c2, 8d, 21, 69, 93, 83, 47, ed, 08, f3, b2, 4e, cb, 47, a7, 75, 2a, c7, 28, 8c, 5c, 2d, f2, 50, a7]
+nvn: native CPU isolated begin kind=recipe token=native-direct/8c3465e6798b7410.compute attempt=0 requested=1314914304 initial_budget=1314914304 retry_budget=51942260736 credits=1314914304 address_limit=1150550016 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358063426568192 source=b13a394e190d12c28d2169938347ed08f3b24ecb47a7752ac7288c5c2df250a7 key=9b562d4c7406807618766364ad738f381024a2889f3ea60a6a488f5033c94812 stage=Compute
+native.artifact_compile end job=6357681174478848 success=false elapsed_ms=1171
+native preparation job failed: known native compute compile source=[73, d7, 81, 61, 8f, d5, cc, dd, ec, d3, 42, 62, cd, 27, 7b, 98, 5e, 13, 37, f7, f7, 10, 50, 28, 61, c2, f2, be, 21, 8d, d3, 69]: native SPIRV-Tools optimization: /home/igorw/Work/zelda-rust/build/native-cpu-preparation-target/release/build/shader-266fce7b0579fd97/out/native-spirv-opt exited signal: 6 (SIGABRT) (core dumped): terminate called after throwing an instance of 'std::bad_alloc'
+  what():  std::bad_alloc
+
+nvn: native CPU isolated end kind=recipe token=native-direct/6df9409722126a04.compute attempt=0 status=exit status: 1 elapsed_ms=1210 credits=1073741824 address_limit=939524096
+nvn: native CPU job terminated/allocator failure kind=recipe token=native-direct/6df9409722126a04.compute status=exit status: 1; retry=1 requested_credits=13421772800 completed artifacts retained; signal alone does not establish OOM
+compiler.memory boundary pressure=Some(MemoryPressure { available_bytes: 42902077440, host_available_bytes: 42902077440, cgroup_limit: None, cgroup_charge: None, rss_bytes: Some(21131264), heap: Some(HeapUsage { live_bytes: 633632, free_arena_bytes: 22279392 }) }) limiting_group=None
+compiler.memory waiting elapsed_ms=0 available=42902077440 reserved=36152803328 requested=13421772800 reserve=4177455616 active=9 exclusive_requested=false exclusive_active=false exclusive_waiters=0; waiting for external headroom or actual permit release, cancellable, no job deadline
+native optimizer: optimized=1 input_bytes=220456 output_bytes=178512 accumulated_cpu_wall_ms=375 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357934577549312 success=true elapsed_ms=403
+nvn: native CPU isolated end kind=recipe token=native-direct/7f3aa8ef4b8ea42f.compute attempt=0 status=exit status: 0 elapsed_ms=429 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=42 source=[0a, d1, ab, 76, 82, 2a, e5, 59, 6e, 8a, 28, d1, 52, 2e, 12, ca, 3d, 07, 4f, 1e, e1, 5c, 33, c5, 3d, 47, 50, 78, f4, d7, 2c, 96] success=true elapsed_ms=432
+nvn: known native compute begin worker=8 recipe=46 source=[a9, 8b, 71, 07, 3b, 35, 20, df, f7, d9, 81, 5e, cb, 45, 8a, 31, 24, aa, d6, 83, 33, 12, 05, d0, 13, 61, 4e, bf, 15, 2c, b4, f9]
+nvn: native CPU isolated begin kind=recipe token=native-direct/8e1f43ecf1682bd6.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8992587776 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358162210816000 source=a98b71073b3520dff7d9815ecb458a3124aad683331205d013614ebf152cb4f9 key=5bd95a37ee33816594f2da49549e6b72d7b6ed1fea284a8fa6a3a5b4dddc2904 stage=Compute
+native.compiler_budget worker_as=249249792 tool_as=690274304 total_as=939524096
+native optimizer: optimized=1 input_bytes=291760 output_bytes=185996 accumulated_cpu_wall_ms=431 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357986117156864 success=true elapsed_ms=498
+nvn: native CPU isolated end kind=recipe token=native-direct/87108be8f2b7222b.compute attempt=0 status=exit status: 0 elapsed_ms=527 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=44 source=[75, 05, 60, cb, 3b, 2e, 29, 28, b8, 03, 49, 97, b0, 5f, 49, 9e, c4, 95, 5b, 12, 0d, 55, cf, 8d, 4a, 57, a5, 2b, 5c, 52, c8, 53] success=true elapsed_ms=531
+nvn: known native compute begin worker=3 recipe=47 source=[47, 0a, 2b, 8d, 70, 19, 9d, 63, e0, f3, 3c, 7c, 96, 5f, 2a, 11, 14, 07, 2f, d8, fb, 83, c3, ec, 8c, 6e, af, f2, ea, ae, 41, 69]
+nvn: native CPU isolated begin kind=recipe token=native-direct/916cc5c1afba9b12.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=9395240960 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358183685652480 source=470a2b8d70199d63e0f33c7c965f2a1114072fd8fb83c3ec8c6eaff2eaae4169 key=c83191bc284711ce38d85064755baa7994a94ce7ac0fd43ee05929a830369f0a stage=Compute
+native.compiler_budget worker_as=243765248 tool_as=695758848 total_as=939524096
+native optimizer: optimized=1 input_bytes=519360 output_bytes=278292 accumulated_cpu_wall_ms=892 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357835793301504 success=true elapsed_ms=1000
+nvn: native CPU isolated end kind=recipe token=native-direct/75eaf89fac4ba42f.compute attempt=0 status=exit status: 0 elapsed_ms=1031 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=7 recipe=39 source=[30, 11, 5e, d4, 1c, a7, 08, 59, 95, f2, 54, 2f, a9, 2a, 9c, 7b, 5b, 2d, 43, dd, d7, ee, c9, 40, 91, 0e, 2e, ef, c4, e0, dd, 8c] success=true elapsed_ms=1036
+nvn: known native compute begin worker=7 recipe=48 source=[65, e6, 54, d1, d9, 91, b0, ec, d8, f9, e8, 10, 7d, 1a, df, 5e, 10, f9, e7, 96, 51, 6a, b0, 03, 3f, bf, dc, ae, 50, 52, 23, 13]
+nvn: native CPU isolated begin kind=recipe token=native-direct/92c20740e49824be.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=19864223744 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358218045390848 source=65e654d1d991b0ecd8f9e8107d1adf5e10f9e796516ab0033fbfdcae50522313 key=f75bed030a327c181e5b60875d9933c8b0ae30d8a3a4dd8092abbfbef965a1bd stage=Compute
+native.compiler_budget worker_as=246362112 tool_as=693161984 total_as=939524096
+native optimizer: optimized=1 input_bytes=775828 output_bytes=523568 accumulated_cpu_wall_ms=1804 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357737009053696 success=true elapsed_ms=1857
+nvn: native CPU isolated end kind=recipe token=native-direct/72b11b559c9962a7.compute attempt=0 status=exit status: 0 elapsed_ms=1887 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=5 recipe=37 source=[dd, 49, 7c, c6, 0e, 49, e0, c2, 60, 20, 65, cc, 00, 3a, 85, bb, 33, a3, 33, 58, 22, 5f, 6b, c3, 95, 16, cb, 10, 6c, 77, 25, 12] success=true elapsed_ms=1893
+nvn: known native compute begin worker=5 recipe=49 source=[06, 20, 2b, 99, a0, 60, 40, b6, 0e, c4, 24, a4, af, f4, 4d, d2, 0f, be, 49, 62, 70, 34, 4c, 0b, 36, 68, 8e, 5d, 78, 33, cd, b1]
+nvn: native CPU isolated begin kind=recipe token=native-direct/948280f496d402f8.compute attempt=0 requested=1157627904 initial_budget=1157627904 retry_budget=41875931136 credits=1157627904 address_limit=1012924416 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358256700096512 source=06202b99a06040b60ec424a4aff44dd20fbe496270344c0b36688e5d7833cdb1 key=99f6f2dd4d8f082199b383dc3d347feeb93fbf9d5c764e42d3d64f7be1bf0301 stage=Compute
+native optimizer: optimized=1 input_bytes=320636 output_bytes=400992 accumulated_cpu_wall_ms=1038 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358162210816000 success=true elapsed_ms=1084
+nvn: native CPU isolated end kind=recipe token=native-direct/8e1f43ecf1682bd6.compute attempt=0 status=exit status: 0 elapsed_ms=1131 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=46 source=[a9, 8b, 71, 07, 3b, 35, 20, df, f7, d9, 81, 5e, cb, 45, 8a, 31, 24, aa, d6, 83, 33, 12, 05, d0, 13, 61, 4e, bf, 15, 2c, b4, f9] success=true elapsed_ms=1136
+nvn: known native compute begin worker=8 recipe=50 source=[56, 87, c3, 1e, 30, d3, 58, 67, e0, 8c, 60, 97, 08, 06, 61, bb, 15, da, 73, 43, 8d, 8e, 2e, b8, 39, b6, db, 7c, 8c, 53, c9, 01]
+nvn: native CPU isolated begin kind=recipe token=native-direct/948ca713fafc12dc.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=13019119616 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358265290031104 source=5687c31e30d35867e08c6097080661bb15da73438d8e2eb839b6db7c8c53c901 key=f91f8497fecb151aea3bae6bb895fea5c68aa36db3334a13262bfa1cbc4df3c1 stage=Compute
+native.compiler_budget worker_as=243781632 tool_as=695742464 total_as=939524096
+nvn: native preparation CPU heartbeat sources=0/0 typed_recipes=41/97 compute_artifacts=41 elapsed_ms=5062
+native.compiler_budget worker_as=297787392 tool_as=852762624 total_as=1150550016
+native optimizer: optimized=1 input_bytes=800032 output_bytes=750724 accumulated_cpu_wall_ms=2670 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357672584544256 success=true elapsed_ms=2738
+nvn: native CPU isolated end kind=recipe token=native-direct/6ca79ca5de92c24a.compute attempt=0 status=exit status: 0 elapsed_ms=2765 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=2 recipe=34 source=[09, e7, 55, ca, b9, fb, 17, a4, c3, c7, d5, 47, 26, e4, 59, 62, 3e, 02, 7a, fb, 21, a1, 45, cb, 00, 23, a6, 40, 9f, 92, e6, 94] success=true elapsed_ms=2774
+nvn: known native compute begin worker=2 recipe=51 source=[05, d0, 23, d9, a7, f4, a8, fe, 08, af, cd, 71, b6, 09, fc, 46, 96, 38, f7, a4, ae, a2, cf, 5d, 34, 3f, 2d, 3a, 7c, 90, af, 3d]
+nvn: native CPU isolated begin kind=recipe token=native-direct/963dfdada0ae0d11.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358299649769472 source=05d023d9a7f4a8fe08afcd71b609fc469638f7a4aea2cf5d343f2d3a7c90af3d key=448e700b2cff9436e6945dedf6349459729422264a0db0344d8570d4606fa968 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=27508 output_bytes=12388 accumulated_cpu_wall_ms=14 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358299649769472 success=true elapsed_ms=14
+nvn: native CPU isolated end kind=recipe token=native-direct/963dfdada0ae0d11.compute attempt=0 status=exit status: 0 elapsed_ms=52 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=2 recipe=51 source=[05, d0, 23, d9, a7, f4, a8, fe, 08, af, cd, 71, b6, 09, fc, 46, 96, 38, f7, a4, ae, a2, cf, 5d, 34, 3f, 2d, 3a, 7c, 90, af, 3d] success=true elapsed_ms=53
+nvn: known native compute begin worker=2 recipe=52 source=[33, 8d, 10, 7c, 24, 54, 00, f9, 09, f7, 31, 74, 40, 56, 9e, bc, 60, 95, a2, 85, 82, e7, 2c, b0, 7f, 23, 89, 0f, 50, 6f, 99, 77]
+nvn: native CPU isolated begin kind=recipe token=native-direct/971a0ffe3b55cd75.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native optimizer: optimized=1 input_bytes=516072 output_bytes=375464 accumulated_cpu_wall_ms=1369 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358183685652480 success=true elapsed_ms=1375
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358321124605952 source=338d107c245400f909f7317440569ebc6095a28582e72cb07f23890f506f9977 key=381e4c48aeabac16d1ea5229a506935ed2c16fdbd93e436b98025e7e3865ddf8 stage=Compute
+nvn: native CPU isolated end kind=recipe token=native-direct/916cc5c1afba9b12.compute attempt=0 status=exit status: 0 elapsed_ms=1407 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=47 source=[47, 0a, 2b, 8d, 70, 19, 9d, 63, e0, f3, 3c, 7c, 96, 5f, 2a, 11, 14, 07, 2f, d8, fb, 83, c3, ec, 8c, 6e, af, f2, ea, ae, 41, 69] success=true elapsed_ms=1413
+nvn: known native compute begin worker=3 recipe=53 source=[fd, 01, a0, c0, c3, 88, 70, fd, 6d, 6f, 32, 3e, 29, f4, 26, 51, fc, fb, e7, 2b, a5, 8a, 51, 7a, 97, f2, 00, 93, cc, 4e, 6c, 81]
+nvn: native CPU isolated begin kind=recipe token=native-direct/97f06d35f55bc7c5.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native.compiler_budget worker_as=245215232 tool_as=694308864 total_as=939524096
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358329714540544 source=fd01a0c0c38870fd6d6f323e29f42651fcfbe72ba58a517a97f20093cc4e6c81 key=1d89be1454edbdeaa6ec3c0927f57afb6c116f5c1278830fe8cc709e99ef5209 stage=Compute
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native optimizer: optimized=1 input_bytes=573620 output_bytes=329776 accumulated_cpu_wall_ms=1192 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358218045390848 success=true elapsed_ms=1260
+nvn: native CPU isolated end kind=recipe token=native-direct/92c20740e49824be.compute attempt=0 status=exit status: 0 elapsed_ms=1304 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=7 recipe=48 source=[65, e6, 54, d1, d9, 91, b0, ec, d8, f9, e8, 10, 7d, 1a, df, 5e, 10, f9, e7, 96, 51, 6a, b0, 03, 3f, bf, dc, ae, 50, 52, 23, 13] success=true elapsed_ms=1308
+nvn: known native compute begin worker=7 recipe=54 source=[f7, 64, 26, 94, 7c, 5c, 2a, e0, 7b, 41, 60, e4, 9f, 1d, ce, 7c, 2f, 75, 62, 1d, 3f, 1b, fb, 3d, 57, 2d, 5a, bf, 67, 2f, b2, af]
+nvn: native CPU isolated begin kind=recipe token=native-direct/9a6cd37a64b1dc29.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358364074278912 source=f76426947c5c2ae07b4160e49f1dce7c2f75621d3f1bfb3d572d5abf672fb2af key=7309fdf30a89a8dad75823ce253de42e4f4e3dc00385bef684466bc0f8073f60 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=121824 output_bytes=69740 accumulated_cpu_wall_ms=104 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358329714540544 success=true elapsed_ms=111
+nvn: native CPU isolated end kind=recipe token=native-direct/97f06d35f55bc7c5.compute attempt=0 status=exit status: 0 elapsed_ms=152 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=53 source=[fd, 01, a0, c0, c3, 88, 70, fd, 6d, 6f, 32, 3e, 29, f4, 26, 51, fc, fb, e7, 2b, a5, 8a, 51, 7a, 97, f2, 00, 93, cc, 4e, 6c, 81] success=true elapsed_ms=153
+nvn: known native compute begin worker=3 recipe=55 source=[7b, 15, 2a, 8d, 2c, ae, ec, fd, 4d, cc, ff, b7, 4a, b4, 72, 0b, 04, 61, e5, 64, 5f, ab, 70, fe, 71, 9d, 34, e0, c8, 65, e8, 84]
+nvn: native CPU isolated begin kind=recipe token=native-direct/9b8145c636e99ce4.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358385549115392 source=7b152a8d2caeecfd4dccffb74ab4720b0461e5645fab70fe719d34e0c865e884 key=7399b368fe2804f7b9d9dfee7cdd8e5a02ebff2a885180e0f742722589fe0baf stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=99508 output_bytes=65056 accumulated_cpu_wall_ms=110 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358364074278912 success=true elapsed_ms=113
+nvn: native CPU isolated end kind=recipe token=native-direct/9a6cd37a64b1dc29.compute attempt=0 status=exit status: 0 elapsed_ms=151 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=7 recipe=54 source=[f7, 64, 26, 94, 7c, 5c, 2a, e0, 7b, 41, 60, e4, 9f, 1d, ce, 7c, 2f, 75, 62, 1d, 3f, 1b, fb, 3d, 57, 2d, 5a, bf, 67, 2f, b2, af] success=true elapsed_ms=153
+nvn: known native compute begin worker=7 recipe=56 source=[d0, 9b, d0, fe, ae, 64, bb, 1e, 7f, bc, 8e, 93, 77, 9e, 7f, 9f, b9, 7c, c6, 23, 22, 6a, cf, fb, 73, a0, 48, d4, dd, 83, 51, f4]
+nvn: native CPU isolated begin kind=recipe token=native-direct/9c4ab8c1bbd8673c.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358407023951872 source=d09bd0feae64bb1e7fbc8e93779e7f9fb97cc623226acffb73a048d4dd8351f4 key=0b3b08291764f0b47342276e4778ac2fe8d0a19cd59a9fa261b6de2741347eab stage=Compute
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native optimizer: optimized=1 input_bytes=87428 output_bytes=68180 accumulated_cpu_wall_ms=94 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358385549115392 success=true elapsed_ms=99
+nvn: native CPU isolated end kind=recipe token=native-direct/9b8145c636e99ce4.compute attempt=0 status=exit status: 0 elapsed_ms=126 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=55 source=[7b, 15, 2a, 8d, 2c, ae, ec, fd, 4d, cc, ff, b7, 4a, b4, 72, 0b, 04, 61, e5, 64, 5f, ab, 70, fe, 71, 9d, 34, e0, c8, 65, e8, 84] success=true elapsed_ms=128
+nvn: known native compute begin worker=3 recipe=57 source=[c3, 7a, 05, 58, e4, 33, 48, c7, 37, bd, 28, 18, 03, 79, 7c, 28, 0a, f8, 12, a7, 51, e5, 90, 8c, 4c, 3f, 47, d4, 47, bb, c1, fd]
+nvn: native CPU isolated begin kind=recipe token=native-direct/a55948855d7b1341.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native optimizer: optimized=1 input_bytes=83768 output_bytes=42432 accumulated_cpu_wall_ms=59 pipeline=maintained-O-based input_and_output_validated=true
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358428498788352 source=c37a0558e43348c737bd281803797c280af812a751e5908c4c3f47d447bbc1fd key=7ec9a6183d27a998b8f9f93158bc21cb301edfcbce68a60723cd435d170aa5cd stage=Compute
+native.artifact_compile end job=6358407023951872 success=true elapsed_ms=61
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+nvn: native CPU isolated end kind=recipe token=native-direct/9c4ab8c1bbd8673c.compute attempt=0 status=exit status: 0 elapsed_ms=101 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=7 recipe=56 source=[d0, 9b, d0, fe, ae, 64, bb, 1e, 7f, bc, 8e, 93, 77, 9e, 7f, 9f, b9, 7c, c6, 23, 22, 6a, cf, fb, 73, a0, 48, d4, dd, 83, 51, f4] success=true elapsed_ms=102
+nvn: known native compute begin worker=7 recipe=58 source=[a9, 82, c9, d9, 4c, 11, 2b, 85, 2c, 16, 6a, aa, e8, 70, 6e, 6b, 59, b3, 76, 66, 55, b5, 60, 65, d0, de, 85, 92, dd, 7b, 52, a1]
+nvn: known native compute end worker=7 recipe=58 source=[a9, 82, c9, d9, 4c, 11, 2b, 85, 2c, 16, 6a, aa, e8, 70, 6e, 6b, 59, b3, 76, 66, 55, b5, 60, 65, d0, de, 85, 92, dd, 7b, 52, a1] success=true elapsed_ms=3
+nvn: known native compute begin worker=7 recipe=59 source=[24, 7b, 05, c4, 10, 5a, 73, 29, ed, 59, 0e, 82, 27, 5c, bf, aa, d6, 01, a5, 12, 2b, c4, c6, 0e, 55, c8, 9b, 93, e7, 23, 0a, 2e]
+nvn: native CPU isolated begin kind=recipe token=native-direct/a6fdfd3bf5964ed5.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358449973624832 source=247b05c4105a7329ed590e82275cbfaad601a5122bc4c60e55c89b93e7230a2e key=75ae99ca3c1e44536cd892f933904076afb256564b7d4e0f2d602b700dbc896b stage=Compute
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native optimizer: optimized=1 input_bytes=74104 output_bytes=35368 accumulated_cpu_wall_ms=47 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358428498788352 success=true elapsed_ms=49
+native.compiler_budget worker_as=277577728 tool_as=735346688 total_as=1012924416
+nvn: native CPU isolated end kind=recipe token=native-direct/a55948855d7b1341.compute attempt=0 status=exit status: 0 elapsed_ms=76 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=57 source=[c3, 7a, 05, 58, e4, 33, 48, c7, 37, bd, 28, 18, 03, 79, 7c, 28, 0a, f8, 12, a7, 51, e5, 90, 8c, 4c, 3f, 47, d4, 47, bb, c1, fd] success=true elapsed_ms=78
+nvn: known native compute begin worker=3 recipe=60 source=[0a, 11, 74, 75, f2, 37, 8b, de, c5, 72, d4, 04, b9, bf, c3, cb, c7, 90, ef, dc, 5e, 49, 6a, d0, ae, b8, 9d, 63, a0, 19, 14, f5]
+nvn: native CPU isolated begin kind=recipe token=native-direct/ab3d9f3b787fce21.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358484333363200 source=0a117475f2378bdec572d404b9bfc3cbc790efdc5e496ad0aeb89d63a01914f5 key=d6c620055d9632ad6b04d38d32fa8830f2ee1a78cdc5aa4ce90f19bb9abecdb3 stage=Compute
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native optimizer: optimized=1 input_bytes=219456 output_bytes=214712 accumulated_cpu_wall_ms=406 pipeline=maintained-O-based input_and_output_validated=true
+native optimizer: optimized=1 input_bytes=506192 output_bytes=291456 accumulated_cpu_wall_ms=831 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358321124605952 success=true elapsed_ms=419
+native optimizer: optimized=1 input_bytes=92504 output_bytes=46920 accumulated_cpu_wall_ms=61 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358449973624832 success=true elapsed_ms=63
+native.artifact_compile end job=6358265290031104 success=true elapsed_ms=841
+nvn: native CPU isolated end kind=recipe token=native-direct/971a0ffe3b55cd75.compute attempt=0 status=exit status: 0 elapsed_ms=454 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=2 recipe=52 source=[33, 8d, 10, 7c, 24, 54, 00, f9, 09, f7, 31, 74, 40, 56, 9e, bc, 60, 95, a2, 85, 82, e7, 2c, b0, 7f, 23, 89, 0f, 50, 6f, 99, 77] success=true elapsed_ms=456
+nvn: known native compute begin worker=2 recipe=61 source=[a5, 33, 89, fa, dc, ca, 18, f4, 82, c3, b4, 87, ff, 2f, 2b, fa, 29, 19, bf, 44, bd, 95, 4c, 7a, 1a, db, fb, 8c, 52, 25, 0b, 84]
+nvn: native CPU isolated end kind=recipe token=native-direct/948ca713fafc12dc.compute attempt=0 status=exit status: 0 elapsed_ms=878 credits=1073741824 address_limit=939524096
+nvn: native CPU isolated begin kind=recipe token=native-direct/abda1e953845a5a9.compute attempt=0 requested=1224736768 initial_budget=1224736768 retry_budget=46170898432 credits=1224736768 address_limit=1071644672 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: native CPU isolated end kind=recipe token=native-direct/a6fdfd3bf5964ed5.compute attempt=0 status=exit status: 0 elapsed_ms=101 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=50 source=[56, 87, c3, 1e, 30, d3, 58, 67, e0, 8c, 60, 97, 08, 06, 61, bb, 15, da, 73, 43, 8d, 8e, 2e, b8, 39, b6, db, 7c, 8c, 53, c9, 01] success=true elapsed_ms=883
+nvn: known native compute end worker=7 recipe=59 source=[24, 7b, 05, c4, 10, 5a, 73, 29, ed, 59, 0e, 82, 27, 5c, bf, aa, d6, 01, a5, 12, 2b, c4, c6, 0e, 55, c8, 9b, 93, e7, 23, 0a, 2e] success=true elapsed_ms=102
+nvn: known native compute begin worker=7 recipe=63 source=[20, 66, 5a, 94, 42, 40, 6d, 57, b5, 2c, 0a, 0c, 7a, 52, 73, 5a, 21, 02, 0b, da, 32, 7c, 59, b8, 7b, 49, a3, a1, b6, bd, 61, c4]
+nvn: known native compute begin worker=8 recipe=62 source=[81, 1c, c9, 7f, 39, 65, ce, 6c, 97, 99, 6c, 6d, e6, fe, 71, 72, d5, 60, 59, 96, 0a, 50, 65, 71, 61, 9d, c3, 4c, 81, dd, ab, 90]
+nvn: native CPU isolated begin kind=recipe token=native-direct/ae8efe954c835cd8.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: native CPU isolated begin kind=recipe token=native-direct/ac0c43fb289df048.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358505808199680 source=a53389fadcca18f482c3b487ff2f2bfa2919bf44bd954c7a1adbfb8c52250b84 key=ef3a1b61011003c97a312d8aa6da411c1dab7c982b618ccdbb1e4f900faa24d1 stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358518693101568 source=811cc97f3965ce6c97996c6de6fe7172d56059960a506571619dc34c81ddab90 key=a09a5bba7d36cbf03a24bdeaf44f43a7fe5b66a458fc4a1dadd919e9b04603a3 stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358514398134272 source=20665a9442406d57b52c0a0c7a52735a21020bda327c59b87b49a3a1b6bd61c4 key=56fa4fa8f01a0cbb9baee484eac948ff80dae629291c76f1d41e2a56d3ec43f9 stage=Compute
+native.compiler_budget worker_as=243765248 tool_as=695758848 total_as=939524096
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native optimizer: optimized=1 input_bytes=117780 output_bytes=39312 accumulated_cpu_wall_ms=77 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358518693101568 success=true elapsed_ms=79
+nvn: native CPU isolated end kind=recipe token=native-direct/ac0c43fb289df048.compute attempt=0 status=exit status: 0 elapsed_ms=126 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=62 source=[81, 1c, c9, 7f, 39, 65, ce, 6c, 97, 99, 6c, 6d, e6, fe, 71, 72, d5, 60, 59, 96, 0a, 50, 65, 71, 61, 9d, c3, 4c, 81, dd, ab, 90] success=true elapsed_ms=128
+nvn: known native compute begin worker=8 recipe=64 source=[f6, 5e, 2b, 53, 14, 97, 5b, b1, 81, e1, a9, b6, 03, 35, 08, 7d, d1, 38, f7, 79, f9, 5c, 77, 9c, ef, 39, e6, fd, e5, da, 1e, 67]
+nvn: native CPU isolated begin kind=recipe token=native-direct/b12f7920aa21d102.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native optimizer: optimized=1 input_bytes=98596 output_bytes=59680 accumulated_cpu_wall_ms=89 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358514398134272 success=true elapsed_ms=111
+nvn: native CPU isolated end kind=recipe token=native-direct/ae8efe954c835cd8.compute attempt=0 status=exit status: 0 elapsed_ms=151 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=7 recipe=63 source=[20, 66, 5a, 94, 42, 40, 6d, 57, b5, 2c, 0a, 0c, 7a, 52, 73, 5a, 21, 02, 0b, da, 32, 7c, 59, b8, 7b, 49, a3, a1, b6, bd, 61, c4] success=true elapsed_ms=152
+nvn: known native compute begin worker=7 recipe=65 source=[bd, 64, 25, f6, 21, 7a, 13, 8c, 5b, 80, 3b, e3, 8d, 66, c4, bf, a3, 4b, e2, dc, 44, 9d, 40, 49, 0d, 62, 27, 56, c4, c7, b3, 04]
+nvn: native CPU isolated begin kind=recipe token=native-direct/b3bde6c2bf89ab80.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358557347807232 source=f65e2b5314975bb181e1a9b60335087dd138f779f95c779cef39e6fde5da1e67 key=729533cad39402951fc10763ee5ef76d599807535dc05d3736fa6cf774cb965e stage=Compute
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native optimizer: optimized=1 input_bytes=168632 output_bytes=135032 accumulated_cpu_wall_ms=201 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358484333363200 success=true elapsed_ms=203
+nvn: native CPU isolated end kind=recipe token=native-direct/ab3d9f3b787fce21.compute attempt=0 status=exit status: 0 elapsed_ms=226 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=60 source=[0a, 11, 74, 75, f2, 37, 8b, de, c5, 72, d4, 04, b9, bf, c3, cb, c7, 90, ef, dc, 5e, 49, 6a, d0, ae, b8, 9d, 63, a0, 19, 14, f5] success=true elapsed_ms=228
+nvn: known native compute begin worker=3 recipe=66 source=[52, 02, f1, 4f, 2b, 73, c2, 3a, f9, e6, 4d, f0, 77, 29, 89, 62, db, 1b, c7, 0b, 5a, 15, 04, eb, 6a, 4a, a9, bd, a6, 6a, 13, 75]
+nvn: native CPU isolated begin kind=recipe token=native-direct/b79e7ab5f5032c99.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358565937741824 source=bd6425f6217a138c5b803be38d66c4bfa34be2dc449d40490d622756c4c7b304 key=70a45d705a7edd5197f88471718a13a515dcec3d687c7e3f4d6125685d6b4cb7 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358587412578304 source=5202f14f2b73c23af9e64df077298962db1bc70b5a1504eb6a4aa9bda66a1375 key=525ba8e40e9bdbe679befa93d5895d7ea0d1c800a051c26cc4760d37f2d10dad stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=25804 output_bytes=10768 accumulated_cpu_wall_ms=11 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358587412578304 success=true elapsed_ms=12
+nvn: native CPU isolated end kind=recipe token=native-direct/b79e7ab5f5032c99.compute attempt=0 status=exit status: 0 elapsed_ms=51 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=66 source=[52, 02, f1, 4f, 2b, 73, c2, 3a, f9, e6, 4d, f0, 77, 29, 89, 62, db, 1b, c7, 0b, 5a, 15, 04, eb, 6a, 4a, a9, bd, a6, 6a, 13, 75] success=true elapsed_ms=51
+nvn: known native compute begin worker=3 recipe=67 source=[7d, 11, 0b, d0, 38, cb, 95, 8f, b3, 89, cb, 44, 6b, 3c, f3, ab, 74, fa, 3f, dd, ce, c5, 3e, 6a, 42, 96, 01, ab, af, d3, 33, b8]
+nvn: native CPU isolated begin kind=recipe token=native-direct/bd097482b6181391.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358621772316672 source=7d110bd038cb958fb389cb446b3cf3ab74fa3fddcec53e6a429601abafd333b8 key=7179ce0519c3d4a02c63f72216158e0918638b10da6fd8b581a25d922b860163 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=104464 output_bytes=76144 accumulated_cpu_wall_ms=114 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358565937741824 success=true elapsed_ms=116
+native optimizer: optimized=1 input_bytes=119356 output_bytes=74452 accumulated_cpu_wall_ms=138 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358557347807232 success=true elapsed_ms=141
+nvn: native CPU isolated end kind=recipe token=native-direct/b3bde6c2bf89ab80.compute attempt=0 status=exit status: 0 elapsed_ms=151 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=7 recipe=65 source=[bd, 64, 25, f6, 21, 7a, 13, 8c, 5b, 80, 3b, e3, 8d, 66, c4, bf, a3, 4b, e2, dc, 44, 9d, 40, 49, 0d, 62, 27, 56, c4, c7, b3, 04] success=true elapsed_ms=152
+nvn: known native compute begin worker=7 recipe=68 source=[d3, 00, 44, 50, 3e, 79, e2, 5d, 46, 28, ab, 17, 9b, f9, d5, a2, cb, e9, 55, ed, 1c, 32, c0, 62, 57, a8, f3, 1c, 6f, 5e, 3a, 65]
+nvn: native CPU isolated end kind=recipe token=native-direct/b12f7920aa21d102.compute attempt=0 status=exit status: 0 elapsed_ms=177 credits=1073741824 address_limit=939524096
+nvn: native CPU isolated begin kind=recipe token=native-direct/be2d9857ebd3c05b.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=25367150592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute end worker=8 recipe=64 source=[f6, 5e, 2b, 53, 14, 97, 5b, b1, 81, e1, a9, b6, 03, 35, 08, 7d, d1, 38, f7, 79, f9, 5c, 77, 9c, ef, 39, e6, fd, e5, da, 1e, 67] success=true elapsed_ms=178
+nvn: known native compute begin worker=8 recipe=69 source=[23, d6, 2b, b8, 8c, fc, 5e, 79, c3, 42, f9, a9, da, c2, bf, de, b6, 95, 4d, 2c, 55, be, 1b, e4, f8, 0f, 40, e5, 1d, 59, ea, 3f]
+nvn: native CPU isolated begin kind=recipe token=native-direct/be5416fd526aef9f.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358647542120448 source=23d62bb88cfc5e79c342f9a9dac2bfdeb6954d2c55be1be4f80f40e51d59ea3f key=cb365e506f2ba2a9b5baab9bc83cd250d14a97a3c198a38a2ff4b27460738916 stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358643247153152 source=d30044503e79e25d4628ab179bf9d5a2cbe955ed1c32c06257a8f31c6f5e3a65 key=a227ac4778f45ec0e672c215b07654497d718f22f1039026d880454d63a76e97 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=102004 output_bytes=72348 accumulated_cpu_wall_ms=104 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358621772316672 success=true elapsed_ms=106
+native optimizer: large-CFG policy=maintained-O/local-redundancy input_words=399005 function_blocks>8192; global value-numbering exceeded 19GiB on captured native CFG; input/output validation retained
+native.compiler_budget worker_as=247685120 tool_as=691838976 total_as=939524096
+nvn: native CPU isolated end kind=recipe token=native-direct/bd097482b6181391.compute attempt=0 status=exit status: 0 elapsed_ms=151 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=67 source=[7d, 11, 0b, d0, 38, cb, 95, 8f, b3, 89, cb, 44, 6b, 3c, f3, ab, 74, fa, 3f, dd, ce, c5, 3e, 6a, 42, 96, 01, ab, af, d3, 33, b8] success=true elapsed_ms=152
+nvn: known native compute begin worker=3 recipe=70 source=[dd, 49, 7c, c6, 0e, 49, e0, c2, 60, 20, 65, cc, 00, 3a, 85, bb, 33, a3, 33, 58, 22, 5f, 6b, c3, 95, 16, cb, 10, 6c, 77, 25, 12]
+nvn: native CPU isolated begin kind=recipe token=native-direct/c158d7bf739c9ef1.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=21072183296 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358686196826112 source=dd497cc60e49e0c2602065cc003a85bb33a33358225f6bc39516cb106c772512 key=bcf7156fb4af52739770061312cd95a59e4611606de6103c42dbb3d527a412ab stage=Compute
+native.compiler_budget worker_as=245276672 tool_as=694247424 total_as=939524096
+native optimizer: optimized=1 input_bytes=99508 output_bytes=65056 accumulated_cpu_wall_ms=110 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358647542120448 success=true elapsed_ms=112
+nvn: native CPU isolated end kind=recipe token=native-direct/be5416fd526aef9f.compute attempt=0 status=exit status: 0 elapsed_ms=151 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=69 source=[23, d6, 2b, b8, 8c, fc, 5e, 79, c3, 42, f9, a9, da, c2, bf, de, b6, 95, 4d, 2c, 55, be, 1b, e4, f8, 0f, 40, e5, 1d, 59, ea, 3f] success=true elapsed_ms=152
+nvn: known native compute begin worker=8 recipe=71 source=[04, b1, 0e, b5, a9, 94, be, a4, 8f, 5f, f2, 42, 0b, 61, fd, ea, 76, 5e, 64, 71, 47, 15, 29, a0, ef, fd, 57, b8, 26, 89, 05, e7]
+nvn: native CPU isolated begin kind=recipe token=native-direct/c25e6bd66f173bd9.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358707671662592 source=04b10eb5a994bea48f5ff2420b61fdea765e6471471529a0effd57b8268905e7 key=97476ebe984fb84af3bbd3e16495f54580e420524251f6e7e945b4c223a70651 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=49652 output_bytes=26516 accumulated_cpu_wall_ms=36 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358707671662592 success=true elapsed_ms=37
+nvn: native CPU isolated end kind=recipe token=native-direct/c25e6bd66f173bd9.compute attempt=0 status=exit status: 0 elapsed_ms=76 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=71 source=[04, b1, 0e, b5, a9, 94, be, a4, 8f, 5f, f2, 42, 0b, 61, fd, ea, 76, 5e, 64, 71, 47, 15, 29, a0, ef, fd, 57, b8, 26, 89, 05, e7] success=true elapsed_ms=77
+nvn: known native compute begin worker=8 recipe=72 source=[36, fa, ad, 4c, 5b, 28, 66, 63, ed, d6, cc, e5, e5, fa, 3f, de, 13, 75, 2c, 31, 02, 39, fd, 8c, 56, d4, 45, 03, c6, 43, 9a, 76]
+nvn: native CPU isolated begin kind=recipe token=native-direct/c37ecfcab16a2880.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358729146499072 source=36faad4c5b286663edd6cce5e5fa3fde13752c310239fd8c56d44503c6439a76 key=93e9848b0e3a1557ba074dc561a3b7fa0e8210abd7495dc8d10e81813c8c3bc1 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=21872 output_bytes=9040 accumulated_cpu_wall_ms=9 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358729146499072 success=true elapsed_ms=10
+nvn: native CPU isolated end kind=recipe token=native-direct/c37ecfcab16a2880.compute attempt=0 status=exit status: 0 elapsed_ms=51 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=72 source=[36, fa, ad, 4c, 5b, 28, 66, 63, ed, d6, cc, e5, e5, fa, 3f, de, 13, 75, 2c, 31, 02, 39, fd, 8c, 56, d4, 45, 03, c6, 43, 9a, 76] success=true elapsed_ms=52
+nvn: known native compute begin worker=8 recipe=73 source=[0a, 61, 62, 2a, 01, 13, a9, 83, 16, 7e, 9c, 59, f5, 1c, 6e, 67, f4, 09, 14, 0a, 8d, 92, 63, 06, 16, 51, f7, d1, 0e, 71, a0, cc]
+nvn: native CPU isolated begin kind=recipe token=native-direct/c5caef8456413e8a.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=33151778816 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358750621335552 source=0a61622a0113a983167e9c59f51c6e67f409140a8d9263061651f7d10e71a0cc key=cdba2e18d9ce5e2ca7656e3d3233676172aa2e0d833bd7f0fc5e49a88fb84f9d stage=Compute
+native optimizer: optimized=1 input_bytes=1429844 output_bytes=902744 accumulated_cpu_wall_ms=5746 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6356998274678784 success=true elapsed_ms=6791
+nvn: native CPU isolated end kind=recipe token=native-direct/218c8a2f3a1abeb0.compute attempt=0 status=exit status: 0 elapsed_ms=6827 credits=1306525696 address_limit=1143209984
+nvn: known native compute end worker=0 recipe=7 source=[97, f1, ed, a9, c0, ac, 9f, 64, 74, e6, cd, b8, 68, 98, c8, e3, 28, 5c, 3a, 16, f8, 2c, d8, 13, b1, 91, f0, 1f, e1, 84, 7c, a3] success=true elapsed_ms=6841
+nvn: known native compute begin worker=0 recipe=74 source=[da, ca, 2e, 62, bb, 1d, 64, ef, 4e, 98, d4, a7, 02, b9, 73, 90, 8c, 1d, 40, 98, 25, f1, 33, c0, 2a, 2c, 36, 09, bc, 5a, 31, a1]
+compiler.memory boundary pressure=Some(MemoryPressure { available_bytes: 40091705344, host_available_bytes: 40091705344, cgroup_limit: None, cgroup_charge: None, rss_bytes: Some(25169920), heap: Some(HeapUsage { live_bytes: 744272, free_arena_bytes: 27223216 }) }) limiting_group=None
+compiler.memory waiting elapsed_ms=0 available=40091705344 reserved=35081158656 requested=1073741824 reserve=4177455616 active=8 exclusive_requested=false exclusive_active=false exclusive_waiters=0; waiting for external headroom or actual permit release, cancellable, no job deadline
+native.compiler_budget worker_as=288923648 tool_as=782721024 total_as=1071644672
+native.compiler_budget worker_as=257355776 tool_as=682168320 total_as=939524096
+nvn: native CPU isolated begin kind=recipe token=native-direct/c658a9cd0737abb0.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358784981073920 source=daca2e62bb1d64ef4e98d4a702b973908c1d409825f133c02a2c3609bc5a31a1 key=34bfac739657acc125db1c2619b5c5c48c74a84b35a30e16c9ecd8d7c6601883 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=31416 output_bytes=15888 accumulated_cpu_wall_ms=16 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358784981073920 success=true elapsed_ms=17
+nvn: native CPU isolated end kind=recipe token=native-direct/c658a9cd0737abb0.compute attempt=0 status=exit status: 0 elapsed_ms=51 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=0 recipe=74 source=[da, ca, 2e, 62, bb, 1d, 64, ef, 4e, 98, d4, a7, 02, b9, 73, 90, 8c, 1d, 40, 98, 25, f1, 33, c0, 2a, 2c, 36, 09, bc, 5a, 31, a1] success=true elapsed_ms=453
+nvn: known native compute begin worker=0 recipe=75 source=[0b, 5e, d0, db, fb, 21, 44, a5, ca, 81, 87, fb, 94, 25, bb, 64, 11, 59, af, 27, 5d, 47, 4a, 6e, 01, 06, 53, 2c, 5d, 3b, c0, 63]
+nvn: native CPU isolated begin kind=recipe token=native-direct/c6c426515419ef11.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358806455910400 source=0b5ed0dbfb2144a5ca8187fb9425bb641159af275d474a6e0106532c5d3bc063 key=2ed53b3ae2805698b5bebe40732b14a2cd4165529de018ff225f5b8126705b81 stage=Compute
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native optimizer: optimized=1 input_bytes=59284 output_bytes=33392 accumulated_cpu_wall_ms=44 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358806455910400 success=true elapsed_ms=45
+nvn: native CPU isolated end kind=recipe token=native-direct/c6c426515419ef11.compute attempt=0 status=exit status: 0 elapsed_ms=76 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=0 recipe=75 source=[0b, 5e, d0, db, fb, 21, 44, a5, ca, 81, 87, fb, 94, 25, bb, 64, 11, 59, af, 27, 5d, 47, 4a, 6e, 01, 06, 53, 2c, 5d, 3b, c0, 63] success=true elapsed_ms=77
+nvn: known native compute begin worker=0 recipe=76 source=[4b, 62, ba, 60, d5, 40, 5c, 7a, ff, 38, 24, 6b, 31, af, 14, 08, 04, 60, ee, 1d, 85, 14, a8, 19, fb, 1d, 8d, e7, 28, 3f, d9, b8]
+nvn: native CPU isolated begin kind=recipe token=native-direct/c6ceb02e02147af5.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358827930746880 source=4b62ba60d5405c7aff38246b31af14080460ee1d8514a819fb1d8de7283fd9b8 key=bccc312e36f625dd24080045a55b69d7c835c95bd8bf44e057d04c1fb192da7c stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=46904 output_bytes=24928 accumulated_cpu_wall_ms=29 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358827930746880 success=true elapsed_ms=31
+nvn: native CPU isolated end kind=recipe token=native-direct/c6ceb02e02147af5.compute attempt=0 status=exit status: 0 elapsed_ms=76 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=0 recipe=76 source=[4b, 62, ba, 60, d5, 40, 5c, 7a, ff, 38, 24, 6b, 31, af, 14, 08, 04, 60, ee, 1d, 85, 14, a8, 19, fb, 1d, 8d, e7, 28, 3f, d9, b8] success=true elapsed_ms=77
+nvn: known native compute begin worker=0 recipe=77 source=[c1, 7e, b1, 24, 8e, 56, 83, e5, c4, 7d, d4, 2e, 9b, e6, 3e, d0, 1d, 0d, 21, 33, 6a, e9, e8, e1, 3d, 91, 13, d8, 32, de, 54, a3]
+nvn: native CPU isolated begin kind=recipe token=native-direct/c7ea65ba9e158ffe.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6358849405583360 source=c17eb1248e5683e5c47dd42e9be63ed01d0d21336ae9e8e13d9113d832de54a3 key=df06cf26c756f7159b25a76cf4e3846abd56e05fe3d91cce9169d3faf084d25d stage=Compute
+native.compiler_budget worker_as=243916800 tool_as=695607296 total_as=939524096
+native optimizer: optimized=1 input_bytes=150916 output_bytes=99300 accumulated_cpu_wall_ms=186 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358849405583360 success=true elapsed_ms=259
+nvn: native CPU isolated end kind=recipe token=native-direct/c7ea65ba9e158ffe.compute attempt=0 status=exit status: 0 elapsed_ms=302 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=0 recipe=77 source=[c1, 7e, b1, 24, 8e, 56, 83, e5, c4, 7d, d4, 2e, 9b, e6, 3e, d0, 1d, 0d, 21, 33, 6a, e9, e8, e1, 3d, 91, 13, d8, 32, de, 54, a3] success=true elapsed_ms=304
+nvn: known native compute begin worker=0 recipe=78 source=[9a, 6f, 37, 53, f6, ad, 7d, 51, 38, 3b, 83, 1f, fb, 58, 33, 05, d0, ea, b4, 41, aa, 8e, 40, 33, e6, 39, 72, db, 75, ad, ea, f6]
+nvn: native CPU isolated begin kind=recipe token=native-direct/cb6716f0d5c27373.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=13958643712 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359081333817344 source=9a6f3753f6ad7d51383b831ffb583305d0eab441aa8e4033e63972db75adeaf6 key=4011a822a037f2ad9fc9ca6e5e07aaf34717abc6ec5e0df470626328d6bb7569 stage=Compute
+native optimizer: optimized=1 input_bytes=1460496 output_bytes=933280 accumulated_cpu_wall_ms=5971 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357367641866240 success=true elapsed_ms=7301
+nvn: native CPU isolated end kind=recipe token=native-direct/4ee79287cca40857.compute attempt=0 status=exit status: 0 elapsed_ms=7332 credits=1319108608 address_limit=1154220032
+nvn: known native compute end worker=4 recipe=23 source=[ea, 82, b8, 99, 9c, c1, 25, 40, 1c, b0, ee, cb, 09, 6f, e8, ef, d6, e8, c6, e9, 44, 4c, 65, 12, 49, 7e, c0, 0b, 16, 8c, fe, e5] success=true elapsed_ms=7343
+nvn: known native compute begin worker=4 recipe=79 source=[2c, b1, 47, e3, 8d, c9, 0c, a8, dc, 7d, 61, a9, ff, f2, b7, 3c, f2, 94, fc, ac, c9, b7, b7, 2e, 69, 91, ec, a1, bb, e5, 28, 84]
+nvn: native CPU isolated begin kind=recipe token=native-direct/cb9e816673c38977.compute attempt=0 requested=1103101952 initial_budget=1103101952 retry_budget=38386270208 credits=1103101952 address_limit=965214208 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359089923751936 source=2cb147e38dc90ca8dc7d61a9fff2b73cf294fcacc9b7b72e6991eca1bbe52884 key=338a0b77aabd396e64455cc2d113c3fa6ab308b211107021450cda7a19fde9a5 stage=Compute
+native.compiler_budget worker_as=244957184 tool_as=694566912 total_as=939524096
+native optimizer: large-CFG policy=maintained-O/local-redundancy input_words=645202 function_blocks>8192; global value-numbering exceeded 19GiB on captured native CFG; input/output validation retained
+native.compiler_budget worker_as=258224128 tool_as=706990080 total_as=965214208
+native optimizer: optimized=1 input_bytes=774332 output_bytes=522024 accumulated_cpu_wall_ms=1821 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358686196826112 success=true elapsed_ms=1875
+nvn: native CPU isolated end kind=recipe token=native-direct/c158d7bf739c9ef1.compute attempt=0 status=exit status: 0 elapsed_ms=1909 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=70 source=[dd, 49, 7c, c6, 0e, 49, e0, c2, 60, 20, 65, cc, 00, 3a, 85, bb, 33, a3, 33, 58, 22, 5f, 6b, c3, 95, 16, cb, 10, 6c, 77, 25, 12] success=true elapsed_ms=1917
+nvn: known native compute begin worker=3 recipe=80 source=[e4, bd, 22, b3, 26, d5, 6b, 35, 6c, 80, 82, ec, 20, 4d, ca, e6, 3b, 89, d1, 12, 82, 5d, 61, 03, f0, 80, b8, 3a, 5c, 64, 57, 02]
+nvn: native CPU isolated begin kind=recipe token=native-direct/cc4c152a94388b8b.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359124283490304 source=e4bd22b326d56b356c8082ec204dcae63b89d112825d6103f080b83a5c645702 key=4334f852e27701760df43b58f86842ede7d66ac4554f8e3490f48ef4fa376fc3 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=70552 output_bytes=39856 accumulated_cpu_wall_ms=56 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359124283490304 success=true elapsed_ms=58
+nvn: native CPU isolated end kind=recipe token=native-direct/cc4c152a94388b8b.compute attempt=0 status=exit status: 0 elapsed_ms=101 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=80 source=[e4, bd, 22, b3, 26, d5, 6b, 35, 6c, 80, 82, ec, 20, 4d, ca, e6, 3b, 89, d1, 12, 82, 5d, 61, 03, f0, 80, b8, 3a, 5c, 64, 57, 02] success=true elapsed_ms=103
+nvn: known native compute begin worker=3 recipe=81 source=[23, 81, f5, a0, e3, d2, aa, 17, 04, 73, 9e, c6, 6d, 52, 44, fa, 37, ca, 3e, 3d, a2, c9, 43, 07, 9a, 82, 8a, be, 8b, ed, fd, e3]
+nvn: native CPU isolated begin kind=recipe token=native-direct/ce0f9a9831ae06f3.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359145758326784 source=2381f5a0e3d2aa1704739ec66d5244fa37ca3e3da2c943079a828abe8bedfde3 key=71376ae0dac025f6f52886f819e35d93d135de0fbc06f62d2dc26f95c8c0380a stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=35372 output_bytes=18316 accumulated_cpu_wall_ms=25 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359145758326784 success=true elapsed_ms=26
+nvn: native CPU isolated end kind=recipe token=native-direct/ce0f9a9831ae06f3.compute attempt=0 status=exit status: 0 elapsed_ms=52 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=81 source=[23, 81, f5, a0, e3, d2, aa, 17, 04, 73, 9e, c6, 6d, 52, 44, fa, 37, ca, 3e, 3d, a2, c9, 43, 07, 9a, 82, 8a, be, 8b, ed, fd, e3] success=true elapsed_ms=52
+nvn: known native compute begin worker=3 recipe=82 source=[20, e7, 37, 12, de, 17, 4a, 41, fc, bd, 85, 6b, 79, 77, 8d, 4f, c3, 13, 29, 97, 68, 62, 5a, 89, 2b, cf, fe, a7, a2, d5, 28, 5d]
+nvn: native CPU isolated begin kind=recipe token=native-direct/d1b9d5f35887e6c1.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359167233163264 source=20e73712de174a41fcbd856b79778d4fc313299768625a892bcffea7a2d5285d key=3ed3853769667ebd0ca68b93e1ba84d17d1f67f3d3d97845f68dc56d6366a281 stage=Compute
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native optimizer: optimized=1 input_bytes=94688 output_bytes=77608 accumulated_cpu_wall_ms=106 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359167233163264 success=true elapsed_ms=113
+nvn: native CPU isolated end kind=recipe token=native-direct/d1b9d5f35887e6c1.compute attempt=0 status=exit status: 0 elapsed_ms=152 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=82 source=[20, e7, 37, 12, de, 17, 4a, 41, fc, bd, 85, 6b, 79, 77, 8d, 4f, c3, 13, 29, 97, 68, 62, 5a, 89, 2b, cf, fe, a7, a2, d5, 28, 5d] success=true elapsed_ms=154
+nvn: known native compute begin worker=3 recipe=83 source=[b5, 1d, 54, fb, e8, 78, 2e, 38, 1a, 1e, e4, 2a, 27, 23, cc, 2d, 37, b7, 32, 5f, 72, 6a, 1d, d4, 41, 32, b0, 34, 0e, ef, c3, 69]
+nvn: native CPU isolated begin kind=recipe token=native-direct/d23ebe314e1ba451.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359188707999744 source=b51d54fbe8782e381a1ee42a2723cc2d37b7325f726a1dd44132b0340eefc369 key=b4e3deb94d9cbaffd41b12c6cd6d1aca0c95a9032f01e76e5a193bed62348054 stage=Compute
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native optimizer: optimized=1 input_bytes=67684 output_bytes=36316 accumulated_cpu_wall_ms=45 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359188707999744 success=true elapsed_ms=47
+nvn: native CPU isolated end kind=recipe token=native-direct/d23ebe314e1ba451.compute attempt=0 status=exit status: 0 elapsed_ms=76 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=83 source=[b5, 1d, 54, fb, e8, 78, 2e, 38, 1a, 1e, e4, 2a, 27, 23, cc, 2d, 37, b7, 32, 5f, 72, 6a, 1d, d4, 41, 32, b0, 34, 0e, ef, c3, 69] success=true elapsed_ms=77
+nvn: known native compute begin worker=3 recipe=84 source=[d5, 5e, bd, be, 35, 12, 66, 62, b3, c6, 40, fd, a4, 20, c4, 50, a1, 50, ab, 72, 11, f7, cd, fb, 3f, 57, 2b, ee, 75, 50, d5, 89]
+nvn: native CPU isolated begin kind=recipe token=native-direct/d478ef9e0f93b4fc.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=34091302912 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359210182836224 source=d55ebdbe35126662b3c640fda420c450a150ab7211f7cdfb3f572bee7550d589 key=e367aa2a6e75066c97e9007bc54d76bdc442d6ff9c62ed2959449c7084401e5d stage=Compute
+compiler.memory boundary pressure=Some(MemoryPressure { available_bytes: 40669216768, host_available_bytes: 40669216768, cgroup_limit: None, cgroup_charge: None, rss_bytes: Some(26845184), heap: Some(HeapUsage { live_bytes: 774624, free_arena_bytes: 28663328 }) }) limiting_group=None
+compiler.memory waiting elapsed_ms=5026 available=40669216768 reserved=35938893824 requested=13421772800 reserve=4177455616 active=9 exclusive_requested=false exclusive_active=false exclusive_waiters=0; waiting for external headroom or actual permit release, cancellable, no job deadline
+native optimizer: optimized=1 input_bytes=541936 output_bytes=378556 accumulated_cpu_wall_ms=982 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359081333817344 success=true elapsed_ms=1036
+nvn: native CPU isolated end kind=recipe token=native-direct/cb6716f0d5c27373.compute attempt=0 status=exit status: 0 elapsed_ms=1079 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=0 recipe=78 source=[9a, 6f, 37, 53, f6, ad, 7d, 51, 38, 3b, 83, 1f, fb, 58, 33, 05, d0, ea, b4, 41, aa, 8e, 40, 33, e6, 39, 72, db, 75, ad, ea, f6] success=true elapsed_ms=1083
+nvn: known native compute begin worker=0 recipe=85 source=[2a, 1b, b9, 53, a1, 75, 59, 61, 0d, b5, 99, 58, 8a, 51, 92, 7e, ef, d5, 62, 8a, 2e, a5, de, f3, 9b, 39, 22, 5a, da, cd, d4, 8d]
+nvn: native CPU isolated begin kind=recipe token=native-direct/d681e0eb983f5c98.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359218772770816 source=2a1bb953a17559610db599588a51927eefd5628a2ea5def39b39225adacdd48d key=466606d37bedfaa5fe23f19852b5959695ac9a815e96a773b633920a97562d49 stage=Compute
+native.compiler_budget worker_as=243765248 tool_as=695758848 total_as=939524096
+native optimizer: optimized=1 input_bytes=133452 output_bytes=66536 accumulated_cpu_wall_ms=115 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359218772770816 success=true elapsed_ms=117
+nvn: native CPU isolated end kind=recipe token=native-direct/d681e0eb983f5c98.compute attempt=0 status=exit status: 0 elapsed_ms=151 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=0 recipe=85 source=[2a, 1b, b9, 53, a1, 75, 59, 61, 0d, b5, 99, 58, 8a, 51, 92, 7e, ef, d5, 62, 8a, 2e, a5, de, f3, 9b, 39, 22, 5a, da, cd, d4, 8d] success=true elapsed_ms=152
+nvn: known native compute begin worker=0 recipe=86 source=[87, 8b, e1, b1, f2, da, c1, 88, 5e, 51, 9b, ed, f5, ed, c8, c6, bc, e1, 4a, 18, 47, d7, 99, ce, ee, 93, f1, c3, 18, 74, cf, 04]
+nvn: native CPU isolated begin kind=recipe token=native-direct/d7e881031659e934.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=14495514624 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native.compiler_budget worker_as=256815104 tool_as=682708992 total_as=939524096
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359240247607296 source=878be1b1f2dac1885e519bedf5edc8c6bce14a1847d799ceee93f1c31874cf04 key=aaa42429f5667970f2e8b357a732825b696fd61e4ca43c8249be172d2f65ee81 stage=Compute
+native.compiler_budget worker_as=244068352 tool_as=695455744 total_as=939524096
+native optimizer: optimized=1 input_bytes=1581136 output_bytes=1151372 accumulated_cpu_wall_ms=6173 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6357943167483904 success=true elapsed_ms=6258
+native optimizer: optimized=1 input_bytes=903392 output_bytes=558288 accumulated_cpu_wall_ms=2642 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358750621335552 success=true elapsed_ms=3230
+nvn: native CPU isolated end kind=recipe token=native-direct/476403ffeaf10bc1.compute attempt=1 status=exit status: 0 elapsed_ms=6300 credits=26843545600 address_limit=26575110144
+nvn: native CPU isolated begin kind=recipe token=native-direct/6df9409722126a04.compute attempt=1 requested=13421772800 initial_budget=1073741824 retry_budget=13421772800 credits=13421772800 address_limit=13153337344 live=false parent_cache=weak
+nvn: native CPU isolated end kind=recipe token=native-direct/c5caef8456413e8a.compute attempt=0 status=exit status: 0 elapsed_ms=3260 credits=1073741824 address_limit=939524096
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute end worker=8 recipe=73 source=[0a, 61, 62, 2a, 01, 13, a9, 83, 16, 7e, 9c, 59, f5, 1c, 6e, 67, f4, 09, 14, 0a, 8d, 92, 63, 06, 16, 51, f7, d1, 0e, 71, a0, cc] success=true elapsed_ms=3267
+nvn: known native compute begin worker=8 recipe=87 source=[74, 92, dc, 82, 88, aa, dd, 51, 6b, c2, 2e, c4, ec, 8d, dc, 25, 49, ee, ce, a0, 1a, 4b, f9, 7e, 68, d6, 22, 2f, 47, dc, f9, 59]
+nvn: native CPU isolated begin kind=recipe token=native-direct/d960694a66fdddc3.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute end worker=9 recipe=20 source=[5f, a0, 2f, 97, 45, 16, 29, 10, c5, 81, 4f, 3b, 11, 65, 52, b0, f8, 81, a4, 0d, c8, 35, f6, 6d, b4, 85, 9c, ee, 50, ee, cf, 43] success=true elapsed_ms=9223
+nvn: known native compute begin worker=9 recipe=88 source=[dd, 49, 7c, c6, 0e, 49, e0, c2, 60, 20, 65, cc, 00, 3a, 85, bb, 33, a3, 33, 58, 22, 5f, 6b, c3, 95, 16, cb, 10, 6c, 77, 25, 12]
+nvn: known native compute end worker=9 recipe=88 source=[dd, 49, 7c, c6, 0e, 49, e0, c2, 60, 20, 65, cc, 00, 3a, 85, bb, 33, a3, 33, 58, 22, 5f, 6b, c3, 95, 16, cb, 10, 6c, 77, 25, 12] success=true elapsed_ms=4
+nvn: known native compute begin worker=9 recipe=89 source=[e7, 3c, 77, 7c, 79, 12, e4, cf, 07, 20, d3, 48, a5, 89, 8d, 54, f1, 39, 08, 29, d9, 32, 11, 23, 25, bd, a3, 4e, af, d9, a8, 8b]
+nvn: native CPU isolated begin kind=recipe token=native-direct/dbc0c4a1191db4b7.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=24830279680 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+native optimizer: optimized=1 input_bytes=1596020 output_bytes=1300620 accumulated_cpu_wall_ms=3512 pipeline=maintained-O-based input_and_output_validated=true
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native.artifact_compile end job=6358643247153152 success=true elapsed_ms=3542
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359300377149440 source=73d781618fd5ccddecd34262cd277b985e1337f7f710502861c2f2be218dd369 key=aca419ff597f2a77dd64757be7c5b372dbbfc7503a1de681363577327809921b stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359308967084032 source=7492dc8288aadd516bc22ec4ec8ddc2549eecea01a4bf97e68d6222f47dcf959 key=249fb6a2cf4b12a31493aa2f8838d96554c5b7a75b1a69888c9d57ba4b6f3418 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359317557018624 source=e73c777c7912e4cf0720d348a5898d54f1390829d932112325bda34eafd9a88b key=7f6e059eb8049edc280bc7380a74f76197ff8586f786441d005eb17cdafc71f4 stage=Compute
+nvn: native CPU isolated end kind=recipe token=native-direct/be2d9857ebd3c05b.compute attempt=0 status=exit status: 0 elapsed_ms=3586 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=7 recipe=68 source=[d3, 00, 44, 50, 3e, 79, e2, 5d, 46, 28, ab, 17, 9b, f9, d5, a2, cb, e9, 55, ed, 1c, 32, c0, 62, 57, a8, f3, 1c, 6f, 5e, 3a, 65] success=true elapsed_ms=3598
+nvn: known native compute begin worker=7 recipe=90 source=[b3, 95, 2b, a6, 14, 2a, 05, 57, 20, e9, f2, 51, 6a, 3c, 38, 50, 22, 3c, 5d, 51, 89, d1, d2, 22, 25, 68, f4, b2, c6, 88, 19, 27]
+nvn: native CPU isolated begin kind=recipe token=native-direct/e0b3aebdd1d1ab14.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=20803747840 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native.compiler_budget worker_as=278052864 tool_as=12875284480 total_as=13153337344
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359339031855104 source=b3952ba6142a055720e9f2516a3c3850223c5d5189d1d2222568f4b2c6881927 key=a13bcdecb71033b8a886b6ff04c123c6505024054a3d56e524c7ffe870974de6 stage=Compute
+native.compiler_budget worker_as=245821440 tool_as=693702656 total_as=939524096
+native.compiler_budget worker_as=270860288 tool_as=668663808 total_as=939524096
+native optimizer: optimized=1 input_bytes=104752 output_bytes=76592 accumulated_cpu_wall_ms=119 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359308967084032 success=true elapsed_ms=122
+nvn: native CPU isolated end kind=recipe token=native-direct/d960694a66fdddc3.compute attempt=0 status=exit status: 0 elapsed_ms=151 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=87 source=[74, 92, dc, 82, 88, aa, dd, 51, 6b, c2, 2e, c4, ec, 8d, dc, 25, 49, ee, ce, a0, 1a, 4b, f9, 7e, 68, d6, 22, 2f, 47, dc, f9, 59] success=true elapsed_ms=152
+nvn: known native compute begin worker=8 recipe=91 source=[49, 11, ba, bd, 6d, 4c, a1, b7, 01, e1, 44, bf, 22, 0e, 6c, db, 94, 9b, b1, 4e, bc, 24, c9, ce, 43, 93, e2, 24, 9f, 93, 62, c7]
+nvn: native CPU isolated begin kind=recipe token=native-direct/e216ada6c2ce8a11.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359386276495360 source=4911babd6d4ca1b701e144bf220e6cdb949bb14ebc24c9ce4393e2249f9362c7 key=a40a230ee17b084def151a10cea34f7b662401aaba2fbd14092d32ed4094ae73 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=99492 output_bytes=65040 accumulated_cpu_wall_ms=113 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359386276495360 success=true elapsed_ms=115
+nvn: native CPU isolated end kind=recipe token=native-direct/e216ada6c2ce8a11.compute attempt=0 status=exit status: 0 elapsed_ms=151 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=8 recipe=91 source=[49, 11, ba, bd, 6d, 4c, a1, b7, 01, e1, 44, bf, 22, 0e, 6c, db, 94, 9b, b1, 4e, bc, 24, c9, ce, 43, 93, e2, 24, 9f, 93, 62, c7] success=true elapsed_ms=152
+nvn: known native compute begin worker=8 recipe=92 source=[2f, 65, 2d, 87, f4, b2, 96, 82, 48, 2d, 04, 32, 99, db, 0d, 5d, 54, 82, 43, e7, 70, f6, 22, 33, 75, cd, 6e, d9, 5f, 8b, b5, 51]
+nvn: native CPU isolated begin kind=recipe token=native-direct/e3ff4948ebfbef02.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=12079595520 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359407751331840 source=2f652d87f4b29682482d043299db0d5d548243e770f6223375cd6ed95f8bb551 key=f643e046ed55e341a06bbdfc3089a000978f81473625cc83abfe386d0c1ce0e8 stage=Compute
+native.compiler_budget worker_as=244916224 tool_as=694607872 total_as=939524096
+native optimizer: optimized=1 input_bytes=1195672 output_bytes=671736 accumulated_cpu_wall_ms=3182 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358505808199680 success=true elapsed_ms=4309
+nvn: native CPU isolated end kind=recipe token=native-direct/abda1e953845a5a9.compute attempt=0 status=exit status: 0 elapsed_ms=4339 credits=1224736768 address_limit=1071644672
+nvn: known native compute end worker=2 recipe=61 source=[a5, 33, 89, fa, dc, ca, 18, f4, 82, c3, b4, 87, ff, 2f, 2b, fa, 29, 19, bf, 44, bd, 95, 4c, 7a, 1a, db, fb, 8c, 52, 25, 0b, 84] success=true elapsed_ms=4348
+nvn: known native compute begin worker=2 recipe=93 source=[ac, 04, c6, 04, bd, 9b, 81, 35, 30, 95, e9, 2d, 5e, 79, 02, 4e, 0b, da, 33, 31, 1a, 7e, 1f, 0c, 29, 9a, 79, 10, aa, fe, da, 6f]
+nvn: native CPU isolated begin kind=recipe token=native-direct/e69894367724e399.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: native preparation CPU heartbeat sources=0/0 typed_recipes=84/97 compute_artifacts=84 elapsed_ms=10092
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359459290939392 source=ac04c604bd9b81353095e92d5e79024e0bda33311a7e1f0c299a7910aafeda6f key=6759a65b8874a5ea9f566824f320d93861114e277ff8a40ab7fc720b0d7c4885 stage=Compute
+native.compiler_budget worker_as=243752960 tool_as=695771136 total_as=939524096
+native optimizer: optimized=1 input_bytes=601660 output_bytes=364364 accumulated_cpu_wall_ms=1117 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359240247607296 success=true elapsed_ms=1128
+nvn: native CPU isolated end kind=recipe token=native-direct/d7e881031659e934.compute attempt=0 status=exit status: 0 elapsed_ms=1154 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=0 recipe=86 source=[87, 8b, e1, b1, f2, da, c1, 88, 5e, 51, 9b, ed, f5, ed, c8, c6, bc, e1, 4a, 18, 47, d7, 99, ce, ee, 93, f1, c3, 18, 74, cf, 04] success=true elapsed_ms=1158
+nvn: known native compute begin worker=0 recipe=94 source=[60, 1d, f7, 48, 8c, ab, 96, 08, 4a, 19, 56, 4f, a4, 9a, bd, ad, c1, 8a, 95, f1, 02, a9, 11, 9a, 3e, 6b, ff, 29, 75, 2f, a4, 5f]
+nvn: native CPU isolated begin kind=recipe token=native-direct/f8699342612fe318.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=8589934592 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359480765775872 source=601df7488cab96084a19564fa49abdadc18a95f102a9119a3e6bff29752fa45f key=2afce254bbe5b9f71ce9aa4c73dc8f88b31f524956997387019151ec584311ef stage=Compute
+native.compiler_budget worker_as=243757056 tool_as=695767040 total_as=939524096
+native optimizer: optimized=1 input_bytes=70512 output_bytes=47296 accumulated_cpu_wall_ms=51 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359459290939392 success=true elapsed_ms=61
+native optimizer: optimized=1 input_bytes=22472 output_bytes=9168 accumulated_cpu_wall_ms=12 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359480765775872 success=true elapsed_ms=13
+nvn: native CPU isolated end kind=recipe token=native-direct/e69894367724e399.compute attempt=0 status=exit status: 0 elapsed_ms=101 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=2 recipe=93 source=[ac, 04, c6, 04, bd, 9b, 81, 35, 30, 95, e9, 2d, 5e, 79, 02, 4e, 0b, da, 33, 31, 1a, 7e, 1f, 0c, 29, 9a, 79, 10, aa, fe, da, 6f] success=true elapsed_ms=103
+nvn: known native compute begin worker=2 recipe=95 source=[e5, 67, 08, 81, 2c, 5f, 7f, 49, 13, 91, 49, 39, 7d, 65, 1c, ec, 85, e3, 76, 4b, 64, e7, a0, d7, 7f, bb, 89, e4, 07, ee, ab, ef]
+nvn: native CPU isolated begin kind=recipe token=native-direct/fdb097e055180255.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=13287555072 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: native CPU isolated end kind=recipe token=native-direct/f8699342612fe318.compute attempt=0 status=exit status: 0 elapsed_ms=51 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=0 recipe=94 source=[60, 1d, f7, 48, 8c, ab, 96, 08, 4a, 19, 56, 4f, a4, 9a, bd, ad, c1, 8a, 95, f1, 02, a9, 11, 9a, 3e, 6b, ff, 29, 75, 2f, a4, 5f] success=true elapsed_ms=52
+nvn: known native compute begin worker=0 recipe=96 source=[73, d7, 81, 61, 8f, d5, cc, dd, ec, d3, 42, 62, cd, 27, 7b, 98, 5e, 13, 37, f7, f7, 10, 50, 28, 61, c2, f2, be, 21, 8d, d3, 69]
+nvn: native CPU isolated begin kind=recipe token=native-direct/fef40100d1ae708a.compute attempt=0 requested=1073741824 initial_budget=1073741824 retry_budget=13421772800 credits=1073741824 address_limit=939524096 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359502240612352 source=e56708812c5f7f49139149397d651cec85e3764b64e7a0d77fbb89e407eeabef key=9d5acd446fdb9622ae74e3a9b80f685210ba1a4dc3c12f44c601b3492383e97f stage=Compute
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359510830546944 source=73d781618fd5ccddecd34262cd277b985e1337f7f710502861c2f2be218dd369 key=aca419ff597f2a77dd64757be7c5b372dbbfc7503a1de681363577327809921b stage=Compute
+native.compiler_budget worker_as=244498432 tool_as=695025664 total_as=939524096
+native optimizer: optimized=1 input_bytes=1098912 output_bytes=752772 accumulated_cpu_wall_ms=4751 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358256700096512 success=true elapsed_ms=5714
+nvn: native CPU isolated end kind=recipe token=native-direct/948280f496d402f8.compute attempt=0 status=exit status: 0 elapsed_ms=5743 credits=1157627904 address_limit=1012924416
+nvn: known native compute end worker=5 recipe=49 source=[06, 20, 2b, 99, a0, 60, 40, b6, 0e, c4, 24, a4, af, f4, 4d, d2, 0f, be, 49, 62, 70, 34, 4c, 0b, 36, 68, 8e, 5d, 78, 33, cd, b1] success=true elapsed_ms=5754
+nvn: original Ampere source compiler worker=5 jobs=8 compute_artifacts=8 eligibility_hits=0 analyzed=0 elapsed_ms=10437
+native.compiler_budget worker_as=245518336 tool_as=694005760 total_as=939524096
+native optimizer: optimized=1 input_bytes=1421508 output_bytes=905632 accumulated_cpu_wall_ms=5541 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6358063426568192 success=true elapsed_ms=7076
+nvn: native CPU isolated end kind=recipe token=native-direct/8c3465e6798b7410.compute attempt=0 status=exit status: 0 elapsed_ms=7107 credits=1314914304 address_limit=1150550016
+nvn: known native compute end worker=6 recipe=45 source=[b1, 3a, 39, 4e, 19, 0d, 12, c2, 8d, 21, 69, 93, 83, 47, ed, 08, f3, b2, 4e, cb, 47, a7, 75, 2a, c7, 28, 8c, 5c, 2d, f2, 50, a7] success=true elapsed_ms=7117
+nvn: original Ampere source compiler worker=6 jobs=5 compute_artifacts=5 eligibility_hits=0 analyzed=0 elapsed_ms=10730
+native optimizer: optimized=1 input_bytes=230184 output_bytes=165080 accumulated_cpu_wall_ms=498 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359502240612352 success=true elapsed_ms=826
+nvn: native CPU isolated end kind=recipe token=native-direct/fdb097e055180255.compute attempt=0 status=exit status: 0 elapsed_ms=855 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=2 recipe=95 source=[e5, 67, 08, 81, 2c, 5f, 7f, 49, 13, 91, 49, 39, 7d, 65, 1c, ec, 85, e3, 76, 4b, 64, e7, a0, d7, 7f, bb, 89, e4, 07, ee, ab, ef] success=true elapsed_ms=859
+nvn: original Ampere source compiler worker=2 jobs=10 compute_artifacts=10 eligibility_hits=0 analyzed=0 elapsed_ms=11053
+native.artifact_compile end job=6359510830546944 success=false elapsed_ms=1062
+native preparation job failed: known native compute compile source=[73, d7, 81, 61, 8f, d5, cc, dd, ec, d3, 42, 62, cd, 27, 7b, 98, 5e, 13, 37, f7, f7, 10, 50, 28, 61, c2, f2, be, 21, 8d, d3, 69]: native SPIRV-Tools optimization: /home/igorw/Work/zelda-rust/build/native-cpu-preparation-target/release/build/shader-266fce7b0579fd97/out/native-spirv-opt exited signal: 6 (SIGABRT) (core dumped): terminate called after throwing an instance of 'std::bad_alloc'
+  what():  std::bad_alloc
+
+native optimizer: optimized=1 input_bytes=594744 output_bytes=360032 accumulated_cpu_wall_ms=1653 pipeline=maintained-O-based input_and_output_validated=true
+nvn: native CPU isolated end kind=recipe token=native-direct/fef40100d1ae708a.compute attempt=0 status=exit status: 1 elapsed_ms=1105 credits=1073741824 address_limit=939524096
+nvn: native CPU job terminated/allocator failure kind=recipe token=native-direct/fef40100d1ae708a.compute status=exit status: 1; retry=1 requested_credits=13421772800 completed artifacts retained; signal alone does not establish OOM
+nvn: native CPU isolated begin kind=recipe token=native-direct/fef40100d1ae708a.compute attempt=1 requested=13421772800 initial_budget=1073741824 retry_budget=13421772800 credits=13421772800 address_limit=13153337344 live=false parent_cache=weak
+native.artifact_compile end job=6359300377149440 success=true elapsed_ms=1692
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: native CPU isolated end kind=recipe token=native-direct/6df9409722126a04.compute attempt=1 status=exit status: 0 elapsed_ms=1731 credits=13421772800 address_limit=13153337344
+nvn: known native compute end worker=1 recipe=35 source=[73, d7, 81, 61, 8f, d5, cc, dd, ec, d3, 42, 62, cd, 27, 7b, 98, 5e, 13, 37, f7, f7, 10, 50, 28, 61, c2, f2, be, 21, 8d, d3, 69] success=true elapsed_ms=8854
+nvn: original Ampere source compiler worker=1 jobs=3 compute_artifacts=3 eligibility_hits=0 analyzed=0 elapsed_ms=11328
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native optimizer: optimized typed disk-cache hits=1
+nvn: native CPU isolated end kind=recipe token=native-direct/fef40100d1ae708a.compute attempt=1 status=exit status: 0 elapsed_ms=51 credits=13421772800 address_limit=13153337344
+nvn: known native compute end worker=0 recipe=96 source=[73, d7, 81, 61, 8f, d5, cc, dd, ec, d3, 42, 62, cd, 27, 7b, 98, 5e, 13, 37, f7, f7, 10, 50, 28, 61, c2, f2, be, 21, 8d, d3, 69] success=true elapsed_ms=1161
+nvn: original Ampere source compiler worker=0 jobs=10 compute_artifacts=10 eligibility_hits=0 analyzed=0 elapsed_ms=11365
+native optimizer: optimized=1 input_bytes=929936 output_bytes=582396 accumulated_cpu_wall_ms=2374 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359210182836224 success=true elapsed_ms=2946
+nvn: native CPU isolated end kind=recipe token=native-direct/d478ef9e0f93b4fc.compute attempt=0 status=exit status: 0 elapsed_ms=2985 credits=1073741824 address_limit=939524096
+nvn: known native compute end worker=3 recipe=84 source=[d5, 5e, bd, be, 35, 12, 66, 62, b3, c6, 40, fd, a4, 20, c4, 50, a1, 50, ab, 72, 11, f7, cd, fb, 3f, 57, 2b, ee, 75, 50, d5, 89] success=true elapsed_ms=2996
+nvn: original Ampere source compiler worker=3 jobs=19 compute_artifacts=19 eligibility_hits=0 analyzed=0 elapsed_ms=11409
+native.artifact_compile end job=6359317557018624 success=false elapsed_ms=2019
+native preparation job failed: known native compute compile source=[e7, 3c, 77, 7c, 79, 12, e4, cf, 07, 20, d3, 48, a5, 89, 8d, 54, f1, 39, 08, 29, d9, 32, 11, 23, 25, bd, a3, 4e, af, d9, a8, 8b]: native SPIRV-Tools optimization: /home/igorw/Work/zelda-rust/build/native-cpu-preparation-target/release/build/shader-266fce7b0579fd97/out/native-spirv-opt exited signal: 6 (SIGABRT) (core dumped): terminate called after throwing an instance of 'std::bad_alloc'
+  what():  std::bad_alloc
+
+nvn: native CPU isolated end kind=recipe token=native-direct/dbc0c4a1191db4b7.compute attempt=0 status=exit status: 1 elapsed_ms=2059 credits=1073741824 address_limit=939524096
+nvn: native CPU job terminated/allocator failure kind=recipe token=native-direct/dbc0c4a1191db4b7.compute status=exit status: 1; retry=1 requested_credits=24830279680 completed artifacts retained; signal alone does not establish OOM
+nvn: native CPU isolated begin kind=recipe token=native-direct/dbc0c4a1191db4b7.compute attempt=1 requested=24830279680 initial_budget=1073741824 retry_budget=24830279680 credits=24830279680 address_limit=24561844224 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359678334271488 source=e73c777c7912e4cf0720d348a5898d54f1390829d932112325bda34eafd9a88b key=7f6e059eb8049edc280bc7380a74f76197ff8586f786441d005eb17cdafc71f4 stage=Compute
+native.compiler_budget worker_as=279375872 tool_as=24282468352 total_as=24561844224
+native.artifact_compile end job=6359407751331840 success=false elapsed_ms=1919
+native preparation job failed: known native compute compile source=[2f, 65, 2d, 87, f4, b2, 96, 82, 48, 2d, 04, 32, 99, db, 0d, 5d, 54, 82, 43, e7, 70, f6, 22, 33, 75, cd, 6e, d9, 5f, 8b, b5, 51]: native SPIRV-Tools optimization: /home/igorw/Work/zelda-rust/build/native-cpu-preparation-target/release/build/shader-266fce7b0579fd97/out/native-spirv-opt exited signal: 6 (SIGABRT) (core dumped): terminate called after throwing an instance of 'std::bad_alloc'
+  what():  std::bad_alloc
+
+nvn: native CPU isolated end kind=recipe token=native-direct/e3ff4948ebfbef02.compute attempt=0 status=exit status: 1 elapsed_ms=1958 credits=1073741824 address_limit=939524096
+nvn: native CPU job terminated/allocator failure kind=recipe token=native-direct/e3ff4948ebfbef02.compute status=exit status: 1; retry=1 requested_credits=12079595520 completed artifacts retained; signal alone does not establish OOM
+compiler.memory boundary pressure=Some(MemoryPressure { available_bytes: 43069558784, host_available_bytes: 43069558784, cgroup_limit: None, cgroup_charge: None, rss_bytes: Some(27525120), heap: Some(HeapUsage { live_bytes: 492608, free_arena_bytes: 28011456 }) }) limiting_group=None
+compiler.memory waiting elapsed_ms=0 available=43069558784 reserved=27007123456 requested=12079595520 reserve=4177455616 active=3 exclusive_requested=false exclusive_active=false exclusive_waiters=0; waiting for external headroom or actual permit release, cancellable, no job deadline
+native optimizer: optimized=1 input_bytes=858324 output_bytes=799340 accumulated_cpu_wall_ms=2567 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359339031855104 success=true elapsed_ms=2633
+nvn: native CPU isolated end kind=recipe token=native-direct/e0b3aebdd1d1ab14.compute attempt=0 status=exit status: 0 elapsed_ms=2660 credits=1073741824 address_limit=939524096
+nvn: native CPU isolated begin kind=recipe token=native-direct/e3ff4948ebfbef02.compute attempt=1 requested=12079595520 initial_budget=1073741824 retry_budget=12079595520 credits=12079595520 address_limit=11811160064 live=false parent_cache=weak
+nvn: known native compute recipes=1 source=immutable-native-origins; current compiler/capabilities rebuild exact typed requests
+nvn: known native compute end worker=7 recipe=90 source=[b3, 95, 2b, a6, 14, 2a, 05, 57, 20, e9, f2, 51, 6a, 3c, 38, 50, 22, 3c, 5d, 51, 89, d1, d2, 22, 25, 68, f4, b2, c6, 88, 19, 27] success=true elapsed_ms=2671
+nvn: original Ampere source compiler worker=7 jobs=16 compute_artifacts=16 eligibility_hits=0 analyzed=0 elapsed_ms=12318
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6359798593355776 source=2f652d87f4b29682482d043299db0d5d548243e770f6223375cd6ed95f8bb551 key=f643e046ed55e341a06bbdfc3089a000978f81473625cc83abfe386d0c1ce0e8 stage=Compute
+native.compiler_budget worker_as=278470656 tool_as=11532689408 total_as=11811160064
+native optimizer: optimized=1 input_bytes=1031136 output_bytes=647076 accumulated_cpu_wall_ms=2198 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359678334271488 success=true elapsed_ms=2241
+nvn: native CPU isolated end kind=recipe token=native-direct/dbc0c4a1191db4b7.compute attempt=1 status=exit status: 0 elapsed_ms=2285 credits=24830279680 address_limit=24561844224
+nvn: known native compute end worker=9 recipe=89 source=[e7, 3c, 77, 7c, 79, 12, e4, cf, 07, 20, d3, 48, a5, 89, 8d, 54, f1, 39, 08, 29, d9, 32, 11, 23, 25, bd, a3, 4e, af, d9, a8, 8b] success=true elapsed_ms=4355
+nvn: original Ampere source compiler worker=9 jobs=4 compute_artifacts=4 eligibility_hits=0 analyzed=0 elapsed_ms=13965
+native optimizer: optimized=1 input_bytes=880652 output_bytes=703524 accumulated_cpu_wall_ms=1782 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359798593355776 success=true elapsed_ms=1818
+nvn: native CPU isolated end kind=recipe token=native-direct/e3ff4948ebfbef02.compute attempt=1 status=exit status: 0 elapsed_ms=1859 credits=12079595520 address_limit=11811160064
+nvn: known native compute end worker=8 recipe=92 source=[2f, 65, 2d, 87, f4, b2, 96, 82, 48, 2d, 04, 32, 99, db, 0d, 5d, 54, 82, 43, e7, 70, f6, 22, 33, 75, cd, 6e, d9, 5f, 8b, b5, 51] success=true elapsed_ms=4270
+nvn: original Ampere source compiler worker=8 jobs=18 compute_artifacts=18 eligibility_hits=0 analyzed=0 elapsed_ms=14176
+native optimizer: optimized=1 input_bytes=2580808 output_bytes=1861788 accumulated_cpu_wall_ms=6840 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6359089923751936 success=true elapsed_ms=6882
+nvn: native CPU isolated end kind=recipe token=native-direct/cb9e816673c38977.compute attempt=0 status=exit status: 0 elapsed_ms=6930 credits=1103101952 address_limit=965214208
+nvn: known native compute end worker=4 recipe=79 source=[2c, b1, 47, e3, 8d, c9, 0c, a8, dc, 7d, 61, a9, ff, f2, b7, 3c, f2, 94, fc, ac, c9, b7, b7, 2e, 69, 91, ec, a1, bb, e5, 28, 84] success=true elapsed_ms=6947
+nvn: original Ampere source compiler worker=4 jobs=4 compute_artifacts=4 eligibility_hits=0 analyzed=0 elapsed_ms=14749
+nvn: known native compute requests rebuilt=97; current compiler and device ABI, same live artifact/declaration keys; no roots or guest bindings restored
+nvn: original Ampere source compilation joined workers=10 sources=0 compute_artifacts=97 elapsed_ms=14754
+nvn: streamed native CPU preparation complete CpuPreparationReport { sources: 0, typed_recipes: 97, compute_artifacts: 97, live_typed_specializations: 0, unavailable: 0, eligibility_hits: 0, analyzed: 0, elapsed_ms: 14818 }; per-product checksummed store and durable outcomes, no Vulkan initialization

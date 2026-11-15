@@ -1,0 +1,7 @@
+native.server_cold token=2c632bd5143f06a66e7f7c7c4e7a6f69d10e774584db9afdf69c1f30368b0c04 attempt=0 credits=2147483648 address_limit=1879048192
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=6362744940920832 source=5c5fa19d72ea0aad551a07778c9514928891dce9c58adaf111a4d819177dddcc key=072891af369451de72aef274ee8a83cd23903f9452c52a928b3bdc4570b3605a stage=Fragment
+native.compiler_budget worker_as=277303296 tool_as=1601744896 total_as=1879048192
+native optimizer: optimized=1 input_bytes=26472 output_bytes=10680 accumulated_cpu_wall_ms=14 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=6362744940920832 success=true elapsed_ms=15
+native.server_cold token=2c632bd5143f06a66e7f7c7c4e7a6f69d10e774584db9afdf69c1f30368b0c04 attempt=0 status=0

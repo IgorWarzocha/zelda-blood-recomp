@@ -1,0 +1,10 @@
+{
+  "status": "process-error",
+  "runner_exit": 1,
+  "signal": null,
+  "outcome": "process-error",
+  "intentional_interrupt": false,
+  "gameplay_verified": false,
+  "forest_verified": false,
+  "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+}

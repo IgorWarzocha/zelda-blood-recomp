@@ -1,0 +1,1 @@
+{"elapsed": 122.27247093100004, "previous_elapsed": 120.16367587600007, "resident_vram_kib": 2328224, "previous_vram_kib": 1292712, "delta_kib": 1035512, "process": {"VmRSS": "9301328 kB", "VmHWM": "9451040 kB", "VmSwap": "0 kB", "Threads": "110"}}

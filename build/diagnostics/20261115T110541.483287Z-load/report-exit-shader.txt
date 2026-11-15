@@ -1,0 +1,23 @@
+shader / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T110541.483287Z-load
+Revision: 454aa14d74e959a74942915da48bd66c0434472b
+Run: process-error
+Stage: {"stage": "menu-gameplay-input-started", "elapsed": 78.09819585700006, "meaning": "A input only; menu and gameplay not verified"}
+Stage: {"stage": "interactive-input-observed", "elapsed": 78.09819585700006, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 84.38914323100016, "image": "window-84.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 84.93103408900015, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 96.05678076100003, "image": "window-96.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 134.32239683100033, "image": "window-134.png", "pipeline_ids": [], "artifact_jobs": {}, "remote_jobs": {}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Latest capture: window-136.json, elapsed=136.0s
+No gameplay/visual acceptance inferred from counters or process exit.
+game.err:22978: stage=Fragment source=a58d09e2a2321f3eec03ba4f64b4aaf751be0060971903d91fd9c68125cef5a1: executed access site=+0x90 guest=0x1af9c8050 access=0x1 bytes=4 misses=16575; trace source/operands versus admitted map, do not widen guards.
+game.err:22978: immutable pending-source ledger entries/truncated=('8', 'false'); inspect its actual stage/source and recorded/submitted launch facts (candidate set, NOT hang attribution).
+GPU samples=507 unavailable=0; sparse ALL_COMMANDS intervals, not total GPU busy time or isolated shader cost
+game.err:14871: kind=draw indexed=true indirect=None count=30 instances=1 pipeline_id=0x4ac6 pipeline=0x7fe543e0e6e0 area=1920x1080 n=2 mean_ms=2.1098 min_ms=1.9387 max_ms=2.2809 source=unknown fingerprint=unknown
+game.err:13397: kind=native-dispatch program=0x31 groups=[80, 180, 1] indirect=None n=2 mean_ms=1.6125 min_ms=1.1821 max_ms=2.0430 source=e0e1527db2049b3a8db7e44fb05191d905d168f8bc9e6fdbda1d82ab3230db61 fingerprint=50fa86348678c58d72d162ffc61d1364673bdb823a59a8d5f8136685a640a362
+game.err:15031: kind=native-dispatch program=0xc groups=[120, 1, 1] indirect=None n=20 mean_ms=1.1722 min_ms=0.7681 max_ms=1.4031 source=5fa02f9745162910c5814f3b116552b0f881a40dc835f66db4859cee50eecf43 fingerprint=4ed58f5fb4b145d896be9b9b3881d1a41ebd770c4c035822bfaa831d7c366274
+game.err:13838: kind=native-dispatch program=0x55 groups=[85, 1, 1] indirect=None n=17 mean_ms=1.0831 min_ms=0.8989 max_ms=2.5192 source=2cb147e38dc90ca8dc7d61a9fff2b73cf294fcacc9b7b72e6991eca1bbe52884 fingerprint=d574c7d285c399939dd07d1e52b3f92d68e039771f27a869ef58d0425999f522
+game.err:444: nvn: original Ampere source compilation joined workers=12 sources=0 compute_artifacts=97 elapsed_ms=70
+game.err:478: nvn: pipeline preparation finished original_ampere=94 elapsed_ms=675; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness
+game.err:22976: host: runtime incident saved to build/profile-rust/incidents/incident-1794740877221225127-149250.txt
+game.err:22978: host: graphics: Context { operation: "immutable_pending_source_ledger (pending candidates, NOT identified hang culprits): last_sequence=141154 omitted_pending_at_eviction_total=0
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T110541.483287Z-load (report is selective, not a complete diagnosis)

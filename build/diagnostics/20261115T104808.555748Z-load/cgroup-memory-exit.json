@@ -1,0 +1,92 @@
+{
+  "schema": 1,
+  "captured_at": "2026-11-15T10:53:21.214987+00:00",
+  "cgroup": {
+    "path": "/user.slice/user-1000.slice/user@1000.service/zeldarune0013e81ac1d43baab63e2e18b5f66a7.slice",
+    "values": {
+      "memory.current": 612319232,
+      "memory.peak": 19690139648,
+      "memory.swap.current": 0,
+      "memory.swap.peak": 0,
+      "memory.high": 22655447040,
+      "memory.max": 25172721664,
+      "memory.swap.high": "max",
+      "memory.swap.max": 0
+    },
+    "counters": {
+      "memory.events": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.events.local": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.swap.events": {
+        "high": 0,
+        "max": 0,
+        "fail": 0
+      },
+      "cgroup.events": {
+        "populated": 0,
+        "frozen": 0
+      }
+    },
+    "stat_bytes": {
+      "anon": 0,
+      "file": 554016768,
+      "kernel": 57970688,
+      "kernel_stack": 0,
+      "pagetables": 0,
+      "sec_pagetables": 0,
+      "percpu": 70848,
+      "sock": 0,
+      "shmem": 4096,
+      "file_mapped": 12288,
+      "file_dirty": 3284992,
+      "file_writeback": 0,
+      "inactive_anon": 0,
+      "active_anon": 4096,
+      "inactive_file": 421621760,
+      "active_file": 132382720,
+      "unevictable": 0,
+      "slab_reclaimable": 57866176,
+      "slab_unreclaimable": 15640
+    },
+    "errors": {}
+  },
+  "finite_or_unreadable_ancestors": [],
+  "ancestors_truncated": false,
+  "host": {
+    "meminfo_bytes": {
+      "MemTotal": 33563631616,
+      "MemAvailable": 24430653440,
+      "SwapTotal": 33562816512,
+      "SwapFree": 33436217344
+    },
+    "errors": {}
+  },
+  "meaning": "Values/stat are bytes; counters are counts. Stat categories overlap. Ancestor counters include other workloads; compare with the first sample.",
+  "slice": "zeldarune0013e81ac1d43baab63e2e18b5f66a7.slice",
+  "supervisor_pid": 51645,
+  "elapsed_seconds": 312.99631849499997,
+  "sample_interval_seconds": 1.0,
+  "scope": "aggregate run slice: build, preparation, transport and game",
+  "launcher_returncode": 1,
+  "launcher_exited": true,
+  "live_samples": 312,
+  "sampled_peak_current_bytes": 19306455040,
+  "collection_errors": {},
+  "exit_meaning": "before slice cleanup; remaining children may still hold memory. Post-exit current/stat are not peak attribution; see live and sampled-peak",
+  "sample_kind": "exit"
+}

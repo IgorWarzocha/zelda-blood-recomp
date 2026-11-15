@@ -1,0 +1,28 @@
+Verification: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T104808.555748Z-load
+Revision: ef9eb85f201542eab15c8cc2357c00800b1e0174
+Build: not-run; process: unknown
+Release compiler identity: True
+Guest present: not observed; nonblank window: not observed
+Gameplay / forest / 60 FPS acceptance: UNVERIFIED
+DPM restoration: not-run
+
+vulkan / checkpoint: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T104808.555748Z-load
+Revision: ef9eb85f201542eab15c8cc2357c00800b1e0174
+Stage: {"stage": "runner-started", "elapsed": 0}
+Stage: {"stage": "server-preparation-enabled", "elapsed": 0, "server": "server", "meaning": "CPU offload requested; artifacts and GPU pipelines not yet ready"}
+Stage: {"stage": "shader-preparation-started", "elapsed": 2.4790602400000807, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+Stage: {"stage": "preparation-progress-check", "elapsed": 60.246722081999906, "meaning": "inspect preparation progress and resources; no guest frame yet"}
+Latest capture: window-60.json, elapsed=60.2s
+No gameplay/visual acceptance inferred from counters or process exit.
+Sampled RSS peak=0.87GiB; latest process={'VmRSS': '908832 kB', 'VmHWM': '908832 kB', 'VmSwap': '0 kB', 'Threads': '39'}
+DRM 0000:2d:00.0:	89: resident VRAM=12 KiB; GTT=2 MiB (allocation, not utilisation)
+DRM 0000:2d:00.0:	88: resident VRAM=53488 KiB; GTT=67592 KiB (allocation, not utilisation)
+Image for inspection: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T104808.555748Z-load/window-60.png
+game.err:27: vk: KHR device fault monitoring enabled masked_reports=true device_lost_on_masked=false; watchdog coverage additionally requires native reset observation
+game.err:296: vk.pipeline_cache artifact_retired jobs=16 seeded_bytes=0 saved_bytes=Some(259432) rss_before=Some(716144640) rss_after=Some(716685312); driver cache destroyed, executable lifetime independent
+game.err:35: vk buffer pool: requests=1 reused=0 misses=1 idle_bytes=0 idle_buffers=0 budget_bytes=536870912
+game.err:297: vk: native-compute streaming compiler worker=4 job=16 id=17 typed=false spirv_words=72412 start_ms=672 elapsed_ms=633 success=true compile_required=false
+game.err:299: vk: native-compute streaming compiler worker=5 job=18 id=19 typed=true spirv_words=8753 start_ms=1382 elapsed_ms=20 success=true compile_required=false
+game.err:301: vk: native-compute streaming compiler worker=2 job=14 id=15 typed=true spirv_words=44781 start_ms=567 elapsed_ms=879 success=true compile_required=false
+game.err:302: vk: native-compute streaming compiler worker=7 job=17 id=18 typed=true spirv_words=44088 start_ms=1280 elapsed_ms=185 success=true compile_required=false
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T104808.555748Z-load (report is selective, not a complete diagnosis)

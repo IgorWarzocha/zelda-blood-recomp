@@ -1,0 +1,30 @@
+Verification: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T110541.483287Z-load
+Revision: 454aa14d74e959a74942915da48bd66c0434472b
+Build: not-run; process: unknown
+Release compiler identity: True
+Guest present: observed; nonblank window: observed
+Gameplay / forest / 60 FPS acceptance: UNVERIFIED
+DPM restoration: not-run
+
+vulkan / checkpoint: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T110541.483287Z-load
+Revision: 454aa14d74e959a74942915da48bd66c0434472b
+Stage: {"stage": "shader-preparation-started", "elapsed": 2.478937139000209, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+Stage: {"stage": "shader-preparation-complete", "elapsed": 2.8836593890000586, "source": "game.err", "marker": "pipeline preparation finished"}
+Stage: {"stage": "first-guest-present", "elapsed": 14.741989792000368, "source": "game.err", "marker": "first guest image successfully presented"}
+Stage: {"stage": "video-delivery-started", "elapsed": 20.03179852600033, "source": "game.err", "marker": "guest-delivered movie progress"}
+Stage: {"stage": "nonblank-video-source-delivered", "elapsed": 23.953886208000313, "source": "game.err", "marker": "video: nonblank picture delivered"}
+Stage: {"stage": "video-nonblank-observed", "elapsed": 26.171930916000292, "image": "window-26.png", "meaning": "pixel content only; scene correctness unverified"}
+Latest capture: window-26.json, elapsed=26.2s
+No gameplay/visual acceptance inferred from counters or process exit.
+Sampled RSS peak=3.69GiB; latest process={'VmRSS': '3867428 kB', 'VmHWM': '3867428 kB', 'VmSwap': '0 kB', 'Threads': '122'}
+DRM 0000:2d:00.0:	95: resident VRAM=12 KiB; GTT=2 MiB (allocation, not utilisation)
+DRM 0000:2d:00.0:	94: resident VRAM=538368 KiB; GTT=111376 KiB (allocation, not utilisation)
+Image for inspection: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T110541.483287Z-load/window-26.png
+game.err:27: vk: KHR device fault monitoring enabled masked_reports=true device_lost_on_masked=false; watchdog coverage additionally requires native reset observation
+game.err:383: vk.pipeline_cache artifact_retired jobs=64 seeded_bytes=20480 saved_bytes=None rss_before=Some(220807168) rss_after=Some(220807168); driver cache destroyed, executable lifetime independent
+game.err:5104: vk buffer pool: requests=4096 reused=3957 misses=139 idle_bytes=46676480 idle_buffers=16 budget_bytes=536870912
+game.err:5550: hud.live: unix_ms=1794740768137 Guest presents: 17.0 fps, age 0.0s | Movie delivery: 52.8% / 31.7 fps, PTS age 0.0s
+game.err:5565: vk.operation_profile sample=99 kind=native-dispatch program=0x4f groups=[60, 270, 1] indirect=None gpu_ns=540400 record_elapsed_ns=12091587531 record_wall_ns=1794740768213662023 resolve_wall_ns=1794740768218399823
+game.err:5582: vk.operation_profile sample=100 kind=native-dispatch program=0x4f groups=[60, 270, 1] indirect=None gpu_ns=527480 record_elapsed_ns=12190764721 record_wall_ns=1794740768312839223 resolve_wall_ns=1794740768317074680
+game.err:5606: vk.operation_profile sample=101 kind=native-dispatch program=0x4f groups=[60, 270, 1] indirect=None gpu_ns=616480 record_elapsed_ns=12335032353 record_wall_ns=1794740768457106855 resolve_wall_ns=1794740768472679793
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T110541.483287Z-load (report is selective, not a complete diagnosis)

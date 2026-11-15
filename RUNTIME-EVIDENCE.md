@@ -23,7 +23,29 @@ A private full-resolution companion runs composite, tile processing and neural
 processing before the original UI. Depth-attachment qualification and neural
 coordinate-bias errors found in the game have been corrected.
 
-The latest `033518` run includes PR 99's bounded filesystem path reads and
+PRs 100 to 103 are integrated locally with original commit ancestry. They add
+dynamic colour-output reuse, compile-only lookahead and smaller guarded shader
+emission. The combined release build passed in 46.37 seconds with zero warnings.
+In `104808`, new-compiler preparation completed at 127.89 seconds, followed by
+the first guest image at 139.34 seconds. Lookahead completed 31 driver predictions,
+13 claimed by real consumers, with up to three predictions pending. Its 34 preview
+windows took 54.10 ms in total, with a maximum of 8.51 ms. The title looked correct,
+but forest loading aborted on the recurring compute read at `0x1af9c8050`, source
+`73d781` at instruction `+0x740`. This was a real SIGABRT. Parallel preparation
+works, but a loading-time or gameplay improvement is not established.
+
+The `110541` run includes `454aa14d`, retaining fault-checked scalar GPU sources
+across consumer retries and checking physical input-copy lineage. Its combined
+release build passed in 42.71 seconds with zero warnings. Warm preparation finished
+at 2.88 seconds and the first guest image appeared at 14.74 seconds. The title
+rendered at about 45 FPS. Loading still failed, this time with a reported graphics
+error and process exit 1, not SIGABRT. Fragment source `a58d09` read the same
+unresolved address at instruction `+0x90`. The scalar fix does not yet establish
+resolution of the shared resource defect. Igor also reports choppy menu
+transitions. Title screenshots and average FPS do not clear that regression.
+Neither run reached verified forest gameplay. Raw evidence accompanies both runs.
+
+The earlier `033518` run includes PR 99's bounded filesystem path reads and
 `f84fea1`'s historical ownership fix, at runtime revision `e02d429`. The combined
 release build passed in 40.32 seconds with zero Rust warnings. Warm preparation
 finished in 3.27 seconds and the first guest image appeared at 14.32 seconds.

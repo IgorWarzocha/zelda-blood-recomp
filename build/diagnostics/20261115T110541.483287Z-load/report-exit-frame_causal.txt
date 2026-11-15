@@ -1,0 +1,13 @@
+frame_causal / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T110541.483287Z-load
+Revision: 454aa14d74e959a74942915da48bd66c0434472b
+Run: process-error
+Stage: {"stage": "menu-gameplay-input-started", "elapsed": 78.09819585700006, "meaning": "A input only; menu and gameplay not verified"}
+Stage: {"stage": "interactive-input-observed", "elapsed": 78.09819585700006, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 84.38914323100016, "image": "window-84.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 84.93103408900015, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 96.05678076100003, "image": "window-96.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 134.32239683100033, "image": "window-134.png", "pipeline_ids": [], "artifact_jobs": {}, "remote_jobs": {}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Latest capture: window-136.json, elapsed=136.0s
+No gameplay/visual acceptance inferred from counters or process exit.
+No bounded frame-causal trace requested; critical path unmeasured.
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T110541.483287Z-load (report is selective, not a complete diagnosis)

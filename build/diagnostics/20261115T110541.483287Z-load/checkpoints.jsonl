@@ -1,0 +1,14 @@
+{"stage": "runner-started", "elapsed": 0}
+{"stage": "server-preparation-enabled", "elapsed": 0, "server": "server", "meaning": "CPU offload requested; artifacts and GPU pipelines not yet ready"}
+{"stage": "shader-preparation-started", "elapsed": 2.478937139000209, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+{"stage": "shader-preparation-complete", "elapsed": 2.8836593890000586, "source": "game.err", "marker": "pipeline preparation finished"}
+{"stage": "first-guest-present", "elapsed": 14.741989792000368, "source": "game.err", "marker": "first guest image successfully presented"}
+{"stage": "video-delivery-started", "elapsed": 20.03179852600033, "source": "game.err", "marker": "guest-delivered movie progress"}
+{"stage": "nonblank-video-source-delivered", "elapsed": 23.953886208000313, "source": "game.err", "marker": "video: nonblank picture delivered"}
+{"stage": "video-nonblank-observed", "elapsed": 26.171930916000292, "image": "window-26.png", "meaning": "pixel content only; scene correctness unverified"}
+{"stage": "menu-gameplay-input-started", "elapsed": 78.09819585700006, "meaning": "A input only; menu and gameplay not verified"}
+{"stage": "interactive-input-observed", "elapsed": 78.09819585700006, "meaning": "requested input only; guest receipt and scene unverified"}
+{"stage": "unverified-loading-indicator", "elapsed": 84.38914323100016, "image": "window-84.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+{"stage": "automatic-input-complete", "elapsed": 84.93103408900015, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+{"stage": "unverified-interactive-transition", "elapsed": 96.05678076100003, "image": "window-96.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+{"stage": "unverified-required-shader-preparation", "elapsed": 134.32239683100033, "image": "window-134.png", "pipeline_ids": [], "artifact_jobs": {}, "remote_jobs": {}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}

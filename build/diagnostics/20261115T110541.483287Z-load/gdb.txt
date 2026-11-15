@@ -1,0 +1,11 @@
+Running as unit: run-p149213-i121961.scope; invocation ID: 781b1abd2609461abe50445985228f4f
+warning: Missing auto-load script at offset 0 in section .debug_gdb_scripts
+of file /home/igorw/Documents/zelda-rust/target/release/host.
+Use `info auto-load python-scripts [REGEXP]' to list them.
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/usr/lib/libthread_db.so.1".
+[Inferior 1 (process 149250) exited with code 01]
+The program has no registers now.
+No registers.
+No stack.
+No current process: you must name one.
