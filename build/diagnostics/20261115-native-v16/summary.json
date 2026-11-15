@@ -1,0 +1,46 @@
+{
+  "source_revision": "65cfb49c670a639cf7f4e1171e7a820ce7fa1aaa",
+  "compiler_sha256": "d7bfad40098d239b327731121d5220b4dbbefff2f3e4d8f5d0580508d55f65ca",
+  "library_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+  "v15_sha256": "0433c8e184333769e2b0b0eb576e37d9f78cc96381f350432b1704c63f53d18d",
+  "v14_sha256": "8e3818558955ee068c2a453a2cf2d72a72a6f006f9627f0db8b275f88080c750",
+  "patch_header_sha256": "9838733891d144d5ce598749e45d6ade37d866b2ec8239431010c315fbb2dc17",
+  "generated_guest_dispatch_tables_byte_identical_to_v15": true,
+  "modules": {
+    "main": {
+      "new_count": 65536,
+      "same_entry_set_as_v14": true,
+      "same_entry_set_as_v15": true,
+      "same_inventory_order_as_v15": true,
+      "missing_entry_symbols": 0,
+      "missing_core_symbols": 0,
+      "native_object_changed_vs_v15": true
+    },
+    "subsdk0": {
+      "new_count": 1289,
+      "same_entry_set_as_v14": true,
+      "same_entry_set_as_v15": true,
+      "same_inventory_order_as_v15": true,
+      "missing_entry_symbols": 0,
+      "missing_core_symbols": 0,
+      "native_object_changed_vs_v15": true
+    },
+    "sdk": {
+      "new_count": 38550,
+      "same_entry_set_as_v14": true,
+      "same_entry_set_as_v15": true,
+      "same_inventory_order_as_v15": true,
+      "missing_entry_symbols": 0,
+      "missing_core_symbols": 0,
+      "native_object_changed_vs_v15": true
+    }
+  },
+  "linked_elf_missing_entries": 0,
+  "linked_elf_missing_cores": 0,
+  "required_abi_exports_present": true,
+  "static_direct_leaf_calls": 21752,
+  "static_direct_transitive_summary_calls": 4208,
+  "baseline_c_objects_content_checked_reused": 551,
+  "native_objects_rebuilt": 3,
+  "runtime_game_validation": false
+}
