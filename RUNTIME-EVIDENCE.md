@@ -39,8 +39,11 @@ returned eight-frame preparation time from 53.0 to 31.5 ms, near the earlier
 The integrated GitHub PRs 87 to 92 address stage preparation, clipped source
 proofs, readback staging, independent command recording, pure register replay,
 copy-supplied body inputs and duplicate COW faults. Native scalar/vector bit
-transfers are also implemented. This combined source still awaits the local
-release/native build and real-game run; upstream builds do not establish FPS.
+transfers are also implemented. The combined local release build passed in
+40.43 seconds, followed by a full 551-source native/baseline rebuild retaining
+the complete previous native inventory. The formerly rejected hot bitstream
+entry and its two neighbouring entries are now in the native library. Real-game
+validation of this batch remains pending; builds do not establish FPS.
 
 The desktop has a Ryzen 7 5800X3D with 16 logical CPUs and about 32 GiB RAM.
 Runs use an aggregate allowance of 12 logical CPU equivalents, not a single-core
