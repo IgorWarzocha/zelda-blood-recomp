@@ -1,5 +1,5 @@
 //! Driver command state belongs to one command buffer, never to guest resources.
-use super::super::{DepthState, RasterState, ShadingRateState};
+use super::super::{DepthState, NativeOutputState, RasterState, ShadingRateState};
 use crate::gpu::native_graphics::Native;
 use ash::vk;
 
@@ -11,6 +11,7 @@ pub(in crate::gpu::game) struct DrawState {
     viewport: Option<[u32; 6]>,
     scissor: Option<vk::Rect2D>,
     blend: Option<[u32; 4]>,
+    output: Option<NativeOutputState>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -66,6 +67,18 @@ struct FragmentKey {
 }
 
 impl DrawState {
+    pub(in crate::gpu::game) fn output(
+        &mut self,
+        native: &Native,
+        command: vk::CommandBuffer,
+        state: &NativeOutputState,
+    ) {
+        if self.output.as_ref() != Some(state) {
+            unsafe { native.output(command, state) };
+            self.output = Some(*state);
+        }
+    }
+
     pub(in crate::gpu::game) fn bind_pipeline(
         &mut self,
         device: &ash::Device,

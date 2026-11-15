@@ -1,8 +1,11 @@
 //! Layout-independent native graphics shader parts on current Vulkan hardware.
+mod features;
+mod output;
 use super::game::graphics::{DepthState, RasterState, ShadingRateState};
 use super::{adapter::Adapter, descriptor_heap, instance::Loaded};
 use crate::Error;
 use ash::vk;
+pub(super) use features::{dynamic3, output_supported, supported};
 
 pub(super) struct Native {
     pub heap: descriptor_heap::Heap,
@@ -10,54 +13,8 @@ pub(super) struct Native {
     pub diagnostic_native_gpl: bool,
     pub diagnostic_sets: bool,
     dynamic: ash::ext::extended_dynamic_state3::Device,
+    output: Option<ash::ext::extended_dynamic_state2::Device>,
     rates: Option<ash::khr::fragment_shading_rate::Device>,
-}
-pub(super) fn supported(loaded: &Loaded, adapter: &Adapter) -> bool {
-    let mut heap = descriptor_heap::Features::default();
-    let mut gpl = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default();
-    let mut dynamic = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default();
-    let mut maintenance = vk::PhysicalDeviceMaintenance5FeaturesKHR::default();
-    let mut query = vk::PhysicalDeviceFeatures2::default()
-        .push_next(&mut heap)
-        .push_next(&mut gpl)
-        .push_next(&mut dynamic)
-        .push_next(&mut maintenance);
-    unsafe {
-        loaded
-            .instance()
-            .get_physical_device_features2(adapter.physical, &mut query);
-    }
-    let mut properties = vk::PhysicalDeviceGraphicsPipelineLibraryPropertiesEXT::default();
-    let mut heap_properties = descriptor_heap::Properties::default();
-    unsafe {
-        loaded.instance().get_physical_device_properties2(
-            adapter.physical,
-            &mut vk::PhysicalDeviceProperties2::default()
-                .push_next(&mut properties)
-                .push_next(&mut heap_properties),
-        );
-    }
-    heap.descriptor_heap != 0
-        && gpl.graphics_pipeline_library != 0
-        && maintenance.maintenance5 != 0
-        && properties.graphics_pipeline_library_fast_linking != 0
-        && properties.graphics_pipeline_library_independent_interpolation_decoration != 0
-        && dynamic.extended_dynamic_state3_depth_clamp_enable != 0
-        && dynamic.extended_dynamic_state3_polygon_mode != 0
-        && dynamic.extended_dynamic_state3_provoking_vertex_mode != 0
-        && dynamic.extended_dynamic_state3_depth_clip_negative_one_to_one != 0
-        && dynamic.extended_dynamic_state3_sample_mask != 0
-        && dynamic.extended_dynamic_state3_alpha_to_coverage_enable != 0
-        && heap_properties.max_push_data >= 32
-        && [
-            heap_properties.sampler_alignment,
-            heap_properties.resource_alignment,
-            heap_properties.sampler_descriptor_alignment,
-            heap_properties.image_descriptor_alignment,
-            heap_properties.buffer_descriptor_alignment,
-        ]
-        .into_iter()
-        .all(|v| v.is_power_of_two() && v <= 8)
 }
 impl Native {
     pub(super) fn load(
@@ -65,6 +22,7 @@ impl Native {
         adapter: &Adapter,
         device: &ash::Device,
         rates: bool,
+        output: bool,
     ) -> Result<Self, Error> {
         let (diagnostic_gpl, diagnostic_sets, diagnostic_native_gpl) = match std::env::var(
             "ZELDA_NATIVE_GRAPHICS_DIAGNOSTIC",
@@ -103,6 +61,8 @@ impl Native {
             diagnostic_native_gpl,
             diagnostic_sets,
             dynamic: ash::ext::extended_dynamic_state3::Device::new(loaded.instance(), device),
+            output: output
+                .then(|| ash::ext::extended_dynamic_state2::Device::new(loaded.instance(), device)),
             rates: rates
                 .then(|| ash::khr::fragment_shading_rate::Device::new(loaded.instance(), device)),
         })

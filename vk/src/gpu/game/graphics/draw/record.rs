@@ -279,8 +279,10 @@ impl GameRenderer {
             if let Some(native) = native {
                 let _ = writeln!(
                     state,
-                    "native_roots={:x?}\nnative_buffers={:?}",
-                    native.roots, native.buffers
+                    "native_roots={:x?}\nnative_buffers={:?}\nnative_output={:?}",
+                    native.roots,
+                    native.buffers,
+                    native.state.and_then(|state| state.output.as_ref())
                 );
             }
             capture.write(
@@ -362,6 +364,13 @@ impl GameRenderer {
             }
             if let Some(state) = current {
                 driver_state.blend(&device, command, state.blend_constants);
+                if let Some(output) = &state.output {
+                    driver_state.output(
+                        self.logical.native_graphics.as_ref().ok_or(Error::Phase)?,
+                        command,
+                        output,
+                    );
+                }
             }
             if set != vk::DescriptorSet::null() {
                 device.cmd_bind_descriptor_sets(

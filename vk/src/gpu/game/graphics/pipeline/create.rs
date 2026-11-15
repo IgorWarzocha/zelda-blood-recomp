@@ -165,12 +165,29 @@ impl GraphicsCompiler {
                 .stencil_test_enable(d.stencil)
                 .front(d.front)
                 .back(d.back);
-            let attachments: Vec<_> = spec.colors.iter().map(|c| c.blend).collect();
+            let dynamic_output = dynamic_native
+                && self
+                    .logical
+                    .native_graphics
+                    .as_ref()
+                    .is_some_and(|n| n.output_supported());
+            let attachments: Vec<_> = spec
+                .colors
+                .iter()
+                .map(|c| {
+                    if dynamic_output {
+                        vk::PipelineColorBlendAttachmentState::default()
+                    } else {
+                        c.blend
+                    }
+                })
+                .collect();
+            let logic_op = (!dynamic_output).then_some(spec.logic_op).flatten();
             let blend = vk::PipelineColorBlendStateCreateInfo::default()
                 .attachments(&attachments)
                 .blend_constants(spec.blend_constants)
-                .logic_op_enable(spec.logic_op.is_some())
-                .logic_op(spec.logic_op.unwrap_or(vk::LogicOp::COPY));
+                .logic_op_enable(logic_op.is_some())
+                .logic_op(logic_op.unwrap_or(vk::LogicOp::COPY));
             let dynamic_states = if pre_raster.is_some() || dynamic_native {
                 let native = self.logical.native_graphics.as_ref().ok_or(Error::Phase)?;
                 let mut states = native.raster_states();
@@ -185,6 +202,7 @@ impl GraphicsCompiler {
                 }
                 if dynamic_native {
                     states.push(vk::DynamicState::BLEND_CONSTANTS);
+                    states.extend_from_slice(native.output_states());
                 }
                 states
             } else {

@@ -167,6 +167,9 @@ impl Logical {
             && supported12.buffer_device_address != 0
             && shader_int64
             && super::native_graphics::supported(loaded, adapter);
+        let dynamic_output = native_graphics
+            && has(ash::ext::extended_dynamic_state2::NAME)
+            && super::native_graphics::output_supported(loaded, adapter);
         eprintln!(
             "vk: layout-independent descriptor-heap/GPL capability={native_graphics}; normal graphics use the proven heap-monolithic correctness fallback, GPL library links diagnostic-only; unsupported devices retain descriptor-set monolithic pipelines"
         );
@@ -234,6 +237,7 @@ impl Logical {
             (native_graphics, ash::ext::graphics_pipeline_library::NAME),
             (native_graphics, ash::khr::pipeline_library::NAME),
             (native_graphics, ash::ext::extended_dynamic_state3::NAME),
+            (dynamic_output, ash::ext::extended_dynamic_state2::NAME),
             (native_graphics, ash::khr::maintenance5::NAME),
             (
                 shading_rate.is_some(),
@@ -306,13 +310,12 @@ impl Logical {
             .graphics_pipeline_library(native_graphics);
         let mut maintenance5 =
             vk::PhysicalDeviceMaintenance5FeaturesKHR::default().maintenance5(maintenance5_enabled);
-        let mut dynamic3 = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default()
-            .extended_dynamic_state3_depth_clamp_enable(native_graphics)
-            .extended_dynamic_state3_sample_mask(native_graphics)
-            .extended_dynamic_state3_alpha_to_coverage_enable(native_graphics)
-            .extended_dynamic_state3_polygon_mode(native_graphics)
-            .extended_dynamic_state3_provoking_vertex_mode(native_graphics)
-            .extended_dynamic_state3_depth_clip_negative_one_to_one(native_graphics);
+        let mut dynamic3 = super::native_graphics::dynamic3(native_graphics, dynamic_output);
+        let mut dynamic2 = vk::PhysicalDeviceExtendedDynamicState2FeaturesEXT::default()
+            .extended_dynamic_state2_logic_op(dynamic_output);
+        if dynamic_output {
+            features = features.push_next(&mut dynamic2);
+        }
         if native_graphics {
             features = features
                 .push_next(&mut heap_features)
@@ -402,6 +405,7 @@ impl Logical {
                 adapter,
                 &device,
                 shading_rate.is_some(),
+                dynamic_output,
             )?)
         } else {
             None

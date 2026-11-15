@@ -78,6 +78,7 @@ pub struct NativeGraphicsState {
     pub alpha_to_coverage: bool,
     pub negative_one_to_one: bool,
     pub blend_constants: [f32; 4],
+    pub output: Option<super::NativeOutputState>,
 }
 
 #[derive(Clone, Copy)]
