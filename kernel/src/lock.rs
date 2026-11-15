@@ -63,24 +63,35 @@ impl crate::Kernel {
     fn signal_key(&mut self, regs: &mut Registers) -> Result<Exec, KernelError> {
         let key = regs.x[0];
         let count = regs.x[1] as i32;
-        let mut woken = 0;
-        while count <= 0 || woken < count {
-            let ids: Vec<_> = self.condvar_waiters.ids(key).collect();
-            let Some(id) = self.best_of(&ids)? else {
-                break;
+        if count == 1 {
+            if let Some(id) = self.best_of(self.condvar_waiters.ids(key))? {
+                self.signal_condvar_waiter(id)?;
+            }
+        } else {
+            let candidates =
+                self.ordered_waiters(self.condvar_waiters.ids(key), self.condvar_waiters.len(key))?;
+            let limit = if count <= 0 {
+                usize::MAX
+            } else {
+                count as usize
             };
-            let (addr, tag) = {
-                let thread = self.thread(id)?;
-                (thread.wait.address, thread.wait.tag)
-            };
-            self.lock_acquire_for(id, addr, tag)?;
-            woken += 1;
+            for (_, _, id) in candidates.into_iter().take(limit) {
+                self.signal_condvar_waiter(id)?;
+            }
         }
         if self.condvar_waiters.len(key) == 0 {
             self.words.write_u32(key, 0)?;
         }
         regs.x[0] = 0;
         Ok(Exec::Done(SvcHandled::Kernel))
+    }
+
+    fn signal_condvar_waiter(&mut self, id: ThreadId) -> Result<(), KernelError> {
+        let (addr, tag) = {
+            let thread = self.thread(id)?;
+            (thread.wait.address, thread.wait.tag)
+        };
+        self.lock_acquire_for(id, addr, tag)
     }
 
     fn arm_condvar(
@@ -98,8 +109,7 @@ impl crate::Kernel {
     }
 
     pub(crate) fn lock_handoff(&mut self, addr: u64) -> Result<(), KernelError> {
-        let ids: Vec<_> = self.lock_waiters.ids(addr).collect();
-        let Some(id) = self.best_of(&ids)? else {
+        let Some(id) = self.best_of(self.lock_waiters.ids(addr))? else {
             self.words.write_u32(addr, 0)?;
             return Ok(());
         };

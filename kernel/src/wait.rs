@@ -14,9 +14,12 @@ pub(crate) enum WaitStart {
 
 impl crate::Kernel {
     /// Lowest raw priority, then the smallest wait sequence. The ids are one bucket.
-    pub(crate) fn best_of(&self, ids: &[ThreadId]) -> Result<Option<ThreadId>, KernelError> {
+    pub(crate) fn best_of(
+        &self,
+        ids: impl IntoIterator<Item = ThreadId>,
+    ) -> Result<Option<ThreadId>, KernelError> {
         let mut best: Option<(u8, u64, ThreadId)> = None;
-        for &id in ids {
+        for id in ids {
             let thread = self.thread(id)?;
             let prio = thread.priority.raw();
             let seq = thread.wait.seq;
@@ -31,6 +34,22 @@ impl crate::Kernel {
             }
         }
         Ok(best.map(|(_, _, id)| id))
+    }
+
+    /// Raw priority and wait sequence cannot change during a signal's kernel
+    /// operation. Freeze their order once, before waking or moving its members.
+    pub(crate) fn ordered_waiters(
+        &self,
+        ids: impl IntoIterator<Item = ThreadId>,
+        capacity: usize,
+    ) -> Result<Vec<(u8, u64, ThreadId)>, KernelError> {
+        let mut ordered = Vec::with_capacity(capacity);
+        for id in ids {
+            let thread = self.thread(id)?;
+            ordered.push((thread.priority.raw(), thread.wait.seq, id));
+        }
+        ordered.sort_unstable_by_key(|&(priority, seq, _)| (priority, seq));
+        Ok(ordered)
     }
 
     pub(crate) fn park_result(&mut self, id: ThreadId, code: u32) -> Result<(), KernelError> {

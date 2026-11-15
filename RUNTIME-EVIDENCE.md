@@ -770,3 +770,25 @@ summary supplements those files rather than replacing them with excerpts.
 Keep game inputs, generated guest code, saves, package files, private patch
 manifests, binary caches and large binary artefacts private. Repository access
 does not authorise changing its visibility.
+
+## Parallel runtime and native-coverage candidates, 2026-11-15
+
+Four independent crate changes based on `699055a` allow shared filesystem reads,
+sort each condvar broadcast once and retain donor membership, compile ordered
+atomics and TLS directly through Cranelift, and reuse immutable Vulkan descriptor
+plans and bound heaps. The combined release build of host, prepare-shaders and
+native-object passed on igor-server with zero Rust warnings. The baseline native
+compiler also built successfully. Raw build logs, commands, source hashes and
+aggregate coverage are in `build/diagnostics/20261115T145738Z-playability`.
+
+A bounded comparison scanned 286,338 original game spans and selected 64 complete
+regions containing the newly supported encodings. The candidate compiled 18
+regions, containing 1,370 instructions, that the baseline rejected. Their ELF
+objects, function symbols and entry reports matched. This targeted selection does
+not estimate whole-game coverage. Its zero admitted baseline regions also make
+zero regressions uninformative about existing selections. The emitted game code
+was not executed, and no FPS or loading-time improvement is established.
+
+Activation requires rebuilding the mixed native guest library while retaining
+the previous native entry inventory. The integrating owner retains actual game
+acceptance. Existing forest and canonical publication findings above are unchanged.

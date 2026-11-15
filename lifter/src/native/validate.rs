@@ -1,13 +1,15 @@
 use super::a64::{
-    ir::{Expr, Insn, Stmt},
+    ir::{Expr, Insn, Stmt, SysReg},
     ops::Op,
 };
 
 pub fn instruction(insn: &Insn) -> Result<(), String> {
-    // Kirikae's LDAR IR can be a plain Load. Do not lose its ordering when
-    // targeting our direct-address memory ABI, nor accept empty barrier IR.
-    if (insn.word >> 24) & 0x3f == 0b001000 || insn.word & 0xffff_f01f == 0xd503_301f {
-        return Err("ordered or exclusive memory instruction".into());
+    // Only the explicitly decoded atomic subset owns an ordering contract.
+    // Exclusive monitors and the inherited empty barrier IR remain unsupported.
+    if ((insn.word >> 24) & 0x3f == 0b001000 && !super::a64::ordered::supported(insn.word))
+        || insn.word & 0xffff_f01f == 0xd503_301f
+    {
+        return Err("unsupported exclusive memory instruction or barrier".into());
     }
     if insn.word & 0xffff_f01f == 0xd503_201f
         && insn.word != 0xd503_201f
@@ -24,12 +26,15 @@ pub fn instruction(insn: &Insn) -> Result<(), String> {
             | Stmt::SetReg(_, e)
             | Stmt::SetSp(e)
             | Stmt::SetNzcv(e)
+            | Stmt::SetSysReg(SysReg::TpidrEl0, e)
             | Stmt::SetV { value: e, .. }
             | Stmt::JumpIf(e, _)
             | Stmt::JumpIndirect(e)
             | Stmt::CallIndirect(e)
             | Stmt::Return(e) => expr(e)?,
-            Stmt::Store { size, addr, value } if matches!(size, 1 | 2 | 4 | 8) => {
+            Stmt::Store { size, addr, value } | Stmt::AtomicStore { size, addr, value }
+                if matches!(size, 1 | 2 | 4 | 8) =>
+            {
                 expr(addr)?;
                 expr(value)?;
             }
@@ -43,7 +48,22 @@ pub fn instruction(insn: &Insn) -> Result<(), String> {
 fn expr(e: &Expr) -> Result<(), String> {
     match e {
         Expr::Const(_) | Expr::Reg(_) | Expr::Sp | Expr::Nzcv | Expr::Tmp(_) | Expr::V { .. } => {}
-        Expr::Load { size, addr } if matches!(size, 1 | 2 | 4 | 8) => expr(addr)?,
+        Expr::SysReg(SysReg::TpidrEl0 | SysReg::TpidrroEl0) => {}
+        Expr::Load { size, addr } | Expr::AtomicLoad { size, addr }
+            if matches!(size, 1 | 2 | 4 | 8) =>
+        {
+            expr(addr)?
+        }
+        Expr::AtomicCas {
+            size,
+            addr,
+            expected,
+            value,
+        } if matches!(size, 1 | 2 | 4 | 8) => {
+            expr(addr)?;
+            expr(expected)?;
+            expr(value)?;
+        }
         Expr::Op(op, args) => {
             use Op::*;
             if !matches!(

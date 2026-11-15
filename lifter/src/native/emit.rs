@@ -1,7 +1,7 @@
 // Expression lowering adapted from Kirikae clif.rs @ 304a1093114f9ddbe268897e2ddb5576676d9b11.
 // Copyright (c) 2026 The Kirikae authors. MIT; see ../../LICENSE-Kirikae.
 use super::a64::ir::{Control, Expr, Insn, Stmt};
-use super::registers::{Registers, vector_offset, written_field};
+use super::registers::{Registers, tls_offset, vector_offset, written_field};
 use super::writeback::{self, Dirty};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, Value, types};
 use cranelift_frontend::FunctionBuilder;
@@ -66,11 +66,15 @@ pub(super) fn function(
                     let v = e.expr(expr, &temps);
                     e.store_cpu(offset_of!(cpu::Cpu, nzcv), v);
                 }
+                Stmt::SetSysReg(reg, expr) => {
+                    let v = e.expr(expr, &temps);
+                    e.store_cpu(tls_offset(*reg), v);
+                }
                 Stmt::SetV { reg, hi, value } => {
                     let v = e.expr(value, &temps);
                     e.store_cpu(vector_offset(*reg, *hi), v);
                 }
-                Stmt::Store { size, addr, value } => {
+                Stmt::Store { size, addr, value } | Stmt::AtomicStore { size, addr, value } => {
                     let p = e.expr(addr, &temps);
                     let v = e.expr(value, &temps);
                     let v = if *size == 8 {
@@ -78,7 +82,13 @@ pub(super) fn function(
                     } else {
                         e.b.ins().ireduce(int_type(*size), v)
                     };
-                    e.b.ins().store(MemFlagsData::new(), v, p, 0);
+                    if matches!(stmt, Stmt::AtomicStore { .. }) {
+                        // Cranelift's sequentially consistent atomic operation
+                        // preserves STLR ordering, including a following LDAR.
+                        e.b.ins().atomic_store(MemFlagsData::new(), v, p);
+                    } else {
+                        e.b.ins().store(MemFlagsData::new(), v, p, 0);
+                    }
                 }
                 Stmt::Jump(target) => {
                     e.b.ins().jump(edges[target], &[]);
@@ -183,20 +193,52 @@ impl Emitter<'_, '_> {
             Expr::Nzcv => self.load_cpu(offset_of!(cpu::Cpu, nzcv)),
             Expr::Tmp(n) => t[*n as usize].expect("lifter temporary defined before use"),
             Expr::V { reg, hi } => self.load_cpu(vector_offset(*reg, *hi)),
-            Expr::Load { size, addr } => {
+            Expr::SysReg(reg) => self.load_cpu(tls_offset(*reg)),
+            Expr::Load { size, addr } | Expr::AtomicLoad { size, addr } => {
                 let p = self.expr(addr, t);
-                let v = self
-                    .b
-                    .ins()
-                    .load(int_type(*size), MemFlagsData::new(), p, 0);
+                let v = if matches!(expr, Expr::AtomicLoad { .. }) {
+                    self.b
+                        .ins()
+                        .atomic_load(int_type(*size), MemFlagsData::new(), p)
+                } else {
+                    self.b
+                        .ins()
+                        .load(int_type(*size), MemFlagsData::new(), p, 0)
+                };
                 if *size == 8 {
                     v
                 } else {
                     self.b.ins().uextend(types::I64, v)
                 }
             }
+            Expr::AtomicCas {
+                size,
+                addr,
+                expected,
+                value,
+            } => {
+                let p = self.expr(addr, t);
+                let expected = self.expr(expected, t);
+                let value = self.expr(value, t);
+                let (expected, value) = if *size == 8 {
+                    (expected, value)
+                } else {
+                    (
+                        self.b.ins().ireduce(int_type(*size), expected),
+                        self.b.ins().ireduce(int_type(*size), value),
+                    )
+                };
+                let old = self
+                    .b
+                    .ins()
+                    .atomic_cas(MemFlagsData::new(), p, expected, value);
+                if *size == 8 {
+                    old
+                } else {
+                    self.b.ins().uextend(types::I64, old)
+                }
+            }
             Expr::Op(op, args) => self.op(*op, args, t),
-            _ => unreachable!("validated expression"),
         }
     }
 }

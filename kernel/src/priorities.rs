@@ -66,14 +66,8 @@ impl crate::Kernel {
         // This threshold only decreases, so maintaining it costs O(256) total.
         // Preserve creation-order first-touch observations without scanning
         // unrelated threads or retaining owner words across scheduling decisions.
-        let mut donors: Vec<_> = self
-            .lock_waiters
-            .keys()
-            .flat_map(|address| self.lock_waiters.ids(address))
-            .collect();
-        donors.sort_unstable_by_key(|id| id.raw());
         let mut lock_owners = HashMap::new();
-        for id in donors {
+        for id in self.lock_waiters.donors() {
             let donor = self.thread(id)?;
             let raw = donor.priority.raw();
             if donor.phase != Phase::Blocked

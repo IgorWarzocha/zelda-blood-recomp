@@ -138,6 +138,7 @@ impl GameRenderer {
                 false,
             )?;
         }
+        let mut null_sampled = None;
         for ((info, &(binding, element, kind)), &(view, sampler)) in resolved
             .images
             .iter()
@@ -172,7 +173,6 @@ impl GameRenderer {
                 continue;
             }
             if kind != vk::DescriptorType::SAMPLER {
-                let mut null;
                 let bytes = if let Some(view) = view {
                     let view = self.graphics.views.get(&view).ok_or(Error::Missing)?;
                     let index = usize::from(kind == vk::DescriptorType::STORAGE_IMAGE)
@@ -190,18 +190,26 @@ impl GameRenderer {
                 } else {
                     // Native nullDescriptor semantics, not a dummy image or
                     // fabricated successful guest access. Fault checks remain.
-                    null = descriptor_heap::Bytes::new(props.image_size)?;
-                    let kind = if kind == vk::DescriptorType::COMBINED_IMAGE_SAMPLER {
+                    if !matches!(
+                        kind,
                         vk::DescriptorType::SAMPLED_IMAGE
-                    } else {
-                        kind
-                    };
-                    heap.resource(
-                        &self.logical.device,
-                        &descriptor_heap::ResourceInfo::new(kind, std::ptr::null::<()>()),
-                        null.as_mut_slice(),
-                    )?;
-                    null.as_slice()
+                            | vk::DescriptorType::COMBINED_IMAGE_SAMPLER
+                    ) {
+                        return Err(Error::Unsupported);
+                    }
+                    if null_sampled.is_none() {
+                        let mut bytes = descriptor_heap::Bytes::new(props.image_size)?;
+                        heap.resource(
+                            &self.logical.device,
+                            &descriptor_heap::ResourceInfo::new(
+                                vk::DescriptorType::SAMPLED_IMAGE,
+                                std::ptr::null::<()>(),
+                            ),
+                            bytes.as_mut_slice(),
+                        )?;
+                        null_sampled = Some(bytes);
+                    }
+                    null_sampled.as_ref().ok_or(Error::Phase)?.as_slice()
                 };
                 let offset = append(&mut resources, props.image_descriptor_alignment, bytes)?;
                 array_offset(
@@ -253,7 +261,7 @@ impl GameRenderer {
         }
         let mut data = Vec::new();
         let mut root_offsets = [None; 8];
-        for stage in &plan.stages {
+        for stage in plan.stages.iter() {
             let at = align(data.len(), 8)?;
             data.resize(at, 0);
             let root = stage
@@ -273,7 +281,7 @@ impl GameRenderer {
                     .ok_or(Error::Memory)?,
                 0,
             );
-            for binding in &stage.bindings {
+            for binding in stage.bindings.iter() {
                 let &(resource, sampler) = offsets.get(&binding.global).ok_or(Error::Missing)?;
                 let at = at + binding.local as usize * 8;
                 data[at..at + 4].copy_from_slice(&resource.to_ne_bytes());
