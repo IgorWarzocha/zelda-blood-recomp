@@ -101,7 +101,7 @@ def main():
             ("futex", ["-p", str(args.pid), "-e", "syscalls:sys_enter_futex",
                        "-e", "syscalls:sys_exit_futex"]),
             ("futex-wait-stacks", ["-p", str(args.pid), "-e", "syscalls:sys_enter_futex",
-                                   "--filter", "val == 2 && ((op & 127) == 0 || (op & 127) == 9)",
+                                   "--filter", "val == 2 && (op == 0 || op == 128 || op == 9 || op == 137 || op == 265 || op == 393)",
                                    "--call-graph", "dwarf,16384"]),
             ("scheduler", ["-a", "-e", "sched:sched_switch", "-e", "sched:sched_waking",
                            "-e", "sched:sched_wakeup"]),
