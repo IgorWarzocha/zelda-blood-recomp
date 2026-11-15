@@ -31,7 +31,7 @@ pub(super) fn progress() -> super::OptimizerProgress {
 pub(super) fn enabled() -> Result<bool, CompileFailure> {
     CONFIG.get_or_init(|| {
         let enabled = match std::env::var("ZELDA_NATIVE_SPIRV_OPTIMIZE") {
-            Err(std::env::VarError::NotPresent) => false,
+            Err(std::env::VarError::NotPresent) => true,
             Ok(value) if value == "0" => false,
             Ok(value) if value == "1" => true,
             _ => return Err("ZELDA_NATIVE_SPIRV_OPTIMIZE must be 0 or 1".into()),
