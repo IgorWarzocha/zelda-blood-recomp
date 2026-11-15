@@ -16,6 +16,8 @@ def arguments(parser):
                         metavar="SECONDS", help="load mode: capture eight causal frames after first A input plus this delay (default 1s); bounded to 2s")
     causal.add_argument("--frame-causal-manual", action="store_true",
                         help="arm causal capture only when the printed fresh trigger is created; supports acknowledged perf attachment")
+    parser.add_argument("--frame-causal-whole-seconds", type=int, metavar="SECONDS",
+                        help="with --frame-causal-manual: lightweight whole-run queue/frame timeline from first present (1-120s), not an eight-frame zoom")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--frame-trigger-on-video", action="store_true",
                        help="retain frame capture settings and trigger after nonblank movie delivery")
@@ -26,6 +28,13 @@ def arguments(parser):
 
 
 def validate(parser, args):
+    whole = args.frame_causal_whole_seconds
+    if whole is not None:
+        if not args.frame_causal_manual or not 1 <= whole <= 120:
+            parser.error("--frame-causal-whole-seconds requires --frame-causal-manual and 1-120 seconds")
+        budget = args.seconds if args.seconds is not None else (60 if args.mode == "performance" else 180)
+        if budget < whole + 2:
+            parser.error("--seconds must be at least --frame-causal-whole-seconds + 2 for actual GPU-result draining")
     delay = args.frame_causal_on_input
     if delay is not None and (args.mode != "load" or not math.isfinite(delay) or not 0 <= delay <= 60):
         parser.error("--frame-causal-on-input requires load mode and a finite delay from 0 to 60 seconds")
@@ -34,6 +43,9 @@ def validate(parser, args):
 def causal_environment(args, env, out):
     env.pop("ZELDA_FRAME_CAUSAL_TRACE", None)
     env.pop("ZELDA_FRAME_CAUSAL_TRIGGER", None)
+    env.pop("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS", None)
+    if args.frame_causal_whole_seconds is not None:
+        env["ZELDA_FRAME_CAUSAL_WHOLE_SECONDS"] = str(args.frame_causal_whole_seconds)
     if args.frame_causal_movie:
         env["ZELDA_FRAME_CAUSAL_TRACE"] = str(out / "frame-causal.tsv")
         return None
