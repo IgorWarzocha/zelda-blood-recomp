@@ -63,13 +63,17 @@ def enter(percent, entrypoint=None):
     # Set its quota before any source hashing, build or server setup starts.
     control("set-property", "--runtime", name,
             f"CPUQuota={percent * budget['available_cpus']:g}%",
+            cpu_envelope.PERIOD_PROPERTY,
             f"MemoryHigh={budget['memory_high_bytes']}",
             f"MemoryMax={budget['memory_max_bytes']}",
             f"MemorySwapMax={budget['memory_swap_max_bytes']}")
     group = control("show", name, "--property=ControlGroup", "--value")
     directory = Path("/sys/fs/cgroup") / group.lstrip("/")
     quota, period = (directory / "cpu.max").read_text().split()
-    if quota == "max" or abs(int(quota) / int(period) - budget["cpu_equivalents"]) > 1 / int(period):
+    # systemd lengthens tiny quotas to keep the kernel's minimum 1ms budget.
+    period_clamped = percent * budget["available_cpus"] * cpu_envelope.PERIOD_USEC < 100_000
+    if (quota == "max" or (not period_clamped and int(period) != cpu_envelope.PERIOD_USEC)
+            or abs(int(quota) / int(period) - budget["cpu_equivalents"]) > 1 / int(period)):
         raise RuntimeError("run-owned CPU quota was not applied to the kernel cgroup")
     for filename, key in (("memory.high", "memory_high_bytes"),
                           ("memory.max", "memory_max_bytes"),
@@ -79,7 +83,7 @@ def enter(percent, entrypoint=None):
         if actual == 'max' or int(actual) != expected:
             raise RuntimeError(f"run-owned {filename} was not applied: {actual}")
     print(f"CPU budget: {percent:g}% of {budget['available_cpus']} available CPUs "
-          f"({budget['cpu_equivalents']:g} CPU equivalents), shared across the entire run",
+          f"({budget['cpu_equivalents']:g} CPU equivalents), 10ms quota period, shared across the entire run",
           flush=True)
     print(f"Memory budget: high={budget['memory_high_bytes']} "
           f"max={budget['memory_max_bytes']} swap_max={budget['memory_swap_max_bytes']} bytes; "

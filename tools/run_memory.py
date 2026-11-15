@@ -71,8 +71,15 @@ def group_snapshot(directory):
         except (OSError, ValueError) as error:
             errors[name] = str(error)
     stats = counters.pop("memory.stat", {})
+    cpu = {}
+    for name in ("cpu.max", "cpu.stat"):
+        try:
+            text = read_text(directory / name).strip()
+            cpu[name] = table(text) if name == "cpu.stat" else text
+        except (OSError, ValueError) as error:
+            errors[name] = str(error)
     return dict(path="/" + str(directory.relative_to(CGROUP_ROOT)).removeprefix("."),
-                values=scalar, counters=counters,
+                values=scalar, counters=counters, cpu=cpu,
                 stat_bytes={key: stats[key] for key in STAT_FIELDS if key in stats},
                 errors=errors)
 
