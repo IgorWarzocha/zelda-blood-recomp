@@ -35,12 +35,15 @@ pub fn run(directory: &Path) -> Result<(), String> {
         }
         let values = read_progress(&directory.join("ui-progress.tsv"));
         let status = values.get("phase").map(String::as_str).unwrap_or("waiting");
-        let terminal = matches!(status, "done" | "incomplete" | "failed" | "cancelled")
-            && values
-                .get("lease_released")
-                .is_some_and(|value| value == "true");
+        // Closing an error screen detaches it even if backend cleanup failed.
+        // It neither publishes lease release nor retries cancellation.
+        let dismissible = status == "failed"
+            || (matches!(status, "done" | "incomplete" | "cancelled")
+                && values
+                    .get("lease_released")
+                    .is_some_and(|value| value == "true"));
         if window.close_requested() {
-            if terminal {
+            if dismissible {
                 return Ok(());
             }
             if !cancelling {
@@ -101,11 +104,17 @@ fn paint(values: &BTreeMap<String, String>, seconds: f64, cancelling: bool) -> V
         [227, 229, 220, 255],
     );
     let completed = number(values, "completed");
-    let total = number(values, "total").filter(|total| *total > 0);
+    let total = number(values, "total");
     let fraction = completed
         .zip(total)
         .filter(|(done, total)| done <= total)
-        .map(|(done, total)| done as f64 / total as f64);
+        .map(|(done, total)| {
+            if total == 0 {
+                1.0
+            } else {
+                done as f64 / total as f64
+            }
+        });
     rect(&mut pixels, 240, 266, 480, 3, [48, 55, 57, 255]);
     if let Some(fraction) = fraction {
         rect(
@@ -133,11 +142,10 @@ fn paint(values: &BTreeMap<String, String>, seconds: f64, cancelling: bool) -> V
         "done" | "cancelled" => String::new(),
         _ if cancelling => "Stopping workers".into(),
         _ => match completed.zip(total) {
-            Some((done, total)) if done <= total => format!(
-                "{} / {} ({:.0}%)",
-                grouped(done),
-                grouped(total),
-                100.0 * done as f64 / total as f64
+            Some((done, total)) if done <= total => progress(
+                done,
+                total,
+                values.get("unit").map(String::as_str).unwrap_or("jobs"),
             ),
             _ => String::new(),
         },
@@ -171,6 +179,31 @@ fn paint(values: &BTreeMap<String, String>, seconds: f64, cancelling: bool) -> V
         );
     }
     pixels
+}
+
+fn progress(done: u64, total: u64, unit: &str) -> String {
+    let percent = if total == 0 {
+        100.0
+    } else {
+        (done as u128 * 1000 / total as u128) as f64 / 10.0
+    };
+    let counts = match unit {
+        "bytes" => format!("{} / {}", bytes(done), bytes(total)),
+        "files" => format!("{} / {} files", grouped(done), grouped(total)),
+        _ => format!("{} / {}", grouped(done), grouped(total)),
+    };
+    format!("{counts} ({percent:.1}%)")
+}
+
+fn bytes(value: u64) -> String {
+    let (scale, unit) = match value {
+        0..1_000 => return format!("{value} B"),
+        1_000..1_000_000 => (1_000.0, "KB"),
+        1_000_000..1_000_000_000 => (1_000_000.0, "MB"),
+        1_000_000_000..1_000_000_000_000 => (1_000_000_000.0, "GB"),
+        _ => (1_000_000_000_000.0, "TB"),
+    };
+    format!("{:.1} {unit}", value as f64 / scale)
 }
 
 fn grouped(value: u64) -> String {
