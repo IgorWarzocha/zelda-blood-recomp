@@ -182,12 +182,11 @@ impl GameRenderer {
             }
             let slot = self.available_present_slot()?;
             let acquire = self.graphics.present.as_ref().ok_or(Error::Surface)?.slots[slot].acquire;
-            if let Some(overlay) = overlay {
+            if overlay.is_some() {
                 let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
                 if present.views.len() != present.images.len() {
                     return Err(Error::Unsupported);
                 }
-                self.prepare_overlay(slot, overlay, present.format)?;
             }
             let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
             match unsafe {
@@ -257,7 +256,13 @@ impl GameRenderer {
             self.frame_timing.invalidate_interleaved_present();
         }
         self.frame_timing.suspended = true;
-        let blit = self.blit_guest(id, crop, index, slot, overlay.is_some());
+        let blit = (|| {
+            if let Some(overlay) = overlay {
+                let format = self.graphics.present.as_ref().ok_or(Error::Surface)?.format;
+                self.prepare_overlay(slot, overlay, format)?;
+            }
+            self.blit_guest(id, crop, index, slot, overlay.is_some())
+        })();
         self.frame_timing.suspended = false;
         if let Err(error) = blit {
             self.lifetime
