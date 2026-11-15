@@ -1,0 +1,114 @@
+"""Read actual offline receipts for the desktop loading screen, including old jobs."""
+from collections import Counter
+import json
+from pathlib import Path
+
+from server_preparation_transport import atomic_text
+
+
+MEANINGS = {
+    "waiting": "Waiting to start shader preparation",
+    "connecting": "Connecting to offline shader producer",
+    "producer-check": "Checking the frozen shader producer",
+    "building": "Building the frozen shader producer",
+    "mirroring": "Transferring shader inputs",
+    "discovering": "Discovering shader archives",
+    "known-requests": "Preparing retained shader requests",
+    "preparing": "Preparing shaders",
+    "offline-coverage": "Recording shader coverage",
+    "offline-finished": "Offline shader work finished",
+    "cancelling": "Cancelling shader preparation",
+    "cancelled": "Shader preparation cancelled",
+    "failed": "Shader preparation failed. See the log for details.",
+    "incomplete": "Preparation finished with unresolved shaders. See the log for details.",
+    "done": "Shader preparation complete",
+}
+
+
+def phase_meaning(phase):
+    return MEANINGS.get(phase, phase)
+
+
+def fields(path):
+    if not path.exists():
+        return {}
+    return dict(line.split("\t", 1) for line in path.read_text().splitlines() if "\t" in line)
+
+
+class Progress:
+    def __init__(self, run):
+        self.run = Path(run)
+        self.backend = self.run / "shader-server"
+        self.offset = 0
+        self.pending = b""
+        self.counts = Counter()
+
+    def receipts(self):
+        path = self.backend / "ready.tsv"
+        if not path.exists():
+            return False
+        if path.stat().st_size < self.offset:
+            raise ValueError("offline receipt ledger shrank while being observed")
+        with path.open("rb") as stream:
+            stream.seek(self.offset)
+            chunk = stream.read()
+            self.offset += len(chunk)
+        lines = (self.pending + chunk).split(b"\n")
+        self.pending = lines.pop()
+        for line in lines:
+            columns = line.decode().split("\t")
+            if (len(columns) != 6 or int(columns[0]) != sum(self.counts.values())
+                    or columns[3] not in ("compute", "graphics", "typed", "unavailable")):
+                raise ValueError("invalid offline receipt ledger")
+            self.counts[columns[3]] += 1
+        return True
+
+    def update(self, *, legacy_released=False):
+        raw = fields(self.backend / "progress.tsv")
+        inventory = fields(self.backend / "inventory-ready")
+        phase = raw.get("phase", "waiting")
+        result = None
+        path = self.run / "result.json"
+        if path.exists():
+            try:
+                result = json.loads(path.read_text())
+            except json.JSONDecodeError:
+                pass  # An older controller publishes this file without rename.
+        snapshot = dict(version=1, phase=phase, placement="server-offline-only",
+                        desktop_pso_phase="not-started", unit="preparation jobs")
+        for key in ("claimed_jobs", "declared_programs", "declared_stages", "unresolved_declarations"):
+            if key in raw:
+                snapshot[key] = int(raw[key])
+        if inventory:
+            snapshot.update(sources_total=int(inventory["sources"]),
+                            recipes_total=int(inventory["recipes"]),
+                            graphics_total=int(inventory.get("graphics", 0)))
+            snapshot["total"] = sum(snapshot[key] for key in ("sources_total", "recipes_total", "graphics_total"))
+            if self.receipts():
+                snapshot["completed"] = sum(self.counts.values())
+                snapshot.update({key + "_completed": self.counts[key]
+                                 for key in ("compute", "graphics", "typed", "unavailable")})
+            elif "completed_jobs" in raw:
+                snapshot["completed"] = int(raw["completed_jobs"])
+            if phase not in ("failed", "cancelled", "cancelling", "offline-finished"):
+                phase = "preparing"
+        if (self.backend / "cancelled").exists() and result is None:
+            phase = "cancelling"
+        released = bool(result and result.get("lease_released")) or legacy_released
+        if result is not None:
+            status = result.get("status", "cancelled" if (self.backend / "cancelled").exists() else "failed")
+            phase = {"whole-title-ready": "done", "coverage-incomplete": "incomplete"}.get(status, status)
+            snapshot["status"] = status
+            if result.get("error"):
+                snapshot["last_error"] = result["error"]
+        failure = self.backend / "failed.txt"
+        if failure.exists():
+            snapshot["last_error"] = failure.read_text()[:8192]
+        snapshot.update(phase=phase, detail=phase_meaning(phase), meaning=phase_meaning(phase),
+                        lease_released="true" if released else "false")
+        if legacy_released:
+            snapshot["lease_release_evidence"] = "legacy-controller-cleanup-returned; owned SSH processes exited"
+        atomic_text(self.run / "ui-progress.tsv", "".join(
+            f"{key}\t{str(value).replace(chr(9), ' ').replace(chr(10), ' ')}\n"
+            for key, value in snapshot.items()))
+        return result

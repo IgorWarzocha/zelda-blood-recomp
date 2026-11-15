@@ -17,6 +17,7 @@ from server_preparation_transport import (
 )
 from server_preparation_setup import capped_command, prepare
 from server_preparation_broker import Broker, CHUNK_SIZE
+from offline_preparation_progress import phase_meaning
 
 
 class Cancelled(Exception):
@@ -83,7 +84,8 @@ class Session:
         self.close()
 
     def _status(self, phase, **facts):
-        self.progress.update(phase=phase, **facts)
+        meaning = facts.pop("meaning", phase_meaning(phase))
+        self.progress.update(phase=phase, meaning=meaning, **facts)
         publish_header(self.directory / "progress.tsv", self.progress, self.progress.keys())
         self.progress_at = time.monotonic()
 
@@ -227,8 +229,9 @@ class Session:
             self.completed = True
         except Cancelled:
             self.stop.set()
-            self._status("cancelled")
+            self._status("cancelling")
             self._cancel_remote()
+            self._status("cancelled", lease_released=self.error is None)
         except Exception as error:
             if self.stop.is_set() or (self.directory / "cancelled").exists():
                 self._cancel_remote()
@@ -316,7 +319,11 @@ class Session:
                         self.broker = Broker(self.directory, event)
                         publish_header(self.directory / "inventory-ready", event, keys)
                         inventory = event
-                        self._status("preparing", completed_jobs=0, claimed_jobs=0)
+                        self._status("preparing", completed_jobs=0, claimed_jobs=0,
+                                     total_jobs=self.broker.total, sources_total=event["sources"],
+                                     recipes_total=event["recipes"], graphics_total=event["graphics"],
+                                     compute_completed=0, graphics_completed=0,
+                                     typed_completed=0, unavailable_completed=0)
                     elif kind == "claim-next" and inventory is not None:
                         response = self.broker.server_next(event)
                         try:
@@ -360,6 +367,7 @@ class Session:
                         os.fsync(ready.fileno())
                         indices.add(index)
                         self.broker.published_server_job(index)
+                        self.progress[outcome + "_completed"] += 1
                         sequence += 1
                         if time.monotonic() - self.progress_at >= 1:
                             self._status("preparing", completed_jobs=sequence)
