@@ -17,7 +17,7 @@ before/after performance characterisation. Neither full-speed 60 FPS nor playabl
 forest gameplay has been established. Black loading frames and presentation
 counters are not gameplay acceptance.
 
-The latest `124642` run uses revision `35932f2a`. Its combined release build
+The earlier `124642` run uses revision `35932f2a`. Its combined release build
 passed in 43.73 seconds with zero Rust warnings. Startup and live compilation
 were configured on the desktop, with no server transport variables or session.
 Preparation completed at 4.12 seconds and the first guest image appeared at
@@ -43,6 +43,39 @@ small. The import's full 15 MiB conflict-baseline read is the next identified
 cost, so the earlier attribution to repeated CPU refresh was incomplete.
 
 ## Offline preparation and recovery
+
+The latest game run, `170555`, used revision `3c39adc7`, native v14 and compiler
+`33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
+The combined release gate passed in 48.38 seconds with zero warnings. Startup
+and live compilation remained desktop-only. The shared loading surface and
+HUD without the refresh-rate row were inspected in the actual game.
+
+Startup preparation reached ready at 6.154 seconds, with all 97 compute requests
+warm and zero cold requests. First guest presentation was at 17.964 seconds.
+The title rendered correctly at about 42.3 guest FPS and 42.2 movie FPS.
+This fixes the previous launch-policy mismatch: `165719` had implicitly disabled
+SPIR-V optimisation while offline products used optimisation. That run rebuilt
+94 of 97 compute requests and reached ready at 79.849 seconds. Optimisation now
+defaults on, explicit disabling retains separate keys, and the launch manifest
+records the effective policy. No compiler identity alias or cache clearing was used.
+
+Forest loading still failed acceptance. After six automatic A presses, the
+window remained black. At 202 seconds the independent HUD reported no guest
+presentation for 56.9 seconds. The runner deliberately interrupted at about
+203 seconds for all-thread GDB capture. This was a captured budget interruption,
+not SIGABRT or successful gameplay. The final replay thread was waiting in
+`host::graphics::worker::pump`, and one driver worker was idle in `Queue::pop`.
+The last log entry queued a required graphics pipeline. This snapshot does not
+establish a texture-proof stall or a driver-wide deadlock. The earlier `165719`
+snapshot caught texture source proof work while both driver workers were idle.
+Its logical resource-feed byte counts include GPU copies and are not measured
+CPU staging traffic. Resource-proof reuse and live compilation admission remain
+separate implementation scopes. Neither forest gameplay nor 60 FPS is established.
+
+Both runs exercised native v14. Neither reproduced the earlier canonical
+publication SIGABRT within its captured window. That bounded absence is not
+proof that every publication conflict is resolved. Raw logs, stacks, metadata
+and selected captures accompany both runs.
 
 The `131932` offline run used frozen producer `b3f4ead8` and compiler
 `33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
@@ -864,6 +897,6 @@ The successful invocation restored the existing 65,536 budget without dropping
 entries. Safe build logs are retained under `150332`, `150417`, `150441` and
 `151320` timestamped diagnostic directories.
 
-This library has not been exercised in the game. The integrating owner retains
-actual game acceptance. Existing forest and canonical publication findings above
-are unchanged.
+The library was subsequently exercised in `165719` and `170555`, described above.
+Actual forest gameplay remains unverified. The integrating owner retains game
+acceptance.
