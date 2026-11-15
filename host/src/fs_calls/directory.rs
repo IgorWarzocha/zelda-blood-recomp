@@ -1,11 +1,11 @@
 use super::memory as mem;
-use super::{binding, files};
+use super::{binding, files, files_read};
 use fs::Handle;
 
 binding!(entry_type, a, {
     mem::writable(a[0], 4)?;
     let path = mem::string(a[1])?;
-    let kind = files(|fs| fs.entry_type(&path))?;
+    let kind = files_read(|fs| fs.entry_type(&path))?;
     mem::write(a[0], &(kind as i32).to_le_bytes())?;
     Ok(0)
 });
@@ -49,7 +49,7 @@ binding!(read, a, {
 });
 binding!(count, a, {
     mem::writable(a[0], 8)?;
-    let count = files(|fs| fs.directory_count(Handle::from_raw(a[1])))?;
+    let count = files_read(|fs| fs.directory_count(Handle::from_raw(a[1])))?;
     mem::write(a[0], &count.to_le_bytes())?;
     Ok(0)
 });

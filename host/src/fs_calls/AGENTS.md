@@ -1,0 +1,9 @@
+- Use the shared filesystem owner only for positional file reads and metadata
+  queries that take `&FileSystem`. The guard keeps each checked handle and backing
+  file alive for the complete backend operation, including EOF and error handling.
+- Opens, closes, mount changes, writes, resizes, save transactions, flushes and
+  directory cursor advancement retain exclusive ownership. Do not infer that an
+  operation is safe to overlap merely because a lower-level method takes `&self`.
+- Drop filesystem guards before accessing guest memory or kernel scheduling.
+  Filesystem callbacks already release the guest virtual core through their host
+  registry classification; backend concurrency does not change that boundary.

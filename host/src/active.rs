@@ -7,7 +7,7 @@
 //! registry call is still on the stack.
 
 use std::cell::Cell;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use host_cb::HostRegistry;
 use kernel::{Kernel, ThreadId};
@@ -38,7 +38,7 @@ pub(crate) struct Rest {
     pub inits_done: bool,
     pub nnmain_entered: bool,
     pub ipc: Arc<Mutex<ipc::SessionStore>>,
-    pub files: Arc<Mutex<fs::FileSystem>>,
+    pub files: Arc<RwLock<fs::FileSystem>>,
     pub media: Arc<Mutex<crate::media_calls::State>>,
     pub network: Arc<crate::network_calls::State>,
     pub system: Arc<Mutex<crate::system_calls::State>>,
@@ -112,9 +112,19 @@ pub(crate) fn with_files<R>(
 ) -> Result<R, BootFault> {
     let files = with_rest(|rest| rest.files.clone());
     let mut files = files
-        .lock()
+        .write()
         .map_err(|_| BootFault::Poisoned { what: "filesystem" })?;
     body(&mut files)
+}
+
+pub(crate) fn with_files_read<R>(
+    body: impl FnOnce(&fs::FileSystem) -> Result<R, BootFault>,
+) -> Result<R, BootFault> {
+    let files = with_rest(|rest| rest.files.clone());
+    let files = files
+        .read()
+        .map_err(|_| BootFault::Poisoned { what: "filesystem" })?;
+    body(&files)
 }
 
 /// The lock is never held across a guest call or a kernel operation.

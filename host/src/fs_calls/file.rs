@@ -1,5 +1,5 @@
 use super::memory as mem;
-use super::{binding, files};
+use super::{binding, files, files_read};
 use fs::Handle;
 
 binding!(open, a, {
@@ -11,7 +11,7 @@ binding!(open, a, {
 });
 binding!(size, a, {
     mem::writable(a[0], 8)?;
-    let size = files(|fs| fs.file_size(Handle::from_raw(a[1])))?;
+    let size = files_read(|fs| fs.file_size(Handle::from_raw(a[1])))?;
     mem::write(a[0], &size.to_le_bytes())?;
     Ok(0)
 });
@@ -41,7 +41,7 @@ fn read_into(handle: u64, offset: i64, addr: u64, size: u64) -> super::Result<u6
     let mut buffer = vec![0; mem::size(size.min(1024 * 1024))?];
     let mut done = 0u64;
     if size == 0 {
-        return files(|fs| fs.read(Handle::from_raw(handle), offset, &mut []));
+        return files_read(|fs| fs.read(Handle::from_raw(handle), offset, &mut []));
     }
     while done < size {
         let take = (size - done).min(buffer.len() as u64) as usize;
@@ -51,7 +51,7 @@ fn read_into(handle: u64, offset: i64, addr: u64, size: u64) -> super::Result<u6
                     .map_err(|_| super::Error::Guest(fs::FsResult::INVALID_ARGUMENT))?,
             )
             .ok_or(super::Error::Guest(fs::FsResult::INVALID_ARGUMENT))?;
-        let count = files(|fs| fs.read(Handle::from_raw(handle), at, &mut buffer[..take]))?;
+        let count = files_read(|fs| fs.read(Handle::from_raw(handle), at, &mut buffer[..take]))?;
         mem::write(addr + done, &buffer[..count as usize])?;
         done += count;
         if count < take as u64 {

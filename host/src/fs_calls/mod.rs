@@ -36,6 +36,15 @@ fn files<T>(
     active::with_files(|fs| Ok(op(fs)))?.map_err(Error::from)
 }
 
+// Positional reads can overlap while the shared guard keeps handles and their
+// backing files alive. Closing, resizing, save changes and directory cursors
+// still require the exclusive owner. Release either guard before guest writes.
+fn files_read<T>(
+    op: impl FnOnce(&fs::FileSystem) -> std::result::Result<T, fs::CallError>,
+) -> Result<T> {
+    active::with_files_read(|fs| Ok(op(fs)))?.map_err(Error::from)
+}
+
 fn run(cpu: *mut cpu::Cpu, void: bool, op: impl FnOnce([u64; 8]) -> Result<u64>) {
     if cpu.is_null() {
         return;
