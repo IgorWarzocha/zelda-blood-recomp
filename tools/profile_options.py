@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Drive the observed title-to-Options route during one real-game profile."""
+import argparse
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+
+from profile_causal import launch
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--title-after-present", type=float, default=30,
+                        help="observed title readiness offset, not a readiness assertion")
+    parser.add_argument("command", nargs=argparse.REMAINDER,
+                        help="profile_causal.py command including its --launch runner")
+    args = parser.parse_args()
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command or args.title_after_present < 0:
+        parser.error("provide a profiler command and nonnegative title offset")
+    with tempfile.TemporaryDirectory(prefix="zelda-options-") as directory:
+        live = Path(directory) / "input"
+        live.write_text("\n")
+        os.environ["DKB_LIVE_INPUT"] = str(live)
+        run, _, controller = launch(command)
+        events = run / "menu-input-events.jsonl"
+
+        def held(button):
+            pending = live.with_suffix(".pending")
+            pending.write_text(button + "\n")
+            pending.replace(live)
+            with events.open("a") as stream:
+                stream.write(json.dumps(dict(monotonic_ns=time.monotonic_ns(),
+                                             buttons=button)) + "\n")
+
+        def wait(seconds):
+            until = time.monotonic() + seconds
+            while time.monotonic() < until:
+                if controller.poll() is not None or (run / "result.json").exists():
+                    return False
+                time.sleep(min(.05, max(0, until - time.monotonic())))
+            return True
+
+        def press(button):
+            held(button)
+            active = wait(.18)
+            held("")
+            return active and wait(.5)
+
+        try:
+            # The route was observed on this game's title: Continue, New Game,
+            # Options. Never send another accept after entering that selection.
+            deadline = time.monotonic() + 90
+            present = None
+            while present is None and time.monotonic() < deadline and wait(.05):
+                path = run / "checkpoints.jsonl"
+                for line in path.read_text().splitlines() if path.exists() else []:
+                    row = json.loads(line)
+                    if row["stage"] == "first-guest-present":
+                        present = time.monotonic()
+                        break
+            if present is None:
+                raise RuntimeError("game ended or first display was not observed")
+            if wait(args.title_after_present):
+                for button in ("Down", "Down", "A"):
+                    if not press(button):
+                        break
+                else:
+                    if wait(8):
+                        for button in ("Down", "Down", "Up", "Up"):
+                            if not press(button):
+                                break
+                        else:
+                            if wait(5):
+                                press("B")
+            held("")
+            return controller.wait()
+        finally:
+            held("")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
