@@ -21,7 +21,7 @@ pub(crate) fn install(
     player::install(settings, profile, fsr_assets).map_err(|error| BootFault::Media {
         detail: error.to_string(),
     })?;
-    nvn::native::install_host_overlay_hooks(host_overlay, host_overlay_presented);
+    nvn::native::install_host_overlay_hooks(host_overlay);
     Ok(())
 }
 
@@ -36,10 +36,6 @@ fn host_overlay() -> Result<(Option<nvn::native::PresentOverlay>, [u32; 2]), Str
         }),
         [size.width.max(0) as u32, size.height.max(0) as u32],
     ))
-}
-
-fn host_overlay_presented() -> Result<(), String> {
-    player::overlay_presented().map_err(|error| error.to_string())
 }
 
 pub(crate) fn before() -> Result<Option<nvn::native::PresentOverlay>, String> {

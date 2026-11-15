@@ -7,19 +7,17 @@ use std::sync::{Mutex, mpsc};
 use std::thread::JoinHandle;
 
 type Before = fn() -> Result<(Option<PresentOverlay>, [u32; 2]), String>;
-type After = fn() -> Result<(), String>;
 
 #[derive(Clone, Copy)]
 struct Hooks {
     before: Before,
-    after: After,
 }
 
 static HOOKS: Mutex<Option<Hooks>> = Mutex::new(None);
 
-/// The callbacks observe host UI only. Neither is a guest present/completion hook.
-pub fn install_host_overlay_hooks(before: Before, after: After) {
-    *HOOKS.lock().unwrap_or_else(|p| p.into_inner()) = Some(Hooks { before, after });
+/// The callback observes host UI only, never guest present/completion.
+pub fn install_host_overlay_hooks(before: Before) {
+    *HOOKS.lock().unwrap_or_else(|p| p.into_inner()) = Some(Hooks { before });
 }
 
 type Reply = mpsc::SyncSender<Result<PresentOutcome<PresentTimings>, Error>>;

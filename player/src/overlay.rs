@@ -15,16 +15,12 @@ pub struct Metrics {
     capture_only: bool,
     gpu_frame_ms: Option<f64>,
     renderer_at: Option<Instant>,
-    host_refresh: WindowRate,
     waits_ms: [f64; 3],
 }
 
 impl Metrics {
     pub fn movie_state(&mut self, source: u64, state: crate::MovieState) {
         self.movie.state(source, state);
-    }
-    pub fn overlay_presented(&mut self) {
-        self.host_refresh.push();
     }
     pub fn movie_picture(&mut self, source: u64, sequence: u64, pts_ns: i64) {
         self.movie.picture(source, sequence, pts_ns);
@@ -95,9 +91,6 @@ fn full(timing: &Timing, window: &WindowRate, metrics: &Metrics, frames: u64) ->
     let mut lines = vec![window.line()];
     if let Some(movie) = metrics.movie.line() {
         lines.push(movie);
-    }
-    if let Some((_, hz)) = metrics.host_refresh.recent.rate() {
-        lines.push(format!("HUD refresh\t{hz:.1} Hz"));
     }
     if let Some(cpu) = metrics.system.cpu_percent {
         lines.push(format!("CPU (total)\t{cpu:.1}%"));

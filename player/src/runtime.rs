@@ -78,15 +78,6 @@ pub fn presented(sample: PresentSample) -> Result<(), Error> {
     with_session(|session| session.presented(sample))
 }
 
-/// Only the independent host presenter calls this after an accepted redraw.
-/// This never advances guest presents, input frames or movie delivery.
-pub fn overlay_presented() -> Result<(), Error> {
-    with_session(|session| {
-        session.overlay_presented();
-        Ok(())
-    })
-}
-
 /// Source is a monotonic decoder incarnation token, shared with movie_picture.
 pub fn movie_state(source: u64, state: crate::MovieState) {
     let _ = with_session(|session| {

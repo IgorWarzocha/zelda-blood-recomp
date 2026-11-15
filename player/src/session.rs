@@ -186,10 +186,6 @@ impl Session {
         self.metrics.movie_state(source, state);
     }
 
-    pub fn overlay_presented(&mut self) {
-        self.metrics.overlay_presented();
-    }
-
     pub fn validate_consumer(&self) -> Result<(), Error> {
         if self.fsr_preset.enabled() && !crate::runtime::scene_consumer_registered() {
             return Err(Error::FsrUnavailable {

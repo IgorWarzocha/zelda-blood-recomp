@@ -65,7 +65,6 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
                 );
                 if let Ok(PresentOutcome::Displayed(_)) = &outcome {
                     display.needs_redraw = false;
-                    accepted()?;
                 }
                 let error = outcome.as_ref().err().copied();
                 let _ = frame.reply.send(outcome);
@@ -97,7 +96,6 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
                         )?
                     {
                         display.needs_redraw = false;
-                        (hooks.after)().map_err(hook_error)?;
                         refreshes += 1;
                         if refreshes.is_power_of_two() {
                             eprintln!(
@@ -116,14 +114,6 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
             let _ = frame.reply.send(Err(error));
         }
     }
-}
-
-fn accepted() -> Result<(), Error> {
-    let hooks = *HOOKS.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(hooks) = hooks {
-        (hooks.after)().map_err(hook_error)?;
-    }
-    Ok(())
 }
 
 fn hook_error(error: String) -> Error {
