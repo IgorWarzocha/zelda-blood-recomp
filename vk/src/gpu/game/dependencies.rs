@@ -166,7 +166,9 @@ impl Dependencies {
     ) -> Vec<vk::MemoryBarrier2<'static>> {
         // Group the supplied storage in place, including single-use snapshots.
         // Merge aliases within this operation, not between its own stages.
-        accesses.sort_unstable_by_key(|access| access.resource.key());
+        // One ordering supplies both resource groups and each buffer's byte
+        // ranges. Sorting the groups again repeats the same command work.
+        accesses.sort_unstable_by_key(|access| (access.resource.key(), access.range));
         let mut barrier = Barrier::default();
         let mut attachment_barrier = Barrier::default();
         for group in accesses.chunk_by_mut(|a, b| a.resource == b.resource) {

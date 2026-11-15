@@ -1,24 +1,26 @@
 //! Private VkBuffer hazards retain byte precision across queue submissions.
 use super::{Access, Barrier, State};
 use ash::vk;
-use std::collections::BTreeMap;
 
 const MAX_RANGES: usize = 4096;
 
 #[derive(Clone, Copy)]
 struct Span {
+    start: u64,
     end: u64,
     state: State,
 }
 
 #[derive(Default)]
 pub(super) struct Buffer {
-    ranges: BTreeMap<u64, Span>,
+    // Bounded, ordered and disjoint. Contiguous storage avoids tree-node
+    // allocation and repeated root walks for every dependency boundary.
+    ranges: Vec<Span>,
 }
 
 impl Buffer {
     pub(super) fn record(&mut self, accesses: &mut [Access], barrier: &mut Barrier) {
-        accesses.sort_unstable_by_key(|access| access.range);
+        // Dependencies::record already orders each resource group by range.
         let mut count = 0;
         for index in 0..accesses.len() {
             let access = accesses[index];
@@ -103,45 +105,53 @@ impl Buffer {
             self.insert_fresh(start, end, stage, write);
             return;
         }
-        if !write && self.read_covered(start, end, stage) {
-            return;
-        }
         if self.ranges.len() == 1 {
-            let mut entry = self.ranges.first_entry().unwrap();
-            if *entry.key() == start && entry.get().end == end {
-                barrier.include(entry.get_mut().state.record(stage, write));
+            let span = &mut self.ranges[0];
+            if span.start == start && span.end == end {
+                barrier.include(span.state.record(stage, write));
                 return;
             }
         }
-        self.split(start);
+        if !write && self.read_covered(start, end, stage) {
+            return;
+        }
+        let mut index = self.split(start);
         self.split(end);
         let mut cursor = start;
-        let mut gaps = Vec::new();
-        for (&at, span) in self.ranges.range_mut(start..end) {
-            if cursor < at {
-                gaps.push((cursor, at));
+        while cursor < end {
+            let next = self
+                .ranges
+                .get(index)
+                .map_or(end, |span| span.start.min(end));
+            if cursor < next {
+                let mut state = State::default();
+                state.record(stage, write);
+                self.ranges.insert(
+                    index,
+                    Span {
+                        start: cursor,
+                        end: next,
+                        state,
+                    },
+                );
+                cursor = next;
+            } else {
+                let span = &mut self.ranges[index];
+                barrier.include(span.state.record(stage, write));
+                cursor = span.end;
             }
-            barrier.include(span.state.record(stage, write));
-            cursor = span.end;
-        }
-        if cursor < end {
-            gaps.push((cursor, end));
-        }
-        for (start, end) in gaps {
-            self.insert_fresh(start, end, stage, write);
+            index += 1;
         }
         self.coalesce(start, end);
     }
 
     fn read_covered(&self, start: u64, end: u64, stage: vk::PipelineStageFlags2) -> bool {
-        let Some((&first, _)) = self.ranges.range(..=start).next_back() else {
-            return false;
-        };
+        let first = self.ranges.partition_point(|span| span.end <= start);
         let mut cursor = start;
-        for (&at, span) in self.ranges.range(first..end) {
+        for span in &self.ranges[first..] {
             // A hit may cross several states, but never a byte gap or an
             // unseen reader stage. No ledger mutation or new barrier remains.
-            if at > cursor
+            if span.start > cursor
                 || !span.state.readers.contains(stage)
                 || (!span.state.writer.is_empty() && !span.state.visible.contains(stage))
             {
@@ -158,39 +168,41 @@ impl Buffer {
     fn insert_fresh(&mut self, start: u64, end: u64, stage: vk::PipelineStageFlags2, write: bool) {
         let mut state = State::default();
         state.record(stage, write);
-        self.ranges.insert(start, Span { end, state });
+        self.ranges.push(Span { start, end, state });
     }
 
-    fn split(&mut self, at: u64) {
-        let Some((&start, &span)) = self.ranges.range(..at).next_back() else {
-            return;
-        };
-        if span.end > at {
-            self.ranges.get_mut(&start).unwrap().end = at;
-            self.ranges.insert(at, span);
+    fn split(&mut self, at: u64) -> usize {
+        let index = self.ranges.partition_point(|span| span.start < at);
+        if index != 0 && self.ranges[index - 1].end > at {
+            let mut right = self.ranges[index - 1];
+            self.ranges[index - 1].end = at;
+            right.start = at;
+            self.ranges.insert(index, right);
         }
+        index
     }
 
     fn coalesce(&mut self, start: u64, end: u64) {
         let first = self
             .ranges
-            .range(..start)
-            .next_back()
-            .map_or(start, |(&at, _)| at);
-        let mut previous = first;
-        use std::ops::Bound::{Excluded, Included};
-        while let Some((&at, &right)) = self
-            .ranges
-            .range((Excluded(previous), Included(end)))
-            .next()
-        {
-            let left = self.ranges[&previous];
-            if left.end == at && left.state == right.state {
-                self.ranges.get_mut(&previous).unwrap().end = right.end;
-                self.ranges.remove(&at);
+            .partition_point(|span| span.start < start)
+            .saturating_sub(1);
+        let mut read = first + 1;
+        let mut write = read;
+        while read < self.ranges.len() && self.ranges[read].start <= end {
+            let right = self.ranges[read];
+            let left = &mut self.ranges[write - 1];
+            if left.end == right.start && left.state == right.state {
+                left.end = right.end;
             } else {
-                previous = at;
+                self.ranges[write] = right;
+                write += 1;
             }
+            read += 1;
+        }
+        if write != read {
+            self.ranges.copy_within(read.., write);
+            self.ranges.truncate(self.ranges.len() - (read - write));
         }
     }
 
@@ -203,9 +215,13 @@ impl Buffer {
         // Retain every writer/reader. Only visibility shared by all writers
         // survives, so compaction can add dependencies but never remove one.
         while self.ranges.len() > MAX_RANGES {
-            let mut old = std::mem::take(&mut self.ranges).into_iter();
-            while let Some((start, mut left)) = old.next() {
-                if let Some((_, right)) = old.next() {
+            let mut read = 0;
+            let mut write = 0;
+            while read < self.ranges.len() {
+                let mut left = self.ranges[read];
+                read += 1;
+                if let Some(right) = self.ranges.get(read).copied() {
+                    read += 1;
                     left.end = right.end;
                     left.state.visible = if left.state.writer.is_empty() {
                         right.state.visible
@@ -217,8 +233,10 @@ impl Buffer {
                     left.state.writer |= right.state.writer;
                     left.state.readers |= right.state.readers;
                 }
-                self.ranges.insert(start, left);
+                self.ranges[write] = left;
+                write += 1;
             }
+            self.ranges.truncate(write);
         }
         static COMPACTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let count = COMPACTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
