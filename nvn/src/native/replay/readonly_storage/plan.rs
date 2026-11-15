@@ -1,6 +1,7 @@
 //! Coverage algebra depends on interval count, never guest descriptor length.
 use super::*;
 use std::ops::Range as Interval;
+mod gaps;
 
 pub(super) struct Plan {
     pub copies: Vec<CapturedInputPart>,
@@ -165,14 +166,20 @@ impl Executor {
         // Resident native bytes are a fallback source, NOT live ownership:
         // every captured CPU interval above keeps priority, including equal
         // values and captures without a cpu_changed claim.
-        for pool in self.pools.overlapping(&spans) {
-            let coverage = pool.shadow.resident_ranges(runtime, &spans)?;
+        // Earlier sources already own covered bytes. Proving their resident
+        // fallback again cannot contribute an input, even for a huge binding.
+        let gaps = gaps::Gaps::new(&spans, &covered)?;
+        for pool in self.pools.overlapping(&gaps.spans) {
+            let mut coverage = pool.shadow.resident_ranges(runtime, &gaps.spans)?;
             if let Some(cut) = &cut {
                 pool.shadow
-                    .remember_packet_capture(runtime, cut, &spans, &coverage)?;
-                owners.extend(pool.shadow.packet_capture_ranges(runtime, cut, &spans)?);
+                    .remember_packet_capture(runtime, cut, &gaps.spans, &coverage)?;
+                coverage.extend(
+                    pool.shadow
+                        .packet_capture_ranges(runtime, cut, &gaps.spans)?,
+                );
             }
-            owners.extend(coverage);
+            gaps.append_original(&coverage, &mut owners)?;
         }
         union(&mut owners);
         let mut gpu = Vec::new();

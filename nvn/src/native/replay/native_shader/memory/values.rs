@@ -6,7 +6,7 @@ mod discovery;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Proof {
-    Covered,
+    Covered { address: u64, bytes: u64 },
     MissingInputs,
     PointerChanged,
     UnboundedOffset,
@@ -312,25 +312,28 @@ impl<'a> Words<'a> {
             .pointer
             .checked_add_signed(offsets.max)
             .and_then(|last| last.checked_add(u64::from(extent.bytes)));
-        let covered = offsets.min <= offsets.max
-            && start
-                .zip(end)
-                .zip(range.address.checked_add(range.size))
-                .is_some_and(|((start, end), limit)| start >= range.address && end <= limit);
-        if !covered {
-            self.bounds.reject(
-                self.source.identity(),
-                proof,
-                range,
-                offsets,
-                self.groups,
-                self.executor.command_cursor,
-            );
+        if let Some(((address, end), _)) = start
+            .zip(end)
+            .zip(range.address.checked_add(range.size))
+            .filter(|&((start, end), limit)| {
+                offsets.min <= offsets.max && start < end && start >= range.address && end <= limit
+            })
+        {
+            // This is the complete proven consumer window inside the ORIGINAL
+            // allocation, not merely a verdict about its containing object.
+            return Ok(Proof::Covered {
+                address,
+                bytes: end - address,
+            });
         }
-        Ok(if covered {
-            Proof::Covered
-        } else {
-            Proof::OutsideAllocation
-        })
+        self.bounds.reject(
+            self.source.identity(),
+            proof,
+            range,
+            offsets,
+            self.groups,
+            self.executor.command_cursor,
+        );
+        Ok(Proof::OutsideAllocation)
     }
 }

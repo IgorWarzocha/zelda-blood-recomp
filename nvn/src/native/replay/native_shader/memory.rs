@@ -40,6 +40,8 @@ impl Executor {
         let candidates = roots.len() as u64;
         let mut hints = Hints::new(&source_plan.hint_keys);
         let mut proof_counts = [0u64; 6];
+        let mut narrowed = [0u64; 3];
+        let mut capture_failures = std::collections::HashMap::new();
         let mut unresolved = analysis.unresolved_global_access;
         if cursor.is_none() {
             unresolved |= analysis.global_access;
@@ -117,7 +119,7 @@ impl Executor {
                 };
                 if let Some(receipt) = &mut root.receipt {
                     receipt.replay = match verdict {
-                        values::Proof::Covered => "extent-covered",
+                        values::Proof::Covered { .. } => "extent-covered",
                         values::Proof::MissingInputs => "extent-inputs-missing",
                         values::Proof::PointerChanged => "pointer-changed",
                         values::Proof::UnboundedOffset => "extent-unbounded",
@@ -125,14 +127,40 @@ impl Executor {
                     };
                 }
                 let counter = match verdict {
-                    values::Proof::Covered => 1,
+                    values::Proof::Covered { .. } => 1,
                     values::Proof::MissingInputs => 2,
                     values::Proof::PointerChanged => 3,
                     values::Proof::UnboundedOffset => 4,
                     values::Proof::OutsideAllocation => 5,
                 };
                 proof_counts[counter] += 1;
-                if verdict != values::Proof::Covered {
+                if let values::Proof::Covered { address, bytes } = verdict {
+                    let original = root.range.ok_or(Error::Argument)?;
+                    if bytes < original.size {
+                        let key = (original.address, original.size);
+                        let unavailable = match capture_failures.get(&key) {
+                            Some(&unavailable) => unavailable,
+                            None => {
+                                let unavailable =
+                                    runtime.captured_storage_failure(original)?.is_some();
+                                capture_failures.insert(key, unavailable);
+                                unavailable
+                            }
+                        };
+                        if !unavailable {
+                            // Keep pointer/geometry proofs and the original
+                            // unavailable-binding witness. Narrow only this
+                            // proven leaf; unresolved alternatives stay whole.
+                            root.range = Some(Range {
+                                address,
+                                size: bytes,
+                            });
+                            narrowed[0] += 1;
+                            narrowed[1] = narrowed[1].saturating_add(original.size);
+                            narrowed[2] = narrowed[2].saturating_add(bytes);
+                        }
+                    }
+                } else {
                     unresolved |= root.access;
                 }
             }
@@ -222,6 +250,7 @@ impl Executor {
             proof_counts[3],
             proof_counts[4],
             proof_counts[5],
+            narrowed,
         );
         images::record_buffer_admission(
             source.identity(),
