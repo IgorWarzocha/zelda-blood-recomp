@@ -1,0 +1,29 @@
+{
+  "change": "0e7be753: requested cut owners attempt the checked GPU bridge before canonical fallback",
+  "build_gate": "20261115T2353Z-cut-owner-policy-gate",
+  "build_seconds": 56.88,
+  "rust_warnings": 0,
+  "host_exit": 0,
+  "cpu_profiler": false,
+  "causal_capture": "Armed but never triggered",
+  "scene_validation": {
+    "window-50.png": "Options, 15.8 guest FPS, replay 43.4 ms",
+    "window-58.png": "Options, 14.4 guest FPS, replay 40.5 ms; selection moved",
+    "window-74.png": "Returned to title, 66.4 guest FPS, replay 7.3 ms"
+  },
+  "policy_observation": "Requested cut-owner GPU route logs reach at least 64 recorded attempts; no canonical fallback route appears. Counters report recording, not physical completion.",
+  "whole_run_completed_traffic": {
+    "previous_run": "20261115T234747.325996Z-performance",
+    "previous_readback_bytes": 1797298544,
+    "candidate_readback_bytes": 117769648,
+    "previous_upload_feeds": 49993,
+    "candidate_upload_feeds": 515,
+    "previous_upload_bytes": 473214208,
+    "candidate_upload_bytes": 104097280,
+    "previous_resident_edge_bytes": 11324703600,
+    "candidate_resident_edge_bytes": 12275678208,
+    "proven_roundtrips_both": 0
+  },
+  "decision": "Keep the general GPU-route policy: sharply reduced completed CPU materialization traffic, with menu navigation and return preserved. No material Options FPS gain established. Investigate remaining frame-time policy/dependency using this candidate, not the old CPU-traffic profile.",
+  "limits": "Whole runs differ in scene timing and delivered frames; totals are not per-frame normalization or isolated FPS proof. Resident edge bytes are not GPU busy time. No Left/Right or second accept was sent; settings were not edited. Forest remains unverified. Early window-20 was black despite the automated nonblank marker."
+}
