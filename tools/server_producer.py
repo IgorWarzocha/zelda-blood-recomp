@@ -28,6 +28,8 @@ def ensure(session, identity, revision, source, base):
     if mode not in ("reused", "build"):
         raise ValueError("invalid frozen producer cache receipt")
     if mode == "build":
+        if session.producer_revision is not None:
+            raise ValueError("explicit frozen producer is not cached and verified; refusing a rebuild")
         receipt.update(status="building")
         publish_header(receipt_path, receipt, receipt.keys())
         session._status("building", meaning="frozen producer build; exact worker not started")

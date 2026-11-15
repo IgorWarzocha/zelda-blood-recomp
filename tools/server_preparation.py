@@ -26,7 +26,7 @@ class Cancelled(Exception):
 
 class Session:
     def __init__(self, root, out, server, expected_compiler_id, *, game_root=None,
-                 cpu_limit=75, cold_workers=10):
+                 cpu_limit=75, cold_workers=10, producer_revision=None, resume=None):
         self.root = Path(root).resolve()
         self.directory = Path(out).resolve() / "shader-server"
         self.server = server
@@ -35,6 +35,10 @@ class Session:
         if expected_compiler_id is not None and not HEX.fullmatch(expected_compiler_id):
             raise ValueError("invalid expected compiler identity")
         self.expected = expected_compiler_id
+        if producer_revision is not None and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", producer_revision):
+            raise ValueError("producer revision must be a complete committed object ID")
+        self.producer_revision = producer_revision
+        self.resume = resume
         if type(cpu_limit) not in (int, float) or not 1 <= cpu_limit <= 75 or cpu_limit != int(cpu_limit):
             raise ValueError("CPU limit must be an integer percentage from 1 to 75")
         cpu_limit = int(cpu_limit)
@@ -256,6 +260,8 @@ class Session:
                 raise ValueError("invalid producer inventory count")
         if inventory and any(event[key] != inventory[key] for key in keys):
             raise ValueError("producer terminal inventory changed")
+        if self.resume is not None:
+            self.resume.check_inventory(event)
         return keys
 
     def _lines(self, stream):
@@ -362,6 +368,8 @@ class Session:
                             raise ValueError("invalid producer fingerprint")
                         publish_files(self, event["files"])
                         detail = event.get("detail") or ""
+                        if self.resume is not None:
+                            self.resume.checked(event)
                         encoded = detail.encode("utf-8").hex() or "-"
                         ready.write(f"{sequence}\t{index}\t{source}\t{outcome}\t{fingerprint}\t{encoded}\n".encode())
                         os.fsync(ready.fileno())

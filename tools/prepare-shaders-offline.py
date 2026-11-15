@@ -19,12 +19,13 @@ import time
 from server_preparation import Cancelled, Session
 from server_preparation_transport import HEX, atomic_text, parse_request
 from offline_preparation_ui import Controller, Window, register
+from server_preparation_resume import configure
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(args):
+def run(args, resume=None):
     request, source = parse_request(args.request_tsv, None)
     captured_compiler = request["compiler"]
     if not HEX.fullmatch(args.expected_compiler_id):
@@ -45,12 +46,15 @@ def run(args):
     atomic_text(selected, "".join(f"{key}\t{value}\n" for key, value in request.items()))
     parse_request(selected, args.expected_compiler_id)
     session = Session(ROOT, out, args.server, args.expected_compiler_id,
-                      game_root=args.game_root.resolve(), cpu_limit=args.cpu_limit)
+                      game_root=args.game_root.resolve(), cpu_limit=args.cpu_limit,
+                      producer_revision=args.producer_revision, resume=resume)
     report = dict(ok=False, compiler=request["compiler"], scope=request["scope"],
                   source_root=str(source), placement="server-offline-only",
                   captured_compiler=captured_compiler,
                   captured_request_sha256=hashlib.sha256(args.request_tsv.read_bytes()).hexdigest(),
                   gameplay_verified=False, local_startup_validation="required")
+    if resume is not None:
+        atomic_text(out / "resume.json", json.dumps(resume.report(), indent=2) + "\n")
     window = Window(out, args.ui_executable, args.headless)
     register(out)
     try:
@@ -84,6 +88,8 @@ def run(args):
     report["lease_released"] = session.closed and session.error is None
     if session.error is not None:
         report.update(status="failed", error=str(session.error))
+    if resume is not None:
+        report.update(resume.report())
     atomic_text(out / "result.json", json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
     try:
@@ -130,6 +136,10 @@ if __name__ == "__main__":
     parser.add_argument("--headless", action="store_true", help="explicit automation mode without a loading window")
     parser.add_argument("--ui-executable", type=Path, default=ROOT / "target/release/host")
     parser.add_argument("--request-tsv", type=Path)
+    parser.add_argument("--resume-run", type=Path,
+                        help="revalidate and finish an interrupted run's exact request using its verified cached producer")
+    parser.add_argument("--producer-revision",
+                        help="complete committed producer revision; requires an existing verified binary, never rebuilds")
     parser.add_argument("--graphics-subgroups", help="actual V,TC,TE,G,F,C,T,M subgroup widths, comma-separated; zero means unsupported")
     parser.add_argument("--sampled-capacity-limit", type=int, help="actual graphics sampled-capacity limit; zero selects exact descriptor fallback")
     parser.add_argument("--expected-compiler-id")
@@ -140,6 +150,10 @@ if __name__ == "__main__":
     options = parser.parse_args()
     if options.attach:
         sys.exit(attach(options))
+    try:
+        resume = configure(options)
+    except (OSError, ValueError, KeyError) as error:
+        parser.error(str(error))
     if options.request_tsv is None or options.expected_compiler_id is None or options.out is None:
         parser.error("a new run requires --request-tsv, --expected-compiler-id and --out")
-    sys.exit(run(options))
+    sys.exit(run(options, resume))

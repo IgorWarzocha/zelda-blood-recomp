@@ -29,7 +29,9 @@ def prepare(session, request):
     base = session.remote_root + "/" + identity
     session.remote = base + "/runs/" + session.token
     session.remote_cache = "/home/igorw/Work/zelda-rust/build/native-preparation-assets/warm-cache"
-    revision = subprocess.check_output(["git", "-C", str(session.root), "rev-parse", "HEAD"], text=True).strip()
+    selected = session.producer_revision or "HEAD"
+    revision = subprocess.check_output(["git", "-C", str(session.root), "rev-parse", "--verify",
+                                        selected + "^{commit}"], text=True).strip()
     if not re.fullmatch(r"[0-9a-f]{40,64}", revision):
         raise ValueError("invalid canonical source revision")
     source = base + "/source-" + revision
