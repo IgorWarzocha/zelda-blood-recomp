@@ -175,7 +175,12 @@ def main():
             time.sleep(4)
         for recording in recordings:
             if recording.process.poll() is None:
-                recording.control("disable")
+                try:
+                    recording.control("disable")
+                except RuntimeError:
+                    if not args.whole_run or recording.process.poll() != 0:
+                        raise
+                    evidence["profiler_exited_during_disable"] = recording.name
         evidence["status"] = "recorded; actual sample/causal overlap awaits verification"
     except BaseException as error:
         evidence.update(status="failed", error=str(error))
