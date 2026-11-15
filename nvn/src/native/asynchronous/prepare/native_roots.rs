@@ -10,6 +10,18 @@ mod pointers;
 mod recipes;
 pub(super) use recipes::Recipes;
 
+fn constant_leaf_range(root: &n::GlobalRoot, pointer: u64, allocation: Range) -> Option<Range> {
+    let displacement = root.extent.displacement.as_ref()?;
+    if !displacement.terms.is_empty() || root.extent.bytes == 0 {
+        return None;
+    }
+    let address = pointer.checked_add_signed(displacement.constant)?;
+    let size = u64::from(root.extent.bytes);
+    let end = address.checked_add(size)?;
+    let limit = allocation.address.checked_add(allocation.size)?;
+    (address >= allocation.address && end <= limit).then_some(Range { address, size })
+}
+
 fn receipt(
     value: &Option<crate::native::asynchronous::root_receipt::Receipt>,
     count: &mut usize,
@@ -200,6 +212,13 @@ impl Runtime {
                         break;
                     };
                     let cpu = pool.cpu_base.is_some() && pool.flags & 0x309 == 0;
+                    // Prefixes still need their pointer-table bytes. Only a
+                    // complete constant leaf window can narrow the first capture.
+                    let range = if cpu && hop == depth {
+                        constant_leaf_range(root, pointer, range).unwrap_or(range)
+                    } else {
+                        range
+                    };
                     if let Some(evidence) = &mut evidence {
                         evidence.range = Some((range.address, range.size));
                         evidence.pool = Some(pool);
