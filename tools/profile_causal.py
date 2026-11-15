@@ -188,14 +188,20 @@ def main():
         evidence.update(status="failed", error=str(error))
         raise
     finally:
-        if video:
-            evidence["window_recording"] = video.close()
-        if pressure:
-            pressure.close()
-        for recording in recordings:
-            recording.close()
-        save()
-    export_recordings(recordings)
+        try:
+            if video:
+                evidence["window_recording"] = video.close()
+        finally:
+            try:
+                if pressure:
+                    pressure.close()
+            finally:
+                try:
+                    for recording in recordings:
+                        recording.close()
+                finally:
+                    save()
+                    export_recordings(recordings)
     print(metadata, flush=True)
     if runner is not None:
         raise SystemExit(runner.wait())
