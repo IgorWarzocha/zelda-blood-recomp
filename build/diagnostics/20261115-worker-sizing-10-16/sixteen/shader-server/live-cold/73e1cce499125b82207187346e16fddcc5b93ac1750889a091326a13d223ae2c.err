@@ -1,0 +1,9 @@
+mux_client_request_session: session request failed: Session open refused by peer
+ControlSocket /tmp/zelda-shader-ssh-16p1h_cp/lease already exists, disabling multiplexing
+native.server_cold token=73e1cce499125b82207187346e16fddcc5b93ac1750889a091326a13d223ae2c attempt=0 credits=2751463424 address_limit=2483027968 admission_ms=1894.845
+native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps=8 per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled
+native.artifact_compile begin job=7937477520130048 source=f80a2ba936f9b573d2386274cae0ea5548aeca147aafd0fb0fc5b1acdfc84960 key=5f395c43b5868cbb698e083a3ff0b7fa8e1768dc079b74350a2e82ad773a9a77 stage=Fragment
+native.compiler_budget worker_as=277307392 tool_as=2205720576 total_as=2483027968
+native optimizer: optimized=1 input_bytes=516776 output_bytes=337572 accumulated_cpu_wall_ms=1654 pipeline=maintained-O-based input_and_output_validated=true
+native.artifact_compile end job=7937477520130048 success=true elapsed_ms=1661
+native.server_cold token=73e1cce499125b82207187346e16fddcc5b93ac1750889a091326a13d223ae2c attempt=0 status=0

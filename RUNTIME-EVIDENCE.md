@@ -793,6 +793,25 @@ rendering or establish that the game would have reached the forest.
 
 ## Server exact-worker sizing
 
+The follow-up `20261115-worker-sizing-10-16` comparison explicitly tried 16
+workers rather than extrapolating from eight and ten. Both batches used the
+same 20 real captured requests, frozen producer, device facts and optimizer
+policy, with separate empty outputs and the shared 75% CPU quota. All 40 products
+passed ordinary Rust validation and matched across batches. The experimental
+transport worker limit was lifted without changing CPU quota or memory admission;
+it was reverted after the comparison (`c0a49264`, reverted by `82634218`).
+
+Ten workers completed in 5033.329 ms (3.974 jobs/s); the 16-worker request
+completed in 4945.394 ms (4.044 jobs/s), a 1.78% throughput difference in this
+single pair. Samples observed at most 10 and 13 compiler processes respectively,
+not 16. The latter had up to three memory-credit waiters, with a 1908 ms maximum
+admission wait, versus 2.884 ms for ten. Cgroup memory peaks were 4,536,918,016
+and 5,529,436,160 bytes; the shared parent reported zero OOM and OOM-kill events
+afterwards. This small single-pair difference does not justify promoting the
+higher bound, and is not evidence about the separate offline stream worker
+implementation or gameplay. Raw results, resource samples, quota and worker
+logs are retained in `build/diagnostics/20261115-worker-sizing-10-16`.
+
 The `20261115-worker-sizing` CPU-only comparison used tools at `f41fbe1a`,
 the committed `21c983cf` producer and compiler identity
 `c2afff9b1b76bd1d1daab7d60b825f95590453b71f0409bb4d3bddf25e543b63`.
