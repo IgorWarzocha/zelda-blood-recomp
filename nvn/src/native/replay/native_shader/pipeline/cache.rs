@@ -15,6 +15,7 @@ struct Observed {
 
 #[derive(Default)]
 pub(in crate::native::replay) struct Pipelines {
+    pub(in crate::native::replay) retained_graphics: std::collections::HashSet<Key>,
     pub(super) required: super::required::Required,
     pub(super) anticipated: super::anticipated::Anticipated,
     pub(super) compiler: Option<vk::NativeComputePreparationSession<super::variants::Job>>,

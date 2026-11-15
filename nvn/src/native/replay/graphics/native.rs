@@ -492,3 +492,4 @@ fn portable_scalar(scalar: n::Scalar) -> shader::ScalarType {
         n::Scalar::Uint => shader::ScalarType::Uint,
     }
 }
+mod retained;

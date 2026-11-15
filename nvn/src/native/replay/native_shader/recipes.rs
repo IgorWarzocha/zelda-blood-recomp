@@ -35,6 +35,10 @@ pub(in crate::native::replay) struct Recipes {
 }
 
 impl Recipes {
+    pub(in crate::native::replay) fn root(&self) -> &Path {
+        self.directory.parent().expect("native-direct source root")
+    }
+
     pub(in crate::native::replay) fn open(root: &Path) -> Result<Self, Error> {
         let directory = root.join("native-direct");
         fs::create_dir_all(&directory).map_err(io_error)?;

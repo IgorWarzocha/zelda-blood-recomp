@@ -47,6 +47,18 @@ impl Executor {
             mesh,
             samples,
         )?;
+        self.retain_graphics_recipe(
+            state,
+            primitive,
+            &plan,
+            formats,
+            depth,
+            stencil,
+            &layout.bindings,
+            &layout.attributes,
+            shading,
+            mesh,
+        )?;
         let (id, _, _) = self.native_graphics_pipeline(
             runtime,
             state,

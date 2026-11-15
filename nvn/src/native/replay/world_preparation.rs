@@ -63,7 +63,8 @@ impl Executor {
     ) -> Result<(), Error> {
         let graphics = graphics::Session::begin(self, root)?;
         self.prepare_native_compute_inputs(root, digests, remote, graphics.progress())?;
-        graphics.finish(self)
+        graphics.finish(self)?;
+        self.prepare_retained_graphics(root)
     }
 
     fn prepare_native_compute_inputs(
