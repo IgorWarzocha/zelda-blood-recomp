@@ -34,6 +34,11 @@ pub struct Progress {
 /// state. Native readiness must additionally replay real captured recipes.
 pub const RUNTIME_SPECIALIZATION: &str = "texture shape/sample type; storage-image type/format; vertex attribute and fragment output scalar types; depth convention; geometry input topology; native render/vertex/target state";
 
+/// Exact archive-parser contract used to key discovery receipts, not shader emission.
+pub fn discovery_identity() -> &'static str {
+    env!("ZELDA_ARCHIVE_DISCOVERY_ID")
+}
+
 pub struct Discovery {
     dictionaries: HashMap<u32, Vec<u8>>,
     seen: HashSet<[u8; 32]>,
