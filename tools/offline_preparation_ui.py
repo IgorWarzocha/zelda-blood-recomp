@@ -122,11 +122,14 @@ class Window:
         while True:
             released = controller.poll() if controller else False
             result = self.progress.update(legacy_released=released)
-            if result is not None and result.get("status") == "failed":
+            status = result.get("status") if result is not None else None
+            completed = bool(result and result.get("producer_completed")
+                             and result.get("lease_released"))
+            if status == "failed" or (completed and status in ("coverage-incomplete", "whole-title-ready")):
                 self.close()
-                return
+                return result
             if (self.headless or self.process is None) and (result is not None or released):
-                return
+                return result
             if self.process and self.process.poll() is not None:
                 return
             time.sleep(0.1)
