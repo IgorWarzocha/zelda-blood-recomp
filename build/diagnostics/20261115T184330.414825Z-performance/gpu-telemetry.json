@@ -1,0 +1,23 @@
+{
+  "pci": "0000:2d:00.0",
+  "device": "0x7550",
+  "hwmon": "/sys/bus/pci/devices/0000:2d:00.0/hwmon/hwmon1",
+  "duration_seconds": 60.0,
+  "after_present_delay_seconds": 0,
+  "state": "closed",
+  "errors": {},
+  "units": "hwmon freq Hz, power uW, temperatures mC; metrics fields carry units",
+  "boundary": "first displayed guest-present marker observed by runner; host wall timestamps align native logs; device-wide samples, not game-exclusive GPU busy time; no writes",
+  "sensor_labels": {
+    "freq1_label": "sclk",
+    "freq2_label": "mclk",
+    "power1_label": "PPT",
+    "temp1_label": "edge",
+    "temp2_label": "junction",
+    "temp3_label": "mem"
+  },
+  "anchor_run_elapsed": 17.934277983000356,
+  "anchor_observed_wall_ns": 1794768228627397949,
+  "reason": "run-exit",
+  "samples": 71
+}

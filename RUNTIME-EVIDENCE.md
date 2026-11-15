@@ -66,9 +66,20 @@ Igor's earlier 48 FPS observation is retained as the historical baseline.
 FPS, with a 13.9 ms GPU span. That run used Vulkan Video decoding explicitly.
 The newer runs had silently returned to CPU decoding because the hardware path
 was still opt-in. `75f2b6df` promotes Vulkan Video to the default, retaining
-visible capability fallback at open and an explicit dav1d override. Its new
-game validation is pending. Recovering to 41 FPS is not an improvement over
-the captured 48 FPS baseline.
+visible capability fallback at open and an explicit dav1d override.
+
+The combined `85acf7bf` release gate passed in 46.76 seconds with zero warnings.
+Run `184330` then confirmed Vulkan Video selection with the decoder override
+unset. The 40-second v16 movie check still ran slowly, with early samples around
+13 to 20 FPS and a later 41.4 FPS sample. Hardware decoding alone did not
+recover the historical 48 FPS. Through 512 delivered pictures, decoder lookahead
+remained ready with two pictures and four queued packets. Consumer wait stayed
+at 16,995 microseconds total since picture two. Eight causal calls spent only
+0.859 ms in decoder acquisition and 3.209 ms in plane copies, while delivery
+intervals ranged from about 69 to 166 ms. These are wall-clock scopes, not CPU
+attribution. The remaining delay is outside decoder acquisition. Kernel memory
+peaked at 5,312,106,496 bytes with zero memory-high events or OOM events.
+Recovering to 41 FPS is not an improvement over the captured 48 FPS baseline.
 
 Safe logs, manifests, memory snapshots and selected images accompany both
 short-movie runs. Full causal traces and captured pipeline inventories remain
