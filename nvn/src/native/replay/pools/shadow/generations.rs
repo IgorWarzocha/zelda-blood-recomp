@@ -1,4 +1,5 @@
 //! Packet-owned GPU generations outlive current CPU source-proof validity.
+use super::super::ownership::GenerationCut;
 use super::*;
 use crate::native::asynchronous::CapturedInputPart;
 use std::sync::Weak;
@@ -174,8 +175,27 @@ impl Shadow {
     pub(in crate::native::replay::pools) fn capture_generation(
         &self,
         runtime: &Runtime,
-    ) -> Result<Option<Arc<GpuGeneration>>, Error> {
+    ) -> Result<GenerationCut, Error> {
         let mut state = self.state.lock().map_err(|_| Error::Argument)?;
+        // Freeze CPU exclusions with the SAME pending/completed source cut.
+        // A second owner walk can observe a newer writer after subscriptions
+        // were taken, losing both CPU history and its paired GPU generation.
+        let mut cut = GenerationCut {
+            serial: self.span.serial,
+            gpu: None,
+            cpu_owned: self.span.cpu_address.map_or_else(Vec::new, |base| {
+                state
+                    .writers
+                    .iter()
+                    .map(|writer| {
+                        (
+                            base + writer.range.start as u64,
+                            base + writer.range.end as u64,
+                        )
+                    })
+                    .collect()
+            }),
+        };
         // A completed source is valid at this cut under its ORIGINAL CPU
         // proof. Freeze that immutable payload now, before a later CPU store
         // can invalidate current-source reuse. It is not live GPU ownership.
@@ -192,7 +212,7 @@ impl Shadow {
             .collect();
         union(&mut owned);
         if owned.is_empty() && completed.is_empty() {
-            return Ok(None);
+            return Ok(cut);
         }
         // Validate the ORIGINAL writer proof at the packet's capture cut.
         // Later native writes may obsolete current-source reuse, but no store
@@ -262,7 +282,7 @@ impl Shadow {
             .collect();
         let original = runtime.native_content_segments(self.span.serial, &ranges)?;
         if original.is_empty() {
-            return Ok(None);
+            return Ok(cut);
         }
         let generation = Arc::new(GpuGeneration {
             span: self.span,
@@ -274,7 +294,8 @@ impl Shadow {
             .generations
             .retain(|generation| generation.strong_count() != 0);
         state.generations.push(Arc::downgrade(&generation));
-        Ok(Some(generation))
+        cut.gpu = Some(generation);
+        Ok(cut)
     }
 
     pub(super) fn retain_packet_generations(

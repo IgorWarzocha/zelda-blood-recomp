@@ -132,8 +132,11 @@ impl Runtime {
         // Subscribe while each real owner still holds its pending writers.
         // Completion may then retire those writers before CPU scopes exclude
         // their bytes; the original packet still retains their GPU generation.
-        let gpu = self.capture_packet_gpu_generations(&pools)?;
-        let scopes = self.cpu_generation_scopes(&pools)?;
+        let gpu::Cut {
+            generations: gpu,
+            cpu_owned,
+        } = self.capture_packet_gpu_generations(&pools)?;
+        let scopes = self.cpu_generation_scopes(&pools, cpu_owned)?;
         let canonical = {
             let visibility = self
                 .asynchronous

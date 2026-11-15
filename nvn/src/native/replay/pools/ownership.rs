@@ -6,12 +6,18 @@ use std::sync::{Arc, Weak};
 #[derive(Clone)]
 pub(in crate::native) struct BufferOwner(Weak<Shadow>);
 
+pub(in crate::native) struct GenerationCut {
+    pub serial: u64,
+    pub gpu: Option<Arc<super::GpuGeneration>>,
+    pub cpu_owned: Vec<(u64, u64)>,
+}
+
 impl BufferOwner {
     pub(in crate::native) fn capture_generation(
         &self,
         runtime: &crate::native::Runtime,
         pools: &[crate::native::virtual_pool::PoolInfo],
-    ) -> Result<Option<(u64, Arc<super::GpuGeneration>)>, Error> {
+    ) -> Result<Option<GenerationCut>, Error> {
         let Some(shadow) = self.0.upgrade() else {
             return Ok(None);
         };
@@ -21,9 +27,7 @@ impl BufferOwner {
         {
             return Ok(None);
         }
-        shadow
-            .capture_generation(runtime)
-            .map(|generation| generation.map(|generation| (shadow.span.serial, generation)))
+        shadow.capture_generation(runtime).map(Some)
     }
 
     pub(super) fn new(shadow: &Arc<Shadow>) -> Self {
@@ -32,20 +36,6 @@ impl BufferOwner {
 
     pub(in crate::native) fn alive(&self) -> bool {
         self.0.strong_count() != 0
-    }
-
-    pub(in crate::native) fn cpu_ranges(&self) -> Result<Vec<(u64, u64)>, Error> {
-        let Some(shadow) = self.0.upgrade() else {
-            return Ok(Vec::new());
-        };
-        let Some(base) = shadow.span.cpu_address else {
-            return Ok(Vec::new());
-        };
-        Ok(shadow
-            .owned_capture_ranges(&[shadow.span])?
-            .into_iter()
-            .map(|range| (base + range.start, base + range.end))
-            .collect())
     }
 
     pub(in crate::native) fn has_cpu_writer(&self, range: (u64, u64)) -> Result<bool, Error> {

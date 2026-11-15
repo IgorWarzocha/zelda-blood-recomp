@@ -65,8 +65,18 @@ impl Runtime {
     pub(super) fn cpu_generation_scopes(
         &self,
         pools: &[PoolInfo],
+        mut owned: Vec<(u64, u64)>,
     ) -> Result<Vec<(::memory::GuestAddr, u64)>, Error> {
-        let owned = self.captured_gpu_cpu_ownership()?;
+        owned.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::new();
+        for (start, end) in owned {
+            if let Some(last) = merged.last_mut().filter(|last| start <= last.1) {
+                last.1 = last.1.max(end);
+            } else if start < end {
+                merged.push((start, end));
+            }
+        }
+        let owned = merged;
         let mut scopes = Vec::new();
         for pool in pools {
             let base = pool.cpu_base.ok_or(Error::Argument)?;

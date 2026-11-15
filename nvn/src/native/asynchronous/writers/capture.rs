@@ -41,33 +41,28 @@ impl Runtime {
         Ok(false)
     }
 
-    pub(in crate::native::asynchronous) fn captured_gpu_cpu_ownership(
+    pub(in crate::native::asynchronous) fn captured_gpu_metadata_ownership(
         &self,
     ) -> Result<Vec<(u64, u64)>, Error> {
         let mut ranges = Vec::new();
         {
             let state = self.asynchronous.writers.lock()?;
             state.healthy()?;
-            state.destinations.extend_ranges(&mut ranges);
+            // Destination reservations include the active loan's future
+            // commands. They grant CPU exclusion, not a recorded GPU value:
+            // punching them out here leaves no CPU history and no real Shadow
+            // generation to subscribe to. Exclude actual producers only.
+            ranges.extend(state.counter_producers.iter().flat_map(|(_, spans)| {
+                spans
+                    .iter()
+                    .filter_map(|span| span.cpu_address.map(|base| (base, base + span.size)))
+            }));
             state.publications.extend_cpu_ranges(&mut ranges);
             state.resident_textures.extend_ranges(&mut ranges);
         }
-        // Shadow completion can publish through the coordinator. Snapshot its
-        // identities first, then consult real retained owners without that lock.
-        let owners = self.asynchronous.writers.buffer_owner_snapshot()?;
-        for owner in owners {
-            ranges.extend(owner.cpu_ranges()?);
-        }
-        ranges.sort_unstable();
-        let mut merged: Vec<(u64, u64)> = Vec::new();
-        for (start, end) in ranges {
-            if let Some(last) = merged.last_mut().filter(|last| start <= last.1) {
-                last.1 = last.1.max(end);
-            } else if start < end {
-                merged.push((start, end));
-            }
-        }
-        Ok(merged)
+        // Buffer exclusions join their own atomic Shadow generation cut, not
+        // a later owner walk which can discover unsubscribed newer writers.
+        Ok(ranges)
     }
 
     pub(in crate::native) fn register_buffer_owner(&self, owner: BufferOwner) -> Result<(), Error> {
@@ -107,13 +102,29 @@ impl Runtime {
         {
             let state = self.asynchronous.writers.lock()?;
             state.healthy()?;
-            let pending = match authority {
-                SourceAuthority::CurrentCanonical => &state.intervals,
-                // Historical bytes need no guest PTE access. Exclude actual
-                // semantic GPU destinations, not unrelated bytes on their page.
-                SourceAuthority::RetainedGeneration => &state.destinations,
+            let reserved = match authority {
+                SourceAuthority::CurrentCanonical => state
+                    .intervals
+                    .latest(ranges.iter().copied(), None)
+                    .is_some(),
+                // The original generation owns these nonfaulting historical
+                // reads. In particular, this consumer's future write cannot
+                // forbid its own input. Actual producers are checked below;
+                // checkpoint replay still applies every recorded mutation.
+                SourceAuthority::RetainedGeneration => false,
             };
-            if pending.latest(ranges.iter().copied(), None).is_some()
+            let counter = matches!(authority, SourceAuthority::RetainedGeneration)
+                && state.counter_producers.iter().any(|(_, producers)| {
+                    producers.iter().any(|span| {
+                        span.cpu_address.is_some_and(|base| {
+                            ranges
+                                .iter()
+                                .any(|&range| overlaps(range, (base, base + span.size)))
+                        })
+                    })
+                });
+            if reserved
+                || counter
                 || state
                     .publications
                     .latest(ranges.iter().copied(), None)

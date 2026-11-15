@@ -3,19 +3,28 @@ use super::*;
 use crate::native::{asynchronous::CapturedInputPart, replay::pools::GpuGeneration};
 pub(super) type Generations = HashMap<u64, Vec<Arc<GpuGeneration>>>;
 
+pub(super) struct Cut {
+    pub generations: Generations,
+    pub cpu_owned: Vec<(u64, u64)>,
+}
+
 impl Runtime {
-    pub(super) fn capture_packet_gpu_generations(
-        &self,
-        pools: &[PoolInfo],
-    ) -> Result<Generations, Error> {
+    pub(super) fn capture_packet_gpu_generations(&self, pools: &[PoolInfo]) -> Result<Cut, Error> {
+        let mut cpu_owned = self.captured_gpu_metadata_ownership()?;
         let owners = self.asynchronous.writers.buffer_owner_snapshot()?;
         let mut generations = Generations::new();
         for owner in owners {
-            if let Some((serial, generation)) = owner.capture_generation(self, pools)? {
-                generations.entry(serial).or_default().push(generation);
+            if let Some(cut) = owner.capture_generation(self, pools)? {
+                cpu_owned.extend(cut.cpu_owned);
+                if let Some(generation) = cut.gpu {
+                    generations.entry(cut.serial).or_default().push(generation);
+                }
             }
         }
-        Ok(generations)
+        Ok(Cut {
+            generations,
+            cpu_owned,
+        })
     }
 
     pub(in crate::native) fn captured_gpu_generation_inputs(
