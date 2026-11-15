@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "captured_at": "2026-11-15T03:06:00.999069+00:00",
+  "cgroup": {
+    "path": "/user.slice/user-1000.slice/user@1000.service/zeldarun13a88ed6c8a241a4bb0ca14ba283fafc.slice",
+    "values": {
+      "memory.current": 15141171200,
+      "memory.peak": 15165513728,
+      "memory.swap.current": 0,
+      "memory.swap.peak": 0,
+      "memory.high": 22655455232,
+      "memory.max": 25172729856,
+      "memory.swap.high": "max",
+      "memory.swap.max": 0
+    },
+    "counters": {
+      "memory.events": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.events.local": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.swap.events": {
+        "high": 0,
+        "max": 0,
+        "fail": 0
+      },
+      "cgroup.events": {
+        "populated": 1,
+        "frozen": 0
+      }
+    },
+    "stat_bytes": {
+      "anon": 8436449280,
+      "file": 6372777984,
+      "kernel": 228474880,
+      "kernel_stack": 2244608,
+      "pagetables": 194482176,
+      "sec_pagetables": 0,
+      "percpu": 73584,
+      "sock": 0,
+      "shmem": 5480734720,
+      "file_mapped": 5480734720,
+      "file_dirty": 1048576,
+      "file_writeback": 0,
+      "inactive_anon": 0,
+      "active_anon": 14018310144,
+      "inactive_file": 892039168,
+      "active_file": 0,
+      "unevictable": 139264,
+      "slab_reclaimable": 27231640,
+      "slab_unreclaimable": 4384256
+    },
+    "errors": {}
+  },
+  "finite_or_unreadable_ancestors": [],
+  "ancestors_truncated": false,
+  "host": {
+    "meminfo_bytes": {
+      "MemTotal": 33563639808,
+      "MemAvailable": 10685399040,
+      "SwapTotal": 33562816512,
+      "SwapFree": 27678392320
+    },
+    "errors": {}
+  },
+  "meaning": "Values/stat are bytes; counters are counts. Stat categories overlap. Ancestor counters include other workloads; compare with the first sample.",
+  "slice": "zeldarun13a88ed6c8a241a4bb0ca14ba283fafc.slice",
+  "supervisor_pid": 1020473,
+  "elapsed_seconds": 298.43483954900876,
+  "sample_interval_seconds": 1.0,
+  "scope": "aggregate run slice: build, preparation, transport and game",
+  "peak_meaning": "highest sampled memory.current, not the exact kernel memory.peak composition",
+  "sample_kind": "sampled-peak"
+}

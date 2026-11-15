@@ -1,0 +1,20 @@
+shader / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T030102.927345Z-load
+Revision: 10e9af629dc03738313ea8b0395aecab4e97c79d
+Run: no usable image within 240s of black output after input; loading or rendering failure unresolved
+Stage: {"stage": "interactive-input-observed", "elapsed": 79.17695624000044, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 85.91465806899942, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 88.02815466700122, "image": "window-88.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 98.03181596699869, "image": "window-98.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 126.04790853901068, "image": "window-126.png", "pipeline_ids": [], "artifact_jobs": {}, "remote_jobs": {"6fcbfcf31a4375c2b65a8f71d9c0a8e95b9f037050a35ae4048298495bb97e43": {"started": 125.64326186401013, "code_bytes": 39424}}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Stage: {"stage": "visual-failure", "elapsed": 328.2508499950054, "reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "image": "window-328.png", "blank_seconds": 241.92943087300227, "nonblank_source_observed": true, "delivered_movie_seconds": 42.533, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-328.png"}}
+VISUAL FAILURE: {"reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "elapsed": 328.2508499950054, "image": "window-328.png", "blank_seconds": 241.92943087300227, "nonblank_source_observed": true, "delivered_movie_seconds": 42.533, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-328.png"}}
+Latest capture: window-330.json, elapsed=330.1s
+No gameplay/visual acceptance inferred from counters or process exit.
+GPU samples=507 unavailable=0; sparse ALL_COMMANDS intervals, not total GPU busy time or isolated shader cost
+game.err:12965: kind=draw indexed=true indirect=None count=30 instances=1 pipeline_id=0x49fa pipeline=0x7fe54de7cf00 area=1920x1080 n=2 mean_ms=2.1582 min_ms=1.9728 max_ms=2.3436 source=unknown fingerprint=unknown
+game.err:14697: kind=native-dispatch program=0x1f groups=[80, 180, 1] indirect=None n=5 mean_ms=1.8944 min_ms=1.4021 max_ms=2.0902 source=e0e1527db2049b3a8db7e44fb05191d905d168f8bc9e6fdbda1d82ab3230db61 fingerprint=98e1d5247f64f82d9d766852929e9a9034019a83f2c4f15b3e3f485c8a198f4e
+game.err:14104: kind=native-dispatch program=0x13 groups=[120, 1, 1] indirect=None n=11 mean_ms=1.3134 min_ms=0.9330 max_ms=1.9132 source=5fa02f9745162910c5814f3b116552b0f881a40dc835f66db4859cee50eecf43 fingerprint=a46de6a4face86fa324d4a32e332e412fefbe91308a579783135e496cc252e7f
+game.err:13577: kind=native-dispatch program=0x4d groups=[85, 1, 1] indirect=None n=14 mean_ms=1.1869 min_ms=0.8640 max_ms=2.5532 source=2cb147e38dc90ca8dc7d61a9fff2b73cf294fcacc9b7b72e6991eca1bbe52884 fingerprint=f076dab2c00b309c161387bd98c1db1ec3d4568a09e3d0e673102da9480b23bc
+game.err:417: nvn: original Ampere source compilation joined workers=12 sources=0 compute_artifacts=97 elapsed_ms=83
+game.err:478: nvn: pipeline preparation finished original_ampere=94 elapsed_ms=988; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T030102.927345Z-load (report is selective, not a complete diagnosis)

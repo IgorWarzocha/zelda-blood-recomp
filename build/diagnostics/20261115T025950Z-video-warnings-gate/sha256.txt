@@ -1,0 +1,3 @@
+0fc9fcd15b72c292ce485738930d951c53da00a21e329857e161f7cd59458297  target/release/host
+a72f23835119773f856c2dc39bdc41dd87c80fe0f233e80c617afe8310490929  target/release/prepare-shaders
+728dbba3e084c126d77eba5cd5233e1fb2fc3b6d6f04323e3da1ac7906ab1e64  build/compiled-guest/native-calls-v13.so

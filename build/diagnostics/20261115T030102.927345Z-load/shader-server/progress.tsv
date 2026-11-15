@@ -1,0 +1,11 @@
+version	1
+server	server
+cpu_limit	75
+policy	chunks
+chunk_size	5000
+phase	cancelled
+meaning	waiting for exact requests; completed counts are transported artifacts
+live_token	81150b41d62cf4e9fd19746a344b149b2e9c33be4238c1b04e5a3ba196d6581f
+live_started	59
+live_completed	59
+live_failed	0

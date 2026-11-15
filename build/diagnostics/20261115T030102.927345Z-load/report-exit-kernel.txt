@@ -1,0 +1,17 @@
+kernel / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T030102.927345Z-load
+Revision: 10e9af629dc03738313ea8b0395aecab4e97c79d
+Run: no usable image within 240s of black output after input; loading or rendering failure unresolved
+Stage: {"stage": "interactive-input-observed", "elapsed": 79.17695624000044, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 85.91465806899942, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 88.02815466700122, "image": "window-88.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 98.03181596699869, "image": "window-98.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 126.04790853901068, "image": "window-126.png", "pipeline_ids": [], "artifact_jobs": {}, "remote_jobs": {"6fcbfcf31a4375c2b65a8f71d9c0a8e95b9f037050a35ae4048298495bb97e43": {"started": 125.64326186401013, "code_bytes": 39424}}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Stage: {"stage": "visual-failure", "elapsed": 328.2508499950054, "reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "image": "window-328.png", "blank_seconds": 241.92943087300227, "nonblank_source_observed": true, "delivered_movie_seconds": 42.533, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-328.png"}}
+VISUAL FAILURE: {"reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "elapsed": 328.2508499950054, "image": "window-328.png", "blank_seconds": 241.92943087300227, "nonblank_source_observed": true, "delivered_movie_seconds": 42.533, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-328.png"}}
+Latest capture: window-330.json, elapsed=330.1s
+No gameplay/visual acceptance inferred from counters or process exit.
+game.err:16492: nvn: canonical publication groups=2048 destinations=3699 pages=6097 multi_groups=665 ordered_page_boundaries=1976; exact Shadow and original publication proofs/seeds, live-writer union cleanup, no extra GPU wait
+game.err:16662: nvn: canonical publication groups=4096 destinations=7409 pages=12199 multi_groups=1341 ordered_page_boundaries=3956; exact Shadow and original publication proofs/seeds, live-writer union cleanup, no extra GPU wait
+game.err:16996: nvn: canonical publication groups=8192 destinations=14788 pages=24345 multi_groups=2681 ordered_page_boundaries=7918; exact Shadow and original publication proofs/seeds, live-writer union cleanup, no extra GPU wait
+game.out:1: romfs 186808 files from /home/igorw/Documents/zelda_pc/build/oot-update/romfs
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T030102.927345Z-load (report is selective, not a complete diagnosis)

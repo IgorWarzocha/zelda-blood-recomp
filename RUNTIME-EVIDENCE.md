@@ -23,7 +23,7 @@ A private full-resolution companion runs composite, tile processing and neural
 processing before the original UI. Depth-attachment qualification and neural
 coordinate-bias errors found in the game have been corrected.
 
-The latest `022644` run rendered the title correctly at about 44 FPS, then
+The latest `030102` run rendered the title correctly at about 44 FPS, then
 remained black during forest loading. The visual watchdog interrupted it after
 240 seconds without a usable scene image. Required cold shader jobs were still
 completing. This was an intentional interruption, not a crash or evidence that
@@ -48,6 +48,21 @@ still include GPU chunk feeds and must not be described as CPU upload bytes.
 Raw logs, screenshots, producer logs and frame dependency traces for these runs
 are tracked under `build/diagnostics/`. The generated directory's ignore rule
 does not exclude those explicitly committed evidence files.
+
+The video cleanup removes the normal mapped-readback-to-Vec picture copy.
+Completion-checked mapped leases now reach immutable picture slots directly.
+The `030102` run delivered 2,048 pictures on this path without a logged lease or
+decode failure. Its cumulative consumer wait stayed unchanged after picture two,
+so the decoder was not observed starving the steady movie consumer. Presentation
+also prepares overlays only after successful acquisition and uses resource-scoped
+copy dependencies instead of global overlay barriers. Title cadence remained
+about 44 FPS, so these changes have not established a frame-rate gain.
+
+The combined release build passed in 41.80 seconds with zero Rust warnings.
+Obsolete reflected-replay code and orphaned metadata were removed, native audit
+capture wiring was restored, and live native fault checks remain enabled. No
+warning-suppression flags were used. Build failures and the final clean gate are
+retained alongside the game evidence.
 
 The `223446` eight-frame intro trace contains 23.74 to 45.59 ms present intervals
 and 11 to 15 ms CPU replay envelopes. Queue gaps include periods before a replay
