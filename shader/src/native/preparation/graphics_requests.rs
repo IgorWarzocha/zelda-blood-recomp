@@ -15,6 +15,15 @@ pub struct GraphicsRequest {
 }
 
 impl GraphicsRequest {
+    /// Exact retained request name; independent of compiler scheduling and products.
+    pub fn key(source: [u8; 32], specialization: &Specialization) -> [u8; 32] {
+        let mut bytes = MAGIC.to_vec();
+        ABI_VERSION.put(&mut bytes);
+        source.put(&mut bytes);
+        specialization.put(&mut bytes);
+        crate::sha256::sha256(&bytes)
+    }
+
     pub fn load_source(&self, root: &Path) -> Result<Source, String> {
         Source::load_native(root, &self.source)
     }
