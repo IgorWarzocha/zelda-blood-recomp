@@ -1,0 +1,17 @@
+{
+  "reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved",
+  "elapsed": 326.26483298500534,
+  "image": "window-326.png",
+  "blank_seconds": 242.0964042580017,
+  "nonblank_source_observed": true,
+  "delivered_movie_seconds": 42.317,
+  "statistics": {
+    "classification": "black",
+    "black_fraction": 1.0,
+    "white_fraction": 0.0,
+    "maximum_rgb": 0,
+    "pixels": 1016390,
+    "loading_indicator": false,
+    "image": "window-326.png"
+  }
+}

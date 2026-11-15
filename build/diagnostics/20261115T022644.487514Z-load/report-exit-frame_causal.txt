@@ -1,0 +1,27 @@
+frame_causal / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T022644.487514Z-load
+Revision: ec8f0e2d6042dfa453f9a60362decd5f8fab4603
+Run: no usable image within 240s of black output after input; loading or rendering failure unresolved
+Stage: {"stage": "interactive-input-observed", "elapsed": 78.28675014100736, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 84.16842872700363, "image": "window-84.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 85.11690078899846, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 96.32668265300163, "image": "window-96.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 126.38559608301148, "image": "window-126.png", "pipeline_ids": ["graphics:162689"], "artifact_jobs": {}, "remote_jobs": {}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Stage: {"stage": "visual-failure", "elapsed": 326.26483298500534, "reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "image": "window-326.png", "blank_seconds": 242.0964042580017, "nonblank_source_observed": true, "delivered_movie_seconds": 42.317, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-326.png"}}
+VISUAL FAILURE: {"reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "elapsed": 326.26483298500534, "image": "window-326.png", "blank_seconds": 242.0964042580017, "nonblank_source_observed": true, "delivered_movie_seconds": 42.317, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-326.png"}}
+Latest capture: window-328.json, elapsed=328.1s
+No gameplay/visual acceptance inferred from counters or process exit.
+Private frame-causal evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/frame-causal-fsr-quality-ec8f0e2-v13.tsv
+GPU owner 1 calibration max deviation: 4.121 us
+Per completed-present interval; CPU/queue envelopes overlap and MUST NOT be added.
+frame interval_ms replay_ms packet_ms enqueue_ms video_ms wsi_ms gpu_envelope_ms
+446 22.285 9.393 1.990 0.321 0.000 0.410 11.139
+447 32.845 10.360 1.912 0.342 1.328 0.416 12.280
+448 29.314 8.641 2.351 0.360 0.398 0.521 14.815
+449 28.588 8.484 2.338 0.297 0.723 0.385 14.500
+450 28.734 8.943 2.138 0.319 0.485 0.396 12.138
+451 30.245 9.526 1.862 0.350 0.832 0.441 12.614
+452 28.148 9.391 2.148 0.351 1.407 0.616 12.141
+453 36.693 9.450 3.149 0.330 0.809 0.396 14.914
+Observed waits=63 releases=8 video pictures=7; unmatched early/late spans=0
+GPU envelopes include queue dependencies, not GPU busy time. Use exact wait-producer/ticket edges in the private trace before claiming a dominant critical path.
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T022644.487514Z-load (report is selective, not a complete diagnosis)

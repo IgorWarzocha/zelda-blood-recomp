@@ -1,0 +1,20 @@
+shader / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T022644.487514Z-load
+Revision: ec8f0e2d6042dfa453f9a60362decd5f8fab4603
+Run: no usable image within 240s of black output after input; loading or rendering failure unresolved
+Stage: {"stage": "interactive-input-observed", "elapsed": 78.28675014100736, "meaning": "requested input only; guest receipt and scene unverified"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 84.16842872700363, "image": "window-84.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 85.11690078899846, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 96.32668265300163, "image": "window-96.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 126.38559608301148, "image": "window-126.png", "pipeline_ids": ["graphics:162689"], "artifact_jobs": {}, "remote_jobs": {}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Stage: {"stage": "visual-failure", "elapsed": 326.26483298500534, "reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "image": "window-326.png", "blank_seconds": 242.0964042580017, "nonblank_source_observed": true, "delivered_movie_seconds": 42.317, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-326.png"}}
+VISUAL FAILURE: {"reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "elapsed": 326.26483298500534, "image": "window-326.png", "blank_seconds": 242.0964042580017, "nonblank_source_observed": true, "delivered_movie_seconds": 42.317, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-326.png"}}
+Latest capture: window-328.json, elapsed=328.1s
+No gameplay/visual acceptance inferred from counters or process exit.
+GPU samples=509 unavailable=0; sparse ALL_COMMANDS intervals, not total GPU busy time or isolated shader cost
+game.err:11192: kind=native-dispatch program=0x17 groups=[80, 180, 1] indirect=None n=3 mean_ms=2.3278 min_ms=1.2057 max_ms=3.7396 source=e0e1527db2049b3a8db7e44fb05191d905d168f8bc9e6fdbda1d82ab3230db61 fingerprint=98e1d5247f64f82d9d766852929e9a9034019a83f2c4f15b3e3f485c8a198f4e
+game.err:14095: kind=draw indexed=true indirect=None count=30 instances=1 pipeline_id=0x4a33 pipeline=0x7fe5348d91c0 area=1920x1080 n=4 mean_ms=1.9020 min_ms=1.5972 max_ms=2.3922 source=unknown fingerprint=unknown
+game.err:14209: kind=native-dispatch program=0xf groups=[120, 1, 1] indirect=None n=12 mean_ms=1.2013 min_ms=0.7239 max_ms=1.7266 source=5fa02f9745162910c5814f3b116552b0f881a40dc835f66db4859cee50eecf43 fingerprint=a46de6a4face86fa324d4a32e332e412fefbe91308a579783135e496cc252e7f
+game.err:15114: kind=native-dispatch program=0x40 groups=[85, 1, 1] indirect=None n=14 mean_ms=1.1080 min_ms=0.9506 max_ms=2.5310 source=2cb147e38dc90ca8dc7d61a9fff2b73cf294fcacc9b7b72e6991eca1bbe52884 fingerprint=f076dab2c00b309c161387bd98c1db1ec3d4568a09e3d0e673102da9480b23bc
+game.err:347: nvn: original Ampere source compilation joined workers=12 sources=0 compute_artifacts=81 elapsed_ms=69
+game.err:416: nvn: pipeline preparation finished original_ampere=79 elapsed_ms=875; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T022644.487514Z-load (report is selective, not a complete diagnosis)
