@@ -70,8 +70,9 @@ impl crate::Kernel {
             regs.x[0] = u64::from(KernelResult::BadState.code());
             return Ok(Exec::Done(SvcHandled::Kernel));
         }
-        self.thread_mut(id)?.wait.address = addr;
-        self.thread_mut(id)?.wait.object = addr;
+        let wait = &mut self.thread_mut(id)?.wait;
+        wait.address = addr;
+        wait.object = addr;
         match self.begin_wait(id, WaitKind::Address, regs.x[3] as i64)? {
             WaitStart::Ready(code) => {
                 regs.x[0] = u64::from(code);
@@ -128,8 +129,17 @@ impl crate::Kernel {
             let mut expected = value as u32;
             failed = !self.words.cas_u32(addr, &mut expected, next as u32)?;
         }
-        if !failed {
-            if count == 1 {
+        if !failed && waiting != 0 {
+            if waiting == 1 {
+                // No priority comparison or sorted allocation can affect a
+                // single candidate, even for a broadcast count.
+                let id = self
+                    .address_waiters
+                    .ids(addr)
+                    .next()
+                    .expect("one address waiter");
+                self.wake(id, 0)?;
+            } else if count == 1 {
                 if let Some(id) = self.best_of(self.address_waiters.ids(addr))? {
                     self.wake(id, 0)?;
                 }
@@ -161,15 +171,19 @@ impl crate::Kernel {
 
 fn signal_value(kind: i32, value: i32, count: i32, waiting: usize) -> i32 {
     if kind != 2 {
-        return value + 1;
+        return value.wrapping_add(1);
     }
     if count <= 0 {
-        return if waiting > 0 { value - 1 } else { value + 1 };
+        return if waiting > 0 {
+            value.wrapping_sub(1)
+        } else {
+            value.wrapping_add(1)
+        };
     }
     if waiting == 0 {
-        value + 1
+        value.wrapping_add(1)
     } else if waiting <= count as usize {
-        value - 1
+        value.wrapping_sub(1)
     } else {
         value
     }
