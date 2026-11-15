@@ -29,8 +29,10 @@ pub(super) fn dictionary(data: &[u8], at: usize) -> Result<Vec<String>, Error> {
     if at == 0 {
         return Ok(Vec::new());
     }
-    if span(data, at, 4)? != b"_DIC" {
-        return Err(Error("resource dictionary magic".into()));
+    // BFRES 10 / FSHA 9 ResDict starts with a reserved zero word, not
+    // the older _DIC signature. Its count and sentinel node follow it.
+    if u32(data, at)? != 0 {
+        return Err(Error("resource dictionary reserved word".into()));
     }
     let count = u32(data, at + 4)? as usize;
     let bytes = count
