@@ -193,9 +193,12 @@ def main():
     gate = VisualGate(out, frame_trigger=frame_trigger,
                       capture_path=str(capture.path) if capture else None)
     gate.checkpoint("runner-started", 0)
-    env = environment(capture.inherited(os.environ) if capture else os.environ,
-                      args.gpu_telemetry_after, capture is not None,
-                      native_fault_source=args.native_fault_source)
+    try:
+        env = environment(capture.inherited(os.environ) if capture else os.environ,
+                          args.gpu_telemetry_after, capture is not None,
+                          native_fault_source=args.native_fault_source)
+    except ValueError as error:
+        parser.error(str(error))
     causal_trigger = run_capture.causal_environment(args, env, out)
     causal_input_at = None
     env.pop("ZELDA_NATIVE_PREP_STREAM", None)
