@@ -1,4 +1,4 @@
-//! Exact page-aligned native writes awaiting synchronous WP re-arming.
+//! Exact coalesced page ranges for synchronous write tracking.
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -44,7 +44,7 @@ impl DirtyRanges {
             .collect()
     }
 
-    /// Called only after every selected range was successfully protected.
+    /// Remove exactly this interval while retaining every outside page.
     pub(super) fn remove(&mut self, start: u64, end: u64) {
         if start >= end {
             return;

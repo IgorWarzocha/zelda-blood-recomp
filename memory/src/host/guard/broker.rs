@@ -103,7 +103,7 @@ impl CpuGuard {
             let fds = [self.fd(prefer_sync), self.fd(!prefer_sync)];
             for event in guard_linux::events(fds)? {
                 let mut state = self.state()?;
-                let owned = state.pages.contains_key(&event.address);
+                let owned = state.pages.generation(event.address).is_some();
                 if let Some(event) = queue.route(event, owned)? {
                     // Unrelated WP/COW remains independent of GPU admission.
                     // A queued same-page predecessor always keeps event order,
@@ -132,7 +132,7 @@ impl CpuGuard {
         } else {
             guard_linux::resume(self.fd(synchronous), event.address)?;
         }
-        state.pages.remove(&event.address);
+        state.pages.remove(event.address, event.address + PAGE_SIZE);
         Ok(())
     }
 }

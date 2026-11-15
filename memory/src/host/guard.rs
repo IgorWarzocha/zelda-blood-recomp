@@ -1,5 +1,4 @@
 //! Native instructions wait in the kernel until their canonical page is ready.
-use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::{MADV_DONTNEED, PAGE_SIZE, madvise};
 
 mod broker;
+pub(super) mod pages;
 pub use broker::{CpuGuardBroker, CpuGuardProgress, CpuGuardWake};
 
 #[derive(Clone, Copy, Debug)]
@@ -26,7 +26,7 @@ struct View {
 #[derive(Default)]
 pub(super) struct State {
     generation: u64,
-    pub(super) pages: BTreeMap<u64, u64>,
+    pub(super) pages: pages::GuardedPages,
     pub(super) sync: super::synchronous::Synchronous,
     views: Vec<View>,
 }
@@ -91,7 +91,7 @@ impl CpuGuard {
             .unwrap_or_else(|error| error.into_inner());
         if let Some(index) = state.views.iter().position(|view| view.start == start) {
             let end = state.views.remove(index).end;
-            state.pages.retain(|&page, _| page < start || page >= end);
+            state.pages.remove(start, end);
         }
     }
 
@@ -109,9 +109,11 @@ impl CpuGuard {
             .ok_or_else(|| io::Error::other("native CPU guard requires registered shared pages"))?;
         // A minor fault needs an existing shmem page. Allocate through the
         // canonical view first, without touching or changing guest bytes.
-        let newly_revoked: Vec<_> = (start..end)
-            .step_by(PAGE_SIZE as usize)
-            .filter(|page| !state.pages.contains_key(page))
+        let newly_revoked: Vec<_> = state
+            .pages
+            .gaps(start, end)
+            .into_iter()
+            .flat_map(|(lo, hi)| (lo..hi).step_by(PAGE_SIZE as usize))
             .collect();
         for &page in &newly_revoked {
             unsafe {
@@ -123,9 +125,7 @@ impl CpuGuard {
             .checked_add(1)
             .ok_or_else(|| io::Error::other("native CPU guard generation exhausted"))?;
         state.generation = generation;
-        for page in (start..end).step_by(PAGE_SIZE as usize) {
-            state.pages.insert(page, generation);
-        }
+        state.pages.assign(start, end, generation);
         let mut index = 0;
         while index < newly_revoked.len() {
             let first = newly_revoked[index];
@@ -144,6 +144,7 @@ impl CpuGuard {
                 );
                 std::process::abort();
             }
+            state.sync.pages_revoked(first, limit);
         }
         Ok((generation, newly_revoked))
     }
@@ -155,10 +156,10 @@ impl CpuGuard {
         let mut state = self.state()?;
         let mut complete = true;
         for page in (start..end).step_by(PAGE_SIZE as usize) {
-            match state.pages.get(&page).copied() {
+            match state.pages.generation(page) {
                 Some(current) if current == generation => {
                     super::guard_linux::resume(self.fd(state.sync.contains(page)), page)?;
-                    state.pages.remove(&page);
+                    state.pages.remove(page, page + PAGE_SIZE);
                 }
                 Some(_) => complete = false,
                 None => {}
@@ -175,7 +176,7 @@ impl CpuGuard {
             return true;
         };
         self.state()
-            .map_or(true, |state| state.pages.range(start..end).next().is_some())
+            .map_or(true, |state| state.pages.overlaps(start, end))
     }
 
     pub fn is_active(&self) -> bool {
@@ -186,14 +187,13 @@ impl CpuGuard {
         self.state()
             .expect("native CPU guard registry poisoned")
             .pages
-            .get(&(address & !(PAGE_SIZE - 1)))
-            .copied()
+            .generation(address & !(PAGE_SIZE - 1))
     }
 
     pub(crate) fn prepare_cpu_read(&self, address: u64, size: u64) -> io::Result<()> {
         let (start, end) = span(address, size)?;
         let state = self.state()?;
-        if state.pages.range(start..end).next().is_some() {
+        if state.pages.overlaps(start, end) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "CPU read still GPU-owned",
@@ -223,7 +223,7 @@ impl CpuGuard {
     pub(crate) fn prepare_cpu_write(&self, address: u64, size: u64) -> io::Result<()> {
         let (start, end) = span(address, size)?;
         let mut state = self.state()?;
-        if state.pages.range(start..end).next().is_some() {
+        if state.pages.overlaps(start, end) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "CPU write still GPU-owned",
