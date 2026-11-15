@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-const CHUNK: usize = 1024 * 1024;
+pub(super) const CHUNK: usize = 1024 * 1024;
 const BASE_BYTES: usize = 128 * CHUNK;
 const ENTRIES: usize = 4096;
 

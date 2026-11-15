@@ -164,14 +164,32 @@ impl Executor {
             .offset
             .checked_add(source.size)
             .ok_or(Error::Argument)?;
-        self.gpu
-            .create_snapshot_buffer(
-                id,
-                part.bytes.get(source.offset..end).ok_or(Error::Argument)?,
-            )
-            .map_err(Error::Renderer)?;
-        self.readonly_storage.uploads += 1;
-        self.readonly_storage.upload_bytes += source.size as u64;
+        if source.size > chunks::CHUNK {
+            // A new capture identity need not mean new bytes. Reuse the same
+            // content-checked chunks as mixed compositions, retaining a real
+            // offset-zero destination for this immutable source identity.
+            let pieces = self
+                .queued_source_chunks(part, transients)?
+                .into_iter()
+                .map(|(relative, buffer, offset, size)| (buffer, offset, relative, size))
+                .collect::<Vec<_>>();
+            self.gpu
+                .create_buffer(id, (source.size as u64).max(16))
+                .map_err(Error::Renderer)?;
+            self.gpu
+                .copy_buffer_pack(id, &pieces, true)
+                .map_err(Error::Renderer)?;
+            self.readonly_storage.compositions += 1;
+        } else {
+            self.gpu
+                .create_snapshot_buffer(
+                    id,
+                    part.bytes.get(source.offset..end).ok_or(Error::Argument)?,
+                )
+                .map_err(Error::Renderer)?;
+            self.readonly_storage.uploads += 1;
+            self.readonly_storage.upload_bytes += source.size as u64;
+        }
         self.readonly_storage
             .insert(key, id, source.size as u64, transients);
         Ok(id)
