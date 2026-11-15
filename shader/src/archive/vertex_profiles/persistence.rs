@@ -173,7 +173,10 @@ fn decode(mut reader: Reader<'_>) -> Result<Inventory, Error> {
             Some(index as usize)
         };
         let sources = source_set(&sets, reader.word()?)?;
-        if declaration.is_some_and(|index| declarations[index].sources != sources) {
+        if declaration.is_some_and(|index| {
+            !Arc::ptr_eq(&declarations[index].sources, &sources)
+                && declarations[index].sources != sources
+        }) {
             return Err(failure("profile/declaration source mismatch"));
         }
         let mut inputs = Vec::new();
