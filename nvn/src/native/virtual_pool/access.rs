@@ -8,6 +8,26 @@ struct PublicationObservation<'a> {
     after: Option<::memory::CpuWriteStamp>,
 }
 
+impl PublicationObservation<'_> {
+    fn finish(&mut self, memory: &mut ::memory::AddressSpace, spans: &[Span]) -> Result<(), Error> {
+        if let [span] = spans
+            && let Some(base) = span.cpu_address
+        {
+            self.after = Some(
+                memory
+                    .cpu_write_stamp(::memory::GuestAddr::new(base), span.size)
+                    .map_err(|_| Error::Argument)?
+                    .ok_or_else(|| {
+                        Error::Unsupported(
+                            "inherited canonical publication lost native CPU observation".into(),
+                        )
+                    })?,
+            );
+        }
+        Ok(())
+    }
+}
+
 impl Runtime {
     pub(in crate::native) fn pool_catalog(
         &self,
@@ -208,6 +228,19 @@ impl Runtime {
                 previous = range.end;
             }
         }
+        // Plan immutable GPU deltas before taking canonical memory ownership.
+        // Unchanged inherited ranges need neither a current read nor a store.
+        let changed = observation
+            .as_ref()
+            .map(|observation| {
+                delta::changed_ranges(
+                    observation.previous_gpu,
+                    data.ok_or(Error::Argument)?,
+                    ranges.ok_or(Error::Argument)?,
+                )
+            })
+            .transpose()?;
+        let selected = changed.as_deref().or(ranges);
         if data.is_some() && !self.canonical_completion {
             // CPU transfers and eager image/buffer writebacks mutate these
             // exact canonical spans under AddressSpace, not their whole pools.
@@ -256,35 +289,67 @@ impl Runtime {
                 }
             }
         }
-        let mut current = vec![0; size];
+        if changed.as_ref().is_some_and(Vec::is_empty) {
+            // The original CPU proof and complete backing were still checked.
+            // No inherited GPU delta can consume or overwrite canonical bytes.
+            timing.advance("unchanged-inherited-proof");
+            observation
+                .as_deref_mut()
+                .ok_or(Error::Argument)?
+                .finish(&mut memory, spans)?;
+            return Ok(Vec::new());
+        }
+        // Plain stores consume no old value. Masked publication only needs
+        // current bytes between its first and last declared texels. Keep one
+        // contiguous read per backing span, not a syscall per tiled byte run.
+        // The private comparison workspace keeps allocation-relative indices;
+        // unobserved holes are neither returned to a reader nor stored.
+        let needs_current = data.is_none() || expected.is_some() || observation.is_some();
+        let mut current = if needs_current {
+            vec![0; size]
+        } else {
+            Vec::new()
+        };
+        let read_range = match (needs_current, selected) {
+            (false, _) => 0..0,
+            (true, None) => 0..size,
+            (true, Some(ranges)) => ranges
+                .first()
+                .zip(ranges.last())
+                .map_or(0..0, |(first, last)| first.start..last.end),
+        };
         timing.advance("canonical-read");
         let mut at = 0;
         for span in spans {
             let length = usize::try_from(span.size).map_err(|_| Error::Argument)?;
-            let out = &mut current[at..at + length];
-            if let Some(base) = span.cpu_address {
-                memory
-                    .canonical_read(::memory::GuestAddr::new(base), out)
-                    .map_err(|_| missing(base, span.size))?;
-            } else {
-                let start = usize::try_from(span.offset).map_err(|_| Error::Argument)?;
-                out.copy_from_slice(&physical[&span.serial][start..start + length]);
+            let lo = read_range.start.max(at);
+            let hi = read_range.end.min(at + length);
+            if lo < hi {
+                if let Some(base) = span.cpu_address {
+                    let base = base.checked_add((lo - at) as u64).ok_or(Error::Argument)?;
+                    memory
+                        .canonical_read(::memory::GuestAddr::new(base), &mut current[lo..hi])
+                        .map_err(|_| missing(base, (hi - lo) as u64))?;
+                } else {
+                    let start =
+                        usize::try_from(span.offset).map_err(|_| Error::Argument)? + lo - at;
+                    current[lo..hi]
+                        .copy_from_slice(&physical[&span.serial][start..start + hi - lo]);
+                }
             }
             at += length;
         }
         timing.advance("canonical-compare");
-        let inherited_ranges = if let Some(observation) = &observation {
-            Some(delta::merge(
+        if let Some(observation) = &observation {
+            delta::merge_changed(
                 address,
                 expected.ok_or(Error::Argument)?,
                 observation.previous_gpu,
                 data.ok_or(Error::Argument)?,
                 &mut current,
-                ranges.ok_or(Error::Argument)?,
-            )?)
-        } else {
-            None
-        };
+                changed.as_deref().ok_or(Error::Argument)?,
+            )?;
+        }
         if let Some(expected) = expected.filter(|_| observation.is_none()) {
             if let Some(ranges) = ranges {
                 for range in ranges {
@@ -307,7 +372,7 @@ impl Runtime {
             } else {
                 data
             };
-            let ranges = inherited_ranges.as_deref().or(ranges);
+            let ranges = selected;
             timing.advance("masked-canonical-store");
             let mut at = 0;
             let mut written: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();
@@ -365,21 +430,8 @@ impl Runtime {
             }
             // No AddressSpace/backing guard may cross visibility publication:
             // acquired uniform refresh also reads canonical memory.
-            if let Some(observation) = observation.as_mut()
-                && let [span] = spans
-                && let Some(base) = span.cpu_address
-            {
-                observation.after = Some(
-                    memory
-                        .cpu_write_stamp(::memory::GuestAddr::new(base), span.size)
-                        .map_err(|_| Error::Argument)?
-                        .ok_or_else(|| {
-                            Error::Unsupported(
-                                "inherited canonical publication lost native CPU observation"
-                                    .into(),
-                            )
-                        })?,
-                );
+            if let Some(observation) = observation.as_deref_mut() {
+                observation.finish(&mut memory, spans)?;
             }
             drop(memory);
             drop(physical);
