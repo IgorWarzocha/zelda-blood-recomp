@@ -17,7 +17,7 @@ const STAGES: [crate::Stage; 6] = [
     crate::Stage::Compute,
 ];
 
-fn descriptor(data: &[u8], at: usize, slot: usize) -> Result<Stage<'_>, Error> {
+pub(super) fn descriptor(data: &[u8], at: usize, slot: usize) -> Result<Stage<'_>, Error> {
     let ctl = pointer(data, at + 8)?;
     let code = pointer(data, at + 16)?;
     let code_len = u32(data, at + 24)? as usize;

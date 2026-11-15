@@ -10,6 +10,7 @@ mod bnsh;
 mod container;
 mod inventory;
 mod receipt;
+pub mod vertex_profiles;
 pub use inventory::{SourceInventory, SourceProgram, SourceStage};
 
 use std::collections::{HashMap, HashSet};
