@@ -304,6 +304,7 @@ impl Shadow {
         publication: u64,
         range: &Range<usize>,
         bytes: &[u8],
+        payload: &mut Option<Arc<Vec<u8>>>,
     ) -> Result<(), Error> {
         state
             .generations
@@ -316,14 +317,13 @@ impl Shadow {
             .publications
             .get(&publication)
             .ok_or(Error::Argument)?;
-        let mut payload = None;
         for generation in generations {
             generation.publish(
                 range,
                 &publication.output_versions,
                 &publication.output_copies,
                 bytes,
-                &mut payload,
+                payload,
             )?;
         }
         Ok(())

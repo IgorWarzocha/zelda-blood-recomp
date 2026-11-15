@@ -1,103 +1,10 @@
 //! Copy-only immutable sources share unchanged chunks across queued generations.
 use super::*;
-use std::{
-    collections::{VecDeque, hash_map::DefaultHasher},
-    hash::Hasher,
-    sync::{Arc, Weak},
-};
+use std::{collections::hash_map::DefaultHasher, hash::Hasher, sync::Arc};
+mod cache;
+pub(super) use cache::Chunks;
 
 pub(super) const CHUNK: usize = 1024 * 1024;
-const BASE_BYTES: usize = 128 * CHUNK;
-const ENTRIES: usize = 4096;
-
-struct Entry {
-    hash: u64,
-    bytes: Vec<u8>,
-    buffer: u64,
-    sources: VecDeque<(Weak<Vec<u8>>, usize)>,
-}
-
-pub(super) struct Chunks {
-    entries: VecDeque<Entry>,
-    bytes: usize,
-    budget: usize,
-    hits: u64,
-    uploads: u64,
-}
-
-impl Default for Chunks {
-    fn default() -> Self {
-        Self {
-            entries: VecDeque::new(),
-            bytes: 0,
-            budget: BASE_BYTES,
-            hits: 0,
-            uploads: 0,
-        }
-    }
-}
-
-impl Chunks {
-    fn source(&mut self, bytes: &Arc<Vec<u8>>, offset: usize) -> Option<u64> {
-        let index = self.entries.iter().rposition(|entry| {
-            entry
-                .sources
-                .iter()
-                .rev()
-                .any(|(source, at)| *at == offset && source.as_ptr() == Arc::as_ptr(bytes))
-        })?;
-        let entry = self.entries.remove(index)?;
-        let id = entry.buffer;
-        self.entries.push_back(entry);
-        self.hits += 1;
-        Some(id)
-    }
-
-    fn remember(&mut self, buffer: u64, bytes: &Arc<Vec<u8>>, offset: usize) {
-        let entry = self
-            .entries
-            .iter_mut()
-            .rev()
-            .find(|entry| entry.buffer == buffer)
-            .expect("immutable chunk owner retained");
-        if entry.sources.len() == 64 {
-            entry.sources.pop_front();
-        }
-        entry.sources.push_back((Arc::downgrade(bytes), offset));
-    }
-
-    fn get(&mut self, hash: u64, bytes: &[u8]) -> Option<u64> {
-        // The hash only narrows comparison. Equality of every byte, not a
-        // digest or CPU mutation claim, proves this immutable source reusable.
-        let index = self
-            .entries
-            .iter()
-            .position(|e| e.hash == hash && e.bytes == bytes)?;
-        let entry = self.entries.remove(index)?;
-        let buffer = entry.buffer;
-        self.entries.push_back(entry);
-        self.hits += 1;
-        Some(buffer)
-    }
-
-    fn insert(&mut self, hash: u64, bytes: &[u8], buffer: u64, transients: &mut Vec<u64>) {
-        while self.bytes + bytes.len() > self.budget || self.entries.len() >= ENTRIES {
-            let Some(old) = self.entries.pop_front() else {
-                break;
-            };
-            self.bytes -= old.bytes.len();
-            transients.push(old.buffer);
-        }
-        self.bytes += bytes.len();
-        self.uploads += 1;
-        self.entries.push_back(Entry {
-            hash,
-            bytes: bytes.to_vec(),
-            buffer,
-            sources: VecDeque::new(),
-        });
-    }
-}
 
 impl Executor {
     /// Small ranges keep direct staging; large immutable sources share this
@@ -218,7 +125,7 @@ impl Executor {
                 cache.uploads,
                 cache.bytes,
                 cache.budget,
-                cache.entries.len()
+                cache.len()
             );
         }
         Ok(copies)

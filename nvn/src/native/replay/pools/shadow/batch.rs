@@ -204,8 +204,24 @@ impl Shadow {
         }
         runtime.retain_published_cpu_sources(self.span.serial, applied.sources)?;
         for item in group {
-            self.retain_packet_generations(state, item.writer, &item.range, item.bytes)?;
-            self.retain_completed(state, item.writer, item.range.clone(), item.bytes)?;
+            // Both consumers retain the same immutable, fault-checked native
+            // payload. Allocate only if either admits it; keep their independent
+            // lineage/proof checks and lifetime/charge accounting unchanged.
+            let mut payload = None;
+            self.retain_packet_generations(
+                state,
+                item.writer,
+                &item.range,
+                item.bytes,
+                &mut payload,
+            )?;
+            self.retain_completed(
+                state,
+                item.writer,
+                item.range.clone(),
+                item.bytes,
+                &mut payload,
+            )?;
         }
         timing.advance("writer-retirement-and-page-cleanup");
         let ids: std::collections::HashSet<_> = group.iter().map(|p| p.writer).collect();
