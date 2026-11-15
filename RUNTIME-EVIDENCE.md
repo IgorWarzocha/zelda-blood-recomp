@@ -230,6 +230,44 @@ claimed from this diagnostic capture. Failed attempts and successful run logs
 are published alongside safe summaries. Raw samples and causal records remain
 private.
 
+The `cd231d1e` combined release gate passed in 48.50 seconds with zero warnings.
+It includes the contiguous Vulkan hazard intervals from `21023e73` and input
+seed metadata changes from `17bd23ec`. Compiler identity remained `46972637...`.
+Run `195959` reached readiness at 4.9 seconds and first guest presentation at
+16.3 seconds. The seed-drain receipt confirms that path executed. The 40-second
+movie window ended normally, with inspected moon and settled title captures at
+26.7 and 42.2 movie FPS. Later movie delivery peaked at 47.9 and remained near
+42 FPS. Some late guest-presentation samples dropped to about 10 to 20 FPS
+while movie delivery stayed near 42 FPS. That divergence is not smooth output
+acceptance and must not be concealed by the delivery counter. Kernel memory
+peaked at 5,368,274,944 bytes with no memory-high or OOM events.
+
+For the requested cloud analysis pack, `ce05ce7d` adds bounded NVN CPU-operation
+and actual memory-mutex wait, acquisition and release observations. Its combined
+diagnostic build at `893ee8c4` passed in 44.94 seconds with zero warnings and the
+same shader identity. Run `201153` collected deeper CPU stacks, scheduler wakes,
+futex events and quota pressure alongside those hooks. The hook trace contains
+12,651 complete lock observations with no unmatched phases. Its broad futex
+stack recorder lost 80.98 percent of events, so that stream cannot establish a
+complete wait chain. The corrected `202033` collection separates lightweight
+futex events from filtered deep wait-entry stacks. Its four exports completed
+without loss warnings. The bounded hook trace contains 14,759 complete lock
+observations, with a maximum observed wait of 0.870 ms.
+
+The final `203715` whole-run collection records 746,030 events across 60.0205
+seconds, including 1,967 guest frame intervals, with zero dropped records and
+zero missing GPU results. Continuous CPU samples and process-attached scheduler
+events span about 79.3 seconds and cover the entire frame trace. Their exports
+completed without loss warnings. Process-attached scheduler events are not a
+complete system-wide off-CPU trace; the focused collection supplies the broader
+waker evidence. Safe completeness dossiers record the exact boundaries.
+
+The optional screen-video recorder failed its foreground-window check, so no
+video is included or claimed. Screenshots and machine-readable traces are the
+analysis evidence. Instrumented timing is not an FPS comparison or 60 FPS
+acceptance. The requested private analysis archive excludes game binaries,
+saves, credentials and raw perf stack-memory recordings.
+
 Run `170555` used revision `3c39adc7`, native v14 and compiler
 `33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
 The combined release gate passed in 48.38 seconds with zero warnings. Startup
