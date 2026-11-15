@@ -141,6 +141,7 @@ def main():
                         help="load mode: interrupt the real game at this second for all-thread GDB stacks")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
     args = parser.parse_args()
+    run_capture.validate(parser, args)
     if args.expected_compiler_id and not re.fullmatch("[0-9a-f]{64}", args.expected_compiler_id):
         parser.error("--expected-compiler-id must be a lowercase SHA256 identity")
     if args.native_fault_source and not re.fullmatch("[0-9a-f]{64}", args.native_fault_source):
@@ -208,6 +209,8 @@ def main():
     env = environment(capture.inherited(os.environ) if capture else os.environ,
                       args.gpu_telemetry_after, capture is not None,
                       native_fault_source=args.native_fault_source)
+    causal_trigger = run_capture.causal_environment(args, env, out)
+    causal_input_at = None
     env.pop("ZELDA_NATIVE_PREP_STREAM", None)
     env.pop("ZELDA_NATIVE_PREP_SERVER_SHARE", None)
     env.pop("ZELDA_HOST_BDA_LEDGER", None)
@@ -388,6 +391,8 @@ def main():
                                  "preparation ceiling reached" if ready_at is None else "gameplay runtime budget reached"), indent=2))
                         print(f"{elapsed:.0f}s: interrupted game for actual all-thread GDB stall capture", flush=True)
                 if live_input is not None and input_active:
+                    if causal_input_at is None:
+                        causal_input_at = elapsed
                     gate.checkpoint("menu-gameplay-input-started", elapsed,
                                     meaning="A input only; menu and gameplay not verified")
                     held = not held
@@ -401,6 +406,10 @@ def main():
                     held = False
                     button(live_input, False)
                 gate.observe_input(live_input, elapsed)
+                if causal_trigger is not None and causal_input_at is not None and elapsed >= causal_input_at + args.frame_causal_on_input:
+                    causal_trigger.touch(exist_ok=False)
+                    gate.checkpoint("frame-causal-triggered", elapsed, trigger=str(causal_trigger))
+                    causal_trigger = None
                 w = window(pid) if pid else None
                 if w:
                     interval = 2 if gate.present_at is not None else 10

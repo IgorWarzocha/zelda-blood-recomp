@@ -1,6 +1,7 @@
 """Explicit frame capture plans for the ordinary real-game runner."""
 from dataclasses import dataclass
 from pathlib import Path
+import math
 import shlex
 
 
@@ -8,6 +9,8 @@ GLYPH_FRAGMENT = "647bbb74b5ac33ea8444ae17d34c25bf2608be57c91069db1523a684d3c6d5
 
 
 def arguments(parser):
+    parser.add_argument("--frame-causal-on-input", nargs="?", const=1.0, type=float,
+                        metavar="SECONDS", help="load mode: capture eight causal frames after first A input plus this delay (default 1s); bounded to 2s")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--frame-trigger-on-video", action="store_true",
                        help="retain frame capture settings and trigger after nonblank movie delivery")
@@ -15,6 +18,21 @@ def arguments(parser):
                        help="retain frame capture settings without automatically creating the trigger")
     group.add_argument("--capture-glyph", action="store_true",
                        help="prepare one manually triggered glyph operation capture with its actual first matching target")
+
+
+def validate(parser, args):
+    delay = args.frame_causal_on_input
+    if delay is not None and (args.mode != "load" or not math.isfinite(delay) or not 0 <= delay <= 60):
+        parser.error("--frame-causal-on-input requires load mode and a finite delay from 0 to 60 seconds")
+
+
+def causal_environment(args, env, out):
+    if args.frame_causal_on_input is None:
+        return None
+    trigger = out / "frame-causal-now"
+    env.update(ZELDA_FRAME_CAUSAL_TRACE=str(out / "frame-causal.tsv"),
+               ZELDA_FRAME_CAUSAL_TRIGGER=str(trigger))
+    return trigger
 
 
 @dataclass(frozen=True)

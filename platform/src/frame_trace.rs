@@ -29,6 +29,7 @@ struct Control {
 }
 struct Trace {
     path: PathBuf,
+    trigger: Option<PathBuf>,
     state: AtomicU8,
     control: Mutex<Control>,
     sender: OnceLock<mpsc::SyncSender<String>>,
@@ -42,9 +43,10 @@ fn trace() -> Option<&'static Trace> {
     static TRACE: OnceLock<Option<Trace>> = OnceLock::new();
     TRACE.get_or_init(|| {
         let path = std::env::var_os("ZELDA_FRAME_CAUSAL_TRACE")?;
-        eprintln!("frame.causal armed path={path:?} after_first_present_s=10 frames={FRAMES} collection_cap_s=2; private opt-in timing capture, no added waits");
+        let trigger = std::env::var_os("ZELDA_FRAME_CAUSAL_TRIGGER").map(PathBuf::from);
+        eprintln!("frame.causal armed path={path:?} trigger={trigger:?} default_after_first_present_s=10 frames={FRAMES} collection_cap_s=2; private opt-in timing capture, no added waits");
         Some(Trace {
-            path: path.into(), state: AtomicU8::new(ARMED),
+            path: path.into(), trigger, state: AtomicU8::new(ARMED),
             control: Mutex::new(Control { first: None, window: 0, last_frame: 0, frames: 0 }),
             sender: OnceLock::new(),
             dropped: AtomicU64::new(0), pending_gpu: AtomicU64::new(0), ids: AtomicU64::new(1), records: AtomicU64::new(0),
@@ -219,7 +221,10 @@ pub fn presented(window: u64, frame: u64) {
     };
     let first = *control.first.get_or_insert_with(Instant::now);
     match trace.state.load(Ordering::Acquire) {
-        ARMED if first.elapsed() >= Duration::from_secs(10) => {
+        ARMED if trace.trigger.as_ref().map_or_else(
+            || first.elapsed() >= Duration::from_secs(10),
+            |trigger| trigger.is_file(),
+        ) => {
             let (sender, receiver) = mpsc::sync_channel(RECORDS);
             if trace.sender.set(sender).is_err() {
                 eprintln!("frame.causal FAILED capture activated twice");
