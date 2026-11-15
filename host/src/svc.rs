@@ -61,7 +61,7 @@ pub(crate) fn execute(cpu: *mut cpu::Cpu, pc: u64, imm: u32) -> Result<(), BootF
         workers.check_stop(cpu.pc)?;
     }
     crate::quiet_yield::commit(thread);
-    if platform::frame_trace::active()
+    if platform::frame_trace::event_enabled("guest_svc_continue")
         && matches!(imm, 0x0b | 0x11 | 0x18..=0x1d | 0x34 | 0x35 | 0x43 | 0x44)
     {
         platform::frame_trace::event(

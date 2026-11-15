@@ -82,6 +82,15 @@ pub fn active() -> bool {
     trace().is_some_and(|trace| trace.state.load(Ordering::Acquire) == ACTIVE)
 }
 
+/// Check the event filter before gathering costly diagnostic details. Sending
+/// still rechecks capture state, so this observation never keeps a capture open.
+pub fn event_enabled(kind: &'static str) -> bool {
+    trace().is_some_and(|trace| {
+        trace.state.load(Ordering::Acquire) == ACTIVE
+            && (trace.whole.is_none() || whole::event(kind))
+    })
+}
+
 /// Current native worker CPU time; None is a missing observation, not zero work.
 pub fn thread_cpu_ns() -> Option<u64> {
     crate::os::clock_ns(libc::CLOCK_THREAD_CPUTIME_ID).ok()
