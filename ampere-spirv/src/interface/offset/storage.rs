@@ -2,6 +2,7 @@
 use super::{Node, ScalarExpr, range::RangeValue};
 use std::{
     borrow::Cow,
+    cell::Cell,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -15,11 +16,29 @@ pub(super) enum Storage {
 }
 
 // Node pointers are aligned and therefore even. Odd, never-recycled tokens
-// name inline domains without allocating a separate identity witness.
+// name inline domains without allocating a separate identity witness. Reserve
+// disjoint blocks per thread: independent analysis workers create many names,
+// but no expression or alias may share one merely to avoid the global atomic.
 pub(super) fn fresh_identity() -> usize {
     static NEXT: AtomicUsize = AtomicUsize::new(1);
-    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(2))
-        .expect("scalar domain identity exhausted")
+    const BLOCK: usize = 4096 * 2;
+    thread_local! {
+        static LOCAL: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+    LOCAL.with(|local| {
+        let (next, end) = local.get();
+        if next != end {
+            local.set((next + 2, end));
+            return next;
+        }
+        let first = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+                id.checked_add(BLOCK)
+            })
+            .expect("scalar domain identity exhausted");
+        local.set((first + 2, first + BLOCK));
+        first
+    })
 }
 
 impl ScalarExpr {
