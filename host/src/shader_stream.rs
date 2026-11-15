@@ -83,7 +83,23 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     };
     let started = Instant::now();
     let mut pulse = Instant::now();
-    let assets = if matches!(scope, nvn::native::NativePreparationScope::Archive) {
+    let prepared_plan = discovery_plan()?;
+    if prepared_plan.is_some() && !matches!(scope, nvn::native::NativePreparationScope::Archive) {
+        return Err("discovery plan requires archive preparation scope".into());
+    }
+    let assets = if let Some((path, expected)) = prepared_plan {
+        let inventory = shader::archive::vertex_profiles::persistence::load_plan(
+            &cache.join("native-source"),
+            &path,
+            expected,
+        )
+        .map_err(|e| e.0)?;
+        eprintln!(
+            "prepare-shaders: checked desktop discovery plan {}; skipping RomFS discovery",
+            path.display()
+        );
+        Some(inventory)
+    } else if matches!(scope, nvn::native::NativePreparationScope::Archive) {
         Some(
             super::shader_preparation::prepare_shader_sources_with_assets(
                 &romfs,
@@ -120,6 +136,24 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     )
     .map_err(|e| format!("remote production CPU preparation: {e:?}"))?;
     Ok(())
+}
+
+/// Both fields are mandatory: a digest read from the plan itself is not a
+/// selected-input proof. Invalid explicit plans fail rather than rediscovering.
+fn discovery_plan() -> Result<Option<(PathBuf, [u8; 32])>, String> {
+    let path = std::env::var_os("ZELDA_OFFLINE_DISCOVERY_PLAN");
+    let expected = std::env::var_os("ZELDA_OFFLINE_DISCOVERY_PLAN_SHA256");
+    match (path, expected) {
+        (None, None) => Ok(None),
+        (Some(path), Some(expected)) if !path.is_empty() => {
+            let text = expected.to_str().ok_or("non-UTF8 discovery plan digest")?;
+            let sha = digest(text).map_err(|_| "invalid discovery plan SHA256")?;
+            Ok(Some((PathBuf::from(path), sha)))
+        }
+        _ => {
+            Err("discovery plan requires paired path and expected SHA256 environment fields".into())
+        }
+    }
 }
 
 pub(crate) fn graphics_device(

@@ -117,5 +117,12 @@ pub fn prepare_shader_sources_with_assets(
                 .map_err(|err| shader::archive::Error(format!("loading progress: {err:?}")))
         })
         .map_err(|err| failure(err.0))?;
-    Ok(assets.finish())
+    let inventory = assets.finish();
+    let plan = shader::archive::vertex_profiles::persistence::write_plan(
+        &cache.join("native-source"),
+        &inventory,
+    )
+    .map_err(|err| failure(err.0))?;
+    eprintln!("shader: checked asset discovery plan {}", plan.display());
+    Ok(inventory)
 }
