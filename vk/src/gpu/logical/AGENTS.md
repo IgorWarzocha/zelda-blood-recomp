@@ -1,5 +1,7 @@
 Device capabilities describe enabled features and their qualified semantics.
 
+- Native dynamic colour output requires all four extended-dynamic-state3 blend/equation/write-mask/logic-enable features plus extended-dynamic-state2 logic-op, queried and enabled together. A missing feature retains baked output PSOs without disabling the existing native heap or raster/depth dynamic-state route. The extension loaders and advertised GameRenderer capability must match the enabled feature chain.
+
 - `Logical.fsr` is `Some` only after all FSR prerequisites are enabled together on this device. Support-only `fsr::features::Requirements` facts are not a borrowed-context enablement certificate. Preserve the single core/1.2/1.3 chain when merging requirements; unavailable FSR must not disable unrelated native capabilities.
 
 - Physical limits and format-query results belong to the selected Logical device. Runtime validation reuses those immutable facts, including exact image format/type/tiling/usage/create-flag keys. Only success and `ERROR_FORMAT_NOT_SUPPORTED` are retained. Surface state, memory budgets, device faults and guest resource generations are dynamic and must not enter this cache. Extended startup properties retain values, never their temporary `pNext` links.

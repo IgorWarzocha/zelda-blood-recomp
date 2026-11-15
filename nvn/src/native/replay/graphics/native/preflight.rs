@@ -82,6 +82,7 @@ impl Executor {
         samples: u32,
     ) -> Result<Plan, Error> {
         let dynamic = self.gpu.native_dynamic_graphics_supported();
+        let dynamic_output = dynamic && self.gpu.native_dynamic_output_supported();
         let fixed_state = if dynamic {
             let (raster, depth_state) = self.graphics_fixed_state(
                 state,
@@ -97,6 +98,13 @@ impl Executor {
                 alpha_to_coverage: state.alpha_to_coverage,
                 negative_one_to_one: self.depth_minus_w,
                 blend_constants: state.blend_color,
+                output: if dynamic_output {
+                    let (colors, logic_op) =
+                        self.graphics_output_state(state, formats, &recipe.masks)?;
+                    Some(g::NativeOutputState::new(&colors, logic_op).map_err(Error::Renderer)?)
+                } else {
+                    None
+                },
             })
         } else {
             None
@@ -115,6 +123,9 @@ impl Executor {
             },
             ..Default::default()
         };
+        let mut device =
+            native_shader::pipeline::Device::new(caps, dynamic, self.gpu.supports_provoking_last());
+        device.dynamic_output = dynamic_output;
         let key = key::graphics(
             state,
             primitive,
@@ -128,7 +139,7 @@ impl Executor {
             shading,
             mesh,
             &options,
-            native_shader::pipeline::Device::new(caps, dynamic, self.gpu.supports_provoking_last()),
+            device,
             self.depth_minus_w,
         );
         Ok(Plan {

@@ -44,6 +44,15 @@ fn immediate(info: n::ProgramInfo, bank: u8, byte: u32) -> bool {
         || (bank == 17 && info.stage != n::Stage::Geometry)
 }
 
+pub(in crate::native::replay::native_shader) fn immutable_inputs(analysis: &n::Analysis) -> bool {
+    analysis.images.iter().all(|usage| match usage.handle {
+        n::ImageHandle::Constant { bank, byte } => immediate(analysis.program, bank, byte),
+        // A register handle already requires the full typed directory. No
+        // guessed register or guest-buffer value enters its compiler key.
+        n::ImageHandle::Register { .. } => true,
+    })
+}
+
 impl Executor {
     pub(in crate::native::replay) fn known_native_image_handles(
         &self,

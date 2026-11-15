@@ -36,7 +36,7 @@ impl NativePreparationScope {
 pub use cpu::{CpuPreparationReport, prepare_native_cpu, stream_native_cpu};
 pub use isolated::native_preparation_worker;
 pub(in crate::native::replay) use isolated::{
-    LiveCompiler, LiveProduct, compile_live, live_compilation_is_local,
+    LiveCompiler, LiveProduct, compile_anticipated, compile_live, live_compilation_is_local,
 };
 pub use target::CpuPreparationTarget;
 

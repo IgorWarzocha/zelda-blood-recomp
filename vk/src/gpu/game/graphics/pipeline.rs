@@ -15,6 +15,7 @@ pub(super) struct Pipeline {
     pub set_layout: vk::DescriptorSetLayout,
     pub bindings: Vec<DescriptorBinding>,
     pub colors: Vec<vk::Format>,
+    pub blend_formats: u8,
     pub depth: vk::Format,
     pub stencil: vk::Format,
     pub vertex_bindings: Vec<vk::VertexInputBindingDescription>,
@@ -392,6 +393,11 @@ impl GraphicsCompiler {
             set_layout,
             bindings,
             colors: spec.colors.iter().map(|c| c.format).collect(),
+            blend_formats: if dynamic_native {
+                super::output::blend_formats(&self.logical, spec.colors)
+            } else {
+                0
+            },
             depth: spec.depth_format,
             stencil: spec.stencil_format,
             vertex_bindings: spec.vertex_bindings.to_vec(),

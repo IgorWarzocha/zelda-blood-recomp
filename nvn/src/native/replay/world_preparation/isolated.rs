@@ -38,7 +38,17 @@ pub(in crate::native::replay) fn compile_live(
     spec: &n::Specialization,
     cancel: std::sync::Arc<AtomicBool>,
 ) -> Result<LiveProduct, String> {
-    live.compile(compiler, source, spec, cancel)
+    live.compile(compiler, source, spec, cancel, false)
+}
+
+pub(in crate::native::replay) fn compile_anticipated(
+    live: &mut LiveCompiler,
+    compiler: &mut n::Compiler,
+    source: &n::Source,
+    spec: &n::Specialization,
+    cancel: std::sync::Arc<AtomicBool>,
+) -> Result<LiveProduct, String> {
+    live.compile(compiler, source, spec, cancel, true)
 }
 
 pub(super) fn original(

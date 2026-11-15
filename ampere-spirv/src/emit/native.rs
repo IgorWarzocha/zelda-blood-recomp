@@ -9,6 +9,7 @@ mod coherence;
 mod constants;
 mod copy;
 mod fault_capture;
+mod fault_report;
 mod faults;
 mod float_controls;
 mod global_memory;
@@ -60,6 +61,7 @@ pub(super) struct State {
     pub hi: u32,
     pub resolved: u32,
     pub cb_result: u32,
+    constant_loads: [Option<constants::Load>; 3],
     outlined_spans: Option<outlined_spans::Lookup>,
     pub stage: usize,
     pub site: u32,
@@ -88,6 +90,7 @@ pub(super) struct State {
     samplers: Vec<images::Sampler>,
     image_cache: images::Cache,
     fault_capture: Option<fault_capture::Writer>,
+    fault_report: Option<fault_report::Reporter>,
     dynamic_texture_offsets: bool,
 }
 
@@ -203,6 +206,7 @@ impl State {
             hi: 0,
             resolved: 0,
             cb_result: 0,
+            constant_loads: [None; 3],
             outlined_spans: (span_strategy == span_policy::Strategy::Outlined)
                 .then(|| outlined_spans::declare(module, uint, uint64)),
             stage: guest.stage.native_index(),
@@ -234,6 +238,7 @@ impl State {
             fault_capture: spec
                 .fault_capture
                 .then(|| fault_capture::declare(module, uint, uint64)),
+            fault_report: None,
             dynamic_texture_offsets: spec.dynamic_texture_offsets,
         })
     }

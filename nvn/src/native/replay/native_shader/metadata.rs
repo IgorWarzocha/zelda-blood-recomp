@@ -19,6 +19,7 @@ pub(in crate::native::replay) struct Product {
     pub specialization: n::Specialization,
     pub declarations: Arc<[g::DescriptorBinding]>,
     pub compute_key: Option<pipeline::Key>,
+    pub(super) request_recorded: std::sync::atomic::AtomicBool,
 }
 
 pub(super) struct SourcePlan {
@@ -62,13 +63,18 @@ impl Products {
             .map(|product| product.source_plan.as_ref())
     }
 
-    pub fn contains(
+    pub(super) fn contains_live_request(
         &self,
         identity: [u8; 32],
         specialization: &n::Specialization,
         declarations: &Arc<[g::DescriptorBinding]>,
     ) -> bool {
-        self.find(identity, specialization, declarations).is_some()
+        self.find(identity, specialization, declarations)
+            .is_some_and(|product| {
+                product
+                    .request_recorded
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            })
     }
 
     fn find(
@@ -124,6 +130,7 @@ impl Products {
                 specialization,
                 declarations,
                 compute_key,
+                request_recorded: std::sync::atomic::AtomicBool::new(false),
             });
             if self.order.len() >= LIMIT {
                 if let Some(old) = self.order.pop_front() {

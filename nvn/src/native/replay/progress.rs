@@ -1,6 +1,7 @@
 //! Suspend at the unsatisfied event, never replaying already recorded work.
 use super::{Body, Error, Executor, Runtime, events::EventStep};
 use crate::record::WaitEvent;
+mod lookahead;
 mod profile;
 mod registers;
 
@@ -21,6 +22,7 @@ pub(super) struct Pending {
     reported_wait: bool,
     blocked: Option<crate::native::ReplayEpoch>,
     compilation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    lookahead: Option<lookahead::Window>,
 }
 
 impl Runtime {
@@ -161,6 +163,7 @@ impl Executor {
                 reported_wait: false,
                 blocked: None,
                 compilation: None,
+                lookahead: None,
             },
         };
         let mut state = self.queues.remove(&queue).unwrap_or_default();
@@ -337,6 +340,12 @@ impl Executor {
         let result = match result {
             Err(error) if error.native_compilation_pending().is_some() => {
                 pending.compilation = error.native_compilation_pending().cloned();
+                self.anticipate_submission(
+                    runtime,
+                    &pending.commands,
+                    pending.cursor,
+                    &mut pending.lookahead,
+                );
                 eprintln!(
                     "nvn: native compilation suspended queue={queue:#x} submit={sequence} command={} operation={:?}; consuming operation not issued, seal real prefix and return renderer for CPU visibility",
                     pending.cursor,

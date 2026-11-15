@@ -7,13 +7,13 @@ use std::{
 };
 
 pub(in crate::native::replay) struct Job {
-    program: Program,
-    options: vk::NativePipelineOptions,
-    signal: Arc<AtomicBool>,
-    pressure: Arc<AtomicU64>,
+    pub(super) program: Program,
+    pub(super) options: vk::NativePipelineOptions,
+    pub(super) signal: Arc<AtomicBool>,
+    pub(super) pressure: Arc<AtomicU64>,
 }
 
-enum Program {
+pub(super) enum Program {
     Compute {
         id: u64,
         product: Arc<metadata::Product>,
@@ -87,16 +87,18 @@ pub(super) struct Required {
 
 impl Pipelines {
     pub(in crate::native::replay) fn required_memory_pressure(&self, generation: u64) -> bool {
-        self.required.pending.iter().any(|job| {
-            let required = job.pressure.load(Ordering::Acquire);
-            required != 0 && job.serviced != Some((generation, required))
-        })
+        self.anticipated_memory_pressure(generation)
+            || self.required.pending.iter().any(|job| {
+                let required = job.pressure.load(Ordering::Acquire);
+                required != 0 && job.serviced != Some((generation, required))
+            })
     }
 
     pub(in crate::native::replay) fn take_required_memory_pressure(
         &mut self,
         generation: u64,
     ) -> Option<u64> {
+        let anticipated = self.take_anticipated_memory_pressure(generation);
         self.required
             .pending
             .iter_mut()
@@ -109,6 +111,9 @@ impl Pipelines {
                 Some(required)
             })
             .max()
+            .into_iter()
+            .chain(anticipated)
+            .max()
     }
 
     pub(in crate::native::replay) fn poll_required(
@@ -116,6 +121,7 @@ impl Pipelines {
         gpu: &mut vk::GameRenderer,
         counts: &mut [u64; 2],
     ) -> Result<(), Error> {
+        self.poll_anticipated(gpu, counts);
         let required = &mut self.required;
         let Some(compiler) = &mut required.compiler else {
             return Ok(());
@@ -149,6 +155,7 @@ impl Pipelines {
         gpu: &mut vk::GameRenderer,
         key: &Key,
     ) -> Result<vk::NativePreparationPermit<Job>, Error> {
+        self.require_anticipated(key)?;
         if let Some(job) = self.required.pending.iter().find(|job| &job.key == key) {
             return Err(Error::NativeCompilationPending(job.signal.clone()));
         }
@@ -170,6 +177,10 @@ impl Pipelines {
             .try_reserve()
             .map_err(Error::Renderer)?
             .ok_or(Error::Argument)
+    }
+
+    pub(super) fn required_contains(&self, key: &Key) -> bool {
+        self.required.pending.iter().any(|job| &job.key == key)
     }
 
     pub(in crate::native::replay) fn submit_required(

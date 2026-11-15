@@ -10,7 +10,7 @@ mod output_capture;
 
 type CapturedModules = (Arc<[u32]>, Arc<[u32]>);
 
-struct ProductWords(Arc<native_shader::metadata::Product>);
+pub(super) struct ProductWords(pub(super) Arc<native_shader::metadata::Product>);
 
 impl g::ShaderWordSource for ProductWords {
     fn words(&self) -> &[u32] {

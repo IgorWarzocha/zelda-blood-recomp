@@ -8,7 +8,7 @@ pub(super) fn same_guard(a: Guard, b: Guard) -> bool {
 // Keep this boundary local to emission. Unknown native operations and every
 // predicate writer end the region. Collectives and fences retain their original
 // reconvergence points even when their architectural predicate writes are dead.
-fn straight(instruction: &Inst) -> bool {
+pub(super) fn straight(instruction: &Inst) -> bool {
     match instruction {
         Inst::Native { word, .. } => matches!(
             word.opcode(),

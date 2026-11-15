@@ -21,6 +21,38 @@ impl Executor {
         shading_rate: g::ShadingRateState,
     ) -> Result<g::GraphicsPipelinePreparation, Error> {
         let topology = enums::topology(primitive)?;
+        let (colors, logic_op) = self.graphics_output_state(state, color_formats, output_masks)?;
+        let (raster, depth) =
+            self.graphics_fixed_state(state, topology, depth_format, stencil_format, mesh)?;
+        Ok(g::GraphicsPipelinePreparation {
+            id,
+            native_shader_parts: true,
+            shading_rate,
+            sample_mask: state.sample_mask,
+            alpha_to_coverage: state.alpha_to_coverage,
+            negative_one_to_one,
+            stages,
+            bindings: declared.to_vec(),
+            vertex_bindings: vertex_bindings.to_vec(),
+            vertex_attributes: vertex_attributes.to_vec(),
+            topology,
+            primitive_restart: !mesh && state.restart.is_some(),
+            raster,
+            depth,
+            colors,
+            depth_format,
+            stencil_format,
+            logic_op,
+            blend_constants: state.blend_color,
+        })
+    }
+
+    pub(super) fn graphics_output_state(
+        &self,
+        state: &Snapshot,
+        color_formats: &[v::Format],
+        output_masks: &[u32],
+    ) -> Result<(Vec<g::ColorState>, Option<v::LogicOp>), Error> {
         let mut colors = Vec::new();
         for (slot, &format) in color_formats.iter().enumerate() {
             let blend = state.blend[slot];
@@ -43,32 +75,13 @@ impl Executor {
                     .color_write_mask(v::ColorComponentFlags::from_raw(mask)),
             });
         }
-        let (raster, depth) =
-            self.graphics_fixed_state(state, topology, depth_format, stencil_format, mesh)?;
-        Ok(g::GraphicsPipelinePreparation {
-            id,
-            native_shader_parts: true,
-            shading_rate,
-            sample_mask: state.sample_mask,
-            alpha_to_coverage: state.alpha_to_coverage,
-            negative_one_to_one,
-            stages,
-            bindings: declared.to_vec(),
-            vertex_bindings: vertex_bindings.to_vec(),
-            vertex_attributes: vertex_attributes.to_vec(),
-            topology,
-            primitive_restart: !mesh && state.restart.is_some(),
-            raster,
-            depth,
+        Ok((
             colors,
-            depth_format,
-            stencil_format,
-            logic_op: if (state.color >> 8) & 15 == 3 {
+            if (state.color >> 8) & 15 == 3 {
                 None
             } else {
                 Some(v::LogicOp::from_raw(((state.color >> 8) & 15) as i32))
             },
-            blend_constants: state.blend_color,
-        })
+        ))
     }
 }

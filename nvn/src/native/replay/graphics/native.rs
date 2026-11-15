@@ -7,6 +7,7 @@ use vk::graphics::{self as g, api as v};
 
 mod indirect;
 mod key;
+mod lookahead;
 mod pipeline;
 mod preflight;
 pub(super) mod recipe;

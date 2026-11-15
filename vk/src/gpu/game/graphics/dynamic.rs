@@ -4,6 +4,19 @@ use crate::{Error, gpu::game::native::Invocation};
 use ash::vk;
 
 impl GameRenderer {
+    pub fn native_dynamic_output_supported(&self) -> bool {
+        let supported = self
+            .logical
+            .native_graphics
+            .as_ref()
+            .is_some_and(|n| n.output_supported());
+        static REPORTED: std::sync::Once = std::sync::Once::new();
+        REPORTED.call_once(|| eprintln!(
+            "vk: native dynamic colour output supported={supported}; blend enables/equations/write masks and logic operations supplied per draw, formats remain baked, unsupported devices retain exact output PSOs"
+        ));
+        supported
+    }
+
     pub fn native_dynamic_graphics_supported(&self) -> bool {
         let supported = self.logical.native_graphics.is_some();
         static REPORTED: std::sync::Once = std::sync::Once::new();
@@ -31,6 +44,13 @@ impl GameRenderer {
         let Some(state) = state else {
             return Ok(());
         };
+        if self.native_dynamic_output_supported() != state.output.is_some() {
+            eprintln!("vk: native output-state contract mismatch pipeline={id}");
+            return Err(Error::Phase);
+        }
+        if let Some(output) = &state.output {
+            output.validate(&self.logical, &pipeline.colors, pipeline.blend_formats)?;
+        }
         self.validate_current_native_state(state, pipeline.depth, pipeline.stencil)
     }
 

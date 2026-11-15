@@ -1,0 +1,27 @@
+   Compiling zstd-sys v2.1.2+zstd.1.5.7
+   Compiling memory v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/memory)
+   Compiling platform v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/platform)
+   Compiling cpu v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/cpu)
+   Compiling ampere-spirv v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/ampere-spirv)
+   Compiling fsr v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/fsr)
+   Compiling shader v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/shader)
+   Compiling vk v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/vk)
+   Compiling audio v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/audio)
+   Compiling guest-fn v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/guest-fn)
+   Compiling zstd-safe v7.4.0
+   Compiling zstd v0.13.4
+   Compiling cfg v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/cfg)
+   Compiling input v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/input)
+   Compiling kernel v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/kernel)
+   Compiling host-cb v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/host-cb)
+   Compiling diag v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/diag)
+   Compiling layout v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/layout)
+   Compiling lifter v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/lifter)
+   Compiling player v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/player)
+   Compiling nvn v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/nvn)
+   Compiling ipc v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/ipc)
+   Compiling compiled-guest v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/compiled-guest)
+   Compiling fs v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/fs)
+   Compiling rt-module v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/rt-module)
+   Compiling host v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/host)
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 00s

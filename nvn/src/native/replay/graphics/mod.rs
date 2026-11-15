@@ -27,6 +27,7 @@ pub(super) struct Attachment {
     pub extent: v::Extent2D,
     pub aspect: v::ImageAspectFlags,
 }
+#[derive(Clone)]
 pub(super) struct State {
     _texture_leases: crate::texture_lifetime::Leases,
     _shading_rate_leases: crate::texture_lifetime::Leases,
@@ -88,26 +89,7 @@ impl Executor {
     ) -> Result<bool, Error> {
         match body {
             Body::BindProgram(binding) => {
-                if binding.stages < 0 || binding.stages & !0xff != 0 {
-                    return Err(Error::Argument);
-                }
-                let program = runtime
-                    .programs
-                    .get(&binding.program.value())
-                    .ok_or(Error::Object(binding.program.value()))?;
-                for stage in 0..8 {
-                    if binding.stages & (1 << stage) != 0 {
-                        let present = program
-                            .stages
-                            .iter()
-                            .any(|s| super::descriptors::nvn_stage(s.stage) == stage);
-                        self.graphics.snapshot.programs[stage] =
-                            present.then_some(binding.program.value());
-                        if stage == 5 {
-                            self.program = present.then_some(binding.program.value());
-                        }
-                    }
-                }
+                self.bind_native_program(runtime, binding)?;
                 Ok(true)
             }
             Body::Draw(_) | Body::DrawIdx(_) | Body::DrawIdxInd(_) => {
@@ -140,6 +122,33 @@ impl Executor {
             }
             _ => self.graphics_record(body),
         }
+    }
+
+    pub(super) fn bind_native_program(
+        &mut self,
+        runtime: &Runtime,
+        binding: &crate::record::BindProgram,
+    ) -> Result<(), Error> {
+        if binding.stages < 0 || binding.stages & !0xff != 0 {
+            return Err(Error::Argument);
+        }
+        let program = runtime
+            .programs
+            .get(&binding.program.value())
+            .ok_or(Error::Object(binding.program.value()))?;
+        for stage in 0..8 {
+            if binding.stages & (1 << stage) != 0 {
+                let present = program
+                    .stages
+                    .iter()
+                    .any(|s| super::descriptors::nvn_stage(s.stage) == stage);
+                self.graphics.snapshot.programs[stage] = present.then_some(binding.program.value());
+                if stage == 5 {
+                    self.program = present.then_some(binding.program.value());
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn mesh_driver(&self, stage: usize, bytes: &mut Vec<u8>) {

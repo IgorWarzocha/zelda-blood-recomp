@@ -10,6 +10,18 @@ impl Executor {
         sources: &[BoundSource],
         color_formats: &[v::Format],
     ) -> Result<Vec<native_shader::StageProduct>, Error> {
+        self.native_graphics_products_for(runtime, state, draw, sources, color_formats, false)
+    }
+
+    pub(super) fn native_graphics_products_for(
+        &mut self,
+        runtime: &Runtime,
+        state: &Snapshot,
+        draw: &Draw,
+        sources: &[BoundSource],
+        color_formats: &[v::Format],
+        anticipated: bool,
+    ) -> Result<Vec<native_shader::StageProduct>, Error> {
         let mut specifications = Vec::with_capacity(sources.len());
         for bound in sources {
             let source = &bound.source;
@@ -73,8 +85,14 @@ impl Executor {
         // persistence, capability specialization and the same product lookup.
         let mut products = Vec::with_capacity(sources.len());
         let mut pending = None;
+        let mut unavailable = None;
         for (bound, spec) in sources.iter().zip(specifications) {
-            match self.native_shader_product(runtime, &bound.source, spec) {
+            let product = if anticipated {
+                self.anticipate_native_shader_product(runtime, &bound.source, spec)
+            } else {
+                self.native_shader_product(runtime, &bound.source, spec)
+            };
+            match product {
                 Ok(product) => products.push(product),
                 Err(error @ Error::NativeCompilationPending(_)) => {
                     // Independent immutable stage jobs share the existing cold
@@ -82,10 +100,13 @@ impl Executor {
                     // parking it, rather than compiling vertex then fragment.
                     pending.get_or_insert(error);
                 }
+                Err(error) if anticipated => {
+                    unavailable.get_or_insert(error);
+                }
                 Err(error) => return Err(error),
             }
         }
-        if let Some(error) = pending {
+        if let Some(error) = unavailable.or(pending) {
             return Err(error);
         }
         Ok(products)

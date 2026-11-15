@@ -1,6 +1,7 @@
 //! Exact in-memory PSO identity. The owning Executor fixes the logical device.
 use super::{g, n, v};
 use std::sync::Arc;
+mod anticipated;
 mod cache;
 mod required;
 mod variants;
@@ -28,6 +29,7 @@ impl Stage {
 pub(in crate::native::replay) struct Device {
     pub descriptor_heap: bool,
     pub dynamic_fixed: bool,
+    pub dynamic_output: bool,
     pub provoking_last: bool,
     pub subgroup32: u32,
     pub root_bytes: u32,
@@ -38,6 +40,7 @@ impl Device {
         Self {
             descriptor_heap: caps.descriptor_heap,
             dynamic_fixed,
+            dynamic_output: false,
             provoking_last,
             subgroup32: caps.subgroup32_stages.as_raw(),
             root_bytes: vk::NATIVE_ROOT_BYTES,
