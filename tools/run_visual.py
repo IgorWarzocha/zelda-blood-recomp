@@ -148,7 +148,7 @@ class VisualGate:
                 status = f"Host progress heartbeat stale ({age:.1f}s old), current rates unknown"
             (self.out / "hud-progress.json").write_text(json.dumps(dict(
                 elapsed=elapsed, heartbeat_age_seconds=age, status=status,
-                boundary="Host progress, not rendered-image cadence. In-game HUD updates only on guest presents.")))
+                boundary="Host progress and independent HUD redraws are not guest frames or rendered-image cadence.")))
         markers = (
             ("pipeline preparation PREPARING", "shader-preparation-started"),
             ("pipeline preparation finished", "shader-preparation-complete"),
