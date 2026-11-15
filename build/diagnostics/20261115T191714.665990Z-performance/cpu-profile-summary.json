@@ -31,5 +31,11 @@
   "inline_hotspot": "ScalarExpr::bounded -> fresh_identity -> AtomicUsize::try_update on shared global token counter",
   "interpretation": "User CPU samples, not wall-clock blame, GPU busy time, or a whole-game FPS measurement. Private perf.data, raw stacks, game addresses and mappings withheld.",
   "fix_commit": "47022bbf",
-  "validation": "fix not built or exercised in game"
+  "validation": "fix not built or exercised in game",
+  "atomic_source_line_samples": {
+    "indexed_bank_enter_block_atomic_rs_line_3482": 2588,
+    "indexed_bank_enter_block_atomic_rs_unknown_line": 1683,
+    "combined": 4271,
+    "percent_of_total": 78.95
+  }
 }
