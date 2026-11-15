@@ -11,7 +11,7 @@ def sync(session, root, destination, mode, selected=None):
 
     root = Path(root)
     label = "romfs" if mode == "romfs-source" else "native"
-    remote_mode = "romfs" if label == "romfs" else "native"
+    remote_mode = "romfs" if label == "romfs" else "native-destination"
     helper = session.remote + "/verified-files.py"
     mirror(session, [str(Path(__file__).with_name("server_verified_files.py")),
                      session.server + ":" + helper])

@@ -79,9 +79,13 @@ def names(root, mode):
         raise error
 
     for directory, dirs, files in os.walk(root, followlinks=False, onerror=failed):
-        if Path(directory) == root and mode == "native":
+        if Path(directory) == root and mode.startswith("native"):
             dirs[:] = [name for name in dirs if name not in EXCLUDED and
                        not (len(name) == 64 and all(c in "0123456789abcdef" for c in name))]
+        if mode not in ("native", "romfs-source"):
+            for name in dirs:
+                if (Path(directory) / name).is_symlink():
+                    raise ValueError(f"symlink in verified mirror: {Path(directory) / name}")
         dirs[:] = sorted(name for name in dirs if not (Path(directory) / name).is_symlink())
         for name in sorted(files):
             path = Path(directory) / name
@@ -96,6 +100,8 @@ def names(root, mode):
 def snapshot(root, mode, selected=None, check=lambda: None):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
+    if root.is_symlink():
+        raise ValueError("verified root must not be a symlink")
     cache = VerifiedFiles(root)
     try:
         paths = sorted(selected) if selected is not None else list(names(root, mode))
