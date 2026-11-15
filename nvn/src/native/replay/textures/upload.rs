@@ -95,6 +95,10 @@ impl Executor {
                 let (source, scratch) = self
                     .texture_upload_workspace((geometry.size + 3) & !3, selected.scratch_bytes)?;
                 for range in &selected.ranges {
+                    if self.texture_upload_source_unchanged(&bytes, range) {
+                        self.remember_texture_upload_source(&bytes, range.clone());
+                        continue;
+                    }
                     let chunked = self.copy_immutable_source(
                         source,
                         range.start as u64,
@@ -107,6 +111,7 @@ impl Executor {
                             .upload(source, range.start as u64, &bytes[range.clone()])
                             .map_err(Error::Renderer)?;
                     }
+                    self.remember_texture_upload_source(&bytes, range.clone());
                     if let Some(recorded) = self.gpu.recorded() {
                         // Only a complete capture upload can pair with the
                         // whole-content readback provenance in traffic receipts.

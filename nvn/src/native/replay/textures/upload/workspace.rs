@@ -1,5 +1,6 @@
 //! Queue-ordered detile storage shared by successive canonical uploads.
 use super::*;
+mod source;
 
 #[derive(Clone, Copy)]
 struct Buffer {
@@ -11,6 +12,7 @@ struct Buffer {
 pub(in crate::native::replay::textures) struct Workspace {
     source: Option<Buffer>,
     scratch: Option<Buffer>,
+    initialized_source: source::Source,
     uploads: u64,
     reused: u64,
 }
@@ -43,6 +45,9 @@ impl Executor {
             &mut self.texture_cache.upload.scratch
         };
         *slot = Some(Buffer { id, capacity });
+        if source {
+            self.texture_cache.upload.initialized_source.invalidate();
+        }
         if let Some(old) = old {
             self.gpu.destroy_buffer(old.id).map_err(Error::Renderer)?;
         }
@@ -69,5 +74,27 @@ impl Executor {
             );
         }
         Ok((source, scratch))
+    }
+
+    pub(super) fn texture_upload_source_unchanged(
+        &mut self,
+        bytes: &std::sync::Arc<Vec<u8>>,
+        range: &std::ops::Range<usize>,
+    ) -> bool {
+        self.texture_cache
+            .upload
+            .initialized_source
+            .unchanged(bytes, range)
+    }
+
+    pub(super) fn remember_texture_upload_source(
+        &mut self,
+        bytes: &std::sync::Arc<Vec<u8>>,
+        range: std::ops::Range<usize>,
+    ) {
+        self.texture_cache
+            .upload
+            .initialized_source
+            .remember(bytes, range);
     }
 }
