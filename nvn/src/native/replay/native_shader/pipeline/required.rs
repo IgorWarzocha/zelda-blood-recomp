@@ -155,6 +155,7 @@ impl Pipelines {
                 Key::Compute { .. } => ("compute", 0),
                 Key::Graphics(_) => ("graphics", 1),
             };
+            crate::native::lifecycle::event(|| format!("pso=owner_insert id={id} key={:?}", job.key));
             entries.insert(job.key, id);
             counts[slot] += 1;
             eprintln!("nvn: required native {class} READY id={id} pending={}; owner-installed executable, not gameplay acceptance", pending.len());

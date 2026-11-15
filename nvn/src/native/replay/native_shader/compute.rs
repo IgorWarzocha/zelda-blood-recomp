@@ -156,6 +156,15 @@ impl Executor {
                     &shader.images,
                 )
                 .map_err(Error::Renderer)?;
+            crate::native::lifecycle::catalog(|| self.native_pipelines.observed_ids());
+            crate::native::lifecycle::used("compute", id, || {
+                format!(
+                    "serial={serial} key={:?} source={:02x?} artifact={:02x?}",
+                    self.native_pipelines.observed_key(id),
+                    shader.identity,
+                    shader.artifact.fingerprint
+                )
+            });
             if scene_companion.is_some() {
                 self.guest_operation_recorded = true;
             }

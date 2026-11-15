@@ -73,6 +73,7 @@ impl Pipelines {
                 declined.insert(key, error);
                 eprintln!("nvn: optional native state variant DECLINED id={id} pending={} reason={error:?}; exact generic retained, no retry this session", pending.len());
             } else {
+                crate::native::lifecycle::event(|| format!("pso=owner_insert id={id} key={key:?}"));
                 entries.insert(key, id);
                 eprintln!("nvn: optional native state variant READY id={id} pending={}; owner-installed cache hit only", pending.len());
             }

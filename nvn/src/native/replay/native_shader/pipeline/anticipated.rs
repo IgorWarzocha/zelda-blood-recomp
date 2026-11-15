@@ -152,6 +152,9 @@ impl Pipelines {
             match result {
                 Ok(_) if installed => {
                     let slot = usize::from(matches!(&pending.key, Key::Graphics(_)));
+                    crate::native::lifecycle::event(|| {
+                        format!("pso=owner_insert id={id} key={:?}", pending.key)
+                    });
                     self.entries.insert(pending.key, id);
                     counts[slot] += 1;
                     eprintln!(

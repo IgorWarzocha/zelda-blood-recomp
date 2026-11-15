@@ -29,11 +29,37 @@ pub(in crate::native::replay) struct Pipelines {
     fallback: u64,
 }
 
+impl Drop for Pipelines {
+    fn drop(&mut self) {
+        crate::native::lifecycle::event(|| {
+            format!(
+                "catalog=executor_drop retained_ids={:?}; not physical GPU destruction",
+                self.observed_ids()
+            )
+        });
+    }
+}
+
 impl Pipelines {
     pub(in crate::native::replay) fn get(&self, key: &Key) -> Option<&u64> {
         self.entries.get(key)
     }
+    pub(in crate::native::replay) fn observed_key(&self, id: u64) -> Option<&Key> {
+        let mut keys = self
+            .entries
+            .iter()
+            .filter_map(|(key, &value)| (value == id).then_some(key));
+        let first = keys.next()?;
+        keys.next().is_none().then_some(first)
+    }
+    pub(in crate::native::replay) fn observed_ids(&self) -> Vec<u64> {
+        let mut ids: Vec<_> = self.entries.values().copied().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
     pub(in crate::native::replay) fn insert(&mut self, key: Key, id: u64) -> Option<u64> {
+        crate::native::lifecycle::event(|| format!("pso=owner_insert id={id} key={key:?}"));
         self.entries.insert(key, id)
     }
     pub(in crate::native::replay) fn contains_key(&self, key: &Key) -> bool {

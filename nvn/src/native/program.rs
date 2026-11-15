@@ -17,12 +17,26 @@ impl Runtime {
                 let mut bytes = vec![0; 0x78];
                 bytes[..4].copy_from_slice(b"PROG");
                 self.write(cpu.x[0], &bytes)?;
+                super::lifecycle::event(|| format!("program=initialize address={:#x}", cpu.x[0]));
                 cpu.x[0] = 1;
             }
             "nvnProgramFinalize" => {
                 // Recorded serials retain immutable snapshots until runtime
                 // shutdown. A later object at this address gets another serial.
+                let serial = if super::lifecycle::enabled() {
+                    self.read(cpu.x[0], 0x70)
+                        .ok()
+                        .map(|bytes| super::memory::u64_at(&bytes, 0x68))
+                } else {
+                    None
+                };
                 self.write(cpu.x[0], &[0; 0x78])?;
+                super::lifecycle::event(|| {
+                    format!(
+                        "program=finalize address={:#x} serial={serial:?} catalog_removal=none",
+                        cpu.x[0]
+                    )
+                });
             }
             "nvnProgramSetShaders" | "nvnProgramSetShadersExt" => {
                 let count = cpu.x[1] as i32;

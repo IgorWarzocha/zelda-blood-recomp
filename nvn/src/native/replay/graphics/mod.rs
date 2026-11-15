@@ -74,7 +74,27 @@ impl Default for State {
 }
 
 impl Executor {
-    pub(super) fn note_draw_recorded(&mut self, mesh: bool) {
+    pub(super) fn note_draw_recorded(
+        &mut self,
+        mesh: bool,
+        pipeline: u64,
+        stages: &[super::native_shader::Prepared],
+    ) {
+        crate::native::lifecycle::catalog(|| self.native_pipelines.observed_ids());
+        crate::native::lifecycle::used("graphics", pipeline, || {
+            format!(
+                "key={:?} stages={:?}",
+                self.native_pipelines.observed_key(pipeline),
+                stages
+                    .iter()
+                    .map(|stage| (
+                        stage.artifact.stage,
+                        stage.identity,
+                        stage.artifact.fingerprint
+                    ))
+                    .collect::<Vec<_>>()
+            )
+        });
         if !self.reported_draw {
             self.reported_draw = true;
             eprintln!(

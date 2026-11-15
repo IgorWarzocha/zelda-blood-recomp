@@ -19,6 +19,7 @@ mod memory;
 mod names;
 mod objects;
 mod present;
+mod lifecycle;
 mod program;
 mod program_builder;
 mod program_data;

@@ -462,7 +462,7 @@ impl Executor {
             }
             self.textures_written(runtime, &targets.written)?;
             self.finish_visual_operation_capture(runtime)?;
-            self.note_draw_recorded(mesh.is_some());
+            self.note_draw_recorded(mesh.is_some(), pipeline, &stages);
             Ok(())
         })();
         timing.advance("transient-retirement");

@@ -83,6 +83,19 @@ impl Runtime {
         self.write(address, &object)?;
         self.programs.insert(serial, Program { stages });
         let program = self.programs.get(&serial).ok_or(Error::Object(serial))?;
+        super::lifecycle::event(|| {
+            format!(
+                "program=set address={address:#x} serial={serial} stages={:?}",
+                program
+                    .stages
+                    .iter()
+                    .filter_map(|stage| stage
+                        .native
+                        .as_ref()
+                        .map(|source| (stage.stage, source.identity())))
+                    .collect::<Vec<_>>()
+            )
+        });
         for stage in &program.stages {
             if let Some(source) = &stage.native {
                 source.queue_analysis();
