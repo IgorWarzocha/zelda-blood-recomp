@@ -1,4 +1,4 @@
-//! Selective publication is confined to a proved, admitted native leaf.
+//! Selective publication for proved, admitted closed native call graphs.
 use super::{emit::Emitter, leaf::LeafCall, writeback::Dirty};
 use cranelift_codegen::ir::{FuncRef, InstBuilder, Value};
 
@@ -23,12 +23,20 @@ impl Emitter<'_, '_> {
         self.b.switch_to_block(fast);
         let published = dirty.intersection(&leaf.fields.used).copied().collect();
         self.registers.flush(self.b, self.cpu, &published);
-        self.b.ins().call(leaf.function, &[self.cpu]);
-        self.registers
-            .reload_fields(self.b, self.cpu, &leaf.fields.written);
+        if leaf.fields.leaf {
+            self.b.ins().call(leaf.function, &[self.cpu, self.context]);
+            self.registers
+                .reload_fields(self.b, self.cpu, &leaf.fields.written);
+        } else {
+            let held = dirty.difference(&leaf.fields.used).copied().collect();
+            let frame = self.suspend(&held);
+            self.b.ins().call(leaf.function, &[self.cpu, frame]);
+            self.reload_suspended(frame, &leaf.fields.written);
+        }
         self.b.ins().jump(join, &[]);
 
         self.b.switch_to_block(slow);
+        self.publish_ancestors();
         self.registers.flush(self.b, self.cpu, dirty);
         self.b.ins().call(dispatch, &[self.cpu]);
         self.registers.reload(self.b, self.cpu);

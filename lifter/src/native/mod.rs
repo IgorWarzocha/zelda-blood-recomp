@@ -1,6 +1,7 @@
 //! Native object compiler: no C instruction intermediate. Native call frames
 //! use the C continuation ABI, with stack-bounded external tail dispatch.
 mod a64;
+mod call_graph;
 mod calls;
 mod coverage;
 mod discover;
@@ -11,8 +12,10 @@ mod leaf;
 mod registers;
 mod scalar_extra;
 mod shim;
+mod suspended;
 mod validate;
 mod writeback;
+pub use call_graph::CallGraph;
 pub use coverage::RegionCoverage;
 pub use discover::{CodeSpace, discover};
 pub use leaf::{direct_call_targets, is_leaf};
@@ -116,6 +119,13 @@ impl NativeCompiler {
                 &self.ctx.func.signature,
             )
             .map_err(|e| e.to_string())?;
+        // The private native core carries a stack-owned suspended-ancestor
+        // chain. Public GuestFn entries always start a fresh, empty chain.
+        self.ctx
+            .func
+            .signature
+            .params
+            .push(AbiParam::new(types::I64));
         self.ctx
             .func
             .signature
@@ -163,18 +173,21 @@ impl NativeCompiler {
         // Register effects only after both native definitions exist. A weak
         // baseline body, an unselected entry or an undeclared future function
         // can never satisfy this proof.
-        if is_leaf(&insns) {
+        if let Some(fields) = leaf::Fields::closed(&insns, &self.leaves) {
             self.leaves.insert(
                 entry,
                 leaf::Leaf {
-                    function: entry_id,
-                    fields: Arc::new(leaf::Fields::new(&insns)),
+                    function: core,
+                    fields: Arc::new(fields),
                 },
             );
         }
         let mut coverage = coverage::inventory(&insns);
         coverage.direct_leaf_calls = direct_call_targets(&insns)
-            .filter(|target| leaves.contains_key(target))
+            .filter(|target| leaves.get(target).is_some_and(|callee| callee.fields.leaf))
+            .count();
+        coverage.direct_summary_calls = direct_call_targets(&insns)
+            .filter(|target| leaves.get(target).is_some_and(|callee| !callee.fields.leaf))
             .count();
         Ok(coverage)
     }

@@ -12,6 +12,7 @@ pub(super) type Temps = [Option<Value>; 256];
 pub(super) struct Emitter<'a, 'b> {
     pub b: &'a mut FunctionBuilder<'b>,
     pub cpu: Value,
+    pub context: Value,
     pub(super) registers: Registers,
 }
 
@@ -27,12 +28,18 @@ pub(super) fn function(
     b.append_block_params_for_function_params(head);
     b.switch_to_block(head);
     let cpu = b.block_params(head)[0];
+    let context = b.block_params(head)[1];
     let registers = Registers::new(b, cpu, insns);
     let incoming = writeback::incoming(insns, leaves);
     let blocks: BTreeMap<_, _> = insns.keys().map(|pc| (*pc, b.create_block())).collect();
     b.ins()
         .jump(blocks[insns.first_key_value().unwrap().0], &[]);
-    let mut e = Emitter { b, cpu, registers };
+    let mut e = Emitter {
+        b,
+        cpu,
+        context,
+        registers,
+    };
     let mut edges = blocks.clone();
     for insn in insns.values() {
         let targets = match insn.control() {

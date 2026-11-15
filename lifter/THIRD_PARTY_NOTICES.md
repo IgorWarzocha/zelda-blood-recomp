@@ -20,5 +20,12 @@ Its decoder and runtime ABI are not imported.
 
 Echora source: https://github.com/Mars7x/echora
 
+`src/native/call_graph.rs` and the transitive register effects in
+`src/native/leaf.rs` adapt Echora's closed acyclic call-summary mechanism from
+`ebb8c312e231ea7d105683e7f191ce575e0cd725` and its return-only boundary fix
+`b6c615b71a7142dac9032da6a1a9f6767eee44d1` (GPL-3.0-or-later). The native
+stack-owned publication chain, admission fallback and private core ABI are
+local implementations; Echora's Core and early-return protocol are not used.
+
 The combined crate is GPL-3.0-or-later under the repository's `LICENSE`.
 No game instructions or derived outputs are included here.

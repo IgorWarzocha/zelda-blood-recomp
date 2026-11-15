@@ -1,5 +1,5 @@
 //! Inspect retained real native inputs without compiling or executing guest code.
-use lifter::native::{CodeSpace, direct_call_targets, discover, is_leaf};
+use lifter::native::{CallGraph, CodeSpace, direct_call_targets, discover, is_leaf};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -84,6 +84,7 @@ fn run() -> Result<(), String> {
         return Err("empty retained native inventory".into());
     }
     let mut leaves = BTreeSet::new();
+    let mut graph = CallGraph::default();
     let mut calls = BTreeMap::new();
     let mut scanned = 0;
     for entry in order {
@@ -94,12 +95,13 @@ fn run() -> Result<(), String> {
         let Ok(insns) = discover(&space, entry, spans[&entry].0, 256) else {
             continue;
         };
-        if entry != entries[calls.len()] {
+        if !expected.contains(&entry) {
             return Err("current capped native selection differs from retained inventory".into());
         }
         if is_leaf(&insns) {
             leaves.insert(entry);
         }
+        graph.insert(entry, &insns);
         calls.insert(entry, direct_call_targets(&insns).collect::<Vec<_>>());
     }
     if calls.len() != entries.len() {
@@ -109,6 +111,35 @@ fn run() -> Result<(), String> {
     let mut called_leaves = BTreeSet::new();
     let mut leaf_sites = 0;
     let mut callers = 0;
+    let closed: BTreeSet<_> = graph.closed_order().into_iter().collect();
+    let transitive: BTreeSet<_> = closed.difference(&leaves).copied().collect();
+    let summary_sites: usize = calls
+        .values()
+        .flatten()
+        .filter(|target| transitive.contains(target))
+        .count();
+    // Prefer whole real transitive call chains, then fill remaining space
+    // with the original leaf pairs. Never crop a body or invent a call site.
+    for entry in &entries {
+        for target in &calls[entry] {
+            if !transitive.contains(target) {
+                continue;
+            }
+            let mut pending = vec![*target];
+            let mut chain = BTreeSet::from([*entry]);
+            while let Some(callee) = pending.pop() {
+                if chain.insert(callee) {
+                    pending.extend(&calls[&callee]);
+                }
+                if chain.union(&selected).count() > limit {
+                    break;
+                }
+            }
+            if pending.is_empty() && chain.union(&selected).count() <= limit {
+                selected.extend(chain);
+            }
+        }
+    }
     for entry in &entries {
         let mut eligible = false;
         for target in &calls[entry] {
@@ -137,12 +168,13 @@ fn run() -> Result<(), String> {
     fs::write(&args[5], sample).map_err(|error| error.to_string())?;
     let direct_sites: usize = calls.values().map(Vec::len).sum();
     println!(
-        "{{\"original_spans_scanned\":{scanned},\"retained_entries\":{},\"revalidated_entries\":{},\"native_leaf_entries\":{},\"direct_call_sites\":{direct_sites},\"direct_leaf_call_sites\":{leaf_sites},\"caller_entries_with_leaf_calls\":{callers},\"called_leaf_entries\":{},\"selected_whole_regions\":{}}}",
+        "{{\"original_spans_scanned\":{scanned},\"retained_entries\":{},\"revalidated_entries\":{},\"native_leaf_entries\":{},\"direct_call_sites\":{direct_sites},\"direct_leaf_call_sites\":{leaf_sites},\"caller_entries_with_leaf_calls\":{callers},\"called_leaf_entries\":{},\"selected_whole_regions\":{},\"transitive_summary_entries\":{},\"direct_summary_call_sites\":{summary_sites}}}",
         entries.len(),
         calls.len(),
         leaves.len(),
         called_leaves.len(),
-        selected.len()
+        selected.len(),
+        transitive.len()
     );
     Ok(())
 }

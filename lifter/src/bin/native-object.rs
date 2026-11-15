@@ -1,6 +1,10 @@
 //! Private image and entry metadata in; relocatable native object out.
-use lifter::native::{CodeSpace, NativeCompiler, RegionCoverage, discover, is_leaf};
-use std::{collections::BTreeMap, env, fs, process::ExitCode};
+use lifter::native::{CallGraph, CodeSpace, NativeCompiler, RegionCoverage, discover};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    process::ExitCode,
+};
 
 fn main() -> ExitCode {
     match run() {
@@ -34,6 +38,7 @@ fn run() -> Result<(), String> {
     let mut compiler = NativeCompiler::new("zelda-native-regions")?;
     let mut entries = String::new();
     let mut selected = Vec::new();
+    let mut graph = CallGraph::default();
     let mut coverage = RegionCoverage::default();
     let mut control_regions = 0;
     let mut rejected = BTreeMap::<String, usize>::new();
@@ -51,7 +56,10 @@ fn run() -> Result<(), String> {
         }
         let (entry, end) = (number(pair[0])?, number(pair[1])?);
         match discover(&space, entry, end, 256) {
-            Ok(insns) => selected.push((entry, end, is_leaf(&insns))),
+            Ok(insns) => {
+                graph.insert(entry, &insns);
+                selected.push((entry, end));
+            }
             Err(reason) => {
                 *rejected.entry(reason).or_default() += 1;
             }
@@ -60,16 +68,21 @@ fn run() -> Result<(), String> {
     if selected.is_empty() {
         return Err("no native-capable guest entries".into());
     }
-    // Preserve the selected inventory and its order, but define all proved
-    // leaves before callers. No future or weak baseline symbol is trusted.
-    for &(entry, _, _) in &selected {
+    // Select the unchanged capped inventory first; only definition order
+    // changes. A summarized caller sees already-defined strong native cores.
+    for &(entry, _) in &selected {
         entries.push_str(&format!("f_{entry:x}\n"));
     }
-    for &(entry, end, _) in selected
-        .iter()
-        .filter(|span| span.2)
-        .chain(selected.iter().filter(|span| !span.2))
-    {
+    let closed = graph.closed_order();
+    let summarized: BTreeSet<_> = closed.iter().copied().collect();
+    let bounds: BTreeMap<_, _> = selected.iter().copied().collect();
+    for entry in closed.into_iter().chain(
+        selected
+            .iter()
+            .map(|span| span.0)
+            .filter(|entry| !summarized.contains(entry)),
+    ) {
+        let end = bounds[&entry];
         // Backend failures are fatal, not silently reclassified as unsupported.
         let region = compiler.compile(&space, entry, end, 256)?;
         control_regions += usize::from(

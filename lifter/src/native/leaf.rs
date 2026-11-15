@@ -11,6 +11,8 @@ use std::{
 pub(super) struct Fields {
     pub used: BTreeSet<usize>,
     pub written: BTreeSet<usize>,
+    pub leaf: bool,
+    pub depth: usize,
 }
 
 impl Fields {
@@ -22,7 +24,23 @@ impl Fields {
                 .flat_map(|insn| &insn.stmts)
                 .filter_map(written_field)
                 .collect(),
+            leaf: is_leaf(insns),
+            depth: 0,
         }
+    }
+
+    pub fn closed(insns: &BTreeMap<u64, Insn>, defined: &BTreeMap<u64, Leaf>) -> Option<Self> {
+        if !closed_body(insns) {
+            return None;
+        }
+        let mut fields = Self::new(insns);
+        for target in direct_call_targets(insns) {
+            let callee = defined.get(&target)?;
+            fields.used.extend(&callee.fields.used);
+            fields.written.extend(&callee.fields.written);
+            fields.depth = fields.depth.max(callee.fields.depth + 1);
+        }
+        (fields.depth <= super::call_graph::MAX_DEPTH).then_some(fields)
     }
 }
 
@@ -39,17 +57,21 @@ pub(super) struct LeafCall {
 /// A leaf has no callbacks or dispatch exits, including external fallthrough.
 /// Check the complete reachable region, never just its final instruction.
 pub fn is_leaf(insns: &BTreeMap<u64, Insn>) -> bool {
+    closed_body(insns) && direct_call_targets(insns).next().is_none()
+}
+
+pub(super) fn closed_body(insns: &BTreeMap<u64, Insn>) -> bool {
     !insns.is_empty()
         && insns.values().all(|insn| {
             if insn
                 .stmts
                 .iter()
-                .any(|stmt| matches!(stmt, Stmt::Call(_) | Stmt::CallIndirect(_) | Stmt::Svc(_)))
+                .any(|stmt| matches!(stmt, Stmt::CallIndirect(_) | Stmt::Svc(_)))
             {
                 return false;
             }
             match insn.control() {
-                Control::Fallthrough => insns.contains_key(&insn.next()),
+                Control::Fallthrough | Control::Call(_) => insns.contains_key(&insn.next()),
                 Control::Jump(target) => insns.contains_key(&target),
                 Control::JumpIf(target) => {
                     insns.contains_key(&target) && insns.contains_key(&insn.next())
