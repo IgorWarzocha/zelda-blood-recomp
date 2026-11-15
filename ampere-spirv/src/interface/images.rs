@@ -1,6 +1,9 @@
 //! Native image-use eligibility and the typed descriptor specialization contract.
 use super::Scalar;
 
+mod generic;
+pub use generic::{GenericImageRejection, SingleSampledImage};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ImageShape {
     D1,
