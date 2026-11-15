@@ -82,6 +82,8 @@ def main():
     run = args.run.resolve(strict=True)
     manifest = json.loads((run / "run.json").read_text())
     flags = manifest["flags"]
+    if args.whole_run and not flags.get("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS"):
+        parser.error("--whole-run requires a configured whole-run frame trace")
     trigger = Path(flags.get("ZELDA_FRAME_CAUSAL_TRIGGER", ""))
     trace = Path(flags.get("ZELDA_FRAME_CAUSAL_TRACE", ""))
     if trigger != run / "frame-causal-now" or trace != run / "frame-causal.tsv":
