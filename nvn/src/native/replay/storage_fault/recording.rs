@@ -14,18 +14,6 @@ impl Executor {
         REPORTED.call_once(|| {
             eprintln!("nvn: GPU fault latches use immutable per-command tickets; recording continues, physical verdicts gate canonical bytes/events/presentation and guest CPU admission");
         });
-        for check in checks {
-            if check.native_table {
-                use std::sync::atomic::{AtomicU64, Ordering};
-                static CHECKS: AtomicU64 = AtomicU64::new(0);
-                let n = CHECKS.fetch_add(1, Ordering::Relaxed) + 1;
-                if n.is_power_of_two() {
-                    eprintln!(
-                        "nvn: native bindless queued_fault_checks={n}; immutable latches validated at real completion/CPU consumers, no placeholder descriptor miss is accepted"
-                    );
-                }
-            }
-        }
         if runtime.replay_recording {
             let operation = self.gpu.recorded();
             let mut checks = checks.to_vec();
@@ -50,7 +38,7 @@ impl Executor {
             if evidence {
                 let mut request_index = 0;
                 for check in &checks {
-                    if check.direct_native {
+                    {
                         let expected = check
                             .native_context
                             .as_ref()
@@ -69,10 +57,7 @@ impl Executor {
             let ticket = if evidence_required {
                 self.gpu
                     .record_buffer_readbacks_with_evidence(&requests, &cookies)
-            } else if checks
-                .iter()
-                .all(|check| check.direct_native && check.capture.is_none())
-            {
+            } else if checks.iter().all(|check| check.capture.is_none()) {
                 // Native preparation allocates a fresh state arena per stage
                 // operation. Its fault range has no subsequent writer; keep
                 // each verdict distinct while copying at the prefix boundary.

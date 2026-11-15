@@ -130,21 +130,6 @@ impl Runtime {
         Ok(observation.after)
     }
 
-    /// Backing access for executor mirrors, including physical GPU_NO_ACCESS
-    /// storage reachable only through a virtual pool. A retired serial fails.
-    pub(in crate::native) fn gpu_storage_read(
-        &self,
-        serial: u64,
-        offset: u64,
-        size: usize,
-    ) -> Result<Vec<u8>, Error> {
-        let span = self
-            .pool_catalog()?
-            .storage_span(serial, offset, size as u64)?;
-        self.counter_span_dependency(&[span])?;
-        self.storage_access(span.offset, size, &[span], None, None)
-    }
-
     /// Read a selected batch of immutable input fragments at one dependency
     /// boundary. Catalogue resolution and canonical access remain authoritative.
     pub(in crate::native) fn gpu_storage_read_parts(

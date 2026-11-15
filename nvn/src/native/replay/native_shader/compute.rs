@@ -127,6 +127,33 @@ impl Executor {
                 None
             };
             self.begin_visual_compute_capture(runtime, &shader, id, groups, indirect)?;
+            let identity = shader.identity;
+            self.snapshot_storage_fault_inputs(
+                runtime,
+                identity,
+                &shader.uses,
+                &mut shader.fault,
+                &mut transients,
+                id,
+                serial,
+                groups,
+                indirect,
+            )?;
+            let audit = self.audit.begin(id, || format!("op=native-compute source={identity:02x?} program={serial} groups={groups:?} indirect={indirect:?}"));
+            self.audit.bindings(&[], &shader.images);
+            self.audit_images(runtime, &shader.images);
+            self.audit.pair_compute(audit.is_some());
+            self.audit_compute_image_inputs(runtime, serial, &shader.images)?;
+            self.audit_world_consumer(
+                runtime,
+                shader.images.iter(),
+                shader
+                    .images
+                    .iter()
+                    .filter(|binding| binding.storage_write == Some(true))
+                    .filter_map(|binding| binding.view),
+                || format!("native-compute pipeline={id} source={identity:02x?}"),
+            )?;
             let scene_graph = self.snapshot_scene_operation(
                 runtime,
                 super::super::scene::Launch::Compute { groups, indirect },
@@ -167,6 +194,8 @@ impl Executor {
             self.trace_scene_operation(scene_graph);
             self.record_buffer_writes(runtime, &shader.written)?;
             self.record_storage_fault_checks(runtime, &[shader.fault])?;
+            self.audit.phase(audit, "native-compute-record", true);
+            self.audit.finish_compute();
             for attached in shader.image_writes {
                 self.texture_written(runtime, attached)?;
             }

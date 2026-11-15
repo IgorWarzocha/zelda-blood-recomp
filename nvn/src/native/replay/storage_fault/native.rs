@@ -51,6 +51,7 @@ struct State {
     fault_bytes: u64,
     expected_cookie: u32,
     root_words: Vec<u32>,
+    uniform3: Option<(u64, u64)>,
 }
 
 #[derive(Debug)]
@@ -154,6 +155,47 @@ struct PendingLaunch {
 }
 
 impl NativeContext {
+    pub(super) fn capture_ranges(&self) -> Result<Vec<(&'static str, u64, u64)>, Error> {
+        let mut ranges = Vec::new();
+        for (kind, label) in [("storage", "ssbo0"), ("uniform", "ubo3")] {
+            if kind == "uniform" {
+                let (physical, bytes) = self
+                    .state
+                    .as_ref()
+                    .and_then(|state| state.uniform3)
+                    .ok_or_else(|| {
+                        Error::Unsupported(
+                            "selected native fault input ubo3 has no prepared constant binding"
+                                .into(),
+                        )
+                    })?;
+                ranges.push((label, physical, bytes));
+                continue;
+            }
+            let bound = self
+                .bound
+                .iter()
+                .find(|bound| bound.kind == kind && bound.slot == 0)
+                .ok_or_else(|| {
+                    Error::Unsupported(format!("selected native fault input {label} is unbound"))
+                })?;
+            let span = self.admitted_spans.iter().map(|(span, _)| span).find(|span| {
+                bound.guest_start >= span.guest
+                    && bound.guest_end_exclusive.zip(span.guest.checked_add(span.bytes))
+                        .is_some_and(|(end, span_end)| end <= span_end)
+                    && span.access & n::ACCESS_READ != 0
+            }).ok_or_else(|| Error::Unsupported(format!("selected native fault input {label} is not fully admitted; no live-memory recapture")))?;
+            ranges.push((
+                label,
+                span.physical
+                    .checked_add(bound.guest_start - span.guest)
+                    .ok_or(Error::Argument)?,
+                bound.bytes,
+            ));
+        }
+        Ok(ranges)
+    }
+
     pub(super) fn pending_facts(&self) -> PendingFacts {
         PendingFacts {
             program_serial: self.program_serial,
@@ -295,6 +337,10 @@ impl NativeContext {
             fault_bytes: bytes - fault_offset,
             expected_cookie: Self::cookie(buffer),
             root_words: root.words().to_vec(),
+            uniform3: (root.constants[3].bytes != 0).then_some((
+                root.constants[3].address,
+                u64::from(root.constants[3].bytes),
+            )),
         });
         self.admitted_spans = spans
             .iter()

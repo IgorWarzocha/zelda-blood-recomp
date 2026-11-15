@@ -39,13 +39,6 @@ impl Executor {
         }
         super::draw::scissor(&snapshot, area)
     }
-
-    pub(super) fn device_fragment_origin(&self, words: &[u32]) -> Result<(), Error> {
-        if self.window_origin_upper {
-            return Ok(());
-        }
-        fragment_origin(words)
-    }
 }
 
 pub(super) fn fragment_origin(words: &[u32]) -> Result<(), Error> {

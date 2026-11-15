@@ -53,7 +53,7 @@ impl World {
         for text in value.split(',') {
             if text.len() != 64 || !text.bytes().all(|c| c.is_ascii_hexdigit()) || keys.len() == 2 {
                 return Err(Error::Unsupported(
-                    "WORLD_KEYS must select one or two exact 64-hex fragment cache keys".into(),
+                    "WORLD_KEYS must select one or two exact 64-hex native fragment source identities".into(),
                 ));
             }
             let mut key = [0; 32];
@@ -94,7 +94,7 @@ impl World {
             done: false,
             canonical,
         };
-        world.note(format!("world-boundary-v1 selected_fragment_keys={:?} max_pixels={MAX_PIXELS} uniform_prefix_limit=4096 max_uniform_bindings_per_shader=32 images=one_B10G11R11_UFLOAT_and_matching_D32_SFLOAT extra_physical_readback=true timing_acceptance=false\nSTATUS armed; no target or completion established", world.keys))?;
+        world.note(format!("world-boundary-v1 selected_native_fragment_sources={:?} max_pixels={MAX_PIXELS} uniform_prefix_limit=4096 uniform_source=immutable_queued_CPU_only images=one_B10G11R11_UFLOAT_and_matching_D32_SFLOAT extra_physical_readback=true timing_acceptance=false\nSTATUS armed; no target or completion established", world.keys))?;
         Ok(Some(world))
     }
 
@@ -164,21 +164,23 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         pipeline: u64,
-        shader: &shader::TranslatedShader,
-        control: &[u8],
-        code: &[u8],
+        source: &shader::native::Source,
         color: Option<(u64, v::Format)>,
         depth: Option<(u64, v::Format)>,
     ) -> Result<(), Error> {
         if !self.audit.world_enabled()
-            || shader.stage != shader::Stage::Fragment
+            || source
+                .info()
+                .map_err(|error| Error::Unsupported(format!("native world source: {error:?}")))?
+                .stage
+                != shader::native::Stage::Fragment
             || !self
                 .audit
                 .world
                 .as_ref()
                 .unwrap()
                 .keys
-                .contains(&shader.cache_key)
+                .contains(&shader::CacheKey::from(source.identity()))
         {
             return Ok(());
         }
@@ -206,13 +208,13 @@ impl Executor {
             let pair = Pair {
                 color,
                 depth,
-                material: shader.cache_key,
+                material: source.identity().into(),
                 last_writer: pipeline,
             };
             world.note(format!("target-selected {pair:?}"))?;
             world.pair = Some(pair);
         }
-        self.audit_world_uniforms(runtime, pipeline, shader, control, code)
+        self.audit_world_uniforms(runtime, pipeline, source)
     }
 
     pub(in crate::native::replay) fn audit_world_drawn(

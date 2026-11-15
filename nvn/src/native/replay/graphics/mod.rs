@@ -55,18 +55,6 @@ impl State {
     pub(super) fn bound_programs(&self) -> [Option<u64>; 8] {
         self.snapshot.programs
     }
-
-    pub(super) fn attachment_serials(&self) -> impl Iterator<Item = u64> + '_ {
-        self.snapshot.targets.iter().flat_map(|targets| {
-            targets
-                .color
-                .iter()
-                .take(targets.count as usize)
-                .flatten()
-                .chain(targets.depth.iter())
-                .map(|attached| attached.serial.value())
-        })
-    }
 }
 impl Default for State {
     fn default() -> Self {

@@ -7,14 +7,7 @@ pub(in crate::native::replay) struct Pool {
     pub(in crate::native::replay) id: u64,
     pub(in crate::native::replay) shadow: Arc<Shadow>,
 }
-impl Pool {
-    pub(in crate::native::replay) fn storage_offset(&self, offset: u64) -> Result<u64, Error> {
-        if offset > self.shadow.span.size {
-            return Err(Error::Argument);
-        }
-        Ok(offset)
-    }
-}
+impl Pool {}
 
 impl Executor {
     pub(in crate::native::replay) fn range(

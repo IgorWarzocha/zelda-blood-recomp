@@ -134,7 +134,7 @@ impl Pending {
         Self {
             stage: check.stage,
             source: check.key,
-            original_native: check.direct_native,
+            original_native: true,
             after_operation_recorded,
             submitted: OnceLock::new(),
             context: check

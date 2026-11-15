@@ -1,21 +1,8 @@
-use super::{Error, Executor, Runtime};
-use crate::record::{AttachedTexture, BindHandles, DescriptorPoolRef, Operand};
+use super::{Error, Executor};
+use crate::record::{BindHandles, DescriptorPoolRef, Operand};
 use std::collections::HashMap;
 use vk::graphics::api as v;
 mod sampler_use;
-
-pub(super) enum ResolvedImage {
-    Registered(AttachedTexture, Option<ResolvedSampler>),
-    /// NVN's zero sampled handle with an empty, unregistered descriptor.
-    Null,
-}
-
-pub(super) enum ResolvedSampler {
-    Registered([u8; 44]),
-    /// The SPIR-V binding never consumes sampler state, but Vulkan still
-    /// requires a valid sampler in its combined image descriptor.
-    Unused,
-}
 
 pub(super) struct Images {
     pub(super) textures: [[u64; 128]; 8],
@@ -73,99 +60,6 @@ impl Executor {
             .ok_or(Error::Argument)?
             .copy_from_slice(&handles[..count]);
         Ok(())
-    }
-
-    pub(super) fn resolved_image(
-        &self,
-        runtime: &Runtime,
-        shader: &shader::TranslatedShader,
-        resource: &shader::Resource,
-        element: u16,
-        image: bool,
-    ) -> Result<ResolvedImage, Error> {
-        if resource.native_table != 0 || !resource.native_word_code.is_empty() {
-            return Err(Error::Unsupported("native bindless image table".into()));
-        }
-        let stage = super::descriptors::nvn_stage(shader.stage);
-        let slot = usize::try_from(resource.slot)
-            .map_err(|_| Error::Argument)?
-            .checked_add(usize::from(element))
-            .ok_or(Error::Argument)?;
-        let handle = if image {
-            *self.images.images[stage].get(slot).ok_or(Error::Argument)?
-        } else {
-            *self.images.textures[stage]
-                .get(slot)
-                .ok_or(Error::Argument)?
-        };
-        self.resolved_handle(runtime, shader, resource, handle, image)
-    }
-
-    pub(super) fn resolved_handle(
-        &self,
-        runtime: &Runtime,
-        shader: &shader::TranslatedShader,
-        resource: &shader::Resource,
-        handle: u64,
-        image: bool,
-    ) -> Result<ResolvedImage, Error> {
-        let texture_id = (handle & 0xfffff) as u32;
-        let pool = self
-            .images
-            .texture_pool
-            .ok_or_else(|| Error::Unsupported("no texture pool bound".into()))?;
-        if texture_id >= pool.count {
-            return Err(Error::Argument);
-        }
-        let attached = match runtime.texture_descriptor(pool, texture_id)? {
-            Some(attached) => attached,
-            None if !image && handle == 0 => {
-                // Do not turn a nonzero missing handle, stale registration or
-                // malformed descriptor into black. The explicit zero binding
-                // and empty TIC together identify NVN's null sampled image.
-                let key = runtime.descriptor_key(pool, texture_id)?;
-                if runtime.descriptors.contains_key(&key) {
-                    return Err(runtime.descriptor_missing("texture", pool, texture_id));
-                }
-                let bytes = runtime.gpu_read(pool.addr.value(), 32)?;
-                if bytes.iter().any(|&b| b != 0) {
-                    return Err(runtime.descriptor_missing("texture", pool, texture_id));
-                }
-                if !self.gpu.null_image_descriptor_supported() {
-                    return Err(Error::Unsupported("NVN null sampled image requires Vulkan nullDescriptor; no dummy-image fallback".into()));
-                }
-                return Ok(ResolvedImage::Null);
-            }
-            None => return Err(runtime.descriptor_missing("texture", pool, texture_id)),
-        };
-        let sampler = if image || resource.separate || resource.sampler_type & 0xff == 2 {
-            None
-        } else if resource.native_table == 0 && self.sampler_is_unused(shader, resource) {
-            Some(ResolvedSampler::Unused)
-        } else {
-            let sampler_id = ((handle >> 20) & 0xfff) as u32;
-            let pool = self
-                .images
-                .sampler_pool
-                .ok_or_else(|| Error::Unsupported("no sampler pool bound".into()))?;
-            if sampler_id >= pool.count {
-                return Err(Error::Argument);
-            }
-            let key = runtime.descriptor_key(pool, sampler_id)?;
-            Some(match runtime.descriptors.get(&key).map(|r| r.value) {
-                Some(super::super::descriptor_slot::Value::Sampler(parameters)) => {
-                    ResolvedSampler::Registered(parameters)
-                }
-                _ => {
-                    let description = runtime
-                        .textures
-                        .get(&attached.serial.value())
-                        .map(|texture| texture.desc);
-                    return Err(runtime.descriptor_missing("sampler", pool, sampler_id).context(format!("combined texture handle {handle:#x}, resolved texture serial {}, view {:?}, description {description:?}",attached.serial.value(),attached.view)));
-                }
-            })
-        };
-        Ok(ResolvedImage::Registered(attached, sampler))
     }
 
     pub(in crate::native::replay) fn native_sampler(

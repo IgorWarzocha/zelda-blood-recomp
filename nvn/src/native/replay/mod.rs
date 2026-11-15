@@ -31,7 +31,6 @@ mod retire;
 mod scene;
 mod staging;
 mod startup;
-mod storage;
 pub(in crate::native) mod storage_fault;
 mod texels;
 pub(super) mod textures;

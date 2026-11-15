@@ -18,69 +18,46 @@ struct Input {
 impl Executor {
     /// This does not resolve/upload a texture again. The immutable typed view
     /// and the actual bound view ID must identify the same existing GPU image.
-    fn audit_input(
-        &self,
-        runtime: &Runtime,
-        shader: &shader::TranslatedShader,
-        resource: &shader::Resource,
-        element: u16,
-        binding: &ImageBinding,
-    ) -> Result<Input, Error> {
-        let super::super::images::ResolvedImage::Registered(attached, _) =
-            self.resolved_image(runtime, shader, resource, element, false)?
-        else {
-            return Err(Error::Unsupported(
-                "native null sampled image has no backing bytes to inspect".into(),
-            ));
-        };
-        let serial = attached.serial.value();
-        let texture = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
-        let gpu = self.textures.get(&serial).ok_or(Error::Object(serial))?;
-        if !gpu.views.values().any(|view| Some(view.id) == binding.view) {
-            return Err(Error::Unsupported(
-                "GPU audit bound view does not belong to resolved texture".into(),
-            ));
-        }
-        let desc = texture.desc;
+    fn audit_input(&self, runtime: &Runtime, binding: &ImageBinding) -> Result<Input, Error> {
+        let (serial, gpu, view) = self
+            .textures
+            .iter()
+            .find_map(|(&serial, gpu)| {
+                gpu.views
+                    .values()
+                    .find(|view| Some(view.id) == binding.view)
+                    .map(|view| (serial, gpu, &view.specification))
+            })
+            .ok_or_else(|| {
+                Error::Unsupported("GPU audit native view has no registered image owner".into())
+            })?;
+        let desc = runtime
+            .textures
+            .get(&serial)
+            .ok_or(Error::Object(serial))?
+            .desc;
         let info = layout::format_info(desc.format)
             .map_err(|e| Error::Unsupported(format!("GPU audit input format: {e:?}")))?;
-        let view = attached.view;
-        let level = view
-            .filter(|v| v.set_levels)
-            .map_or(0, |v| u32::from(v.base_level));
-        let levels = view
-            .filter(|v| v.set_levels)
-            .map_or(desc.level_count(), |v| u32::from(v.levels));
-        let layer = view
-            .filter(|v| v.set_layers)
-            .map_or(0, |v| u32::from(v.min_layer));
-        let layers = view
-            .filter(|v| v.set_layers)
-            .map_or(1, |v| u32::from(v.layers));
+        let level = view.base_level;
+        let layer = view.base_layer;
         if desc.target != 1
             || desc.samples > 1
             || info.depth
             || info.stencil
             || info.block.width != 1
             || info.block.height != 1
-            || levels != 1
-            || layers != 1
+            || view.levels != 1
+            || view.layers != 1
             || layer != 0
             || level >= desc.level_count()
-            || view.is_some_and(|v| v.set_target && v.target != 1)
+            || view.kind != v::ImageViewType::TYPE_2D
         {
             return Err(Error::Unsupported(format!(
-                "GPU audit input requires single-mip single-layer 2D color view: desc={desc:?}, view={view:?}"
+                "GPU audit input requires single-mip single-layer 2D color view: desc={desc:?}"
             )));
         }
-        let format = info.format;
-        let view_format = if let Some(view) = view.filter(|v| v.set_format) {
-            layout::format_info(u32::from(view.format))
-                .map_err(|e| Error::Unsupported(format!("GPU audit sampled view format: {e:?}")))?
-                .format
-        } else {
-            format
-        };
+        let format = gpu.native_format;
+        let view_format = view.format;
         let texel_bytes = match format {
             v::Format::R8_UNORM => 1,
             v::Format::R8G8_UNORM => 2,
@@ -123,72 +100,73 @@ impl Executor {
         &mut self,
         runtime: &Runtime,
         program: u64,
-        shader: &shader::TranslatedShader,
         bindings: &[ImageBinding],
     ) -> Result<(), Error> {
         if !self.audit.enabled() || self.audit.paired_compute.is_none() {
             return Ok(());
         }
-        for resource in &shader.textures {
-            for element in 0..resource.count.max(1) {
-                if !self.audit.enabled() {
-                    return Ok(());
-                }
-                let context = format!(
-                    "pipeline={} program={program} shader={:?} set={} binding={} element={element}",
-                    self.audit.pipeline, shader.cache_key, resource.set, resource.binding
-                );
-                let prepared: Result<_, Error> = (|| {
-                    let binding = bindings
-                        .iter()
-                        .find(|b| {
-                            b.binding == u32::from(resource.binding)
-                                && b.element == u32::from(element)
-                        })
-                        .ok_or_else(|| {
-                            Error::Unsupported("GPU audit sampled binding missing".into())
-                        })?;
-                    Ok((
-                        binding.view.ok_or_else(|| {
-                            Error::Unsupported(
-                                "native null sampled image has no view to inspect".into(),
-                            )
-                        })?,
-                        self.audit_input(runtime, shader, resource, element, binding)?,
-                    ))
-                })();
-                let (view, input) = match prepared {
-                    Ok(input) => input,
-                    Err(error) => {
-                        self.audit.line(format!(
-                            "image-input {context} observation_unavailable={error:?}"
-                        ));
-                        continue;
-                    }
-                };
-                let started = std::time::Instant::now();
-                let bytes = match self
-                    .gpu
-                    .download_texture(input.gpu, input.level, input.layer)
-                {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        self.audit.line(format!("image-input {context} view={view} serial={} gpu={} readback_failed={error:?}",input.serial,input.gpu));
-                        return Err(Error::Renderer(error)
-                            .context(format!("explicit GPU audit input readback {context}")));
-                    }
-                };
-                let readback_us = started.elapsed().as_micros();
-                if bytes.len() as u64 != input.byte_len {
-                    return Err(Error::Unsupported(format!(
-                        "GPU audit input byte length {} != {}: {context}",
-                        bytes.len(),
-                        input.byte_len
-                    )));
-                }
-                let stats = channel_stats(input.format, &bytes);
-                self.audit.line(format!("image-input {context} view={view} serial={} gpu={} allocation_format={:?} sampled_view_format={:?} extent={:?} level={} layer={} bytes={} readback_us={readback_us} raw_min={:?} raw_max={:?} prefix_hex={} raw_channel_stats={stats}",input.serial,input.gpu,input.format,input.view_format,input.extent,input.level,input.layer,bytes.len(),bytes.iter().min(),bytes.iter().max(),hex(&bytes[..bytes.len().min(SAMPLE)])));
+        for binding in bindings {
+            if !self.audit.enabled() {
+                return Ok(());
             }
+            let context = format!(
+                "pipeline={} program={program} binding={} element={}",
+                self.audit.pipeline, binding.binding, binding.element
+            );
+            let prepared = binding
+                .view
+                .ok_or_else(|| {
+                    Error::Unsupported("native null sampled image has no view to inspect".into())
+                })
+                .and_then(|view| {
+                    self.audit_input(runtime, binding)
+                        .map(|input| (view, input))
+                });
+            let (view, input) = match prepared {
+                Ok(input) => input,
+                Err(error) => {
+                    self.audit.line(format!(
+                        "image-input {context} observation_unavailable={error:?}"
+                    ));
+                    continue;
+                }
+            };
+            let started = std::time::Instant::now();
+            let recorded = self
+                .gpu
+                .record_texture_readbacks(&[vk::graphics::TextureReadback {
+                    image: input.gpu,
+                    level: input.level,
+                    layer: input.layer,
+                    aspect: v::ImageAspectFlags::COLOR,
+                }])
+                .map_err(Error::Renderer)?;
+            self.finish_replay_recording()?;
+            let ticket = self
+                .gpu
+                .submitted_batch()
+                .ok_or(Error::Argument)?
+                .bind_readback(recorded)
+                .map_err(Error::Renderer)?;
+            let completed = self
+                .gpu
+                .wait_submitted(ticket.submitted())
+                .map_err(Error::Renderer)?;
+            self.validate_storage_faults(runtime, &completed)?;
+            let images = ticket.read(&completed).map_err(Error::Renderer)?;
+            let [bytes] = images.as_slice() else {
+                return Err(Error::Argument);
+            };
+            let readback_us = started.elapsed().as_micros();
+            if bytes.len() as u64 != input.byte_len {
+                return Err(Error::Unsupported(format!(
+                    "GPU audit input byte length {} != {}: {context}",
+                    bytes.len(),
+                    input.byte_len
+                )));
+            }
+            let stats = channel_stats(input.format, &bytes);
+            self.audit.line(format!("image-input {context} view={view} serial={} gpu={} allocation_format={:?} sampled_view_format={:?} extent={:?} level={} layer={} bytes={} readback_us={readback_us} raw_min={:?} raw_max={:?} prefix_hex={} raw_channel_stats={stats}",input.serial,input.gpu,input.format,input.view_format,input.extent,input.level,input.layer,bytes.len(),bytes.iter().min(),bytes.iter().max(),hex(&bytes[..bytes.len().min(SAMPLE)])));
         }
         Ok(())
     }

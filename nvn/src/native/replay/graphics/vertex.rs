@@ -102,27 +102,9 @@ impl Executor {
         runtime: &Runtime,
         range: Range,
         transients: &mut Vec<u64>,
-        readonly: Option<&shader::TranslatedShader>,
     ) -> Result<(u64, u64, u64), Error> {
         if let Some(error) = runtime.captured_storage_failure(range)? {
             return Err(error.context("queued fixed-function buffer input"));
-        }
-        if let Some(shader) = readonly {
-            // The caller excluded all user shader writes. Attachments still
-            // need a physical alias check: different wrappers are not proof
-            // that a private vertex/index view is independent of this draw.
-            if self
-                .writable_storage_alias(runtime, shader, &[], range)?
-                .is_none()
-            {
-                if let (Some(binding), _) =
-                    self.readonly_storage_snapshot(runtime, range, transients)?
-                {
-                    static PRIVATE: std::sync::Once = std::sync::Once::new();
-                    PRIVATE.call_once(|| eprintln!("nvn: vertex/index fetch reuses immutable native input views after excluding same-command writers and attachment aliases"));
-                    return Ok(binding);
-                }
-            }
         }
         // Keep the real pool owner, including any same-command shader alias.
         // Immutable queue-time CPU fragments are copied before this consumer;
@@ -132,30 +114,12 @@ impl Executor {
         self.range_with_queued_inputs(runtime, range, transients)
     }
 
-    pub(super) fn graphics_vertices(
-        &mut self,
-        runtime: &Runtime,
-        state: &Snapshot,
-        shader: &shader::TranslatedShader,
-        transients: &mut Vec<u64>,
-        readonly: bool,
-    ) -> Result<Vertices, Error> {
-        self.graphics_vertices_inputs(
-            runtime,
-            state,
-            &shader.inputs,
-            transients,
-            readonly.then_some(shader),
-        )
-    }
-
     pub(super) fn graphics_vertices_inputs(
         &mut self,
         runtime: &Runtime,
         state: &Snapshot,
         inputs: &shader::Locations,
         transients: &mut Vec<u64>,
-        readonly: Option<&shader::TranslatedShader>,
     ) -> Result<Vertices, Error> {
         let mut out = Vertices {
             bindings: Vec::new(),
@@ -230,7 +194,6 @@ impl Executor {
                         size: range.size,
                     },
                     transients,
-                    readonly,
                 )
                 .map_err(|error| {
                     error.context(format!(

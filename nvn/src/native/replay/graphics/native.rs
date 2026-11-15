@@ -100,7 +100,7 @@ impl Executor {
             let recipe = self.native_draw_recipes.get(&stages);
             let inputs = recipe.inputs.clone()?;
             let vertices =
-                self.graphics_vertices_inputs(runtime, state, &inputs, &mut transients, None)?;
+                self.graphics_vertices_inputs(runtime, state, &inputs, &mut transients)?;
             let index = self.graphics_index(
                 runtime,
                 state,
@@ -108,7 +108,6 @@ impl Executor {
                 draw.count,
                 indirect,
                 &mut transients,
-                None,
             )?;
             let selected = recipe.selector;
             let shading = state.shading_rate.native(selected)?.0;
@@ -315,6 +314,33 @@ impl Executor {
             ));
             self.audit.bindings(&[], &images);
             self.audit_images(runtime, &images);
+            let world_color =
+                targets
+                    .colors
+                    .iter()
+                    .zip(&targets.color_formats)
+                    .find_map(|(target, &format)| {
+                        (format == v::Format::B10G11R11_UFLOAT_PACK32)
+                            .then_some(target.view)
+                            .flatten()
+                            .map(|view| (view, format))
+                    });
+            let world_depth = targets
+                .depth
+                .map(|target| (target.view, targets.depth_format));
+            if let Some(source) = fragment {
+                self.audit_world_prepare_draw(runtime, pipeline, source, world_color, world_depth)?;
+            }
+            self.audit_world_consumer(
+                runtime,
+                images.iter(),
+                targets
+                    .colors
+                    .iter()
+                    .filter_map(|target| target.view)
+                    .chain(targets.depth.iter().map(|target| target.view)),
+                || format!("native-draw pipeline={pipeline}"),
+            )?;
             timing.advance("draw-record");
             let native_modes = (self.depth_minus_w, self.window_origin_upper);
             self.begin_visual_capture(
@@ -393,6 +419,11 @@ impl Executor {
                 })
                 .collect();
             self.record_storage_fault_checks(runtime, &faults)?;
+            self.audit_world_drawn(
+                pipeline,
+                world_color.map(|(view, _)| view),
+                world_depth.map(|(view, _)| view),
+            );
             for stage in &stages {
                 for &attached in &stage.image_writes {
                     self.texture_written(runtime, attached)?;

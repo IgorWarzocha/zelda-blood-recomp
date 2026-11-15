@@ -1,5 +1,5 @@
 //! Selected real compute inputs, copied immediately before their own dispatch.
-//! ZELDA_GPU_STORAGE_FAULT_CAPTURE=<stable InputId>@<private directory> captures
+//! ZELDA_GPU_STORAGE_FAULT_CAPTURE=<native source identity>@<private directory> captures
 //! SSBO slot 0, prepared UBO slot 3 and any indirect launch arguments. Every
 //! matching dispatch gets its own immutable ticket; only a fault saves files.
 use super::{Check, Error, Executor, Runtime};
@@ -23,9 +23,9 @@ fn config() -> Result<Option<&'static Config>, Error> {
             return Ok(None);
         };
         let value = value.into_string().map_err(|_| "storage fault capture must be UTF-8")?;
-        let (input, path) = value.split_once('@').ok_or("storage fault capture requires InputId@directory")?;
+        let (input, path) = value.split_once('@').ok_or("storage fault capture requires native-source@directory")?;
         if input.len() != 64 || !input.bytes().all(|b| b.is_ascii_hexdigit()) || path.is_empty() {
-            return Err("storage fault capture requires one exact 64-digit InputId and nonempty directory".into());
+            return Err("storage fault capture requires one exact 64-digit native source and nonempty directory".into());
         }
         Ok(Some(Config { input: input.to_ascii_lowercase(), directory: PathBuf::from(path) }))
     }).as_ref().map(|value| value.as_ref()).map_err(|error| Error::Unsupported(error.clone()))
@@ -99,25 +99,13 @@ impl Inputs {
     }
 }
 
-fn bound(binding: u32, bindings: &[vk::BufferBinding]) -> Result<vk::BufferReadback, Error> {
-    let binding = bindings
-        .iter()
-        .find(|b| b.binding == binding && b.element == 0)
-        .ok_or(Error::Argument)?;
-    Ok(vk::BufferReadback {
-        buffer: binding.buffer,
-        offset: binding.offset,
-        size: binding.size,
-    })
-}
-
 impl Executor {
     pub(in crate::native::replay) fn snapshot_storage_fault_inputs(
         &mut self,
         runtime: &Runtime,
-        shader: &shader::TranslatedShader,
-        bindings: &[vk::BufferBinding],
-        check: &mut Option<Check>,
+        identity: [u8; 32],
+        uses: &[vk::NativeBufferUse],
+        check: &mut Check,
         transients: &mut Vec<u64>,
         pipeline: u64,
         program: u64,
@@ -127,29 +115,44 @@ impl Executor {
         let Some(config) = config()? else {
             return Ok(());
         };
-        if config.input != format!("{:?}", shader.input_id) {
+        if config.input != format!("{:?}", shader::CacheKey::from(identity)) {
             return Ok(());
         }
         if !runtime.replay_recording {
             return Err(Error::Unsupported("storage fault input capture requires queued replay; no diagnostic synchronous fallback".into()));
         }
-        let check = check.as_mut().ok_or_else(|| {
-            Error::Unsupported("selected input has no guarded-storage fault verdict".into())
-        })?;
-        let storage = shader
-            .storage_buffers
-            .iter()
-            .find(|r| r.slot == 0 && r.flags & shader::SSBO_GUARDED != 0)
-            .ok_or(Error::Argument)?;
-        let uniform = shader
-            .uniform_buffers
-            .iter()
-            .find(|r| r.slot == 3)
-            .ok_or(Error::Argument)?;
-        let mut sources = vec![
-            ("ssbo0", bound(u32::from(storage.binding), bindings)?),
-            ("ubo3", bound(u32::from(uniform.binding), bindings)?),
-        ];
+        let context = check.native_context.as_ref().ok_or(Error::Argument)?;
+        let mut sources = Vec::new();
+        for (label, physical, size) in context.capture_ranges()? {
+            let mut binding = None;
+            for source in uses {
+                let address = self
+                    .gpu
+                    .buffer_device_address(source.buffer, source.offset, source.size)
+                    .map_err(Error::Renderer)?;
+                if let Some(delta) = physical.checked_sub(address) {
+                    if delta
+                        .checked_add(size)
+                        .is_some_and(|end| end <= source.size)
+                    {
+                        binding = Some(vk::BufferReadback {
+                            buffer: source.buffer,
+                            offset: source.offset + delta,
+                            size,
+                        });
+                        break;
+                    }
+                }
+            }
+            sources.push((
+                label,
+                binding.ok_or_else(|| {
+                    Error::Unsupported(format!(
+                        "selected native fault input {label} has no retained physical binding"
+                    ))
+                })?,
+            ));
+        }
         if let Some(args) = indirect {
             sources.push((
                 "indirect",
@@ -169,25 +172,6 @@ impl Executor {
             )));
         }
         let epoch = runtime.active_replay_epoch()?;
-        let mut owners = Vec::new();
-        if let Some(context) = &check.context {
-            for candidate in &context.candidates {
-                if candidate.slot == 0 {
-                    if let Some(mut span) = candidate.first_span {
-                        if candidate.candidate_size != 0 {
-                            span.size = span.size.min(candidate.candidate_size);
-                        }
-                        let previous = runtime.previous_span_epoch(&[span])?;
-                        let recorded = self
-                            .pools
-                            .get(&span.serial)
-                            .map(|pool| pool.shadow.pending_epoch(&[span]))
-                            .transpose()?;
-                        owners.push(format!("storage_slot0 span={span:#x?} previous_writer={previous:?} recorded_writer={recorded:?}"));
-                    }
-                }
-            }
-        }
         let source_description = format!("{sources:#x?}");
         let mut inputs = Vec::new();
         for (label, source) in sources {
@@ -211,13 +195,9 @@ impl Executor {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let operation = NEXT.fetch_add(1, Ordering::Relaxed);
         let metadata = format!(
-            "input={:?} key={:?} variant={:02x?} pipeline={pipeline} program={program} operation={operation} replay_epoch={epoch:?} pre_dispatch_recorded={:?} groups={groups:?} local={:?} indirect={indirect:?}\nimmutable_context={:#x?}\nowners={owners:?}\nsource_bindings={source_description}\nUBO3 offsets use bytes: C3[148..149] is 0x940..0x960, not 0x250. Imported coherent storage can still have concurrent guest writes after the pre-dispatch copy; this snapshot alone does not prove race absence.",
-            shader.input_id,
-            shader.cache_key,
-            shader.source_variant,
+            "native_source={identity:02x?} pipeline={pipeline} program={program} operation={operation} replay_epoch={epoch:?} pre_dispatch_recorded={:?} groups={groups:?} indirect={indirect:?}\nimmutable_native_context={:#x?}\nsource_bindings={source_description}\nExact prepared native resource copies before this dispatch; declared bindings are not proof of executed loads.",
             self.gpu.recorded(),
-            shader.local_size,
-            check.context
+            check.native_context
         );
         check.capture = Some(Arc::new(Inputs {
             directory: config.directory.clone(),

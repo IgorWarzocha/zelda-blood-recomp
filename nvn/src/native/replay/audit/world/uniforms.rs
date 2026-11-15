@@ -1,112 +1,61 @@
-//! Bounded CPU-visible prepared inputs for the selected material draw only.
+//! Bounded immutable queued CPU inputs, never live RAM or GPU-observed uniforms.
 use super::*;
 
-const UNIFORM_PREFIX: usize = 4096;
+const UNIFORM_PREFIX: u64 = 4096;
 
 impl Executor {
     pub(super) fn audit_world_uniforms(
         &mut self,
         runtime: &Runtime,
         pipeline: u64,
-        shader: &shader::TranslatedShader,
-        control: &[u8],
-        code: &[u8],
+        source: &shader::native::Source,
     ) -> Result<(), Error> {
-        if self
-            .audit
-            .world
-            .as_ref()
-            .unwrap()
-            .uniforms
-            .contains(&shader.cache_key)
-        {
+        let key = shader::CacheKey::from(source.identity());
+        if self.audit.world.as_ref().unwrap().uniforms.contains(&key) {
             return Ok(());
         }
-        let count: usize = shader
-            .uniform_buffers
-            .iter()
-            .map(|r| usize::from(r.count.max(1)))
-            .sum();
-        if count > 32 {
-            return Err(Error::Unsupported(
-                "world material capture exceeds 32 uniform bindings".into(),
-            ));
-        }
-        let stage = crate::native::replay::descriptors::nvn_stage(shader.stage);
+        let info = source
+            .info()
+            .map_err(|error| Error::Unsupported(format!("native world source: {error:?}")))?;
+        let stage = info.stage.nvn_index();
         self.audit.world.as_mut().unwrap().note(format!(
-            "material-input key={:?} input={:?} source_variant={} pipeline={} stage={stage} source=prepared_CPU_visible_uniform_snapshot uniform_prefix_limit={UNIFORM_PREFIX}",
-            shader.cache_key, shader.input_id, hex(&shader.source_variant), pipeline,
+            "material-input native_source={key:?} pipeline={pipeline} stage={stage} source=immutable_queued_CPU_prefixes not_GPU_observed=true uniform_prefix_limit={UNIFORM_PREFIX}"
         ))?;
-        for resource in &shader.uniform_buffers {
-            for element in 0..resource.count.max(1) {
-                let slot = i32::from(resource.slot) + i32::from(element);
-                let (address, size, bytes) = match slot {
-                    0 => {
-                        let bank = shader.c0.map_or_else(
-                            || self.driver_bank(stage),
-                            |layout| self.c0(layout, stage),
-                        );
-                        let size = bank.as_ref().map_or(0, |bytes| bytes.len() as u64);
-                        (
-                            0,
-                            size,
-                            bank.map(|mut bytes| {
-                                bytes.truncate(UNIFORM_PREFIX);
-                                bytes
-                            }),
-                        )
+        for (index, range) in self.ubos[stage].into_iter().enumerate() {
+            if range.address == 0 || range.size == 0 {
+                continue;
+            }
+            let prefix = crate::native::replay::Range {
+                address: range.address,
+                size: range.size.min(UNIFORM_PREFIX),
+            };
+            let observed = (|| {
+                let mut bytes = Vec::new();
+                for part in self.queued_pool_inputs(runtime, prefix)? {
+                    if part.completed_gpu || part.output.start != bytes.len() as u64 {
+                        return Ok(None);
                     }
-                    1 => {
-                        let offset =
-                            u32::from_le_bytes(control[0x700..0x704].try_into().unwrap()) as usize;
-                        let bytes = code.get(offset..).unwrap_or_default();
-                        (
-                            0,
-                            bytes.len() as u64,
-                            Ok(bytes[..bytes.len().min(UNIFORM_PREFIX)].to_vec()),
-                        )
-                    }
-                    17 if stage != 2 => (
-                        0,
-                        256,
-                        Ok(self.roots[stage][0]
-                            .iter()
-                            .flat_map(|w| w.to_le_bytes())
-                            .collect()),
-                    ),
-                    3..=20 => {
-                        let range = self.ubos[stage][(slot - 3) as usize];
-                        (
-                            range.address,
-                            range.size,
-                            runtime.uniform_read(
-                                range.address,
-                                range.size.min(UNIFORM_PREFIX as u64) as usize,
-                            ),
-                        )
-                    }
-                    _ => {
-                        self.audit.world.as_mut().unwrap().note(format!("uniform key={:?} slot={slot} binding={} element={element} unavailable=unsupported_slot", shader.cache_key, resource.binding))?;
-                        continue;
-                    }
-                };
-                let world = self.audit.world.as_mut().unwrap();
-                match bytes {
-                    Ok(bytes) => {
-                        let name = format!("material-{:?}-slot-{slot}-binding-{}-element-{element}.bin", shader.cache_key, resource.binding);
-                        world.save(&name, &bytes)?;
-                        world.note(format!("uniform key={:?} slot={slot} binding={} element={element} guest={address:#x} declared_bytes={size} captured_bytes={} file={name}",shader.cache_key,resource.binding,bytes.len()))?;
-                    }
-                    Err(error) => world.note(format!("uniform key={:?} slot={slot} binding={} element={element} guest={address:#x} declared_bytes={size} unavailable={error:?}",shader.cache_key,resource.binding))?,
+                    let count = usize::try_from(part.output.end - part.output.start)
+                        .map_err(|_| Error::Argument)?;
+                    let end = part.offset.checked_add(count).ok_or(Error::Argument)?;
+                    bytes.extend_from_slice(
+                        part.bytes.get(part.offset..end).ok_or(Error::Argument)?,
+                    );
                 }
+                Ok::<_, Error>((bytes.len() as u64 == prefix.size).then_some(bytes))
+            })();
+            let world = self.audit.world.as_mut().unwrap();
+            match observed {
+                Ok(Some(bytes)) => {
+                    let name = format!("material-{key:?}-slot-{}.bin", index + 3);
+                    world.save(&name, &bytes)?;
+                    world.note(format!("uniform key={key:?} slot={} guest={:#x} declared_bytes={} captured_bytes={} file={name}", index + 3, range.address, range.size, bytes.len()))?;
+                }
+                Ok(None) => world.note(format!("uniform key={key:?} slot={} unavailable=GPU_owned_or_incomplete_queued_CPU_prefix", index + 3))?,
+                Err(error) => world.note(format!("uniform key={key:?} slot={} unavailable={error:?}", index + 3))?,
             }
         }
-        self.audit
-            .world
-            .as_mut()
-            .unwrap()
-            .uniforms
-            .insert(shader.cache_key);
+        self.audit.world.as_mut().unwrap().uniforms.insert(key);
         Ok(())
     }
 }
