@@ -41,7 +41,7 @@ def environment(inherited, delay=0, capture=False, native_fault_source=None):
     if optimize not in ("0", "1"):
         raise ValueError("ZELDA_NATIVE_SPIRV_OPTIMIZE must be 0 or 1")
     env = {key: value for key, value in inherited.items() if not key.startswith((
-        "ZELDA_FRAME_DUMP_", "ZELDA_GPU_AUDIT_", "ZELDA_VIDEO_AUDIT_",
+        "ZELDA_FRAME_DUMP_", "ZELDA_FRAME_CAUSAL_", "ZELDA_GPU_AUDIT_", "ZELDA_VIDEO_AUDIT_",
         "ZELDA_GPU_OPERATION_PROFILE", "ZELDA_REPLAY_PHASE_"))}
     if capture:
         env.update({key: value for key, value in inherited.items()

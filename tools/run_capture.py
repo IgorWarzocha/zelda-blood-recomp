@@ -9,7 +9,10 @@ GLYPH_FRAGMENT = "647bbb74b5ac33ea8444ae17d34c25bf2608be57c91069db1523a684d3c6d5
 
 
 def arguments(parser):
-    parser.add_argument("--frame-causal-on-input", nargs="?", const=1.0, type=float,
+    causal = parser.add_mutually_exclusive_group()
+    causal.add_argument("--frame-causal-movie", action="store_true",
+                        help="capture eight causal frames 10s after first guest present, without menu input; private diagnostic, bounded to 2s")
+    causal.add_argument("--frame-causal-on-input", nargs="?", const=1.0, type=float,
                         metavar="SECONDS", help="load mode: capture eight causal frames after first A input plus this delay (default 1s); bounded to 2s")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--frame-trigger-on-video", action="store_true",
@@ -27,6 +30,11 @@ def validate(parser, args):
 
 
 def causal_environment(args, env, out):
+    env.pop("ZELDA_FRAME_CAUSAL_TRACE", None)
+    env.pop("ZELDA_FRAME_CAUSAL_TRIGGER", None)
+    if args.frame_causal_movie:
+        env["ZELDA_FRAME_CAUSAL_TRACE"] = str(out / "frame-causal.tsv")
+        return None
     if args.frame_causal_on_input is None:
         return None
     trigger = out / "frame-causal-now"
