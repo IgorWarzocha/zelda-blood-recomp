@@ -15,22 +15,24 @@ pub(crate) enum Engine {
 impl Engine {
     pub(crate) fn open() -> Result<Self, Error> {
         match std::env::var("ZELDA_AV1_DECODER").as_deref() {
-            Ok("vulkan") => match VideoDevice::new().and_then(|device| {
-                super::av1_gpu::check_capabilities(&device)?;
-                Ok(device)
-            }) {
-                Ok(device) => {
-                    eprintln!(
-                        "codec.av1 native_decoder=vulkan-video experimental=true device={} handoff=persistent-DPB-to-mapped-NV12-to-real-guest-planes",
-                        device.name
-                    );
-                    return Ok(Self::Video(Video::new(device)));
+            Ok("vulkan") | Err(std::env::VarError::NotPresent) => {
+                match VideoDevice::new().and_then(|device| {
+                    super::av1_gpu::check_capabilities(&device)?;
+                    Ok(device)
+                }) {
+                    Ok(device) => {
+                        eprintln!(
+                            "codec.av1 native_decoder=vulkan-video device={} handoff=persistent-DPB-to-mapped-NV12-to-real-guest-planes",
+                            device.name
+                        );
+                        return Ok(Self::Video(Video::new(device)));
+                    }
+                    Err(error) => {
+                        eprintln!("codec.av1 Vulkan Video capability fallback=dav1d reason={error}")
+                    }
                 }
-                Err(error) => {
-                    eprintln!("codec.av1 Vulkan Video capability fallback=dav1d reason={error}")
-                }
-            },
-            Ok("dav1d") | Err(std::env::VarError::NotPresent) => {}
+            }
+            Ok("dav1d") => {}
             _ => return Err(Error::Rejected("ZELDA_AV1_DECODER must be dav1d or vulkan")),
         }
         av1_decode::Engine::open().map(Self::Cpu)
