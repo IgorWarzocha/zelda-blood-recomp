@@ -42,6 +42,54 @@ contains allocation and buffer-to-image import. Actual resident refresh is
 small. The import's full 15 MiB conflict-baseline read is the next identified
 cost, so the earlier attribution to repeated CPU refresh was incomplete.
 
+## Offline preparation and recovery
+
+The `131932` offline run used frozen producer `b3f4ead8` and compiler
+`33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
+Fresh archive discovery found 110,608 declared program groups, 200,875 stage
+declarations and 56,304 unique sources. The preparation plan contained 57,851
+jobs, including 107 recorded compute recipes and 1,440 graphics jobs. Classification
+receipts are not compiled shaders or evidence of exhaustive variant coverage.
+The captured producer log reports ten source workers and ten overlapping admitted
+compiler-job intervals. This is not a single-worker compile, but it does not
+establish continuous saturation or explain every serial preparation phase.
+
+Replacing the attached loading window exposed a cancellation bug. Programmatic
+SIGTERM was interpreted by SDL as a user close, which requested backend
+cancellation. The worker stopped after 55,558 published outcomes: 1,440 graphics,
+3,263 compute and 50,855 typed classifications. Completed products and outcomes
+were retained. The old controller required supported interrupt cleanup after its
+worker had stopped. Remote groups were reaped and the lease was checked free.
+Programmatic UI detachment now has a separate protocol. Preparation windows again
+share the game identity and its established workspace-5 silent routing.
+
+The `140815` recovery run selected the same cached producer, compiler and work
+identity. It failed before revalidating its first outcome because the resumed
+product checksums differed from the prior publication ledger. The error is not
+being treated as successful reuse or bypassed. The failed window was closed at
+Igor's request. No resumed compilation or whole-title readiness is established.
+
+That recovery's file manifests show zero changed game-image bytes. Both RomFS
+files already matched on the server. The changed native-cache set contained
+1,450 files totalling 18,857,761 bytes. A generic transfer label hid input
+verification and did not report those known quantities. Native phase progress
+now supports bytes, files and preparation jobs. Its new backend counters and
+recovery checks still require validation together.
+
+Future currentness checks retain verified SHA256 results behind exact file
+identity, size and nanosecond modification/change times on both machines.
+Changed files still receive content checks. Initial receipt population must
+read previously unverified data, including the 25.6 GB game container. Shader
+eligibility receipts now use a separate decoder/analysis contract rather than
+the full emitter identity. Host ExeFS verification also has an unchanged-file
+receipt for its five inputs, about 97 MB in total. Warm reuse benefits remain
+unmeasured. The `140439` host build passed in 46.14 seconds with zero warnings,
+including independent host HUD redraws and the ExeFS receipt. Actual in-game
+HUD refresh and lifecycle acceptance remain pending. Later asset-derived vertex
+profile and compiler-candidate changes have not yet passed the combined build.
+
+## Earlier rendering evidence
+
 FSR Quality now records reconstruction from an actual 1280x720 HDR scene to
 1920x1080 across multiple frames. The original postprocessing remains intact.
 A private full-resolution companion runs composite, tile processing and neural

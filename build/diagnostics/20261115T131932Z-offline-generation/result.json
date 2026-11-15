@@ -1,0 +1,12 @@
+{
+  "ok": false,
+  "compiler": "33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee",
+  "scope": "archive",
+  "source_root": "/home/igorw/Documents/zelda-rust/build/profile-rust/shader-cache/native-source",
+  "placement": "server-offline-only",
+  "captured_compiler": "c2afff9b1b76bd1d1daab7d60b825f95590453b71f0409bb4d3bddf25e543b63",
+  "captured_request_sha256": "ca8b441700b63aeb0f16a3dc23083b8f9b5e98e9dc8a12da971cf33438f94938",
+  "gameplay_verified": false,
+  "local_startup_validation": "required",
+  "error": "KeyboardInterrupt"
+}

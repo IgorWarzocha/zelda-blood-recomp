@@ -1,0 +1,26 @@
+   Compiling ampere-spirv v0.0.0 (/home/igorw/Documents/zelda-rust/ampere-spirv)
+   Compiling shader v0.0.0 (/home/igorw/Documents/zelda-rust/shader)
+   Compiling nvn v0.0.0 (/home/igorw/Documents/zelda-rust/nvn)
+error[E0308]: `?` operator has incompatible types
+   --> nvn/src/native/replay/world_preparation/cpu/graphics.rs:172:18
+    |
+172 |                 &source.analysis().map_err(|e| e.to_string())?,
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Analysis`, found `Arc<Analysis>`
+    |
+    = note: `?` operator cannot convert from `std::sync::Arc<Analysis>` to `Analysis`
+    = note: expected struct `Analysis`
+               found struct `std::sync::Arc<Analysis>`
+
+error[E0308]: `?` operator has incompatible types
+   --> nvn/src/native/replay/world_preparation/graphics.rs:108:42
+    |
+108 | ...                   &source.analysis().map_err(|e| e.to_string())?,
+    |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Analysis`, found `Arc<Analysis>`
+    |
+    = note: `?` operator cannot convert from `std::sync::Arc<Analysis>` to `Analysis`
+    = note: expected struct `Analysis`
+               found struct `std::sync::Arc<Analysis>`
+
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `nvn` (lib) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...

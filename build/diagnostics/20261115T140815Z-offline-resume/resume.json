@@ -1,0 +1,8 @@
+{
+  "resumed_from": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261115T131932Z-offline-generation",
+  "resumed_work": "42b1f0b83a476f79fe52ade1ded2993a1df28fb3585dbb28c8194d68fe7259f3",
+  "prior_published_jobs": 55558,
+  "revalidated_prior_jobs": 0,
+  "revalidated_prior_outcomes": {},
+  "resume_policy": "ordinary checked artifact/eligibility reuse; fresh receipt ledger"
+}

@@ -1,0 +1,21 @@
+version	1
+server	server
+cpu_limit	75
+policy	chunks
+chunk_size	5000
+phase	failed
+meaning	Shader preparation failed. See the log for details.
+completed_jobs	0
+claimed_jobs	5000
+total_jobs	57851
+sources_total	56304
+recipes_total	107
+graphics_total	1440
+compute_completed	0
+graphics_completed	0
+typed_completed	0
+unavailable_completed	0
+declared_programs	110608
+declared_stages	200875
+unresolved_declarations	200875
+whole_title_ready	False

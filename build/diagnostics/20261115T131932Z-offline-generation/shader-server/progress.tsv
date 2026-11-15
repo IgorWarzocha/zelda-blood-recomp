@@ -1,0 +1,13 @@
+version	1
+server	server
+cpu_limit	75
+policy	chunks
+chunk_size	5000
+phase	cancelled
+meaning	frozen producer build; exact worker not started
+completed_jobs	55541
+claimed_jobs	57851
+declared_programs	110608
+declared_stages	200875
+unresolved_declarations	181473
+whole_title_ready	False

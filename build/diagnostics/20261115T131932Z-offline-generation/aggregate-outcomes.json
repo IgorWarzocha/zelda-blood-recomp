@@ -1,0 +1,11 @@
+{
+  "published_jobs": 55558,
+  "total_jobs": 57851,
+  "graphics": 1440,
+  "compute": 3263,
+  "typed_classifications": 50855,
+  "whole_title_ready": false,
+  "reported_source_workers": 10,
+  "peak_overlapping_admitted_intervals": 10,
+  "overlap_is_not_cpu_saturation": true
+}
