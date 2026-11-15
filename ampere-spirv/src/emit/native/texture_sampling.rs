@@ -88,7 +88,12 @@ impl Gen {
                 let element = self.native_image_element(sampler.lookup, sampler_handle);
                 let count = self.uconst(sampler.binding.count);
                 let valid = self.module.with_id(176, self.bool_ty, &[element, count]);
-                let policy = self.native_sampler_policy(&sampler.binding, element);
+                let policy = self.native_sampler_policy(
+                    &sampler.binding,
+                    element,
+                    sampler.lookup,
+                    sampler_handle,
+                );
                 (sampler, element, valid, policy)
             })
             .collect();

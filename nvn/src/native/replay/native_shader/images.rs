@@ -10,6 +10,7 @@ pub(in crate::native::replay) use capacity::sampled_capacities;
 mod dependencies;
 mod diagnostics;
 mod directories;
+mod generic;
 mod handles;
 mod maps;
 mod plan;

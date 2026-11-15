@@ -53,6 +53,15 @@ impl Gen {
     /// Each group is sorted by handle; element order remains runtime-owned.
     /// This lookup remains speculative. Only its executed caller may fault.
     pub(super) fn native_image_element_uncached(&mut self, range: Range, handle: u32) -> u32 {
+        self.native_image_map_word(range, handle, 2)
+    }
+
+    pub(in crate::emit::native) fn native_image_map_word(
+        &mut self,
+        range: Range,
+        handle: u32,
+        word: u32,
+    ) -> u32 {
         let result = self.native.as_ref().unwrap().cb_result;
         let absent = self.uconst(u32::MAX);
         self.module.store(result, absent);
@@ -72,12 +81,12 @@ impl Gen {
             self.module.selection_merge(checked);
             self.module.branch_cond(equal, found, checked);
             self.module.label_id(found);
-            let element = self.native_selected_image_element(address, range.binding);
+            let element = self.native_selected_image_word(address, range.binding, word);
             self.module.store(result, element);
             self.module.branch(checked);
             self.module.label_id(checked);
         } else {
-            self.native_search_image_group(directory, range, handle);
+            self.native_search_image_group(directory, range, handle, word);
         }
         self.module.branch(done);
         self.module.label_id(done);
@@ -96,12 +105,16 @@ impl Gen {
     }
 
     pub(super) fn native_selected_image_element(&mut self, address: u32, binding: u32) -> u32 {
+        self.native_selected_image_word(address, binding, 2)
+    }
+
+    fn native_selected_image_word(&mut self, address: u32, binding: u32, word: u32) -> u32 {
         let four = self.native_u64(4);
         let at = self.native_add(address, four);
         let group = self.native_metadata32(at);
         let expected = self.uconst(binding);
         let same = self.module.with_id(170, self.bool_ty, &[group, expected]);
-        let eight = self.native_u64(8);
+        let eight = self.native_u64(u64::from(word) * 4);
         let at = self.native_add(address, eight);
         let element = self.native_metadata32(at);
         let absent = self.uconst(u32::MAX);
@@ -109,7 +122,7 @@ impl Gen {
             .with_id(169, self.uint_ty, &[same, element, absent])
     }
 
-    fn native_search_image_group(&mut self, directory: u32, range: Range, handle: u32) {
+    fn native_search_image_group(&mut self, directory: u32, range: Range, handle: u32, word: u32) {
         let n = self.native.as_ref().unwrap();
         let (lo, hi, result, ty) = (n.lo, n.hi, n.cb_result, n.uint64);
         let first = self.uconst(range.first);
@@ -145,7 +158,7 @@ impl Gen {
         self.module.selection_merge(checked);
         self.module.branch_cond(equal, found, search);
         self.module.label_id(found);
-        let element = self.native_selected_image_element(address, range.binding);
+        let element = self.native_selected_image_word(address, range.binding, word);
         self.module.store(result, element);
         self.module.store(lo, high);
         self.module.branch(checked);

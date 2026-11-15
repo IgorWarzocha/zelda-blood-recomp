@@ -63,6 +63,7 @@ pub(in crate::native::replay) struct Plans {
     entries: HashMap<Key, Entry>,
     pub(super) maps: maps::Maps,
     uses: u64,
+    source_union_uses: u64,
     hits: u64,
     misses: [u64; 5],
     outside_changes_reused: u64,
@@ -120,11 +121,21 @@ impl Plans {
     }
     fn record(&mut self, miss: Option<Miss>, plan: &Plan) {
         self.uses = self.uses.saturating_add(1);
+        self.source_union_uses = self
+            .source_union_uses
+            .saturating_add(u64::from(plan.abi == "source-union-d2"));
         self.hits = self.hits.saturating_add(u64::from(miss.is_none()));
         if let Some(miss) = miss {
             self.misses[miss as usize] += 1;
         }
         if self.uses.is_power_of_two() {
+            eprintln!(
+                "nvn: image ABI uses={} source_union_d2={} exact={} latest={}; queued admission retained",
+                self.uses,
+                self.source_union_uses,
+                self.uses - self.source_union_uses,
+                plan.abi
+            );
             eprintln!(
                 "nvn: EXPERIMENT dependency-keyed image/sampler plans uses={} reused={} rebuilt={} cached={} misses=[cold:{},definitions:{},mappings:{},null:{},race:{}] outside_changes_reused={} definition_checks={} mapping_checks={} lru_evicted={} raced_builds={} latest_groups={} latest_images={} latest_descriptor_capacity={} latest_samplers={}; exact mutation ranges, live queued handles/counter/null/resource admission retained",
                 self.uses,
@@ -238,13 +249,12 @@ impl Executor {
         }
         let (mut plan, admissions) =
             self.build_native_image_plan(runtime, analysis, key.words())?;
+        let sampled_capacity = self
+            .gpu
+            .native_sampled_capacity_limit(analysis.program.stage != n::Stage::Compute);
+        plan.abi = plan.generic_sampled_d2(analysis, key.words(), sampled_capacity);
         let admissions: Arc<[diagnostics::Admission]> = admissions.into();
-        plan.finish(
-            runtime,
-            analysis.program.stage,
-            self.gpu
-                .native_sampled_capacity_limit(analysis.program.stage != n::Stage::Compute),
-        )?;
+        plan.finish(runtime, analysis.program.stage, sampled_capacity)?;
         let plan = Arc::new(plan);
         // Frontend publications can proceed while the renderer is lent. Never
         // memoize a construction that straddled a definition or mapping change.

@@ -50,9 +50,7 @@ fn compile_using(
 ) -> Result<interface::Artifact, Error> {
     use interface::*;
     for sampler in &specialization.samplers {
-        if sampler.address_modes.len() != sampler.count as usize
-            || sampler.address_modes.iter().flatten().any(|&mode| mode > 7)
-        {
+        if !sampler.valid_policy() {
             return Err(Error::Sampler {
                 binding: sampler.binding,
             });
@@ -72,6 +70,16 @@ fn compile_using(
         guest.to_mut().mesh = Some(mesh);
     }
     let analysis = &prepared.analysis;
+    if specialization
+        .samplers
+        .iter()
+        .any(SamplerBinding::uses_runtime_map_policy)
+        && !SingleSampledImage::validates(analysis, specialization)
+    {
+        return Err(Error::Sampler {
+            binding: specialization.samplers[0].binding,
+        });
+    }
     let (bytes, control_flow) = emit::native_module(&guest, &prepared, specialization)?;
     let fingerprint = sha256_parts([
         bytes.as_slice(),

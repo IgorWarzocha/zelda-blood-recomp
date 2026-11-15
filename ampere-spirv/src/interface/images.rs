@@ -4,6 +4,11 @@ use super::Scalar;
 mod generic;
 pub use generic::{GenericImageRejection, SingleSampledImage};
 
+/// Compatible extension of the 16-byte handle-map record. Exact sampler
+/// tables ignore this word; runtime-map policy is explicit in the compiled
+/// specialization and compiler identity. Root table layout is unchanged.
+pub const SAMPLER_POLICY_MAP_WORD: u32 = 3;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ImageShape {
     D1,
@@ -93,11 +98,18 @@ pub struct ImageMapEntry {
     pub guest_handle: u32,
     pub binding: u32,
     pub element: u32,
+    /// Runtime sampler policy, zero for image entries.
+    pub sampler_policy: u32,
 }
 
 impl ImageMapEntry {
     pub fn words(self) -> [u32; 4] {
-        [self.guest_handle, self.binding, self.element, 0]
+        [
+            self.guest_handle,
+            self.binding,
+            self.element,
+            self.sampler_policy,
+        ]
     }
 }
 
@@ -130,7 +142,40 @@ pub struct ImageBinding {
 pub struct SamplerBinding {
     pub binding: u32,
     pub count: u32,
-    /// Raw NVN S/T/R wrap modes in descriptor-element order. Unsupported
-    /// executed combinations fault rather than publishing incorrect samples.
+    /// Raw NVN S/T/R wrap modes in descriptor-element order. An empty vector
+    /// explicitly selects the singleton runtime-map policy ABI; compilation
+    /// validates its complete source-derived image/sampler schema.
     pub address_modes: Vec<[u8; 3]>,
+}
+
+impl SamplerBinding {
+    pub fn runtime_map_policy(stage: crate::Stage, count: u32) -> Self {
+        Self {
+            binding: stage.native_index() as u32 * super::IMAGE_BINDING_STRIDE + 255,
+            count,
+            address_modes: Vec::new(),
+        }
+    }
+
+    pub fn uses_runtime_map_policy(&self) -> bool {
+        self.address_modes.is_empty()
+    }
+
+    pub fn valid_policy(&self) -> bool {
+        self.count != 0
+            && if self.uses_runtime_map_policy() {
+                self.binding % super::IMAGE_BINDING_STRIDE == 255
+            } else {
+                self.address_modes.len() == self.count as usize
+                    && self.address_modes.iter().flatten().all(|&mode| mode <= 7)
+            }
+    }
+
+    pub fn encode_policy(modes: [u8; 3]) -> u32 {
+        let raw = u32::from(modes[0]) | (u32::from(modes[1]) << 3) | (u32::from(modes[2]) << 6);
+        modes.iter().enumerate().fold(raw, |bits, (axis, &mode)| {
+            bits | (u32::from(matches!(mode, 0 | 2)) << (16 + axis))
+                | (u32::from(mode == 4) << (20 + axis))
+        })
+    }
 }

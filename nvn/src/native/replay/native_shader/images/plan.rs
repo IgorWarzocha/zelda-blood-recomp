@@ -11,6 +11,7 @@ pub(super) struct Entry {
 
 #[derive(Default)]
 pub(in crate::native::replay::native_shader) struct Plan {
+    pub(super) abi: &'static str,
     pub(in crate::native::replay::native_shader) specializations: Vec<n::ImageBinding>,
     pub(in crate::native::replay::native_shader) samplers: Vec<n::SamplerBinding>,
     pub(in crate::native::replay::native_shader) declarations: Arc<[g::DescriptorBinding]>,
@@ -57,15 +58,21 @@ impl Plan {
                         } else {
                             element as u32
                         },
+                        sampler_policy: 0,
                     })
             })
             .collect();
         if let Some(spec) = self.samplers.first() {
             self.map.extend(self.sampler_entries.iter().enumerate().map(
-                |(element, &(handle, _))| n::ImageMapEntry {
+                |(element, &(handle, parameters))| n::ImageMapEntry {
                     guest_handle: handle,
                     binding: spec.binding,
                     element: element as u32,
+                    sampler_policy: n::SamplerBinding::encode_policy(
+                        parameters.as_ref().map_or([7; 3], |parameters| {
+                            [parameters[2], parameters[3], parameters[4]]
+                        }),
+                    ),
                 },
             ));
         }

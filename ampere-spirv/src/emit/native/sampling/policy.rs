@@ -9,12 +9,7 @@ pub(in crate::emit::native) struct Policy {
 }
 
 fn encode(modes: [u8; 3]) -> u32 {
-    // Low 16 bits preserve the original fault payload even for unknown u8 modes.
-    let raw = u32::from(modes[0]) | (u32::from(modes[1]) << 3) | (u32::from(modes[2]) << 6);
-    modes.iter().enumerate().fold(raw, |bits, (axis, &mode)| {
-        bits | (u32::from(matches!(mode, 0 | 2)) << (16 + axis))
-            | (u32::from(mode == 4) << (20 + axis))
-    })
+    SamplerBinding::encode_policy(modes)
 }
 
 impl Gen {
@@ -22,7 +17,18 @@ impl Gen {
         &mut self,
         sampler: &SamplerBinding,
         element: u32,
+        range: super::super::images::Range,
+        handle: u32,
     ) -> Policy {
+        if sampler.uses_runtime_map_policy() {
+            return Policy {
+                bits: self.native_image_map_word(range, handle, SAMPLER_POLICY_MAP_WORD),
+                // Every software path must exist independently of this draw's
+                // actual modes. Only executed supported samples reach the GPU.
+                legacy_axes: 7,
+                mirror_axes: 7,
+            };
+        }
         let mut runs = Vec::new();
         let mut union = 0;
         for (index, &modes) in sampler
@@ -39,15 +45,6 @@ impl Gen {
         }
         let legacy_axes = (union >> 16) & 7;
         let mirror_axes = (union >> 20) & 7;
-        if runs.is_empty() {
-            runs.push((0, encode([7; 3])));
-        } else if sampler.address_modes.len() < sampler.count as usize {
-            // Unspecified elements had no software wrap transform or fault.
-            let bits = encode([7; 3]);
-            if runs.last().unwrap().1 != bits {
-                runs.push((sampler.address_modes.len() as u32, bits));
-            }
-        }
         let bits = if legacy_axes | mirror_axes == 0 {
             self.zero
         } else {

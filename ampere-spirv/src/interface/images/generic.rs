@@ -19,6 +19,41 @@ pub struct SingleSampledImage {
 }
 
 impl SingleSampledImage {
+    /// Replaces only image facts. Callers must supply authoritative remaining
+    /// stage IO/capability facts, or report those unresolved instead of compiling.
+    pub fn specialize(
+        analysis: &super::super::Analysis,
+        spec: &mut super::super::Specialization,
+    ) -> bool {
+        if !matches!(
+            analysis.program.stage,
+            crate::Stage::Vertex | crate::Stage::Fragment
+        ) {
+            return false;
+        }
+        let Ok(recipe) = Self::from_uses(&analysis.images) else {
+            return false;
+        };
+        spec.images = recipe.bindings(analysis.program.stage, &analysis.images);
+        spec.samplers = vec![SamplerBinding::runtime_map_policy(
+            analysis.program.stage,
+            1,
+        )];
+        true
+    }
+
+    /// Empty policy tables are legal only with this exact complete ABI, never
+    /// as defaults for truncated or otherwise malformed sampler records.
+    pub fn validates(
+        analysis: &super::super::Analysis,
+        spec: &super::super::Specialization,
+    ) -> bool {
+        let mut expected = spec.clone();
+        Self::specialize(analysis, &mut expected)
+            && spec.images == expected.images
+            && spec.samplers == expected.samplers
+    }
+
     pub fn from_uses(uses: &[ImageUse]) -> Result<Self, GenericImageRejection> {
         use GenericImageRejection::*;
         let mut operand = None;
