@@ -1,0 +1,203 @@
+//! Provider-qualified input groups bound planning by distinct declarations and
+//! input shapes, rather than the material × source Cartesian expansion.
+use super::*;
+use shader::archive::vertex_profiles::{Inventory, VertexProfile};
+use std::sync::Arc;
+
+pub(super) struct InputGroup {
+    pub representative: usize,
+    pub members: Vec<usize>,
+    pub sources: Arc<Vec<[u8; 32]>>,
+    pub inputs: Vec<n::AssetVertexInput>,
+    pub signature: Vec<u8>,
+}
+
+pub(super) fn input_groups(profiles: &[VertexProfile]) -> (Vec<InputGroup>, Vec<usize>) {
+    let mut groups: Vec<InputGroup> = Vec::new();
+    let mut ids = BTreeMap::new();
+    let mut memberships = Vec::with_capacity(profiles.len());
+    for (index, profile) in profiles.iter().enumerate() {
+        let inputs: Vec<_> = profile
+            .inputs
+            .iter()
+            .map(|input| n::AssetVertexInput {
+                location: input.location,
+                components: input.components,
+                scalar: input.scalar,
+            })
+            .collect();
+        // The compile signature excludes diagnostic attribute names. The group
+        // key retains them and both issue classes, plus exact provider ownership.
+        let signature = inputs
+            .iter()
+            .flat_map(|i| {
+                let mut bytes = i.location.to_le_bytes().to_vec();
+                bytes.extend_from_slice(&[i.components, i.scalar as u8]);
+                bytes
+            })
+            .collect::<Vec<_>>();
+        let key = (
+            profile.declaration,
+            Arc::as_ptr(&profile.sources) as usize,
+            format!("{:?}", profile.inputs),
+            profile.issues.clone(),
+            profile.slot_issues.clone(),
+        );
+        let group = *ids.entry(key).or_insert_with(|| {
+            let id = groups.len();
+            groups.push(InputGroup {
+                representative: index,
+                members: Vec::new(),
+                sources: Arc::clone(&profile.sources),
+                inputs,
+                signature,
+            });
+            id
+        });
+        groups[group].members.push(index);
+        memberships.push(group);
+    }
+    (groups, memberships)
+}
+
+impl Candidates {
+    pub fn new(
+        root: &Path,
+        inventory: Option<Inventory>,
+        target: CpuPreparationTarget,
+        device: Option<graphics::Device>,
+        fault: Option<[u8; 32]>,
+    ) -> Result<Self, Error> {
+        let Some(inventory) = inventory else {
+            return Ok(Self::default());
+        };
+        let (input_groups, memberships) = input_groups(&inventory.profiles);
+        let mut result = Self {
+            identity: Some(inventory.identity),
+            metadata: metadata::Metadata::new(&inventory, &input_groups, &memberships),
+            ..Self::default()
+        };
+        let mut sources: BTreeMap<[u8; 32], Vec<usize>> = BTreeMap::new();
+        for (id, group) in input_groups.iter().enumerate() {
+            let profile = &inventory.profiles[group.representative];
+            if !profile.issues.is_empty() || group.sources.is_empty() {
+                result.metadata.skip(
+                    None,
+                    &[id],
+                    "profile",
+                    "missing or invalid source-linked asset profile",
+                );
+                continue;
+            }
+            for original in group.sources.iter() {
+                sources.entry(*original).or_default().push(id);
+            }
+        }
+        result.metadata.counts.unique_sources = sources.len();
+        result.metadata.counts.source_group_pairs = sources.values().map(Vec::len).sum();
+        let mut jobs: BTreeMap<[u8; 32], Job> = BTreeMap::new();
+        for (original, groups) in sources {
+            result.metadata.counts.source_loads += 1;
+            let source = match n::Source::load_original(root, &original) {
+                Ok(source) => source,
+                Err(error) => {
+                    result
+                        .metadata
+                        .skip(Some(original), &groups, "source-load", &error);
+                    continue;
+                }
+            };
+            result.metadata.counts.source_analyses += 1;
+            let prepared = match n::AssetVertexSource::new(&source) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    result.metadata.skip(
+                        Some(original),
+                        &groups,
+                        "source-analysis",
+                        &error.to_string(),
+                    );
+                    continue;
+                }
+            };
+            let mut signatures: BTreeMap<&[u8], Vec<usize>> = BTreeMap::new();
+            for id in groups {
+                signatures
+                    .entry(&input_groups[id].signature)
+                    .or_default()
+                    .push(id);
+            }
+            let mut variants: BTreeMap<[u8; 32], Variant> = BTreeMap::new();
+            let mut rejections: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            for groups in signatures.into_values() {
+                let inputs = &input_groups[groups[0]].inputs;
+                result.metadata.counts.input_analyses += 1;
+                let candidate = (|| -> Result<_, String> {
+                    let subgroup_size =
+                        device.ok_or("missing execution-device vertex subgroup")?.0[0];
+                    let mut candidate = prepared
+                        .candidate(
+                            inputs,
+                            n::VertexDevice {
+                                subgroup_size,
+                                dynamic_texture_offsets: target.dynamic_texture_offsets,
+                                cooperative_matrix: target.cooperative_matrix,
+                                preserved_float16: target.preserved_float16,
+                                denorm_flush_32: target.denorm_flush_32,
+                            },
+                        )
+                        .map_err(|e| e.to_string())?;
+                    candidate.specialization.fault_capture = fault == Some(source.identity());
+                    let key = n::compilation_identity(&source, &candidate.specialization)
+                        .map_err(|e| e.to_string())?;
+                    Ok((candidate.specialization, key))
+                })();
+                match candidate {
+                    Ok((spec, key)) => {
+                        result.metadata.admit(&groups);
+                        variants
+                            .entry(key)
+                            .or_insert_with(|| Variant {
+                                original,
+                                spec,
+                                profiles: Vec::new(),
+                            })
+                            .profiles
+                            .extend(groups);
+                    }
+                    Err(detail) => {
+                        result.metadata.counts.rejected_input_signatures += 1;
+                        rejections.entry(detail).or_default().extend(groups);
+                    }
+                }
+            }
+            for (detail, groups) in rejections {
+                result
+                    .metadata
+                    .skip(Some(original), &groups, "input-analysis", &detail);
+            }
+            for (identity, variant) in variants {
+                jobs.entry(identity)
+                    .or_insert_with(|| Job {
+                        identity,
+                        variants: Vec::new(),
+                    })
+                    .variants
+                    .push(variant);
+            }
+        }
+        result.jobs = jobs.into_values().collect();
+        result.metadata.counts.canonical_candidates = result.jobs.len();
+        eprintln!(
+            "nvn: asset vertex inventory profiles={} input_groups={} source_group_pairs={} source_analyses={} input_analyses={} canonical_candidates={} shared_rejections={}; declared candidates, not selected draws",
+            inventory.profiles.len(),
+            input_groups.len(),
+            result.metadata.counts.source_group_pairs,
+            result.metadata.counts.source_analyses,
+            result.metadata.counts.input_analyses,
+            result.jobs.len(),
+            result.metadata.rejections.len()
+        );
+        Ok(result)
+    }
+}
