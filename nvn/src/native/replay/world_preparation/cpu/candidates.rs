@@ -27,6 +27,7 @@ pub(super) struct Candidates {
     jobs: Vec<Job>,
     pub identity: Option<[u8; 32]>,
     pub profiles: Vec<String>,
+    declarations: Vec<String>,
     pub issues: Vec<String>,
     pub skipped: Vec<String>,
 }
@@ -70,6 +71,12 @@ impl Candidates {
             identity: Some(inventory.identity),
             issues: inventory.issues,
             profiles: inventory.profiles.iter().map(profile_json).collect(),
+            declarations: inventory.declarations.iter().map(|d| format!(
+                "{{\"providers\":[{}],\"shader_archive\":{},\"shader_model\":{},\"sha256\":{},\"sources\":[{}]}}",
+                d.providers.iter().map(|p| string(p)).collect::<Vec<_>>().join(","),
+                string(&d.shader_archive), string(&d.shader_model), string(&hex(&d.digest)),
+                d.sources.iter().map(|s| string(&hex(s))).collect::<Vec<_>>().join(",")
+            )).collect(),
             ..Self::default()
         };
         let mut sources: BTreeMap<[u8; 32], Vec<usize>> = BTreeMap::new();
@@ -82,7 +89,7 @@ impl Candidates {
                 );
                 continue;
             }
-            for original in &profile.sources {
+            for original in profile.sources.iter() {
                 sources.entry(*original).or_default().push(index);
             }
         }
@@ -200,10 +207,11 @@ impl Candidates {
                 .join(",")
         };
         format!(
-            "{{\"inventory_sha256\":{},\"selection\":\"declared-candidates-not-selected\",\"profiles\":[{}],\"issues\":[{}],\"skipped\":[{}]}}",
+            "{{\"inventory_sha256\":{},\"selection\":\"declared-candidates-not-selected\",\"declarations\":[{}],\"profiles\":[{}],\"issues\":[{}],\"skipped\":[{}]}}",
             self.identity
                 .as_ref()
                 .map_or_else(|| "null".into(), |s| string(&hex(s))),
+            self.declarations.join(","),
             self.profiles.join(","),
             strings(&self.issues),
             self.skipped.join(",")
@@ -431,16 +439,13 @@ fn profile_json(profile: &VertexProfile) -> String {
             .join(",")
     };
     format!(
-        "{{\"asset\":{},\"shader_archive\":{},\"shader_model\":{},\"selection\":\"declared-candidates-not-selected\",\"sources\":[{}],\"inputs\":[{}],\"issues\":[{}],\"slot_issues\":[{}]}}",
+        "{{\"asset\":{},\"shader_archive\":{},\"shader_model\":{},\"selection\":\"declared-candidates-not-selected\",\"declaration\":{},\"inputs\":[{}],\"issues\":[{}],\"slot_issues\":[{}]}}",
         string(&profile.asset),
         string(&profile.shader_archive),
         string(&profile.shader_model),
         profile
-            .sources
-            .iter()
-            .map(|s| string(&hex(s)))
-            .collect::<Vec<_>>()
-            .join(","),
+            .declaration
+            .map_or_else(|| "null".into(), |i| i.to_string()),
         profile
             .inputs
             .iter()
