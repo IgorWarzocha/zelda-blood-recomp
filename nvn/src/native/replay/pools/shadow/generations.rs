@@ -241,7 +241,8 @@ impl Shadow {
             // Completed envelopes are newest first and may overlap. Keep
             // their exact retained versions without duplicating map entries.
             let range = part.output.start as usize..part.output.end as usize;
-            for piece in super::publication::uncovered(range.clone(), &covered) {
+            let pieces: Vec<_> = super::publication::uncovered(range.clone(), &covered).collect();
+            for piece in pieces {
                 parts.push(Part {
                     offset: part.offset + piece.start - range.start,
                     range: piece.clone(),
