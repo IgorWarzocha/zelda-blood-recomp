@@ -28,7 +28,7 @@ pub(super) struct Coverage {
     producer_revision: Option<String>,
     fault: Option<[u8; 32]>,
     work: String,
-    path: PathBuf,
+    directory: PathBuf,
 }
 
 impl Coverage {
@@ -69,9 +69,9 @@ impl Coverage {
             .flat_map(|p| &p.stages)
             .map(|s| (s.source, SourceState::default()))
             .collect();
-        let path = PathBuf::from("native-offline-coverage")
+        let directory = PathBuf::from("native-offline-coverage")
             .join(n::compiler_identity())
-            .join(format!("{work}.json"));
+            .join(work);
         Ok(Self {
             inventory,
             sources,
@@ -85,7 +85,7 @@ impl Coverage {
             producer_revision,
             fault,
             work: work.into(),
-            path,
+            directory,
         })
     }
 
@@ -258,8 +258,12 @@ impl Coverage {
             self.asset_metadata,
             self.asset_products.join(",")
         );
-        n::publish_preparation_record(&root.join(&self.path), text.as_bytes()).map_err(fail)?;
-        Ok((self.path.clone(), n::preparation_digest(text.as_bytes())))
+        let digest = n::preparation_digest(text.as_bytes());
+        // Published events may be fetched after a later coverage update. Each
+        // event owns immutable bytes, not a mutable per-work latest filename.
+        let path = self.directory.join(format!("{}.json", hex(&digest)));
+        n::publish_preparation_record(&root.join(&path), text.as_bytes()).map_err(fail)?;
+        Ok((path, digest))
     }
 }
 
