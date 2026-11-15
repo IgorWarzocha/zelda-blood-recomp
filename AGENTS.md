@@ -46,10 +46,11 @@ correctness and benchmark wins are not game acceptance.
 - Benchmark to decide, not exhaustively characterise. Default to one before/after
   comparison within 60 seconds total. Stop once decisive; ask before extending the
   budget. No automatic repeat matrices or rerun loops.
-- Whole-game acceptance belongs to the integrating agent. Use one combined
-  movie/menu/forest-load run, not routine paired benchmarks. At 60 seconds inspect
-  progress, crashes and responsiveness, then decide whether to continue or stop.
-  Attempt actual forest gameplay; loading or a black screen never proves playable FPS.
+- Whole-game acceptance belongs to the integrating agent. While movie throughput
+  remains below target, use short movie runs; do not routinely load the forest.
+  Run forest gameplay when the change specifically needs it or for whole-game
+  acceptance. At 60 seconds inspect progress, crashes and responsiveness before
+  continuing. Loading or a black screen never proves playable FPS.
 - Own compiler sources and build recipes here. Never use the C checkout as an include
   path or borrow its runtime tools. Keep private generated game inputs separate.
   C reference sources are read-only at `/home/igorw/Work/zelda-pc`, the desktop SSHFS
