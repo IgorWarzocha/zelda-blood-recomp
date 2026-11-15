@@ -37,9 +37,34 @@ int cg_overridden(uint64_t pc) {
     return found;
 }
 
+// The caller's private Cpu registers need not be published yet. This probe
+// cannot call the host, fault, unwind or switch fibers. False requires the
+// ordinary fully published dispatch before any guest target executes.
+int cg_native_leaf_admit(uint64_t pc) {
+    CgFrame *frame = cg_frame;
+    if (atomic_load_explicit(frame->call->stop, memory_order_relaxed) ||
+        !frame->checkpoint_after_ns || frame->native_leaf_clock_failed)
+        return 0;
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) {
+        // Preserve this failure for the ordinary boundary after publication.
+        frame->native_leaf_clock_failed = 1;
+        return 0;
+    }
+    uint64_t at = (uint64_t)now.tv_sec * UINT64_C(1000000000) + now.tv_nsec;
+    if (at >= frame->checkpoint_after_ns || pc == CG_RET_HOST ||
+        (pc >= UINT64_C(0x7020000000) && pc < UINT64_C(0x7020100000)) ||
+        cg_overridden(pc))
+        return 0;
+    ++frame->counters.requested;
+    return 1;
+}
+
 static int checkpoint_due(Cpu *cpu, uint64_t *start) {
     cg_stop_check(cpu);
     ++cg_frame->counters.requested;
+    if (cg_frame->native_leaf_clock_failed)
+        cg_fault(cpu, "cooperative checkpoint clock failed");
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now))
         cg_fault(cpu, "cooperative checkpoint clock failed");
