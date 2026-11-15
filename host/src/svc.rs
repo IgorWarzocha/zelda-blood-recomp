@@ -29,19 +29,19 @@ pub(crate) fn execute(cpu: *mut cpu::Cpu, pc: u64, imm: u32) -> Result<(), BootF
     crate::quiet_yield::disarm();
     let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3]];
     let lr = regs.x[30];
-    let step = workers.call_svc(cpu, imm, &mut regs)?;
-    let handled = match step {
-        SvcStep::Returned(handled) => handled,
-        SvcStep::Parked => workers.wait_gate(cpu, &mut regs)?,
+    let (step, retained) = workers.call_svc(cpu, imm, &mut regs)?;
+    let (handled, retained) = match step {
+        SvcStep::Returned(handled) => (handled, retained),
+        SvcStep::Parked => workers.wait_gate(cpu, &mut regs, imm)?,
         SvcStep::Stopped(stop) => return Err(BootFault::Stopped { pc, stop }),
     };
-    // `call_svc` drives time before the body. Memory and IPC then run the
-    // service, and IPC holds the kernel across it, so deadlines that expire
-    // during that work are not visible yet. Other returns only need the
-    // preemption bit the body raised.
+    // The ordinary return checkpoint shares its call/poll guard. Memory and
+    // IPC still drive after their service, and lifecycle/debug work cannot
+    // carry a retained-core observation across that host work.
     let routed = matches!(handled, SvcHandled::Routed(_));
     route(handled, imm, &mut regs, cpu.tpidrro, pc)?;
-    if regs.x[0] == u64::from(kernel::KernelResult::BadHandle.code()) {
+    let bad_handle = regs.x[0] == u64::from(kernel::KernelResult::BadHandle.code());
+    if bad_handle {
         eprintln!("host: SVC {imm:#x} at {pc:#x}, lr={lr:#x}, args={args:#x?}: BadHandle");
     }
     cpu.x[..31].copy_from_slice(&regs.x);
@@ -52,8 +52,13 @@ pub(crate) fn execute(cpu: *mut cpu::Cpu, pc: u64, imm: u32) -> Result<(), BootF
     }
     if routed {
         workers.checkpoint(cpu)?;
-    } else {
+    } else if !retained || bad_handle {
+        // Diagnostic output can block, just like explicit host routing.
         workers.retain_core(cpu)?;
+    } else {
+        // Preserve stop/failure observation after the body without repeating
+        // the scheduler and event-drain transaction just completed above.
+        workers.check_stop(cpu.pc)?;
     }
     crate::quiet_yield::commit(thread);
     if platform::frame_trace::active()
