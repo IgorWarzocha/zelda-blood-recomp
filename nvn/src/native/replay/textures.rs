@@ -31,7 +31,7 @@ pub(super) struct Texture {
     shadow: std::sync::Arc<std::sync::Mutex<readback::Canonical>>,
     progress: std::sync::Arc<readback::CanonicalProgress>,
     coverage: HashMap<(u32, u32, u32, u32), std::sync::Arc<[std::ops::Range<usize>]>>,
-    pub(super) views: HashMap<Vec<u8>, view::View>,
+    pub(super) views: HashMap<view::Key, view::View>,
     resident: Option<resident::Resident>,
     source: Option<source::Proof>,
     gpu_source: Option<source::gpu::Proof>,
@@ -110,10 +110,13 @@ impl Executor {
         write: bool,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
         let guest_serial = attached.serial.value();
+        let mut source_reusable = false;
         if !overwrite
             && (!attachment || self.operation_textures.owner(guest_serial) != guest_serial)
         {
-            if let Some(owner) = self.shared_texture_owner(runtime, guest_serial)? {
+            let (owner, reusable) = self.texture_owner_admission(runtime, guest_serial)?;
+            source_reusable = reusable;
+            if let Some(owner) = owner {
                 self.activate_shared_texture_owner(runtime, guest_serial, owner)?;
                 self.protect_texture_view(guest_serial);
                 attached.serial = crate::record::TextureSerial::new(owner);
@@ -124,7 +127,13 @@ impl Executor {
         // the draw/copy/clear itself or its post-operation writeback hooks.
         let previous = std::mem::replace(&mut self.preparing_image_consumer, true);
         let result = self.resolve_texture_view_prepared(
-            runtime, attached, storage, attachment, overwrite, write,
+            runtime,
+            attached,
+            storage,
+            attachment,
+            overwrite,
+            write,
+            source_reusable,
         );
         self.preparing_image_consumer = previous;
         result
@@ -138,6 +147,7 @@ impl Executor {
         attachment: bool,
         overwrite: bool,
         write: bool,
+        source_reusable: bool,
     ) -> Result<(u64, v::Format, v::Extent3D), Error> {
         let mut timing = super::phase_profile::Span::begin("texture-view", "description");
         let serial = attached.serial.value();
@@ -222,8 +232,9 @@ impl Executor {
             usage |= v::ImageUsageFlags::COLOR_ATTACHMENT;
         }
         timing.advance("source-reuse-validation");
-        let reuse =
-            !write && !overwrite && self.reuse_sampled_source(runtime, serial, geometry.size)?;
+        let reuse = !write
+            && !overwrite
+            && (source_reusable || self.reuse_sampled_source(runtime, serial, geometry.size)?);
         if !reuse {
             let baseline_needed = !overwrite
                 && write
@@ -442,12 +453,8 @@ impl Executor {
         if storage && (compressed || info.depth || info.stencil) {
             return Err(Error::Unsupported("storage view format".into()));
         }
-        let mut key = format!("{format:?}/{view_kind:?}/{base_level}/{levels}/{base_layer}/{layers}/{swizzle:?}/{storage}").into_bytes();
-        key.extend_from_slice(&aspect.as_raw().to_le_bytes());
-        key.extend_from_slice(&usage.as_raw().to_le_bytes());
         let view_id = self.cached_texture_view(
             serial,
-            key,
             g::TextureView {
                 format,
                 kind: view_kind,

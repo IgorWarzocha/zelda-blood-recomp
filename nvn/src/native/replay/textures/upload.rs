@@ -204,10 +204,8 @@ impl Executor {
         } else {
             v::ImageAspectFlags::COLOR
         };
-        let key = b"\0whole-storage-zero-clear".to_vec();
         let view = self.cached_texture_view(
             serial,
-            key,
             g::TextureView {
                 format: info.format,
                 kind: shape(desc.target)?.1,

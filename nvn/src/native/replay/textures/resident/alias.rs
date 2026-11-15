@@ -62,12 +62,23 @@ impl Executor {
         runtime: &Runtime,
         serial: u64,
     ) -> Result<Option<u64>, Error> {
+        self.texture_owner_admission(runtime, serial)
+            .map(|(owner, _)| owner)
+    }
+
+    /// The source verdict belongs only to this uninterrupted view admission.
+    /// Never retain it over allocation, a renderer loan or a guest operation.
+    pub(in crate::native::replay::textures) fn texture_owner_admission(
+        &mut self,
+        runtime: &Runtime,
+        serial: u64,
+    ) -> Result<(Option<u64>, bool), Error> {
         let existing = self.operation_textures.owner(serial);
         if existing != serial {
-            return Ok(Some(existing));
+            return Ok((Some(existing), false));
         }
         if self.texture_alias_blocked(runtime, serial) {
-            return Ok(None);
+            return Ok((None, false));
         }
         let target = runtime.textures.get(&serial).ok_or(Error::Object(serial))?;
         let size = layout::layout(&target.desc).map_err(texture_error)?.size;
@@ -76,9 +87,10 @@ impl Executor {
         self.pools.ensure_healthy(runtime)?;
         let mut search = super::super::source::AliasSource::new(&spans);
         if self.reuse_sampled_source_spans(runtime, serial, &mut search)? {
-            return Ok(None);
+            return Ok((None, true));
         }
         self.shared_texture_owner_after_source(runtime, serial, &mut search)
+            .map(|owner| (owner, false))
     }
 
     /// The target was just rejected in this same source search; inspect alias

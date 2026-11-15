@@ -1,6 +1,40 @@
 //! Cache the exact view specification passed to Vulkan with its native identity.
 use super::*;
 
+#[derive(Eq, PartialEq, Hash)]
+pub(super) struct Key {
+    format: i32,
+    kind: i32,
+    aspect: u32,
+    base_level: u32,
+    levels: u32,
+    base_layer: u32,
+    layers: u32,
+    components: [i32; 4],
+    usage: u32,
+}
+
+impl From<&g::TextureView> for Key {
+    fn from(view: &g::TextureView) -> Self {
+        Self {
+            format: view.format.as_raw(),
+            kind: view.kind.as_raw(),
+            aspect: view.aspect.as_raw(),
+            base_level: view.base_level,
+            levels: view.levels,
+            base_layer: view.base_layer,
+            layers: view.layers,
+            components: [
+                view.components.r.as_raw(),
+                view.components.g.as_raw(),
+                view.components.b.as_raw(),
+                view.components.a.as_raw(),
+            ],
+            usage: view.usage.as_raw(),
+        }
+    }
+}
+
 pub(super) struct Subresources {
     pub base_level: u32,
     pub levels: u32,
@@ -67,9 +101,9 @@ impl Executor {
     pub(in crate::native::replay::textures) fn cached_texture_view(
         &mut self,
         serial: u64,
-        key: Vec<u8>,
         specification: g::TextureView,
     ) -> Result<u64, Error> {
+        let key = Key::from(&specification);
         if let Some(view) = self.textures[&serial].views.get(&key) {
             return Ok(view.id);
         }

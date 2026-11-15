@@ -48,9 +48,9 @@ impl Executor {
             let size = layout::layout(&texture.desc).map_err(texture_error)?.size;
             let spans = runtime.gpu_spans(texture.storage, size)?;
             runtime.counter_span_dependency(&spans)?;
-            let shared = self.shared_texture_owner(runtime, serial)?;
+            let mut shared = None;
             for owner in self.texture_residents.overlapping(&spans) {
-                if owner == serial || shared == Some(owner) || seen_owners.contains(&owner) {
+                if owner == serial || seen_owners.contains(&owner) {
                     continue;
                 }
                 let native = &self.textures[&owner];
@@ -68,7 +68,16 @@ impl Executor {
                     continue;
                 }
                 let bytes = resident.backing.size.saturating_mul(2);
-                if bytes > MAX_ESTIMATED_RETAINED_BYTES
+                if bytes > MAX_ESTIMATED_RETAINED_BYTES {
+                    continue;
+                }
+                // Most catalogue candidates have no snapshot-eligible alias.
+                // Their ordinary view admission still owns the source proof;
+                // do not repeat it merely to discover there is no batch work.
+                if shared.is_none() {
+                    shared = Some(self.shared_texture_owner(runtime, serial)?);
+                }
+                if shared == Some(Some(owner))
                     || !self.cut_owner_needed(runtime, owner, serial, &spans)?
                 {
                     continue;
