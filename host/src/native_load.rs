@@ -1,5 +1,7 @@
 //! Refuse compiled tables from a different module layout or ExeFS.
 
+mod verified;
+
 use std::path::Path;
 
 use compiled_guest::NativeGuest;
@@ -11,6 +13,7 @@ pub(crate) fn open(
     path: &Path,
     exefs: &Path,
     layout: &[LayoutEntry],
+    profile: &Path,
 ) -> Result<NativeGuest, Error> {
     // SAFETY: this CLI input is trusted native code built by the compiled-guest
     // builder, not a sandboxed plugin. ABI validation follows dlopen.
@@ -39,6 +42,7 @@ pub(crate) fn open(
             return Err(fault(format!("missing or duplicated {required} hash")));
         }
     }
+    let mut verification = verified::Verification::open(profile);
     for hash in hashes {
         if !["main", "subsdk0", "sdk", "rtld", "main.npdm"].contains(&hash.name.as_str())
             || hash.sha256.len() != 64
@@ -46,15 +50,19 @@ pub(crate) fn open(
         {
             return Err(fault("invalid compiled ExeFS hash metadata"));
         }
-        let actual = fs::hash_file(&exefs.join(&hash.name))
+        let matches = verification
+            .verify(exefs, &hash.name, &hash.sha256)
             .map_err(|error| fault(format!("cannot verify {}: {error}", hash.name)))?;
-        if actual != hash.sha256 {
+        if !matches {
             return Err(fault(format!(
                 "compiled ExeFS hash mismatch: {}",
                 hash.name
             )));
         }
     }
+    verification
+        .finish(exefs)
+        .map_err(|error| fault(error.to_string()))?;
     eprintln!(
         "host: compiled guest verified ({} functions)",
         guest
