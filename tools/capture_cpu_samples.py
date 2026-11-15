@@ -75,7 +75,7 @@ def main():
                 continue
         try:
             checkpoints = (run / "checkpoints.jsonl").read_text().splitlines()
-            ready = any(json.loads(line).get("stage") == "nonblank-video-source-delivered"
+            ready = any(json.loads(line).get("stage") == "video-nonblank-observed"
                         for line in checkpoints if line.strip())
             manifest = json.loads((run / "run.json").read_text())
         except (FileNotFoundError, json.JSONDecodeError):
@@ -91,7 +91,7 @@ def main():
                    "--call-graph", "dwarf,4096", "-p", str(pid), "-o", str(out / "perf.data"),
                    "--", "sleep", str(args.seconds)]
         (out / "command.json").write_text(json.dumps({"command": command, "pid": pid,
-                "capture": "nonblank guest video source; running-user CPU samples, diagnostic only"}, indent=2) + "\n")
+                "capture": "nonblank movie window; running-user CPU samples, diagnostic only"}, indent=2) + "\n")
         with (out / "perf-record.log").open("x") as log:
             result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
         data = out / "perf.data"
