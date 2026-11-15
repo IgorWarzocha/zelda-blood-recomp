@@ -1,0 +1,27 @@
+nvn / exit: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T214215.046147Z-performance
+Revision: 6d9a0edb789feddd2a045ad61f58ad32e6896668
+Run: ended
+Stage: {"stage": "shader-preparation-started", "elapsed": 1.2408412399963709, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+Stage: {"stage": "shader-preparation-complete", "elapsed": 4.484881292002683, "source": "game.err", "marker": "pipeline preparation finished"}
+Stage: {"stage": "first-guest-present", "elapsed": 15.900201798001945, "source": "game.err", "marker": "first guest image successfully presented"}
+Stage: {"stage": "video-delivery-started", "elapsed": 21.374440291998326, "source": "game.err", "marker": "guest-delivered movie progress"}
+Stage: {"stage": "video-nonblank-observed", "elapsed": 22.204848353998386, "image": "window-22.png", "meaning": "pixel content only; scene correctness unverified"}
+Stage: {"stage": "nonblank-video-source-delivered", "elapsed": 25.081284770996717, "source": "game.err", "marker": "video: nonblank picture delivered"}
+Latest capture: window-48.json, elapsed=48.1s
+No gameplay/visual acceptance inferred from counters or process exit.
+Sampled RSS peak=4.84GiB; latest process={'VmRSS': '5076644 kB', 'VmHWM': '5077416 kB', 'VmSwap': '0 kB', 'Threads': '134'}
+DRM 0000:2d:00.0:	417: resident VRAM=12 KiB; GTT=2 MiB (allocation, not utilisation)
+game.err:9357: source=16a38f14f2655555a9c072841c3f50562f2c76b2cddd54acf7a54d52f4ee3750 compiler_unresolved=0x1 candidates=25 checked=0 covered=0 missing_inputs=0 pointer_changed=0 unbounded_offset=0 outside_allocation=0; sampled operation/candidates, not executed stores
+game.err:9358: source=e0e1527db2049b3a8db7e44fb05191d905d168f8bc9e6fdbda1d82ab3230db61 compiler_unresolved=0x1 candidates=16 checked=0 covered=0 missing_inputs=0 pointer_changed=0 unbounded_offset=0 outside_allocation=0; sampled operation/candidates, not executed stores
+game.err:9359: source=1624d9ddbacf9e0e8b53ca13336b2806d2712ff0b47576e60f5cbc04fe5ea28e compiler_unresolved=0x0 candidates=0 checked=0 covered=0 missing_inputs=0 pointer_changed=0 unbounded_offset=0 outside_allocation=0; sampled operation/candidates, not executed stores
+game.err:9365: source=9a6f3753f6ad7d51383b831ffb583305d0eab441aa8e4033e63972db75adeaf6 global_access=0x3 unresolved_access=0x3 bound_ranges=4 bound_bytes=33182240 written_ranges=4 written_bytes=33182240; declared binding sums may overlap, not bytes transferred
+game.err:9366: source=e54d3ae4c4a2d68de65b280f3306150f27e303fc6aab3176c59da2aae33e7ebe global_access=0x3 unresolved_access=0x3 bound_ranges=4 bound_bytes=33182240 written_ranges=4 written_bytes=33182240; declared binding sums may overlap, not bytes transferred
+game.err:9367: source=fa25b6dae3c93070c0c383dffcdde8b0a61f1b1826b0c3da94b781e2672ccf19 global_access=0x3 unresolved_access=0x3 bound_ranges=4 bound_bytes=24887360 written_ranges=4 written_bytes=24887360; declared binding sums may overlap, not bytes transferred
+game.err:9865: completion-prefix windows=6 interval_ms=3..29999 calls=19179 wall_s=12.149 phases=hardware-proof:11.903s,counter-events:0.165s,presentation:0.038s; nested/concurrent/wait-inclusive, not additive CPU busy time
+game.err:9882: replay-job windows=6 interval_ms=3..29992 calls=16676 wall_s=6.285 phases=resume-submission:6.287s; nested/concurrent/wait-inclusive, not additive CPU busy time
+game.err:9899: native-stage windows=6 interval_ms=18..29992 calls=21877 wall_s=2.060 phases=global-span-admission:1.518s,constant-banks:0.214s,image-resources:0.207s; nested/concurrent/wait-inclusive, not additive CPU busy time
+game.err:9890: cpu-input-capture windows=6 interval_ms=5..29984 calls=10359 wall_s=1.222 phases=source-validation-and-delta:0.641s,fresh-canonical-source:0.458s,source-proof:0.117s; nested/concurrent/wait-inclusive, not additive CPU busy time
+game.err:9881: nvn.replay_progress sample=7 elapsed_ms=30001 wall_ns=1794778981172251104 active_queue=0x13d695020 submit=8773 next_cursor=0 commands=4 next_op=Some("BIND_STATE") pending=[queue,submit,cursor,commands,blocked_epoch,wait]:[] pending_omitted=0 recorded=None submitted=Some(Submitted { owner: 1, value: 3008 }) observed_physical_complete=12292 observed_canonical=[completed_epoch,active_epoch,faulted]:Some((19259, Some(ReplayEpoch(19260)), false)) last_wait=[(queue,submit,cursor),wait,current,ready,elapsed_ms]:Some((Some((5325365280, 8771, 2)), WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1252 }, 1252, true, 29985)) last_released_signal=[signal,canonical_epoch,source_ticket,elap
+game.err:4957: nvn: native texture residency budget adjusted previous=15910506496 current=15778779136 logical_bytes=68943872 physical_bytes=108265472; actual device heap headroom, CPU shadow budget independent
+game.err:5780: nvn: native texture residency budget adjusted previous=15739006976 current=15671406592 logical_bytes=94568448 physical_bytes=133890048; actual device heap headroom, CPU shadow budget independent
+Full evidence: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T214215.046147Z-performance (report is selective, not a complete diagnosis)

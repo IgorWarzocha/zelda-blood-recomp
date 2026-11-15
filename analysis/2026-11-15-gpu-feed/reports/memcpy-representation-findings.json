@@ -1,0 +1,59 @@
+{
+  "run": "20261115T214215.046147Z-performance",
+  "host_sha256": "74187718974aec16486131e7ab5f3358cdbaafdea8c9d1d48ab726bbb6675174",
+  "host_build_id": "354a7f2a35c319d6df2e284c4c088c526601f30d",
+  "libc_build_id": "d320029ad1a23be2f4bce117fd321cbd23a2014b",
+  "recorded_user_cpu_samples": 1052,
+  "sampled_forward_copy_loop_samples": 159,
+  "sampled_loop_elf_bounds_inclusive": [
+    "0x176520",
+    "0x176551"
+  ],
+  "entire_libc_memcpy_instruction_count": 400,
+  "entire_libc_memcpy_stack_adjust_or_call_instruction_count": 0,
+  "validated_stack_location": "First eight bytes at recorded RSP. No scan. Registers IP and every perf record length asserted. Only return code addresses exported.",
+  "frontend_result_move_samples": 62,
+  "frontend_result_move_samples_by_tid": {
+    "3146330": 28,
+    "3146832": 8,
+    "3146830": 7,
+    "3146834": 5,
+    "3146831": 5,
+    "3146833": 6,
+    "3146544": 3
+  },
+  "dwarf_sizes_bytes": {
+    "nvn::native::Runtime": 57568,
+    "nvn::native::replay::Executor": 55840,
+    "nvn::native::asynchronous::visibility::VisibilityWork": 57936,
+    "nvn::native::asynchronous::visibility::VisibilityCompletion": 57968,
+    "nvn::native::asynchronous::work::ReplayWork": 57600,
+    "nvn::native::asynchronous::work::ReplayCompletion": 57632,
+    "nvn::native::asynchronous::completion::CompletionWork": 58400,
+    "nvn::native::Outcome": 56
+  },
+  "replay_forward_loop_partition": {
+    "total": 68,
+    "runtime_and_work_by_value": 16,
+    "queue_state_hash_table_moves": 3,
+    "gpu_baseline_seed_contents": 12,
+    "overlay_frame_contents": 10,
+    "buffer_upload_contents": 8,
+    "retained_chunk_witness_contents": 5,
+    "other_recording_state_moves": 2,
+    "present_overlay_frame_handoff_contents": 12
+  },
+  "main_forward_loop_partition": {
+    "total": 30,
+    "frontend_admission_visibility_result_moves": 28,
+    "recording_inline_body_copy": 1,
+    "native_root_inputs_clone": 1
+  },
+  "limits": "Sample counts are user CPU observations, not measured copy wall time or byte volume. The loop selection is a precise forward copy region, not all memcpy implementations. All12 generic Vec clone samples resolve to PresentOverlay cloning using a second exact caller return slot at RSP+48 proved by the full Vec clone disassembly. libc0xa80c1 remains unresolved local allocator code despite nearest-symbol output. Boxing or shared-overlay speedup requires a normal run.",
+  "present_overlay_copy_length_bytes": 7826688,
+  "present_overlay_copy_length_samples": 12,
+  "present_overlay_extent": [
+    1896,
+    1032
+  ]
+}

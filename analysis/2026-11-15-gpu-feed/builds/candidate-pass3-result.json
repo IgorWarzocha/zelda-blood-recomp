@@ -1,0 +1,40 @@
+{
+  "label": "candidate-pass3",
+  "base": "ce72097cb57df304ec33f81f6ff6df4fe1b1e39a",
+  "command": [
+    "cargo",
+    "build",
+    "--release",
+    "--locked",
+    "--offline",
+    "-p",
+    "host",
+    "--bin",
+    "host",
+    "--bin",
+    "prepare-shaders",
+    "--jobs",
+    "4"
+  ],
+  "scope": [
+    "systemd-run",
+    "--user",
+    "--scope",
+    "--quiet",
+    "--slice=zelda_cpu.slice",
+    "-p",
+    "CPUQuota=400%",
+    "-p",
+    "MemoryHigh=6G",
+    "-p",
+    "MemoryMax=8G",
+    "-p",
+    "MemorySwapMax=0",
+    "--"
+  ],
+  "exit_code": 0,
+  "seconds": 58.6,
+  "warnings": [],
+  "compiler_id": "2c9a9562e2e8f5ec505cbf5e321ae1881130e0e99a86d73dd405487d246b274c",
+  "host_sha256": "2720f97da17539ccc34880c8c6e751183f0f2865518be12554784aca07e0079a"
+}

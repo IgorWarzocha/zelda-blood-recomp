@@ -1,0 +1,4066 @@
+{
+  "copies": [
+    {
+      "tid": 3146330,
+      "time_ns": 40922399983227,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40922475256306,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40922475128474,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=74986 kind=replay_job queue=5168640032 ticket=7745 epoch=14746",
+          "end_ns": 40922476455650,
+          "duration_ns": 1327176
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40922496215699,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146544,
+      "time_ns": 40922536648596,
+      "comm": ":3146544",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40922586393217,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40922586009462,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=75466 kind=replay_job queue=5168640032 ticket=7793 epoch=14839",
+          "end_ns": 40922587493930,
+          "duration_ns": 1484468
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40922608239700,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40922607456161,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=75557 kind=replay_job queue=5168640032 ticket=7801 epoch=14855",
+          "end_ns": 40922608791877,
+          "duration_ns": 1335716
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40922720895870,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776537",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776537",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40922720726328,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=76030 kind=replay_job queue=5168640032 ticket=7849 epoch=14944",
+          "end_ns": 40922721949922,
+          "duration_ns": 1223594
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40922781971517,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146831,
+      "time_ns": 40922815030316,
+      "comm": ":3146831",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40922870934070,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40922870274132,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=76626 kind=replay_job queue=5168640032 ticket=7912 epoch=15057",
+          "end_ns": 40922871118462,
+          "duration_ns": 844330
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40922892673963,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40922889787898,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=76720 kind=replay_job queue=5168640032 ticket=7920 epoch=15076",
+          "end_ns": 40922892787884,
+          "duration_ns": 2999986
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40922909507836,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40922908429543,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=76798 kind=replay_job queue=5168640032 ticket=7928 epoch=15091",
+          "end_ns": 40922911413989,
+          "duration_ns": 2984446
+        }
+      ]
+    },
+    {
+      "tid": 3146832,
+      "time_ns": 40922938613847,
+      "comm": ":3146832",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146830,
+      "time_ns": 40923093340684,
+      "comm": ":3146830",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923163831655,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146390,
+      "time_ns": 40923187624712,
+      "comm": "host-presentati",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146830,
+      "time_ns": 40923245751823,
+      "comm": ":3146830",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40923281186401,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923285731966,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40923285232520,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=78399 kind=replay_job queue=5168640032 ticket=8088 epoch=15394",
+          "end_ns": 40923288206875,
+          "duration_ns": 2974355
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923302436327,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40923302432087,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=78468 kind=replay_job queue=5168640032 ticket=8096 epoch=15405",
+          "end_ns": 40923302550479,
+          "duration_ns": 118392
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923317308197,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40923316680129,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=78502 kind=replay_job queue=5168640032 ticket=8097 epoch=15412",
+          "end_ns": 40923317866273,
+          "duration_ns": 1186144
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923336879913,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40923336646470,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=78605 kind=replay_job queue=5168640032 ticket=8105 epoch=15433",
+          "end_ns": 40923337997276,
+          "duration_ns": 1350806
+        }
+      ]
+    },
+    {
+      "tid": 3146544,
+      "time_ns": 40923358108009,
+      "comm": ":3146544",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        },
+        {
+          "ip": "7f48556a80c0",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        },
+        {
+          "ip": "7f48556a91cc",
+          "symbol": "realloc",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40923356890924,
+          "tid": 3146544,
+          "kind": "packet_capture",
+          "detail": "id=78699 kind=packet_capture preparation=6091 queue=5168640032",
+          "end_ns": 40923358810977,
+          "duration_ns": 1920053
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923379292194,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40923379036111,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=78797 kind=replay_job queue=5168640032 ticket=8128 epoch=15469",
+          "end_ns": 40923381315339,
+          "duration_ns": 2279228
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923448301447,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146832,
+      "time_ns": 40923464207459,
+      "comm": ":3146832",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923467990185,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923509574407,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577653b",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577653b",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40923506908695,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=79350 kind=replay_job queue=5168640032 ticket=8184 epoch=15573",
+          "end_ns": 40923509666168,
+          "duration_ns": 2757473
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923529341545,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40923526239398,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=79435 kind=replay_job queue=5168640032 ticket=8192 epoch=15589",
+          "end_ns": 40923529370625,
+          "duration_ns": 3131227
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40923561642015,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923641752592,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40923641389677,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=79900 kind=replay_job queue=5168640032 ticket=8240 epoch=15677",
+          "end_ns": 40923643785656,
+          "duration_ns": 2395979
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923688510236,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40923699912264,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f485577653b",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577653b",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146832,
+      "time_ns": 40923701168929,
+      "comm": ":3146832",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40923909208289,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923944489835,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40923943954078,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=81123 kind=replay_job queue=5168640032 ticket=8361 epoch=15909",
+          "end_ns": 40923945295554,
+          "duration_ns": 1341476
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40923964986022,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146537,
+      "time_ns": 40923989957823,
+      "comm": ":3146537",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146834,
+      "time_ns": 40924001158269,
+      "comm": ":3146834",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146544,
+      "time_ns": 40924006017437,
+      "comm": ":3146544",
+      "leaf": {
+        "ip": "7f485577653b",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577653b",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        },
+        {
+          "ip": "7f48556a80c0",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        },
+        {
+          "ip": "7f48556a91cc",
+          "symbol": "realloc",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40924005905286,
+          "tid": 3146544,
+          "kind": "packet_capture",
+          "detail": "id=81402 kind=packet_capture preparation=6295 queue=5168640032",
+          "end_ns": 40924007983431,
+          "duration_ns": 2078145
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924039594702,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577653b",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577653b",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40924039055736,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=81518 kind=replay_job queue=5168640032 ticket=8401 epoch=15983",
+          "end_ns": 40924040306231,
+          "duration_ns": 1250495
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40924078914737,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40924151714355,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924155979217,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924188226846,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40924188199686,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=82153 kind=replay_job queue=5168640032 ticket=8465 epoch=16103",
+          "end_ns": 40924189379760,
+          "duration_ns": 1180074
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924204795636,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40924204134688,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=82233 kind=replay_job queue=5168640032 ticket=8473 epoch=16117",
+          "end_ns": 40924205364693,
+          "duration_ns": 1230005
+        }
+      ]
+    },
+    {
+      "tid": 3146390,
+      "time_ns": 40924205051359,
+      "comm": "host-presentati",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924233283219,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40924233205539,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=82379 kind=replay_job queue=5168640032 ticket=8489 epoch=16147",
+          "end_ns": 40924233306070,
+          "duration_ns": 100531
+        }
+      ]
+    },
+    {
+      "tid": 3146833,
+      "time_ns": 40924245682889,
+      "comm": ":3146833",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146834,
+      "time_ns": 40924281189107,
+      "comm": ":3146834",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146830,
+      "time_ns": 40924302078120,
+      "comm": ":3146830",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40924358859955,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146833,
+      "time_ns": 40924414508476,
+      "comm": ":3146833",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924421848705,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924436331170,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40924434945013,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=83104 kind=replay_job queue=5168640032 ticket=8560 epoch=16284",
+          "end_ns": 40924437713316,
+          "duration_ns": 2768303
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924455513341,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40924454736692,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=83199 kind=replay_job queue=5168640032 ticket=8568 epoch=16303",
+          "end_ns": 40924458734340,
+          "duration_ns": 3997648
+        }
+      ]
+    },
+    {
+      "tid": 3146390,
+      "time_ns": 40924471447593,
+      "comm": "host-presentati",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146537,
+      "time_ns": 40924510124060,
+      "comm": ":3146537",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924582908898,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40924586205328,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924624914405,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40924624790754,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=83881 kind=replay_job queue=5168640032 ticket=8633 epoch=16433",
+          "end_ns": 40924626120890,
+          "duration_ns": 1330136
+        }
+      ]
+    },
+    {
+      "tid": 3146834,
+      "time_ns": 40924762163691,
+      "comm": ":3146834",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146544,
+      "time_ns": 40924765660194,
+      "comm": ":3146544",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924787510127,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40924787025641,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=84580 kind=replay_job queue=5168640032 ticket=8704 epoch=16566",
+          "end_ns": 40924790063878,
+          "duration_ns": 3038237
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924825112291,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577653b",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577653b",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40924824543464,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=84742 kind=replay_job queue=5168640032 ticket=8720 epoch=16597",
+          "end_ns": 40924827491760,
+          "duration_ns": 2948296
+        }
+      ]
+    },
+    {
+      "tid": 3146832,
+      "time_ns": 40924826643549,
+      "comm": ":3146832",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40924875994455,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924928774282,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577653b",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577653b",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40924928030183,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=85126 kind=replay_job queue=5168640032 ticket=8760 epoch=16668",
+          "end_ns": 40924928942804,
+          "duration_ns": 912621
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924962297716,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40924961685149,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=85244 kind=replay_job queue=5168640032 ticket=8769 epoch=16691",
+          "end_ns": 40924962970674,
+          "duration_ns": 1285525
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924969459243,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577653b",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577653b",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40924966561238,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=85303 kind=replay_job queue=5168640032 ticket=8776 epoch=16704",
+          "end_ns": 40924969687116,
+          "duration_ns": 3125878
+        }
+      ]
+    },
+    {
+      "tid": 3146390,
+      "time_ns": 40925119353401,
+      "comm": "host-presentati",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146537,
+      "time_ns": 40925221507224,
+      "comm": ":3146537",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40925238914134,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577653b",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577653b",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40925238097814,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=86423 kind=replay_job queue=5168640032 ticket=8888 epoch=16916",
+          "end_ns": 40925240976129,
+          "duration_ns": 2878315
+        }
+      ]
+    },
+    {
+      "tid": 3146544,
+      "time_ns": 40925294716608,
+      "comm": ":3146544",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        },
+        {
+          "ip": "7f48556a80c0",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        },
+        {
+          "ip": "7f48556a91cc",
+          "symbol": "realloc",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40925293035787,
+          "tid": 3146544,
+          "kind": "packet_capture",
+          "detail": "id=86632 kind=packet_capture preparation=6685 queue=5168640032",
+          "end_ns": 40925295073432,
+          "duration_ns": 2037645
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40925310496988,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146537,
+      "time_ns": 40925312686984,
+      "comm": ":3146537",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40925330193246,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40925354788702,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40925353939952,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=86906 kind=replay_job queue=5168640032 ticket=8936 epoch=17007",
+          "end_ns": 40925357007649,
+          "duration_ns": 3067697
+        }
+      ]
+    },
+    {
+      "tid": 3146390,
+      "time_ns": 40925369110655,
+      "comm": "host-presentati",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146834,
+      "time_ns": 40925407362377,
+      "comm": ":3146834",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146544,
+      "time_ns": 40925465113964,
+      "comm": ":3146544",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146830,
+      "time_ns": 40925482970099,
+      "comm": ":3146830",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40925524324448,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40925523893913,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=87577 kind=replay_job queue=5168640032 ticket=9001 epoch=17134",
+          "end_ns": 40925525158418,
+          "duration_ns": 1264505
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40925553375799,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40925552651440,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=87705 kind=replay_job queue=5168640032 ticket=9016 epoch=17158",
+          "end_ns": 40925553506600,
+          "duration_ns": 855160
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40925646789946,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40925646780596,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=88086 kind=replay_job queue=5168640032 ticket=9052 epoch=17230",
+          "end_ns": 40925646824616,
+          "duration_ns": 44020
+        }
+      ]
+    },
+    {
+      "tid": 3146831,
+      "time_ns": 40925690792107,
+      "comm": ":3146831",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146831,
+      "time_ns": 40925705507504,
+      "comm": ":3146831",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40925743167979,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146544,
+      "time_ns": 40925743378001,
+      "comm": ":3146544",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        },
+        {
+          "ip": "7f48556a80c0",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        },
+        {
+          "ip": "7f48556a91cc",
+          "symbol": "realloc",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40925743278100,
+          "tid": 3146544,
+          "kind": "packet_capture",
+          "detail": "id=88506 kind=packet_capture preparation=6823 queue=5168640032",
+          "end_ns": 40925745210903,
+          "duration_ns": 1932803
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40925760679740,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146830,
+      "time_ns": 40925777791997,
+      "comm": ":3146830",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146544,
+      "time_ns": 40925780426738,
+      "comm": ":3146544",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146833,
+      "time_ns": 40925795264367,
+      "comm": ":3146833",
+      "leaf": {
+        "ip": "7f4855776537",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776537",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146390,
+      "time_ns": 40925797870179,
+      "comm": "host-presentati",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146537,
+      "time_ns": 40925818439257,
+      "comm": ":3146537",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146537,
+      "time_ns": 40925838973465,
+      "comm": ":3146537",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146831,
+      "time_ns": 40925872895154,
+      "comm": ":3146831",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        },
+        {
+          "ip": "7f48556a80c0",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        },
+        {
+          "ip": "7f48556a91cc",
+          "symbol": "realloc",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146537,
+      "time_ns": 40925878287869,
+      "comm": ":3146537",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40925940437119,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40925939840792,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=89286 kind=replay_job queue=5168640032 ticket=9169 epoch=17460",
+          "end_ns": 40925941168198,
+          "duration_ns": 1327406
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40925944209135,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40925973433087,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40925973426197,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=89420 kind=replay_job queue=5325365280 ticket=9183 epoch=17485",
+          "end_ns": 40925973494028,
+          "duration_ns": 67831
+        }
+      ]
+    },
+    {
+      "tid": 3146832,
+      "time_ns": 40925979420589,
+      "comm": ":3146832",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40925981210431,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577653b",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577653b",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40925977574377,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=89447 kind=replay_job queue=5168640032 ticket=9184 epoch=17492",
+          "end_ns": 40925981359643,
+          "duration_ns": 3785266
+        }
+      ]
+    },
+    {
+      "tid": 3146544,
+      "time_ns": 40926027732722,
+      "comm": ":3146544",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146831,
+      "time_ns": 40926056777433,
+      "comm": ":3146831",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926070902703,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926070758882,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=89736 kind=replay_job queue=5168640032 ticket=9209 epoch=17547",
+          "end_ns": 40926072210649,
+          "duration_ns": 1451767
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926078723588,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926076007045,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=89795 kind=replay_job queue=5168640032 ticket=9216 epoch=17560",
+          "end_ns": 40926079033841,
+          "duration_ns": 3026796
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40926091462451,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40926112104010,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f485577653b",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577653b",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926112097750,
+          "tid": 3146330,
+          "kind": "packet_capture",
+          "detail": "id=89904 kind=packet_capture preparation=6920 queue=5325279264",
+          "end_ns": 40926112109900,
+          "duration_ns": 12150
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926135336891,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926152432367,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926152076383,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=90070 kind=replay_job queue=5168640032 ticket=9241 epoch=17614",
+          "end_ns": 40926153606901,
+          "duration_ns": 1530518
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926204683478,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926202209528,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=90292 kind=replay_job queue=5168640032 ticket=9264 epoch=17655",
+          "end_ns": 40926204753048,
+          "duration_ns": 2543520
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40926245835194,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f485577653b",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577653b",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926294881576,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926291922690,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=90646 kind=replay_job queue=5168640032 ticket=9296 epoch=17725",
+          "end_ns": 40926294961357,
+          "duration_ns": 3038667
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40926305185710,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146544,
+      "time_ns": 40926308420079,
+      "comm": ":3146544",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146831,
+      "time_ns": 40926336235135,
+      "comm": ":3146831",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926370987624,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926370546879,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=90927 kind=replay_job queue=5168640032 ticket=9321 epoch=17778",
+          "end_ns": 40926371759954,
+          "duration_ns": 1213075
+        }
+      ]
+    },
+    {
+      "tid": 3146830,
+      "time_ns": 40926398959832,
+      "comm": ":3146830",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926402946330,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926558010081,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926557925050,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=91696 kind=replay_job queue=5168640032 ticket=9393 epoch=17927",
+          "end_ns": 40926559211855,
+          "duration_ns": 1286805
+        }
+      ]
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926568341216,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577653b",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577653b",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926565165167,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=91753 kind=replay_job queue=5168640032 ticket=9400 epoch=17939",
+          "end_ns": 40926568484487,
+          "duration_ns": 3319320
+        }
+      ]
+    },
+    {
+      "tid": 3146832,
+      "time_ns": 40926577532257,
+      "comm": ":3146832",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926581035559,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926580552773,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=91790 kind=replay_job queue=5168640032 ticket=9401 epoch=17945",
+          "end_ns": 40926581869229,
+          "duration_ns": 1316456
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40926601613167,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146537,
+      "time_ns": 40926626813861,
+      "comm": ":3146537",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926627111765,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926626800831,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=91996 kind=replay_job queue=5168640032 ticket=9424 epoch=17984",
+          "end_ns": 40926627695452,
+          "duration_ns": 894621
+        }
+      ]
+    },
+    {
+      "tid": 3146834,
+      "time_ns": 40926640213443,
+      "comm": ":3146834",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40926644260072,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146833,
+      "time_ns": 40926652937276,
+      "comm": ":3146833",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40926668027918,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926690610521,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146537,
+      "time_ns": 40926710838635,
+      "comm": ":3146537",
+      "leaf": {
+        "ip": "7f485577653b",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577653b",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146390,
+      "time_ns": 40926737226383,
+      "comm": "host-presentati",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926845109615,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926844884782,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=92854 kind=replay_job queue=5168640032 ticket=9504 epoch=18151",
+          "end_ns": 40926848013270,
+          "duration_ns": 3128488
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40926880916167,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926881230321,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926880767536,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=92966 kind=replay_job queue=5168640032 ticket=9513 epoch=18172",
+          "end_ns": 40926882163012,
+          "duration_ns": 1395476
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40926900574054,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146833,
+      "time_ns": 40926930547556,
+      "comm": ":3146833",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926943921248,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926942808084,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=93202 kind=replay_job queue=5168640032 ticket=9536 epoch=18219",
+          "end_ns": 40926945241203,
+          "duration_ns": 2433119
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40926949469824,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926958268231,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776529",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776529",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40926957739224,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=93283 kind=replay_job queue=5168640032 ticket=9544 epoch=18235",
+          "end_ns": 40926960213884,
+          "duration_ns": 2474660
+        }
+      ]
+    },
+    {
+      "tid": 3146830,
+      "time_ns": 40927034928416,
+      "comm": ":3146830",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40927055816858,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40927099535205,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40927099500625,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=93833 kind=replay_job queue=5168640032 ticket=9593 epoch=18341",
+          "end_ns": 40927100930072,
+          "duration_ns": 1429447
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40927102394150,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f485577654a",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577654a",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146832,
+      "time_ns": 40927107978607,
+      "comm": ":3146832",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40927149123284,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40927148914631,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=94032 kind=replay_job queue=5168640032 ticket=9609 epoch=18380",
+          "end_ns": 40927150736333,
+          "duration_ns": 1821702
+        }
+      ]
+    },
+    {
+      "tid": 3146834,
+      "time_ns": 40927208576381,
+      "comm": ":3146834",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40927232187956,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f485577653b",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577653b",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146544,
+      "time_ns": 40927234331752,
+      "comm": ":3146544",
+      "leaf": {
+        "ip": "7f4855776545",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776545",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40927260580268,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40927262601203,
+      "comm": ":3146538",
+      "leaf": {
+        "ip": "7f4855776540",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776540",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": [
+        {
+          "start_ns": 40927262213338,
+          "tid": 3146538,
+          "kind": "replay_job",
+          "detail": "id=94484 kind=replay_job queue=5168640032 ticket=9656 epoch=18466",
+          "end_ns": 40927263208300,
+          "duration_ns": 994962
+        }
+      ]
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40927302117690,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f4855776524",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776524",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146330,
+      "time_ns": 40927322816349,
+      "comm": "host",
+      "leaf": {
+        "ip": "7f485577652e",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f485577652e",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    },
+    {
+      "tid": 3146390,
+      "time_ns": 40927326126049,
+      "comm": "host-presentati",
+      "leaf": {
+        "ip": "7f4855776533",
+        "symbol": "[unknown]",
+        "dso": "/usr/lib/libc.so.6"
+      },
+      "chain": [
+        {
+          "ip": "7f4855776533",
+          "symbol": "[unknown]",
+          "dso": "/usr/lib/libc.so.6"
+        }
+      ],
+      "active_spans": []
+    }
+  ],
+  "near_token10314_events": [
+    [
+      "40924380042230",
+      "3146544",
+      "job_enqueue",
+      "queue=5325365280 ticket=8551 queue_previous=8543 sequence=7483 waits=[] packet_bytes=0"
+    ],
+    [
+      "40924380128821",
+      "3146538",
+      "canonical_byte_dependency",
+      "spans=[Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }] semantic_epoch=None page_epoch=None"
+    ],
+    [
+      "40924380135381",
+      "3146538",
+      "event_wait",
+      "command=Some(Command { queue: 5325365280, submission: 7483, cursor: 2, operation: \"WAIT_EVENT\", parameters: None }) address=5325488128 mode=Equal wanted=1068 observed=1067 ready=false producer_epoch=Some(ReplayEpoch(16247)) cpu_epoch=0"
+    ],
+    [
+      "40924380154872",
+      "3146538",
+      "replay_cursor",
+      "queue=5325365280 submission=7483 cursor=2 commands=3 next_op=Some(\"WAIT_EVENT\") progress=Ok(Waiting(WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1068 })) recorded=Some(Recorded { owner: 1, generation: 10308, ordinal: 2, command_buffer: 139860874975408 })"
+    ],
+    [
+      "40924382081825",
+      "3146544",
+      "job_enqueue",
+      "queue=5168640032 ticket=8552 queue_previous=8548 sequence=7484 waits=[] packet_bytes=44907776"
+    ],
+    [
+      "40924382152016",
+      "3146538",
+      "canonical_byte_dependency",
+      "spans=[Span { serial: 3, pool: 5215843584, offset: 0, size: 4, storage_size: 4096, cpu_address: Some(5215846400) }] semantic_epoch=None page_epoch=None"
+    ],
+    [
+      "40924382160476",
+      "3146538",
+      "event_wait",
+      "command=Some(Command { queue: 5168640032, submission: 7484, cursor: 1, operation: \"WAIT_EVENT\", parameters: None }) address=5215846400 mode=Equal wanted=1 observed=0 ready=false producer_epoch=None cpu_epoch=2137"
+    ],
+    [
+      "40924382187876",
+      "3146538",
+      "replay_cursor",
+      "queue=5168640032 submission=7484 cursor=1 commands=533 next_op=Some(\"WAIT_EVENT\") progress=Ok(Waiting(WaitEvent { storage: GuestAddr(5215846400), mode: Equal, value: 1 })) recorded=None"
+    ],
+    [
+      "40924382420029",
+      "3146538",
+      "canonical_byte_dependency",
+      "spans=[Span { serial: 3, pool: 5215843584, offset: 0, size: 4, storage_size: 4096, cpu_address: Some(5215846400) }] semantic_epoch=None page_epoch=None"
+    ],
+    [
+      "40924382424449",
+      "3146538",
+      "event_wait",
+      "command=Some(Command { queue: 5168640032, submission: 7484, cursor: 1, operation: \"WAIT_EVENT\", parameters: None }) address=5215846400 mode=Equal wanted=1 observed=1 ready=true producer_epoch=None cpu_epoch=2138"
+    ],
+    [
+      "40924382499260",
+      "3146538",
+      "replay_cursor",
+      "queue=5168640032 submission=7484 cursor=6 commands=533 next_op=Some(\"BIND_STATE\") progress=Ok(Yielded) recorded=Some(Recorded { owner: 1, generation: 10309, ordinal: 1, command_buffer: 139860874975408 })"
+    ],
+    [
+      "40924382697922",
+      "3146537",
+      "event_release",
+      "ticket=Some(8552) epoch=16263 address=5325488128 mode=Write value=1068"
+    ],
+    [
+      "40924382719743",
+      "3146538",
+      "replay_cursor",
+      "queue=5168640032 submission=7484 cursor=291 commands=533 next_op=Some(\"BIND_STATE\") progress=Ok(Yielded) recorded=Some(Recorded { owner: 1, generation: 10310, ordinal: 3, command_buffer: 139860874975408 })"
+    ],
+    [
+      "40924382834114",
+      "3146538",
+      "canonical_byte_dependency",
+      "spans=[Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }] semantic_epoch=None page_epoch=Some(16264)"
+    ],
+    [
+      "40924382839334",
+      "3146538",
+      "event_wait",
+      "command=Some(Command { queue: 5324582944, submission: 7481, cursor: 2, operation: \"WAIT_EVENT\", parameters: None }) address=5325488128 mode=Equal wanted=1068 observed=1068 ready=true producer_epoch=Some(ReplayEpoch(16263)) cpu_epoch=0"
+    ],
+    [
+      "40924382843414",
+      "3146538",
+      "replay_cursor",
+      "queue=5324582944 submission=7481 cursor=5 commands=5 next_op=None progress=Ok(Complete) recorded=None"
+    ],
+    [
+      "40924382917755",
+      "3146538",
+      "canonical_byte_dependency",
+      "spans=[Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }] semantic_epoch=None page_epoch=Some(16264)"
+    ],
+    [
+      "40924382920875",
+      "3146538",
+      "event_wait",
+      "command=Some(Command { queue: 5324931104, submission: 7482, cursor: 2, operation: \"WAIT_EVENT\", parameters: None }) address=5325488128 mode=Equal wanted=1068 observed=1068 ready=true producer_epoch=Some(ReplayEpoch(16263)) cpu_epoch=0"
+    ],
+    [
+      "40924382923095",
+      "3146538",
+      "replay_cursor",
+      "queue=5324931104 submission=7482 cursor=5 commands=5 next_op=None progress=Ok(Complete) recorded=None"
+    ],
+    [
+      "40924382984946",
+      "3146538",
+      "canonical_byte_dependency",
+      "spans=[Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }] semantic_epoch=None page_epoch=None"
+    ],
+    [
+      "40924382989476",
+      "3146538",
+      "event_wait",
+      "command=Some(Command { queue: 5325365280, submission: 7483, cursor: 2, operation: \"WAIT_EVENT\", parameters: None }) address=5325488128 mode=Equal wanted=1068 observed=1068 ready=true producer_epoch=Some(ReplayEpoch(16263)) cpu_epoch=0"
+    ],
+    [
+      "40924382991056",
+      "3146538",
+      "replay_cursor",
+      "queue=5325365280 submission=7483 cursor=3 commands=3 next_op=None progress=Ok(Complete) recorded=None"
+    ],
+    [
+      "40924383330930",
+      "3146544",
+      "present_enqueue",
+      "queue=5168640032 ticket=8553 queue_previous=8552 window=5215842912 source=1"
+    ],
+    [
+      "40924385718049",
+      "3146538",
+      "replay_cursor",
+      "queue=5168640032 submission=7484 cursor=425 commands=533 next_op=Some(\"SET_RT\") progress=Ok(Yielded) recorded=Some(Recorded { owner: 1, generation: 10311, ordinal: 30, command_buffer: 139860874975408 })"
+    ],
+    [
+      "40924386315926",
+      "3146538",
+      "replay_cursor",
+      "queue=5168640032 submission=7484 cursor=533 commands=533 next_op=None progress=Ok(Complete) recorded=Some(Recorded { owner: 1, generation: 10312, ordinal: 8, command_buffer: 139834172447328 })"
+    ],
+    [
+      "40924397133897",
+      "3146538",
+      "present_handoff",
+      "source=17985 owned_source=true submitted=Submitted { owner: 1, value: 10313 }"
+    ],
+    [
+      "40924420485158",
+      "3146330",
+      "job_enqueue",
+      "queue=5325279264 ticket=8554 queue_previous=8546 sequence=7485 waits=[] packet_bytes=0"
+    ],
+    [
+      "40924420658761",
+      "3146538",
+      "replay_cursor",
+      "queue=5325279264 submission=7485 cursor=4 commands=4 next_op=None progress=Ok(Complete) recorded=Some(Recorded { owner: 1, generation: 10314, ordinal: 2, command_buffer: 139860875048816 })"
+    ],
+    [
+      "40924420881673",
+      "3146330",
+      "job_enqueue",
+      "queue=5325451296 ticket=8555 queue_previous=8547 sequence=7486 waits=[] packet_bytes=0"
+    ],
+    [
+      "40924420936614",
+      "3146538",
+      "replay_cursor",
+      "queue=5325451296 submission=7486 cursor=2 commands=2 next_op=None progress=Ok(Complete) recorded=Some(Recorded { owner: 1, generation: 10315, ordinal: 2, command_buffer: 139860875048816 })"
+    ],
+    [
+      "40924421551941",
+      "3146544",
+      "job_enqueue",
+      "queue=5168640032 ticket=8556 queue_previous=8553 sequence=7487 waits=[0] packet_bytes=0"
+    ],
+    [
+      "40924421826925",
+      "3146544",
+      "job_enqueue",
+      "queue=5324582944 ticket=8557 queue_previous=8549 sequence=7488 waits=[] packet_bytes=0"
+    ],
+    [
+      "40924421876305",
+      "3146538",
+      "replay_cursor",
+      "queue=5168640032 submission=7487 cursor=0 commands=0 next_op=None progress=Ok(Complete) recorded=None"
+    ],
+    [
+      "40924422071528",
+      "3146538",
+      "canonical_byte_dependency",
+      "spans=[Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }] semantic_epoch=None page_epoch=None"
+    ],
+    [
+      "40924422078028",
+      "3146538",
+      "event_wait",
+      "command=Some(Command { queue: 5324582944, submission: 7488, cursor: 2, operation: \"WAIT_EVENT\", parameters: None }) address=5325488128 mode=Equal wanted=1069 observed=1068 ready=false producer_epoch=Some(ReplayEpoch(16263)) cpu_epoch=0"
+    ],
+    [
+      "40924422099048",
+      "3146538",
+      "replay_cursor",
+      "queue=5324582944 submission=7488 cursor=2 commands=5 next_op=Some(\"WAIT_EVENT\") progress=Ok(Waiting(WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1069 })) recorded=Some(Recorded { owner: 1, generation: 10316, ordinal: 2, command_buffer: 139860875048816 })"
+    ],
+    [
+      "40924422175419",
+      "3146544",
+      "job_enqueue",
+      "queue=5324931104 ticket=8558 queue_previous=8550 sequence=7489 waits=[] packet_bytes=0"
+    ],
+    [
+      "40924422369981",
+      "3146544",
+      "job_enqueue",
+      "queue=5325365280 ticket=8559 queue_previous=8551 sequence=7490 waits=[] packet_bytes=0"
+    ],
+    [
+      "40924422514903",
+      "3146538",
+      "canonical_byte_dependency",
+      "spans=[Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }] semantic_epoch=None page_epoch=None"
+    ],
+    [
+      "40924422520883",
+      "3146538",
+      "event_wait",
+      "command=Some(Command { queue: 5324931104, submission: 7489, cursor: 2, operation: \"WAIT_EVENT\", parameters: None }) address=5325488128 mode=Equal wanted=1069 observed=1068 ready=false producer_epoch=Some(ReplayEpoch(16263)) cpu_epoch=0"
+    ],
+    [
+      "40924422539503",
+      "3146538",
+      "replay_cursor",
+      "queue=5324931104 submission=7489 cursor=2 commands=5 next_op=Some(\"WAIT_EVENT\") progress=Ok(Waiting(WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1069 })) recorded=Some(Recorded { owner: 1, generation: 10317, ordinal: 2, command_buffer: 139860875048816 })"
+    ],
+    [
+      "40924422693385",
+      "3146538",
+      "canonical_byte_dependency",
+      "spans=[Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }] semantic_epoch=None page_epoch=None"
+    ],
+    [
+      "40924422699465",
+      "3146538",
+      "event_wait",
+      "command=Some(Command { queue: 5325365280, submission: 7490, cursor: 2, operation: \"WAIT_EVENT\", parameters: None }) address=5325488128 mode=Equal wanted=1069 observed=1068 ready=false producer_epoch=Some(ReplayEpoch(16263)) cpu_epoch=0"
+    ],
+    [
+      "40924422721075",
+      "3146538",
+      "replay_cursor",
+      "queue=5325365280 submission=7490 cursor=2 commands=3 next_op=Some(\"WAIT_EVENT\") progress=Ok(Waiting(WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1069 })) recorded=Some(Recorded { owner: 1, generation: 10318, ordinal: 2, command_buffer: 139834172447328 })"
+    ],
+    [
+      "40924430897844",
+      "3146544",
+      "job_enqueue",
+      "queue=5168640032 ticket=8560 queue_previous=8556 sequence=7491 waits=[] packet_bytes=44930048"
+    ],
+    [
+      "40924430968855",
+      "3146538",
+      "canonical_byte_dependency",
+      "spans=[Span { serial: 3, pool: 5215843584, offset: 4, size: 4, storage_size: 4096, cpu_address: Some(5215846404) }] semantic_epoch=None page_epoch=None"
+    ],
+    [
+      "40924430973995",
+      "3146538",
+      "event_wait",
+      "command=Some(Command { queue: 5168640032, submission: 7491, cursor: 1, operation: \"WAIT_EVENT\", parameters: None }) address=5215846404 mode=Equal wanted=1 observed=1 ready=true producer_epoch=None cpu_epoch=2140"
+    ],
+    [
+      "40924430998855",
+      "3146538",
+      "replay_cursor",
+      "queue=5168640032 submission=7491 cursor=6 commands=851 next_op=Some(\"BIND_STATE\") progress=Ok(Yielded) recorded=Some(Recorded { owner: 1, generation: 10319, ordinal: 1, command_buffer: 139834172447328 })"
+    ],
+    [
+      "40924431022156",
+      "3146544",
+      "present_enqueue",
+      "queue=5168640032 ticket=8561 queue_previous=8560 window=5215842912 source=2"
+    ],
+    [
+      "40924431302969",
+      "3146537",
+      "event_release",
+      "ticket=Some(8560) epoch=16278 address=5325488128 mode=Write value=1069"
+    ],
+    [
+      "40924431842265",
+      "3146538",
+      "replay_cursor",
+      "queue=5168640032 submission=7491 cursor=316 commands=851 next_op=Some(\"COPY_B2T\") progress=Ok(Yielded) recorded=Some(Recorded { owner: 1, generation: 10320, ordinal: 5, command_buffer: 139860875048816 })"
+    ],
+    [
+      "40924432121609",
+      "3146538",
+      "canonical_byte_dependency",
+      "spans=[Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }] semantic_epoch=None page_epoch=Some(16279)"
+    ],
+    [
+      "40924432124989",
+      "3146538",
+      "event_wait",
+      "command=Some(Command { queue: 5324582944, submission: 7488, cursor: 2, operation: \"WAIT_EVENT\", parameters: None }) address=5325488128 mode=Equal wanted=1069 observed=1069 ready=true producer_epoch=Some(ReplayEpoch(16278)) cpu_epoch=0"
+    ],
+    [
+      "40924432129419",
+      "3146538",
+      "replay_cursor",
+      "queue=5324582944 submission=7488 cursor=5 commands=5 next_op=None progress=Ok(Complete) recorded=None"
+    ],
+    [
+      "40924432197040",
+      "3146538",
+      "canonical_byte_dependency",
+      "spans=[Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }] semantic_epoch=None page_epoch=Some(16279)"
+    ],
+    [
+      "40924432201660",
+      "3146538",
+      "event_wait",
+      "command=Some(Command { queue: 5324931104, submission: 7489, cursor: 2, operation: \"WAIT_EVENT\", parameters: None }) address=5325488128 mode=Equal wanted=1069 observed=1069 ready=true producer_epoch=Some(ReplayEpoch(16278)) cpu_epoch=0"
+    ],
+    [
+      "40924432205010",
+      "3146538",
+      "replay_cursor",
+      "queue=5324931104 submission=7489 cursor=5 commands=5 next_op=None progress=Ok(Complete) recorded=None"
+    ],
+    [
+      "40924432271041",
+      "3146538",
+      "canonical_byte_dependency",
+      "spans=[Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }] semantic_epoch=None page_epoch=Some(16279)"
+    ],
+    [
+      "40924432274721",
+      "3146538",
+      "event_wait",
+      "command=Some(Command { queue: 5325365280, submission: 7490, cursor: 2, operation: \"WAIT_EVENT\", parameters: None }) address=5325488128 mode=Equal wanted=1069 observed=1069 ready=true producer_epoch=Some(ReplayEpoch(16278)) cpu_epoch=0"
+    ],
+    [
+      "40924432276351",
+      "3146538",
+      "replay_cursor",
+      "queue=5325365280 submission=7490 cursor=3 commands=3 next_op=None progress=Ok(Complete) recorded=None"
+    ],
+    [
+      "40924434710250",
+      "3146538",
+      "replay_cursor",
+      "queue=5168640032 submission=7491 cursor=396 commands=851 next_op=Some(\"BARRIER\") progress=Ok(Yielded) recorded=Some(Recorded { owner: 1, generation: 10321, ordinal: 19, command_buffer: 139860875048816 })"
+    ],
+    [
+      "40924437607945",
+      "3146538",
+      "replay_cursor",
+      "queue=5168640032 submission=7491 cursor=531 commands=851 next_op=Some(\"BARRIER\") progress=Ok(Yielded) recorded=Some(Recorded { owner: 1, generation: 10322, ordinal: 48, command_buffer: 139834172447328 })"
+    ],
+    [
+      "40924440373708",
+      "3146538",
+      "replay_cursor",
+      "queue=5168640032 submission=7491 cursor=628 commands=851 next_op=Some(\"BIND_UBO\") progress=Ok(Yielded) recorded=Some(Recorded { owner: 1, generation: 10323, ordinal: 59, command_buffer: 139860850929888 })"
+    ],
+    [
+      "40924442870408",
+      "3146538",
+      "replay_cursor",
+      "queue=5168640032 submission=7491 cursor=734 commands=851 next_op=Some(\"SET_RT\") progress=Ok(Yielded) recorded=Some(Recorded { owner: 1, generation: 10324, ordinal: 68, command_buffer: 139860875069424 })"
+    ],
+    [
+      "40924444350496",
+      "3146538",
+      "replay_cursor",
+      "queue=5168640032 submission=7491 cursor=851 commands=851 next_op=None progress=Ok(Complete) recorded=Some(Recorded { owner: 1, generation: 10325, ordinal: 48, command_buffer: 139860875090576 })"
+    ],
+    [
+      "40924447323612",
+      "3146330",
+      "job_enqueue",
+      "queue=5325279264 ticket=8562 queue_previous=8554 sequence=7492 waits=[] packet_bytes=0"
+    ],
+    [
+      "40924447487704",
+      "3146538",
+      "replay_cursor",
+      "queue=5325279264 submission=7492 cursor=4 commands=4 next_op=None progress=Ok(Complete) recorded=Some(Recorded { owner: 1, generation: 10327, ordinal: 2, command_buffer: 139860850929888 })"
+    ],
+    [
+      "40924447749597",
+      "3146330",
+      "job_enqueue",
+      "queue=5325451296 ticket=8563 queue_previous=8555 sequence=7493 waits=[] packet_bytes=0"
+    ],
+    [
+      "40924447828588",
+      "3146538",
+      "replay_cursor",
+      "queue=5325451296 submission=7493 cursor=2 commands=2 next_op=None progress=Ok(Complete) recorded=Some(Recorded { owner: 1, generation: 10328, ordinal: 2, command_buffer: 139860875069424 })"
+    ],
+    [
+      "40924448388205",
+      "3146544",
+      "job_enqueue",
+      "queue=5168640032 ticket=8564 queue_previous=8561 sequence=7494 waits=[0] packet_bytes=0"
+    ],
+    [
+      "40924448391585",
+      "3146538",
+      "present_handoff",
+      "source=18103 owned_source=true submitted=Submitted { owner: 1, value: 10326 }"
+    ],
+    [
+      "40924448510647",
+      "3146544",
+      "job_enqueue",
+      "queue=5324582944 ticket=8565 queue_previous=8557 sequence=7495 waits=[] packet_bytes=0"
+    ],
+    [
+      "40924448807460",
+      "3146544",
+      "job_enqueue",
+      "queue=5324931104 ticket=8566 queue_previous=8558 sequence=7496 waits=[] packet_bytes=0"
+    ],
+    [
+      "40924448981832",
+      "3146544",
+      "job_enqueue",
+      "queue=5325365280 ticket=8567 queue_previous=8559 sequence=7497 waits=[] packet_bytes=0"
+    ],
+    [
+      "40924449434698",
+      "3146538",
+      "replay_cursor",
+      "queue=5168640032 submission=7494 cursor=0 commands=0 next_op=None progress=Ok(Complete) recorded=None"
+    ],
+    [
+      "40924449571749",
+      "3146538",
+      "canonical_byte_dependency",
+      "spans=[Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }] semantic_epoch=None page_epoch=None"
+    ]
+  ],
+  "fragmentation_markers": {
+    "20261115T212638.658690Z-performance": [
+      {
+        "line": 11722,
+        "text": "nvn: queued CPU delta fragmentation exceeds 65536 exact runs; no widened CPU overwrite authority, ordinary GPU ownership retained"
+      }
+    ],
+    "20261115T214215.046147Z-performance": [
+      {
+        "line": 5656,
+        "text": "nvn: queued CPU delta fragmentation exceeds 65536 exact runs; no widened CPU overwrite authority, ordinary GPU ownership retained"
+      }
+    ]
+  },
+  "perf_metadata": {
+    "evlist": "cpu-clock:u: type: 1 (PERF_TYPE_SOFTWARE), size: 144, config: 0 (PERF_COUNT_SW_CPU_CLOCK), { sample_period, sample_freq }: 199, sample_type: IP|TID|TIME|CALLCHAIN|PERIOD|REGS_USER|STACK_USER|IDENTIFIER, read_format: ID|LOST, disabled: 1, inherit: 1, exclude_kernel: 1, exclude_hv: 1, freq: 1, sample_id_all: 1, exclude_callchain_user: 1, use_clockid: 1, sample_regs_user: 0xff0fff, sample_stack_user: 16384, clockid: 1\ndummy:u: type: 1 (PERF_TYPE_SOFTWARE), size: 144, config: 0x9 (PERF_COUNT_SW_DUMMY), { sample_period, sample_freq }: 199, sample_type: IP|TID|TIME|PERIOD|IDENTIFIER, read_format: ID|LOST, disabled: 1, inherit: 1, exclude_kernel: 1, exclude_hv: 1, mmap: 1, comm: 1, freq: 1, enable_on_exec: 1, task: 1, mmap_data: 1, sample_id_all: 1, exclude_guest: 1, mmap2: 1, comm_exec: 1, use_clockid: 1, ksymbol: 1, bpf_event: 1, build_id: 1, clockid: 1\n",
+    "evlist_stderr": "",
+    "period_head": [
+      "3146538 40922.370092557:    5025125 cpu-clock:u: ",
+      "3146330 40922.382822580:    5025125 cpu-clock:u: ",
+      "3146544 40922.384232987:    5025125 cpu-clock:u: ",
+      "3146538 40922.388375277:    5025125 cpu-clock:u: ",
+      "3146330 40922.399983227:    5025125 cpu-clock:u: ",
+      "3146834 40922.401868510:    5025125 cpu-clock:u: ",
+      "3146541 40922.411182043:    5025125 cpu-clock:u: ",
+      "3146538 40922.444791428:    5025125 cpu-clock:u: "
+    ],
+    "period_stderr": "",
+    "samples_with_period": 1052,
+    "sum_period_ns": 5286431500,
+    "period_distribution_ns": {
+      "min": 5025125,
+      "median": 5025125.0,
+      "max": 5025125
+    },
+    "by_tid": {
+      "3146538": 290,
+      "3146330": 156,
+      "3146544": 91,
+      "3146834": 61,
+      "3146541": 16,
+      "3146830": 80,
+      "3146831": 67,
+      "3146832": 53,
+      "3146687": 17,
+      "3146833": 54,
+      "3146689": 7,
+      "3146836": 8,
+      "3146997": 2,
+      "3146390": 12,
+      "3146537": 25,
+      "3146686": 18,
+      "3147002": 7,
+      "3146837": 9,
+      "3146685": 2,
+      "3146869": 4,
+      "3146565": 8,
+      "3146546": 1,
+      "3146691": 9,
+      "3146835": 15,
+      "3147003": 4,
+      "3146998": 4,
+      "3146839": 6,
+      "3146838": 8,
+      "3146840": 7,
+      "3146664": 1,
+      "3147006": 2,
+      "3147000": 2,
+      "3146364": 1,
+      "3146665": 1,
+      "3146547": 1,
+      "3146658": 1,
+      "3146817": 1,
+      "3146866": 1
+    }
+  },
+  "record_counts": {
+    "PERF_RECORD_SAMPLE": 1052,
+    "PERF_RECORD_LOST": 0,
+    "PERF_RECORD_THROTTLE": 0,
+    "PERF_RECORD_UNTHROTTLE": 0
+  },
+  "synchronization": {
+    "pid": 3146330,
+    "clock": "CLOCK_MONOTONIC",
+    "revision": "6d9a0edb789feddd2a045ad61f58ad32e6896668",
+    "after_first_display_seconds": 24,
+    "sampling_seconds": 5,
+    "timing_acceptance": false,
+    "recordings": {
+      "perf": {
+        "command": [
+          "sudo",
+          "-n",
+          "perf",
+          "record",
+          "-p",
+          "3146330",
+          "-e",
+          "cpu-clock:u",
+          "-F",
+          "199",
+          "--call-graph",
+          "dwarf,16384",
+          "-k",
+          "mono",
+          "-N",
+          "-B",
+          "-m",
+          "1024",
+          "-D",
+          "-1",
+          "--control",
+          "fifo:/tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T214215.046147Z-performance/cpu-profile-private/perf-control.fifo,/tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T214215.046147Z-performance/cpu-profile-private/perf-ack.fifo",
+          "-o",
+          "/tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T214215.046147Z-performance/cpu-profile-private/perf.data"
+        ],
+        "ping_ack_ns": 40883805140861,
+        "enable_ack_ns": 40922344111383,
+        "disable_ack_ns": 40927355362782,
+        "returncode": -2,
+        "ownership_returncode": 0,
+        "samples.txt_returncode": 0,
+        "ips.txt_returncode": 0
+      }
+    },
+    "focus_result": {
+      "returncode": 0,
+      "stdout": "ok\n",
+      "stderr": ""
+    },
+    "display_focused": {
+      "monotonic_ns": 40883422864856,
+      "game": {
+        "pid": 3146330,
+        "mapped": true,
+        "hidden": false,
+        "workspace": {
+          "id": 5,
+          "name": "5"
+        },
+        "monitor": 0,
+        "fullscreen": 0,
+        "size": [
+          1896,
+          1032
+        ]
+      },
+      "active_is_game": true,
+      "monitors": [
+        {
+          "id": 0,
+          "activeWorkspace": {
+            "id": 5,
+            "name": "5"
+          },
+          "dpmsStatus": true
+        }
+      ]
+    },
+    "display_at_capture": {
+      "monotonic_ns": 40922339573478,
+      "game": {
+        "pid": 3146330,
+        "mapped": true,
+        "hidden": false,
+        "workspace": {
+          "id": 5,
+          "name": "5"
+        },
+        "monitor": 0,
+        "fullscreen": 0,
+        "size": [
+          1896,
+          1032
+        ]
+      },
+      "active_is_game": true,
+      "monitors": [
+        {
+          "id": 0,
+          "activeWorkspace": {
+            "id": 5,
+            "name": "5"
+          },
+          "dpmsStatus": true
+        }
+      ]
+    },
+    "capture_start_ns": 40922344230534,
+    "capture_end_ns": 40927355497474,
+    "display_after_capture": {
+      "monotonic_ns": 40927367614290,
+      "game": {
+        "pid": 3146330,
+        "mapped": true,
+        "hidden": false,
+        "workspace": {
+          "id": 5,
+          "name": "5"
+        },
+        "monitor": 0,
+        "fullscreen": 0,
+        "size": [
+          1896,
+          1032
+        ]
+      },
+      "active_is_game": true,
+      "monitors": [
+        {
+          "id": 0,
+          "activeWorkspace": {
+            "id": 5,
+            "name": "5"
+          },
+          "dpmsStatus": true
+        }
+      ]
+    },
+    "runner_exit": 0,
+    "samples_comm_exit": 0
+  },
+  "perf_record_err": "Events disabled\nEvents enabled\nEvents disabled\n[ perf record: Woken up 4 times to write data ]\n[ perf record: Captured and wrote 16.831 MB /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T214215.046147Z-performance/cpu-profile-private/perf.data ]\n"
+}

@@ -1,0 +1,262 @@
+{
+  "schema": 1,
+  "capture": "20261115T215959.496211Z-performance",
+  "source_revision": "5e0e14d",
+  "host_revision": "dda433",
+  "main_tid": 3167208,
+  "trace_start_ns": 41986512507810,
+  "trace_end_ns": 41986816311358,
+  "trace_records": 90938,
+  "trace_footer": "# capture_end frames=8 dropped=0 missing_gpu_results=0 collection_cap_reached=false ; missing or truncated edges must not be inferred",
+  "scheduler_lost_notices": [],
+  "futex_lost_notices": [],
+  "all_perf_export_err_bytes": {
+    "scheduler-events.txt.err": 0,
+    "futex-wait-stacks-events.txt.err": 0,
+    "futex-events.txt.err": 0,
+    "ips.txt.err": 0,
+    "samples.txt.err": 0
+  },
+  "main_gates": [
+    {
+      "guest_wait": {
+        "duration_ns": 30768499,
+        "admit": [
+          41986633222400,
+          3167208,
+          "guest_wait_admit",
+          "guest=81 kind=Address address=5222663684 key=0 seq=773633 deadline=None kernel_ns=35279605965"
+        ],
+        "wake": [
+          41986663990899,
+          3167685,
+          "guest_wait_wake",
+          "guest=81 actor=Some(143) kind=Address address=5222663684 key=0 seq=773633 result=0 kernel_ns=35310376164"
+        ]
+      },
+      "main_clock_before": [
+        41986633211440,
+        3167208,
+        "guest_wait_svc",
+        "guest=81 svc=52 args=[5222663684, 2, 1, 18446744073709551615] pc=481124046536 lr=481123768192 cpu_ns=Some(16828189460) handle_lists_not_read=true"
+      ],
+      "main_clock_after": [
+        41986664027369,
+        3167208,
+        "guest_svc_continue",
+        "guest=81 svc=52 pc=481124046536 lr=481123768192 x0=0 cpu_ns=Some(16828238730)"
+      ],
+      "main_cpu_ns": 49270,
+      "main_clock_wall_ns": 30815929,
+      "worker_guest": 143,
+      "worker_tid": 3167685,
+      "worker_cpu_clock_bracket": [
+        [
+          41986633026177,
+          2898320273,
+          "guest_cpu_checkpoint",
+          "guest=143 register_pc=481059806112 register_lr=481059806040 cpu_ns=Some(2898320273) registers_not_instruction_sample=true"
+        ],
+        [
+          41986664012479,
+          2927969552,
+          "guest_svc_continue",
+          "guest=143 svc=53 pc=481124046248 lr=481123767932 x0=0 cpu_ns=Some(2927969552)"
+        ]
+      ],
+      "worker_cpu_clock_delta_ns": 29649279,
+      "worker_clock_wall_ns": 30986302,
+      "worker_scheduled_ns_inside_gate": 29745441,
+      "worker_guest_waits": [],
+      "worker_api_spans": 430,
+      "worker_api_wall_ns": 2511329,
+      "memory_lock_pairs": 625,
+      "memory_lock_wait_ns": 1083228,
+      "memory_lock_wait_max_ns": 59421,
+      "futex": {
+        "tid": 3167208,
+        "start": 41986633237190,
+        "end": 41986664011209,
+        "duration_ns": 30774019,
+        "args": "uaddr: 0x560c4c36e3b0, op: 0x00000089, val: 0x00019ec6, utime: 0x7ffe64cb0710, uaddr2: 0x00000000, val3: 0x7ffeffffffff",
+        "return": "0x0",
+        "enter_line": "            host 3167208 [005] 41986.633237190: syscalls:sys_enter_futex: uaddr: 0x560c4c36e3b0, op: 0x00000089, val: 0x00019ec6, utime: 0x7ffe64cb0710, uaddr2: 0x00000000, val3: 0x7ffeffffffff",
+        "exit_line": "            host 3167208 [004] 41986.664011209:  syscalls:sys_exit_futex: 0x0"
+      },
+      "main_wake_to_run_ns": 2800,
+      "sched_wakeup": "         swapper       0 [004] 41986.664003929: sched:sched_wakeup: comm=host pid=3167208 prio=120 target_cpu=004",
+      "sched_run": "         swapper       0 [004] 41986.664006729: sched:sched_switch: prev_comm=swapper/4 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=host next_pid=3167208 next_prio=120"
+    },
+    {
+      "guest_wait": {
+        "duration_ns": 21014013,
+        "admit": [
+          41986668677875,
+          3167208,
+          "guest_wait_admit",
+          "guest=81 kind=Address address=5222663684 key=0 seq=773748 deadline=None kernel_ns=35315028470"
+        ],
+        "wake": [
+          41986689691888,
+          3167686,
+          "guest_wait_wake",
+          "guest=81 actor=Some(144) kind=Address address=5222663684 key=0 seq=773748 result=0 kernel_ns=35336077353"
+        ]
+      },
+      "main_clock_before": [
+        41986668640115,
+        3167208,
+        "guest_wait_svc",
+        "guest=81 svc=52 args=[5222663684, 2, 1, 18446744073709551615] pc=481124046536 lr=481123768192 cpu_ns=Some(16831002800) handle_lists_not_read=true"
+      ],
+      "main_clock_after": [
+        41986689730278,
+        3167208,
+        "guest_svc_continue",
+        "guest=81 svc=52 pc=481124046536 lr=481123768192 x0=0 cpu_ns=Some(16831059970)"
+      ],
+      "main_cpu_ns": 57170,
+      "main_clock_wall_ns": 21090163,
+      "worker_guest": 144,
+      "worker_tid": 3167686,
+      "worker_cpu_clock_bracket": [
+        [
+          41986667389060,
+          2744787394,
+          "guest_svc_continue",
+          "guest=144 svc=53 pc=481124046248 lr=481123767932 x0=0 cpu_ns=Some(2744787394)"
+        ],
+        [
+          41986689704618,
+          2765785030,
+          "guest_svc_continue",
+          "guest=144 svc=53 pc=481124046248 lr=481123767932 x0=0 cpu_ns=Some(2765785030)"
+        ]
+      ],
+      "worker_cpu_clock_delta_ns": 20997636,
+      "worker_clock_wall_ns": 22315558,
+      "worker_scheduled_ns_inside_gate": 20165273,
+      "worker_guest_waits": [],
+      "worker_api_spans": 951,
+      "worker_api_wall_ns": 5762787,
+      "memory_lock_pairs": 1295,
+      "memory_lock_wait_ns": 2553310,
+      "memory_lock_wait_max_ns": 24060,
+      "futex": {
+        "tid": 3167208,
+        "start": 41986668682135,
+        "end": 41986689710248,
+        "duration_ns": 21028113,
+        "args": "uaddr: 0x560c4c36e3b0, op: 0x00000089, val: 0x00019ed5, utime: 0x7ffe64cb0750, uaddr2: 0x00000000, val3: 0x7ffeffffffff",
+        "return": "0x0",
+        "enter_line": "            host 3167208 [009] 41986.668682135: syscalls:sys_enter_futex: uaddr: 0x560c4c36e3b0, op: 0x00000089, val: 0x00019ed5, utime: 0x7ffe64cb0750, uaddr2: 0x00000000, val3: 0x7ffeffffffff",
+        "exit_line": "            host 3167208 [009] 41986.689710248:  syscalls:sys_exit_futex: 0x0"
+      },
+      "main_wake_to_run_ns": 2110,
+      "sched_wakeup": "         swapper       0 [009] 41986.689704088: sched:sched_wakeup: comm=host pid=3167208 prio=120 target_cpu=009",
+      "sched_run": "         swapper       0 [009] 41986.689706198: sched:sched_switch: prev_comm=swapper/9 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=host next_pid=3167208 next_prio=120"
+    },
+    {
+      "guest_wait": {
+        "duration_ns": 8393221,
+        "admit": [
+          41986721075304,
+          3167208,
+          "guest_wait_admit",
+          "guest=81 kind=Address address=5222663684 key=0 seq=774127 deadline=None kernel_ns=35367434199"
+        ],
+        "wake": [
+          41986729468525,
+          3167687,
+          "guest_wait_wake",
+          "guest=81 actor=Some(145) kind=Address address=5222663684 key=0 seq=774127 result=0 kernel_ns=35375854290"
+        ]
+      },
+      "main_clock_before": [
+        41986721045074,
+        3167208,
+        "guest_wait_svc",
+        "guest=81 svc=52 args=[5222663684, 2, 1, 18446744073709551615] pc=481124046536 lr=481123768192 cpu_ns=Some(16844165384) handle_lists_not_read=true"
+      ],
+      "main_clock_after": [
+        41986729502586,
+        3167208,
+        "guest_svc_continue",
+        "guest=81 svc=52 pc=481124046536 lr=481123768192 x0=0 cpu_ns=Some(16844226064)"
+      ],
+      "main_cpu_ns": 60680,
+      "main_clock_wall_ns": 8457512,
+      "worker_guest": 145,
+      "worker_tid": 3167687,
+      "worker_cpu_clock_bracket": [
+        [
+          41986719329664,
+          2865716768,
+          "guest_cpu_checkpoint",
+          "guest=145 register_pc=481573212736 register_lr=481038971024 cpu_ns=Some(2865716768) registers_not_instruction_sample=true"
+        ],
+        [
+          41986729483525,
+          2874647121,
+          "guest_svc_continue",
+          "guest=145 svc=53 pc=481124046248 lr=481123767932 x0=0 cpu_ns=Some(2874647121)"
+        ]
+      ],
+      "worker_cpu_clock_delta_ns": 8930353,
+      "worker_clock_wall_ns": 10153861,
+      "worker_scheduled_ns_inside_gate": 7359769,
+      "worker_guest_waits": [],
+      "worker_api_spans": 215,
+      "worker_api_wall_ns": 2674054,
+      "memory_lock_pairs": 295,
+      "memory_lock_wait_ns": 1284585,
+      "memory_lock_wait_max_ns": 51571,
+      "futex": {
+        "tid": 3167208,
+        "start": 41986721089865,
+        "end": 41986729486265,
+        "duration_ns": 8396400,
+        "args": "uaddr: 0x560c4c36e3b0, op: 0x00000089, val: 0x00019f1f, utime: 0x7ffe64cb0750, uaddr2: 0x00000000, val3: 0x7ffeffffffff",
+        "return": "0x0",
+        "enter_line": "            host 3167208 [004] 41986.721089865: syscalls:sys_enter_futex: uaddr: 0x560c4c36e3b0, op: 0x00000089, val: 0x00019f1f, utime: 0x7ffe64cb0750, uaddr2: 0x00000000, val3: 0x7ffeffffffff",
+        "exit_line": "            host 3167208 [004] 41986.729486265:  syscalls:sys_exit_futex: 0x0"
+      },
+      "main_wake_to_run_ns": 2120,
+      "sched_wakeup": "         swapper       0 [004] 41986.729480155: sched:sched_wakeup: comm=host pid=3167208 prio=120 target_cpu=004",
+      "sched_run": "         swapper       0 [004] 41986.729482275: sched:sched_switch: prev_comm=swapper/4 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=host next_pid=3167208 next_prio=120"
+    }
+  ],
+  "sched_waking_causes": [
+    "       guest-143 3167685 [005] 41986.663999249: sched:sched_waking: comm=host pid=3167208 prio=120 target_cpu=005",
+    "       guest-144 3167686 [004] 41986.689700538: sched:sched_waking: comm=host pid=3167208 prio=120 target_cpu=009",
+    "       guest-145 3167687 [000] 41986.729476255: sched:sched_waking: comm=host pid=3167208 prio=120 target_cpu=004"
+  ],
+  "matched_main_futex_stack_blocks": 1,
+  "largest_gpu_supply_gap": {
+    "token": 12305,
+    "previous_gpu_end_ns": 41986649271194,
+    "next_gpu_start_ns": 41986692380554,
+    "ticket": 9978,
+    "enqueue_tid": 3167208,
+    "enqueue_ns": 41986691681982,
+    "cpu_not_enqueued_lower_bound_ns": 42651190,
+    "source": "evidence_inventory exact GPU/frame-causal join"
+  },
+  "conclusion": "The main producer waits for busy guest command-building workers. Linux wake-to-run is only microseconds. Preserve scheduler semantics and optimise producer work. Independent whole-profile return-slot evidence identifies oversized admission/result moves, now addressed by host commit 1739731 plus NVN renderer boxing commit 29af850.",
+  "limitations": [
+    "Focused tracing records many per-API memory and scheduling events and changes their CPU costs. These absolute gate/API durations are not clean normal-game throughput measurements.",
+    "Thread CPU clocks include user and system time. Scheduled durations are separately reconstructed from sched_switch.",
+    "Scope exits do not by themselves prove successful GPU work.",
+    "No new game run, build or synthetic workload was performed by this analysis owner."
+  ],
+  "artifacts": [
+    "producer-main-wait-stacks.txt",
+    "producer-critical-events.tsv",
+    "producer-scheduler-chain.json",
+    "producer-scheduler-slice.txt",
+    "producer-futex-chain.json",
+    "producer-futex-slice.txt",
+    "producer-api-costs.json",
+    "producer-critical-cpu.json"
+  ]
+}

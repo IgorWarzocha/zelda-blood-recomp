@@ -1,0 +1,13 @@
+frame_causal / exit: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T215528.152517Z-performance
+Revision: 5e0e14df2769faf2fab76821921b5df6815b613a
+Run: ended
+Stage: {"stage": "shader-preparation-started", "elapsed": 1.239072116004536, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+Stage: {"stage": "shader-preparation-complete", "elapsed": 4.48395051999978, "source": "game.err", "marker": "pipeline preparation finished"}
+Stage: {"stage": "first-guest-present", "elapsed": 15.48422188400582, "source": "game.err", "marker": "first guest image successfully presented"}
+Stage: {"stage": "video-delivery-started", "elapsed": 20.599333093006862, "source": "game.err", "marker": "guest-delivered movie progress"}
+Stage: {"stage": "video-nonblank-observed", "elapsed": 22.248790469006053, "image": "window-22.png", "meaning": "pixel content only; scene correctness unverified"}
+Stage: {"stage": "nonblank-video-source-delivered", "elapsed": 23.258002053000382, "source": "game.err", "marker": "video: nonblank picture delivered"}
+Latest capture: window-44.json, elapsed=44.3s
+No gameplay/visual acceptance inferred from counters or process exit.
+No bounded frame-causal trace requested; critical path unmeasured.
+Full evidence: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T215528.152517Z-performance (report is selective, not a complete diagnosis)

@@ -1,0 +1,16 @@
+cpu / exit: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T212318.185099Z-performance
+Revision: ce72097cb57df304ec33f81f6ff6df4fe1b1e39a
+Run: ended
+Stage: {"stage": "shader-preparation-started", "elapsed": 1.247922569004004, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+Stage: {"stage": "shader-preparation-complete", "elapsed": 4.895154728998023, "source": "game.err", "marker": "pipeline preparation finished"}
+Stage: {"stage": "first-guest-present", "elapsed": 17.11561964700377, "source": "game.err", "marker": "first guest image successfully presented"}
+Stage: {"stage": "video-delivery-started", "elapsed": 21.571204892003152, "source": "game.err", "marker": "guest-delivered movie progress"}
+Stage: {"stage": "video-nonblank-observed", "elapsed": 22.420748174001346, "image": "window-22.png", "meaning": "pixel content only; scene correctness unverified"}
+Stage: {"stage": "nonblank-video-source-delivered", "elapsed": 25.939187074000074, "source": "game.err", "marker": "video: nonblank picture delivered"}
+Latest capture: window-46.json, elapsed=46.3s
+No gameplay/visual acceptance inferred from counters or process exit.
+game.err:9822: CPU cost capture elapsed_ms=30009 final=false native_threads=67 thread_cpu_s=53.578; sampled native-thread coverage only, excludes replay/completion workers
+game.err:9823: kind=host samples=53595 cpu_mean_us=7.360 wall_s=0.631 condvar_s=0.069; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+game.err:9824: kind=svc samples=24314 cpu_mean_us=7.418 wall_s=19.439 condvar_s=19.058; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+game.err:9825: kind=checkpoint samples=7888 cpu_mean_us=2.626 wall_s=0.183 condvar_s=0.147; sampled callbacks, nested/wait-inclusive; not frame critical-path time
+Full evidence: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T212318.185099Z-performance (report is selective, not a complete diagnosis)

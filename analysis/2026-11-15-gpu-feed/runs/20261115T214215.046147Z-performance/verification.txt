@@ -1,0 +1,7 @@
+Verification: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T214215.046147Z-performance
+Revision: 6d9a0edb789feddd2a045ad61f58ad32e6896668
+Build: not-run; process: ended
+Release compiler identity: True
+Guest present: observed; nonblank window: observed
+Gameplay / forest / 60 FPS acceptance: UNVERIFIED
+DPM restoration: not-run

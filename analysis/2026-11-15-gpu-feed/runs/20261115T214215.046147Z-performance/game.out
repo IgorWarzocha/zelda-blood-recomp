@@ -1,0 +1,10 @@
+romfs 186808 files from /home/igorw/Documents/zelda_pc/build/oot-update/romfs
+profile build/profile-rust (FSR assets /home/igorw/Documents/zelda_pc/build/fsr411)
+sealed 3 modules from /home/igorw/Documents/zelda_pc/build/oot-update/exefs
+main base=0x7000000000 size=0x4ea0000 text_end=0x3c461d0 data_off=0x484d000 init=0x70012177e0 init_array=0x700484d000 init_array_size=0x131b8 ctor_flag=0x7004cd0000
+subsdk0 base=0x7005000000 size=0xe0000 text_end=0x84770 data_off=0xbf000 init=0x7005000040 init_array=0x70050bf000 init_array_size=0x0 ctor_flag=0x70050d0000
+sdk base=0x7005200000 size=0x1080000 text_end=0x87e850 data_off=0xe4f000 init=0x7005200060 init_array=0x700604f000 init_array_size=0x300 ctor_flag=0x70060b0000
+guest modules mapped
+main thread 0x1001 scheduled
+DT_INIT ran
+nnMain entered

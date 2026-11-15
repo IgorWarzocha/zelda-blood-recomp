@@ -1,0 +1,803 @@
+{
+  "baseline": {
+    "run": "/tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T212318.185099Z-performance",
+    "result": {
+      "status": "ended",
+      "runner_exit": 0,
+      "signal": null,
+      "outcome": "ended",
+      "intentional_interrupt": false,
+      "gameplay_verified": false,
+      "forest_verified": false,
+      "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+    },
+    "progress": [
+      {
+        "elapsed_ms": 4,
+        "wall_ns": 1794777815319841744,
+        "not_displayed": 0,
+        "displayed": 1
+      },
+      {
+        "elapsed_ms": 5376,
+        "wall_ns": 1794777820691902280,
+        "not_displayed": 276,
+        "displayed": 8
+      },
+      {
+        "elapsed_ms": 10005,
+        "wall_ns": 1794777825321156383,
+        "not_displayed": 400,
+        "displayed": 15
+      },
+      {
+        "elapsed_ms": 15001,
+        "wall_ns": 1794777830317498560,
+        "not_displayed": 524,
+        "displayed": 22
+      },
+      {
+        "elapsed_ms": 20003,
+        "wall_ns": 1794777835319260533,
+        "not_displayed": 696,
+        "displayed": 28
+      },
+      {
+        "elapsed_ms": 25000,
+        "wall_ns": 1794777840315867911,
+        "not_displayed": 903,
+        "displayed": 39
+      },
+      {
+        "elapsed_ms": 30000,
+        "wall_ns": 1794777845315797360,
+        "not_displayed": 1115,
+        "displayed": 48
+      }
+    ],
+    "hud": [
+      {
+        "after_present_s": 5.262158203125,
+        "guest_fps": 0.9,
+        "movie_percent": 5.9,
+        "movie_fps": 3.6
+      },
+      {
+        "after_present_s": 6.271158203125,
+        "guest_fps": 0.9,
+        "movie_percent": 25.2,
+        "movie_fps": 15.1
+      },
+      {
+        "after_present_s": 7.279158203125,
+        "guest_fps": 0.9,
+        "movie_percent": 33.9,
+        "movie_fps": 20.4
+      },
+      {
+        "after_present_s": 8.287158203125,
+        "guest_fps": 1.4,
+        "movie_percent": 50.1,
+        "movie_fps": 30.1
+      },
+      {
+        "after_present_s": 9.295158203125,
+        "guest_fps": 1.8,
+        "movie_percent": 48.0,
+        "movie_fps": 28.8
+      },
+      {
+        "after_present_s": 10.304158203125,
+        "guest_fps": 1.3,
+        "movie_percent": 43.7,
+        "movie_fps": 26.2
+      },
+      {
+        "after_present_s": 11.313158203125,
+        "guest_fps": 0.9,
+        "movie_percent": 43.7,
+        "movie_fps": 26.2
+      },
+      {
+        "after_present_s": 12.325158203125,
+        "guest_fps": 1.3,
+        "movie_percent": 45.6,
+        "movie_fps": 27.3
+      },
+      {
+        "after_present_s": 13.334158203125,
+        "guest_fps": 1.3,
+        "movie_percent": 36.6,
+        "movie_fps": 22.0
+      },
+      {
+        "after_present_s": 14.343158203125,
+        "guest_fps": 1.3,
+        "movie_percent": 39.2,
+        "movie_fps": 23.5
+      },
+      {
+        "after_present_s": 15.351158203125,
+        "guest_fps": 1.3,
+        "movie_percent": 47.0,
+        "movie_fps": 28.2
+      },
+      {
+        "after_present_s": 16.358158203125,
+        "guest_fps": 1.3,
+        "movie_percent": 56.3,
+        "movie_fps": 33.8
+      },
+      {
+        "after_present_s": 17.366158203125,
+        "guest_fps": 1.3,
+        "movie_percent": 58.8,
+        "movie_fps": 35.3
+      },
+      {
+        "after_present_s": 18.374158203125,
+        "guest_fps": 0.9,
+        "movie_percent": 52.4,
+        "movie_fps": 31.5
+      },
+      {
+        "after_present_s": 19.381158203125,
+        "guest_fps": 0.8,
+        "movie_percent": 58.6,
+        "movie_fps": 35.1
+      },
+      {
+        "after_present_s": 20.389158203125,
+        "guest_fps": 1.8,
+        "movie_percent": 62.9,
+        "movie_fps": 37.8
+      },
+      {
+        "after_present_s": 21.397158203125,
+        "guest_fps": 1.7,
+        "movie_percent": 61.5,
+        "movie_fps": 36.9
+      },
+      {
+        "after_present_s": 22.404158203125,
+        "guest_fps": 1.4,
+        "movie_percent": 61.9,
+        "movie_fps": 37.1
+      },
+      {
+        "after_present_s": 23.411158203125,
+        "guest_fps": 1.3,
+        "movie_percent": 71.7,
+        "movie_fps": 43.0
+      },
+      {
+        "after_present_s": 24.417158203125,
+        "guest_fps": 1.7,
+        "movie_percent": 82.4,
+        "movie_fps": 49.4
+      },
+      {
+        "after_present_s": 25.424158203125,
+        "guest_fps": 2.1,
+        "movie_percent": 79.9,
+        "movie_fps": 48.0
+      },
+      {
+        "after_present_s": 26.430158203125,
+        "guest_fps": 2.6,
+        "movie_percent": 78.2,
+        "movie_fps": 46.9
+      },
+      {
+        "after_present_s": 27.436158203125,
+        "guest_fps": 2.1,
+        "movie_percent": 75.8,
+        "movie_fps": 45.5
+      },
+      {
+        "after_present_s": 28.443158203125,
+        "guest_fps": 1.3,
+        "movie_percent": 71.9,
+        "movie_fps": 43.2
+      },
+      {
+        "after_present_s": 29.449158203125,
+        "guest_fps": 1.2,
+        "movie_percent": 72.4,
+        "movie_fps": 43.4
+      },
+      {
+        "after_present_s": 30.456158203125,
+        "guest_fps": 1.3,
+        "movie_percent": 72.1,
+        "movie_fps": 43.2
+      },
+      {
+        "after_present_s": 31.466158203125,
+        "guest_fps": 0.8,
+        "movie_percent": 38.8,
+        "movie_fps": 23.3
+      }
+    ],
+    "late_hud": [
+      {
+        "after_present_s": 20.389158203125,
+        "guest_fps": 1.8,
+        "movie_percent": 62.9,
+        "movie_fps": 37.8
+      },
+      {
+        "after_present_s": 21.397158203125,
+        "guest_fps": 1.7,
+        "movie_percent": 61.5,
+        "movie_fps": 36.9
+      },
+      {
+        "after_present_s": 22.404158203125,
+        "guest_fps": 1.4,
+        "movie_percent": 61.9,
+        "movie_fps": 37.1
+      },
+      {
+        "after_present_s": 23.411158203125,
+        "guest_fps": 1.3,
+        "movie_percent": 71.7,
+        "movie_fps": 43.0
+      },
+      {
+        "after_present_s": 24.417158203125,
+        "guest_fps": 1.7,
+        "movie_percent": 82.4,
+        "movie_fps": 49.4
+      },
+      {
+        "after_present_s": 25.424158203125,
+        "guest_fps": 2.1,
+        "movie_percent": 79.9,
+        "movie_fps": 48.0
+      },
+      {
+        "after_present_s": 26.430158203125,
+        "guest_fps": 2.6,
+        "movie_percent": 78.2,
+        "movie_fps": 46.9
+      },
+      {
+        "after_present_s": 27.436158203125,
+        "guest_fps": 2.1,
+        "movie_percent": 75.8,
+        "movie_fps": 45.5
+      },
+      {
+        "after_present_s": 28.443158203125,
+        "guest_fps": 1.3,
+        "movie_percent": 71.9,
+        "movie_fps": 43.2
+      }
+    ],
+    "late_gpu": {
+      "busy_percent": {
+        "n": 15,
+        "mean": 58.4,
+        "median": 60,
+        "min": 50,
+        "max": 65
+      },
+      "power_w": {
+        "n": 15,
+        "mean": 40.333333333333336,
+        "median": 35.0,
+        "min": 25.0,
+        "max": 67.0
+      },
+      "gfx_mhz": {
+        "n": 15,
+        "mean": 1741,
+        "median": 1884,
+        "min": 800,
+        "max": 1924
+      }
+    },
+    "phases": {
+      "image-consumer-batch": {
+        "calls": 21831,
+        "wall_us": 5091
+      },
+      "native-stage": {
+        "calls": 21833,
+        "wall_us": 2794392
+      },
+      "replay-job": {
+        "calls": 16716,
+        "wall_us": 9373672
+      },
+      "buffer-prologue": {
+        "calls": 8271,
+        "wall_us": 507051
+      },
+      "pool-retirement": {
+        "calls": 16736,
+        "wall_us": 636
+      },
+      "completion-prefix": {
+        "calls": 19009,
+        "wall_us": 12292160
+      },
+      "texture-view": {
+        "calls": 22812,
+        "wall_us": 746710
+      },
+      "canonical-access": {
+        "calls": 9375,
+        "wall_us": 513742
+      },
+      "native-draw": {
+        "calls": 4760,
+        "wall_us": 1099419
+      },
+      "cpu-input-acquire": {
+        "calls": 879,
+        "wall_us": 27927
+      },
+      "cpu-input-capture": {
+        "calls": 10416,
+        "wall_us": 1153521
+      }
+    },
+    "last_memory": {
+      "elapsed": 46.26501138599997,
+      "rss": "5101816 kB",
+      "hwm": "5101816 kB"
+    },
+    "cpu_capture": [],
+    "frametime": [],
+    "preparation_failure_count": 0,
+    "checkpoints": [
+      {
+        "stage": "runner-started",
+        "elapsed": 0
+      },
+      {
+        "stage": "shader-placement-local",
+        "elapsed": 0,
+        "startup": "desktop",
+        "live_cold": "desktop"
+      },
+      {
+        "stage": "shader-preparation-started",
+        "elapsed": 1.247922569004004,
+        "source": "game.err",
+        "marker": "pipeline preparation PREPARING"
+      },
+      {
+        "stage": "shader-preparation-complete",
+        "elapsed": 4.895154728998023,
+        "source": "game.err",
+        "marker": "pipeline preparation finished"
+      },
+      {
+        "stage": "first-guest-present",
+        "elapsed": 17.11561964700377,
+        "source": "game.err",
+        "marker": "first guest image successfully presented"
+      },
+      {
+        "stage": "video-delivery-started",
+        "elapsed": 21.571204892003152,
+        "source": "game.err",
+        "marker": "guest-delivered movie progress"
+      },
+      {
+        "stage": "video-nonblank-observed",
+        "elapsed": 22.420748174001346,
+        "image": "window-22.png",
+        "meaning": "pixel content only; scene correctness unverified"
+      },
+      {
+        "stage": "nonblank-video-source-delivered",
+        "elapsed": 25.939187074000074,
+        "source": "game.err",
+        "marker": "video: nonblank picture delivered"
+      }
+    ]
+  },
+  "candidate": {
+    "run": "/tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T212638.658690Z-performance",
+    "result": {
+      "status": "ended",
+      "runner_exit": 0,
+      "signal": null,
+      "outcome": "ended",
+      "intentional_interrupt": false,
+      "gameplay_verified": false,
+      "forest_verified": false,
+      "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+    },
+    "progress": [
+      {
+        "elapsed_ms": 4,
+        "wall_ns": 1794778085434852358,
+        "not_displayed": 0,
+        "displayed": 1
+      },
+      {
+        "elapsed_ms": 5006,
+        "wall_ns": 1794778090436301287,
+        "not_displayed": 10,
+        "displayed": 320
+      },
+      {
+        "elapsed_ms": 10001,
+        "wall_ns": 1794778095431148335,
+        "not_displayed": 10,
+        "displayed": 465
+      },
+      {
+        "elapsed_ms": 15005,
+        "wall_ns": 1794778100435255989,
+        "not_displayed": 10,
+        "displayed": 626
+      },
+      {
+        "elapsed_ms": 20007,
+        "wall_ns": 1794778105437702573,
+        "not_displayed": 10,
+        "displayed": 843
+      },
+      {
+        "elapsed_ms": 25007,
+        "wall_ns": 1794778110437718450,
+        "not_displayed": 10,
+        "displayed": 1102
+      },
+      {
+        "elapsed_ms": 30006,
+        "wall_ns": 1794778115436124768,
+        "not_displayed": 10,
+        "displayed": 1356
+      }
+    ],
+    "hud": [
+      {
+        "after_present_s": 5.829147705078125,
+        "guest_fps": 37.2,
+        "movie_percent": 18.9,
+        "movie_fps": 11.4
+      },
+      {
+        "after_present_s": 6.837147705078125,
+        "guest_fps": 25.4,
+        "movie_percent": 40.9,
+        "movie_fps": 24.5
+      },
+      {
+        "after_present_s": 7.845147705078125,
+        "guest_fps": 33.2,
+        "movie_percent": 55.6,
+        "movie_fps": 33.4
+      },
+      {
+        "after_present_s": 8.853147705078126,
+        "guest_fps": 31.8,
+        "movie_percent": 52.8,
+        "movie_fps": 31.7
+      },
+      {
+        "after_present_s": 9.860147705078125,
+        "guest_fps": 32.0,
+        "movie_percent": 54.2,
+        "movie_fps": 32.5
+      },
+      {
+        "after_present_s": 10.872147705078126,
+        "guest_fps": 30.5,
+        "movie_percent": 51.7,
+        "movie_fps": 31.0
+      },
+      {
+        "after_present_s": 11.878147705078124,
+        "guest_fps": 33.0,
+        "movie_percent": 54.8,
+        "movie_fps": 32.9
+      },
+      {
+        "after_present_s": 12.887147705078124,
+        "guest_fps": 33.8,
+        "movie_percent": 56.2,
+        "movie_fps": 33.7
+      },
+      {
+        "after_present_s": 13.895147705078125,
+        "guest_fps": 25.4,
+        "movie_percent": 42.5,
+        "movie_fps": 25.5
+      },
+      {
+        "after_present_s": 14.903147705078124,
+        "guest_fps": 32.0,
+        "movie_percent": 54.2,
+        "movie_fps": 32.5
+      },
+      {
+        "after_present_s": 15.911147705078125,
+        "guest_fps": 39.9,
+        "movie_percent": 66.4,
+        "movie_fps": 39.9
+      },
+      {
+        "after_present_s": 16.917147705078126,
+        "guest_fps": 40.7,
+        "movie_percent": 67.4,
+        "movie_fps": 40.5
+      },
+      {
+        "after_present_s": 17.926147705078126,
+        "guest_fps": 42.7,
+        "movie_percent": 71.1,
+        "movie_fps": 42.7
+      },
+      {
+        "after_present_s": 18.932147705078126,
+        "guest_fps": 43.2,
+        "movie_percent": 71.9,
+        "movie_fps": 43.2
+      },
+      {
+        "after_present_s": 19.941147705078127,
+        "guest_fps": 43.8,
+        "movie_percent": 73.0,
+        "movie_fps": 43.8
+      },
+      {
+        "after_present_s": 20.949147705078126,
+        "guest_fps": 42.3,
+        "movie_percent": 70.3,
+        "movie_fps": 42.2
+      },
+      {
+        "after_present_s": 21.956147705078124,
+        "guest_fps": 43.0,
+        "movie_percent": 71.6,
+        "movie_fps": 42.9
+      },
+      {
+        "after_present_s": 22.963147705078125,
+        "guest_fps": 49.4,
+        "movie_percent": 82.3,
+        "movie_fps": 49.4
+      },
+      {
+        "after_present_s": 23.969147705078125,
+        "guest_fps": 57.5,
+        "movie_percent": 95.8,
+        "movie_fps": 57.5
+      },
+      {
+        "after_present_s": 24.976147705078127,
+        "guest_fps": 58.3,
+        "movie_percent": 96.9,
+        "movie_fps": 58.2
+      },
+      {
+        "after_present_s": 25.982147705078123,
+        "guest_fps": 55.6,
+        "movie_percent": 93.2,
+        "movie_fps": 55.9
+      },
+      {
+        "after_present_s": 26.988147705078124,
+        "guest_fps": 52.9,
+        "movie_percent": 88.1,
+        "movie_fps": 52.9
+      },
+      {
+        "after_present_s": 27.995147705078125,
+        "guest_fps": 50.2,
+        "movie_percent": 83.6,
+        "movie_fps": 50.2
+      },
+      {
+        "after_present_s": 29.001147705078125,
+        "guest_fps": 48.4,
+        "movie_percent": 81.4,
+        "movie_fps": 48.9
+      },
+      {
+        "after_present_s": 30.008147705078127,
+        "guest_fps": 49.1,
+        "movie_percent": 81.5,
+        "movie_fps": 48.9
+      },
+      {
+        "after_present_s": 31.015147705078125,
+        "guest_fps": 42.7,
+        "movie_percent": 70.3,
+        "movie_fps": 42.2
+      }
+    ],
+    "late_hud": [
+      {
+        "after_present_s": 20.949147705078126,
+        "guest_fps": 42.3,
+        "movie_percent": 70.3,
+        "movie_fps": 42.2
+      },
+      {
+        "after_present_s": 21.956147705078124,
+        "guest_fps": 43.0,
+        "movie_percent": 71.6,
+        "movie_fps": 42.9
+      },
+      {
+        "after_present_s": 22.963147705078125,
+        "guest_fps": 49.4,
+        "movie_percent": 82.3,
+        "movie_fps": 49.4
+      },
+      {
+        "after_present_s": 23.969147705078125,
+        "guest_fps": 57.5,
+        "movie_percent": 95.8,
+        "movie_fps": 57.5
+      },
+      {
+        "after_present_s": 24.976147705078127,
+        "guest_fps": 58.3,
+        "movie_percent": 96.9,
+        "movie_fps": 58.2
+      },
+      {
+        "after_present_s": 25.982147705078123,
+        "guest_fps": 55.6,
+        "movie_percent": 93.2,
+        "movie_fps": 55.9
+      },
+      {
+        "after_present_s": 26.988147705078124,
+        "guest_fps": 52.9,
+        "movie_percent": 88.1,
+        "movie_fps": 52.9
+      },
+      {
+        "after_present_s": 27.995147705078125,
+        "guest_fps": 50.2,
+        "movie_percent": 83.6,
+        "movie_fps": 50.2
+      }
+    ],
+    "late_gpu": {
+      "busy_percent": {
+        "n": 15,
+        "mean": 61.86666666666667,
+        "median": 63,
+        "min": 54,
+        "max": 65
+      },
+      "power_w": {
+        "n": 15,
+        "mean": 47.333333333333336,
+        "median": 49.0,
+        "min": 32.0,
+        "max": 65.0
+      },
+      "gfx_mhz": {
+        "n": 15,
+        "mean": 2286.4,
+        "median": 1882,
+        "min": 1165,
+        "max": 3249
+      }
+    },
+    "phases": {
+      "pool-retirement": {
+        "calls": 18462,
+        "wall_us": 670
+      },
+      "replay-job": {
+        "calls": 18441,
+        "wall_us": 6006282
+      },
+      "completion-prefix": {
+        "calls": 21153,
+        "wall_us": 13037599
+      },
+      "cpu-input-capture": {
+        "calls": 12382,
+        "wall_us": 1297576
+      },
+      "canonical-access": {
+        "calls": 11162,
+        "wall_us": 573509
+      },
+      "cpu-input-acquire": {
+        "calls": 1114,
+        "wall_us": 35186
+      },
+      "texture-view": {
+        "calls": 27356,
+        "wall_us": 303932
+      },
+      "image-consumer-batch": {
+        "calls": 26018,
+        "wall_us": 6383
+      },
+      "native-stage": {
+        "calls": 26019,
+        "wall_us": 2383158
+      },
+      "native-draw": {
+        "calls": 5780,
+        "wall_us": 1080859
+      },
+      "buffer-prologue": {
+        "calls": 8584,
+        "wall_us": 512456
+      },
+      "buffer-publication": {
+        "calls": 12,
+        "wall_us": 180
+      }
+    },
+    "last_memory": {
+      "elapsed": 116.05368146100227,
+      "rss": "5031836 kB",
+      "hwm": "5062768 kB"
+    },
+    "cpu_capture": [],
+    "frametime": [],
+    "preparation_failure_count": 14,
+    "checkpoints": [
+      {
+        "stage": "runner-started",
+        "elapsed": 0
+      },
+      {
+        "stage": "shader-placement-local",
+        "elapsed": 0,
+        "startup": "desktop",
+        "live_cold": "desktop"
+      },
+      {
+        "stage": "shader-preparation-started",
+        "elapsed": 1.2471066119978786,
+        "source": "game.err",
+        "marker": "pipeline preparation PREPARING"
+      },
+      {
+        "stage": "preparation-progress-check",
+        "elapsed": 60.27613628299878,
+        "meaning": "inspect preparation progress and resources; no guest frame yet"
+      },
+      {
+        "stage": "shader-preparation-complete",
+        "elapsed": 75.38002692200098,
+        "source": "game.err",
+        "marker": "pipeline preparation finished"
+      },
+      {
+        "stage": "first-guest-present",
+        "elapsed": 86.78178778800066,
+        "source": "game.err",
+        "marker": "first guest image successfully presented"
+      },
+      {
+        "stage": "video-delivery-started",
+        "elapsed": 91.70168331600144,
+        "source": "game.err",
+        "marker": "guest-delivered movie progress"
+      },
+      {
+        "stage": "video-nonblank-observed",
+        "elapsed": 92.11887464299798,
+        "image": "window-92.png",
+        "meaning": "pixel content only; scene correctness unverified"
+      },
+      {
+        "stage": "nonblank-video-source-delivered",
+        "elapsed": 95.34310312400339,
+        "source": "game.err",
+        "marker": "video: nonblank picture delivered"
+      }
+    ]
+  }
+}

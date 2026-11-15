@@ -1,0 +1,3140 @@
+3146538 40922.370092557: 
+	    561ce3bd2510 core::intrinsics::rotate_left::<u64> (inlined)
+	    561ce3bd2510 <u64>::rotate_left (inlined)
+	    561ce3bd2510 <core::hash::sip::Sip13Rounds as core::hash::sip::Sip>::c_rounds (inlined)
+	    561ce3bd2510 <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write (/tmp/zelda-gpu-feed-re5r3pu4/source/target/release/host)
+	 a37c0d9c504f291 [unknown] ([unknown])
+
+3146330 40922.382822580: 
+	    561ce3d0f183 <alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, usize, u8, alloc::collections::btree::node::marker::Internal>, alloc::collections::btree::node::marker::Edge>>::descend (inlined)
+	    561ce3d0f183 <alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, usize, u8, alloc::collections::btree::node::marker::LeafOrInternal>>::search_tree_for_bifurcation::<usize, (core::ops::range::Bound<usize>, core::ops::range::Bound<usize>)> (inlined)
+	    561ce3d0f183 <alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, usize, u8, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<usize, (core::ops::range::Bound<usize>, core::ops::range::Bound<usize>)> (/tmp/zelda-gpu-feed-re5r3pu4/source/target/release/host)
+	    561ce379066f [unknown] (/tmp/zelda-gpu-feed-re5r3pu4/source/target/release/host)
+
+3146544 40922.384232987: 
+	    561ce35e5fdf <core::ptr::non_null::NonNull<ampere_spirv::interface::global::GlobalRoot> as core::cmp::PartialEq>::eq (inlined)
+	    561ce35e5fdf <core::slice::iter::Iter<ampere_spirv::interface::global::GlobalRoot> as core::iter::traits::iterator::Iterator>::next (inlined)
+	    561ce35e5fdf <nvn::native::Runtime>::capture_native_roots (inlined)
+	    561ce35e5fdf <nvn::native::Runtime>::prepare_inputs (/tmp/zelda-gpu-feed-re5r3pu4/source/target/release/host)
+
+3146538 40922.388375277: 
+	    561ce37fa81d <hashbrown::raw::RawTableInner>::probe_seq (inlined)
+	    561ce37fa81d <hashbrown::raw::RawTableInner>::find_inner (inlined)
+	    561ce37fa81d <hashbrown::raw::RawTable<((u8, u32), core::option::Option<u32>)>>::find::<hashbrown::map::equivalent_key<(u8, u32), (u8, u32), core::option::Option<u32>>::{closure#0}> (inlined)
+	    561ce37fa81d <hashbrown::raw::RawTable<((u8, u32), core::option::Option<u32>)>>::get::<hashbrown::map::equivalent_key<(u8, u32), (u8, u32), core::option::Option<u32>>::{closure#0}> (inlined)
+	    561ce37fa81d <hashbrown::map::HashMap<(u8, u32), core::option::Option<u32>, std::hash::random::RandomState>>::get::<(u8, u32)> (inlined)
+	    561ce37fa81d <std::collections::hash::map::HashMap<(u8, u32), core::option::Option<u32>>>::get::<(u8, u32)> (inlined)
+	    561ce37fa81d <nvn::native::replay::native_shader::memory::values::Words>::word (/tmp/zelda-gpu-feed-re5r3pu4/source/target/release/host)
+	          7e8fff [unknown] ([unknown])
+	    7f2dad0b7d9f [unknown] ([unknown])
+
+3146330 40922.399983227: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146834 40922.401868510: 
+
+3146541 40922.411182043: 
+	    7f485571bd9d ioctl (/usr/lib/libc.so.6)
+
+3146538 40922.444791428: 
+
+3146830 40922.472318440: 
+
+3146538 40922.475256306: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40922.476661443: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40922.482964369: 
+	    7f4856901d85 __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40922.496215699: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146831 40922.503161562: 
+
+3146541 40922.509812813: 
+	    7f485571bd9d ioctl (/usr/lib/libc.so.6)
+
+3146538 40922.522670768: 
+
+3146330 40922.523007112: 
+
+3146544 40922.536648596: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146831 40922.541034429: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146834 40922.549783985: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146832 40922.553750143: 
+	    7f4850616504 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146687 40922.567419988: 
+
+3146330 40922.572048794: 
+
+3146544 40922.573145747: 
+	    7f4855776e0e [unknown] (/usr/lib/libc.so.6)
+
+3146538 40922.573811965: 
+
+3146538 40922.586393217: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40922.608239700: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146830 40922.624424286: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146832 40922.625220805: 
+
+3146538 40922.635030214: 
+
+3146330 40922.646918257: 
+	    7f48557211ee process_vm_writev (/usr/lib/libc.so.6)
+
+3146544 40922.650234057: 
+
+3146330 40922.652647306: 
+
+3146538 40922.664818343: 
+	    7f48556a73c7 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a79ad [unknown] (/usr/lib/libc.so.6)
+
+3146538 40922.671264001: 
+
+3146831 40922.680856997: 
+	    7f4850616525 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	        1fffffff [unknown] ([unknown])
+
+3146330 40922.682444886: 
+	    7f48556ed54b __getpid (/usr/lib/libc.so.6)
+
+3146544 40922.704092527: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146538 40922.720895870: 
+	    7f4855776537 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40922.726328665: 
+	    7f4856901d85 __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146330 40922.727579000: 
+	    7f48545781c3 cg_core_7005368fc0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       11ffffa91 [unknown] ([unknown])
+
+3146687 40922.739391073: 
+	    7f485691ecc4 __tls_get_addr (/usr/lib/ld-linux-x86-64.so.2)
+	    7f4850616967 cg_cached_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146330 40922.748014917: 
+	    7f4842e68fc5 f_70000511c0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f484487d0a4 f_70006e6be0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850e94c21 cg_core_70002cacc0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      70002cacbf [unknown] ([unknown])
+
+3146538 40922.762417031: 
+	    7f4855776421 [unknown] (/usr/lib/libc.so.6)
+
+3146830 40922.774285634: 
+	    7f48557765c6 [unknown] (/usr/lib/libc.so.6)
+
+3146831 40922.778789908: 
+
+3146538 40922.781971517: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146833 40922.784117653: 
+
+3146544 40922.784404086: 
+
+3146330 40922.784614349: 
+	    7f4850617bac cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       57025259f [unknown] ([unknown])
+
+3146832 40922.786978697: 
+	    7f48506169fb cg_overridden (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      7004e82ddf [unknown] ([unknown])
+
+3146538 40922.787513404: 
+
+3146538 40922.804574569: 
+
+3146330 40922.814131495: 
+
+3146831 40922.815030316: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146538 40922.825410681: 
+
+3146689 40922.831178251: 
+	    7f4856229657 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485623c2d7 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485620770e [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485620a95a [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485620ae0b opus_decode (/usr/lib/libopus.so.0.11.1)
+
+3146834 40922.844391570: 
+
+3146330 40922.847627299: 
+
+3146836 40922.851799089: 
+	    7f4842e17b85 f_700002ab40 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       2ad13c297 [unknown] ([unknown])
+
+3146538 40922.852508758: 
+	    7f48556a89bf tcache_get_n (inlined)
+	    7f48556a89bf tcache_get (inlined)
+	    7f48556a89bf malloc (/usr/lib/libc.so.6)
+	    7f3432553616 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34325eb390 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34325eb4f4 [unknown] (/usr/lib/libvulkan_radeon.so)
+
+3146832 40922.853304687: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40922.870934070: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146541 40922.880432505: 
+	    7f485571bd9d ioctl (/usr/lib/libc.so.6)
+
+3146834 40922.882884195: 
+
+3146330 40922.884373342: 
+
+3146538 40922.892673963: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146830 40922.908825287: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40922.909507836: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40922.930169175: 
+
+3146832 40922.938613847: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40922.943900721: 
+
+3146330 40922.944115023: 
+
+3146330 40922.947628976: 
+	    7f48556e4972 clock_gettime (/usr/lib/libc.so.6)
+
+3146687 40922.973381726: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146832 40922.984161347: 
+
+3146544 40922.984236217: 
+
+3146830 40922.985581024: 
+
+3146538 40922.988052174: 
+
+3146831 40923.004108927: 
+	    7f4842e9753c f_700005fe60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      7004bfaa47 [unknown] ([unknown])
+
+3146538 40923.005795388: 
+	    7f4855776384 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40923.017887684: 
+	    7f48556a8e8a cfree (/usr/lib/libc.so.6)
+
+3146544 40923.021389856: 
+
+3146538 40923.022430988: 
+	    7f48556a7fc1 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3146538 40923.024948039: 
+
+3146830 40923.035149922: 
+
+3146833 40923.038581923: 
+	    7f4842e980aa f_700005fe60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e9667b f_700005fe10 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48506165c4 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f484f6a11e7 f_700536eb00 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40923.050583938: 
+
+3146538 40923.066715323: 
+
+3146538 40923.081972177: 
+
+3146830 40923.093340684: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40923.097958120: 
+
+3146330 40923.102082609: 
+
+3146538 40923.121225890: 
+
+3146330 40923.128399507: 
+	    7f48556a8eb4 cfree (/usr/lib/libc.so.6)
+
+3146833 40923.129007824: 
+
+3146830 40923.137424166: 
+	    7f4843b9fbe0 f_700033e920 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4843b91476 f_700033d6a0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       25a510e67 [unknown] ([unknown])
+
+3146538 40923.139021445: 
+
+3146834 40923.147335296: 
+	    7f48556ed54b __getpid (/usr/lib/libc.so.6)
+
+3146997 40923.147776441: 
+
+3146832 40923.154534342: 
+
+3146831 40923.155142270: 
+
+3146538 40923.163831655: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146544 40923.169714866: 
+	    7f48556a9258 arena_for_chunk (inlined)
+	    7f48556a9258 realloc (/usr/lib/libc.so.6)
+
+3146390 40923.187624712: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146544 40923.190795660: 
+
+3146330 40923.191135514: 
+	    7f4844788524 f_70006c3180 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48442e65a6 f_700055af40 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4843e86b4f f_7000415300 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e9d376 f_700005fe60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e679a4 f_7000050b20 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40923.192713183: 
+
+3146330 40923.195006411: 
+	    7f48557765c6 [unknown] (/usr/lib/libc.so.6)
+
+3146830 40923.200360955: 
+
+3146538 40923.209417335: 
+
+3146538 40923.231277818: 
+
+3146330 40923.241536242: 
+
+3146830 40923.245751823: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146836 40923.246534633: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146538 40923.247242531: 
+	    7f4855776380 [unknown] (/usr/lib/libc.so.6)
+
+3146537 40923.258910992: 
+	    7f48556a4ef1 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a61e7 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a62f6 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40923.260234158: 
+
+3146538 40923.268079402: 
+	    7f4855776380 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40923.281186401: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146538 40923.285731966: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40923.302436327: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40923.315262852: 
+
+3146538 40923.317308197: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40923.322087594: 
+
+3146538 40923.326757721: 
+
+3146330 40923.333290019: 
+	    7f4856901d88 __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40923.336879913: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40923.355170253: 
+
+3146544 40923.358108009: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+	    7f48556a80c0 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3146833 40923.360518038: 
+	    7f48556ed54b __getpid (/usr/lib/libc.so.6)
+
+3146831 40923.362268159: 
+
+3146330 40923.373416344: 
+
+3146686 40923.378502555: 
+
+3146538 40923.379292194: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40923.398161552: 
+
+3146390 40923.410759244: 
+
+3146538 40923.414750562: 
+	    7f48556a9130 musable (inlined)
+	    7f48556a9130 realloc (/usr/lib/libc.so.6)
+
+3146544 40923.429079795: 
+	    7f48556a7fda [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3146834 40923.434365559: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40923.448301447: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146537 40923.449015536: 
+	    7f48556a7122 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a7fc9 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3146832 40923.449515362: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146830 40923.449897227: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      700068fadf [unknown] ([unknown])
+
+3146330 40923.451248493: 
+
+3147002 40923.461659508: 
+
+3146830 40923.462751362: 
+
+3146831 40923.463691663: 
+	    7f48557211ae process_vm_readv (/usr/lib/libc.so.6)
+
+3146832 40923.464207459: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40923.467990185: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146330 40923.484006738: 
+
+3146538 40923.485877061: 
+
+3146837 40923.486433527: 
+
+3146538 40923.491626180: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146330 40923.499358093: 
+
+3146830 40923.500106152: 
+
+3146831 40923.504157701: 
+
+3146538 40923.509574407: 
+	    7f485577653b [unknown] (/usr/lib/libc.so.6)
+
+3146832 40923.517902147: 
+
+3146538 40923.529341545: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146537 40923.540285957: 
+
+3146830 40923.543861510: 
+	    7f48556e496d clock_gettime (/usr/lib/libc.so.6)
+
+3146330 40923.544568979: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146685 40923.545007684: 
+	    7f4856636854 [unknown] (/usr/lib/spa-0.2/support/libspa-support.so)
+	    7f4855dbdf80 [unknown] (/usr/lib/libpipewire-0.3.so.0.1609.0)
+	    7f4855698041 [unknown] (/usr/lib/libc.so.6)
+	    7f485572072b [unknown] (/usr/lib/libc.so.6)
+
+3146544 40923.545180406: 
+	    7f4855776e04 [unknown] (/usr/lib/libc.so.6)
+
+3146869 40923.560104666: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146330 40923.561642015: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146833 40923.562735008: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146834 40923.567381924: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40923.567591337: 
+
+3146330 40923.568791521: 
+
+3146541 40923.574706003: 
+
+3146544 40923.583699531: 
+
+3146538 40923.584692083: 
+	    7f485571bd9d ioctl (/usr/lib/libc.so.6)
+	    7f34326a8e52 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f343259045f [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f343250a9be [unknown] (/usr/lib/libvulkan_radeon.so)
+
+3146830 40923.585437322: 
+
+3146565 40923.586646397: 
+	    7f485456e8ff cg_core_7005366270 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	              3f [unknown] ([unknown])
+
+3146546 40923.587717230: 
+	    7f485691eca4 __tls_get_addr (/usr/lib/ld-linux-x86-64.so.2)
+	    7f48506169d3 cg_overridden (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f33b7c9f1af [unknown] ([unknown])
+
+3146538 40923.588018123: 
+
+3146833 40923.599222368: 
+
+3146330 40923.606142072: 
+	    7f4856901de2 __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146830 40923.607056773: 
+	    7f4855776d84 [unknown] (/usr/lib/libc.so.6)
+
+3146687 40923.612611090: 
+	    7f48506165b5 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f485477240d cg_core_7005430a20 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       1ac69e93f [unknown] ([unknown])
+
+3146691 40923.612900154: 
+	    7f484df75631 f_700370a5a0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       10000bb7e [unknown] ([unknown])
+
+3146390 40923.619840057: 
+	    7f485571bd9d ioctl (/usr/lib/libc.so.6)
+
+3146837 40923.621412446: 
+
+3146544 40923.622532880: 
+
+3146832 40923.623797865: 
+
+3146538 40923.625173182: 
+
+3146330 40923.634259781: 
+
+3146538 40923.641752592: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146830 40923.644104230: 
+
+3146544 40923.659154472: 
+
+3146835 40923.664801090: 
+	    7f4842e1991c f_700002ab40 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e1692b f_700002aae0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4851c75148 cg_core_7000dd25c0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	              20 [unknown] ([unknown])
+
+3146538 40923.681594822: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146835 40923.682268470: 
+	    7f4850617bad cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	               1 [unknown] ([unknown])
+
+3146538 40923.688510236: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146831 40923.699012033: 
+
+3146330 40923.699912264: 
+	    7f485577653b [unknown] (/usr/lib/libc.so.6)
+
+3146832 40923.701168929: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40923.701385001: 
+
+3146832 40923.705667573: 
+
+3146538 40923.707108960: 
+
+3146833 40923.713599109: 
+
+3146686 40923.719628021: 
+
+3146833 40923.722000170: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40923.723077553: 
+
+3146330 40923.735846827: 
+
+3146830 40923.736146441: 
+	    7f484f692e25 f_7005363b00 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3084b6c1af [unknown] ([unknown])
+
+3147003 40923.750773107: 
+
+3146831 40923.753392839: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146544 40923.755508994: 
+	    7f48557211ae process_vm_readv (/usr/lib/libc.so.6)
+
+3146837 40923.758460060: 
+	    7f4853ff8d20 cg_core_70053695f0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146691 40923.762312536: 
+	    7f484df74d67 f_700370a5a0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       1ae37e94b [unknown] ([unknown])
+
+3146330 40923.773990777: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146834 40923.777421179: 
+	    7f4855641ed3 getenv (/usr/lib/libc.so.6)
+
+3146538 40923.780515896: 
+
+3146330 40923.791405678: 
+
+3146834 40923.809574367: 
+	    7f48556a8eb4 cfree (/usr/lib/libc.so.6)
+
+3146544 40923.813553005: 
+
+3146837 40923.815291776: 
+
+3146833 40923.816322668: 
+
+3146998 40923.826117146: 
+	    7f485691ecb7 __tls_get_addr (/usr/lib/ld-linux-x86-64.so.2)
+	    7f485061651d rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48506165c4 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f2e04b43d07 [unknown] ([unknown])
+
+3146544 40923.832043448: 
+	    7f4855776e0e [unknown] (/usr/lib/libc.so.6)
+
+3146565 40923.833722098: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	        31b19147 [unknown] ([unknown])
+
+3146538 40923.836212818: 
+
+3146538 40923.846183158: 
+	    7f48557765c6 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40923.850493130: 
+
+3146689 40923.850689793: 
+	    7f485620ae90 opus_decode (/usr/lib/libopus.so.0.11.1)
+
+3146544 40923.857438574: 
+	    7f4855776e13 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40923.862486915: 
+
+3146834 40923.868678550: 
+
+3146687 40923.871523864: 
+	    7f4854577e82 cg_core_7005368f60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48430eb804 f_700011dd60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f484de6e391 f_70036d52d0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f484de6df5a f_70036d51d0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      70036d5257 [unknown] ([unknown])
+
+3146834 40923.878460738: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40923.878541519: 
+
+3146832 40923.888689791: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146330 40923.909208289: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146544 40923.911868331: 
+
+3146839 40923.913778154: 
+
+3146538 40923.914596504: 
+
+3146834 40923.915940520: 
+	    7f48558da35e stmxcsr_inline_asm (inlined)
+	    7f48558da35e fesetenv (/usr/lib/libm.so.6)
+	    7f48506162ae cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146830 40923.924735506: 
+
+3146538 40923.932797134: 
+	    7f343252af3e [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f3432438c12 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34324391be [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f3432439a4a [unknown] (/usr/lib/libvulkan_radeon.so)
+
+3146832 40923.932815624: 
+
+3146834 40923.944148341: 
+
+3146538 40923.944489835: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146330 40923.951789143: 
+	    7f48558da35e stmxcsr_inline_asm (inlined)
+	    7f48558da35e fesetenv (/usr/lib/libm.so.6)
+	    7f48506162ae cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40923.954671937: 
+
+3146832 40923.961233657: 
+	    7f4842e96c67 f_700005fe60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      7004bfaa47 [unknown] ([unknown])
+
+3146834 40923.963683856: 
+	    7f48556ed54b __getpid (/usr/lib/libc.so.6)
+
+3146330 40923.964986022: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40923.971647902: 
+
+3146832 40923.972320951: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146330 40923.983657387: 
+	    7f48446029e2 f_70006468b0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146830 40923.986151027: 
+	    7f4855775c3c [unknown] (/usr/lib/libc.so.6)
+
+3146537 40923.989957823: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146538 40923.989985114: 
+	    7f48556a8eb4 cfree (/usr/lib/libc.so.6)
+
+3146833 40924.000389789: 
+	    7f48556a8e6b cfree (/usr/lib/libc.so.6)
+
+3146834 40924.001158269: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40924.006017437: 
+	    7f485577653b [unknown] (/usr/lib/libc.so.6)
+	    7f48556a80c0 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3146831 40924.007283202: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146330 40924.021138860: 
+	    7f48558da3d1 ldmxcsr_inline_asm (inlined)
+	    7f48558da3d1 fesetenv (/usr/lib/libm.so.6)
+	    7f4850616284 cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146544 40924.023703491: 
+	    7f4855776e09 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40924.024071905: 
+
+3146830 40924.026406743: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146541 40924.032464346: 
+	    7f485571bda4 ioctl (/usr/lib/libc.so.6)
+
+3146538 40924.039594702: 
+	    7f485577653b [unknown] (/usr/lib/libc.so.6)
+
+3146687 40924.039787815: 
+	    7f485061694b cg_cached_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146330 40924.062181255: 
+	    7f48506169fb cg_overridden (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48506165c4 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4845e096ec f_7001202ce0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f484f653fa3 f_70053351a0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40924.063071746: 
+
+3146330 40924.078914737: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146687 40924.102964347: 
+	    7f4856901d55 __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40924.107103297: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146330 40924.110067113: 
+
+3146831 40924.118245461: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146832 40924.120068673: 
+
+3146538 40924.120278536: 
+
+3146832 40924.132241470: 
+
+3146330 40924.132842457: 
+
+3146538 40924.138637628: 
+	    7f34324e6039 [unknown] (/usr/lib/libvulkan_radeon.so)
+
+3146830 40924.139007892: 
+	    7f48556ed54b __getpid (/usr/lib/libc.so.6)
+
+3146330 40924.151714355: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146538 40924.155979217: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146830 40924.172493406: 
+
+3146544 40924.174593851: 
+
+3146538 40924.188226846: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146831 40924.189428130: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	         b4a6ca1 [unknown] ([unknown])
+
+3146838 40924.190288101: 
+
+3146832 40924.193188706: 
+	    7f4856901d82 __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	         b83ce43 [unknown] ([unknown])
+
+3146538 40924.204795636: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146390 40924.205051359: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146832 40924.207245435: 
+	    7f4855776447 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40924.208517361: 
+
+3146538 40924.210296722: 
+
+3146565 40924.211443246: 
+
+3146538 40924.226620879: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146836 40924.228980268: 
+
+3146840 40924.228983958: 
+	    7f4842e19040 f_700002ab40 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e1692b f_700002aae0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4851c75148 cg_core_7000dd25c0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	               1 [unknown] ([unknown])
+
+3146830 40924.231494848: 
+
+3146833 40924.231790091: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40924.233283219: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146664 40924.244964500: 
+
+3146833 40924.245682889: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146835 40924.246657241: 
+
+3146538 40924.251011783: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146830 40924.270730681: 
+	    7f485061694b cg_cached_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146330 40924.272260360: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146832 40924.272301470: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40924.272433572: 
+
+3146834 40924.276072286: 
+	    7f48557765c6 [unknown] (/usr/lib/libc.so.6)
+
+3146834 40924.281189107: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146837 40924.288465255: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146538 40924.289650040: 
+
+3146831 40924.290809584: 
+
+3146830 40924.302078120: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146833 40924.303063512: 
+
+3146330 40924.305039925: 
+
+3146544 40924.306562604: 
+	    7f4855776e09 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40924.309634461: 
+
+3146330 40924.323219015: 
+
+3146538 40924.329365289: 
+
+3146541 40924.329925966: 
+
+3146831 40924.330135498: 
+
+3146330 40924.342831301: 
+
+3146544 40924.343089464: 
+
+3146544 40924.344111737: 
+	    7f48557764f7 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40924.348479750: 
+
+3146835 40924.355867029: 
+	    7f4842e17bf4 f_700002ab40 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       2ad0bb42f [unknown] ([unknown])
+
+3146330 40924.358859955: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146691 40924.359379101: 
+	    7f484df74f18 f_700370a5a0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       1ae37e1d3 [unknown] ([unknown])
+
+3146837 40924.363733514: 
+
+3146538 40924.364336421: 
+	    7f48557765c1 [unknown] (/usr/lib/libc.so.6)
+
+3146832 40924.366569448: 
+
+3147006 40924.374737026: 
+	    7f3432639461 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f343263a48a [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f3432529e6b [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f343252a5ad [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f343252abec [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f343243312a [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f3432433366 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f343243ab9c [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f343243c053 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34325d8585 [unknown] (/usr/lib/libvulkan_radeon.so)
+
+3146833 40924.375942301: 
+
+3146544 40924.379441453: 
+
+3146538 40924.379884608: 
+	    7f48556a5072 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a61fd [unknown] (/usr/lib/libc.so.6)
+	    7f48556a62f6 [unknown] (/usr/lib/libc.so.6)
+
+3146838 40924.382655862: 
+	    7f48558da35e stmxcsr_inline_asm (inlined)
+	    7f48558da35e fesetenv (/usr/lib/libm.so.6)
+	    7f48506162ae cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40924.382681972: 
+
+3146830 40924.382962476: 
+	    7f485061694b cg_cached_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146830 40924.389134550: 
+	    7f4850616a8b cg_overridden (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	               f [unknown] ([unknown])
+
+3146830 40924.394475015: 
+
+3146830 40924.397023695: 
+	    7f485061626f cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146830 40924.403346532: 
+
+3146541 40924.410491578: 
+
+3146833 40924.414508476: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40924.421848705: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146869 40924.422155969: 
+	    7f48556e4950 clock_gettime (/usr/lib/libc.so.6)
+
+3146537 40924.422323601: 
+
+3146830 40924.424023381: 
+
+3146544 40924.424790910: 
+
+3146544 40924.429815751: 
+
+3146538 40924.431289619: 
+
+3146832 40924.432143159: 
+
+3146330 40924.433522346: 
+
+3146538 40924.436331170: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40924.441356090: 
+
+3146330 40924.453436206: 
+	    7f4842e98177 f_700005fe60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e679a4 f_7000050b20 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146833 40924.453756900: 
+
+3146538 40924.455513341: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146544 40924.470781175: 
+	    7f4855776e13 [unknown] (/usr/lib/libc.so.6)
+
+3146390 40924.471447593: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40924.475266589: 
+
+3146831 40924.485325071: 
+	    7f48558da3d1 ldmxcsr_inline_asm (inlined)
+	    7f48558da3d1 fesetenv (/usr/lib/libm.so.6)
+	    7f48506162ae cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40924.489371840: 
+
+3146836 40924.493772053: 
+
+3146830 40924.496525336: 
+
+3146538 40924.496830990: 
+
+3146832 40924.509805256: 
+	    7f485577654e [unknown] (/usr/lib/libc.so.6)
+
+3146538 40924.510004979: 
+	    7f485571bd9d ioctl (/usr/lib/libc.so.6)
+
+3146537 40924.510124060: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40924.510293942: 
+
+3146686 40924.512698631: 
+
+3146538 40924.515917720: 
+	    7f4855776384 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40924.523761925: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146544 40924.530494926: 
+
+3146830 40924.532700743: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146330 40924.550739810: 
+
+3146538 40924.551939365: 
+
+3146832 40924.553000537: 
+
+3146541 40924.558474813: 
+	    7f485571bdaa ioctl (/usr/lib/libc.so.6)
+
+3146830 40924.562310090: 
+
+3146538 40924.571031275: 
+
+3146330 40924.573011519: 
+
+3146831 40924.573651757: 
+
+3146538 40924.582908898: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40924.586205328: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40924.590099705: 
+
+3146544 40924.608157763: 
+
+3146538 40924.609911714: 
+	    7f48556a6f91 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a7fc9 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3146330 40924.610262728: 
+
+3146833 40924.613072992: 
+	    7f485061614d cg_stop_check (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146832 40924.613659509: 
+
+3146838 40924.621368832: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       11cec8b5f [unknown] ([unknown])
+
+3146834 40924.622294244: 
+	    7f4854624f4d cg_core_70053a56c8 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       1112c0b8f [unknown] ([unknown])
+
+3146538 40924.624914405: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146830 40924.626172490: 
+	    7f48558da35e stmxcsr_inline_asm (inlined)
+	    7f48558da35e fesetenv (/usr/lib/libm.so.6)
+	    7f48506162ae cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146869 40924.626344902: 
+	    7f48556a5072 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a61fd [unknown] (/usr/lib/libc.so.6)
+	    7f48556a62f6 [unknown] (/usr/lib/libc.so.6)
+
+3146833 40924.629388869: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3054b691af [unknown] ([unknown])
+
+3146538 40924.632925842: 
+	    7f485577646e [unknown] (/usr/lib/libc.so.6)
+
+3146839 40924.647021302: 
+
+3146538 40924.647475397: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146565 40924.648593991: 
+
+3146687 40924.659565203: 
+	    7f48506169fb cg_overridden (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       1ae1cec9f [unknown] ([unknown])
+
+3146330 40924.663208847: 
+
+3146833 40924.664236780: 
+	    7f484d2f2e9b f_7003377ce0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e9d376 f_700005fe60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e9667b f_700005fe10 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48506165c4 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f484f6a11e7 f_700536eb00 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40924.669384262: 
+
+3146830 40924.678086837: 
+
+3146686 40924.680363704: 
+
+3146832 40924.681995994: 
+
+3146330 40924.682406739: 
+
+3146544 40924.682484350: 
+
+3146830 40924.697820905: 
+
+3146838 40924.702430971: 
+	    7f48556e4962 clock_gettime (/usr/lib/libc.so.6)
+
+3146834 40924.705926883: 
+	    7f48506169b0 cg_cached_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3044b681af [unknown] ([unknown])
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       1112c0d11 [unknown] ([unknown])
+
+3146538 40924.706807713: 
+
+3146544 40924.721766554: 
+	    7f48557211ae process_vm_readv (/usr/lib/libc.so.6)
+
+3146538 40924.728820029: 
+	    7f48556a8960 malloc (/usr/lib/libc.so.6)
+
+3146330 40924.728843109: 
+
+3146998 40924.737792397: 
+
+3146537 40924.739726751: 
+
+3146834 40924.747170640: 
+
+3146830 40924.749277586: 
+
+3146833 40924.750517681: 
+	    7f48556a89bf tcache_get_n (inlined)
+	    7f48556a89bf tcache_get (inlined)
+	    7f48556a89bf malloc (/usr/lib/libc.so.6)
+
+3146831 40924.761850238: 
+
+3146834 40924.762163691: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40924.765660194: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146834 40924.768131193: 
+	    7f485061694b cg_cached_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146831 40924.778675711: 
+
+3146330 40924.780086838: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      701fffffff [unknown] ([unknown])
+	       11ffff49f [unknown] ([unknown])
+
+3146835 40924.784558132: 
+	    7f484377a5d6 f_70002bcd50 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850616967 cg_cached_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146832 40924.785919798: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40924.787510127: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146687 40924.787641189: 
+
+3146834 40924.798585361: 
+
+3146330 40924.802070913: 
+	    7f4855776558 [unknown] (/usr/lib/libc.so.6)
+
+3146839 40924.803697033: 
+	    7f4850616b75 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f484bbde6b6 f_7002c23fc0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842f88e0e f_70000a0920 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       173a1a177 [unknown] ([unknown])
+	       110f39af7 [unknown] ([unknown])
+
+3146831 40924.805189500: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146538 40924.808013975: 
+
+3147006 40924.816498657: 
+	    7f34325501f1 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f3432552e82 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34325eb390 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34325eb4f4 [unknown] (/usr/lib/libvulkan_radeon.so)
+
+3146544 40924.823462971: 
+
+3146538 40924.825112291: 
+	    7f485577653b [unknown] (/usr/lib/libc.so.6)
+
+3146832 40924.826643549: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146330 40924.827063024: 
+	    7f48556e4962 clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40924.828167178: 
+
+3146830 40924.834003678: 
+	    7f48557765c6 [unknown] (/usr/lib/libc.so.6)
+
+3146835 40924.838548483: 
+
+3146538 40924.845355555: 
+
+3146686 40924.850425236: 
+
+3146544 40924.859749829: 
+
+3146538 40924.861547311: 
+
+3146537 40924.864152522: 
+	    7f4855776380 [unknown] (/usr/lib/libc.so.6)
+
+3146833 40924.864452426: 
+
+3146330 40924.875994455: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40924.882089558: 
+
+3146538 40924.887119959: 
+	    7f48557763ab [unknown] (/usr/lib/libc.so.6)
+
+3146689 40924.896668204: 
+	    7f48562294c5 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485623f748 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485621eb6a [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485621e868 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485621ee79 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485621fbc6 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f4856221a64 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485623bcec [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485620770e [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485620a95a [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485620ae0b opus_decode (/usr/lib/libopus.so.0.11.1)
+
+3146538 40924.908686269: 
+
+3146830 40924.909448968: 
+	    7f4846680086 f_70015261e0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3084b6c1af [unknown] ([unknown])
+
+3146330 40924.909720422: 
+	    7f484425b406 f_700053e000 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40924.928774282: 
+	    7f485577653b [unknown] (/usr/lib/libc.so.6)
+
+3146330 40924.930830017: 
+
+3146831 40924.940815477: 
+
+3146833 40924.941732878: 
+
+3146538 40924.947429817: 
+	    7f34337f41e4 drmSyncobjTimelineWait (/usr/lib/libdrm.so.2.134.0)
+	    7f34326001c4 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34325f3004 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34325eb6c7 [unknown] (/usr/lib/libvulkan_radeon.so)
+
+3146330 40924.960957590: 
+
+3146330 40924.961388495: 
+
+3146538 40924.962297716: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40924.965299672: 
+
+3146538 40924.969459243: 
+	    7f485577653b [unknown] (/usr/lib/libc.so.6)
+
+3146686 40924.978045366: 
+
+3146840 40924.984782718: 
+	    7f484e7cba27 f_70038af8e0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e1f6d8 f_700002ab40 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e1692b f_700002aae0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4851c75148 cg_core_7000dd25c0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       189d0b9bf [unknown] ([unknown])
+
+3146537 40924.986898493: 
+
+3146833 40924.988451252: 
+	    7f48558da256 fegetenv (/usr/lib/libm.so.6)
+	    7f4850616247 cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40924.988565043: 
+
+3146831 40924.988989868: 
+	    7f485061694b cg_cached_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40925.008667086: 
+	    7f48556a89bf tcache_get_n (inlined)
+	    7f48556a89bf tcache_get (inlined)
+	    7f48556a89bf malloc (/usr/lib/libc.so.6)
+
+3146330 40925.008901779: 
+	    7f4842e9d2eb f_700005fe60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e679a4 f_7000050b20 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146834 40925.020063823: 
+
+3146830 40925.020620670: 
+
+3146544 40925.024707089: 
+
+3146835 40925.027649575: 
+	    7f48558da3d1 ldmxcsr_inline_asm (inlined)
+	    7f48558da3d1 fesetenv (/usr/lib/libm.so.6)
+	    7f48506162ae cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146833 40925.030150905: 
+	    7f4852c29bff cg_core_700152a730 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       116c06947 [unknown] ([unknown])
+
+3146538 40925.031387600: 
+	    7f485577648f [unknown] (/usr/lib/libc.so.6)
+
+3146834 40925.040291267: 
+
+3146840 40925.044905373: 
+	    7f4842f68003 f_700009f7d0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	fffffffdfffffffe [unknown] ([unknown])
+
+3146538 40925.049450578: 
+
+3146834 40925.058960943: 
+	    7f48558da362 fesetenv (/usr/lib/libm.so.6)
+	    7f4850616284 cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146833 40925.066339712: 
+
+3146538 40925.066727696: 
+
+3146834 40925.075893277: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	         48604fe [unknown] ([unknown])
+
+3146330 40925.078076103: 
+	    7f48556ed54b __getpid (/usr/lib/libc.so.6)
+
+3146538 40925.080187109: 
+
+3146544 40925.081458534: 
+
+3146832 40925.085193929: 
+
+3146686 40925.086324523: 
+
+3146687 40925.086837189: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	               f [unknown] ([unknown])
+	       1ac6e2f3f [unknown] ([unknown])
+
+3146538 40925.088472389: 
+
+3146330 40925.095990539: 
+
+3146832 40925.099101597: 
+
+3146544 40925.103034605: 
+
+3146833 40925.103366609: 
+	    7f4855268f0f cg_core_7005a5e270 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40925.106517186: 
+
+3146330 40925.114893068: 
+	    7f48558da362 fesetenv (/usr/lib/libm.so.6)
+	    7f4850616284 cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146390 40925.119353401: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40925.123180998: 
+
+3146330 40925.124421413: 
+	    7f484478d102 f_70006c3180 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48442e65a6 f_700055af40 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4843e86b4f f_7000415300 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e9d376 f_700005fe60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e679a4 f_7000050b20 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146330 40925.125000089: 
+
+3146691 40925.127816184: 
+	    7f484df763d8 f_700370a5a0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f484dfaab37 f_7003716550 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       11f3cdf4f [unknown] ([unknown])
+
+3147003 40925.133278349: 
+	    7f4850617ba9 cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       117bc5e37 [unknown] ([unknown])
+
+3146830 40925.137809494: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3147002 40925.151011923: 
+
+3146686 40925.152452441: 
+
+3146834 40925.152991887: 
+
+3146685 40925.153021118: 
+	    7f4855d8f3c0 [unknown] (/usr/lib/libpipewire-0.3.so.0.1609.0)
+	    7f4855d8f97a [unknown] (/usr/lib/libpipewire-0.3.so.0.1609.0)
+	    7f48566369a5 [unknown] (/usr/lib/spa-0.2/support/libspa-support.so)
+	    7f4855dbdf80 [unknown] (/usr/lib/libpipewire-0.3.so.0.1609.0)
+	    7f4855698041 [unknown] (/usr/lib/libc.so.6)
+	    7f485572072b [unknown] (/usr/lib/libc.so.6)
+
+3146830 40925.156317547: 
+
+3146840 40925.156808693: 
+
+3146538 40925.163471194: 
+
+3146544 40925.174688939: 
+
+3146840 40925.174703889: 
+
+3146833 40925.180481939: 
+	    7f484f692e42 f_7005363b00 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3054b691af [unknown] ([unknown])
+
+3146538 40925.181313669: 
+
+3146835 40925.196940118: 
+	    7f4850617ba9 cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	        ffffffff [unknown] ([unknown])
+
+3146834 40925.199733371: 
+
+3146538 40925.199916474: 
+
+3146832 40925.200472750: 
+	    7f484f68d8ff f_7005361620 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e96e17 f_700005fe60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      7004bfaa47 [unknown] ([unknown])
+
+3146330 40925.212154861: 
+	    7f48556a5049 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a61fd [unknown] (/usr/lib/libc.so.6)
+	    7f48556a62f6 [unknown] (/usr/lib/libc.so.6)
+
+3146869 40925.214797713: 
+	    7f48556a62ff [unknown] (/usr/lib/libc.so.6)
+
+3146544 40925.214817173: 
+
+3146538 40925.218017332: 
+
+3146537 40925.221507224: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146831 40925.231014989: 
+	    7f48556a7428 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a7fc9 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3146330 40925.233692771: 
+
+3146538 40925.238914134: 
+	    7f485577653b [unknown] (/usr/lib/libc.so.6)
+
+3146830 40925.239806375: 
+	    7f4843fbb343 f_700047a790 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40925.242054512: 
+
+3146330 40925.252728261: 
+
+3146330 40925.257906783: 
+
+3146831 40925.270349933: 
+	    7f48558da256 fegetenv (/usr/lib/libm.so.6)
+	    7f4850616247 cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146835 40925.275605137: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146330 40925.277765423: 
+
+3146538 40925.279610125: 
+	    7f48556a8e79 cfree (/usr/lib/libc.so.6)
+
+3146541 40925.281937293: 
+
+3146833 40925.290248203: 
+
+3146544 40925.294716608: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+	    7f48556a80c0 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3146538 40925.296531729: 
+
+3146330 40925.310496988: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146537 40925.312686984: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40925.318747777: 
+	    7f48556a8eda tcache_put_n (inlined)
+	    7f48556a8eda tcache_put (inlined)
+	    7f48556a8eda cfree (/usr/lib/libc.so.6)
+
+3147002 40925.326592012: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146538 40925.330193246: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146538 40925.337159960: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146541 40925.343982272: 
+	    7f485571bd9d ioctl (/usr/lib/libc.so.6)
+
+3146330 40925.346094797: 
+
+3146834 40925.347017499: 
+
+3146538 40925.354788702: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146830 40925.355601252: 
+	    7f48558da35e stmxcsr_inline_asm (inlined)
+	    7f48558da35e fesetenv (/usr/lib/libm.so.6)
+	    7f4850616284 cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146831 40925.356404602: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146390 40925.369110655: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40925.372018180: 
+
+3146541 40925.383635510: 
+
+3146538 40925.395953189: 
+
+3146834 40925.407362377: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40925.409685685: 
+
+3146538 40925.412061643: 
+
+3146330 40925.412597080: 
+	    7f48558da25c fegetenv (/usr/lib/libm.so.6)
+	    7f4850616247 cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146833 40925.420006639: 
+	    7f48557765ca [unknown] (/usr/lib/libc.so.6)
+
+3146330 40925.422368218: 
+
+3146835 40925.429511344: 
+	    7f4842e1fa36 f_700002ab40 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e1692b f_700002aae0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4851c75148 cg_core_7000dd25c0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	              20 [unknown] ([unknown])
+
+3146831 40925.449383044: 
+
+3146538 40925.449822229: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146830 40925.460740961: 
+
+3146544 40925.465113964: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40925.469530177: 
+
+3146691 40925.472606824: 
+	    7f484df77456 f_700370a5a0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f484dfaab37 f_7003716550 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       11f3cdf4f [unknown] ([unknown])
+
+3146538 40925.474257464: 
+
+3146831 40925.482543554: 
+	    7f48557211ee process_vm_writev (/usr/lib/libc.so.6)
+
+3146830 40925.482970099: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146538 40925.492336422: 
+
+3146831 40925.502651077: 
+
+3146538 40925.510455491: 
+
+3146538 40925.524324448: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40925.529359129: 
+
+3146330 40925.531370393: 
+
+3146687 40925.532883001: 
+	    7f4850616519 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       1ac6766ef [unknown] ([unknown])
+
+3146833 40925.544541132: 
+
+3146330 40925.551223973: 
+
+3146538 40925.553375799: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146830 40925.553815254: 
+
+3146834 40925.554362000: 
+
+3147000 40925.558474660: 
+	    7f4850616bdb cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	        2149a053 [unknown] ([unknown])
+
+3146998 40925.565420624: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	        21b39cc3 [unknown] ([unknown])
+
+3146544 40925.570640247: 
+
+3146330 40925.572470839: 
+
+3146538 40925.575469535: 
+	    7f48556a89a8 malloc (/usr/lib/libc.so.6)
+
+3146686 40925.577747203: 
+
+3146831 40925.585120222: 
+
+3146831 40925.593251960: 
+	    7f48558da35e stmxcsr_inline_asm (inlined)
+	    7f48558da35e fesetenv (/usr/lib/libm.so.6)
+	    7f4850616284 cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40925.596596790: 
+
+3146691 40925.597273388: 
+	    7f484df0515f f_70036f9260 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146364 40925.602679093: 
+
+3146833 40925.604065880: 
+
+3146330 40925.609239563: 
+	    7f48556ed54b __getpid (/usr/lib/libc.so.6)
+
+3146330 40925.611611761: 
+	    7f48448ac66e f_70006f8040 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e9a11a f_700005fe60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e679a4 f_7000050b20 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146544 40925.612096037: 
+
+3146330 40925.612715405: 
+
+3146538 40925.615689220: 
+
+3146538 40925.631411530: 
+
+3146330 40925.643269003: 
+
+3146538 40925.646789946: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146830 40925.647757787: 
+	    7f48446b39c0 f_7000690260 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48446b421a f_700068fae0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3084b6c1af [unknown] ([unknown])
+	be49fb8948505353 [unknown] ([unknown])
+
+3146544 40925.649033113: 
+
+3146665 40925.650980956: 
+	    7f4853ff83d3 cg_core_70053679d0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f484d5e0ae6 f_7003482e50 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f485457194c cg_core_7005367360 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146833 40925.651589854: 
+
+3146538 40925.654551859: 
+
+3146836 40925.668136133: 
+	    7f48556a89bf tcache_get_n (inlined)
+	    7f48556a89bf tcache_get (inlined)
+	    7f48556a89bf malloc (/usr/lib/libc.so.6)
+
+3146832 40925.669978776: 
+
+3146538 40925.670279239: 
+	    7f48556a6fec [unknown] (/usr/lib/libc.so.6)
+	    7f48556a7fc9 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3147002 40925.680274940: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	        288c2683 [unknown] ([unknown])
+
+3146830 40925.682638678: 
+
+3146834 40925.690371522: 
+
+3146831 40925.690792107: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40925.693191066: 
+
+3146686 40925.702923053: 
+
+3146538 40925.704166938: 
+	    7f485571bd9d ioctl (/usr/lib/libc.so.6)
+	    7f34326a8e52 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f343259045f [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f343250a9be [unknown] (/usr/lib/libvulkan_radeon.so)
+
+3146330 40925.704397161: 
+	    7f48556e4950 clock_gettime (/usr/lib/libc.so.6)
+
+3146831 40925.705507504: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146565 40925.709859587: 
+	    7f4850616a49 cg_overridden (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3287c8c1af [unknown] ([unknown])
+	be49fb8948505353 [unknown] ([unknown])
+
+3146831 40925.710186801: 
+
+3146830 40925.718393780: 
+	    7f485691ecad __tls_get_addr (/usr/lib/ld-linux-x86-64.so.2)
+	    7f485061613c cg_stop_check (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      7000f46e1f [unknown] ([unknown])
+	            1048 [unknown] ([unknown])
+
+3146833 40925.729855558: 
+	    7f48558da362 fesetenv (/usr/lib/libm.so.6)
+	    7f48506162ae cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40925.730805500: 
+
+3146834 40925.742596752: 
+
+3146538 40925.743167979: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146544 40925.743378001: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a80c0 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3146538 40925.750148673: 
+
+3146833 40925.758686286: 
+	    7f48557211ee process_vm_writev (/usr/lib/libc.so.6)
+
+3146330 40925.760679740: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40925.770961814: 
+	    7f48556a73a8 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a79ad [unknown] (/usr/lib/libc.so.6)
+
+3146831 40925.776277088: 
+
+3146837 40925.777003967: 
+
+3146830 40925.777791997: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40925.780426738: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146833 40925.780799313: 
+	    7f485577654e [unknown] (/usr/lib/libc.so.6)
+
+3146836 40925.781401830: 
+	    7f484f68d78a f_7005361620 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e179f8 f_700002ab40 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       2ad13c297 [unknown] ([unknown])
+
+3146330 40925.784484957: 
+
+3146538 40925.784886032: 
+
+3146833 40925.795264367: 
+	    7f4855776537 [unknown] (/usr/lib/libc.so.6)
+
+3146390 40925.797870179: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40925.799923313: 
+
+3146544 40925.802299582: 
+
+3146830 40925.805315549: 
+	    7f484f31a7c8 f_7003c42460 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       11f234e5f [unknown] ([unknown])
+
+3146538 40925.807343743: 
+
+3146833 40925.814777773: 
+
+3146537 40925.818439257: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146832 40925.823009492: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40925.824054205: 
+
+3146830 40925.824179606: 
+
+3146834 40925.834281748: 
+	    7f48558da256 fegetenv (/usr/lib/libm.so.6)
+	    7f4850616247 cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146832 40925.836189681: 
+
+3146330 40925.838216306: 
+	    7f48556ed54b __getpid (/usr/lib/libc.so.6)
+
+3146537 40925.838973465: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40925.846133541: 
+	    7f48556a7960 [unknown] (/usr/lib/libc.so.6)
+
+3146833 40925.852709081: 
+
+3146691 40925.854514712: 
+	    7f484df75779 f_700370a5a0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       1ae37e977 [unknown] ([unknown])
+
+3146330 40925.856591497: 
+	    7f4855775eeb [unknown] (/usr/lib/libc.so.6)
+
+3146544 40925.859489192: 
+
+3146834 40925.864842377: 
+
+3146830 40925.872303597: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	        33fe47d2 [unknown] ([unknown])
+
+3146831 40925.872895154: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a80c0 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3146537 40925.876214214: 
+
+3146330 40925.877357428: 
+
+3146537 40925.878287869: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146836 40925.881151944: 
+
+3146538 40925.884405273: 
+	    7f48556a754d [unknown] (/usr/lib/libc.so.6)
+	    7f48556a79ad [unknown] (/usr/lib/libc.so.6)
+
+3146830 40925.891610890: 
+
+3146537 40925.896032903: 
+
+3146689 40925.904174181: 
+	    7f48557211ee process_vm_writev (/usr/lib/libc.so.6)
+
+3146831 40925.907327190: 
+	    7f48558da3d1 ldmxcsr_inline_asm (inlined)
+	    7f48558da3d1 fesetenv (/usr/lib/libm.so.6)
+	    7f48506162ae cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146830 40925.907916057: 
+
+3146834 40925.920060133: 
+
+3146838 40925.923066179: 
+	    7f485056abe0 f_70059e6920 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e24cf3 f_700002fa40 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40925.925575160: 
+
+3146832 40925.929650879: 
+
+3146330 40925.938540296: 
+	    7f48557764a5 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40925.940437119: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40925.944209135: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146565 40925.955486341: 
+	    7f48558da3d1 ldmxcsr_inline_asm (inlined)
+	    7f48558da3d1 fesetenv (/usr/lib/libm.so.6)
+	    7f48506162ae cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40925.956939288: 
+	    7f485577654e [unknown] (/usr/lib/libc.so.6)
+
+3146691 40925.959478409: 
+	    7f484df7557f f_700370a5a0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       10000bb7e [unknown] ([unknown])
+
+3146538 40925.964290097: 
+	    7f48556a9230 realloc (/usr/lib/libc.so.6)
+
+3146538 40925.973433087: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146832 40925.979420589: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146830 40925.980516433: 
+
+3146538 40925.981210431: 
+	    7f485577653b [unknown] (/usr/lib/libc.so.6)
+
+3146544 40925.996241892: 
+	    7f4856901d44 __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40925.996435805: 
+
+3146544 40925.998466729: 
+
+3146544 40926.003491800: 
+
+3146544 40926.008522311: 
+
+3146330 40926.013135596: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40926.013409410: 
+	    7f3432624402 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f3432505dc1 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34324ef540 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34324f2d6e [unknown] (/usr/lib/libvulkan_radeon.so)
+
+3146547 40926.013602222: 
+	    7f48556e496d clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       13796924f [unknown] ([unknown])
+
+3146998 40926.024826767: 
+	    7f48557765bc [unknown] (/usr/lib/libc.so.6)
+
+3146544 40926.027732722: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40926.028453951: 
+
+3146840 40926.032516630: 
+	    7f4842e24cde f_700002fa40 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146830 40926.036361697: 
+	    7f484f347bcd f_7003c42df0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       1373cd5ff [unknown] ([unknown])
+
+3146834 40926.036383007: 
+	    7f484f692e9d f_7005363b00 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3044b681af [unknown] ([unknown])
+
+3146538 40926.036654380: 
+	    7f48556a89bf tcache_get_n (inlined)
+	    7f48556a89bf tcache_get (inlined)
+	    7f48556a89bf malloc (/usr/lib/libc.so.6)
+
+3146538 40926.041679341: 
+
+3146330 40926.044719597: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	         2aa59be [unknown] ([unknown])
+
+3146686 40926.046634100: 
+
+3146833 40926.047202647: 
+	    7f48436baf3a f_7000286e80 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3054b691af [unknown] ([unknown])
+
+3146544 40926.052243208: 
+
+3146832 40926.055762881: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3064b6a1af [unknown] ([unknown])
+
+3146538 40926.056709522: 
+
+3146831 40926.056777433: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146831 40926.066670842: 
+
+3146538 40926.070902703: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40926.078723588: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40926.079620369: 
+	    7f485691ecb7 __tls_get_addr (/usr/lib/ld-linux-x86-64.so.2)
+	    7f485061625e cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146687 40926.087723126: 
+	    7f48557764ab [unknown] (/usr/lib/libc.so.6)
+
+3146830 40926.089070303: 
+
+3146330 40926.091462451: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40926.092058809: 
+
+3146330 40926.093281083: 
+	    7f485061614d cg_stop_check (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850616e0f [unknown] (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48506165b2 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e9d0e5 f_700005fe60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e679a4 f_7000050b20 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146837 40926.096356390: 
+
+3146832 40926.097152090: 
+
+3146538 40926.100333458: 
+
+3146834 40926.100492590: 
+
+3146831 40926.100715553: 
+	    7f48558da362 fesetenv (/usr/lib/libm.so.6)
+	    7f48506162ae cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146830 40926.109598140: 
+
+3146330 40926.112104010: 
+	    7f485577653b [unknown] (/usr/lib/libc.so.6)
+
+3146830 40926.120254029: 
+
+3146538 40926.121304582: 
+
+3146538 40926.135336891: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40926.135509723: 
+
+3146830 40926.142600188: 
+
+3146538 40926.142810191: 
+
+3146538 40926.152432367: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146835 40926.161241673: 
+	    7f48558da256 fegetenv (/usr/lib/libm.so.6)
+	    7f4850616247 cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40926.162462608: 
+
+3146834 40926.164935988: 
+
+3146330 40926.164966768: 
+	    7f48556a8ea2 cfree (/usr/lib/libc.so.6)
+
+3146833 40926.165478865: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3054b691af [unknown] ([unknown])
+
+3146538 40926.167493799: 
+
+3146686 40926.172295787: 
+
+3146330 40926.177871084: 
+
+3146537 40926.178650323: 
+	    7f3432754ce4 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f343250a988 [unknown] (/usr/lib/libvulkan_radeon.so)
+
+3146544 40926.181891173: 
+
+3146538 40926.184908039: 
+
+3146538 40926.189963700: 
+
+3146831 40926.195572488: 
+	    7f4843ed564f f_700043b700 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3074b6b1af [unknown] ([unknown])
+
+3146544 40926.199632297: 
+	    7f48556a4ee3 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a7047 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a7fc9 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3146538 40926.204683478: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40926.206171596: 
+	    7f48558da25c fegetenv (/usr/lib/libm.so.6)
+	    7f4850616247 cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3147002 40926.215512828: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146390 40926.229368505: 
+	    7f485571bd9d ioctl (/usr/lib/libc.so.6)
+
+3146538 40926.230254516: 
+	    7f34325e4995 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34324ce55f [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34324ee83f [unknown] (/usr/lib/libvulkan_radeon.so)
+
+3146330 40926.233739858: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40926.235291297: 
+
+3146330 40926.245835194: 
+	    7f485577653b [unknown] (/usr/lib/libc.so.6)
+
+3146839 40926.250402759: 
+	    7f4842e17c48 f_700002ab40 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       2ad2bf297 [unknown] ([unknown])
+
+3146835 40926.250778394: 
+	    7f485061694b cg_cached_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40926.251601574: 
+
+3146538 40926.256686475: 
+
+3146830 40926.263177263: 
+
+3146834 40926.265700474: 
+	    7f48556ed54b __getpid (/usr/lib/libc.so.6)
+
+3146831 40926.272290303: 
+
+3146832 40926.272572237: 
+
+3146538 40926.272995342: 
+
+3146538 40926.278024963: 
+	    7f48556a7fa8 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3146686 40926.278465768: 
+
+3146830 40926.283301536: 
+
+3146330 40926.284504181: 
+	    7f48557211e0 process_vm_writev (/usr/lib/libc.so.6)
+
+3146831 40926.286282912: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40926.294881576: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146831 40926.304362160: 
+	    7f48557211ae process_vm_readv (/usr/lib/libc.so.6)
+
+3146330 40926.305185710: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40926.308420079: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40926.315751618: 
+
+3146691 40926.323231188: 
+	    7f485517614a cg_core_70059d74a0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       1ae139477 [unknown] ([unknown])
+
+3146330 40926.328629543: 
+	    7f4855775c32 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40926.335845740: 
+
+3146831 40926.336235135: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146330 40926.336697231: 
+
+3146537 40926.344922110: 
+	    7f485571bd9d ioctl (/usr/lib/libc.so.6)
+
+3146833 40926.345283264: 
+
+3146544 40926.350281414: 
+
+3146538 40926.350939012: 
+	    7f48556a7126 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a7fc9 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3146834 40926.351008203: 
+
+3146687 40926.364327774: 
+	    7f4850617ba9 cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	5555555555555555 [unknown] ([unknown])
+
+3146538 40926.370987624: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40926.374764690: 
+
+3146538 40926.380785892: 
+
+3146330 40926.387473483: 
+
+3146830 40926.389161674: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3084b6c1af [unknown] ([unknown])
+
+3146686 40926.392384322: 
+	    7f4856901d85 __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146537 40926.392875648: 
+
+3146831 40926.397493224: 
+
+3146538 40926.397921339: 
+
+3146830 40926.398959832: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40926.402946330: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146541 40926.406365151: 
+
+3146831 40926.410981227: 
+
+3146538 40926.422320804: 
+
+3146833 40926.430221599: 
+	    7f485061614d cg_stop_check (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      7001538383 [unknown] ([unknown])
+	              11 [unknown] ([unknown])
+
+3146390 40926.435649145: 
+	    7f34324d2941 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34324de253 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34324e16c9 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34324f000e [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f3432438a6e [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f3432438d82 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34324391be [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f3432439a4a [unknown] (/usr/lib/libvulkan_radeon.so)
+
+3146538 40926.438158565: 
+	    7f48557765ca [unknown] (/usr/lib/libc.so.6)
+
+3146833 40926.440165649: 
+
+3147002 40926.450093229: 
+	    7f48515c5687 cg_core_7000a45370 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48506165c4 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f2dd4b40d07 [unknown] ([unknown])
+
+3146544 40926.458203707: 
+
+3146538 40926.462233665: 
+
+3146544 40926.478491842: 
+
+3146830 40926.482914195: 
+
+3146833 40926.483509292: 
+	    7f4843b9a202 f_7000344ee0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4843b419cb f_7000344ac0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       116c067cf [unknown] ([unknown])
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      7000079923 [unknown] ([unknown])
+
+3146538 40926.484878308: 
+
+3146831 40926.491245645: 
+
+3146837 40926.500804981: 
+	    7f4842e1991c f_700002ab40 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e1692b f_700002aae0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4851c75148 cg_core_7000dd25c0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	               1 [unknown] ([unknown])
+
+3146565 40926.502380540: 
+	    7f485691ecb7 __tls_get_addr (/usr/lib/ld-linux-x86-64.so.2)
+	    7f485061651d rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      7003ddeb11 [unknown] ([unknown])
+
+3146832 40926.504529346: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3064b6a1af [unknown] ([unknown])
+
+3146538 40926.504564876: 
+	    7f48556e496d clock_gettime (/usr/lib/libc.so.6)
+
+3146658 40926.515954143: 
+	    7f4850617bad cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	431fffffffffffff [unknown] ([unknown])
+
+3146831 40926.519004370: 
+
+3146544 40926.519793220: 
+
+3146834 40926.523446954: 
+
+3146538 40926.523781778: 
+
+3146538 40926.528812599: 
+
+3146544 40926.540966845: 
+
+3146833 40926.543535366: 
+	    7f4855641ecb getenv (/usr/lib/libc.so.6)
+
+3146538 40926.544474078: 
+
+3146330 40926.547401303: 
+
+3146538 40926.549404737: 
+
+3146834 40926.555010925: 
+	    7f485061694b cg_cached_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40926.558010081: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40926.568341216: 
+	    7f485577653b [unknown] (/usr/lib/libc.so.6)
+
+3146832 40926.577532257: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146831 40926.578314646: 
+
+3146538 40926.581035559: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40926.581495614: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	        22a8e54d [unknown] ([unknown])
+
+3146538 40926.588043253: 
+
+3146831 40926.598306847: 
+
+3146330 40926.601613167: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40926.611747799: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146834 40926.615044359: 
+	    7f48557765c6 [unknown] (/usr/lib/libc.so.6)
+
+3146831 40926.619979519: 
+
+3146687 40926.622353107: 
+
+3146537 40926.626813861: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146538 40926.627111765: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146832 40926.631375166: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40926.632251317: 
+
+3146834 40926.640213443: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146686 40926.641183615: 
+
+3146330 40926.644260072: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146537 40926.645608968: 
+	    7f48556a4fbe [unknown] (/usr/lib/libc.so.6)
+	    7f48556a61fd [unknown] (/usr/lib/libc.so.6)
+	    7f48556a62f6 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40926.647972767: 
+
+3146538 40926.649185241: 
+
+3146833 40926.652937276: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40926.654235962: 
+
+3147002 40926.662926047: 
+	    7f485061694b cg_cached_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146330 40926.668027918: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146835 40926.671569531: 
+	    7f4842e1990e f_700002ab40 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e1692b f_700002aae0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4851c75148 cg_core_7000dd25c0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	              20 [unknown] ([unknown])
+
+3146538 40926.672204309: 
+
+3146831 40926.673571095: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40926.677517793: 
+
+3146538 40926.690610521: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40926.690617001: 
+
+3146834 40926.695610991: 
+	    7f48556ed54b __getpid (/usr/lib/libc.so.6)
+
+3146538 40926.697507484: 
+
+3146830 40926.705906896: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146687 40926.708158723: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146834 40926.709624821: 
+
+3146537 40926.710838635: 
+	    7f485577653b [unknown] (/usr/lib/libc.so.6)
+
+3146330 40926.711437182: 
+	    7f48557211ee process_vm_writev (/usr/lib/libc.so.6)
+
+3146538 40926.716783757: 
+
+3146330 40926.720033246: 
+	    7f48558da256 fegetenv (/usr/lib/libm.so.6)
+	    7f4850616247 cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40926.721813718: 
+
+3146832 40926.729268377: 
+
+3146831 40926.731074469: 
+	    7f4842e9817b f_700005fe60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e9667b f_700005fe10 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48506165c4 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f484f6a11e7 f_700536eb00 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146390 40926.737226383: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40926.741078300: 
+	    7f48558da35e stmxcsr_inline_asm (inlined)
+	    7f48558da35e fesetenv (/usr/lib/libm.so.6)
+	    7f48506162ae cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146833 40926.741151161: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40926.742211494: 
+
+3146830 40926.750112669: 
+
+3146330 40926.755064809: 
+	    7f48557211ae process_vm_readv (/usr/lib/libc.so.6)
+
+3146538 40926.762526929: 
+
+3146831 40926.765003949: 
+	    7f48557765c6 [unknown] (/usr/lib/libc.so.6)
+
+3147000 40926.769499083: 
+	    7f484f683adf f_7005358fc0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4854557429 cg_core_700535b740 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f484ffc7c1c f_7005746040 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f2de4b41757 [unknown] ([unknown])
+
+3146330 40926.772665431: 
+
+3146832 40926.779728626: 
+	    7f485061694b cg_cached_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40926.783725705: 
+
+3146538 40926.796588790: 
+
+3146330 40926.799619066: 
+
+3146838 40926.800929482: 
+
+3146538 40926.801944594: 
+
+3146832 40926.803165539: 
+
+3146538 40926.807009376: 
+
+3146831 40926.822160018: 
+	    7f48506162aa cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40926.825420748: 
+
+3146538 40926.828276352: 
+
+3146833 40926.835123295: 
+
+3146997 40926.835422608: 
+	    7f4850616953 cg_cached_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146830 40926.835657051: 
+
+3146537 40926.839136093: 
+	    7f48556a7f8f [unknown] (/usr/lib/libc.so.6)
+	    7f48556a91cc realloc (/usr/lib/libc.so.6)
+
+3146838 40926.840996086: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146544 40926.841959637: 
+	    7f4855776e13 [unknown] (/usr/lib/libc.so.6)
+
+3146834 40926.844591449: 
+	    7f48557211ae process_vm_readv (/usr/lib/libc.so.6)
+
+3146538 40926.845109615: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40926.850158026: 
+
+3146832 40926.857026779: 
+
+3146330 40926.857861529: 
+	    7f48557211ae process_vm_readv (/usr/lib/libc.so.6)
+
+3146330 40926.859733432: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146544 40926.862998891: 
+
+3146830 40926.865662553: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146538 40926.867426805: 
+
+3146832 40926.876804758: 
+
+3146686 40926.876987960: 
+
+3146687 40926.877180762: 
+	    7f4854775db1 cg_core_7005431d00 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48506165c4 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      70036d6fef [unknown] ([unknown])
+
+3146537 40926.878070543: 
+	    7f48556a6185 [unknown] (/usr/lib/libc.so.6)
+	    7f48556a62f6 [unknown] (/usr/lib/libc.so.6)
+
+3146834 40926.879701853: 
+
+3146330 40926.880916167: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146538 40926.881230321: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146834 40926.882088931: 
+	    7f4842e9d737 f_700005fe60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4842e9667b f_700005fe10 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48506165c4 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f484f6a11e7 f_700536eb00 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146836 40926.883159214: 
+
+3146838 40926.885789626: 
+
+3146834 40926.886627066: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146538 40926.889354289: 
+
+3147003 40926.899661273: 
+	    7f485061614b cg_stop_check (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      700536eaff [unknown] ([unknown])
+	            106c [unknown] ([unknown])
+
+3146831 40926.900431973: 
+	    7f48557211ee process_vm_writev (/usr/lib/libc.so.6)
+
+3146330 40926.900574054: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146840 40926.909448902: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146538 40926.909968728: 
+
+3146830 40926.911465256: 
+
+3146834 40926.911999742: 
+	    7f48558da35e stmxcsr_inline_asm (inlined)
+	    7f48558da35e fesetenv (/usr/lib/libm.so.6)
+	    7f48506162ae cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146541 40926.912534499: 
+
+3146538 40926.915039429: 
+
+3146689 40926.920331063: 
+	    7f485621ee44 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485621fbc6 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f4856221a64 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485623bcec [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485620770e [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485620a95a [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485620ae0b opus_decode (/usr/lib/libopus.so.0.11.1)
+
+3146831 40926.923387250: 
+	    7f4845237d64 f_7000a59bc0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146689 40926.925848609: 
+	    7f485620320a [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485620ab32 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485620ae0b opus_decode (/usr/lib/libopus.so.0.11.1)
+
+3146689 40926.929569664: 
+	    7f485621e385 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485621e868 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485621ee79 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485621fb4d [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f4856221a64 [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485623bcec [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485620770e [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485620a95a [unknown] (/usr/lib/libopus.so.0.11.1)
+	    7f485620ae0b opus_decode (/usr/lib/libopus.so.0.11.1)
+
+3146833 40926.930547556: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40926.939160610: 
+
+3146330 40926.940253213: 
+	    7f485691ecbc __tls_get_addr (/usr/lib/ld-linux-x86-64.so.2)
+	    7f485061625e cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40926.943921248: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146330 40926.949469824: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146830 40926.950934992: 
+	    7f48557211a0 process_vm_readv (/usr/lib/libc.so.6)
+
+3146538 40926.958268231: 
+	    7f4855776529 [unknown] (/usr/lib/libc.so.6)
+
+3146833 40926.962125537: 
+	    7f48556a8974 checked_request2size (inlined)
+	    7f48556a8974 malloc (/usr/lib/libc.so.6)
+
+3146538 40926.963351452: 
+
+3146834 40926.970831572: 
+	    7f48556a8e6b cfree (/usr/lib/libc.so.6)
+
+3146831 40926.973319912: 
+	    7f48556ed54b __getpid (/usr/lib/libc.so.6)
+
+3146330 40926.975326836: 
+
+3146544 40926.977669105: 
+
+3146538 40926.981122976: 
+
+3146686 40926.982677595: 
+
+3146538 40926.986152677: 
+	    7f48556a89a8 malloc (/usr/lib/libc.so.6)
+
+3146835 40926.998857700: 
+
+3146817 40927.000378389: 
+
+3146538 40927.000622232: 
+
+3146833 40927.003666318: 
+
+3146538 40927.005653732: 
+	    7f48556a62e8 [unknown] (/usr/lib/libc.so.6)
+
+3146831 40927.011955438: 
+
+3146538 40927.022339384: 
+
+3146833 40927.022725598: 
+	    7f4842e96bea f_700005fe60 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	      7004bfaa47 [unknown] ([unknown])
+
+3146538 40927.027436035: 
+
+3146541 40927.029831224: 
+
+3146330 40927.034793654: 
+	    7f4850616b4a cg_native_leaf_admit (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       11fffc98f [unknown] ([unknown])
+	       19fdee0a7 [unknown] ([unknown])
+
+3146830 40927.034928416: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40927.038715851: 
+
+3146544 40927.041564126: 
+
+3146538 40927.044373280: 
+
+3146538 40927.049414500: 
+
+3146330 40927.055816858: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146538 40927.060414043: 
+
+3146830 40927.064203359: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146538 40927.066752540: 
+
+3146541 40927.069988859: 
+	    7f485571bd9d ioctl (/usr/lib/libc.so.6)
+
+3146538 40927.071777540: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146830 40927.076754160: 
+	    7f4850f3ef71 cg_core_70004151f0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146833 40927.079023058: 
+	    7f48558da3d5 fesetenv (/usr/lib/libm.so.6)
+	    7f4850616284 cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146330 40927.081042172: 
+	    7f48558da35e stmxcsr_inline_asm (inlined)
+	    7f48558da35e fesetenv (/usr/lib/libm.so.6)
+	    7f4850616284 cg_callback (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146565 40927.087224057: 
+	    7f4850617de9 cg_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f48506165c4 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       18b57192f [unknown] ([unknown])
+
+3146538 40927.089408933: 
+
+3146687 40927.090364435: 
+	    7f48557764f1 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40927.099535205: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146831 40927.101004713: 
+
+3146330 40927.102394150: 
+	    7f485577654a [unknown] (/usr/lib/libc.so.6)
+
+3146537 40927.103260880: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146544 40927.105416186: 
+
+3146834 40927.107222768: 
+
+3146832 40927.107978607: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40927.109371564: 
+
+3146831 40927.111075435: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146538 40927.114483116: 
+
+3146830 40927.121143746: 
+
+3146544 40927.126047715: 
+
+3146330 40927.127014657: 
+
+3146834 40927.129385565: 
+	    7f48545781ce cg_core_7005368fc0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       1112c0d11 [unknown] ([unknown])
+
+3146541 40927.132421402: 
+	    7f485571bd9d ioctl (/usr/lib/libc.so.6)
+
+3146330 40927.141403510: 
+
+3146833 40927.143435315: 
+
+3146330 40927.145250117: 
+	    7f48557211ae process_vm_readv (/usr/lib/libc.so.6)
+
+3146538 40927.149123284: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146538 40927.150758333: 
+
+3146538 40927.158065371: 
+
+3147003 40927.163275664: 
+	    7f4854576342 f_7005368920 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f485457194c cg_core_7005367360 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146831 40927.168699850: 
+
+3146330 40927.169302497: 
+
+3146686 40927.174999876: 
+
+3146538 40927.179280428: 
+
+3146330 40927.189074276: 
+	    7f484f30a46d f_7003c42360 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       13c90b73f [unknown] ([unknown])
+
+3146544 40927.193336077: 
+
+3146538 40927.196080490: 
+
+3146834 40927.198862614: 
+
+3146538 40927.201160121: 
+
+3146834 40927.208576381: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146330 40927.210524324: 
+	    7f48556ed54b __getpid (/usr/lib/libc.so.6)
+
+3146839 40927.212692831: 
+
+3146538 40927.216538837: 
+
+3146330 40927.219043767: 
+
+3146538 40927.221599268: 
+	    7f48556a89bf tcache_get_n (inlined)
+	    7f48556a89bf tcache_get (inlined)
+	    7f48556a89bf malloc (/usr/lib/libc.so.6)
+
+3146330 40927.232187956: 
+	    7f485577653b [unknown] (/usr/lib/libc.so.6)
+
+3146544 40927.234331752: 
+	    7f4855776545 [unknown] (/usr/lib/libc.so.6)
+
+3146831 40927.235859590: 
+
+3146830 40927.238408871: 
+	    7f4850e9a8a2 f_70002d2ba0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850617bab cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146538 40927.239413783: 
+
+3146834 40927.240025431: 
+	    7f4850616968 cg_cached_lookup (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+
+3146832 40927.240720309: 
+	    7f4842ef4801 f_70000798a0 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f3064b6a1af [unknown] ([unknown])
+
+3146538 40927.244462874: 
+
+3146831 40927.249589516: 
+
+3146544 40927.254946250: 
+
+3146330 40927.260580268: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146538 40927.262601203: 
+	    7f4855776540 [unknown] (/usr/lib/libc.so.6)
+
+3146832 40927.267229259: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	    7f4850616548 rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	       11aad8e5f [unknown] ([unknown])
+
+3146538 40927.268942879: 
+	    7f34325ebe02 [unknown] (/usr/lib/libvulkan_radeon.so)
+	    7f34325ec4ef [unknown] (/usr/lib/libvulkan_radeon.so)
+
+3146834 40927.286567682: 
+
+3146538 40927.288627617: 
+
+3146330 40927.302117690: 
+	    7f4855776524 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40927.305350419: 
+
+3146538 40927.306949238: 
+
+3146831 40927.308464736: 
+	    7f4856901d4c __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+	    7f4850616bc5 cg_checkpoint (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+	        1262c63d [unknown] ([unknown])
+
+3146538 40927.312942270: 
+
+3146832 40927.319558570: 
+
+3146330 40927.322816349: 
+	    7f485577652e [unknown] (/usr/lib/libc.so.6)
+
+3146866 40927.324402759: 
+
+3146390 40927.326126049: 
+	    7f4855776533 [unknown] (/usr/lib/libc.so.6)
+
+3146544 40927.327768089: 
+
+3146538 40927.331311412: 
+
+3146330 40927.345197379: 
+
+3146839 40927.348309657: 
+	    7f485571e46d syscall (/usr/lib/libc.so.6)
+
+3146835 40927.348594451: 
+	    7f4856901dde __vdso_clock_gettime ([vdso])
+	    7f48556e496c clock_gettime (/usr/lib/libc.so.6)
+
+3146834 40927.352224614: 
+	    7f4850617bad cg_native_entry (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)
+

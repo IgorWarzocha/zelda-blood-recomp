@@ -39,6 +39,9 @@ correctness and benchmark wins are not game acceptance.
   workers or tuning affinity. Preserve guest semantics, invalidation and visible
   failures. Never fake completion, discard guest operations or invent successful
   service replies or frames. Conservative fallbacks must be visible and bounded.
+- Before runtime performance investigation or PR integration, load
+  `.agents/skills/zelda-runtime-performance/SKILL.md`. Keep reusable methods there
+  and implementation invariants in the owning subtree's `AGENTS.md`.
 - No tests, synthetic inputs or test scaffolding unless Igor asks. Use captured real
   workloads and scoped builds. Validate bug fixes in the game; benchmark performance
   changes only when measurement informs a decision. Keep module benchmarks runnable
@@ -88,10 +91,10 @@ correctness and benchmark wins are not game acceptance.
   benchmark frozen modules. Keep implementation agents through build and real-game
   acceptance; return failures to the same owner and close only after acceptance.
 - Use `tools/AGENTS.md` for background execution and owner-specific reporting.
-  Read `RUNTIME-EVIDENCE.md` before runtime investigation or optimisation and update
-  it when findings change. Publish relevant, reasonably sized raw diagnostic logs,
-  screenshots, metadata and traces as directed there. Keep game inputs, binary
-  caches and private visibility data private.
+  Store validation beside its timestamped captures, with exact source, executable,
+  compiler and input identities. Publish relevant bounded logs and metadata, not a
+  parallel running evidence diary. Keep game inputs, binary caches, raw sampled
+  stack bytes and private visibility data private.
 - At handoff, update nested `AGENTS.md` only with durable local boundaries, pitfalls
   and benchmark entry points, not a task diary. Save a completion checkpoint and
   end naturally; completion delivery is automatic, not a parent message. If nothing

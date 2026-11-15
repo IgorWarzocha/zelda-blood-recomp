@@ -1,0 +1,19 @@
+shader / exit: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T221050.175583Z-performance
+Revision: 5b566ab718f93e6929a1c7528cbf536e5ddf14dc
+Run: ended
+Stage: {"stage": "shader-preparation-started", "elapsed": 1.238390921993414, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+Stage: {"stage": "shader-preparation-complete", "elapsed": 4.482315870998718, "source": "game.err", "marker": "pipeline preparation finished"}
+Stage: {"stage": "first-guest-present", "elapsed": 15.122343379000085, "source": "game.err", "marker": "first guest image successfully presented"}
+Stage: {"stage": "video-delivery-started", "elapsed": 19.638558386999648, "source": "game.err", "marker": "guest-delivered movie progress"}
+Stage: {"stage": "video-nonblank-observed", "elapsed": 20.0546442699997, "image": "window-20.png", "meaning": "pixel content only; scene correctness unverified"}
+Stage: {"stage": "nonblank-video-source-delivered", "elapsed": 22.299133235996123, "source": "game.err", "marker": "video: nonblank picture delivered"}
+Latest capture: window-44.json, elapsed=44.2s
+No gameplay/visual acceptance inferred from counters or process exit.
+GPU samples=261 unavailable=0; sparse ALL_COMMANDS intervals, not total GPU busy time or isolated shader cost
+game.err:9103: kind=native-dispatch program=0x30 groups=[120, 1, 1] indirect=None n=5 mean_ms=1.0248 min_ms=0.8330 max_ms=1.1666 source=5fa02f9745162910c5814f3b116552b0f881a40dc835f66db4859cee50eecf43 fingerprint=4ed58f5fb4b145d896be9b9b3881d1a41ebd770c4c035822bfaa831d7c366274
+game.err:12555: kind=native-dispatch program=0x4e groups=[85, 1, 1] indirect=None n=11 mean_ms=1.0044 min_ms=0.8243 max_ms=2.3043 source=2cb147e38dc90ca8dc7d61a9fff2b73cf294fcacc9b7b72e6991eca1bbe52884 fingerprint=d574c7d285c399939dd07d1e52b3f92d68e039771f27a869ef58d0425999f522
+game.err:6433: kind=native-dispatch program=0x4f groups=[900, 1, 1] indirect=None n=1 mean_ms=0.6306 min_ms=0.6306 max_ms=0.6306 source=9a6f3753f6ad7d51383b831ffb583305d0eab441aa8e4033e63972db75adeaf6 fingerprint=498eb45ae48be839158f0a7486987673083f14c80a91ecdc7389f66d9fb19d33
+game.err:6998: kind=native-dispatch program=0x2c groups=[5400, 1, 1] indirect=None n=3 mean_ms=0.5181 min_ms=0.3850 max_ms=0.7233 source=16a38f14f2655555a9c072841c3f50562f2c76b2cddd54acf7a54d52f4ee3750 fingerprint=7da3c2a895ae5a747158d1b8dcf1155479b167f801c3c18ff9ff6b82501925fa
+game.err:411: nvn: original Ampere source compilation joined workers=12 sources=0 compute_artifacts=97 elapsed_ms=28
+game.err:1008: nvn: pipeline preparation finished original_ampere=569 elapsed_ms=3394; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness
+Full evidence: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T221050.175583Z-performance (report is selective, not a complete diagnosis)

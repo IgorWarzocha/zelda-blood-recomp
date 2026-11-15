@@ -1,0 +1,1 @@
+{"elapsed": 45.64714834800543, "heartbeat_age_seconds": 0.42073655128479004, "status": "Guest presents: 51.3 fps, age 0.0s | Movie delivery: 85.0% / 51.0 fps, PTS age 0.0s", "boundary": "Host progress and independent HUD redraws are not guest frames or rendered-image cadence."}

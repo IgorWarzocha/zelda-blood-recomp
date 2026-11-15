@@ -1,0 +1,771 @@
+{
+  "phase2": {
+    "run": "/tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T215528.152517Z-performance",
+    "cpu_captures": [
+      {
+        "source": "report-exit-cpu.txt",
+        "game_err_line": 11604,
+        "elapsed_ms": 30000,
+        "final": false,
+        "native_threads": 69,
+        "thread_cpu_s": 61.894,
+        "header": "game.err:11604: CPU cost capture elapsed_ms=30000 final=false native_threads=69 thread_cpu_s=61.894; sampled native-thread coverage only, excludes replay/completion workers",
+        "kinds": [
+          "game.err:11605: kind=host samples=64722 cpu_mean_us=7.088 wall_s=0.720 condvar_s=0.162; sampled callbacks, nested/wait-inclusive; not frame critical-path time",
+          "game.err:11606: kind=svc samples=32548 cpu_mean_us=7.433 wall_s=29.345 condvar_s=28.948; sampled callbacks, nested/wait-inclusive; not frame critical-path time",
+          "game.err:11607: kind=checkpoint samples=9218 cpu_mean_us=2.809 wall_s=0.141 condvar_s=0.111; sampled callbacks, nested/wait-inclusive; not frame critical-path time"
+        ]
+      }
+    ],
+    "memory_samples": [
+      {
+        "file": "window-10.json",
+        "elapsed_s": 10.149010099004954,
+        "after_runner_present_s": -5.335211785000865,
+        "process": {
+          "VmRSS": "2046824 kB",
+          "VmHWM": "2046824 kB",
+          "VmSwap": "0 kB",
+          "Threads": "86"
+        }
+      },
+      {
+        "file": "window-14.json",
+        "elapsed_s": 15.48422188400582,
+        "after_runner_present_s": 0.0,
+        "process": {
+          "VmRSS": "2732640 kB",
+          "VmHWM": "2732640 kB",
+          "VmSwap": "0 kB",
+          "Threads": "121"
+        }
+      },
+      {
+        "file": "window-16.json",
+        "elapsed_s": 16.04769515299995,
+        "after_runner_present_s": 0.5634732689941302,
+        "process": {
+          "VmRSS": "2753968 kB",
+          "VmHWM": "2753968 kB",
+          "VmSwap": "0 kB",
+          "Threads": "122"
+        }
+      },
+      {
+        "file": "window-18.json",
+        "elapsed_s": 18.25700339400646,
+        "after_runner_present_s": 2.772781510000641,
+        "process": {
+          "VmRSS": "3029108 kB",
+          "VmHWM": "3029108 kB",
+          "VmSwap": "0 kB",
+          "Threads": "122"
+        }
+      },
+      {
+        "file": "window-20.json",
+        "elapsed_s": 20.04837106400373,
+        "after_runner_present_s": 4.564149179997912,
+        "process": {
+          "VmRSS": "3166820 kB",
+          "VmHWM": "3166820 kB",
+          "VmSwap": "0 kB",
+          "Threads": "130"
+        }
+      },
+      {
+        "file": "window-22.json",
+        "elapsed_s": 22.248790469006053,
+        "after_runner_present_s": 6.764568585000234,
+        "process": {
+          "VmRSS": "3778140 kB",
+          "VmHWM": "3778140 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-24.json",
+        "elapsed_s": 24.080901339002594,
+        "after_runner_present_s": 8.596679454996774,
+        "process": {
+          "VmRSS": "4228792 kB",
+          "VmHWM": "4228792 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-26.json",
+        "elapsed_s": 26.227914661001705,
+        "after_runner_present_s": 10.743692776995886,
+        "process": {
+          "VmRSS": "4427192 kB",
+          "VmHWM": "4427192 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-28.json",
+        "elapsed_s": 28.00802905599994,
+        "after_runner_present_s": 12.523807171994122,
+        "process": {
+          "VmRSS": "4526620 kB",
+          "VmHWM": "4526620 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-30.json",
+        "elapsed_s": 30.249693275000027,
+        "after_runner_present_s": 14.765471390994207,
+        "process": {
+          "VmRSS": "4599944 kB",
+          "VmHWM": "4599944 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-32.json",
+        "elapsed_s": 32.14215668900579,
+        "after_runner_present_s": 16.657934804999968,
+        "process": {
+          "VmRSS": "4725436 kB",
+          "VmHWM": "4725436 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-34.json",
+        "elapsed_s": 34.0909962010046,
+        "after_runner_present_s": 18.60677431699878,
+        "process": {
+          "VmRSS": "4868848 kB",
+          "VmHWM": "4868848 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-36.json",
+        "elapsed_s": 36.39369872300449,
+        "after_runner_present_s": 20.90947683899867,
+        "process": {
+          "VmRSS": "5061712 kB",
+          "VmHWM": "5061712 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-38.json",
+        "elapsed_s": 38.333042860002024,
+        "after_runner_present_s": 22.848820975996205,
+        "process": {
+          "VmRSS": "5063896 kB",
+          "VmHWM": "5063896 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-40.json",
+        "elapsed_s": 40.22300902400457,
+        "after_runner_present_s": 24.73878713999875,
+        "process": {
+          "VmRSS": "5073896 kB",
+          "VmHWM": "5073896 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-42.json",
+        "elapsed_s": 42.26916028400592,
+        "after_runner_present_s": 26.7849384000001,
+        "process": {
+          "VmRSS": "5074424 kB",
+          "VmHWM": "5074424 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-44.json",
+        "elapsed_s": 44.27357129200391,
+        "after_runner_present_s": 28.78934940799809,
+        "process": {
+          "VmRSS": "5074436 kB",
+          "VmHWM": "5074436 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      }
+    ],
+    "cgroup": {
+      "cgroup-memory-first.json": {
+        "captured_at": "2026-11-15T21:55:28.786582+00:00",
+        "elapsed_seconds": 1.0030519899955834,
+        "values": {
+          "memory.current": 65585152,
+          "memory.peak": 86802432,
+          "memory.swap.current": 0,
+          "memory.swap.peak": 0,
+          "memory.high": 22655447040,
+          "memory.max": 25172721664,
+          "memory.swap.high": "max",
+          "memory.swap.max": 0
+        },
+        "cpu": {
+          "cpu.max": "120000 10000",
+          "cpu.stat": {
+            "usage_usec": 983777,
+            "user_usec": 671258,
+            "system_usec": 312519,
+            "nice_usec": 0,
+            "core_sched.force_idle_usec": 0,
+            "nr_periods": 92,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        "counters": {
+          "memory.events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "memory.events.local": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "memory.swap.events": {
+            "high": 0,
+            "max": 0,
+            "fail": 0
+          },
+          "cgroup.events": {
+            "populated": 1,
+            "frozen": 0
+          }
+        }
+      },
+      "cgroup-memory-live.json": {
+        "captured_at": "2026-11-15T21:56:14.893454+00:00",
+        "elapsed_seconds": 47.10972736199619,
+        "values": {
+          "memory.current": 4230725632,
+          "memory.peak": 5352034304,
+          "memory.swap.current": 0,
+          "memory.swap.peak": 0,
+          "memory.high": 22655447040,
+          "memory.max": 25172721664,
+          "memory.swap.high": "max",
+          "memory.swap.max": 0
+        },
+        "cpu": {
+          "cpu.max": "120000 10000",
+          "cpu.stat": {
+            "usage_usec": 169928952,
+            "user_usec": 148484468,
+            "system_usec": 21444484,
+            "nice_usec": 16866,
+            "core_sched.force_idle_usec": 0,
+            "nr_periods": 4692,
+            "nr_throttled": 232,
+            "throttled_usec": 1420601,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        "counters": {
+          "memory.events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "memory.events.local": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "memory.swap.events": {
+            "high": 0,
+            "max": 0,
+            "fail": 0
+          },
+          "cgroup.events": {
+            "populated": 1,
+            "frozen": 0
+          }
+        }
+      },
+      "cgroup-memory-exit.json": {
+        "captured_at": "2026-11-15T21:56:15.659771+00:00",
+        "elapsed_seconds": 47.87607017799746,
+        "values": {
+          "memory.current": 22564864,
+          "memory.peak": 5352034304,
+          "memory.swap.current": 0,
+          "memory.swap.peak": 0,
+          "memory.high": 22655447040,
+          "memory.max": 25172721664,
+          "memory.swap.high": "max",
+          "memory.swap.max": 0
+        },
+        "cpu": {
+          "cpu.max": "120000 10000",
+          "cpu.stat": {
+            "usage_usec": 170677018,
+            "user_usec": 148681950,
+            "system_usec": 21995067,
+            "nice_usec": 16866,
+            "core_sched.force_idle_usec": 0,
+            "nr_periods": 4769,
+            "nr_throttled": 232,
+            "throttled_usec": 1420601,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        "counters": {
+          "memory.events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "memory.events.local": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "memory.swap.events": {
+            "high": 0,
+            "max": 0,
+            "fail": 0
+          },
+          "cgroup.events": {
+            "populated": 0,
+            "frozen": 0
+          }
+        }
+      }
+    }
+  },
+  "phase3": {
+    "run": "/tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T221050.175583Z-performance",
+    "cpu_captures": [
+      {
+        "source": "report-exit-cpu.txt",
+        "game_err_line": 12617,
+        "elapsed_ms": 30000,
+        "final": false,
+        "native_threads": 71,
+        "thread_cpu_s": 59.171,
+        "header": "game.err:12617: CPU cost capture elapsed_ms=30000 final=false native_threads=71 thread_cpu_s=59.171; sampled native-thread coverage only, excludes replay/completion workers",
+        "kinds": [
+          "game.err:12618: kind=host samples=70677 cpu_mean_us=5.190 wall_s=0.678 condvar_s=0.213; sampled callbacks, nested/wait-inclusive; not frame critical-path time",
+          "game.err:12619: kind=svc samples=37549 cpu_mean_us=7.388 wall_s=22.209 condvar_s=21.747; sampled callbacks, nested/wait-inclusive; not frame critical-path time",
+          "game.err:12620: kind=checkpoint samples=9439 cpu_mean_us=2.866 wall_s=0.158 condvar_s=0.128; sampled callbacks, nested/wait-inclusive; not frame critical-path time"
+        ]
+      }
+    ],
+    "memory_samples": [
+      {
+        "file": "window-10.json",
+        "elapsed_s": 10.147666429998935,
+        "after_runner_present_s": -4.97467694900115,
+        "process": {
+          "VmRSS": "2230608 kB",
+          "VmHWM": "2230608 kB",
+          "VmSwap": "0 kB",
+          "Threads": "86"
+        }
+      },
+      {
+        "file": "window-14.json",
+        "elapsed_s": 15.122343379000085,
+        "after_runner_present_s": 0.0,
+        "process": {
+          "VmRSS": "2711904 kB",
+          "VmHWM": "2711904 kB",
+          "VmSwap": "0 kB",
+          "Threads": "121"
+        }
+      },
+      {
+        "file": "window-16.json",
+        "elapsed_s": 16.046850793994963,
+        "after_runner_present_s": 0.9245074149948778,
+        "process": {
+          "VmRSS": "2840820 kB",
+          "VmHWM": "2840820 kB",
+          "VmSwap": "0 kB",
+          "Threads": "122"
+        }
+      },
+      {
+        "file": "window-18.json",
+        "elapsed_s": 18.25774563599407,
+        "after_runner_present_s": 3.1354022569939843,
+        "process": {
+          "VmRSS": "3096812 kB",
+          "VmHWM": "3096812 kB",
+          "VmSwap": "0 kB",
+          "Threads": "124"
+        }
+      },
+      {
+        "file": "window-20.json",
+        "elapsed_s": 20.0546442699997,
+        "after_runner_present_s": 4.932300890999613,
+        "process": {
+          "VmRSS": "3540396 kB",
+          "VmHWM": "3540396 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-22.json",
+        "elapsed_s": 22.299133235996123,
+        "after_runner_present_s": 7.176789856996038,
+        "process": {
+          "VmRSS": "4060144 kB",
+          "VmHWM": "4060144 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-24.json",
+        "elapsed_s": 24.044390579998435,
+        "after_runner_present_s": 8.92204720099835,
+        "process": {
+          "VmRSS": "4333560 kB",
+          "VmHWM": "4333560 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-26.json",
+        "elapsed_s": 26.279492712994397,
+        "after_runner_present_s": 11.157149333994312,
+        "process": {
+          "VmRSS": "4514184 kB",
+          "VmHWM": "4514184 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-28.json",
+        "elapsed_s": 28.127539229994,
+        "after_runner_present_s": 13.005195850993914,
+        "process": {
+          "VmRSS": "4621008 kB",
+          "VmHWM": "4621304 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-30.json",
+        "elapsed_s": 30.012241008000274,
+        "after_runner_present_s": 14.889897629000188,
+        "process": {
+          "VmRSS": "4798688 kB",
+          "VmHWM": "4798688 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-32.json",
+        "elapsed_s": 32.36668136299704,
+        "after_runner_present_s": 17.244337983996957,
+        "process": {
+          "VmRSS": "5035076 kB",
+          "VmHWM": "5035076 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-34.json",
+        "elapsed_s": 34.25995538300049,
+        "after_runner_present_s": 19.137612004000403,
+        "process": {
+          "VmRSS": "5061664 kB",
+          "VmHWM": "5061664 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-36.json",
+        "elapsed_s": 36.15834199499659,
+        "after_runner_present_s": 21.035998615996505,
+        "process": {
+          "VmRSS": "5063836 kB",
+          "VmHWM": "5063836 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-38.json",
+        "elapsed_s": 38.21621051099646,
+        "after_runner_present_s": 23.093867131996376,
+        "process": {
+          "VmRSS": "5071796 kB",
+          "VmHWM": "5071796 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-40.json",
+        "elapsed_s": 40.21861240099679,
+        "after_runner_present_s": 25.096269021996704,
+        "process": {
+          "VmRSS": "5075268 kB",
+          "VmHWM": "5075268 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-42.json",
+        "elapsed_s": 42.21657930799847,
+        "after_runner_present_s": 27.094235928998387,
+        "process": {
+          "VmRSS": "5075268 kB",
+          "VmHWM": "5075268 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      },
+      {
+        "file": "window-44.json",
+        "elapsed_s": 44.21443435299443,
+        "after_runner_present_s": 29.092090973994345,
+        "process": {
+          "VmRSS": "5075268 kB",
+          "VmHWM": "5075268 kB",
+          "VmSwap": "0 kB",
+          "Threads": "134"
+        }
+      }
+    ],
+    "cgroup": {
+      "cgroup-memory-first.json": {
+        "captured_at": "2026-11-15T22:10:50.811754+00:00",
+        "elapsed_seconds": 1.0026417229964864,
+        "values": {
+          "memory.current": 71614464,
+          "memory.peak": 85962752,
+          "memory.swap.current": 0,
+          "memory.swap.peak": 0,
+          "memory.high": 22655447040,
+          "memory.max": 25172721664,
+          "memory.swap.high": "max",
+          "memory.swap.max": 0
+        },
+        "cpu": {
+          "cpu.max": "120000 10000",
+          "cpu.stat": {
+            "usage_usec": 994443,
+            "user_usec": 701828,
+            "system_usec": 292614,
+            "nice_usec": 0,
+            "core_sched.force_idle_usec": 0,
+            "nr_periods": 92,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        "counters": {
+          "memory.events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "memory.events.local": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "memory.swap.events": {
+            "high": 0,
+            "max": 0,
+            "fail": 0
+          },
+          "cgroup.events": {
+            "populated": 1,
+            "frozen": 0
+          }
+        }
+      },
+      "cgroup-memory-live.json": {
+        "captured_at": "2026-11-15T22:11:36.918316+00:00",
+        "elapsed_seconds": 47.10914828199748,
+        "values": {
+          "memory.current": 1146302464,
+          "memory.peak": 5365338112,
+          "memory.swap.current": 0,
+          "memory.swap.peak": 0,
+          "memory.high": 22655447040,
+          "memory.max": 25172721664,
+          "memory.swap.high": "max",
+          "memory.swap.max": 0
+        },
+        "cpu": {
+          "cpu.max": "120000 10000",
+          "cpu.stat": {
+            "usage_usec": 164106843,
+            "user_usec": 141248032,
+            "system_usec": 22858811,
+            "nice_usec": 12919,
+            "core_sched.force_idle_usec": 0,
+            "nr_periods": 4695,
+            "nr_throttled": 236,
+            "throttled_usec": 1772809,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        "counters": {
+          "memory.events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "memory.events.local": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "memory.swap.events": {
+            "high": 0,
+            "max": 0,
+            "fail": 0
+          },
+          "cgroup.events": {
+            "populated": 1,
+            "frozen": 0
+          }
+        }
+      },
+      "cgroup-memory-exit.json": {
+        "captured_at": "2026-11-15T22:11:37.233790+00:00",
+        "elapsed_seconds": 47.42458059699857,
+        "values": {
+          "memory.current": 25190400,
+          "memory.peak": 5365338112,
+          "memory.swap.current": 0,
+          "memory.swap.peak": 0,
+          "memory.high": 22655447040,
+          "memory.max": 25172721664,
+          "memory.swap.high": "max",
+          "memory.swap.max": 0
+        },
+        "cpu": {
+          "cpu.max": "120000 10000",
+          "cpu.stat": {
+            "usage_usec": 164374520,
+            "user_usec": 141452395,
+            "system_usec": 22922124,
+            "nice_usec": 12919,
+            "core_sched.force_idle_usec": 0,
+            "nr_periods": 4726,
+            "nr_throttled": 236,
+            "throttled_usec": 1772809,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          }
+        },
+        "counters": {
+          "memory.events": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "memory.events.local": {
+            "low": 0,
+            "high": 0,
+            "max": 0,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0,
+            "sock_throttled": 0
+          },
+          "memory.swap.events": {
+            "high": 0,
+            "max": 0,
+            "fail": 0
+          },
+          "cgroup.events": {
+            "populated": 0,
+            "frozen": 0
+          }
+        }
+      }
+    }
+  },
+  "limits": "Native CPU captures exclude replay/completion workers and have sampled native-thread coverage. Callback scopes overlap and include nested waits. Cgroup CPU covers startup, preparation and teardown, not just the 30s movie window. RSS snapshots and kernel cgroup peak measure different scopes."
+}

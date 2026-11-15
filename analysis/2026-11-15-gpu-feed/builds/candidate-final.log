@@ -1,0 +1,4 @@
+   Compiling shader v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/shader)
+   Compiling nvn v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/nvn)
+   Compiling host v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/host)
+    Finished `release` profile [optimized + debuginfo] target(s) in 50.55s

@@ -1,0 +1,159 @@
+{
+  "pid": 3161752,
+  "revision": "5e0e14df2769faf2fab76821921b5df6815b613a",
+  "host_sha256": "dda433f77601fedcc1979b87a1bb7c2e2633fea02386baac40fb3b7ac77858ee",
+  "normal_timing_run": true,
+  "observations": [
+    {
+      "monotonic_ns": 41676533230151,
+      "game": {
+        "pid": 3161752,
+        "mapped": true,
+        "hidden": false,
+        "workspace": {
+          "id": 5,
+          "name": "5"
+        },
+        "monitor": 0,
+        "fullscreen": 0,
+        "size": [
+          1896,
+          1032
+        ]
+      },
+      "active_is_game": true,
+      "monitors": [
+        {
+          "id": 0,
+          "activeWorkspace": {
+            "id": 5,
+            "name": "5"
+          },
+          "dpmsStatus": true
+        }
+      ]
+    },
+    {
+      "monotonic_ns": 41686547736623,
+      "game": {
+        "pid": 3161752,
+        "mapped": true,
+        "hidden": false,
+        "workspace": {
+          "id": 5,
+          "name": "5"
+        },
+        "monitor": 0,
+        "fullscreen": 0,
+        "size": [
+          1896,
+          1032
+        ]
+      },
+      "active_is_game": true,
+      "monitors": [
+        {
+          "id": 0,
+          "activeWorkspace": {
+            "id": 5,
+            "name": "5"
+          },
+          "dpmsStatus": true
+        }
+      ]
+    },
+    {
+      "monotonic_ns": 41696567237432,
+      "game": {
+        "pid": 3161752,
+        "mapped": true,
+        "hidden": false,
+        "workspace": {
+          "id": 5,
+          "name": "5"
+        },
+        "monitor": 0,
+        "fullscreen": 0,
+        "size": [
+          1896,
+          1032
+        ]
+      },
+      "active_is_game": true,
+      "monitors": [
+        {
+          "id": 0,
+          "activeWorkspace": {
+            "id": 5,
+            "name": "5"
+          },
+          "dpmsStatus": true
+        }
+      ]
+    },
+    {
+      "monotonic_ns": 41706583540509,
+      "game": {
+        "pid": 3161752,
+        "mapped": true,
+        "hidden": false,
+        "workspace": {
+          "id": 5,
+          "name": "5"
+        },
+        "monitor": 0,
+        "fullscreen": 0,
+        "size": [
+          1896,
+          1032
+        ]
+      },
+      "active_is_game": true,
+      "monitors": [
+        {
+          "id": 0,
+          "activeWorkspace": {
+            "id": 5,
+            "name": "5"
+          },
+          "dpmsStatus": true
+        }
+      ]
+    },
+    {
+      "monotonic_ns": 41716599284478,
+      "game": {
+        "pid": 3161752,
+        "mapped": true,
+        "hidden": false,
+        "workspace": {
+          "id": 5,
+          "name": "5"
+        },
+        "monitor": 0,
+        "fullscreen": 0,
+        "size": [
+          1896,
+          1032
+        ]
+      },
+      "active_is_game": true,
+      "monitors": [
+        {
+          "id": 0,
+          "activeWorkspace": {
+            "id": 5,
+            "name": "5"
+          },
+          "dpmsStatus": true
+        }
+      ]
+    }
+  ],
+  "focus_result": {
+    "exit": 0,
+    "stdout": "ok\n",
+    "stderr": ""
+  },
+  "runner_exit": 0
+}

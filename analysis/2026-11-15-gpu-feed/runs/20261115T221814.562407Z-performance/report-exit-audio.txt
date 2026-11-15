@@ -1,0 +1,14 @@
+audio / exit: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T221814.562407Z-performance
+Revision: 8ca550871a2c89344e795a582c6bad84138016ff
+Run: ended
+Stage: {"stage": "shader-preparation-started", "elapsed": 1.2390060990001075, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+Stage: {"stage": "shader-preparation-complete", "elapsed": 4.483380935998866, "source": "game.err", "marker": "pipeline preparation finished"}
+Stage: {"stage": "first-guest-present", "elapsed": 14.725407475001703, "source": "game.err", "marker": "first guest image successfully presented"}
+Stage: {"stage": "video-delivery-started", "elapsed": 19.648854478997237, "source": "game.err", "marker": "guest-delivered movie progress"}
+Stage: {"stage": "video-nonblank-observed", "elapsed": 20.06819531099609, "image": "window-20.png", "meaning": "pixel content only; scene correctness unverified"}
+Stage: {"stage": "nonblank-video-source-delivered", "elapsed": 22.31508733300143, "source": "game.err", "marker": "video: nonblank picture delivered"}
+Latest capture: window-74.json, elapsed=74.3s
+No gameplay/visual acceptance inferred from counters or process exit.
+game.err:22042: audio: output interval=5.014s produced_hz=48011 requested_hz=47995 delivered_hz=47995 queued=1392 callback_gap_max_ms=21.35 underruns=0 missing=0 prefill_silence=0 skipped=0 rejected=0 nonzero=240640 peak=0.190 overunity_samples=0 nonfinite_samples=0
+game.err:15166: codec.av1 delivered=2048 decoded=2050 ready=2 queued_packets=4 consumer_wait_us=19215 decode_surface_us=1503581 max_decode_surface_us=28893 surface=completed-NV12
+Full evidence: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T221814.562407Z-performance (report is selective, not a complete diagnosis)

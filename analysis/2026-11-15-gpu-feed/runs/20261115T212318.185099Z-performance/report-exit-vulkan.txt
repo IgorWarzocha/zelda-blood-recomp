@@ -1,0 +1,25 @@
+vulkan / exit: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T212318.185099Z-performance
+Revision: ce72097cb57df304ec33f81f6ff6df4fe1b1e39a
+Run: ended
+Stage: {"stage": "shader-preparation-started", "elapsed": 1.247922569004004, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+Stage: {"stage": "shader-preparation-complete", "elapsed": 4.895154728998023, "source": "game.err", "marker": "pipeline preparation finished"}
+Stage: {"stage": "first-guest-present", "elapsed": 17.11561964700377, "source": "game.err", "marker": "first guest image successfully presented"}
+Stage: {"stage": "video-delivery-started", "elapsed": 21.571204892003152, "source": "game.err", "marker": "guest-delivered movie progress"}
+Stage: {"stage": "video-nonblank-observed", "elapsed": 22.420748174001346, "image": "window-22.png", "meaning": "pixel content only; scene correctness unverified"}
+Stage: {"stage": "nonblank-video-source-delivered", "elapsed": 25.939187074000074, "source": "game.err", "marker": "video: nonblank picture delivered"}
+Latest capture: window-46.json, elapsed=46.3s
+No gameplay/visual acceptance inferred from counters or process exit.
+Sampled RSS peak=4.87GiB; latest process={'VmRSS': '5101816 kB', 'VmHWM': '5101816 kB', 'VmSwap': '0 kB', 'Threads': '134'}
+DRM 0000:2d:00.0:	356: resident VRAM=12 KiB; GTT=2 MiB (allocation, not utilisation)
+DRM 0000:2d:00.0:	355: resident VRAM=672996 KiB; GTT=118548 KiB (allocation, not utilisation)
+Image for inspection: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T212318.185099Z-performance/window-46.png
+GPU telemetry pci=0000:2d:00.0 state=closed samples=58 span_seconds=30.27153172600083 unavailable_samples=0 max_sample_gap_ms=1123.0; first displayed guest-present marker observed by runner; host wall timestamps align native logs; device-wide samples, not game-exclusive GPU busy time; no writes
+GPU nonzero-busy observations=58 gfx_clock_mhz_range=0.0..3239.0 power_w_range=8.0..72.0 cap/default_uW=[(272000000, 330000000)] independent_throttle_masks=[0]; sparse clock/busy pairs do not by themselves prove governor underboost or starvation; raw gpu-telemetry.jsonl
+game.err:30: vk: KHR device fault monitoring enabled masked_reports=true device_lost_on_masked=false; watchdog coverage additionally requires native reset observation
+game.err:964: vk.pipeline_cache artifact_retired jobs=512 seeded_bytes=272304 saved_bytes=None rss_before=Some(521732096) rss_after=Some(521732096); driver cache destroyed, executable lifetime independent
+game.err:9724: vk buffer pool: requests=28672 reused=27729 misses=943 idle_bytes=74282496 idle_buffers=562 budget_bytes=536870912
+game.err:9924: hud.live: unix_ms=1794777845772 Guest presents: 1.3 fps, age 0.4s | Movie delivery: 72.1% / 43.2 fps, PTS age 0.0s
+game.err:9931: vk.operation_profile sample=257 kind=native-dispatch program=0x5b groups=[85, 1, 1] indirect=None gpu_ns=877640 record_elapsed_ns=30468989548 record_wall_ns=1794777845784690619 resolve_wall_ns=1794777845790373481
+game.err:9949: vk.readback arena slices=8 memory_allocations=1 live_pages=1 page_bytes=4194304; distinct VkBuffers, aligned memory leases, completion-owned reuse
+game.err:9961: hud.live: unix_ms=1794777846782 Guest presents: 0.8 fps, age 1.4s | Movie delivery: 38.8% / 23.3 fps, PTS age 0.9s
+Full evidence: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T212318.185099Z-performance (report is selective, not a complete diagnosis)

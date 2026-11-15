@@ -1,0 +1,16 @@
+kernel / exit: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T221814.562407Z-performance
+Revision: 8ca550871a2c89344e795a582c6bad84138016ff
+Run: ended
+Stage: {"stage": "shader-preparation-started", "elapsed": 1.2390060990001075, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+Stage: {"stage": "shader-preparation-complete", "elapsed": 4.483380935998866, "source": "game.err", "marker": "pipeline preparation finished"}
+Stage: {"stage": "first-guest-present", "elapsed": 14.725407475001703, "source": "game.err", "marker": "first guest image successfully presented"}
+Stage: {"stage": "video-delivery-started", "elapsed": 19.648854478997237, "source": "game.err", "marker": "guest-delivered movie progress"}
+Stage: {"stage": "video-nonblank-observed", "elapsed": 20.06819531099609, "image": "window-20.png", "meaning": "pixel content only; scene correctness unverified"}
+Stage: {"stage": "nonblank-video-source-delivered", "elapsed": 22.31508733300143, "source": "game.err", "marker": "video: nonblank picture delivered"}
+Latest capture: window-74.json, elapsed=74.3s
+No gameplay/visual acceptance inferred from counters or process exit.
+game.err:19059: nvn.replay_progress sample=11 elapsed_ms=50000 wall_ns=1794781159495345162 active_queue=0x134133020 submit=23073 next_cursor=621 commands=811 next_op=Some("BIND_UBO") pending=[queue,submit,cursor,commands,blocked_epoch,wait]:[] pending_omitted=0 recorded=Some(Recorded { owner: 1, generation: 8546, ordinal: c, command_buffer: 7f3f1e0e9f70 }) submitted=Some(Submitted { owner: 1, value: 8545 }) observed_physical_complete=34115 observed_canonical=[completed_epoch,active_epoch,faulted]:Some((54015, Some(ReplayEpoch(54018)), false)) last_wait=[(queue,submit,cursor),wait,current,ready,elapsed_ms]:Some((Some((5325365280, 23072, 2)), WaitEvent { stora [truncated; see raw log]
+game.err:20616: nvn.replay_progress sample=12 elapsed_ms=55000 wall_ns=1794781164495175211 active_queue=0x13d695020 submit=25538 next_cursor=0 commands=4 next_op=Some("BIND_STATE") pending=[queue,submit,cursor,commands,blocked_epoch,wait]:[] pending_omitted=0 recorded=None submitted=Some(Submitted { owner: 1, value: 9454 }) observed_physical_complete=37968 observed_canonical=[completed_epoch,active_epoch,faulted]:Some((60002, Some(ReplayEpoch(60007)), false)) last_wait=[(queue,submit,cursor),wait,current,ready,elapsed_ms]:Some((Some((5325365280, 25536, 2)), WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 3647 }, 3647, true, 54993)) last_relea [truncated; see raw log]
+game.err:22360: nvn: canonical publication groups=8 destinations=8 pages=11 multi_groups=0 ordered_page_boundaries=3; exact Shadow and original publication proofs/seeds, live-writer union cleanup, no extra GPU wait
+game.out:1: romfs 186808 files from /home/igorw/Documents/zelda_pc/build/oot-update/romfs
+Full evidence: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T221814.562407Z-performance (report is selective, not a complete diagnosis)

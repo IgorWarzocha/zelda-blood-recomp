@@ -1,0 +1,11 @@
+   Compiling memory v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/memory)
+   Compiling shader v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/shader)
+   Compiling audio v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/audio)
+   Compiling input v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/input)
+   Compiling player v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/player)
+   Compiling vk v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/vk)
+   Compiling kernel v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/kernel)
+   Compiling ipc v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/ipc)
+   Compiling nvn v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/nvn)
+   Compiling host v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/host)
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 04s

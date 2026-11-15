@@ -1,0 +1,575 @@
+{
+  "phase2_identity": {
+    "run": "/tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T215528.152517Z-performance",
+    "source": "5e0e14df2769faf2fab76821921b5df6815b613a",
+    "host_sha256": "dda433f77601fedcc1979b87a1bb7c2e2633fea02386baac40fb3b7ac77858ee"
+  },
+  "phase3_identity": {
+    "run": "/tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T221050.175583Z-performance",
+    "source": "5b566ab718f93e6929a1c7528cbf536e5ddf14dc",
+    "host_sha256": "2720f97da17539ccc34880c8c6e751183f0f2865518be12554784aca07e0079a"
+  },
+  "fps_comparison": {
+    "10_15": {
+      "first_displayed_fps": 52.0,
+      "second_displayed_fps": 58.515986326161276,
+      "change_percent": 12.53074293492553
+    },
+    "15_20": {
+      "first_displayed_fps": 54.4,
+      "second_displayed_fps": 68.15910453727763,
+      "change_percent": 25.292471575877997
+    },
+    "20_25": {
+      "first_displayed_fps": 57.38852229554089,
+      "second_displayed_fps": 68.24094456674004,
+      "change_percent": 18.91044034085958
+    },
+    "25_30": {
+      "first_displayed_fps": 53.61072214442889,
+      "second_displayed_fps": 63.0,
+      "change_percent": 17.513805970149242
+    },
+    "20_30": {
+      "first_displayed_fps": 55.5,
+      "second_displayed_fps": 65.61968590577173,
+      "change_percent": 18.2336682986878
+    }
+  },
+  "phase3_progress": [
+    {
+      "line": 3045,
+      "elapsed_ms": 6,
+      "wall_ns": 1794780665270117317,
+      "not_displayed": 0,
+      "displayed": 1
+    },
+    {
+      "line": 5032,
+      "elapsed_ms": 5142,
+      "wall_ns": 1794780670407014403,
+      "not_displayed": 32,
+      "displayed": 321
+    },
+    {
+      "line": 6345,
+      "elapsed_ms": 10027,
+      "wall_ns": 1794780675291958796,
+      "not_displayed": 32,
+      "displayed": 531
+    },
+    {
+      "line": 7822,
+      "elapsed_ms": 15000,
+      "wall_ns": 1794780680264526710,
+      "not_displayed": 32,
+      "displayed": 822
+    },
+    {
+      "line": 9549,
+      "elapsed_ms": 20003,
+      "wall_ns": 1794780685267291416,
+      "not_displayed": 37,
+      "displayed": 1163
+    },
+    {
+      "line": 11178,
+      "elapsed_ms": 25000,
+      "wall_ns": 1794780690264357104,
+      "not_displayed": 41,
+      "displayed": 1504
+    },
+    {
+      "line": 12630,
+      "elapsed_ms": 30000,
+      "wall_ns": 1794780695264208965,
+      "not_displayed": 41,
+      "displayed": 1819
+    }
+  ],
+  "phase3_late_hud": [
+    {
+      "line": 9734,
+      "wall_ns": 1794780685671000000,
+      "guest_fps": 74.5,
+      "movie_percent": 128.9,
+      "movie_fps": 77.3,
+      "after_progress_anchor_s": 20.406642896
+    },
+    {
+      "line": 10058,
+      "wall_ns": 1794780686677000000,
+      "guest_fps": 74.6,
+      "movie_percent": 129.7,
+      "movie_fps": 77.8,
+      "after_progress_anchor_s": 21.412642896
+    },
+    {
+      "line": 10352,
+      "wall_ns": 1794780687683000000,
+      "guest_fps": 70.5,
+      "movie_percent": 120.3,
+      "movie_fps": 72.2,
+      "after_progress_anchor_s": 22.418642896
+    },
+    {
+      "line": 10696,
+      "wall_ns": 1794780688689000000,
+      "guest_fps": 66.9,
+      "movie_percent": 111.9,
+      "movie_fps": 67.2,
+      "after_progress_anchor_s": 23.424642896
+    },
+    {
+      "line": 10994,
+      "wall_ns": 1794780689695000000,
+      "guest_fps": 65.4,
+      "movie_percent": 109.3,
+      "movie_fps": 65.6,
+      "after_progress_anchor_s": 24.430642896
+    },
+    {
+      "line": 11315,
+      "wall_ns": 1794780690701000000,
+      "guest_fps": 63.2,
+      "movie_percent": 105.7,
+      "movie_fps": 63.4,
+      "after_progress_anchor_s": 25.436642896
+    },
+    {
+      "line": 11593,
+      "wall_ns": 1794780691707000000,
+      "guest_fps": 61.8,
+      "movie_percent": 103.3,
+      "movie_fps": 62.0,
+      "after_progress_anchor_s": 26.442642896
+    },
+    {
+      "line": 11896,
+      "wall_ns": 1794780692712000000,
+      "guest_fps": 61.7,
+      "movie_percent": 103.2,
+      "movie_fps": 61.9,
+      "after_progress_anchor_s": 27.447642896
+    },
+    {
+      "line": 12190,
+      "wall_ns": 1794780693719000000,
+      "guest_fps": 62.8,
+      "movie_percent": 104.9,
+      "movie_fps": 62.9,
+      "after_progress_anchor_s": 28.454642896
+    },
+    {
+      "line": 12463,
+      "wall_ns": 1794780694724000000,
+      "guest_fps": 63.2,
+      "movie_percent": 105.6,
+      "movie_fps": 63.4,
+      "after_progress_anchor_s": 29.459642896
+    }
+  ],
+  "phase3_focus_all_clean": true,
+  "phase3_focus_observations": 5,
+  "phase3_result": {
+    "status": "ended",
+    "runner_exit": 0,
+    "signal": null,
+    "outcome": "ended",
+    "intentional_interrupt": false,
+    "gameplay_verified": false,
+    "forest_verified": false,
+    "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+  },
+  "phase3_marker_counts": {
+    "fragmentation_once_log": 1
+  },
+  "same_source_admission_receipts": [
+    {
+      "source": "9a6f3753f6ad7d51383b831ffb583305d0eab441aa8e4033e63972db75adeaf6",
+      "phase2": {
+        "program": "0x185e",
+        "written_ranges": 8,
+        "written_bytes": 99536352
+      },
+      "phase3": {
+        "program": "0x1849",
+        "written_ranges": 4,
+        "written_bytes": 49771040
+      },
+      "binding_parts": 7,
+      "binding_regions": 3,
+      "narrowed_roots": 4,
+      "narrowed_from_bytes": 66355200,
+      "narrowed_to_bytes": 66354112
+    },
+    {
+      "source": "5fa02f9745162910c5814f3b116552b0f881a40dc835f66db4859cee50eecf43",
+      "phase2": {
+        "program": "0x1861",
+        "written_ranges": 4,
+        "written_bytes": 16607296
+      },
+      "phase3": {
+        "program": "0x184c",
+        "written_ranges": 2,
+        "written_bytes": 16607296
+      },
+      "binding_parts": 51,
+      "binding_regions": 4,
+      "narrowed_roots": 47,
+      "narrowed_from_bytes": 58724608,
+      "narrowed_to_bytes": 57018176
+    },
+    {
+      "source": "d30044503e79e25d4628ab179bf9d5a2cbe955ed1c32c06257a8f31c6f5e3a65",
+      "phase2": {
+        "program": "0x1862",
+        "written_ranges": 116,
+        "written_bytes": 475378016
+      },
+      "phase3": {
+        "program": "0x184d",
+        "written_ranges": 1,
+        "written_bytes": 4147200
+      },
+      "binding_parts": 120,
+      "binding_regions": 4,
+      "narrowed_roots": 116,
+      "narrowed_from_bytes": 481075200,
+      "narrowed_to_bytes": 475378016
+    },
+    {
+      "source": "2f652d87f4b29682482d043299db0d5d548243e770f6223375cd6ed95f8bb551",
+      "phase2": {
+        "program": "0x1863",
+        "written_ranges": 4,
+        "written_bytes": 8368256
+      },
+      "phase3": {
+        "program": "0x184e",
+        "written_ranges": 2,
+        "written_bytes": 8368256
+      },
+      "binding_parts": 46,
+      "binding_regions": 4,
+      "narrowed_roots": 42,
+      "narrowed_from_bytes": 19243264,
+      "narrowed_to_bytes": 14234720
+    },
+    {
+      "source": "2cb147e38dc90ca8dc7d61a9fff2b73cf294fcacc9b7b72e6991eca1bbe52884",
+      "phase2": {
+        "program": "0x1864",
+        "written_ranges": 384,
+        "written_bytes": 3162000768
+      },
+      "phase3": {
+        "program": "0x184f",
+        "written_ranges": 1,
+        "written_bytes": 8294400
+      },
+      "binding_parts": 834,
+      "binding_regions": 4,
+      "narrowed_roots": 834,
+      "narrowed_from_bytes": 6569427072,
+      "narrowed_to_bytes": 6521771872
+    },
+    {
+      "source": "e05bfe9bdb08941aab7c346f02adc8b2c56ac33d3b942a3592f204c5d9c0370a",
+      "phase2": {
+        "program": "0x1866",
+        "written_ranges": 16,
+        "written_bytes": 264920320
+      },
+      "phase3": {
+        "program": "0x1850",
+        "written_ranges": 1,
+        "written_bytes": 16588800
+      },
+      "binding_parts": 44,
+      "binding_regions": 4,
+      "narrowed_roots": 44,
+      "narrowed_from_bytes": 547561600,
+      "narrowed_to_bytes": 546432544
+    }
+  ],
+  "late_20_30": {
+    "phase2": {
+      "hud": {
+        "guest_fps": {
+          "n": 10,
+          "mean": 55.31,
+          "median": 54.35,
+          "min": 52.6,
+          "max": 60.1
+        },
+        "movie_fps": {
+          "n": 10,
+          "mean": 55.11,
+          "median": 54.05,
+          "min": 52.8,
+          "max": 60.2
+        }
+      },
+      "gpu": {
+        "busy_percent": {
+          "n": 15,
+          "mean": 64.06666666666666,
+          "median": 64,
+          "min": 61,
+          "max": 66
+        },
+        "mem_busy_percent": {
+          "n": 15,
+          "mean": 5.066666666666666,
+          "median": 5,
+          "min": 5,
+          "max": 6
+        },
+        "power_w": {
+          "n": 15,
+          "mean": 61.666666666666664,
+          "median": 57.0,
+          "min": 44.0,
+          "max": 104.0
+        },
+        "gfx_mhz": {
+          "n": 15,
+          "mean": 2535.4666666666667,
+          "median": 2650.0,
+          "min": 617.0,
+          "max": 3256.0
+        }
+      },
+      "phases": {
+        "replay-job": {
+          "calls": 8196,
+          "wall_us": 4678301,
+          "phases_wall_us": {
+            "resume-submission": 4678975
+          },
+          "mean_us_per_call": 570.8029526598341
+        },
+        "buffer-prologue": {
+          "calls": 5645,
+          "wall_us": 166518,
+          "phases_wall_us": {
+            "CPU-page-observation": 34,
+            "CPU-page-read-and-upload-diff": 1559,
+            "input-baselines-and-ownership": 158598,
+            "owned-page-selection": 2986
+          },
+          "mean_us_per_call": 29.498317094774137
+        },
+        "native-stage": {
+          "calls": 18937,
+          "wall_us": 2885945,
+          "phases_wall_us": {
+            "analysis-capabilities": 7443,
+            "constant-banks": 196951,
+            "global-span-admission": 2423953,
+            "image-resources": 156506,
+            "root-arena-allocation": 17446,
+            "root-map-serialization": 9016,
+            "root-use-fault-metadata": 11992,
+            "span-map-normalization": 4234
+          },
+          "mean_us_per_call": 152.39715900089772
+        },
+        "cpu-input-capture": {
+          "calls": 9003,
+          "wall_us": 430218,
+          "phases_wall_us": {
+            "fresh-canonical-source": 240327,
+            "source-proof": 70864,
+            "source-validation-and-delta": 112672
+          },
+          "mean_us_per_call": 47.78607130956348
+        }
+      }
+    },
+    "phase3": {
+      "hud": {
+        "guest_fps": {
+          "n": 10,
+          "mean": 66.46000000000001,
+          "median": 64.30000000000001,
+          "min": 61.7,
+          "max": 74.6
+        },
+        "movie_fps": {
+          "n": 10,
+          "mean": 67.37,
+          "median": 64.5,
+          "min": 61.9,
+          "max": 77.8
+        }
+      },
+      "gpu": {
+        "busy_percent": {
+          "n": 15,
+          "mean": 69.26666666666667,
+          "median": 69,
+          "min": 65,
+          "max": 77
+        },
+        "mem_busy_percent": {
+          "n": 15,
+          "mean": 6.333333333333333,
+          "median": 6,
+          "min": 5,
+          "max": 7
+        },
+        "power_w": {
+          "n": 15,
+          "mean": 75.0,
+          "median": 76.0,
+          "min": 30.0,
+          "max": 121.0
+        },
+        "gfx_mhz": {
+          "n": 15,
+          "mean": 2910.8,
+          "median": 3226.0,
+          "min": 1835.0,
+          "max": 3250.0
+        }
+      },
+      "phases": {
+        "native-stage": {
+          "calls": 25864,
+          "wall_us": 1602688,
+          "phases_wall_us": {
+            "analysis-capabilities": 12058,
+            "constant-banks": 288849,
+            "global-span-admission": 972647,
+            "image-resources": 202905,
+            "root-arena-allocation": 23506,
+            "root-map-serialization": 11304,
+            "root-use-fault-metadata": 12623,
+            "span-map-normalization": 78
+          },
+          "mean_us_per_call": 61.965975873801426
+        },
+        "replay-job": {
+          "calls": 9608,
+          "wall_us": 3511610,
+          "phases_wall_us": {
+            "resume-submission": 3512377
+          },
+          "mean_us_per_call": 365.4881348875937
+        },
+        "buffer-prologue": {
+          "calls": 7113,
+          "wall_us": 181237,
+          "phases_wall_us": {
+            "CPU-page-observation": 46,
+            "CPU-page-read-and-upload-diff": 1542,
+            "input-baselines-and-ownership": 173172,
+            "owned-page-selection": 2573
+          },
+          "mean_us_per_call": 25.479685083649656
+        },
+        "cpu-input-capture": {
+          "calls": 12673,
+          "wall_us": 394337,
+          "phases_wall_us": {
+            "fresh-canonical-source": 248917,
+            "source-proof": 78081,
+            "source-validation-and-delta": 57840
+          },
+          "mean_us_per_call": 31.116310265919672
+        }
+      }
+    }
+  },
+  "whole_window_phases": {
+    "phase2": {
+      "replay-job": {
+        "calls": 22584,
+        "wall_us": 10848167,
+        "phases_wall_us": {
+          "resume-submission": 10850071
+        }
+      },
+      "cpu-input-capture": {
+        "calls": 15399,
+        "wall_us": 1218766,
+        "phases_wall_us": {
+          "fresh-canonical-source": 622748,
+          "source-proof": 167893,
+          "source-validation-and-delta": 418165
+        }
+      },
+      "native-stage": {
+        "calls": 32711,
+        "wall_us": 6587386,
+        "phases_wall_us": {
+          "analysis-capabilities": 13109,
+          "constant-banks": 307442,
+          "global-span-admission": 5775599,
+          "image-resources": 306354,
+          "root-arena-allocation": 31742,
+          "root-map-serialization": 18480,
+          "root-use-fault-metadata": 23747,
+          "span-map-normalization": 11183
+        }
+      },
+      "buffer-prologue": {
+        "calls": 11426,
+        "wall_us": 487179,
+        "phases_wall_us": {
+          "CPU-page-observation": 119,
+          "CPU-page-read-and-upload-diff": 67997,
+          "input-baselines-and-ownership": 404467,
+          "owned-page-selection": 7621
+        }
+      }
+    },
+    "phase3": {
+      "native-stage": {
+        "calls": 41987,
+        "wall_us": 3365344,
+        "phases_wall_us": {
+          "analysis-capabilities": 18207,
+          "constant-banks": 424044,
+          "global-span-admission": 2346058,
+          "image-resources": 363866,
+          "root-arena-allocation": 40278,
+          "root-map-serialization": 22485,
+          "root-use-fault-metadata": 23366,
+          "span-map-normalization": 238
+        }
+      },
+      "replay-job": {
+        "calls": 25597,
+        "wall_us": 8009047,
+        "phases_wall_us": {
+          "resume-submission": 8011217
+        }
+      },
+      "buffer-prologue": {
+        "calls": 13364,
+        "wall_us": 594760,
+        "phases_wall_us": {
+          "CPU-page-observation": 160,
+          "CPU-page-read-and-upload-diff": 104177,
+          "input-baselines-and-ownership": 475803,
+          "owned-page-selection": 6816
+        }
+      },
+      "cpu-input-capture": {
+        "calls": 20004,
+        "wall_us": 1254870,
+        "phases_wall_us": {
+          "fresh-canonical-source": 660730,
+          "source-proof": 180329,
+          "source-validation-and-delta": 400161
+        }
+      }
+    }
+  },
+  "limits": "One run per source. Workload advances faster in the second run. Equal elapsed windows and per-call costs do not guarantee identical scene or call mix. Replay phase walls are nested and must not be added. Device telemetry is not process exclusive. Worst retained admission sums overlap and are not executed-byte or traffic counts.",
+  "acceptance_boundary": "The late20\u201330s displayed-present slope exceeds60FPS, including63FPS over the final5s. This is an intro timing result. It is not a full movie, gameplay or forest validation. Four nondisplays in20\u201325s are excluded from the successful display slope, and none occur25\u201330s."
+}

@@ -1,0 +1,5 @@
+Events disabled
+Events enabled
+Events disabled
+[ perf record: Woken up 47 times to write data ]
+[ perf record: Captured and wrote 105.008 MB /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T215959.496211Z-performance/cpu-profile-private/scheduler.data ]

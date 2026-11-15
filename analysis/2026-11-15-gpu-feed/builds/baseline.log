@@ -1,0 +1,38 @@
+   Compiling libc v0.2.191
+   Compiling pkg-config v0.3.34
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.15
+   Compiling ash v0.38.0+1.3.281
+   Compiling vcpkg v0.2.15
+   Compiling cfg-if v1.0.5
+   Compiling libloading v0.8.9
+   Compiling zstd-safe v7.4.0
+   Compiling memory v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/memory)
+   Compiling sdl3-sys v0.7.3+SDL-3.4.20
+   Compiling jobserver v0.1.35
+   Compiling cc v1.11.1
+   Compiling platform v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/platform)
+   Compiling zstd-sys v2.1.2+zstd.1.5.7
+   Compiling cpu v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/cpu)
+   Compiling ampere-spirv v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/ampere-spirv)
+   Compiling fsr v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/fsr)
+   Compiling audio v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/audio)
+   Compiling vk v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/vk)
+   Compiling shader v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/shader)
+   Compiling guest-fn v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/guest-fn)
+   Compiling input v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/input)
+   Compiling diag v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/diag)
+   Compiling host-cb v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/host-cb)
+   Compiling kernel v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/kernel)
+   Compiling layout v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/layout)
+   Compiling lifter v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/lifter)
+   Compiling ipc v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/ipc)
+   Compiling zstd v0.13.4
+   Compiling cfg v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/cfg)
+   Compiling player v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/player)
+   Compiling nvn v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/nvn)
+   Compiling compiled-guest v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/compiled-guest)
+   Compiling fs v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/fs)
+   Compiling rt-module v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/rt-module)
+   Compiling host v0.0.0 (/tmp/zelda-intro-throughput-bltmxu2k/src/host)
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 26s

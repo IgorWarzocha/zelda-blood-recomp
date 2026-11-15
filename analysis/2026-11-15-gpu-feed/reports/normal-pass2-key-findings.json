@@ -1,0 +1,311 @@
+{
+  "first_run": "/tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T212638.658690Z-performance",
+  "first_revision": "6d9a0edb789feddd2a045ad61f58ad32e6896668",
+  "first_host_sha256": "74187718974aec16486131e7ab5f3358cdbaafdea8c9d1d48ab726bbb6675174",
+  "second_run": "/tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T215528.152517Z-performance",
+  "second_revision": "5e0e14df2769faf2fab76821921b5df6815b613a",
+  "second_host_sha256": "dda433f77601fedcc1979b87a1bb7c2e2633fea02386baac40fb3b7ac77858ee",
+  "comparison": {
+    "10_15": {
+      "first_displayed_fps": 32.17426059152678,
+      "second_displayed_fps": 52.0,
+      "change_percent": 61.61987577639749
+    },
+    "15_20": {
+      "first_displayed_fps": 43.38264694122351,
+      "second_displayed_fps": 54.4,
+      "change_percent": 25.395760368663577
+    },
+    "20_25": {
+      "first_displayed_fps": 51.8,
+      "second_displayed_fps": 57.38852229554089,
+      "change_percent": 10.788653080194766
+    },
+    "25_30": {
+      "first_displayed_fps": 50.81016203240649,
+      "second_displayed_fps": 53.61072214442889,
+      "change_percent": 5.5118110236220375
+    },
+    "20_30": {
+      "first_displayed_fps": 51.3051305130513,
+      "second_displayed_fps": 55.5,
+      "change_percent": 8.176315789473687
+    }
+  },
+  "focus": {
+    "second_observations": 5,
+    "second_all_active_visible_mapped": true
+  },
+  "late_20_30": {
+    "first": {
+      "hud": {
+        "guest_fps": {
+          "n": 9,
+          "mean": 50.84444444444444,
+          "median": 50.2,
+          "min": 42.3,
+          "max": 58.3
+        },
+        "movie_fps": {
+          "n": 9,
+          "mean": 50.9,
+          "median": 50.2,
+          "min": 42.2,
+          "max": 58.2
+        }
+      },
+      "gpu": {
+        "busy_percent": {
+          "n": 16,
+          "mean": 62.125,
+          "median": 63.5,
+          "min": 54,
+          "max": 66
+        },
+        "mem_busy_percent": {
+          "n": 16,
+          "mean": 4.875,
+          "median": 5.0,
+          "min": 4,
+          "max": 5
+        },
+        "power_w": {
+          "n": 16,
+          "mean": 46.4375,
+          "median": 47.5,
+          "min": 32.0,
+          "max": 65.0
+        },
+        "gfx_mhz": {
+          "n": 16,
+          "mean": 2261.6875,
+          "median": 1886.5,
+          "min": 1165.0,
+          "max": 3249.0
+        }
+      },
+      "phase": {
+        "replay-job": {
+          "calls": 7122,
+          "wall_us": 2527347,
+          "phases_wall_us": {
+            "resume-submission": 2527948
+          },
+          "mean_us_per_call": 354.8647851727043
+        },
+        "cpu-input-capture": {
+          "calls": 7393,
+          "wall_us": 614325,
+          "phases_wall_us": {
+            "fresh-canonical-source": 221294,
+            "source-proof": 59491,
+            "source-validation-and-delta": 328415
+          },
+          "mean_us_per_call": 83.09549573921277
+        },
+        "native-stage": {
+          "calls": 15821,
+          "wall_us": 1194824,
+          "phases_wall_us": {
+            "analysis-capabilities": 6265,
+            "constant-banks": 177402,
+            "global-span-admission": 829797,
+            "image-resources": 104675,
+            "root-arena-allocation": 13881,
+            "root-map-serialization": 5424,
+            "root-use-fault-metadata": 8435,
+            "span-map-normalization": 49
+          },
+          "mean_us_per_call": 75.5213956134252
+        },
+        "buffer-prologue": {
+          "calls": 4535,
+          "wall_us": 157025,
+          "phases_wall_us": {
+            "CPU-page-observation": 40,
+            "CPU-page-read-and-upload-diff": 1434,
+            "input-baselines-and-ownership": 150838,
+            "owned-page-selection": 2015
+          },
+          "mean_us_per_call": 34.62513781697905
+        }
+      },
+      "memory_peak_bytes": 5206192128
+    },
+    "second": {
+      "hud": {
+        "guest_fps": {
+          "n": 10,
+          "mean": 55.31,
+          "median": 54.35,
+          "min": 52.6,
+          "max": 60.1
+        },
+        "movie_fps": {
+          "n": 10,
+          "mean": 55.11,
+          "median": 54.05,
+          "min": 52.8,
+          "max": 60.2
+        }
+      },
+      "gpu": {
+        "busy_percent": {
+          "n": 15,
+          "mean": 64.06666666666666,
+          "median": 64,
+          "min": 61,
+          "max": 66
+        },
+        "mem_busy_percent": {
+          "n": 15,
+          "mean": 5.066666666666666,
+          "median": 5,
+          "min": 5,
+          "max": 6
+        },
+        "power_w": {
+          "n": 15,
+          "mean": 61.666666666666664,
+          "median": 57.0,
+          "min": 44.0,
+          "max": 104.0
+        },
+        "gfx_mhz": {
+          "n": 15,
+          "mean": 2535.4666666666667,
+          "median": 2650.0,
+          "min": 617.0,
+          "max": 3256.0
+        }
+      },
+      "phase": {
+        "replay-job": {
+          "calls": 8196,
+          "wall_us": 4678301,
+          "phases_wall_us": {
+            "resume-submission": 4678975
+          },
+          "mean_us_per_call": 570.8029526598341
+        },
+        "buffer-prologue": {
+          "calls": 5645,
+          "wall_us": 166518,
+          "phases_wall_us": {
+            "CPU-page-observation": 34,
+            "CPU-page-read-and-upload-diff": 1559,
+            "input-baselines-and-ownership": 158598,
+            "owned-page-selection": 2986
+          },
+          "mean_us_per_call": 29.498317094774137
+        },
+        "native-stage": {
+          "calls": 18937,
+          "wall_us": 2885945,
+          "phases_wall_us": {
+            "analysis-capabilities": 7443,
+            "constant-banks": 196951,
+            "global-span-admission": 2423953,
+            "image-resources": 156506,
+            "root-arena-allocation": 17446,
+            "root-map-serialization": 9016,
+            "root-use-fault-metadata": 11992,
+            "span-map-normalization": 4234
+          },
+          "mean_us_per_call": 152.39715900089772
+        },
+        "cpu-input-capture": {
+          "calls": 9003,
+          "wall_us": 430218,
+          "phases_wall_us": {
+            "fresh-canonical-source": 240327,
+            "source-proof": 70864,
+            "source-validation-and-delta": 112672
+          },
+          "mean_us_per_call": 47.78607130956348
+        }
+      },
+      "memory_peak_bytes": 5208317952
+    }
+  },
+  "same_source_changed_worst_admission": [
+    {
+      "source": "9a6f3753f6ad7d51383b831ffb583305d0eab441aa8e4033e63972db75adeaf6",
+      "first": {
+        "line": 15591,
+        "program": "0x186b",
+        "bound_ranges": 4,
+        "bound_bytes": 33182240,
+        "written_ranges": 4,
+        "written_bytes": 33182240
+      },
+      "second": {
+        "line": 11666,
+        "program": "0x185e",
+        "bound_ranges": 4,
+        "bound_bytes": 33182240,
+        "written_ranges": 8,
+        "written_bytes": 99536352
+      }
+    },
+    {
+      "source": "d30044503e79e25d4628ab179bf9d5a2cbe955ed1c32c06257a8f31c6f5e3a65",
+      "first": {
+        "line": 15595,
+        "program": "0x1871",
+        "bound_ranges": 4,
+        "bound_bytes": 12458112,
+        "written_ranges": 1,
+        "written_bytes": 4147200
+      },
+      "second": {
+        "line": 11670,
+        "program": "0x1862",
+        "bound_ranges": 4,
+        "bound_bytes": 12458112,
+        "written_ranges": 116,
+        "written_bytes": 475378016
+      }
+    },
+    {
+      "source": "2cb147e38dc90ca8dc7d61a9fff2b73cf294fcacc9b7b72e6991eca1bbe52884",
+      "first": {
+        "line": 15597,
+        "program": "0x1873",
+        "bound_ranges": 5,
+        "bound_bytes": 20752448,
+        "written_ranges": 1,
+        "written_bytes": 8294400
+      },
+      "second": {
+        "line": 11672,
+        "program": "0x1864",
+        "bound_ranges": 5,
+        "bound_bytes": 20752448,
+        "written_ranges": 384,
+        "written_bytes": 3162000768
+      }
+    },
+    {
+      "source": "e05bfe9bdb08941aab7c346f02adc8b2c56ac33d3b942a3592f204c5d9c0370a",
+      "first": {
+        "line": 15598,
+        "program": "0x1874",
+        "bound_ranges": 5,
+        "bound_bytes": 41488448,
+        "written_ranges": 1,
+        "written_bytes": 16588800
+      },
+      "second": {
+        "line": 11673,
+        "program": "0x1866",
+        "bound_ranges": 5,
+        "bound_bytes": 41488448,
+        "written_ranges": 16,
+        "written_bytes": 264920320
+      }
+    }
+  ],
+  "limits": "One run per source. Workload advances faster in the second run. Equal elapsed windows and per-call costs do not guarantee identical scene or call mix. Replay phase walls are nested and must not be added. Device telemetry is not process exclusive. Worst retained admission sums overlap and are not executed-byte or traffic counts.",
+  "interpretation": "Displayed throughput improves in both late five-second windows, but remains below sustained60FPS. Capture-delta wall falls despite more calls. Global-span admission wall and distinct overlapping write ranges rise sharply. Exact union coalescing is a source hypothesis for the NVN owner, not a measured fix."
+}

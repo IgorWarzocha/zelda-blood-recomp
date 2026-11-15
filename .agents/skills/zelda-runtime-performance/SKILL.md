@@ -1,0 +1,66 @@
+---
+name: zelda-runtime-performance
+description: "Read before investigating Zelda runtime performance or integrating performance PRs."
+---
+
+Locate the delayed displayed frame's dependency before choosing an optimisation.
+Use `tools/AGENTS.md` for execution and capture boundaries. Load an applicable
+machine-routing skill before offloading builds or accessing another machine.
+
+## Find the actual cost
+
+- Use official `perf` CPU samples before attributing high process CPU to native
+  guest execution. Source-analysis workers previously dominated that aggregate.
+  Nested replay wall spans include waits and cannot be added as CPU busy time.
+- Join frame, enqueue, native submit and physical completion timestamps. A GPU
+  gap before enqueue belongs to its producer chain. An already-queued gap needs
+  replay attribution. Completion waiting is not completion-thread CPU work.
+- Use `tools/profile_causal.py` for synchronised CPU/causal captures. Its official
+  perf control acknowledgement precedes the causal trigger. Verify actual sample
+  overlap and lost-event counts before joining tickets to stacks. Parent tool
+  round trips and manually relayed paths previously missed the entire window.
+- When memcpy or Vec cloning is hot, identify what is moving. Match the exact
+  ELF and libc, prove return-slot locations from disassembly and inspect DWARF
+  type sizes. Do not scan arbitrary stack words or trust nearest-symbol labels.
+  A rare enum variant inflated every ordinary admission result to almost 58 KiB.
+
+## Change the representation or repeated work
+
+- Box a large uniquely owned executor once and move its handle through loans.
+  Box rare large enum variants separately so common results stay compact. Inspect
+  wrapper sizes too, not just the payload's own size. Avoid per-loan allocation.
+- Share immutable payloads across proven consumers instead of cloning bytes.
+  Retain allocation witnesses against identity reuse. Repaint only uniquely owned
+  overlay buffers; reuse an uploaded version only in a physically retired slot.
+- Index remaining work rather than repeatedly walking completed work. Pending
+  COW pages, exact ownership runs, immutable-source indexes and gap-only fallback
+  queries must retain their original generation and coordinate system.
+- Narrow compiler-proven access windows before expensive admission, then coalesce
+  exact compatible unions. Preserve permission, logical generation, physical
+  identity, affine offsets and every hole. Smaller bindings alone can increase
+  overlapping admission work. Binding-byte sums are not transfer measurements.
+- Replace exhaustive scalar enumeration only with a conservative total bound
+  whose extrema are both reached by exact evaluations. Unsupported interiors or
+  unresolved bounds keep exhaustive evaluation. Corner samples alone are guesses.
+- Keep dirty history, writable PTE state, CPU authority, GPU lineage and physical
+  completion distinct. A cheaper lookup or shared payload supplies none of the
+  other proofs. Preserve fault and publication checks through every fast path.
+
+## Integrate and measure
+
+Inspect the combined diff and dependencies, not just PR descriptions. Confirm
+the merged runtime tree matches the measured candidate. Rebuild the host and
+query the actual shader compiler identity. Shader-source changes require their
+normal new cache identity; lifter changes additionally require fresh guest code.
+
+Separate diagnostic captures from normal runs. Check successful display deltas,
+visibility and scene progression, not host redraw counts or movie deliveries
+alone. A rejected-WSI baseline cannot establish a displayed-FPS speedup ratio.
+Compare matched scene windows and do not assign a combined gain to one patch.
+Intro throughput does not accept forest rendering, input, audio or pacing.
+
+Keep receipts with the run, not in a growing root narrative. Worked examples are
+in `analysis/2026-11-15-gpu-feed/reports/`: `memcpy-representation-findings.json`,
+`representation-size-comparison.json`, `candidate-215959-critical-path.json`
+and `final-normal-key-findings.json`. Historical findings guide mechanisms,
+never substitute for measurements of the current executable.

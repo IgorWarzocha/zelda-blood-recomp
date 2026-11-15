@@ -1,0 +1,16 @@
+kernel / exit: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T221050.175583Z-performance
+Revision: 5b566ab718f93e6929a1c7528cbf536e5ddf14dc
+Run: ended
+Stage: {"stage": "shader-preparation-started", "elapsed": 1.238390921993414, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+Stage: {"stage": "shader-preparation-complete", "elapsed": 4.482315870998718, "source": "game.err", "marker": "pipeline preparation finished"}
+Stage: {"stage": "first-guest-present", "elapsed": 15.122343379000085, "source": "game.err", "marker": "first guest image successfully presented"}
+Stage: {"stage": "video-delivery-started", "elapsed": 19.638558386999648, "source": "game.err", "marker": "guest-delivered movie progress"}
+Stage: {"stage": "video-nonblank-observed", "elapsed": 20.0546442699997, "image": "window-20.png", "meaning": "pixel content only; scene correctness unverified"}
+Stage: {"stage": "nonblank-video-source-delivered", "elapsed": 22.299133235996123, "source": "game.err", "marker": "video: nonblank picture delivered"}
+Latest capture: window-44.json, elapsed=44.2s
+No gameplay/visual acceptance inferred from counters or process exit.
+game.err:12650: nvn.event_qualification sample=48 elapsed_ms=30010 queue=0x13d640020 ticket=14894 cursor=2 wait=WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1861 } release_epoch=None remaining=[count,first12ops,first_gpu_cursor_op_scan4096]:(2, ["SET_SAMP_POOL", "SET_TEX_POOL"], None) next_job=None queued_jobs=1 [packet_mutation,packet_cpu,event_cpu,last_published_gpu]=Ok((29665, 3723, 0, Some(ReplayEpoch(29391)))) wait_aliases=Ok([Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }]) pending_counter_aliases=[count,first4(epoch,span_count,first4spans)]=Ok((0, [])) sealed_alias_produc [truncated; see raw log]
+game.err:12651: nvn.event_qualification sample=49 elapsed_ms=30010 queue=0x13d6aa020 ticket=14895 cursor=2 wait=WaitEvent { storage: GuestAddr(5325488128), mode: Equal, value: 1861 } release_epoch=None remaining=[count,first12ops,first_gpu_cursor_op_scan4096]:(0, [], None) next_job=None queued_jobs=1 [packet_mutation,packet_cpu,event_cpu,last_published_gpu]=Ok((29665, 3723, 0, Some(ReplayEpoch(29408)))) wait_aliases=Ok([Span { serial: 12, pool: 5325496416, offset: 0, size: 4, storage_size: 8192, cpu_address: Some(5325488128) }]) pending_counter_aliases=[count,first4(epoch,span_count,first4spans)]=Ok((0, [])) sealed_alias_producers=["queue=0x134133020 ticket= [truncated; see raw log]
+game.err:12806: nvn: canonical publication groups=8 destinations=8 pages=10 multi_groups=0 ordered_page_boundaries=2; exact Shadow and original publication proofs/seeds, live-writer union cleanup, no extra GPU wait
+game.out:1: romfs 186808 files from /home/igorw/Documents/zelda_pc/build/oot-update/romfs
+Full evidence: /tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T221050.175583Z-performance (report is selective, not a complete diagnosis)

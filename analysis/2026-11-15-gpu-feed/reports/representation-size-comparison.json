@@ -1,0 +1,85 @@
+{
+  "method": "Offline GDB Python gdb.lookup_type(TYPE).sizeof from the exact two ELF binaries. No inferior started. Phase3 read on build server while desktop acceptance ran.",
+  "first_host_sha256": "74187718974aec16486131e7ab5f3358cdbaafdea8c9d1d48ab726bbb6675174",
+  "phase3_host_sha256": "2720f97da17539ccc34880c8c6e751183f0f2865518be12554784aca07e0079a",
+  "types": [
+    {
+      "type": "nvn::native::Runtime",
+      "first_bytes": 57568,
+      "phase3_bytes": 1736,
+      "reduction_bytes": 55832,
+      "reduction_percent": 96.98443579766537
+    },
+    {
+      "type": "nvn::native::replay::Executor",
+      "first_bytes": 55840,
+      "phase3_bytes": 55840,
+      "reduction_bytes": 0,
+      "reduction_percent": 0.0
+    },
+    {
+      "type": "nvn::native::asynchronous::visibility::VisibilityWork",
+      "first_bytes": 57936,
+      "phase3_bytes": 2104,
+      "reduction_bytes": 55832,
+      "reduction_percent": 96.3684065175366
+    },
+    {
+      "type": "nvn::native::asynchronous::visibility::VisibilityCompletion",
+      "first_bytes": 57968,
+      "phase3_bytes": 2136,
+      "reduction_bytes": 55832,
+      "reduction_percent": 96.31520839083633
+    },
+    {
+      "type": "nvn::native::asynchronous::work::ReplayWork",
+      "first_bytes": 57600,
+      "phase3_bytes": 1768,
+      "reduction_bytes": 55832,
+      "reduction_percent": 96.93055555555556
+    },
+    {
+      "type": "nvn::native::asynchronous::work::ReplayCompletion",
+      "first_bytes": 57632,
+      "phase3_bytes": 1800,
+      "reduction_bytes": 55832,
+      "reduction_percent": 96.87673514714048
+    },
+    {
+      "type": "nvn::native::asynchronous::completion::CompletionWork",
+      "first_bytes": 58400,
+      "phase3_bytes": 2568,
+      "reduction_bytes": 55832,
+      "reduction_percent": 95.6027397260274
+    },
+    {
+      "type": "nvn::native::Outcome",
+      "first_bytes": 56,
+      "phase3_bytes": 56,
+      "reduction_bytes": 0,
+      "reduction_percent": 0.0
+    },
+    {
+      "type": "host::graphics::invoke::frontend_state::Admission<nvn::native::Outcome>",
+      "first_bytes": 57936,
+      "phase3_bytes": 56,
+      "reduction_bytes": 57880,
+      "reduction_percent": 99.90334161833746
+    },
+    {
+      "type": "core::option::Option<nvn::native::asynchronous::visibility::VisibilityWork>",
+      "first_bytes": 57936,
+      "phase3_bytes": 2104,
+      "reduction_bytes": 55832,
+      "reduction_percent": 96.3684065175366
+    },
+    {
+      "type": "nvn::native::asynchronous::visibility::CpuVisibilityAdmission",
+      "first_bytes": 57936,
+      "phase3_bytes": 2104,
+      "reduction_bytes": 55832,
+      "reduction_percent": 96.3684065175366
+    }
+  ],
+  "boundary": "This quantifies object representation. Normal run timing determines performance. Executor remains allocated once behind an owned Box; the large executor is no longer copied with Runtime loan transport."
+}

@@ -1,0 +1,1289 @@
+{
+  "source_ref": "ce72097cb57df304ec33f81f6ff6df4fe1b1e39a",
+  "actual_run_source": "3bdf9d7766bd327746a0c9e9475c938efc342b90",
+  "run": "20261115T203715.155436Z-performance",
+  "frame_start_ns": 36999561194276,
+  "frame_end_ns": 37059581729174,
+  "bins": [
+    {
+      "seconds_after_start": [
+        0,
+        10
+      ],
+      "guest_completions": 396,
+      "frame_p50_ns": 16939720,
+      "frame_p95_ns": 49252709,
+      "replay_wall_union_ns": 2765966625,
+      "native_gpu_envelope_union_ns": 986052648,
+      "replay_gpu_overlap_ns": 339426431
+    },
+    {
+      "seconds_after_start": [
+        10,
+        20
+      ],
+      "guest_completions": 233,
+      "frame_p50_ns": 35415536,
+      "frame_p95_ns": 92691739,
+      "replay_wall_union_ns": 3889331733,
+      "native_gpu_envelope_union_ns": 3381172352,
+      "replay_gpu_overlap_ns": 1068544432
+    },
+    {
+      "seconds_after_start": [
+        20,
+        30
+      ],
+      "guest_completions": 304,
+      "frame_p50_ns": 30746240,
+      "frame_p95_ns": 43923995,
+      "replay_wall_union_ns": 3571729726,
+      "native_gpu_envelope_union_ns": 3979504268,
+      "replay_gpu_overlap_ns": 1428593777
+    },
+    {
+      "seconds_after_start": [
+        30,
+        40
+      ],
+      "guest_completions": 342,
+      "frame_p50_ns": 28979610,
+      "frame_p95_ns": 36093233,
+      "replay_wall_union_ns": 4930667846,
+      "native_gpu_envelope_union_ns": 5148676940,
+      "replay_gpu_overlap_ns": 2739215788
+    },
+    {
+      "seconds_after_start": [
+        40,
+        50
+      ],
+      "guest_completions": 345,
+      "frame_p50_ns": 28021558,
+      "frame_p95_ns": 42526449,
+      "replay_wall_union_ns": 4926751741,
+      "native_gpu_envelope_union_ns": 5206807552,
+      "replay_gpu_overlap_ns": 2587110424
+    },
+    {
+      "seconds_after_start": [
+        50,
+        60
+      ],
+      "guest_completions": 347,
+      "frame_p50_ns": 27896357,
+      "frame_p95_ns": 40043479,
+      "replay_wall_union_ns": 4964364388,
+      "native_gpu_envelope_union_ns": 5198699520,
+      "replay_gpu_overlap_ns": 2673218906
+    }
+  ],
+  "late_cpu_samples": 8196,
+  "late_cpu_by_tid": [
+    {
+      "tid": 2868081,
+      "samples": 2813,
+      "top_leaves": [
+        [
+          "[unknown]",
+          663
+        ],
+        [
+          "<memory::host::guard::CpuGuard>::arm_new_pages",
+          336
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, alloc::sync::Arc<alloc::vec::Vec<u8>>, alloc::collections::btree::node::marker::LeafOrInternal>>::search_tree::<u64>",
+          311
+        ],
+        [
+          "<nvn::native::replay::Executor>::immutable_source_chunks",
+          102
+        ],
+        [
+          "<nvn::native::virtual_pool::Pools>::find",
+          47
+        ],
+        [
+          "malloc",
+          44
+        ],
+        [
+          "<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write",
+          44
+        ],
+        [
+          "<nvn::native::replay::native_shader::memory::bounds::Bounds>::get",
+          34
+        ],
+        [
+          "<hashbrown::raw::RawTable<(nvn::native::replay::native_shader::memory::bounds::Key, nvn::native::replay::native_shader::memory::bounds::Fact)>>::find::<hashbrown::map::equivalent_key<nvn::native::replay::native_shader::memory::bounds::Key, nvn::native::replay::native_shader::memory::bounds::Key, nvn::native::replay::native_shader::memory::bounds::Fact>::{closure#0}>",
+          25
+        ],
+        [
+          "<vk::gpu::game::dependencies::buffers::Buffer>::record_span",
+          23
+        ],
+        [
+          "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&ash::vk::definitions::DescriptorSetLayout>",
+          22
+        ],
+        [
+          "<alloc::sync::Arc<nvn::native::range_versions::tree::Node>>::drop_slow",
+          21
+        ],
+        [
+          "__vdso_clock_gettime",
+          20
+        ],
+        [
+          "<nvn::native::replay::native_shader::memory::values::Words>::bounds",
+          20
+        ],
+        [
+          "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&usize>",
+          20
+        ],
+        [
+          "ioctl",
+          20
+        ],
+        [
+          "<alloc::vec::Vec<u64> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<u64, core::iter::adapters::filter::Filter<core::iter::adapters::step_by::StepBy<core::ops::range::Range<u64>>, <memory::host::guard::CpuGuard>::arm_new_pages::{closure#2}>>>::from_iter",
+          20
+        ],
+        [
+          "core::ptr::drop_glue::<nvn::native::Error>",
+          19
+        ],
+        [
+          "nvn::native::range_versions::tree::split_keys",
+          19
+        ],
+        [
+          "nvn::native::range_versions::tree::node",
+          18
+        ]
+      ],
+      "unknown_dsos": [
+        [
+          "/usr/lib/libc.so.6",
+          570
+        ],
+        [
+          "[unknown]",
+          93
+        ]
+      ]
+    },
+    {
+      "tid": 2867438,
+      "samples": 796,
+      "top_leaves": [
+        [
+          "[unknown]",
+          207
+        ],
+        [
+          "__vdso_clock_gettime",
+          61
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended",
+          29
+        ],
+        [
+          "syscall",
+          23
+        ],
+        [
+          "host::graphics::invoke::invoke_inner",
+          23
+        ],
+        [
+          "fesetenv",
+          18
+        ],
+        [
+          "fegetenv",
+          17
+        ],
+        [
+          "__getpid",
+          14
+        ],
+        [
+          "host::graphics::access::state::<host::graphics::invoke::frontend_state::Admission<nvn::native::Outcome>, host::graphics::invoke::frontend_state<nvn::native::Outcome, &host::graphics::invoke::invoke_inner::{closure#1}, host::graphics::invoke::invoke_inner::{closure#3}>::{closure#0}>",
+          11
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, u64, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::Range<u64>>",
+          11
+        ],
+        [
+          "<host::native::Callbacks as compiled_guest::callback::Host>::callback",
+          11
+        ],
+        [
+          "malloc",
+          9
+        ],
+        [
+          "process_vm_readv",
+          8
+        ],
+        [
+          "f_700005fe60",
+          8
+        ],
+        [
+          "process_vm_writev",
+          8
+        ],
+        [
+          "cg_overridden",
+          7
+        ],
+        [
+          "f_70006c3180",
+          6
+        ],
+        [
+          "cg_stop_check",
+          6
+        ],
+        [
+          "__tls_get_addr",
+          6
+        ],
+        [
+          "platform::frame_trace::whole::event",
+          6
+        ]
+      ],
+      "unknown_dsos": [
+        [
+          "/usr/lib/libc.so.6",
+          207
+        ]
+      ]
+    },
+    {
+      "tid": 2869464,
+      "samples": 478,
+      "top_leaves": [
+        [
+          "[unknown]",
+          73
+        ],
+        [
+          "__vdso_clock_gettime",
+          44
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended",
+          23
+        ],
+        [
+          "syscall",
+          19
+        ],
+        [
+          "fesetenv",
+          18
+        ],
+        [
+          "host::graphics::invoke::invoke_inner",
+          12
+        ],
+        [
+          "process_vm_readv",
+          11
+        ],
+        [
+          "<host::native::Callbacks as compiled_guest::callback::Host>::callback",
+          11
+        ],
+        [
+          "f_700005fe60",
+          10
+        ],
+        [
+          "<kernel::thread::ThreadSet>::index_of",
+          10
+        ],
+        [
+          "cg_cached_lookup",
+          9
+        ],
+        [
+          "<std::hash::random::DefaultHasher as core::hash::Hasher>::write",
+          9
+        ],
+        [
+          "fegetenv",
+          9
+        ],
+        [
+          "__getpid",
+          8
+        ],
+        [
+          "__tls_get_addr",
+          7
+        ],
+        [
+          "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&kernel::object_id::EventId>",
+          6
+        ],
+        [
+          "<host::native_threads::Workers>::with_kernel::<(core::option::Option<(kernel::step::SvcStep, bool)>, core::option::Option<u64>), <host::native_threads::Workers>::call_svc::{closure#1}>",
+          5
+        ],
+        [
+          "cg_overridden",
+          5
+        ],
+        [
+          "cg_callback",
+          5
+        ],
+        [
+          "process_vm_writev",
+          4
+        ]
+      ],
+      "unknown_dsos": [
+        [
+          "/usr/lib/libc.so.6",
+          73
+        ]
+      ]
+    },
+    {
+      "tid": 2869465,
+      "samples": 474,
+      "top_leaves": [
+        [
+          "[unknown]",
+          80
+        ],
+        [
+          "__vdso_clock_gettime",
+          47
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended",
+          34
+        ],
+        [
+          "fesetenv",
+          15
+        ],
+        [
+          "syscall",
+          15
+        ],
+        [
+          "host::graphics::invoke::invoke_inner",
+          14
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, u64, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::Range<u64>>",
+          12
+        ],
+        [
+          "<host::native::Callbacks as compiled_guest::callback::Host>::callback",
+          8
+        ],
+        [
+          "<std::hash::random::DefaultHasher as core::hash::Hasher>::write",
+          7
+        ],
+        [
+          "f_700005fe60",
+          7
+        ],
+        [
+          "cg_cached_lookup",
+          6
+        ],
+        [
+          "<host::native_threads::Workers>::check_stop",
+          6
+        ],
+        [
+          "fegetenv",
+          6
+        ],
+        [
+          "malloc",
+          5
+        ],
+        [
+          "host::graphics::access::state::<host::graphics::invoke::frontend_state::Admission<nvn::native::Outcome>, host::graphics::invoke::frontend_state<nvn::native::Outcome, &host::graphics::invoke::invoke_inner::{closure#1}, host::graphics::invoke::invoke_inner::{closure#3}>::{closure#0}>",
+          5
+        ],
+        [
+          "__getpid",
+          5
+        ],
+        [
+          "<kernel::thread::ThreadSet>::index_of",
+          4
+        ],
+        [
+          "<nvn::native::cpu_calls::CpuApi>::invoke",
+          4
+        ],
+        [
+          "<alloc::vec::Vec<kernel::id::ThreadId> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<kernel::id::ThreadId, core::iter::adapters::map::Map<core::iter::adapters::copied::Copied<alloc::collections::btree::set::Iter<u64>>, <kernel::id::ThreadId>::from_raw>>>::from_iter",
+          4
+        ],
+        [
+          "cg_overridden",
+          4
+        ]
+      ],
+      "unknown_dsos": [
+        [
+          "/usr/lib/libc.so.6",
+          80
+        ]
+      ]
+    },
+    {
+      "tid": 2868094,
+      "samples": 472,
+      "top_leaves": [
+        [
+          "[unknown]",
+          129
+        ],
+        [
+          "<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write",
+          71
+        ],
+        [
+          "nvn::native::asynchronous::snapshots::storage::delta::differences",
+          46
+        ],
+        [
+          "<nvn::native::virtual_pool::Pools>::find",
+          19
+        ],
+        [
+          "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&nvn::native::asynchronous::snapshots::closure::seeds::Key>",
+          16
+        ],
+        [
+          "<nvn::native::asynchronous::snapshots::roots::NativeRoot as core::clone::Clone>::clone",
+          14
+        ],
+        [
+          "<nvn::native::asynchronous::prepare::native_roots::recipes::Recipes>::get",
+          13
+        ],
+        [
+          "<nvn::native::Runtime>::prepare_inputs",
+          11
+        ],
+        [
+          "syscall",
+          10
+        ],
+        [
+          "<hashbrown::raw::RawTable<(nvn::native::asynchronous::snapshots::closure::seeds::Key, nvn::native::asynchronous::snapshots::roots::NativeRoot)>>::reserve_rehash::<hashbrown::map::make_hasher<nvn::native::asynchronous::snapshots::closure::seeds::Key, nvn::native::asynchronous::snapshots::roots::NativeRoot, std::hash::random::RandomState>::{closure#0}>",
+          8
+        ],
+        [
+          "process_vm_readv",
+          6
+        ],
+        [
+          "__vdso_clock_gettime",
+          6
+        ],
+        [
+          "realloc",
+          5
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended",
+          5
+        ],
+        [
+          "cfree",
+          4
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut,",
+          3
+        ],
+        [
+          "<nvn::native::asynchronous::snapshots::closure::seeds::Seeds>::new",
+          3
+        ],
+        [
+          "malloc",
+          3
+        ],
+        [
+          "host::graphics::access::state::<host::graphics::invoke::frontend_state::Admission<nvn::native::Outcome>, host::graphics::invoke::frontend_state<nvn::native::Outcome, &host::graphics::invoke::invoke_inner::{closure#1}, host::graphics::invoke::invoke_inner::{closure#3}>::{closure#0}>",
+          3
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, u64, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::Range<u64>>",
+          2
+        ]
+      ],
+      "unknown_dsos": [
+        [
+          "/usr/lib/libc.so.6",
+          128
+        ],
+        [
+          "/usr/lib/libSDL3.so.0.4.18",
+          1
+        ]
+      ]
+    },
+    {
+      "tid": 2869466,
+      "samples": 445,
+      "top_leaves": [
+        [
+          "[unknown]",
+          56
+        ],
+        [
+          "__vdso_clock_gettime",
+          38
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended",
+          26
+        ],
+        [
+          "host::graphics::invoke::invoke_inner",
+          18
+        ],
+        [
+          "syscall",
+          13
+        ],
+        [
+          "fesetenv",
+          13
+        ],
+        [
+          "<host::native::Callbacks as compiled_guest::callback::Host>::callback",
+          11
+        ],
+        [
+          "<kernel::thread::ThreadSet>::index_of",
+          10
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, u64, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::Range<u64>>",
+          8
+        ],
+        [
+          "fegetenv",
+          7
+        ],
+        [
+          "process_vm_readv",
+          7
+        ],
+        [
+          "__getpid",
+          6
+        ],
+        [
+          "cg_cached_lookup",
+          6
+        ],
+        [
+          "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&kernel::object_id::EventId>",
+          6
+        ],
+        [
+          "cg_overridden",
+          5
+        ],
+        [
+          "f_700005fe60",
+          5
+        ],
+        [
+          "host::active::with_kernel::<(core::option::Option<(kernel::step::SvcStep, bool)>, core::option::Option<u64>), <host::native_threads::Workers>::call_svc::{closure#1}>",
+          5
+        ],
+        [
+          "<host::native_threads::Workers>::guest_wake",
+          5
+        ],
+        [
+          "process_vm_writev",
+          4
+        ],
+        [
+          "malloc",
+          4
+        ]
+      ],
+      "unknown_dsos": [
+        [
+          "/usr/lib/libc.so.6",
+          56
+        ]
+      ]
+    },
+    {
+      "tid": 2869467,
+      "samples": 436,
+      "top_leaves": [
+        [
+          "[unknown]",
+          68
+        ],
+        [
+          "__vdso_clock_gettime",
+          44
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended",
+          29
+        ],
+        [
+          "syscall",
+          16
+        ],
+        [
+          "host::graphics::invoke::invoke_inner",
+          13
+        ],
+        [
+          "fesetenv",
+          12
+        ],
+        [
+          "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&kernel::object_id::EventId>",
+          9
+        ],
+        [
+          "<kernel::thread::ThreadSet>::index_of",
+          8
+        ],
+        [
+          "__getpid",
+          6
+        ],
+        [
+          "__tls_get_addr",
+          6
+        ],
+        [
+          "<host::native_threads::Workers>::call_svc",
+          5
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, usize, u8, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<usize,",
+          5
+        ],
+        [
+          "<nvn::native::cpu_calls::CpuApi>::invoke",
+          5
+        ],
+        [
+          "<host::native::Callbacks as compiled_guest::callback::Host>::callback",
+          4
+        ],
+        [
+          "cg_overridden",
+          4
+        ],
+        [
+          "cg_callback",
+          4
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, u64, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::Range<u64>>",
+          4
+        ],
+        [
+          "<std::hash::random::DefaultHasher as core::hash::Hasher>::write",
+          4
+        ],
+        [
+          "<host::native_threads::Workers>::with_kernel::<(core::option::Option<(kernel::step::SvcStep, bool)>, core::option::Option<u64>), <host::native_threads::Workers>::call_svc::{closure#1}>",
+          3
+        ],
+        [
+          "compiled_guest::callback::invoke::<host::native::Callbacks>",
+          3
+        ]
+      ],
+      "unknown_dsos": [
+        [
+          "/usr/lib/libc.so.6",
+          68
+        ]
+      ]
+    },
+    {
+      "tid": 2869469,
+      "samples": 377,
+      "top_leaves": [
+        [
+          "[unknown]",
+          49
+        ],
+        [
+          "__vdso_clock_gettime",
+          36
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended",
+          25
+        ],
+        [
+          "host::graphics::invoke::invoke_inner",
+          21
+        ],
+        [
+          "syscall",
+          19
+        ],
+        [
+          "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&kernel::object_id::EventId>",
+          13
+        ],
+        [
+          "cg_cached_lookup",
+          9
+        ],
+        [
+          "fesetenv",
+          9
+        ],
+        [
+          "<kernel::thread::ThreadSet>::index_of",
+          9
+        ],
+        [
+          "<nvn::native::cpu_calls::CpuApi>::invoke",
+          8
+        ],
+        [
+          "__tls_get_addr",
+          7
+        ],
+        [
+          "fegetenv",
+          7
+        ],
+        [
+          "clock_gettime",
+          5
+        ],
+        [
+          "f_700005fe60",
+          5
+        ],
+        [
+          "process_vm_readv",
+          5
+        ],
+        [
+          "cg_overridden",
+          4
+        ],
+        [
+          "<nvn::native::command_store::CommandStore>::capture_with::<(), bool, <nvn::native::command_store::CommandStore>::with<bool, <nvn::native::cpu_calls::CpuApi>::record::{closure#0}>::{closure#0}, <nvn::native::command_store::CommandStore>::with<bool, <nvn::native::cpu_calls::CpuApi>::record::{closure#0}>::{closure#1}>",
+          4
+        ],
+        [
+          "cg_stop_check",
+          4
+        ],
+        [
+          "__getpid",
+          4
+        ],
+        [
+          "<std::hash::random::DefaultHasher as core::hash::Hasher>::write",
+          4
+        ]
+      ],
+      "unknown_dsos": [
+        [
+          "/usr/lib/libc.so.6",
+          48
+        ],
+        [
+          "/usr/lib/libSDL3.so.0.4.18",
+          1
+        ]
+      ]
+    },
+    {
+      "tid": 2868084,
+      "samples": 243,
+      "top_leaves": [
+        [
+          "ioctl",
+          80
+        ],
+        [
+          "<memory::host::guard::CpuGuard>::finish_event",
+          42
+        ],
+        [
+          "cfree",
+          21
+        ],
+        [
+          "<memory::host::synchronous::dirty::DirtyRanges>::insert",
+          12
+        ],
+        [
+          "[unknown]",
+          10
+        ],
+        [
+          "<memory::host::synchronous::Synchronous>::spans",
+          10
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, u64, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::RangeFrom<u64>>",
+          9
+        ],
+        [
+          "__rustc::__rust_dealloc",
+          9
+        ],
+        [
+          "<memory::host::guard::CpuGuard>::dispatch",
+          8
+        ],
+        [
+          "<memory::host::synchronous::Synchronous>::before_write",
+          7
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, u64, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::RangeToInclusive<u64>>",
+          5
+        ],
+        [
+          "<alloc::collections::btree::node::BalancingContext<u64, usize>>::merge_tracking_child_edge::<alloc::alloc::Global>",
+          4
+        ],
+        [
+          "<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, u64, u64, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::KV>>::remove_leaf_kv::<<alloc::collections::btree::map::entry::OccupiedEntry<u64, u64>>::remove_kv::{closure#0}, alloc::alloc::Global>",
+          3
+        ],
+        [
+          "__poll",
+          3
+        ],
+        [
+          "<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, u64, usize, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::Edge>>::insert_recursing::<alloc::alloc::Global, <alloc::collections::btree::map::entry::VacantEntry<u64, usize>>::insert_entry::{closure#0}>",
+          2
+        ],
+        [
+          "__rustc::__rdl_alloc",
+          2
+        ],
+        [
+          "malloc",
+          2
+        ],
+        [
+          "<memory::host::guard::CpuGuard>::state",
+          2
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended",
+          2
+        ],
+        [
+          "<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, u64, u64, alloc::collections::btree::node::marker::LeafOrInternal>, alloc::collections::btree::node::marker::KV>>::remove_kv_tracking::<<alloc::collections::btree::map::entry::OccupiedEntry<u64, u64>>::remove_kv::{closure#0}, alloc::alloc::Global>",
+          2
+        ]
+      ],
+      "unknown_dsos": [
+        [
+          "/usr/lib/libc.so.6",
+          10
+        ]
+      ]
+    },
+    {
+      "tid": 2868728,
+      "samples": 227,
+      "top_leaves": [
+        [
+          "<audio::voice::pcm_reads::Reads>::capture",
+          26
+        ],
+        [
+          "<audio::reverb::network::Network>::process",
+          21
+        ],
+        [
+          "<audio::voice::pcm_reads::Reads>::sample",
+          20
+        ],
+        [
+          "[unknown]",
+          20
+        ],
+        [
+          "audio::voice::render",
+          18
+        ],
+        [
+          "audio::pcm::normalize",
+          14
+        ],
+        [
+          "audio::voice::sample_at",
+          13
+        ],
+        [
+          "audio::voice::step",
+          13
+        ],
+        [
+          "audio::fx_guest::auxiliary_mix",
+          12
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended",
+          10
+        ],
+        [
+          "__getpid",
+          7
+        ],
+        [
+          "process_vm_writev",
+          6
+        ],
+        [
+          "<audio::mixer::Mixer>::render",
+          4
+        ],
+        [
+          "audio::mix_voice::mix",
+          3
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, u64, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::Range<u64>>",
+          3
+        ],
+        [
+          "process_vm_readv",
+          3
+        ],
+        [
+          "syscall",
+          3
+        ],
+        [
+          "audio::fx_run::apply",
+          2
+        ],
+        [
+          "trunc",
+          2
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, usize, u8, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<usize,",
+          2
+        ]
+      ],
+      "unknown_dsos": [
+        [
+          "/usr/lib/libc.so.6",
+          20
+        ]
+      ]
+    },
+    {
+      "tid": 2868080,
+      "samples": 198,
+      "top_leaves": [
+        [
+          "[unknown]",
+          79
+        ],
+        [
+          "syscall",
+          19
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended",
+          10
+        ],
+        [
+          "__vdso_clock_gettime",
+          5
+        ],
+        [
+          "malloc",
+          5
+        ],
+        [
+          "realloc",
+          3
+        ],
+        [
+          "core::ptr::drop_glue::<nvn::native::asynchronous::Scheduler>",
+          3
+        ],
+        [
+          "<vk::gpu::device_fault::Monitor>::check",
+          3
+        ],
+        [
+          "ioctl",
+          3
+        ],
+        [
+          "platform::frame_trace::send",
+          3
+        ],
+        [
+          "clock_gettime",
+          3
+        ],
+        [
+          "<nvn::native::asynchronous::writers::intervals::tree::Node>::refresh",
+          3
+        ],
+        [
+          "<nvn::native::replay::phase_profile::Capture>::active",
+          2
+        ],
+        [
+          "<nvn::native::asynchronous::writers::Coordinator>::lock",
+          2
+        ],
+        [
+          "<str as core::fmt::Display>::fmt",
+          2
+        ],
+        [
+          "<alloc::vec::Vec<(u64, u64, core::option::Option<nvn::native::provenance::Invalidation>, core::option::Option<nvn::native::provenance::Invalidation>)> as core::ops::drop::Drop>::drop",
+          2
+        ],
+        [
+          "<std::sync::mpmc::waker::SyncWaker>::notify",
+          2
+        ],
+        [
+          "<nvn::native::asynchronous::writers::Coordinator as core::default::Default>::default",
+          2
+        ],
+        [
+          "alloc::fmt::format::format_inner",
+          2
+        ],
+        [
+          "<nvn::native::Runtime>::complete_pending_writes_through",
+          2
+        ]
+      ],
+      "unknown_dsos": [
+        [
+          "/usr/lib/libc.so.6",
+          75
+        ],
+        [
+          "[unknown]",
+          4
+        ]
+      ]
+    },
+    {
+      "tid": 2868729,
+      "samples": 163,
+      "top_leaves": [
+        [
+          "__vdso_clock_gettime",
+          19
+        ],
+        [
+          "syscall",
+          11
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended",
+          10
+        ],
+        [
+          "[unknown]",
+          8
+        ],
+        [
+          "cg_overridden",
+          7
+        ],
+        [
+          "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&usize>",
+          6
+        ],
+        [
+          "cg_cached_lookup",
+          5
+        ],
+        [
+          "fesetenv",
+          5
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, u64, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::Range<u64>>",
+          3
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, usize, u8, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<usize, core::ops::range::RangeToInclusive<usize>>",
+          3
+        ],
+        [
+          "host::copy_calls::copy",
+          3
+        ],
+        [
+          "<hashbrown::map::HashMap<u64,",
+          3
+        ],
+        [
+          "<nvn::native::asynchronous::writers::cpu::CpuAccessReservations>::reserve_cpu_access",
+          3
+        ],
+        [
+          "__tls_get_addr",
+          3
+        ],
+        [
+          "malloc",
+          3
+        ],
+        [
+          "<memory::host::cpu_watch::epochs::PageEpochs>::written_range",
+          3
+        ],
+        [
+          "f_7003716240",
+          2
+        ],
+        [
+          "f_70001ca760",
+          2
+        ],
+        [
+          "f_70059e6920",
+          2
+        ],
+        [
+          "cg_core_7005431460",
+          2
+        ]
+      ],
+      "unknown_dsos": [
+        [
+          "/usr/lib/libc.so.6",
+          8
+        ]
+      ]
+    }
+  ],
+  "late_owner1_gap_decomposition": {
+    "gap_ns": 14446422260,
+    "before_job_created_ns": 7402230803,
+    "after_created_before_enqueue_ns": 5024100496,
+    "after_enqueue_ns": 2018681561,
+    "above_10ms_count": 158,
+    "above_10ms_total_ns": 2695510120,
+    "above_10ms_before_job_created_ns": 1066897248,
+    "above_10ms_after_created_before_enqueue_ns": 39951356,
+    "above_10ms_after_enqueue_ns": 1588661516,
+    "missing_binding_ns": 1409400
+  },
+  "late_gap_by_producer_tid": {
+    "2868094": {
+      "token_count": 11097,
+      "gap_ns": 7307996240,
+      "before_job_created_ns": 2453448318,
+      "after_created_before_enqueue_ns": 4731416574,
+      "after_enqueue_ns": 123131348
+    },
+    "2867438": {
+      "token_count": 2068,
+      "gap_ns": 7137016620,
+      "before_job_created_ns": 4948782485,
+      "after_created_before_enqueue_ns": 292683922,
+      "after_enqueue_ns": 1895550213
+    }
+  },
+  "post_enqueue_example": [
+    {
+      "gpu_begin_ns": 37050098760708,
+      "gpu_end_ns": 37050098766028,
+      "owner": 1,
+      "generation": 18767,
+      "token": 18767,
+      "label": "body",
+      "envelope_ns": 5320,
+      "gap_since_prior_owner_envelope_ns": 31974900,
+      "CPU_enqueue_begin_ns": 37050072796850,
+      "CPU_enqueue_end_ns": 37050072829870,
+      "enqueue_host_TID": 2868081,
+      "CPU_not_enqueued_lower_bound_ns": 6006701,
+      "first_binding_ticket": 13114,
+      "first_binding_epoch": 27878,
+      "job_created_ns": 37050072559017,
+      "producer_host_TID": 2867438
+    }
+  ],
+  "outlier_replay": [
+    {
+      "start_ns": 37005726140260,
+      "end_ns": 37005876830931,
+      "duration_ns": 150690671,
+      "host_TID": 2868081,
+      "queue": 5168640032,
+      "ticket": 2640,
+      "epoch": 4871
+    },
+    {
+      "start_ns": 37005910361765,
+      "end_ns": 37006096171179,
+      "duration_ns": 185809414,
+      "host_TID": 2868081,
+      "queue": 5168640032,
+      "ticket": 2640,
+      "epoch": 4873
+    },
+    {
+      "start_ns": 37006096410762,
+      "end_ns": 37006674683538,
+      "duration_ns": 578272776,
+      "host_TID": 2868081,
+      "queue": 5168640032,
+      "ticket": 2640,
+      "epoch": 4874
+    }
+  ],
+  "limitations": [
+    "CPU leaves are samples, not exclusive per-function elapsed time.",
+    "GPU envelopes contain dependencies and queue-specific gaps do not prove device-wide idleness.",
+    "Gap segments use first-bound job and enqueue timestamps without calibration correction. They are a chronology, not unique attribution of all dependencies.",
+    "The focused scheduler excerpts are selected, not a complete 62ms machine trace.",
+    "Full call-chain exports have few surviving Rust stacks late; use leaves when stack is empty.",
+    "Normal195959 movie delivery near42FPS is a separate nonprofiled run. Whole203715 late34FPS is diagnostic."
+  ]
+}

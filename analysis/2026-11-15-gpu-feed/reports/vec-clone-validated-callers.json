@@ -1,0 +1,354 @@
+{
+  "method": "First return is exactly Vec<u8>::clone+0x5e, ELF0xb969fe. Exact full function0xb969a0..0xb96a29 has five 8-byte pushes before memcpy, no other pre-copy RSP adjustments. memcpy call adds8bytes. Caller return is therefore exactly recorded RSP+48. Read that one slot only. No stack scan.",
+  "samples": [
+    {
+      "tid": 3146538,
+      "time_ns": 40926370987624,
+      "return_address": "0x561ce3ba5eeb",
+      "elf_return_address": "0xb7ceeb",
+      "frames": [
+        {
+          "function": "<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/mod.rs:92"
+        },
+        {
+          "function": "<<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone as core::ops::function::FnOnce<(&vk::gpu::game::PresentOverlay,)>>::call_once",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/ops/function.rs:250"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::map::<vk::gpu::game::PresentOverlay, <vk::gpu::game::PresentOverlay as core::clone::Clone>::clone>",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:1163"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::cloned",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:2161"
+        },
+        {
+          "function": "<vk::gpu::game::GameRenderer>::present_on_host",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/present/host.rs:129"
+        }
+      ],
+      "copy_length_bytes": 7826688
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926881230321,
+      "return_address": "0x561ce3ba5eeb",
+      "elf_return_address": "0xb7ceeb",
+      "frames": [
+        {
+          "function": "<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/mod.rs:92"
+        },
+        {
+          "function": "<<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone as core::ops::function::FnOnce<(&vk::gpu::game::PresentOverlay,)>>::call_once",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/ops/function.rs:250"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::map::<vk::gpu::game::PresentOverlay, <vk::gpu::game::PresentOverlay as core::clone::Clone>::clone>",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:1163"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::cloned",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:2161"
+        },
+        {
+          "function": "<vk::gpu::game::GameRenderer>::present_on_host",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/present/host.rs:129"
+        }
+      ],
+      "copy_length_bytes": 7826688
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40925524324448,
+      "return_address": "0x561ce3ba5eeb",
+      "elf_return_address": "0xb7ceeb",
+      "frames": [
+        {
+          "function": "<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/mod.rs:92"
+        },
+        {
+          "function": "<<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone as core::ops::function::FnOnce<(&vk::gpu::game::PresentOverlay,)>>::call_once",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/ops/function.rs:250"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::map::<vk::gpu::game::PresentOverlay, <vk::gpu::game::PresentOverlay as core::clone::Clone>::clone>",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:1163"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::cloned",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:2161"
+        },
+        {
+          "function": "<vk::gpu::game::GameRenderer>::present_on_host",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/present/host.rs:129"
+        }
+      ],
+      "copy_length_bytes": 7826688
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40925940437119,
+      "return_address": "0x561ce3ba5eeb",
+      "elf_return_address": "0xb7ceeb",
+      "frames": [
+        {
+          "function": "<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/mod.rs:92"
+        },
+        {
+          "function": "<<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone as core::ops::function::FnOnce<(&vk::gpu::game::PresentOverlay,)>>::call_once",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/ops/function.rs:250"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::map::<vk::gpu::game::PresentOverlay, <vk::gpu::game::PresentOverlay as core::clone::Clone>::clone>",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:1163"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::cloned",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:2161"
+        },
+        {
+          "function": "<vk::gpu::game::GameRenderer>::present_on_host",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/present/host.rs:129"
+        }
+      ],
+      "copy_length_bytes": 7826688
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40922586393217,
+      "return_address": "0x561ce3ba5eeb",
+      "elf_return_address": "0xb7ceeb",
+      "frames": [
+        {
+          "function": "<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/mod.rs:92"
+        },
+        {
+          "function": "<<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone as core::ops::function::FnOnce<(&vk::gpu::game::PresentOverlay,)>>::call_once",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/ops/function.rs:250"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::map::<vk::gpu::game::PresentOverlay, <vk::gpu::game::PresentOverlay as core::clone::Clone>::clone>",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:1163"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::cloned",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:2161"
+        },
+        {
+          "function": "<vk::gpu::game::GameRenderer>::present_on_host",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/present/host.rs:129"
+        }
+      ],
+      "copy_length_bytes": 7826688
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923944489835,
+      "return_address": "0x561ce3ba5eeb",
+      "elf_return_address": "0xb7ceeb",
+      "frames": [
+        {
+          "function": "<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/mod.rs:92"
+        },
+        {
+          "function": "<<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone as core::ops::function::FnOnce<(&vk::gpu::game::PresentOverlay,)>>::call_once",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/ops/function.rs:250"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::map::<vk::gpu::game::PresentOverlay, <vk::gpu::game::PresentOverlay as core::clone::Clone>::clone>",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:1163"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::cloned",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:2161"
+        },
+        {
+          "function": "<vk::gpu::game::GameRenderer>::present_on_host",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/present/host.rs:129"
+        }
+      ],
+      "copy_length_bytes": 7826688
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924039594702,
+      "return_address": "0x561ce3ba5eeb",
+      "elf_return_address": "0xb7ceeb",
+      "frames": [
+        {
+          "function": "<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/mod.rs:92"
+        },
+        {
+          "function": "<<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone as core::ops::function::FnOnce<(&vk::gpu::game::PresentOverlay,)>>::call_once",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/ops/function.rs:250"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::map::<vk::gpu::game::PresentOverlay, <vk::gpu::game::PresentOverlay as core::clone::Clone>::clone>",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:1163"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::cloned",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:2161"
+        },
+        {
+          "function": "<vk::gpu::game::GameRenderer>::present_on_host",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/present/host.rs:129"
+        }
+      ],
+      "copy_length_bytes": 7826688
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924962297716,
+      "return_address": "0x561ce3ba5eeb",
+      "elf_return_address": "0xb7ceeb",
+      "frames": [
+        {
+          "function": "<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/mod.rs:92"
+        },
+        {
+          "function": "<<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone as core::ops::function::FnOnce<(&vk::gpu::game::PresentOverlay,)>>::call_once",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/ops/function.rs:250"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::map::<vk::gpu::game::PresentOverlay, <vk::gpu::game::PresentOverlay as core::clone::Clone>::clone>",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:1163"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::cloned",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:2161"
+        },
+        {
+          "function": "<vk::gpu::game::GameRenderer>::present_on_host",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/present/host.rs:129"
+        }
+      ],
+      "copy_length_bytes": 7826688
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40923317308197,
+      "return_address": "0x561ce3ba5eeb",
+      "elf_return_address": "0xb7ceeb",
+      "frames": [
+        {
+          "function": "<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/mod.rs:92"
+        },
+        {
+          "function": "<<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone as core::ops::function::FnOnce<(&vk::gpu::game::PresentOverlay,)>>::call_once",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/ops/function.rs:250"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::map::<vk::gpu::game::PresentOverlay, <vk::gpu::game::PresentOverlay as core::clone::Clone>::clone>",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:1163"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::cloned",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:2161"
+        },
+        {
+          "function": "<vk::gpu::game::GameRenderer>::present_on_host",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/present/host.rs:129"
+        }
+      ],
+      "copy_length_bytes": 7826688
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40924204795636,
+      "return_address": "0x561ce3ba5eeb",
+      "elf_return_address": "0xb7ceeb",
+      "frames": [
+        {
+          "function": "<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/mod.rs:92"
+        },
+        {
+          "function": "<<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone as core::ops::function::FnOnce<(&vk::gpu::game::PresentOverlay,)>>::call_once",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/ops/function.rs:250"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::map::<vk::gpu::game::PresentOverlay, <vk::gpu::game::PresentOverlay as core::clone::Clone>::clone>",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:1163"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::cloned",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:2161"
+        },
+        {
+          "function": "<vk::gpu::game::GameRenderer>::present_on_host",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/present/host.rs:129"
+        }
+      ],
+      "copy_length_bytes": 7826688
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40926581035559,
+      "return_address": "0x561ce3ba5eeb",
+      "elf_return_address": "0xb7ceeb",
+      "frames": [
+        {
+          "function": "<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/mod.rs:92"
+        },
+        {
+          "function": "<<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone as core::ops::function::FnOnce<(&vk::gpu::game::PresentOverlay,)>>::call_once",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/ops/function.rs:250"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::map::<vk::gpu::game::PresentOverlay, <vk::gpu::game::PresentOverlay as core::clone::Clone>::clone>",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:1163"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::cloned",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:2161"
+        },
+        {
+          "function": "<vk::gpu::game::GameRenderer>::present_on_host",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/present/host.rs:129"
+        }
+      ],
+      "copy_length_bytes": 7826688
+    },
+    {
+      "tid": 3146538,
+      "time_ns": 40922608239700,
+      "return_address": "0x561ce3ba5eeb",
+      "elf_return_address": "0xb7ceeb",
+      "frames": [
+        {
+          "function": "<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/mod.rs:92"
+        },
+        {
+          "function": "<<vk::gpu::game::PresentOverlay as core::clone::Clone>::clone as core::ops::function::FnOnce<(&vk::gpu::game::PresentOverlay,)>>::call_once",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/ops/function.rs:250"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::map::<vk::gpu::game::PresentOverlay, <vk::gpu::game::PresentOverlay as core::clone::Clone>::clone>",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:1163"
+        },
+        {
+          "function": "<core::option::Option<&vk::gpu::game::PresentOverlay>>::cloned",
+          "location": "/usr/src/debug/rust/rustc-1.99.1-src/library/core/src/option.rs:2161"
+        },
+        {
+          "function": "<vk::gpu::game::GameRenderer>::present_on_host",
+          "location": "/tmp/zelda-intro-throughput-bltmxu2k/src/vk/src/gpu/game/present/host.rs:129"
+        }
+      ],
+      "copy_length_bytes": 7826688
+    }
+  ],
+  "copy_length_proof": "Vec::clone loads Vec length into RBX at ELF0xb969a8 and copies RBX to RDX immediately before memcpy. Exact libc routine never modifies RBX. Recorded RBX is therefore this copy byte length. All12 recorded values were7,826,688bytes, matching1896x1032x4."
+}

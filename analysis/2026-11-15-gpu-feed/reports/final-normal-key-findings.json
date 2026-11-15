@@ -1,0 +1,629 @@
+{
+  "minimum_available_late_five_second_displayed_fps": 68.6,
+  "first30_comparison_to_phase3": [
+    {
+      "from_s": 10,
+      "to_s": 15,
+      "phase3": {
+        "available": true,
+        "from_ms": 10027,
+        "to_ms": 15000,
+        "displayed_delta": 291,
+        "not_displayed_delta": 0,
+        "displayed_fps": 58.515986326161276
+      },
+      "final": {
+        "available": true,
+        "from_ms": 10011,
+        "to_ms": 15000,
+        "displayed_delta": 298,
+        "not_displayed_delta": 0,
+        "displayed_fps": 59.731409100020045
+      },
+      "observed_change_percent": 2.0770781630239377
+    },
+    {
+      "from_s": 15,
+      "to_s": 20,
+      "phase3": {
+        "available": true,
+        "from_ms": 15000,
+        "to_ms": 20003,
+        "displayed_delta": 341,
+        "not_displayed_delta": 5,
+        "displayed_fps": 68.15910453727763
+      },
+      "final": {
+        "available": true,
+        "from_ms": 15000,
+        "to_ms": 20002,
+        "displayed_delta": 348,
+        "not_displayed_delta": 8,
+        "displayed_fps": 69.57217113154738
+      },
+      "observed_change_percent": 2.073188319979935
+    },
+    {
+      "from_s": 20,
+      "to_s": 25,
+      "phase3": {
+        "available": true,
+        "from_ms": 20003,
+        "to_ms": 25000,
+        "displayed_delta": 341,
+        "not_displayed_delta": 4,
+        "displayed_fps": 68.24094456674004
+      },
+      "final": {
+        "available": true,
+        "from_ms": 20002,
+        "to_ms": 25000,
+        "displayed_delta": 342,
+        "not_displayed_delta": 5,
+        "displayed_fps": 68.42737094837935
+      },
+      "observed_change_percent": 0.27318845426733684
+    },
+    {
+      "from_s": 25,
+      "to_s": 30,
+      "phase3": {
+        "available": true,
+        "from_ms": 25000,
+        "to_ms": 30000,
+        "displayed_delta": 315,
+        "not_displayed_delta": 0,
+        "displayed_fps": 63.0
+      },
+      "final": {
+        "available": true,
+        "from_ms": 25000,
+        "to_ms": 30000,
+        "displayed_delta": 326,
+        "not_displayed_delta": 0,
+        "displayed_fps": 65.2
+      },
+      "observed_change_percent": 3.492063492063502
+    },
+    {
+      "from_s": 20,
+      "to_s": 30,
+      "phase3": {
+        "available": true,
+        "from_ms": 20003,
+        "to_ms": 30000,
+        "displayed_delta": 656,
+        "not_displayed_delta": 4,
+        "displayed_fps": 65.61968590577173
+      },
+      "final": {
+        "available": true,
+        "from_ms": 20002,
+        "to_ms": 30000,
+        "displayed_delta": 668,
+        "not_displayed_delta": 5,
+        "displayed_fps": 66.81336267253451
+      },
+      "observed_change_percent": 1.8190833288608932
+    }
+  ],
+  "phase3_identity": {
+    "run": "/tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T221050.175583Z-performance",
+    "source_revision": "5b566ab718f93e6929a1c7528cbf536e5ddf14dc",
+    "host_sha256": "2720f97da17539ccc34880c8c6e751183f0f2865518be12554784aca07e0079a"
+  },
+  "focus_observations": 8,
+  "all_focus_observations_clean": true,
+  "failure_markers": [],
+  "informational_matches_excluded": [
+    {
+      "line": 30,
+      "text": "vk: KHR device fault monitoring enabled masked_reports=true device_lost_on_masked=false; watchdog coverage additionally requires native reset observation"
+    }
+  ],
+  "acceptance_limits": [
+    "No final60s cumulative counter exists. Exact cumulative display slope covers30\u201355s. The last5s is covered by separately identified rolling2s successful-present and movie HUD rates.",
+    "No per-frame events were captured. This establishes throughput, not a pacing distribution or physical scanout timing.",
+    "No forest gameplay or audio synchronisation acceptance. The earlier canonical publication conflict remains unresolved.",
+    "One normal run per source. Faster progress changes the scene/call mix. The original baseline had a WSI visibility confound. Do not claim an isolated patch speedup."
+  ],
+  "identity": {
+    "run": "/tmp/zelda-gpu-feed-re5r3pu4/source/build/diagnostics/20261115T221814.562407Z-performance",
+    "source_revision": "8ca550871a2c89344e795a582c6bad84138016ff",
+    "host_sha256": "86d746b636eb7d7fb09a5c78cf1b7b829c4ad5112e16f319d1b2f93e4208ab30",
+    "result": {
+      "status": "ended",
+      "runner_exit": 0,
+      "signal": null,
+      "outcome": "ended",
+      "intentional_interrupt": false,
+      "gameplay_verified": false,
+      "forest_verified": false,
+      "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+    }
+  },
+  "late_windows": [
+    {
+      "from_s": 30,
+      "to_s": 35,
+      "displayed_counter_slope": {
+        "available": true,
+        "from_ms": 30000,
+        "to_ms": 35000,
+        "displayed_delta": 345,
+        "not_displayed_delta": 0,
+        "displayed_fps": 69.0
+      },
+      "hud_rolling_two_second_rates": {
+        "guest_fps": {
+          "n": 5,
+          "mean": 68.38,
+          "median": 67.9,
+          "min": 67.3,
+          "max": 69.9
+        },
+        "movie_fps": {
+          "n": 5,
+          "mean": 68.16,
+          "median": 67.6,
+          "min": 67.4,
+          "max": 69.5
+        }
+      },
+      "gpu_device_wide": {
+        "busy_percent": {
+          "n": 8,
+          "mean": 71.625,
+          "median": 71.5,
+          "min": 70,
+          "max": 74
+        },
+        "power_w": {
+          "n": 8,
+          "mean": 70.125,
+          "median": 65.5,
+          "min": 47.0,
+          "max": 120.0
+        },
+        "gfx_mhz": {
+          "n": 8,
+          "mean": 3089.375,
+          "median": 3241.0,
+          "min": 2095.0,
+          "max": 3255.0
+        },
+        "mem_busy_percent": {
+          "n": 8,
+          "mean": 6.5,
+          "median": 6.5,
+          "min": 6,
+          "max": 7
+        }
+      }
+    },
+    {
+      "from_s": 35,
+      "to_s": 40,
+      "displayed_counter_slope": {
+        "available": true,
+        "from_ms": 35000,
+        "to_ms": 40005,
+        "displayed_delta": 347,
+        "not_displayed_delta": 0,
+        "displayed_fps": 69.33066933066934
+      },
+      "hud_rolling_two_second_rates": {
+        "guest_fps": {
+          "n": 5,
+          "mean": 69.36,
+          "median": 69.3,
+          "min": 69.1,
+          "max": 69.8
+        },
+        "movie_fps": {
+          "n": 5,
+          "mean": 69.26,
+          "median": 69.0,
+          "min": 68.8,
+          "max": 70.1
+        }
+      },
+      "gpu_device_wide": {
+        "busy_percent": {
+          "n": 8,
+          "mean": 71.875,
+          "median": 72.5,
+          "min": 67,
+          "max": 75
+        },
+        "power_w": {
+          "n": 8,
+          "mean": 106.875,
+          "median": 113.0,
+          "min": 35.0,
+          "max": 174.0
+        },
+        "gfx_mhz": {
+          "n": 8,
+          "mean": 3051.125,
+          "median": 3209.5,
+          "min": 1877.0,
+          "max": 3253.0
+        },
+        "mem_busy_percent": {
+          "n": 8,
+          "mean": 6.5,
+          "median": 6.5,
+          "min": 6,
+          "max": 7
+        }
+      }
+    },
+    {
+      "from_s": 40,
+      "to_s": 45,
+      "displayed_counter_slope": {
+        "available": true,
+        "from_ms": 40005,
+        "to_ms": 45000,
+        "displayed_delta": 344,
+        "not_displayed_delta": 0,
+        "displayed_fps": 68.86886886886887
+      },
+      "hud_rolling_two_second_rates": {
+        "guest_fps": {
+          "n": 5,
+          "mean": 68.48,
+          "median": 68.2,
+          "min": 68.1,
+          "max": 69.0
+        },
+        "movie_fps": {
+          "n": 5,
+          "mean": 68.72,
+          "median": 68.5,
+          "min": 68.3,
+          "max": 69.2
+        }
+      },
+      "gpu_device_wide": {
+        "busy_percent": {
+          "n": 8,
+          "mean": 73.75,
+          "median": 72.0,
+          "min": 71,
+          "max": 84
+        },
+        "power_w": {
+          "n": 8,
+          "mean": 97.125,
+          "median": 105.5,
+          "min": 51.0,
+          "max": 134.0
+        },
+        "gfx_mhz": {
+          "n": 8,
+          "mean": 3154.875,
+          "median": 3235.0,
+          "min": 2577.0,
+          "max": 3257.0
+        },
+        "mem_busy_percent": {
+          "n": 8,
+          "mean": 6.5,
+          "median": 6.5,
+          "min": 6,
+          "max": 7
+        }
+      }
+    },
+    {
+      "from_s": 45,
+      "to_s": 50,
+      "displayed_counter_slope": {
+        "available": true,
+        "from_ms": 45000,
+        "to_ms": 50000,
+        "displayed_delta": 343,
+        "not_displayed_delta": 0,
+        "displayed_fps": 68.6
+      },
+      "hud_rolling_two_second_rates": {
+        "guest_fps": {
+          "n": 5,
+          "mean": 68.16,
+          "median": 68.3,
+          "min": 67.2,
+          "max": 69.0
+        },
+        "movie_fps": {
+          "n": 5,
+          "mean": 68.1,
+          "median": 68.5,
+          "min": 67.2,
+          "max": 68.8
+        }
+      },
+      "gpu_device_wide": {
+        "busy_percent": {
+          "n": 8,
+          "mean": 72.5,
+          "median": 72.0,
+          "min": 71,
+          "max": 75
+        },
+        "power_w": {
+          "n": 8,
+          "mean": 81.125,
+          "median": 76.0,
+          "min": 30.0,
+          "max": 154.0
+        },
+        "gfx_mhz": {
+          "n": 8,
+          "mean": 2750.5,
+          "median": 3214.5,
+          "min": 803.0,
+          "max": 3255.0
+        },
+        "mem_busy_percent": {
+          "n": 8,
+          "mean": 6.5,
+          "median": 6.5,
+          "min": 6,
+          "max": 7
+        }
+      }
+    },
+    {
+      "from_s": 50,
+      "to_s": 55,
+      "displayed_counter_slope": {
+        "available": true,
+        "from_ms": 50000,
+        "to_ms": 55000,
+        "displayed_delta": 352,
+        "not_displayed_delta": 0,
+        "displayed_fps": 70.4
+      },
+      "hud_rolling_two_second_rates": {
+        "guest_fps": {
+          "n": 5,
+          "mean": 70.24,
+          "median": 69.9,
+          "min": 68.6,
+          "max": 72.1
+        },
+        "movie_fps": {
+          "n": 5,
+          "mean": 70.12,
+          "median": 70.1,
+          "min": 68.5,
+          "max": 71.8
+        }
+      },
+      "gpu_device_wide": {
+        "busy_percent": {
+          "n": 8,
+          "mean": 72.5,
+          "median": 73.0,
+          "min": 70,
+          "max": 74
+        },
+        "power_w": {
+          "n": 8,
+          "mean": 71.625,
+          "median": 52.5,
+          "min": 32.0,
+          "max": 169.0
+        },
+        "gfx_mhz": {
+          "n": 8,
+          "mean": 2986.0,
+          "median": 3219.5,
+          "min": 1883.0,
+          "max": 3254.0
+        },
+        "mem_busy_percent": {
+          "n": 8,
+          "mean": 6.75,
+          "median": 7.0,
+          "min": 6,
+          "max": 7
+        }
+      }
+    },
+    {
+      "from_s": 55,
+      "to_s": 60,
+      "displayed_counter_slope": {
+        "available": false,
+        "requested_from_s": 55,
+        "requested_to_s": 60,
+        "reason": "No cumulative presentation counter near an endpoint. No extrapolation from HUD rates."
+      },
+      "hud_rolling_two_second_rates": {
+        "guest_fps": {
+          "n": 5,
+          "mean": 69.72,
+          "median": 69.7,
+          "min": 68.9,
+          "max": 70.3
+        },
+        "movie_fps": {
+          "n": 5,
+          "mean": 69.67999999999999,
+          "median": 69.4,
+          "min": 69.1,
+          "max": 70.6
+        }
+      },
+      "gpu_device_wide": {
+        "busy_percent": {
+          "n": 8,
+          "mean": 71.625,
+          "median": 72.0,
+          "min": 68,
+          "max": 74
+        },
+        "power_w": {
+          "n": 8,
+          "mean": 115.0,
+          "median": 114.5,
+          "min": 80.0,
+          "max": 172.0
+        },
+        "gfx_mhz": {
+          "n": 8,
+          "mean": 3154.5,
+          "median": 3219.5,
+          "min": 2668.0,
+          "max": 3248.0
+        },
+        "mem_busy_percent": {
+          "n": 8,
+          "mean": 6.75,
+          "median": 7.0,
+          "min": 6,
+          "max": 7
+        }
+      }
+    }
+  ],
+  "late_30_55_displayed": {
+    "available": true,
+    "from_ms": 30000,
+    "to_ms": 55000,
+    "displayed_delta": 1731,
+    "not_displayed_delta": 0,
+    "displayed_fps": 69.24
+  },
+  "late_30_60_hud": {
+    "guest_fps": {
+      "n": 30,
+      "mean": 69.05666666666667,
+      "median": 69.0,
+      "min": 67.2,
+      "max": 72.1
+    },
+    "movie_fps": {
+      "n": 30,
+      "mean": 69.00666666666666,
+      "median": 68.85,
+      "min": 67.2,
+      "max": 71.8
+    }
+  },
+  "late_30_60_gpu": {
+    "busy_percent": {
+      "n": 48,
+      "mean": 72.3125,
+      "median": 72.0,
+      "min": 67,
+      "max": 84
+    },
+    "power_w": {
+      "n": 48,
+      "mean": 90.3125,
+      "median": 87.5,
+      "min": 30.0,
+      "max": 174.0
+    },
+    "gfx_mhz": {
+      "n": 48,
+      "mean": 3031.0625,
+      "median": 3221.0,
+      "min": 803.0,
+      "max": 3257.0
+    },
+    "mem_busy_percent": {
+      "n": 48,
+      "mean": 6.583333333333333,
+      "median": 7.0,
+      "min": 6,
+      "max": 7
+    }
+  },
+  "pressure_exit": {
+    "captured_at": "2026-11-15T22:19:31.697029+00:00",
+    "elapsed_seconds": 77.4923957179999,
+    "values": {
+      "memory.current": 163856384,
+      "memory.peak": 5454852096,
+      "memory.swap.current": 0,
+      "memory.swap.peak": 0,
+      "memory.high": 22655447040,
+      "memory.max": 25172721664,
+      "memory.swap.high": "max",
+      "memory.swap.max": 0
+    },
+    "counters": {
+      "memory.events": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.events.local": {
+        "low": 0,
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0,
+        "oom_group_kill": 0,
+        "sock_throttled": 0
+      },
+      "memory.swap.events": {
+        "high": 0,
+        "max": 0,
+        "fail": 0
+      },
+      "cgroup.events": {
+        "populated": 0,
+        "frozen": 0
+      }
+    },
+    "cpu": {
+      "cpu.max": "120000 10000",
+      "cpu.stat": {
+        "usage_usec": 232732719,
+        "user_usec": 195705847,
+        "system_usec": 37026871,
+        "nice_usec": 8937,
+        "core_sched.force_idle_usec": 0,
+        "nr_periods": 7730,
+        "nr_throttled": 263,
+        "throttled_usec": 2693777,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      }
+    }
+  },
+  "last_rss": {
+    "file": "window-74.json",
+    "runner_elapsed_s": 74.25541191799857,
+    "process": {
+      "VmRSS": "5015352 kB",
+      "VmHWM": "5015352 kB",
+      "VmSwap": "0 kB",
+      "Threads": "134"
+    }
+  },
+  "native_cpu_capture": [
+    {
+      "elapsed_ms": 60000,
+      "final": true,
+      "native_threads": 69,
+      "thread_cpu_s": 98.74,
+      "source": "game.err:22140: CPU cost capture elapsed_ms=60000 final=true native_threads=69 thread_cpu_s=98.740; sampled native-thread coverage only, excludes replay/completion workers",
+      "kind_summaries": [
+        "game.err:22141: kind=host samples=137952 cpu_mean_us=5.014 wall_s=1.276 condvar_s=0.425; sampled callbacks, nested/wait-inclusive; not frame critical-path time",
+        "game.err:22142: kind=svc samples=80185 cpu_mean_us=6.763 wall_s=42.413 condvar_s=41.550; sampled callbacks, nested/wait-inclusive; not frame critical-path time",
+        "game.err:22143: kind=checkpoint samples=15538 cpu_mean_us=2.124 wall_s=0.207 condvar_s=0.170; sampled callbacks, nested/wait-inclusive; not frame critical-path time"
+      ]
+    }
+  ]
+}
