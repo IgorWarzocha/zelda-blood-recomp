@@ -2,13 +2,14 @@
 use super::*;
 
 impl Compiler {
-    fn prepared(
+    pub(super) fn prepared(
         &mut self,
         source: &Source,
         specialization: &Specialization,
     ) -> Result<Option<([u8; 32], Arc<Artifact>)>, CompileFailure> {
         let optimize = optimizer::enabled()?;
-        let normal = artifact_store::key(source, specialization, optimize);
+        let canonical = artifact_store::specialization(source, specialization)?;
+        let normal = artifact_store::key(source, &canonical, optimize);
         let large = optimizer::policy::cache_key(&normal);
         for key in [large, normal].into_iter().skip(usize::from(!optimize)) {
             if let Some(artifact) = self.cached_artifact(&key)? {
@@ -19,6 +20,55 @@ impl Compiler {
                 continue;
             };
             return Ok(Some((key, artifact)));
+        }
+        if canonical.as_ref() != specialization {
+            return self.promote_equivalent(source, specialization, &canonical, optimize);
+        }
+        Ok(None)
+    }
+
+    /// Old exact requests retain useful code. These two removed inputs never
+    /// reach emission, so only copied image metadata changes, not SPIR-V or its
+    /// fingerprint. Publish through the same complete checked artifact store.
+    fn promote_equivalent(
+        &mut self,
+        source: &Source,
+        requested: &Specialization,
+        canonical: &Specialization,
+        optimize: bool,
+    ) -> Result<Option<([u8; 32], Arc<Artifact>)>, CompileFailure> {
+        let old_normal = artifact_store::key(source, requested, optimize);
+        let new_normal = artifact_store::key(source, canonical, optimize);
+        let pairs = [
+            (
+                optimizer::policy::cache_key(&old_normal),
+                optimizer::policy::cache_key(&new_normal),
+            ),
+            (old_normal, new_normal),
+        ];
+        for (old, new) in pairs.into_iter().skip(usize::from(!optimize)) {
+            let artifact = match self.cached_artifact(&old)? {
+                Some(artifact) => Some(artifact),
+                None => self.stored_artifact(&old, source, optimize && old == old_normal)?,
+            };
+            let Some(artifact) = artifact else {
+                continue;
+            };
+            if artifact.interface.images != requested.images
+                || artifact.interface.samplers != requested.samplers
+            {
+                return Err(CompileFailure::SourcePersistence(
+                    "legacy exact artifact disagrees with its typed request".into(),
+                ));
+            }
+            let mut artifact = Arc::unwrap_or_clone(artifact);
+            artifact.interface.images.clone_from(&canonical.images);
+            if let Some(root) = &self.directory {
+                artifact_store::remember(root, &new, &artifact)
+                    .map_err(CompileFailure::SourcePersistence)?;
+            }
+            let artifact = self.publish_artifact(new, Arc::new(artifact))?;
+            return Ok(Some((new, artifact)));
         }
         Ok(None)
     }

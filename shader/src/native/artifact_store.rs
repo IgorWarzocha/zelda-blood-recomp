@@ -1,9 +1,38 @@
 //! Selectively retain expensive immutable compiler results, never runtime owners.
 use super::{artifact_codec::Codec, *};
-use std::{fs, io::Read, path::Path};
+use std::{borrow::Cow, fs, io::Read, path::Path};
 
 const MAGIC: &[u8; 8] = b"TKNSPV01";
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Remove only facts the emitter never reads for this source. Physical view
+/// formats remain live runtime facts; sampled SPIR-V images have Unknown format.
+pub(super) fn specialization<'a>(
+    source: &Source,
+    requested: &'a Specialization,
+) -> Result<Cow<'a, Specialization>, Error> {
+    let sampled_format = |image: &ImageBinding| {
+        image.kind == ImageKind::Sampled && image.shape != ImageShape::Buffer && image.format != 0
+    };
+    let unused_outputs = source.info()?.stage != Stage::Fragment;
+    if !requested.images.iter().any(sampled_format)
+        && (!unused_outputs || requested.fragment_outputs.is_empty())
+    {
+        return Ok(Cow::Borrowed(requested));
+    }
+    let mut canonical = requested.clone();
+    for image in canonical
+        .images
+        .iter_mut()
+        .filter(|image| sampled_format(image))
+    {
+        image.format = 0;
+    }
+    if unused_outputs {
+        canonical.fragment_outputs.clear();
+    }
+    Ok(Cow::Owned(canonical))
+}
 
 pub(super) fn key(source: &Source, specialization: &Specialization, optimized: bool) -> [u8; 32] {
     let mut bytes = MAGIC.to_vec();

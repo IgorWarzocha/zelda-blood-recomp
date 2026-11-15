@@ -252,28 +252,20 @@ impl Compiler {
         specialization: &Specialization,
     ) -> Result<Arc<Artifact>, CompileFailure> {
         let optimize = optimizer::enabled()?;
-        let normal_key = artifact_store::key(source, specialization, optimize);
-        let large_key = optimizer::policy::cache_key(&normal_key);
-        let keys = if optimize {
-            vec![large_key, normal_key]
-        } else {
-            vec![normal_key]
-        };
-        for key in keys {
-            if let Some(artifact) = self.cached_artifact(&key)? {
+        match self.prepared(source, specialization) {
+            Ok(Some((_, artifact))) => {
+                if optimize {
+                    optimizer::cache_hit();
+                }
                 return Ok(artifact);
             }
-            match self.stored_artifact(&key, source, optimize && key == normal_key) {
-                Ok(Some(artifact)) => {
-                    if optimize {
-                        optimizer::cache_hit();
-                    }
-                    return Ok(artifact);
-                }
-                Ok(None) => {}
-                Err(error) => eprintln!("native artifact rejected, recompiling: {error}"),
-            }
+            Ok(None) => (),
+            Err(error) => eprintln!("native artifact rejected, recompiling: {error}"),
         }
+        let canonical = artifact_store::specialization(source, specialization)?;
+        let specialization = canonical.as_ref();
+        let normal_key = artifact_store::key(source, specialization, optimize);
+        let large_key = optimizer::policy::cache_key(&normal_key);
         let started = std::time::Instant::now();
         let mut receipt = ColdCompilation::begin(source, &normal_key, source.info()?.stage);
         let (artifact, large_cfg) = super::emit(source, specialization, optimize)?;
