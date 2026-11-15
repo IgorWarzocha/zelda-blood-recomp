@@ -3,6 +3,7 @@ mod banks;
 pub(super) mod compute;
 pub(super) mod constants;
 mod driver;
+pub(super) mod fork;
 pub(super) mod images;
 mod memory;
 mod pointer_reads;
@@ -34,6 +35,7 @@ pub(super) struct Prepared {
     pub driver: Option<(u64, u64, u64)>,
     pub diagnostic_constants: crate::native::frame_dump::physical::Constants,
     pub scene_graph: Option<String>,
+    snapshot: Option<Arc<fork::Snapshot>>,
 }
 
 impl std::ops::Deref for Prepared {
@@ -267,6 +269,10 @@ impl Executor {
             diagnostic_constants.graphics_memory(runtime, serial, stage, &spans)?;
         }
         timing.advance("root-map-serialization");
+        let fork_arena = self
+            .gpu
+            .scene_enabled()
+            .then(|| Arc::from(arena.as_slice()));
         let hints = hints.resolve(&spans);
         let hint_offset = if hints.is_empty() {
             0
@@ -307,7 +313,7 @@ impl Executor {
         self.gpu
             .create_addressed_snapshot_buffer(state_id, state_size, |base| {
                 address = base;
-                for (bank, offset, size) in internal_banks {
+                for &(bank, offset, size) in &internal_banks {
                     root.constants[bank] = n::ConstantBank {
                         address: base.checked_add(offset).ok_or(vk::Error::Memory)?,
                         bytes: size,
@@ -327,6 +333,16 @@ impl Executor {
             })
             .map_err(Error::Renderer)?;
         timing.advance("root-use-fault-metadata");
+        let snapshot = fork_arena.map(|arena| {
+            Arc::new(fork::Snapshot {
+                arena,
+                root: root.clone(),
+                internal_banks,
+                spans: spans.clone(),
+                serial,
+                producer: self.producer_fact(runtime),
+            })
+        });
         diagnostic_constants.internal(state_id, address, state_size, &root);
         transients.push(state_id);
         uses.push(vk::NativeBufferUse {
@@ -375,6 +391,7 @@ impl Executor {
             driver,
             diagnostic_constants,
             scene_graph,
+            snapshot,
         })
     }
 }
