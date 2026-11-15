@@ -52,16 +52,49 @@ pub(super) fn write(addr: u64, bytes: &[u8]) -> Result<()> {
 }
 
 pub(super) fn string(addr: u64) -> Result<String> {
+    // Guest filesystem paths are read repeatedly during scene loading. Fetch
+    // readable runs instead of allocating and locking the address space for
+    // each byte. Never probe across a guest page or the path-length boundary.
     let mut bytes = Vec::new();
-    for offset in 0..fs::host::PATH_CAP {
+    let mut chunk = [0u8; 256];
+    let mut offset = 0usize;
+    while offset < fs::host::PATH_CAP {
         let at = addr
             .checked_add(offset as u64)
             .ok_or(Error::Guest(fs::FsResult::INVALID_PATH))?;
-        let byte = read(at, 1)?[0];
-        if byte == 0 {
-            return String::from_utf8(bytes).map_err(|_| Error::Guest(fs::FsResult::INVALID_PATH));
+        let page_left = (memory::PAGE_SIZE - (at & (memory::PAGE_SIZE - 1))) as usize;
+        let want = chunk.len().min(page_left).min(fs::host::PATH_CAP - offset);
+        let bulk = active::with_space(|space| {
+            if !space.readable(GuestAddr::new(at), want as u64) {
+                return Ok(false);
+            }
+            space.read(GuestAddr::new(at), &mut chunk[..want])?;
+            Ok(true)
+        })
+        .map_err(fault)?;
+        if bulk {
+            if let Some(end) = chunk[..want].iter().position(|&byte| byte == 0) {
+                bytes.extend_from_slice(&chunk[..end]);
+                return String::from_utf8(bytes)
+                    .map_err(|_| Error::Guest(fs::FsResult::INVALID_PATH));
+            }
+            bytes.extend_from_slice(&chunk[..want]);
+        } else {
+            // The readable prefix may still end in NUL before a protection
+            // boundary. Retain exact first-fault and terminator precedence.
+            for index in 0..want {
+                let current = at
+                    .checked_add(index as u64)
+                    .ok_or(Error::Guest(fs::FsResult::INVALID_PATH))?;
+                let byte = read(current, 1)?[0];
+                if byte == 0 {
+                    return String::from_utf8(bytes)
+                        .map_err(|_| Error::Guest(fs::FsResult::INVALID_PATH));
+                }
+                bytes.push(byte);
+            }
         }
-        bytes.push(byte);
+        offset += want;
     }
     Err(Error::Guest(fs::FsResult::INVALID_PATH))
 }
