@@ -2,6 +2,27 @@
 use super::*;
 
 impl Runtime {
+    // A coarse proof of unchanged queued values, not new CPU authority.
+    // Mutations advance visibility.epoch; renewal advances cpu_epoch;
+    // historical target materialization only appends packet ranges.
+    pub(in crate::native) fn queued_input_revision(
+        &self,
+    ) -> Result<Option<(u64, u64, u64, usize)>, Error> {
+        let visibility = self
+            .asynchronous
+            .visibility
+            .lock()
+            .map_err(|_| Error::Argument)?;
+        Ok(visibility.active.as_ref().map(|packet| {
+            (
+                packet.ticket,
+                packet.cpu_epoch,
+                visibility.epoch,
+                packet.ranges.len(),
+            )
+        }))
+    }
+
     pub(in crate::native::asynchronous) fn capture_uniforms(
         &mut self,
         ranges: Vec<crate::native::replay::Range>,
