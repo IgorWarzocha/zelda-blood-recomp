@@ -1,0 +1,5 @@
+cpu_limit	75
+cpus	14
+quota_percent	1050
+slice	zelda_cpu-shaderb1b99b4b25464ed6a70b05baaf0a3271.slice
+common_parent	zelda_cpu.slice

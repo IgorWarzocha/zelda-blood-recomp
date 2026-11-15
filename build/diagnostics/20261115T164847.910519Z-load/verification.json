@@ -1,0 +1,22 @@
+{
+  "revision": "0b84643878cf5d947e3796fee453a16cfdd7eb8d",
+  "native_code": {
+    "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v14.so",
+    "sha256": "8e3818558955ee068c2a453a2cf2d72a72a6f006f9627f0db8b275f88080c750"
+  },
+  "executable": {
+    "path": "/home/igorw/Documents/zelda-rust/target/release/host",
+    "sha256": "718c7a77dc241317ed13ea00e099d83b804a1a926ab466653f062824103fa294",
+    "expected_compiler_id": "33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee",
+    "compiler_id_verified": true
+  },
+  "build": "not-run",
+  "process": "process-error",
+  "first_present": null,
+  "nonblank_window": null,
+  "gameplay": "unverified",
+  "forest": "unverified",
+  "dpm_restore": "not-run",
+  "acceptance": "unverified",
+  "artifacts": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261115T164847.910519Z-load"
+}

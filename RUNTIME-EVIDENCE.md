@@ -99,13 +99,48 @@ eligibility: 5,625 dictionary-header errors and 779 shape ownership errors left
 only 15 profiles, all missing ShaderModel links. Parser repairs now recognise
 the shipped reserved-zero dictionary header and valid empty vertex records,
 without inventing absent types. The `155744` host and preparation build passed
-in 42.56 seconds with zero warnings and unchanged compiler identity. Fresh run
-`155836` uses those repairs. Actual corrected candidate counts remain pending.
+in 42.56 seconds with zero warnings and unchanged compiler identity. Run
+`155836` still yielded zero candidates because provider declarations remained
+ambiguous. Desktop completed all 57,851 outcomes before server admitted any
+work. This was not successful cooperative preparation.
+
+The next increment preserves each provider-qualified material, groups equivalent
+candidate inputs and transports only checked compiler inputs. It replaces the
+206,981-file cache walk with a 58,328-file selected input union. Prepared plans
+let server consume validated discovery without opening RomFS. Grouping 69,639
+profiles into 373 equivalent input groups reduces 139 million repeated
+source/profile pairs to 771,781 source/group links, without imposing a work quota.
+
+The `163440` combined release gate passed in 43.58 seconds with zero warnings
+and unchanged compiler identity. Actual run `163545` completed 68,757 outcomes:
+58,757 on desktop and 10,000 on server. Both exited zero and released the lease.
+It retained 10,916 candidate artifacts, including 47 candidate cache hits,
+alongside 1,440 retained graphics artifacts and 151 generic graphics artifacts.
+Candidate declarations are not selected runtime variants or installed pipelines.
+Whole-title coverage remains incomplete.
+
+Remote verification checked 58,328 inputs in 2.792 seconds using existing exact
+receipts, hashing 18.6 MB of changed data. Two changed plan files totalling
+52.0 MB transferred in 2.455 seconds and received destination SHA checks.
+Desktop's first discovery took 66.220 seconds. Server's prepared-plan discovery
+took 0.404 seconds. The complete expanded run took 10 minutes 46 seconds,
+including new candidate compilation, so it is not a like-for-like timing
+comparison with the previous classification-only workload. Warm local-plan
+startup remains unmeasured.
 
 The completed incomplete-coverage window incorrectly waited for user dismissal.
 It was detached without cancellation after lease release. The launcher now
 closes naturally on completed terminal results while preserving exit code 2
-for incomplete coverage. Actual automatic-close acceptance remains pending.
+for incomplete coverage. Runs `155836` and `163545` confirmed automatic closure
+with exit code 2, without cancelling completed products.
+
+The `164847` game acceptance attempt used the rebuilt native v14 library and
+desktop-only startup and live compilation. It exited before its first guest
+image because startup converted temporary compiler admission pressure into
+`Unsupported("compiler admission pending")`. Thirteen jobs held 13 GiB of
+credits while another requested 1 GiB. This is not evidence of an OOM or failed
+shader emission. The startup caller must wait or defer under the owning memory
+protocol. No movie, HUD liveness, menu or forest acceptance was reached.
 
 Future currentness checks retain verified SHA256 results behind exact file
 identity, size and nanosecond modification/change times on both machines.
@@ -120,9 +155,9 @@ HUD refresh and lifecycle acceptance remain pending. The `143336` combined host
 and preparation build passed in 43.24 seconds with zero warnings, including
 asset-derived vertex profiles, ordinary compiler candidates and producer wiring.
 The compiler identity remains `33668788f4a5a6fc4a69601be63a69513101713d8f83d029d8896187c72343ee`.
-Those candidates are not part of the frozen producer used for the resumed ledger.
-They still need actual generation and coverage acceptance, and are not proof of
-selected runtime variants or complete pipeline coverage.
+Those candidates were absent from the old frozen producer. The `163545` run
+above establishes their first actual generation, not selected runtime variants
+or complete pipeline coverage.
 
 ## Earlier rendering evidence
 
