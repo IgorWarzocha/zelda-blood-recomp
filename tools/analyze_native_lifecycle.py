@@ -121,6 +121,7 @@ def main():
             "exact_pso_keys": len(phase["pso"]), "run_local_pso_ids": len(phase["ids"]),
             "used_pso_retained_at_latest_snapshot": len(phase["ids"] & catalog),
             "latest_catalog_snapshot_unix": snapshot_time,
+            "program_finalizations_observed_by_end": len(finalized_ids),
             "used_sources_in_finalized_programs": len(phase["sources"] & finalized_sources),
             "top_sources_by_pso_use_buckets": [(digest(source), count) for source, count in phase["source_buckets"].most_common(8)],
             "top_pso_key_digests_by_observed_seconds": phase["pso_buckets"].most_common(8)}
@@ -135,9 +136,19 @@ def main():
                 "sources": len(common), "left_only_sources": len(a["sources"] - b["sources"]),
                 "right_only_sources": len(b["sources"] - a["sources"]),
                 "exact_pso_keys": len(a["pso"] & b["pso"]),
+                "left_only_pso_keys": len(a["pso"] - b["pso"]),
+                "right_only_pso_keys": len(b["pso"] - a["pso"]),
                 "earlier_pso_ids_retained_at_later_snapshot": len(a["ids"] & later_catalog),
                 "shared_source_digests": sorted(digest(source) for source in common),
+                "left_only_source_digests": sorted(digest(source) for source in a["sources"] - b["sources"]),
+                "right_only_source_digests": sorted(digest(source) for source in b["sources"] - a["sources"]),
                 "shared_pso_key_digests": sorted(a["pso"] & b["pso"])}
+    if len(names) > 1:
+        common_sources = set.intersection(*(phases[name]["sources"] for name in names))
+        common_pso = set.intersection(*(phases[name]["pso"] for name in names))
+        output["all_phases"] = {"sources": len(common_sources), "exact_pso_keys": len(common_pso),
+            "source_digests": sorted(digest(source) for source in common_sources),
+            "pso_key_digests": sorted(common_pso)}
     args.output.write_text(json.dumps(output, indent=2) + "\n")
 
 
