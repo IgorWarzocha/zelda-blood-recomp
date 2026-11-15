@@ -3,6 +3,7 @@ use super::*;
 
 mod cold;
 mod graphics_requests;
+mod source_analysis;
 mod source_owners;
 pub use cold::ColdRequest;
 pub use graphics_requests::GraphicsRequest;
