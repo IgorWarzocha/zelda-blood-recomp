@@ -1,6 +1,7 @@
 """Frozen producer builds and exact selected game-input mirroring."""
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import re
 import subprocess
 
@@ -48,16 +49,10 @@ def prepare(session, request):
     mirror(session, [str(helper.with_name("server_verified_files.py")),
                      session.server + ":" + session.remote + "/verified-files.py"])
     session._acquire_lease()
-    # Producer checking/building, immutable RomFS verification and desktop
-    # discovery have no data dependency. Only native inputs await discovery.
-    romfs = session.game_root / "oot-update/romfs"
-    if request["scope"] != "known" and (
-            not (romfs / "index.json").is_file() or not (romfs / "romfs.bin").is_file()):
-        raise ValueError("selected game root lacks actual RomFS index/blob")
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    # The checked desktop plan is the discovery product. A second raw-RomFS
+    # mirror/parse is not a dependency of server compilation.
+    with ThreadPoolExecutor(max_workers=1) as pool:
         tasks = [pool.submit(ensure, session, identity, revision, source, base)]
-        if request["scope"] != "known":
-            tasks.append(pool.submit(sync, session, romfs, session.remote_romfs, "romfs-source"))
         # Report an independent setup failure immediately to the actor, not
         # after it has waited for unrelated discovery or file hashing.
         for task in tasks:
@@ -86,6 +81,29 @@ def native_inputs(session, request, sync):
             if not safe_destination(session.source_root, relative).is_file():
                 raise ValueError("known request input is not a regular file")
         mirror(session, [str(manifest), session.server + ":" + session.remote + "/source-files.tsv"])
+    proofs = files if request["scope"] == "archive" else None
+    if proofs is not None:
+        pointer = "asset-discovery-plan.tsv"
+        if pointer not in proofs:
+            raise ValueError("archive input union lacks the checked desktop discovery plan")
+        fields = dict(line.split("\t", 1) for line in
+                      (session.source_root / pointer).read_text().splitlines())
+        plan = fields["plan"]
+        relative_path(plan)
+        if plan not in proofs or proofs[plan]["sha256"] != fields["plan_sha256"]:
+            raise ValueError("desktop discovery plan does not match its frozen input proof")
+        session.discovery_plan = (plan, fields["plan_sha256"])
+        selection = session.directory / "prepared-input-selection.tsv"
+        lines = []
+        for name in sorted(proofs):
+            path = Path(name)
+            if path.parent == Path("native-direct") and path.suffix == ".compute":
+                lines.append("compute\t" + name + "\n")
+            elif path.parent == Path("native-graphics-requests") and path.suffix == ".request":
+                lines.append("graphics\t" + path.stem + "\n")
+        atomic_text(selection, "".join(lines))
+        session.input_selection_sha = hashlib.sha256(selection.read_bytes()).hexdigest()
+        mirror(session, [str(selection), session.server + ":" + session.remote + "/prepared-input-selection.tsv"])
     sync(session, session.source_root, session.remote_cache + "/native-source", "native", files,
-         prune=request["scope"] != "known")
+         proofs=proofs)
     mirror(session, [str(session.directory / "request.tsv"), session.server + ":" + session.remote + "/request.tsv"])

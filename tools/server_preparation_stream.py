@@ -13,7 +13,7 @@ from server_preparation_desktop import Desktop
 from server_preparation_events import header, terminal_counts
 from server_preparation_node import Node
 from server_preparation_transport import HEX, atomic_text, publish_files, publish_header, remote_command
-from server_verified_files import VerifiedFiles, names
+from server_verified_files import VerifiedFiles
 
 
 class Pipeline:
@@ -28,7 +28,10 @@ class Pipeline:
         self.startup_threads = []
         self.startup_lock = threading.Lock()
         self.discovery_ready = threading.Event()
+        self.server_unused = threading.Event()
         self.native_selection = None
+        self.input_records = {}
+        self.server_input_seen = set()
         self.metadata_pool = ThreadPoolExecutor(max_workers=len(self.expected))
         self.metadata = {}
         self.inventory = None
@@ -60,8 +63,16 @@ class Pipeline:
         revision = (session.directory / "source-revision").read_text().strip()
         if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
             raise ValueError("offline producer lacks a complete committed source revision")
+        prepared = []
+        if self.request["scope"] == "archive":
+            plan, digest = session.discovery_plan
+            prepared = ["ZELDA_OFFLINE_DISCOVERY_PLAN=" + session.remote_cache + "/native-source/" + plan,
+                        "ZELDA_OFFLINE_DISCOVERY_PLAN_SHA256=" + digest,
+                        "ZELDA_OFFLINE_INPUT_SELECTION=" + session.remote + "/prepared-input-selection.tsv",
+                        "ZELDA_OFFLINE_INPUT_SELECTION_SHA256=" + session.input_selection_sha]
         command = remote_command(["env", "-u", "ZELDA_NATIVE_PREP_STREAM", "-u", "ZELDA_NATIVE_PREP_SERVER_SHARE",
             "ZELDA_OFFLINE_PRODUCER_REVISION=" + revision, "ZELDA_NATIVE_SPIRV_OPTIMIZE=" + self.request["optimize"],
+            *prepared,
             session.remote + "/prepare-shaders", "--stream", session.remote + "/request.tsv",
             session.remote_romfs, session.remote_cache])
         Node(session, "server", session._owned_command(command), self.inbox, self.register)
@@ -87,6 +98,8 @@ class Pipeline:
         thread.start()
 
     def setup_error(self, error):
+        if self.server_unused.is_set():
+            return
         while not self.session.stop.is_set():
             try:
                 self.inbox.put((None, error), timeout=0.1)
@@ -125,7 +138,28 @@ class Pipeline:
                 _, start, end, _ = broker.claims[chunk]
                 response = f"{event['sequence']}\t{broker.work}\t{chunk}\t{start}\t{end}\n"
         node.reply(response)
+        if (node.name == "desktop" and broker.exhausted["desktop"]
+                and len(self.indices) == broker.total):
+            self.skip_unused_server()
         self.session._status("preparing", **self.facts())
+
+    def skip_unused_server(self):
+        if "server" not in self.expected or self.session.broker.claimed_jobs("server"):
+            return
+        server = self.nodes.get("server")
+        if server is not None and server.inventory is not None:
+            return  # Already admitted: its empty claim/done is cheap and checked.
+        self.server_unused.set()
+        self.expected.remove("server")
+        if server is not None:
+            server.stopping.set()
+            del self.nodes["server"]
+        self.session.node_reports["server"] = dict(status="not-needed", events=0, claimed_jobs=0,
+            reason="desktop completed all owned work before server admission; setup cancelled, not verified")
+        self.session._status("preparing", server_phase="not-needed")
+        # Stop only this run's lease/groups. Do not spend the warm-cache tail
+        # finishing a producer build or discovery that cannot receive any work.
+        self.start("unused-server-release", self.session._cancel_remote)
 
     def facts(self):
         broker = self.session.broker
@@ -138,6 +172,10 @@ class Pipeline:
             facts[name + "_completed_jobs"] = node.events
             chunk = broker.active[name]
             facts[name + "_pending_jobs"] = 0 if chunk is None else broker.claims[chunk][2] - broker.claims[chunk][1] - broker.published.get(chunk, 0)
+            facts[name + "_phase"] = ("finished" if node.closed else "preparing" if chunk is not None
+                                      else "loading plan" if node.inventory is None else "waiting for work")
+        if "server" not in self.nodes:
+            facts["server_phase"] = "not-needed" if self.server_unused.is_set() else self.session.progress.get("server_phase", "starting")
         return facts
 
     def inventory_event(self, node, event):
@@ -145,6 +183,8 @@ class Pipeline:
         keys = header(event, self.request, self.inventory, session.resume)
         if node.name == "desktop":
             self.desktop.verify_active()
+        elif self.request["scope"] == "archive" and self.server_input_seen != self.input_records.keys():
+            raise ValueError("server consumed input union differs from the checked desktop plan")
         node.inventory = event
         if self.inventory is None:
             self.inventory = event
@@ -154,10 +194,12 @@ class Pipeline:
                 typed_completed=0, unavailable_completed=0, **self.facts())
         publish_files(session, event["files"], node=node.name, verified=self.verified)
         if node.name == "desktop":
-            # Freeze names before the first claim. New content-addressed products
-            # may appear during mirroring, but cannot alter this input selection.
+            # The Rust producer enumerates its actual consumed dependency union.
+            # Do not replace that proof with a second whole-cache directory walk.
             if not session.desktop_only and self.request["scope"] == "archive":
-                self.native_selection = tuple(sorted(names(session.source_root, "native")))
+                if not self.input_records:
+                    raise ValueError("archive producer did not publish its consumed input union")
+                self.native_selection = dict(self.input_records)
             self.discovery_ready.set()
 
     def job(self, node, event, ready):
@@ -201,7 +243,7 @@ class Pipeline:
 
     def run(self):
         session = self.session
-        self.verified = VerifiedFiles(session.source_root, bulk=True)
+        self.verified = VerifiedFiles(session.source_root)
         self.start("desktop", self.start_desktop)
         if not session.desktop_only:
             self.start("server", self.setup_server)
@@ -222,6 +264,8 @@ class Pipeline:
                 try:
                     node, event = self.inbox.get(timeout=0.1)
                 except queue.Empty:
+                    continue
+                if node is not None and node.name == "server" and self.server_unused.is_set():
                     continue
                 if isinstance(event, Exception):
                     raise event
@@ -256,7 +300,20 @@ class Pipeline:
                     files = event["files"]
                     if not isinstance(files, list) or not 1 <= len(files) <= 256:
                         raise ValueError("invalid source inventory publication")
-                    publish_files(session, files, node=node.name, verified=self.verified)
+                    if node.name == "server" and self.request["scope"] == "archive":
+                        for record in files:
+                            expected = self.input_records.get(record["path"])
+                            if expected is None or record["sha256"] != expected["sha256"]:
+                                raise ValueError("server input byte proof differs from selected desktop input")
+                            self.server_input_seen.add(record["path"])
+                    else:
+                        publish_files(session, files, node=node.name, verified=self.verified)
+                    if node.name == "desktop":
+                        for record in files:
+                            name = record["path"]
+                            if name in self.input_records and self.input_records[name] != record:
+                                raise ValueError("conflicting producer input proof")
+                            self.input_records[name] = record
                 elif kind == "inventory" and node.inventory is None:
                     self.inventory_event(node, event)
                 elif kind == "claim-next" and node.inventory is not None:
@@ -269,7 +326,7 @@ class Pipeline:
                     self.done_event(node, event)
                 else:
                     raise ValueError(f"unexpected {node.name} offline producer event: {kind}")
-                for peer in self.nodes.values():
+                for peer in tuple(self.nodes.values()):
                     if peer.inventory is not None and peer.pending_claim is not None:
                         self.claim(peer, peer.pending_claim, ready)
                         peer.pending_claim = None

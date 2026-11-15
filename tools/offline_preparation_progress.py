@@ -19,7 +19,7 @@ MEANINGS = {
     "transferring": "Transferring changed game inputs to server",
     "discovering": "Discovering shader archives on server",
     "known-requests": "Preparing retained shader requests on server",
-    "preparing": "Compiling on server",
+    "preparing": "Preparing shaders",
     "offline-coverage": "Recording shader coverage on desktop",
     "offline-finished": "Offline shader work finished",
     "cancelling": "Cancelling shader preparation",
@@ -86,6 +86,9 @@ class Progress:
                     "server_claimed_jobs", "server_completed_jobs", "server_pending_jobs"):
             if key in raw:
                 snapshot[key] = int(raw[key])
+        for key in ("desktop_phase", "server_phase"):
+            if key in raw:
+                snapshot[key] = raw[key]
         if inventory:
             snapshot.update(sources_total=int(inventory["sources"]),
                             recipes_total=int(inventory["recipes"]),
@@ -104,7 +107,8 @@ class Progress:
             for key in ("files_done", "files_total", "bytes_done", "bytes_total", "hashed_bytes"):
                 if key in raw:
                     snapshot[key] = int(raw[key])
-            if "bytes_done" in snapshot and "bytes_total" in snapshot:
+            if ("bytes_done" in snapshot and "bytes_total" in snapshot
+                    and raw.get("bytes_total_known") not in ("False", "false", "0")):
                 snapshot.update(completed=snapshot["bytes_done"], total=snapshot["bytes_total"], unit="bytes")
             elif "files_done" in snapshot and "files_total" in snapshot:
                 snapshot.update(completed=snapshot["files_done"], total=snapshot["files_total"], unit="files")
@@ -122,8 +126,9 @@ class Progress:
             snapshot["last_error"] = failure.read_text()[:8192]
         detail = phase_meaning(phase)
         if phase == "preparing" and "live_nodes" in snapshot:
-            nodes = [node for node in ("desktop", "server") if snapshot.get(node + "_pending_jobs", 0) > 0]
-            detail = "Preparing shaders on " + " and ".join(nodes) if nodes else "Waiting for offline shader workers"
+            detail = "; ".join(node.capitalize() + ": " + snapshot.get(node + "_phase", "starting")
+                               for node in ("desktop", "server")
+                               if node == "desktop" or snapshot["placement"] != "desktop-only")
             if snapshot.get("completed") == snapshot.get("total") and snapshot.get("total", 0) > 0:
                 detail = "Verifying preparation results on desktop"
         snapshot.update(phase=phase, detail=detail, meaning=detail,

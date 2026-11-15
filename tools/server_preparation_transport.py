@@ -4,9 +4,10 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shlex
+import stat
 import tempfile
 
-from server_verified_files import VerifiedFiles, identity
+from server_verified_files import Parents, VerifiedFiles, identity
 
 
 HEX = re.compile(r"[0-9a-f]{64}\Z")
@@ -72,6 +73,8 @@ def _publish_files(session, records, verified, root, node):
         raise ValueError("producer files must be a checksum manifest")
     checked = []
     seen = set()
+    local_inputs = node == "desktop" and root == session.source_root
+    parents = Parents(root)
     for record in records:
         session._check()
         relative = relative_path(record["path"])
@@ -81,6 +84,18 @@ def _publish_files(session, records, verified, root, node):
         if str(relative) in seen:
             raise ValueError("duplicate producer file")
         seen.add(str(relative))
+        # The local producer already hashed these exact open file bytes and
+        # proved the fstat was stable. Reuse that proof only for the SAME local
+        # inode, never for a server's unrelated filesystem identity.
+        stamp = record.get("identity") if local_inputs else None
+        if stamp is not None:
+            if not isinstance(stamp, list) or len(stamp) != 5 or any(type(v) is not int for v in stamp):
+                raise ValueError("invalid local producer file identity")
+            target = parents.target(str(relative))
+            actual = target.stat(follow_symlinks=False)
+            if not stat.S_ISREG(actual.st_mode) or identity(actual) != stamp:
+                raise ValueError(f"local producer input changed after byte proof: {relative}")
+            continue
         target = safe_destination(root, relative)
         if target.is_file():
             if verified.digest(target, session._check)["sha256"] == digest:
@@ -88,6 +103,7 @@ def _publish_files(session, records, verified, root, node):
         if node == "desktop" and root == session.source_root:
             raise ValueError(f"desktop producer file checksum mismatch: {relative}")
         checked.append((relative, digest))
+    parents.validate(allow_additions=True)
     if not checked:
         return
     with tempfile.TemporaryDirectory(prefix="transport-", dir=session.directory) as temporary:

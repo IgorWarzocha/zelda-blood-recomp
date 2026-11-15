@@ -49,6 +49,8 @@ def phase_progress(session, phase, label):
     started = time.monotonic()
     def publish(facts):
         nonlocal last
+        if session.pipeline is not None and session.pipeline.server_unused.is_set():
+            return
         now = time.monotonic()
         if now - last >= 0.25 or facts["files_done"] == facts["files_total"]:
             facts["stage_elapsed_ms"] = int((now - started) * 1000)

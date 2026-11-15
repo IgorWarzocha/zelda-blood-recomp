@@ -26,6 +26,10 @@ class Cancelled(Exception):
     pass
 
 
+class ServerNotNeeded(Exception):
+    pass
+
+
 class Session:
     def __init__(self, root, out, server, expected_compiler_id, *, game_root=None,
                  cpu_limit=75, cold_workers=10, producer_revision=None, resume=None,
@@ -101,6 +105,15 @@ class Session:
     def _status(self, phase, **facts):
         with self.status_lock:
             meaning = facts.pop("meaning", phase_meaning(phase))
+            stages = {"producer-check": "checking producer", "building": "building producer",
+                      "verifying-local": "checking desktop inputs", "verifying-remote": "checking inputs",
+                      "transferring": "copying inputs", "discovering": "loading prepared plan"}
+            if phase in stages:
+                if self.pipeline is not None and self.pipeline.server_unused.is_set():
+                    return
+                facts["server_phase"] = stages[phase]
+                if self.pipeline is not None and self.pipeline.inventory is not None:
+                    phase, meaning = "preparing", "Preparing shaders"
             self.progress.update(phase=phase, meaning=meaning, **facts)
             publish_header(self.directory / "progress.tsv", self.progress, self.progress.keys())
             self.progress_at = time.monotonic()
@@ -112,12 +125,19 @@ class Session:
     def _check(self):
         if self.stop.is_set() or (self.directory / "cancelled").exists():
             raise Cancelled()
-        if self.lease is not None and self.lease.poll() is not None:
+        if self.lease is not None and self.lease.poll() is not None and not self.remote_cancelled:
             raise RuntimeError(f"remote transport lease exited {self.lease.returncode}; see lease.err")
+
+    def _check_remote(self):
+        self._check()
+        if self.pipeline is not None and self.pipeline.server_unused.is_set():
+            raise ServerNotNeeded("desktop completed all work before server admission")
 
     def _spawn(self, command, **kwargs):
         with self.lock:
             self._check()
+            if Path(command[0]).name in ("ssh", "rsync", "scp"):
+                self._check_remote()
             process = subprocess.Popen(command, start_new_session=True, **kwargs)
             self.processes.add(process)
         return process
@@ -129,7 +149,10 @@ class Session:
                                   stdout=stdout if stdout is not None else log, stderr=log)
             try:
                 while process.poll() is None:
-                    self._check()
+                    if Path(command[0]).name in ("ssh", "rsync", "scp"):
+                        self._check_remote()
+                    else:
+                        self._check()
                     self.stop.wait(0.1)
                 if process.returncode:
                     raise RuntimeError(f"command exited {process.returncode}: {shlex.join(command)}")
