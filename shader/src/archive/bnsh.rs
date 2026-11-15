@@ -80,6 +80,9 @@ pub(super) fn bnsh(
     if span(data, 0x0c, 2)? != [0xff, 0xfe] {
         return Err(Error("BNSH non-little-endian format".into()));
     }
+    // Shipped BNSH 2.4.1 uses header-reserved pointers at +0x40/+0x48
+    // for task/mesh. Slot 8 is inside that program header, not a new record.
+    let extended_header = span(data, 8, 4)? == [1, 4, 2, 0];
     let count = u32(data, 0x7c)? as usize;
     let table = pointer(data, 0x80)?;
     span(
@@ -94,12 +97,16 @@ pub(super) fn bnsh(
         if program == 0 {
             continue;
         }
-        let mut stages = Vec::with_capacity(8);
-        for slot in 0..8 {
+        if extended_header {
+            span(data, program, 0x50)?;
+        }
+        let slots = if extended_header { 9 } else { 8 };
+        let mut stages = Vec::with_capacity(slots);
+        for slot in 0..slots {
             let at = program
                 .checked_add(8 + slot * 8)
                 .ok_or_else(|| Error("BNSH program offset overflow".into()))?;
-            // Older NVN programs end before the two NVN2 extension slots.
+            // Other layouts may omit native extension fields.
             let ptr = match pointer(data, at) {
                 Ok(ptr) => ptr,
                 Err(_) if slot >= 6 => continue,
