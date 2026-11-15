@@ -14,6 +14,8 @@ def arguments(parser):
                         help="capture eight causal frames 10s after first guest present, without menu input; private diagnostic, bounded to 2s")
     causal.add_argument("--frame-causal-on-input", nargs="?", const=1.0, type=float,
                         metavar="SECONDS", help="load mode: capture eight causal frames after first A input plus this delay (default 1s); bounded to 2s")
+    causal.add_argument("--frame-causal-manual", action="store_true",
+                        help="arm causal capture only when the printed fresh trigger is created; supports acknowledged perf attachment")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--frame-trigger-on-video", action="store_true",
                        help="retain frame capture settings and trigger after nonblank movie delivery")
@@ -35,11 +37,14 @@ def causal_environment(args, env, out):
     if args.frame_causal_movie:
         env["ZELDA_FRAME_CAUSAL_TRACE"] = str(out / "frame-causal.tsv")
         return None
-    if args.frame_causal_on_input is None:
+    if args.frame_causal_on_input is None and not args.frame_causal_manual:
         return None
     trigger = out / "frame-causal-now"
     env.update(ZELDA_FRAME_CAUSAL_TRACE=str(out / "frame-causal.tsv"),
                ZELDA_FRAME_CAUSAL_TRIGGER=str(trigger))
+    if args.frame_causal_manual:
+        print(f"Manual causal trigger: {trigger}; do not create before profiler attachment acknowledgement", flush=True)
+        return None
     return trigger
 
 
