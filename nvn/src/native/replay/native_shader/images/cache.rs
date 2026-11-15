@@ -162,7 +162,7 @@ impl Executor {
     ) -> Result<(), Error> {
         let mut plans = Vec::new();
         for source in sources {
-            let analysis = source.prepared_analysis().map_err(|error| {
+            let analysis = source.analysis().map_err(|error| {
                 Error::Unsupported(format!("native graphics image analysis: {error:?}"))
             })?;
             let mut banks = Banks::new(analysis.program);

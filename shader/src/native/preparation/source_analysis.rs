@@ -4,12 +4,11 @@ use std::{
     collections::{HashMap, VecDeque},
     sync::{
         Condvar, Mutex, OnceLock, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::Instant,
 };
 
-const WORKERS: usize = 2;
 const QUEUED: usize = 64;
 const QUEUED_BYTES: usize = 8 * 1024 * 1024;
 const DETAIL: u64 = 64;
@@ -20,7 +19,6 @@ struct Timing {
     queued: u64,
     started: AtomicU64,
     ready: AtomicU64,
-    consumed: AtomicBool,
 }
 
 struct Entry {
@@ -72,7 +70,16 @@ impl Pool {
         });
         // Workers wait on the queue; publication below precedes their first job.
         let mut workers = 0;
-        for index in 0..WORKERS {
+        let cpu_slots = std::thread::available_parallelism().map_or_else(
+            |error| {
+                eprintln!(
+                    "native.source_analysis cpu_capacity_unknown={error}; one worker fallback"
+                );
+                1
+            },
+            usize::from,
+        );
+        for index in 0..cpu_slots.min(QUEUED) {
             let owner = Arc::clone(&pool);
             match std::thread::Builder::new()
                 .name(format!("source-analysis-{index}"))
@@ -105,13 +112,39 @@ impl Pool {
                 queue.jobs.pop_front().unwrap()
             };
             job.timing.started.store(self.now(), Ordering::Release);
-            let result = job.source.upgrade().map(|source| source.analysis());
-            let ready = self.now();
+            // Reuse the platform's minimum compiler/system headroom boundary.
+            // This is a pressure stop, NOT an estimate or cap on decoded RAM.
+            let pressure = platform::memory::memory_pressure();
+            let headroom = platform::memory::CompilationPermit::driver_headroom(0);
+            let admitted = pressure.is_some_and(|pressure| pressure.available_bytes >= headroom);
+            let result = if admitted {
+                job.source.upgrade().map(|source| source.analysis())
+            } else {
+                let mut queue = self.queue.lock().expect("source analysis queue poisoned");
+                if queue
+                    .entries
+                    .get(&job.identity)
+                    .is_some_and(|entry| Arc::ptr_eq(&entry.timing, &job.timing))
+                {
+                    let entry = queue.entries.remove(&job.identity).unwrap();
+                    queue.bytes -= entry.bytes;
+                }
+                None
+            };
+            let ready = result.as_ref().map_or(0, |_| self.now());
             job.timing.ready.store(ready, Ordering::Release);
             let completed = self.completed.fetch_add(1, Ordering::Relaxed) + 1;
-            if job.timing.sequence <= DETAIL || completed.is_power_of_two() {
+            let skipped = if admitted {
+                self.skipped.load(Ordering::Relaxed)
+            } else {
+                self.skipped.fetch_add(1, Ordering::Relaxed) + 1
+            };
+            if job.timing.sequence <= DETAIL
+                || completed.is_power_of_two()
+                || (!admitted && skipped.is_power_of_two())
+            {
                 eprintln!(
-                    "native.source_analysis sequence={} source={:02x?} queued_us={} started_us={} ready_us={} result={:?} completed={} skipped={}; immutable analysis only",
+                    "native.source_analysis sequence={} source={:02x?} queued_us={} started_us={} ready_us={} result={:?} completed={} skipped={} workers={} pressure_admitted={} available_bytes={:?} required_headroom={}; immutable analysis only, headroom is not a decoded-memory bound",
                     job.timing.sequence,
                     job.identity,
                     job.timing.queued,
@@ -119,7 +152,11 @@ impl Pool {
                     ready,
                     result.as_ref().map(|result| result.as_ref().map(|_| ())),
                     completed,
-                    self.skipped.load(Ordering::Relaxed),
+                    skipped,
+                    self.workers.load(Ordering::Acquire),
+                    admitted,
+                    pressure.map(|pressure| pressure.available_bytes),
+                    headroom,
                 );
             }
         }
@@ -168,7 +205,6 @@ impl Source {
             queued: pool.now(),
             started: AtomicU64::new(0),
             ready: AtomicU64::new(0),
-            consumed: AtomicBool::new(false),
         });
         let source = Arc::downgrade(self);
         queue.entries.insert(
@@ -189,49 +225,37 @@ impl Source {
         pool.wake.notify_one();
     }
 
-    /// Ordinary analysis, with bounded first-consumer timing for scheduled work.
-    pub fn prepared_analysis(&self) -> Result<Arc<Analysis>, Error> {
-        let timing = POOL.get().and_then(|pool| {
-            pool.queue
-                .lock()
-                .expect("source analysis queue poisoned")
-                .entries
-                .get(&self.identity())
-                .filter(|entry| std::ptr::eq(entry.source.as_ptr(), self))
-                .map(|entry| Arc::clone(&entry.timing))
-        });
-        let Some(timing) = timing.filter(|timing| !timing.consumed.swap(true, Ordering::AcqRel))
-        else {
-            return self.analysis();
-        };
-        let pool = pool();
-        let consumer = pool.now();
-        let before = Instant::now();
-        let already_ready = self.decoded.get().is_some();
-        let result = self.analysis();
-        let analysis_us = before.elapsed().as_micros();
-        // An actual consumer now owns the decoded lifetime. Release only its
-        // speculation credit; no analysis or runtime owner is discarded.
-        {
+    /// Observe a new actual live-product request, never a warm per-draw hit.
+    /// This follows analysis/typed planning; it does not measure analysis join.
+    pub fn observe_analysis_use(&self) {
+        let Some(pool) = POOL.get() else { return };
+        let identity = self.identity();
+        let timing = {
             let mut queue = pool.queue.lock().expect("source analysis queue poisoned");
-            if let Some(entry) = queue.entries.remove(&self.identity()) {
-                queue.bytes -= entry.bytes;
+            if !queue
+                .entries
+                .get(&identity)
+                .is_some_and(|entry| std::ptr::eq(entry.source.as_ptr(), self))
+            {
+                return;
             }
-        }
+            let entry = queue.entries.remove(&identity).unwrap();
+            // Actual use takes over the decoded lifetime; release only its
+            // speculation credit, never the real Source or analysis owner.
+            queue.bytes -= entry.bytes;
+            entry.timing
+        };
         if timing.sequence <= DETAIL || timing.sequence.is_power_of_two() {
             eprintln!(
-                "native.source_analysis_consumer sequence={} source={:02x?} consumer_us={} queued_us={} started_us={} ready_us={} already_ready={} analysis_us={} success={}",
+                "native.source_analysis_live_request sequence={} source={:02x?} observed_us={} queued_us={} started_us={} worker_ready_us={} decoded_ready={}; observation follows analysis and typed planning, not an exact first-use/join timestamp",
                 timing.sequence,
-                self.identity(),
-                consumer,
+                identity,
+                pool.now(),
                 timing.queued,
                 timing.started.load(Ordering::Acquire),
                 timing.ready.load(Ordering::Acquire),
-                already_ready,
-                analysis_us,
-                result.is_ok(),
+                self.decoded.get().is_some(),
             );
         }
-        result
     }
 }

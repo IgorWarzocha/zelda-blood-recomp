@@ -77,12 +77,7 @@ impl Executor {
         let source_error = |error| {
             compiler_error(error).context(format!("original native source={identity:02x?}"))
         };
-        let analysis = if anticipated {
-            source.analysis()
-        } else {
-            source.prepared_analysis()
-        }
-        .map_err(source_error)?;
+        let analysis = source.analysis().map_err(source_error)?;
         if anticipated && !images::immutable_inputs(&analysis) {
             return Err(Error::Unsupported(
                 "native lookahead needs guest handle inputs".into(),
@@ -140,6 +135,7 @@ impl Executor {
                 &image_plan.declarations,
             )
         {
+            source.observe_analysis_use();
             // Every installed compute product passed this exact request boundary.
             // Warm hits need neither re-encoding nor hashing the retained recipe.
             if info.stage == n::Stage::Compute {
