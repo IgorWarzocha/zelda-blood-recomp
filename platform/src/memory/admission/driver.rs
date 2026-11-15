@@ -1,7 +1,5 @@
 //! Adaptive live cohorts. Charge growth is a conservative cohort envelope,
 //! never attributed to one driver job or refunded from a sampled small RSS.
-use super::*;
-
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Work {
     pub words: usize,
