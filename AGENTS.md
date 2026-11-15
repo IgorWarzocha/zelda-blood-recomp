@@ -73,6 +73,8 @@ correctness and benchmark wins are not game acceptance.
   land together. Only the integrating agent publishes `main`. Publish substantial
   validated advances to GitHub and Origin; resolve concrete findings, merge useful
   PRs and validate them in the game.
+- The checkout has a shared index. Commit with `git commit --only -- <owned paths>`
+  after adding owned new files; never consume another owner's staged changes.
 - Use `explorer` for sustained investigation and `general` for implementation,
   switching the informed agent when its work changes. Keep Fast off. No reviewer
   agents or review cycles unless Igor asks.
