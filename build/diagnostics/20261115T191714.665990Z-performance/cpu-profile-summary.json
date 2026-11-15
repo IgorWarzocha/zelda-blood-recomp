@@ -1,0 +1,35 @@
+{
+  "run": "20261115T191714.665990Z-performance",
+  "revision": "8d3772aca0685e1ab88d7f3aa6c830cae0c992cd",
+  "native_library_sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
+  "profiler": "official perf 7.2.11; cpu-clock:u 99Hz; DWARF 4096-byte stack; real nonblank movie",
+  "capture_seconds": 5,
+  "total_samples": 5410,
+  "lost_samples": 0,
+  "approx_sampled_cpu_clock_seconds": 54.6464641,
+  "thread_samples": {
+    "source-analysis": 4961,
+    "nvn-replay": 140,
+    "guest-164": 100,
+    "guest-86": 59,
+    "guest-87": 52
+  },
+  "hot_symbols": [
+    {
+      "scope": "source-analysis",
+      "function": "indexed Bank<Option<ScalarExpr>,16>::update / State::enter_block",
+      "samples": 3692,
+      "percent": 68.24
+    },
+    {
+      "scope": "source-analysis",
+      "function": "indexed Bank<Option<ScalarExpr>,4>::update / State::enter_block",
+      "samples": 869,
+      "percent": 16.06
+    }
+  ],
+  "inline_hotspot": "ScalarExpr::bounded -> fresh_identity -> AtomicUsize::try_update on shared global token counter",
+  "interpretation": "User CPU samples, not wall-clock blame, GPU busy time, or a whole-game FPS measurement. Private perf.data, raw stacks, game addresses and mappings withheld.",
+  "fix_commit": "47022bbf",
+  "validation": "fix not built or exercised in game"
+}
