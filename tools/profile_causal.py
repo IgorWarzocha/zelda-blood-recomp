@@ -55,6 +55,8 @@ def main():
                         help="collect deep CPU/futex stacks and system scheduler wake/switch events in the same bounded window")
     parser.add_argument("--whole-run", action="store_true",
                         help="profile CPU and process scheduler continuously until the game exits")
+    parser.add_argument("--cpu-only", action="store_true",
+                        help="with --whole-run: omit scheduler events; retain CPU stacks, pressure and frame timeline")
     parser.add_argument("--record-window", action="store_true",
                         help="record the game window during a whole-run capture")
     parser.add_argument("--record-seconds", type=float, default=61,
@@ -68,6 +70,8 @@ def main():
         parser.error("--after-present must be nonnegative")
     if args.whole_run and args.wait_evidence:
         parser.error("--whole-run and --wait-evidence are separate captures")
+    if args.cpu_only and not args.whole_run:
+        parser.error("--cpu-only requires --whole-run")
     if args.record_window and (not args.whole_run or args.record_seconds <= 0):
         parser.error("--record-window requires --whole-run and positive --record-seconds")
     runner = None
@@ -104,7 +108,8 @@ def main():
         parser.error("synchronization already attempted for this run")
     evidence = dict(pid=args.pid, clock="CLOCK_MONOTONIC", trigger=str(trigger),
                     status="starting", timing_acceptance=False,
-                    after_present_seconds=args.after_present, whole_run=args.whole_run)
+                    after_present_seconds=args.after_present, whole_run=args.whole_run,
+                    cpu_only=args.cpu_only)
 
     def save():
         metadata.write_text(json.dumps(evidence, indent=2) + "\n")
@@ -113,7 +118,7 @@ def main():
     stack = "16384" if args.wait_evidence else "4096"
     configurations = [("perf", ["-p", str(args.pid), "-e", "cpu-clock:u",
                                  "-F", "199" if args.whole_run else "999", "--call-graph", "dwarf," + stack])]
-    if args.whole_run:
+    if args.whole_run and not args.cpu_only:
         configurations.append(("scheduler", ["-p", str(args.pid), "-e", "sched:sched_switch",
                                              "-e", "sched:sched_waking", "-e", "sched:sched_wakeup"]))
     if args.wait_evidence:
