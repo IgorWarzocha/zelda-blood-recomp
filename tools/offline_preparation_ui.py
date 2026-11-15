@@ -85,7 +85,16 @@ class Window:
         self.logs = []
 
     def start(self):
+        try:
+            self._start()
+        except BaseException:
+            self.close()
+            raise
+
+    def _start(self):
         self.progress.update()
+        if (self.run / "shader-server/cancelled").exists():
+            raise Cancelled()
         if self.headless:
             return
         marker = self.run / "ui-ready"
@@ -113,7 +122,7 @@ class Window:
         while True:
             released = controller.poll() if controller else False
             result = self.progress.update(legacy_released=released)
-            if self.headless and result is not None:
+            if (self.headless or self.process is None) and (result is not None or released):
                 return
             if self.process and self.process.poll() is not None:
                 return
@@ -121,14 +130,25 @@ class Window:
 
     def close(self):
         if self.process and self.process.poll() is None:
-            self.process.terminate()
+            # SDL converts TERM into cancellation. The PID-specific marker is
+            # graceful detach; KILL also supports older native windows without
+            # executing their user-close handler. Neither touches the producer.
+            marker = self.run / f"ui-detach-{self.process.pid}"
             try:
-                self.process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
+                atomic_text(marker, "detach\n")
+                try:
+                    self.process.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    pass
+            finally:
+                if self.process.poll() is None:
+                    self.process.kill()
+                    self.process.wait()
+                marker.unlink(missing_ok=True)
+        self.process = None
         for log in self.logs:
             log.close()
+        self.logs = []
 
 
 def register(run):

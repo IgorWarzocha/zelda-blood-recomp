@@ -105,6 +105,17 @@ def attach(args):
         window.start()
         print(f"Attached preparation window: {run}; existing producer unchanged", flush=True)
         window.wait(controller)
+    except Cancelled:
+        # A real native close already published cancellation intent. Forward it
+        # even if it arrived during startup, then observe controller cleanup.
+        window.close()
+        controller.poll()
+        print("Shader preparation cancellation requested; waiting for cleanup", flush=True)
+        try:
+            window.wait(controller)
+        except KeyboardInterrupt:
+            print("Loading window detached; cancellation remains requested", flush=True)
+        return 1
     except KeyboardInterrupt:
         print("Loading window detached; existing offline preparation continues", flush=True)
     finally:
