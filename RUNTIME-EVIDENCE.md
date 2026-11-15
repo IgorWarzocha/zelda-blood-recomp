@@ -23,7 +23,7 @@ A private full-resolution companion runs composite, tile processing and neural
 processing before the original UI. Depth-attachment qualification and neural
 coordinate-bias errors found in the game have been corrected.
 
-PRs 100 to 103 are integrated locally with original commit ancestry. They add
+PRs 100 to 103 are published on both main remotes with original commit ancestry. They add
 dynamic colour-output reuse, compile-only lookahead and smaller guarded shader
 emission. The combined release build passed in 46.37 seconds with zero warnings.
 In `104808`, new-compiler preparation completed at 127.89 seconds, followed by
@@ -44,6 +44,24 @@ unresolved address at instruction `+0x90`. The scalar fix does not yet establish
 resolution of the shared resource defect. Igor also reports choppy menu
 transitions. Title screenshots and average FPS do not clear that regression.
 Neither run reached verified forest gameplay. Raw evidence accompanies both runs.
+
+The latest `111514` run includes `93271326`, extending checked GPU scalar sources
+to their exact packet CPU-acquire cut. The combined release build passed in
+44.53 seconds with zero warnings. Warm preparation finished at 2.89 seconds,
+the first guest image appeared at 14.34 seconds and the title ran at about 44 FPS.
+The watchdog deliberately interrupted the game at 325 seconds after black loading
+output persisted. Required shader and driver preparation was still progressing
+in submission 27561 at draw command 55444. No executed native fault or SIGABRT
+was logged. This bounded absence does not prove reliable fault resolution, and
+no forest gameplay or correct FSR pixels were established.
+
+A diagnostic trigger after input captured eight menu frames without dropped
+records or missing GPU results. Their intervals were 38.93 to 60.88 ms, with
+32.17 to 43.65 ms replay envelopes. WSI acquire and present calls took only
+0.123 to 0.182 ms. Physical-observation-to-completion tails totalled about 3 ms
+per frame, including one 6.01 ms tail. Those tails explain only part of the menu
+slowdown. The capture is diagnostic, not a menu-specific execution policy.
+Raw trace, logs, screenshots and GDB stacks accompany this run.
 
 The earlier `033518` run includes PR 99's bounded filesystem path reads and
 `f84fea1`'s historical ownership fix, at runtime revision `e02d429`. The combined

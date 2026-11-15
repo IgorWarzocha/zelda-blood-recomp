@@ -1,0 +1,16 @@
+{"stage": "runner-started", "elapsed": 0}
+{"stage": "server-preparation-enabled", "elapsed": 0, "server": "server", "meaning": "CPU offload requested; artifacts and GPU pipelines not yet ready"}
+{"stage": "shader-preparation-started", "elapsed": 2.4850151480000022, "source": "game.err", "marker": "pipeline preparation PREPARING"}
+{"stage": "shader-preparation-complete", "elapsed": 2.8898675290001847, "source": "game.err", "marker": "pipeline preparation finished"}
+{"stage": "first-guest-present", "elapsed": 14.341493468999943, "source": "game.err", "marker": "first guest image successfully presented"}
+{"stage": "video-delivery-started", "elapsed": 19.57586847599987, "source": "game.err", "marker": "guest-delivered movie progress"}
+{"stage": "nonblank-video-source-delivered", "elapsed": 23.997579232000135, "source": "game.err", "marker": "video: nonblank picture delivered"}
+{"stage": "video-nonblank-observed", "elapsed": 24.402552644000025, "image": "window-24.png", "meaning": "pixel content only; scene correctness unverified"}
+{"stage": "menu-gameplay-input-started", "elapsed": 78.18644753999979, "meaning": "A input only; menu and gameplay not verified"}
+{"stage": "interactive-input-observed", "elapsed": 78.18644753999979, "meaning": "requested input only; guest receipt and scene unverified"}
+{"stage": "frame-causal-triggered", "elapsed": 79.30618203099993, "trigger": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261115T111514.225733Z-load/frame-causal-now"}
+{"stage": "unverified-loading-indicator", "elapsed": 84.07070452000016, "image": "window-84.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+{"stage": "automatic-input-complete", "elapsed": 85.02108629199984, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+{"stage": "unverified-interactive-transition", "elapsed": 94.07498974000009, "image": "window-94.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+{"stage": "unverified-required-shader-preparation", "elapsed": 138.14754116799986, "image": "window-138.png", "pipeline_ids": [], "artifact_jobs": {}, "remote_jobs": {}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+{"stage": "visual-failure", "elapsed": 324.3198019629999, "reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "image": "window-324.png", "blank_seconds": 240.24909744299976, "nonblank_source_observed": true, "delivered_movie_seconds": 42.25, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-324.png"}}

@@ -1,0 +1,20 @@
+shader / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T111514.225733Z-load
+Revision: 93271326fbdb8f40810d095fce09eeb22fdea14f
+Run: no usable image within 240s of black output after input; loading or rendering failure unresolved
+Stage: {"stage": "frame-causal-triggered", "elapsed": 79.30618203099993, "trigger": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261115T111514.225733Z-load/frame-causal-now"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 84.07070452000016, "image": "window-84.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 85.02108629199984, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 94.07498974000009, "image": "window-94.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 138.14754116799986, "image": "window-138.png", "pipeline_ids": [], "artifact_jobs": {}, "remote_jobs": {}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Stage: {"stage": "visual-failure", "elapsed": 324.3198019629999, "reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "image": "window-324.png", "blank_seconds": 240.24909744299976, "nonblank_source_observed": true, "delivered_movie_seconds": 42.25, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-324.png"}}
+VISUAL FAILURE: {"reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "elapsed": 324.3198019629999, "image": "window-324.png", "blank_seconds": 240.24909744299976, "nonblank_source_observed": true, "delivered_movie_seconds": 42.25, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-324.png"}}
+Latest capture: window-326.json, elapsed=326.2s
+No gameplay/visual acceptance inferred from counters or process exit.
+GPU samples=507 unavailable=0; sparse ALL_COMMANDS intervals, not total GPU busy time or isolated shader cost
+game.err:14593: kind=draw indexed=true indirect=None count=30 instances=1 pipeline_id=0x4b1b pipeline=0x7fe543f4dd70 area=1920x1080 n=5 mean_ms=2.4130 min_ms=1.7171 max_ms=3.5591 source=unknown fingerprint=unknown
+game.err:11014: kind=native-dispatch program=0x22 groups=[80, 180, 1] indirect=None n=2 mean_ms=2.0596 min_ms=2.0579 max_ms=2.0613 source=e0e1527db2049b3a8db7e44fb05191d905d168f8bc9e6fdbda1d82ab3230db61 fingerprint=50fa86348678c58d72d162ffc61d1364673bdb823a59a8d5f8136685a640a362
+game.err:14476: kind=native-dispatch program=0x17 groups=[120, 1, 1] indirect=None n=16 mean_ms=1.2696 min_ms=0.8352 max_ms=1.9713 source=5fa02f9745162910c5814f3b116552b0f881a40dc835f66db4859cee50eecf43 fingerprint=4ed58f5fb4b145d896be9b9b3881d1a41ebd770c4c035822bfaa831d7c366274
+game.err:14610: kind=native-dispatch program=0x46 groups=[85, 1, 1] indirect=None n=17 mean_ms=1.1365 min_ms=0.8391 max_ms=2.5247 source=2cb147e38dc90ca8dc7d61a9fff2b73cf294fcacc9b7b72e6991eca1bbe52884 fingerprint=d574c7d285c399939dd07d1e52b3f92d68e039771f27a869ef58d0425999f522
+game.err:430: nvn: original Ampere source compilation joined workers=12 sources=0 compute_artifacts=97 elapsed_ms=58
+game.err:479: nvn: pipeline preparation finished original_ampere=94 elapsed_ms=634; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T111514.225733Z-load (report is selective, not a complete diagnosis)

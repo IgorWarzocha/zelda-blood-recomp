@@ -1,0 +1,15 @@
+audio / exit: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T111514.225733Z-load
+Revision: 93271326fbdb8f40810d095fce09eeb22fdea14f
+Run: no usable image within 240s of black output after input; loading or rendering failure unresolved
+Stage: {"stage": "frame-causal-triggered", "elapsed": 79.30618203099993, "trigger": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261115T111514.225733Z-load/frame-causal-now"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 84.07070452000016, "image": "window-84.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 85.02108629199984, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 94.07498974000009, "image": "window-94.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 138.14754116799986, "image": "window-138.png", "pipeline_ids": [], "artifact_jobs": {}, "remote_jobs": {}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Stage: {"stage": "visual-failure", "elapsed": 324.3198019629999, "reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "image": "window-324.png", "blank_seconds": 240.24909744299976, "nonblank_source_observed": true, "delivered_movie_seconds": 42.25, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-324.png"}}
+VISUAL FAILURE: {"reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "elapsed": 324.3198019629999, "image": "window-324.png", "blank_seconds": 240.24909744299976, "nonblank_source_observed": true, "delivered_movie_seconds": 42.25, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-324.png"}}
+Latest capture: window-326.json, elapsed=326.2s
+No gameplay/visual acceptance inferred from counters or process exit.
+game.err:24448: audio: output interval=5.006s produced_hz=47844 requested_hz=47863 delivered_hz=47863 queued=1392 callback_gap_max_ms=24.53 underruns=0 missing=0 prefill_silence=0 skipped=0 rejected=0 nonzero=0 peak=0.000 overunity_samples=0 nonfinite_samples=0
+game.err:14299: codec.av1 delivered=2048 decoded=2050 ready=2 queued_packets=4 consumer_wait_us=19538 decode_surface_us=1637683 max_decode_surface_us=30708 surface=completed-NV12
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T111514.225733Z-load (report is selective, not a complete diagnosis)

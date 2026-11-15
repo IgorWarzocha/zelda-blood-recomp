@@ -1,0 +1,23 @@
+vulkan / checkpoint: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T111514.225733Z-load
+Revision: 93271326fbdb8f40810d095fce09eeb22fdea14f
+Stage: {"stage": "frame-causal-triggered", "elapsed": 79.30618203099993, "trigger": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261115T111514.225733Z-load/frame-causal-now"}
+Stage: {"stage": "unverified-loading-indicator", "elapsed": 84.07070452000016, "image": "window-84.png", "transition_budget_seconds": 240.0, "meaning": "visible loading indicator; scene and gameplay unverified"}
+Stage: {"stage": "automatic-input-complete", "elapsed": 85.02108629199984, "presses": 6, "meaning": "input released; scene awaits inspection, not verified gameplay"}
+Stage: {"stage": "unverified-interactive-transition", "elapsed": 94.07498974000009, "image": "window-94.png", "blank_budget_seconds": 240.0, "meaning": "black output after input; loading and gameplay unverified"}
+Stage: {"stage": "unverified-required-shader-preparation", "elapsed": 138.14754116799986, "image": "window-138.png", "pipeline_ids": [], "artifact_jobs": {}, "remote_jobs": {}, "compile_budget_seconds": 180.0, "transition_budget_seconds": 240.0, "meaning": "required shader or driver compilation; rendering and gameplay unverified"}
+Stage: {"stage": "visual-failure", "elapsed": 324.3198019629999, "reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "image": "window-324.png", "blank_seconds": 240.24909744299976, "nonblank_source_observed": true, "delivered_movie_seconds": 42.25, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-324.png"}}
+VISUAL FAILURE: {"reason": "no usable image within 240s of black output after input; loading or rendering failure unresolved", "elapsed": 324.3198019629999, "image": "window-324.png", "blank_seconds": 240.24909744299976, "nonblank_source_observed": true, "delivered_movie_seconds": 42.25, "statistics": {"classification": "black", "black_fraction": 1.0, "white_fraction": 0.0, "maximum_rgb": 0, "pixels": 1016390, "loading_indicator": false, "image": "window-324.png"}}
+Latest capture: window-324.json, elapsed=324.3s
+No gameplay/visual acceptance inferred from counters or process exit.
+Sampled RSS peak=20.04GiB; latest process={'VmRSS': '16776376 kB', 'VmHWM': '21163612 kB', 'VmSwap': '0 kB', 'Threads': '110'}
+DRM 0000:2d:00.0:	101: resident VRAM=12 KiB; GTT=2 MiB (allocation, not utilisation)
+DRM 0000:2d:00.0:	100: resident VRAM=10641676 KiB; GTT=260272 KiB (allocation, not utilisation)
+Image for inspection: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T111514.225733Z-load/window-324.png
+game.err:27: vk: KHR device fault monitoring enabled masked_reports=true device_lost_on_masked=false; watchdog coverage additionally requires native reset observation
+game.err:23701: vk.pipeline_cache artifact_retired jobs=512 seeded_bytes=0 saved_bytes=Some(48424) rss_before=Some(13884567552) rss_after=Some(13884567552); driver cache destroyed, executable lifetime independent
+game.err:23858: vk buffer pool: requests=200704 reused=195902 misses=4802 idle_bytes=521683712 idle_buffers=1425 budget_bytes=536870912
+game.err:24442: vk.native_compile returned id=695 kind=graphics pipelines=1 thread=nvn-replay elapsed_ms=0 success=Some(false); native object creation only, not execution or presentation
+game.err:24445: hud.live: unix_ms=1794741636006 Guest presents: Stalled, age 184.0s | Movie delivery: Stalled, PTS age 237.5s
+game.err:24446: hud.live: unix_ms=1794741637016 Guest presents: Stalled, age 185.1s | Movie delivery: Stalled, PTS age 238.5s
+game.err:24447: hud.live: unix_ms=1794741638024 Guest presents: Stalled, age 186.1s | Movie delivery: Stalled, PTS age 239.5s
+Full evidence: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T111514.225733Z-load (report is selective, not a complete diagnosis)
