@@ -1,6 +1,6 @@
 # Runtime evidence
 
-Updated 2026-11-14 UTC. This is a curated public handoff for implementation
+Updated 2026-11-15 UTC. This is a curated public handoff for implementation
 agents, not a raw log archive. Times below are seconds since each run started.
 The full captures remain private under `build/diagnostics/<run-id>`.
 
@@ -42,8 +42,21 @@ copy-supplied body inputs and duplicate COW faults. Native scalar/vector bit
 transfers are also implemented. The combined local release build passed in
 40.43 seconds, followed by a full 551-source native/baseline rebuild retaining
 the complete previous native inventory. The formerly rejected hot bitstream
-entry and its two neighbouring entries are now in the native library. Real-game
-validation of this batch remains pending; builds do not establish FPS.
+entry and its two neighbouring entries are now in the native library. The
+subsequent `001039` run rendered the title correctly at about 44 FPS, then
+stopped at the same missing scene-to-canvas consumer before gameplay.
+
+Across the saved first-minute intro windows, source uploads fell from
+6,553,778,838 bytes in 81,591 uploads to 146,698,720 bytes in 495 uploads.
+Readback bytes were essentially unchanged. Eight-frame preparation time fell
+from 31.5 to 20.3 ms, but overall frame intervals remained broadly similar.
+These observations establish less repeated work, not a controlled FPS gain.
+
+GitHub PRs 93 and 94 now add earlier scheduling attention for committed event
+releases, prompt bodyless completion, interval-based page planning and retained
+read-only operand admission. The combined release build passed in 40.04 seconds.
+This newer batch has not had a real-game run. Its compiler identity is
+`e4b206bb83185576ec576bb7c4c8a4adb32b159ab538d19ba2fc8c7c672e99c1`.
 
 The desktop has a Ryzen 7 5800X3D with 16 logical CPUs and about 32 GiB RAM.
 Runs use an aggregate allowance of 12 logical CPU equivalents, not a single-core
