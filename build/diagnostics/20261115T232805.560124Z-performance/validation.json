@@ -1,0 +1,31 @@
+{
+  "scene_validation": {
+    "window-50.png": "Options visible, 15.0 guest FPS, CPU 9.8%, replay 42.5 ms",
+    "window-58.png": "Options visible, 14.1 guest FPS, CPU 10.3%, replay 38.7 ms",
+    "window-68.png": "Returned to title, 66.0 guest FPS",
+    "settings": "Route uses Down/Up cursor movement and B; no Left/Right or settings confirmation"
+  },
+  "capture": {
+    "host_exit": 0,
+    "guest_intervals": 3059,
+    "dropped_records": 0,
+    "missing_gpu_results": 0,
+    "performance_acceptance": false,
+    "reason": "CPU sampling and causal instrumentation active"
+  },
+  "normal_opening_comparison": {
+    "before": "20261115T230056.840054Z-performance",
+    "after": "20261115T232110.986260Z-performance",
+    "change": "c651f79d: source analysis after actual recorded program bind instead of every constructor",
+    "measurement": "Mean logged rolling movie-delivery FPS, relative to first delivery; not cumulative frame-counter FPS",
+    "first_5_seconds": {"before": 39.5, "after": 47.7},
+    "seconds_5_to_10": {"before": 47.4, "after": 61.1},
+    "limits": "Single normal comparison; content progresses at different speeds. Early ramp remains. No Options improvement claimed."
+  },
+  "prior_capture_limits": {
+    "20261115T230056.840054Z-performance": "Forest loading stalled; parent terminated host. No forest acceptance. GDB attach failed authentication.",
+    "20261115T230943.193487Z-performance": "Opening CPU capture valid. Outer report generator was terminated after game exit and completed profiler exports because interval analysis was excessively slow. Fixed by 43f1c837; offline analysis passed. No Options navigation verified.",
+    "20261115T232443.436804Z-performance": "Only title selection moved to Options; Options was not entered before the deadline. Not Options performance evidence."
+  },
+  "publication": "Original log gzip members are complete. Raw perf stack bytes, full causal traces, game inputs and binaries remain private."
+}

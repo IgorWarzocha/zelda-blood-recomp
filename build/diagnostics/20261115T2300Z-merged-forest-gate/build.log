@@ -1,0 +1,13 @@
+   Compiling memory v0.0.0 (/home/igorw/Documents/zelda-rust/memory)
+   Compiling ampere-spirv v0.0.0 (/home/igorw/Documents/zelda-rust/ampere-spirv)
+   Compiling platform v0.0.0 (/home/igorw/Documents/zelda-rust/platform)
+   Compiling audio v0.0.0 (/home/igorw/Documents/zelda-rust/audio)
+   Compiling input v0.0.0 (/home/igorw/Documents/zelda-rust/input)
+   Compiling vk v0.0.0 (/home/igorw/Documents/zelda-rust/vk)
+   Compiling kernel v0.0.0 (/home/igorw/Documents/zelda-rust/kernel)
+   Compiling shader v0.0.0 (/home/igorw/Documents/zelda-rust/shader)
+   Compiling player v0.0.0 (/home/igorw/Documents/zelda-rust/player)
+   Compiling ipc v0.0.0 (/home/igorw/Documents/zelda-rust/ipc)
+   Compiling nvn v0.0.0 (/home/igorw/Documents/zelda-rust/nvn)
+   Compiling host v0.0.0 (/home/igorw/Documents/zelda-rust/host)
+    Finished `release` profile [optimized + debuginfo] target(s) in 52.98s

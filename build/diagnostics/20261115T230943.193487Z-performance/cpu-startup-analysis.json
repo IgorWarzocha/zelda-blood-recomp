@@ -1,0 +1,737 @@
+{
+  "run": "build/diagnostics/20261115T230943.193487Z-performance",
+  "revision": "23b41016d3f37d39c2cff6132d31e1c5f81f7698",
+  "executable": {
+    "path": "/home/igorw/Documents/zelda-rust/target/release/host",
+    "sha256": "2cce047179e0b4de318314e8242416a448d043a07892cafe9ea1e978c8ce6940",
+    "expected_compiler_id": "2c9a9562e2e8f5ec505cbf5e321ae1881130e0e99a86d73dd405487d246b274c",
+    "compiler_id_verified": true
+  },
+  "native_code": {
+    "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+    "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+  },
+  "sampling": {
+    "count": 37216,
+    "first_seconds": 46131.429978438,
+    "last_seconds": 46209.91931443,
+    "first_present_seconds": 46146.746527884,
+    "lost_reported": false,
+    "export_stderr": "",
+    "empty_unwound_samples": 25134,
+    "warning": "Leaf IPs authoritative; most host stacks failed DWARF unwind, no inferred call chains."
+  },
+  "windows": [
+    {
+      "seconds_from_first_present": [
+        -16,
+        0
+      ],
+      "samples": 7052,
+      "comm": {
+        "window": 32,
+        "host": 3347,
+        "vk-stream-8": 2,
+        "host-presentati": 8,
+        "host:disk$0": 2,
+        "vk-stream-7": 2,
+        "vk-stream-6": 2,
+        "host:disk$3": 2,
+        "vk-stream-4": 6,
+        "vk-stream-11": 3,
+        "host:disk$2": 1,
+        "vk-stream-3": 2,
+        "vk-stream-10": 3,
+        "vk-stream-5": 1,
+        "vk-stream-1": 2,
+        "vk-stream-9": 1,
+        "vk-stream-0": 2,
+        "vk-stream-2": 1,
+        "guest-90": 4,
+        "guest-94": 13,
+        "guest-86": 72,
+        "guest-85": 47,
+        "guest-87": 238,
+        "guest-92": 639,
+        "guest-91": 426,
+        "guest-84": 18,
+        "source-analysis": 1902,
+        "nvn-replay": 2,
+        "guest-100": 35,
+        "guest-119": 10,
+        "guest-99": 6,
+        "guest-97": 9,
+        "guest-95": 11,
+        "guest-102": 27,
+        "guest-98": 9,
+        "guest-96": 10,
+        "guest-105": 4,
+        "guest-124": 6,
+        "guest-117": 1,
+        "guest-101": 141,
+        "audren": 1,
+        "SDLAudioP23": 2
+      },
+      "top_leaf": [
+        [
+          "__vdso_clock_gettime ([vdso])",
+          809
+        ],
+        [
+          "ampere_spirv::sha256::compress (/home/igorw/Documents/zelda-rust/target/release/host)",
+          628
+        ],
+        [
+          "ampere_spirv::analysis::indexed::scalars::reached::rebindings (/home/igorw/Documents/zelda-rust/target/release/host)",
+          489
+        ],
+        [
+          "[unknown] (/usr/lib/libc.so.6)",
+          423
+        ],
+        [
+          "<ampere_spirv::analysis::indexed::banks::Bank<ampere_spirv::analysis::indexed::facts::Origins>>::merge::<ampere_spirv::analysis::indexed::flow::values::merge<16, 16>::{closure#0}> (/home/igorw/Documents/zelda-rust/target/release/host)",
+          218
+        ],
+        [
+          "ampere_spirv::analysis::indexed::flow::values::rebound (/home/igorw/Documents/zelda-rust/target/release/host)",
+          201
+        ],
+        [
+          "cg_core_70000f0370 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)",
+          199
+        ],
+        [
+          "ampere_spirv::analysis::indexed::scalars::ranges::merge_value (/home/igorw/Documents/zelda-rust/target/release/host)",
+          181
+        ],
+        [
+          "<ampere_spirv::analysis::indexed::banks::Bank<ampere_spirv::analysis::indexed::congruences::Indices>>::merge::<<ampere_spirv::analysis::indexed::flow::State>::merge::{closure#0}> (/home/igorw/Documents/zelda-rust/target/release/host)",
+          149
+        ],
+        [
+          "<ampere_spirv::interface::offset::storage::Storage as core::cmp::PartialEq>::eq (/home/igorw/Documents/zelda-rust/target/release/host)",
+          126
+        ],
+        [
+          "rt_dispatch (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)",
+          116
+        ],
+        [
+          "<ampere_spirv::analysis::indexed::banks::Bank<core::option::Option<ampere_spirv::interface::offset::ScalarExpr>>>::update::<<ampere_spirv::analysis::indexed::scalars::State>::enter_block::{closure#0}> (/home/igorw/Documents/zelda-rust/target/release/host)",
+          114
+        ],
+        [
+          "__tls_get_addr (/usr/lib/ld-linux-x86-64.so.2)",
+          111
+        ],
+        [
+          "<alloc::sync::Arc<[core::option::Option<ampere_spirv::interface::offset::ScalarExpr>; 16]>>::clone_from_ref_in (/home/igorw/Documents/zelda-rust/target/release/host)",
+          109
+        ],
+        [
+          "cg_stop_check (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)",
+          103
+        ]
+      ]
+    },
+    {
+      "seconds_from_first_present": [
+        0,
+        10
+      ],
+      "samples": 8114,
+      "comm": {
+        "guest-84": 26,
+        "guest-105": 6,
+        "guest-101": 59,
+        "guest-85": 45,
+        "guest-137": 1,
+        "guest-124": 29,
+        "guest-141": 161,
+        "guest-86": 280,
+        "guest-149": 41,
+        "guest-89": 157,
+        "host": 252,
+        "guest-142": 145,
+        "guest-102": 16,
+        "nvn-replay": 384,
+        "guest-143": 150,
+        "guest-147": 43,
+        "guest-150": 27,
+        "guest-146": 55,
+        "guest-145": 101,
+        "guest-151": 29,
+        "guest-95": 2,
+        "guest-94": 16,
+        "guest-144": 111,
+        "nvn-completion": 52,
+        "guest-103": 16,
+        "guest-128": 16,
+        "window": 27,
+        "host-presentati": 22,
+        "audren": 49,
+        "frame-trace": 10,
+        "source-analysis": 3786,
+        "guest-82": 86,
+        "guest-148": 42,
+        "guest-99": 6,
+        "guest-98": 7,
+        "guest-97": 9,
+        "guest-87": 198,
+        "guest-108": 22,
+        "guest-92": 456,
+        "guest-132": 1,
+        "guest-114": 1,
+        "guest-160": 3,
+        "SDLAudioP23": 2,
+        "guest-109": 13,
+        "guest-90": 183,
+        "guest-106": 12,
+        "guest-110": 12,
+        "guest-91": 161,
+        "guest-111": 17,
+        "guest-107": 8,
+        "guest-96": 13,
+        "guest-135": 2,
+        "guest-167": 8,
+        "guest-122": 101,
+        "guest-165": 1,
+        "guest-138": 2,
+        "guest-164": 242,
+        "guest-123": 1,
+        "guest-130": 1,
+        "guest-171": 5,
+        "guest-88": 151,
+        "guest-169": 2,
+        "guest-172": 2,
+        "guest-125": 2,
+        "guest-126": 7,
+        "guest-174": 24,
+        "guest-93": 170,
+        "guest-175": 3,
+        "guest-170": 2,
+        "wl_cursor_surfa": 4,
+        "guest-page-visi": 1,
+        "motion": 2,
+        "guest-173": 1,
+        "guest-115": 1,
+        "av1-decode": 1,
+        "guest-121": 2,
+        "guest-136": 1,
+        "vi-clock": 1,
+        "guest-117": 1,
+        "guest-104": 1,
+        "guest-153": 1,
+        "guest-166": 1,
+        "guest-155": 1,
+        "guest-158": 1,
+        "guest-139": 2
+      },
+      "top_leaf": [
+        [
+          "[unknown] (/usr/lib/libc.so.6)",
+          894
+        ],
+        [
+          "__vdso_clock_gettime ([vdso])",
+          766
+        ],
+        [
+          "ampere_spirv::analysis::indexed::scalars::reached::rebindings (/home/igorw/Documents/zelda-rust/target/release/host)",
+          390
+        ],
+        [
+          "<ampere_spirv::analysis::indexed::banks::Bank<ampere_spirv::analysis::indexed::congruences::Indices>>::merge::<<ampere_spirv::analysis::indexed::flow::State>::merge::{closure#0}> (/home/igorw/Documents/zelda-rust/target/release/host)",
+          291
+        ],
+        [
+          "cg_core_70000f0370 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)",
+          280
+        ],
+        [
+          "<ampere_spirv::analysis::indexed::banks::Bank<ampere_spirv::analysis::indexed::facts::Origins>>::merge::<ampere_spirv::analysis::indexed::flow::values::merge<16, 16>::{closure#0}> (/home/igorw/Documents/zelda-rust/target/release/host)",
+          247
+        ],
+        [
+          "<alloc::sync::Arc<[core::option::Option<ampere_spirv::interface::offset::ScalarExpr>; 16]>>::clone_from_ref_in (/home/igorw/Documents/zelda-rust/target/release/host)",
+          225
+        ],
+        [
+          "<ampere_spirv::analysis::indexed::banks::Bank<core::option::Option<ampere_spirv::interface::offset::ScalarExpr>>>::update::<<ampere_spirv::analysis::indexed::scalars::State>::enter_block::{closure#0}> (/home/igorw/Documents/zelda-rust/target/release/host)",
+          220
+        ],
+        [
+          "ampere_spirv::analysis::indexed::scalars::ranges::merge_value (/home/igorw/Documents/zelda-rust/target/release/host)",
+          200
+        ],
+        [
+          "__tls_get_addr (/usr/lib/ld-linux-x86-64.so.2)",
+          161
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended (/home/igorw/Documents/zelda-rust/target/release/host)",
+          158
+        ],
+        [
+          "<ampere_spirv::analysis::indexed::scalars::State>::current_values (/home/igorw/Documents/zelda-rust/target/release/host)",
+          117
+        ],
+        [
+          "cg_stop_check (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)",
+          115
+        ],
+        [
+          "cg_overridden (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)",
+          108
+        ],
+        [
+          "syscall (/usr/lib/libc.so.6)",
+          108
+        ]
+      ]
+    },
+    {
+      "seconds_from_first_present": [
+        10,
+        20
+      ],
+      "samples": 8107,
+      "comm": {
+        "nvn-replay": 636,
+        "guest-86": 309,
+        "guest-164": 643,
+        "guest-84": 17,
+        "source-analysis": 3744,
+        "guest-90": 14,
+        "guest-89": 21,
+        "guest-88": 12,
+        "guest-126": 15,
+        "guest-82": 197,
+        "guest-87": 264,
+        "guest-85": 33,
+        "guest-145": 155,
+        "host": 309,
+        "guest-144": 138,
+        "guest-142": 177,
+        "guest-141": 209,
+        "wl_cursor_surfa": 2,
+        "audren": 63,
+        "guest-143": 153,
+        "guest-149": 23,
+        "guest-124": 63,
+        "nvn-completion": 72,
+        "guest-92": 190,
+        "guest-93": 117,
+        "window": 35,
+        "host-presentati": 33,
+        "guest-146": 42,
+        "guest-175": 6,
+        "guest-170": 10,
+        "guest-148": 25,
+        "guest-138": 6,
+        "guest-147": 28,
+        "guest-103": 15,
+        "av1-decode": 4,
+        "guest-160": 3,
+        "guest-162": 1,
+        "guest-91": 133,
+        "guest-171": 19,
+        "guest-174": 30,
+        "guest-105": 12,
+        "guest-128": 23,
+        "guest-135": 3,
+        "guest-150": 27,
+        "guest-151": 26,
+        "guest-133": 2,
+        "guest-114": 1,
+        "frame-trace": 26,
+        "guest-page-disp": 1,
+        "guest-102": 1,
+        "guest-139": 2,
+        "guest-159": 1,
+        "guest-173": 5,
+        "guest-166": 5,
+        "motion": 1,
+        "guest-136": 1,
+        "guest-117": 1,
+        "guest-169": 1,
+        "guest-172": 1,
+        "SDLAudioP23": 1
+      },
+      "top_leaf": [
+        [
+          "[unknown] (/usr/lib/libc.so.6)",
+          1024
+        ],
+        [
+          "__vdso_clock_gettime ([vdso])",
+          488
+        ],
+        [
+          "ampere_spirv::analysis::indexed::scalars::reached::rebindings (/home/igorw/Documents/zelda-rust/target/release/host)",
+          412
+        ],
+        [
+          "<ampere_spirv::analysis::indexed::banks::Bank<ampere_spirv::analysis::indexed::congruences::Indices>>::merge::<<ampere_spirv::analysis::indexed::flow::State>::merge::{closure#0}> (/home/igorw/Documents/zelda-rust/target/release/host)",
+          295
+        ],
+        [
+          "<ampere_spirv::analysis::indexed::banks::Bank<ampere_spirv::analysis::indexed::facts::Origins>>::merge::<ampere_spirv::analysis::indexed::flow::values::merge<16, 16>::{closure#0}> (/home/igorw/Documents/zelda-rust/target/release/host)",
+          243
+        ],
+        [
+          "ampere_spirv::analysis::indexed::scalars::ranges::merge_value (/home/igorw/Documents/zelda-rust/target/release/host)",
+          205
+        ],
+        [
+          "<ampere_spirv::analysis::indexed::banks::Bank<core::option::Option<ampere_spirv::interface::offset::ScalarExpr>>>::update::<<ampere_spirv::analysis::indexed::scalars::State>::enter_block::{closure#0}> (/home/igorw/Documents/zelda-rust/target/release/host)",
+          201
+        ],
+        [
+          "<alloc::sync::Arc<[core::option::Option<ampere_spirv::interface::offset::ScalarExpr>; 16]>>::clone_from_ref_in (/home/igorw/Documents/zelda-rust/target/release/host)",
+          189
+        ],
+        [
+          "syscall (/usr/lib/libc.so.6)",
+          174
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended (/home/igorw/Documents/zelda-rust/target/release/host)",
+          173
+        ],
+        [
+          "cg_core_70000f0370 (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)",
+          172
+        ],
+        [
+          "__tls_get_addr (/usr/lib/ld-linux-x86-64.so.2)",
+          117
+        ],
+        [
+          "<ampere_spirv::analysis::indexed::scalars::State>::current_values (/home/igorw/Documents/zelda-rust/target/release/host)",
+          112
+        ],
+        [
+          "core::ptr::drop_glue::<ampere_spirv::analysis::indexed::banks::Bank<core::option::Option<ampere_spirv::interface::offset::ScalarExpr>>> (/home/igorw/Documents/zelda-rust/target/release/host)",
+          106
+        ],
+        [
+          "malloc (/usr/lib/libc.so.6)",
+          85
+        ]
+      ]
+    },
+    {
+      "seconds_from_first_present": [
+        20,
+        40
+      ],
+      "samples": 6484,
+      "comm": {
+        "guest-149": 75,
+        "nvn-replay": 1842,
+        "guest-141": 486,
+        "host": 672,
+        "guest-143": 424,
+        "guest-82": 450,
+        "guest-145": 323,
+        "guest-144": 404,
+        "guest-150": 57,
+        "guest-138": 9,
+        "guest-142": 406,
+        "guest-124": 106,
+        "audren": 129,
+        "guest-146": 92,
+        "guest-148": 74,
+        "guest-174": 79,
+        "guest-147": 75,
+        "guest-166": 2,
+        "guest-171": 45,
+        "window": 56,
+        "nvn-completion": 166,
+        "guest-135": 7,
+        "guest-164": 6,
+        "guest-126": 28,
+        "guest-128": 46,
+        "guest-103": 43,
+        "guest-151": 58,
+        "frame-trace": 41,
+        "guest-172": 36,
+        "guest-173": 28,
+        "guest-84": 10,
+        "guest-93": 2,
+        "guest-160": 20,
+        "wl_cursor_surfa": 3,
+        "guest-175": 17,
+        "host-presentati": 41,
+        "guest-139": 6,
+        "guest-88": 2,
+        "guest-170": 25,
+        "guest-86": 3,
+        "guest-105": 19,
+        "av1-decode": 12,
+        "guest-136": 2,
+        "guest-112": 4,
+        "guest-116": 1,
+        "guest-117": 1,
+        "guest-91": 1,
+        "guest-130": 1,
+        "motion": 3,
+        "guest-101": 1,
+        "guest-85": 11,
+        "SDLAudioP23": 10,
+        "guest-114": 1,
+        "guest-120": 1,
+        "guest-115": 1,
+        "guest-140": 1,
+        "guest-page-disp": 4,
+        "guest-99": 2,
+        "vi-clock": 1,
+        "guest-125": 1,
+        "guest-155": 1,
+        "guest-168": 1,
+        "guest-129": 1,
+        "guest-96": 2,
+        "guest-161": 1,
+        "guest-165": 1,
+        "guest-158": 1,
+        "guest-113": 1,
+        "guest-109": 1,
+        "guest-133": 2
+      },
+      "top_leaf": [
+        [
+          "[unknown] (/usr/lib/libc.so.6)",
+          699
+        ],
+        [
+          "__vdso_clock_gettime ([vdso])",
+          357
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended (/home/igorw/Documents/zelda-rust/target/release/host)",
+          324
+        ],
+        [
+          "syscall (/usr/lib/libc.so.6)",
+          250
+        ],
+        [
+          "<nvn::native::replay::Executor>::immutable_source_chunks (/home/igorw/Documents/zelda-rust/target/release/host)",
+          183
+        ],
+        [
+          "fesetenv (/usr/lib/libm.so.6)",
+          160
+        ],
+        [
+          "<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write (/home/igorw/Documents/zelda-rust/target/release/host)",
+          147
+        ],
+        [
+          "<kernel::thread::ThreadSet>::index_of (/home/igorw/Documents/zelda-rust/target/release/host)",
+          94
+        ],
+        [
+          "[unknown] (/usr/lib/libvulkan_radeon.so)",
+          90
+        ],
+        [
+          "malloc (/usr/lib/libc.so.6)",
+          75
+        ],
+        [
+          "__getpid (/usr/lib/libc.so.6)",
+          72
+        ],
+        [
+          "fegetenv (/usr/lib/libm.so.6)",
+          69
+        ],
+        [
+          "<nvn::native::virtual_pool::Pools>::find (/home/igorw/Documents/zelda-rust/target/release/host)",
+          62
+        ],
+        [
+          "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&kernel::object_id::EventId> (/home/igorw/Documents/zelda-rust/target/release/host)",
+          57
+        ],
+        [
+          "cg_overridden (/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so)",
+          55
+        ]
+      ]
+    },
+    {
+      "seconds_from_first_present": [
+        40,
+        60
+      ],
+      "samples": 6680,
+      "comm": {
+        "guest-141": 476,
+        "guest-84": 9,
+        "nvn-replay": 1992,
+        "guest-144": 386,
+        "guest-82": 407,
+        "guest-145": 358,
+        "guest-147": 75,
+        "guest-142": 431,
+        "host": 698,
+        "guest-170": 26,
+        "audren": 146,
+        "guest-173": 23,
+        "guest-143": 426,
+        "nvn-completion": 157,
+        "guest-150": 59,
+        "guest-103": 48,
+        "guest-146": 83,
+        "guest-149": 82,
+        "guest-124": 105,
+        "guest-174": 85,
+        "host-presentati": 55,
+        "frame-trace": 55,
+        "guest-171": 41,
+        "guest-148": 103,
+        "guest-151": 57,
+        "window": 54,
+        "guest-133": 7,
+        "guest-128": 37,
+        "av1-decode": 12,
+        "guest-175": 22,
+        "guest-126": 27,
+        "motion": 3,
+        "guest-85": 12,
+        "guest-157": 1,
+        "guest-page-disp": 7,
+        "guest-105": 32,
+        "guest-172": 24,
+        "guest-160": 9,
+        "guest-135": 5,
+        "guest-138": 3,
+        "guest-166": 3,
+        "guest-164": 2,
+        "guest-156": 1,
+        "guest-155": 1,
+        "guest-139": 7,
+        "guest-115": 2,
+        "guest-125": 2,
+        "guest-page-visi": 2,
+        "guest-98": 1,
+        "SDLAudioP23": 5,
+        "guest-137": 1,
+        "guest-112": 1,
+        "guest-90": 1,
+        "guest-154": 1,
+        "guest-161": 2,
+        "guest-107": 1,
+        "guest-168": 1,
+        "guest-120": 1,
+        "guest-117": 1,
+        "guest-96": 1,
+        "guest-116": 1,
+        "guest-121": 1,
+        "vi-clock": 1,
+        "wl_cursor_surfa": 1,
+        "guest-94": 1
+      },
+      "top_leaf": [
+        [
+          "[unknown] (/usr/lib/libc.so.6)",
+          657
+        ],
+        [
+          "__vdso_clock_gettime ([vdso])",
+          361
+        ],
+        [
+          "<std::sys::sync::mutex::futex::Mutex>::lock_contended (/home/igorw/Documents/zelda-rust/target/release/host)",
+          343
+        ],
+        [
+          "syscall (/usr/lib/libc.so.6)",
+          249
+        ],
+        [
+          "<nvn::native::replay::Executor>::immutable_source_chunks (/home/igorw/Documents/zelda-rust/target/release/host)",
+          167
+        ],
+        [
+          "fesetenv (/usr/lib/libm.so.6)",
+          162
+        ],
+        [
+          "<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write (/home/igorw/Documents/zelda-rust/target/release/host)",
+          120
+        ],
+        [
+          "[unknown] (/usr/lib/libvulkan_radeon.so)",
+          94
+        ],
+        [
+          "<nvn::native::virtual_pool::Pools>::find (/home/igorw/Documents/zelda-rust/target/release/host)",
+          76
+        ],
+        [
+          "<kernel::thread::ThreadSet>::index_of (/home/igorw/Documents/zelda-rust/target/release/host)",
+          75
+        ],
+        [
+          "__getpid (/usr/lib/libc.so.6)",
+          72
+        ],
+        [
+          "process_vm_readv (/usr/lib/libc.so.6)",
+          71
+        ],
+        [
+          "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&kernel::object_id::EventId> (/home/igorw/Documents/zelda-rust/target/release/host)",
+          65
+        ],
+        [
+          "fegetenv (/usr/lib/libm.so.6)",
+          65
+        ],
+        [
+          "malloc (/usr/lib/libc.so.6)",
+          63
+        ]
+      ]
+    }
+  ],
+  "guest_vs_host_work": {
+    "guest": "nvnProgramSetShaders constructs actual program and stores immutable source. Program/header validation remains mandatory.",
+    "host_speculation": "Only queue_analysis call at Runtime::set_program eagerly computes full Ampere CFG analysis for constructors, independently of actual bind/draw. Worker name source-analysis.",
+    "final_progress": {
+      "submitted": 5560,
+      "completed": 4394,
+      "superseded": 1166,
+      "retired_unused_receipts": 4212,
+      "observed": 12,
+      "shared_analysis": 12,
+      "requests": 32
+    },
+    "measurement_boundary": "requests counts new typed live products, not unique source uses; retired unused receipts is observation metadata expiry, not proof every analysis was never later consumed."
+  },
+  "video": {
+    "first_recorded_decode_submit_seconds": 46151.804602693,
+    "first_delivered_seconds": 46151.825686379,
+    "after_first_present_seconds": 5.079158495,
+    "open": "No decoder OPEN timestamp captured; do not infer that decode pipeline pre-existed first display."
+  },
+  "scene": {
+    "window32": "opening movie",
+    "window44": "title Continue/New Game/Options menu",
+    "window60": "same title menu",
+    "menu_navigation": "not proven by these stationary screenshots"
+  },
+  "candidate": {
+    "files": [
+      "nvn/src/native/program_load.rs",
+      "nvn/src/native/record.rs"
+    ],
+    "mechanism": "Move queue_analysis after successful actual BindProgram record, before submit and outside command owner. Preserve guest constructors and ordinary demand analysis; eliminate eager full-catalogue fanout rather than cap workers.",
+    "acceptance": "pending scoped check and parent real-game validation"
+  }
+}

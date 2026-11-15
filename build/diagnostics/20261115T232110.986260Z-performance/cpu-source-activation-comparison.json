@@ -1,0 +1,1372 @@
+{
+  "comparison": [
+    {
+      "run": "20261115T230056.840054Z-performance",
+      "revision": "3b56c9ae5a3de96adf7ebed71a7418efc810fbc9",
+      "executable": {
+        "path": "/home/igorw/Documents/zelda-rust/target/release/host",
+        "sha256": "2cce047179e0b4de318314e8242416a448d043a07892cafe9ea1e978c8ce6940",
+        "expected_compiler_id": "2c9a9562e2e8f5ec505cbf5e321ae1881130e0e99a86d73dd405487d246b274c",
+        "compiler_id_verified": true
+      },
+      "native_code": {
+        "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+        "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+      },
+      "seconds": 600,
+      "cpu_profile": false,
+      "last_source_analysis_progress": {
+        "submitted": 7835,
+        "completed": 6645,
+        "queued": 0,
+        "input_bytes": 0,
+        "active": 0,
+        "ready_receipts": 74,
+        "coalesced": 7689,
+        "superseded": 1190,
+        "retired_unused_receipts": 6356,
+        "pressure": 0,
+        "expired": 0,
+        "failures": 0,
+        "requests": 256,
+        "observed": 138,
+        "shared_analysis": 98,
+        "evicted_before_use": 40,
+        "pending_requests": 0,
+        "enqueue_skipped": 168,
+        "workers": 12
+      },
+      "live_request_observations": [
+        {
+          "sequence": 2495,
+          "observed_us": 9763474,
+          "queued_us": 9744115,
+          "started_us": 9744124,
+          "worker_ready_us": 9744872,
+          "shared_analysis": true,
+          "worker_execution_us": 748,
+          "ready_before_observation_us": 18602
+        },
+        {
+          "sequence": 2496,
+          "observed_us": 9763978,
+          "queued_us": 9744117,
+          "started_us": 9744122,
+          "worker_ready_us": 9744846,
+          "shared_analysis": true,
+          "worker_execution_us": 724,
+          "ready_before_observation_us": 19132
+        },
+        {
+          "sequence": 2709,
+          "observed_us": 13145172,
+          "queued_us": 13128805,
+          "started_us": 13128814,
+          "worker_ready_us": 13129724,
+          "shared_analysis": true,
+          "worker_execution_us": 910,
+          "ready_before_observation_us": 15448
+        },
+        {
+          "sequence": 2710,
+          "observed_us": 13145486,
+          "queued_us": 13128808,
+          "started_us": 13128813,
+          "worker_ready_us": 13129574,
+          "shared_analysis": true,
+          "worker_execution_us": 761,
+          "ready_before_observation_us": 15912
+        },
+        {
+          "sequence": 3108,
+          "observed_us": 14481760,
+          "queued_us": 14370720,
+          "started_us": 14370728,
+          "worker_ready_us": 14371140,
+          "shared_analysis": true,
+          "worker_execution_us": 412,
+          "ready_before_observation_us": 110620
+        },
+        {
+          "sequence": 3109,
+          "observed_us": 14492062,
+          "queued_us": 14371485,
+          "started_us": 14371491,
+          "worker_ready_us": 14422844,
+          "shared_analysis": true,
+          "worker_execution_us": 51353,
+          "ready_before_observation_us": 69218
+        },
+        {
+          "sequence": 3110,
+          "observed_us": 14508044,
+          "queued_us": 14372544,
+          "started_us": 14372551,
+          "worker_ready_us": 14410202,
+          "shared_analysis": true,
+          "worker_execution_us": 37651,
+          "ready_before_observation_us": 97842
+        },
+        {
+          "sequence": 3111,
+          "observed_us": 14615895,
+          "queued_us": 14373506,
+          "started_us": 14373514,
+          "worker_ready_us": 14409088,
+          "shared_analysis": true,
+          "worker_execution_us": 35574,
+          "ready_before_observation_us": 206807
+        },
+        {
+          "sequence": 3112,
+          "observed_us": 14618329,
+          "queued_us": 14374638,
+          "started_us": 14374645,
+          "worker_ready_us": 14439449,
+          "shared_analysis": true,
+          "worker_execution_us": 64804,
+          "ready_before_observation_us": 178880
+        },
+        {
+          "sequence": 3113,
+          "observed_us": 14638282,
+          "queued_us": 14375745,
+          "started_us": 14375751,
+          "worker_ready_us": 14390355,
+          "shared_analysis": true,
+          "worker_execution_us": 14604,
+          "ready_before_observation_us": 247927
+        },
+        {
+          "sequence": 3114,
+          "observed_us": 14755718,
+          "queued_us": 14376853,
+          "started_us": 14376861,
+          "worker_ready_us": 14413608,
+          "shared_analysis": true,
+          "worker_execution_us": 36747,
+          "ready_before_observation_us": 342110
+        },
+        {
+          "sequence": 3115,
+          "observed_us": 14768528,
+          "queued_us": 14378655,
+          "started_us": 14378662,
+          "worker_ready_us": 14399369,
+          "shared_analysis": true,
+          "worker_execution_us": 20707,
+          "ready_before_observation_us": 369159
+        },
+        {
+          "sequence": 5586,
+          "observed_us": 41625332,
+          "queued_us": 41613345,
+          "started_us": 41613351,
+          "worker_ready_us": 41613793,
+          "shared_analysis": true,
+          "worker_execution_us": 442,
+          "ready_before_observation_us": 11539
+        },
+        {
+          "sequence": 5587,
+          "observed_us": 41625701,
+          "queued_us": 41613347,
+          "started_us": 41613351,
+          "worker_ready_us": 41613879,
+          "shared_analysis": true,
+          "worker_execution_us": 528,
+          "ready_before_observation_us": 11822
+        },
+        {
+          "sequence": 5588,
+          "observed_us": 41628154,
+          "queued_us": 41613863,
+          "started_us": 41613870,
+          "worker_ready_us": 41614448,
+          "shared_analysis": true,
+          "worker_execution_us": 578,
+          "ready_before_observation_us": 13706
+        },
+        {
+          "sequence": 5589,
+          "observed_us": 41628528,
+          "queued_us": 41613864,
+          "started_us": 41613869,
+          "worker_ready_us": 41614392,
+          "shared_analysis": true,
+          "worker_execution_us": 523,
+          "ready_before_observation_us": 14136
+        },
+        {
+          "sequence": 5590,
+          "observed_us": 41631044,
+          "queued_us": 41615129,
+          "started_us": 41615137,
+          "worker_ready_us": 41615620,
+          "shared_analysis": true,
+          "worker_execution_us": 483,
+          "ready_before_observation_us": 15424
+        },
+        {
+          "sequence": 5591,
+          "observed_us": 41631448,
+          "queued_us": 41615131,
+          "started_us": 41615134,
+          "worker_ready_us": 41615818,
+          "shared_analysis": true,
+          "worker_execution_us": 684,
+          "ready_before_observation_us": 15630
+        },
+        {
+          "sequence": 5592,
+          "observed_us": 41632106,
+          "queued_us": 41615662,
+          "started_us": 41615669,
+          "worker_ready_us": 41616155,
+          "shared_analysis": true,
+          "worker_execution_us": 486,
+          "ready_before_observation_us": 15951
+        },
+        {
+          "sequence": 5593,
+          "observed_us": 41632357,
+          "queued_us": 41615664,
+          "started_us": 41615667,
+          "worker_ready_us": 41616093,
+          "shared_analysis": true,
+          "worker_execution_us": 426,
+          "ready_before_observation_us": 16264
+        },
+        {
+          "sequence": 5584,
+          "observed_us": 41678984,
+          "queued_us": 41595922,
+          "started_us": 41595933,
+          "worker_ready_us": 41596799,
+          "shared_analysis": true,
+          "worker_execution_us": 866,
+          "ready_before_observation_us": 82185
+        },
+        {
+          "sequence": 5585,
+          "observed_us": 41679247,
+          "queued_us": 41595924,
+          "started_us": 41595931,
+          "worker_ready_us": 41596411,
+          "shared_analysis": true,
+          "worker_execution_us": 480,
+          "ready_before_observation_us": 82836
+        },
+        {
+          "sequence": 5582,
+          "observed_us": 41775456,
+          "queued_us": 41588524,
+          "started_us": 41588534,
+          "worker_ready_us": 41589287,
+          "shared_analysis": true,
+          "worker_execution_us": 753,
+          "ready_before_observation_us": 186169
+        },
+        {
+          "sequence": 5574,
+          "observed_us": 42060664,
+          "queued_us": 41586688,
+          "started_us": 41586694,
+          "worker_ready_us": 41587731,
+          "shared_analysis": true,
+          "worker_execution_us": 1037,
+          "ready_before_observation_us": 472933
+        },
+        {
+          "sequence": 5577,
+          "observed_us": 42746977,
+          "queued_us": 41586949,
+          "started_us": 41586958,
+          "worker_ready_us": 41588547,
+          "shared_analysis": true,
+          "worker_execution_us": 1589,
+          "ready_before_observation_us": 1158430
+        },
+        {
+          "sequence": 5578,
+          "observed_us": 42747263,
+          "queued_us": 41586951,
+          "started_us": 41586957,
+          "worker_ready_us": 41588262,
+          "shared_analysis": true,
+          "worker_execution_us": 1305,
+          "ready_before_observation_us": 1159001
+        },
+        {
+          "sequence": 5579,
+          "observed_us": 42748080,
+          "queued_us": 41587100,
+          "started_us": 41587109,
+          "worker_ready_us": 41589336,
+          "shared_analysis": true,
+          "worker_execution_us": 2227,
+          "ready_before_observation_us": 1158744
+        },
+        {
+          "sequence": 5580,
+          "observed_us": 42748357,
+          "queued_us": 41587102,
+          "started_us": 41587105,
+          "worker_ready_us": 41587946,
+          "shared_analysis": true,
+          "worker_execution_us": 841,
+          "ready_before_observation_us": 1160411
+        },
+        {
+          "sequence": 5594,
+          "observed_us": 53620593,
+          "queued_us": 53510360,
+          "started_us": 53510371,
+          "worker_ready_us": 53511606,
+          "shared_analysis": true,
+          "worker_execution_us": 1235,
+          "ready_before_observation_us": 108987
+        },
+        {
+          "sequence": 5595,
+          "observed_us": 53620885,
+          "queued_us": 53510363,
+          "started_us": 53510367,
+          "worker_ready_us": 53515161,
+          "shared_analysis": true,
+          "worker_execution_us": 4794,
+          "ready_before_observation_us": 105724
+        },
+        {
+          "sequence": 5601,
+          "observed_us": 53622763,
+          "queued_us": 53515417,
+          "started_us": 53515426,
+          "worker_ready_us": 53515980,
+          "shared_analysis": true,
+          "worker_execution_us": 554,
+          "ready_before_observation_us": 106783
+        },
+        {
+          "sequence": 5596,
+          "observed_us": 53629219,
+          "queued_us": 53510766,
+          "started_us": 53510773,
+          "worker_ready_us": 53511444,
+          "shared_analysis": true,
+          "worker_execution_us": 671,
+          "ready_before_observation_us": 117775
+        },
+        {
+          "sequence": 5597,
+          "observed_us": 53631995,
+          "queued_us": 53514200,
+          "started_us": 53514210,
+          "worker_ready_us": 53515048,
+          "shared_analysis": true,
+          "worker_execution_us": 838,
+          "ready_before_observation_us": 116947
+        },
+        {
+          "sequence": 5598,
+          "observed_us": 53632296,
+          "queued_us": 53514203,
+          "started_us": 53514209,
+          "worker_ready_us": 53518777,
+          "shared_analysis": true,
+          "worker_execution_us": 4568,
+          "ready_before_observation_us": 113519
+        },
+        {
+          "sequence": 5575,
+          "observed_us": 56892301,
+          "queued_us": 41586789,
+          "started_us": 41586799,
+          "worker_ready_us": 41588663,
+          "shared_analysis": true,
+          "worker_execution_us": 1864,
+          "ready_before_observation_us": 15303638
+        },
+        {
+          "sequence": 5576,
+          "observed_us": 56892608,
+          "queued_us": 41586791,
+          "started_us": 41586796,
+          "worker_ready_us": 41588081,
+          "shared_analysis": true,
+          "worker_execution_us": 1285,
+          "ready_before_observation_us": 15304527
+        },
+        {
+          "sequence": 5606,
+          "observed_us": 57835387,
+          "queued_us": 57174193,
+          "started_us": 57174201,
+          "worker_ready_us": 57174851,
+          "shared_analysis": true,
+          "worker_execution_us": 650,
+          "ready_before_observation_us": 660536
+        },
+        {
+          "sequence": 7693,
+          "observed_us": 86559635,
+          "queued_us": 83470362,
+          "started_us": 83470368,
+          "worker_ready_us": 83519337,
+          "shared_analysis": true,
+          "worker_execution_us": 48969,
+          "ready_before_observation_us": 3040298
+        },
+        {
+          "sequence": 7695,
+          "observed_us": 86702703,
+          "queued_us": 83470893,
+          "started_us": 83470902,
+          "worker_ready_us": 84137195,
+          "shared_analysis": true,
+          "worker_execution_us": 666293,
+          "ready_before_observation_us": 2565508
+        },
+        {
+          "sequence": 7670,
+          "observed_us": 86707922,
+          "queued_us": 83453221,
+          "started_us": 83453229,
+          "worker_ready_us": 83454823,
+          "shared_analysis": true,
+          "worker_execution_us": 1594,
+          "ready_before_observation_us": 3253099
+        },
+        {
+          "sequence": 7671,
+          "observed_us": 86708183,
+          "queued_us": 83453223,
+          "started_us": 83453229,
+          "worker_ready_us": 83454823,
+          "shared_analysis": true,
+          "worker_execution_us": 1594,
+          "ready_before_observation_us": 3253360
+        },
+        {
+          "sequence": 7674,
+          "observed_us": 86709781,
+          "queued_us": 83455053,
+          "started_us": 83455063,
+          "worker_ready_us": 83455709,
+          "shared_analysis": true,
+          "worker_execution_us": 646,
+          "ready_before_observation_us": 3254072
+        },
+        {
+          "sequence": 7675,
+          "observed_us": 86710039,
+          "queued_us": 83455055,
+          "started_us": 83455059,
+          "worker_ready_us": 83455616,
+          "shared_analysis": true,
+          "worker_execution_us": 557,
+          "ready_before_observation_us": 3254423
+        },
+        {
+          "sequence": 7696,
+          "observed_us": 86720736,
+          "queued_us": 83471244,
+          "started_us": 83471252,
+          "worker_ready_us": 84178525,
+          "shared_analysis": true,
+          "worker_execution_us": 707273,
+          "ready_before_observation_us": 2542211
+        },
+        {
+          "sequence": 7676,
+          "observed_us": 86748960,
+          "queued_us": 83456388,
+          "started_us": 83456393,
+          "worker_ready_us": 83456851,
+          "shared_analysis": true,
+          "worker_execution_us": 458,
+          "ready_before_observation_us": 3292109
+        },
+        {
+          "sequence": 7698,
+          "observed_us": 86773426,
+          "queued_us": 83471593,
+          "started_us": 83471598,
+          "worker_ready_us": 83498059,
+          "shared_analysis": true,
+          "worker_execution_us": 26461,
+          "ready_before_observation_us": 3275367
+        },
+        {
+          "sequence": 7700,
+          "observed_us": 86801890,
+          "queued_us": 83471802,
+          "started_us": 83471807,
+          "worker_ready_us": 83586476,
+          "shared_analysis": true,
+          "worker_execution_us": 114669,
+          "ready_before_observation_us": 3215414
+        },
+        {
+          "sequence": 7702,
+          "observed_us": 86850684,
+          "queued_us": 83473552,
+          "started_us": 83473559,
+          "worker_ready_us": 83667647,
+          "shared_analysis": true,
+          "worker_execution_us": 194088,
+          "ready_before_observation_us": 3183037
+        },
+        {
+          "sequence": 7703,
+          "observed_us": 86860259,
+          "queued_us": 83473883,
+          "started_us": 83473888,
+          "worker_ready_us": 84072115,
+          "shared_analysis": true,
+          "worker_execution_us": 598227,
+          "ready_before_observation_us": 2788144
+        },
+        {
+          "sequence": 7704,
+          "observed_us": 86889215,
+          "queued_us": 83474501,
+          "started_us": 83475859,
+          "worker_ready_us": 84716084,
+          "shared_analysis": true,
+          "worker_execution_us": 1240225,
+          "ready_before_observation_us": 2173131
+        },
+        {
+          "sequence": 7705,
+          "observed_us": 86945130,
+          "queued_us": 83475191,
+          "started_us": 83475788,
+          "worker_ready_us": 84606447,
+          "shared_analysis": true,
+          "worker_execution_us": 1130659,
+          "ready_before_observation_us": 2338683
+        },
+        {
+          "sequence": 7706,
+          "observed_us": 86992538,
+          "queued_us": 83475910,
+          "started_us": 83555307,
+          "worker_ready_us": 84809742,
+          "shared_analysis": true,
+          "worker_execution_us": 1254435,
+          "ready_before_observation_us": 2182796
+        },
+        {
+          "sequence": 7707,
+          "observed_us": 87008508,
+          "queued_us": 83476567,
+          "started_us": 83551954,
+          "worker_ready_us": 84584848,
+          "shared_analysis": true,
+          "worker_execution_us": 1032894,
+          "ready_before_observation_us": 2423660
+        },
+        {
+          "sequence": 7711,
+          "observed_us": 87015887,
+          "queued_us": 83479893,
+          "started_us": 83514868,
+          "worker_ready_us": 83520492,
+          "shared_analysis": true,
+          "worker_execution_us": 5624,
+          "ready_before_observation_us": 3495395
+        },
+        {
+          "sequence": 7708,
+          "observed_us": 87029880,
+          "queued_us": 83477167,
+          "started_us": 83529299,
+          "worker_ready_us": 84167226,
+          "shared_analysis": true,
+          "worker_execution_us": 637927,
+          "ready_before_observation_us": 2862654
+        },
+        {
+          "sequence": 7712,
+          "observed_us": 87048333,
+          "queued_us": 83482178,
+          "started_us": 83514261,
+          "worker_ready_us": 83514864,
+          "shared_analysis": true,
+          "worker_execution_us": 603,
+          "ready_before_observation_us": 3533469
+        },
+        {
+          "sequence": 7713,
+          "observed_us": 87048645,
+          "queued_us": 83482180,
+          "started_us": 83513535,
+          "worker_ready_us": 83514258,
+          "shared_analysis": true,
+          "worker_execution_us": 723,
+          "ready_before_observation_us": 3534387
+        },
+        {
+          "sequence": 7672,
+          "observed_us": 87125378,
+          "queued_us": 83454911,
+          "started_us": 83454918,
+          "worker_ready_us": 83455513,
+          "shared_analysis": true,
+          "worker_execution_us": 595,
+          "ready_before_observation_us": 3669865
+        },
+        {
+          "sequence": 7714,
+          "observed_us": 87125782,
+          "queued_us": 83482789,
+          "started_us": 83504878,
+          "worker_ready_us": 83505824,
+          "shared_analysis": true,
+          "worker_execution_us": 946,
+          "ready_before_observation_us": 3619958
+        },
+        {
+          "sequence": 7728,
+          "observed_us": 87145158,
+          "queued_us": 83505360,
+          "started_us": 83505827,
+          "worker_ready_us": 83507983,
+          "shared_analysis": true,
+          "worker_execution_us": 2156,
+          "ready_before_observation_us": 3637175
+        },
+        {
+          "sequence": 7736,
+          "observed_us": 87152557,
+          "queued_us": 83520822,
+          "started_us": 83526355,
+          "worker_ready_us": 83527575,
+          "shared_analysis": true,
+          "worker_execution_us": 1220,
+          "ready_before_observation_us": 3624982
+        },
+        {
+          "sequence": 7737,
+          "observed_us": 87152885,
+          "queued_us": 83520823,
+          "started_us": 83525775,
+          "worker_ready_us": 83526564,
+          "shared_analysis": true,
+          "worker_execution_us": 789,
+          "ready_before_observation_us": 3626321
+        },
+        {
+          "sequence": 7673,
+          "observed_us": 87165763,
+          "queued_us": 83454912,
+          "started_us": 83454917,
+          "worker_ready_us": 83455883,
+          "shared_analysis": true,
+          "worker_execution_us": 966,
+          "ready_before_observation_us": 3709880
+        },
+        {
+          "sequence": 7753,
+          "observed_us": 87187800,
+          "queued_us": 83564981,
+          "started_us": 83565608,
+          "worker_ready_us": 83572550,
+          "shared_analysis": true,
+          "worker_execution_us": 6942,
+          "ready_before_observation_us": 3615250
+        },
+        {
+          "sequence": 7752,
+          "observed_us": 89651112,
+          "queued_us": 83540991,
+          "started_us": 83545100,
+          "worker_ready_us": 83545753,
+          "shared_analysis": false,
+          "worker_execution_us": 653,
+          "ready_before_observation_us": 6105359
+        }
+      ],
+      "stages": [
+        {
+          "stage": "runner-started",
+          "elapsed": 0
+        },
+        {
+          "stage": "shader-placement-local",
+          "elapsed": 0,
+          "startup": "desktop",
+          "live_cold": "desktop"
+        },
+        {
+          "stage": "shader-preparation-started",
+          "elapsed": 1.2406653840007493,
+          "source": "game.err",
+          "marker": "pipeline preparation PREPARING"
+        },
+        {
+          "stage": "shader-preparation-complete",
+          "elapsed": 4.490757842999301,
+          "source": "game.err",
+          "marker": "pipeline preparation finished"
+        },
+        {
+          "stage": "first-guest-present",
+          "elapsed": 15.089716837996093,
+          "source": "game.err",
+          "marker": "first guest image successfully presented"
+        },
+        {
+          "stage": "video-delivery-started",
+          "elapsed": 19.63498795999476,
+          "source": "game.err",
+          "marker": "guest-delivered movie progress"
+        },
+        {
+          "stage": "video-nonblank-observed",
+          "elapsed": 20.047658748997492,
+          "image": "window-20.png",
+          "meaning": "pixel content only; scene correctness unverified"
+        },
+        {
+          "stage": "nonblank-video-source-delivered",
+          "elapsed": 22.29534049799986,
+          "source": "game.err",
+          "marker": "video: nonblank picture delivered"
+        }
+      ]
+    },
+    {
+      "run": "20261115T230943.193487Z-performance",
+      "revision": "23b41016d3f37d39c2cff6132d31e1c5f81f7698",
+      "executable": {
+        "path": "/home/igorw/Documents/zelda-rust/target/release/host",
+        "sha256": "2cce047179e0b4de318314e8242416a448d043a07892cafe9ea1e978c8ce6940",
+        "expected_compiler_id": "2c9a9562e2e8f5ec505cbf5e321ae1881130e0e99a86d73dd405487d246b274c",
+        "compiler_id_verified": true
+      },
+      "native_code": {
+        "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+        "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+      },
+      "seconds": 62,
+      "cpu_profile": true,
+      "last_source_analysis_progress": {
+        "submitted": 5560,
+        "completed": 4394,
+        "queued": 0,
+        "input_bytes": 0,
+        "active": 0,
+        "ready_receipts": 128,
+        "coalesced": 6378,
+        "superseded": 1166,
+        "retired_unused_receipts": 4212,
+        "pressure": 0,
+        "expired": 0,
+        "failures": 0,
+        "requests": 32,
+        "observed": 12,
+        "shared_analysis": 12,
+        "evicted_before_use": 0,
+        "pending_requests": 0,
+        "enqueue_skipped": 140,
+        "workers": 12
+      },
+      "live_request_observations": [
+        {
+          "sequence": 2482,
+          "observed_us": 9954005,
+          "queued_us": 9934121,
+          "started_us": 9934131,
+          "worker_ready_us": 9934889,
+          "shared_analysis": true,
+          "worker_execution_us": 758,
+          "ready_before_observation_us": 19116
+        },
+        {
+          "sequence": 2483,
+          "observed_us": 9954692,
+          "queued_us": 9934123,
+          "started_us": 9934130,
+          "worker_ready_us": 9934888,
+          "shared_analysis": true,
+          "worker_execution_us": 758,
+          "ready_before_observation_us": 19804
+        },
+        {
+          "sequence": 2560,
+          "observed_us": 13284421,
+          "queued_us": 13264644,
+          "started_us": 13264656,
+          "worker_ready_us": 13265677,
+          "shared_analysis": true,
+          "worker_execution_us": 1021,
+          "ready_before_observation_us": 18744
+        },
+        {
+          "sequence": 2561,
+          "observed_us": 13284673,
+          "queued_us": 13264647,
+          "started_us": 13264655,
+          "worker_ready_us": 13265080,
+          "shared_analysis": true,
+          "worker_execution_us": 425,
+          "ready_before_observation_us": 19593
+        },
+        {
+          "sequence": 3121,
+          "observed_us": 15126949,
+          "queued_us": 15005101,
+          "started_us": 15005127,
+          "worker_ready_us": 15005598,
+          "shared_analysis": true,
+          "worker_execution_us": 471,
+          "ready_before_observation_us": 121351
+        },
+        {
+          "sequence": 3122,
+          "observed_us": 15137625,
+          "queued_us": 15005440,
+          "started_us": 15005448,
+          "worker_ready_us": 15058916,
+          "shared_analysis": true,
+          "worker_execution_us": 53468,
+          "ready_before_observation_us": 78709
+        },
+        {
+          "sequence": 3123,
+          "observed_us": 15151521,
+          "queued_us": 15005608,
+          "started_us": 15005617,
+          "worker_ready_us": 15045941,
+          "shared_analysis": true,
+          "worker_execution_us": 40324,
+          "ready_before_observation_us": 105580
+        },
+        {
+          "sequence": 3124,
+          "observed_us": 15314779,
+          "queued_us": 15005862,
+          "started_us": 15005868,
+          "worker_ready_us": 15044635,
+          "shared_analysis": true,
+          "worker_execution_us": 38767,
+          "ready_before_observation_us": 270144
+        },
+        {
+          "sequence": 3125,
+          "observed_us": 15318687,
+          "queued_us": 15006514,
+          "started_us": 15006522,
+          "worker_ready_us": 15082475,
+          "shared_analysis": true,
+          "worker_execution_us": 75953,
+          "ready_before_observation_us": 236212
+        },
+        {
+          "sequence": 3126,
+          "observed_us": 15350206,
+          "queued_us": 15006982,
+          "started_us": 15006990,
+          "worker_ready_us": 15034339,
+          "shared_analysis": true,
+          "worker_execution_us": 27349,
+          "ready_before_observation_us": 315867
+        },
+        {
+          "sequence": 3127,
+          "observed_us": 15427548,
+          "queued_us": 15007255,
+          "started_us": 15012556,
+          "worker_ready_us": 15049424,
+          "shared_analysis": true,
+          "worker_execution_us": 36868,
+          "ready_before_observation_us": 378124
+        },
+        {
+          "sequence": 3128,
+          "observed_us": 15445158,
+          "queued_us": 15007762,
+          "started_us": 15010211,
+          "worker_ready_us": 15033479,
+          "shared_analysis": true,
+          "worker_execution_us": 23268,
+          "ready_before_observation_us": 411679
+        }
+      ],
+      "stages": [
+        {
+          "stage": "runner-started",
+          "elapsed": 0
+        },
+        {
+          "stage": "shader-placement-local",
+          "elapsed": 0,
+          "startup": "desktop",
+          "live_cold": "desktop"
+        },
+        {
+          "stage": "shader-preparation-started",
+          "elapsed": 1.2410565789978136,
+          "source": "game.err",
+          "marker": "pipeline preparation PREPARING"
+        },
+        {
+          "stage": "shader-preparation-complete",
+          "elapsed": 5.702982221002458,
+          "source": "game.err",
+          "marker": "pipeline preparation finished"
+        },
+        {
+          "stage": "first-guest-present",
+          "elapsed": 16.31088002499746,
+          "source": "game.err",
+          "marker": "first guest image successfully presented"
+        },
+        {
+          "stage": "video-delivery-started",
+          "elapsed": 21.28220469399821,
+          "source": "game.err",
+          "marker": "guest-delivered movie progress"
+        },
+        {
+          "stage": "video-nonblank-observed",
+          "elapsed": 22.10754006500065,
+          "image": "window-22.png",
+          "meaning": "pixel content only; scene correctness unverified"
+        },
+        {
+          "stage": "nonblank-video-source-delivered",
+          "elapsed": 23.975861088001693,
+          "source": "game.err",
+          "marker": "video: nonblank picture delivered"
+        }
+      ]
+    },
+    {
+      "run": "20261115T232110.986260Z-performance",
+      "revision": "c651f79d8892e911e3fbc76a15e20ece8647fd5d",
+      "executable": {
+        "path": "/home/igorw/Documents/zelda-rust/target/release/host",
+        "sha256": "d4dcb63696f001f43234339777a8c2dab23799ccb584efda6faafba9a5da0620",
+        "expected_compiler_id": "2c9a9562e2e8f5ec505cbf5e321ae1881130e0e99a86d73dd405487d246b274c",
+        "compiler_id_verified": true
+      },
+      "native_code": {
+        "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/native-calls-v16.so",
+        "sha256": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2"
+      },
+      "seconds": 40,
+      "cpu_profile": false,
+      "last_source_analysis_progress": {
+        "submitted": 33,
+        "completed": 33,
+        "queued": 0,
+        "input_bytes": 0,
+        "active": 0,
+        "ready_receipts": 1,
+        "coalesced": 21,
+        "superseded": 0,
+        "retired_unused_receipts": 0,
+        "pressure": 0,
+        "expired": 0,
+        "failures": 0,
+        "requests": 32,
+        "observed": 32,
+        "shared_analysis": 32,
+        "evicted_before_use": 0,
+        "pending_requests": 0,
+        "enqueue_skipped": 1,
+        "workers": 12
+      },
+      "live_request_observations": [
+        {
+          "sequence": 1,
+          "observed_us": 21778,
+          "queued_us": 223,
+          "started_us": 231,
+          "worker_ready_us": 523,
+          "shared_analysis": true,
+          "worker_execution_us": 292,
+          "ready_before_observation_us": 21255
+        },
+        {
+          "sequence": 2,
+          "observed_us": 22463,
+          "queued_us": 226,
+          "started_us": 231,
+          "worker_ready_us": 513,
+          "shared_analysis": true,
+          "worker_execution_us": 282,
+          "ready_before_observation_us": 21950
+        },
+        {
+          "sequence": 3,
+          "observed_us": 3263262,
+          "queued_us": 3260918,
+          "started_us": 3260926,
+          "worker_ready_us": 3261494,
+          "shared_analysis": true,
+          "worker_execution_us": 568,
+          "ready_before_observation_us": 1768
+        },
+        {
+          "sequence": 4,
+          "observed_us": 3263595,
+          "queued_us": 3260920,
+          "started_us": 3260925,
+          "worker_ready_us": 3261246,
+          "shared_analysis": true,
+          "worker_execution_us": 321,
+          "ready_before_observation_us": 2349
+        },
+        {
+          "sequence": 5,
+          "observed_us": 4596578,
+          "queued_us": 4490529,
+          "started_us": 4490538,
+          "worker_ready_us": 4490991,
+          "shared_analysis": true,
+          "worker_execution_us": 453,
+          "ready_before_observation_us": 105587
+        },
+        {
+          "sequence": 6,
+          "observed_us": 4613400,
+          "queued_us": 4490554,
+          "started_us": 4490561,
+          "worker_ready_us": 4537124,
+          "shared_analysis": true,
+          "worker_execution_us": 46563,
+          "ready_before_observation_us": 76276
+        },
+        {
+          "sequence": 7,
+          "observed_us": 4627256,
+          "queued_us": 4490567,
+          "started_us": 4490598,
+          "worker_ready_us": 4524317,
+          "shared_analysis": true,
+          "worker_execution_us": 33719,
+          "ready_before_observation_us": 102939
+        },
+        {
+          "sequence": 8,
+          "observed_us": 4703039,
+          "queued_us": 4490584,
+          "started_us": 4490588,
+          "worker_ready_us": 4521159,
+          "shared_analysis": true,
+          "worker_execution_us": 30571,
+          "ready_before_observation_us": 181880
+        },
+        {
+          "sequence": 12,
+          "observed_us": 4705188,
+          "queued_us": 4490667,
+          "started_us": 4490674,
+          "worker_ready_us": 4553898,
+          "shared_analysis": true,
+          "worker_execution_us": 63224,
+          "ready_before_observation_us": 151290
+        },
+        {
+          "sequence": 9,
+          "observed_us": 4722743,
+          "queued_us": 4490606,
+          "started_us": 4490621,
+          "worker_ready_us": 4506297,
+          "shared_analysis": true,
+          "worker_execution_us": 15676,
+          "ready_before_observation_us": 216446
+        },
+        {
+          "sequence": 10,
+          "observed_us": 4787459,
+          "queued_us": 4490630,
+          "started_us": 4490641,
+          "worker_ready_us": 4526784,
+          "shared_analysis": true,
+          "worker_execution_us": 36143,
+          "ready_before_observation_us": 260675
+        },
+        {
+          "sequence": 11,
+          "observed_us": 4799677,
+          "queued_us": 4490650,
+          "started_us": 4490656,
+          "worker_ready_us": 4511337,
+          "shared_analysis": true,
+          "worker_execution_us": 20681,
+          "ready_before_observation_us": 288340
+        },
+        {
+          "sequence": 13,
+          "observed_us": 4907904,
+          "queued_us": 4490678,
+          "started_us": 4490715,
+          "worker_ready_us": 4491684,
+          "shared_analysis": true,
+          "worker_execution_us": 969,
+          "ready_before_observation_us": 416220
+        },
+        {
+          "sequence": 14,
+          "observed_us": 4915178,
+          "queued_us": 4490702,
+          "started_us": 4490712,
+          "worker_ready_us": 4495168,
+          "shared_analysis": true,
+          "worker_execution_us": 4456,
+          "ready_before_observation_us": 420010
+        },
+        {
+          "sequence": 15,
+          "observed_us": 4925982,
+          "queued_us": 4490912,
+          "started_us": 4490921,
+          "worker_ready_us": 4493538,
+          "shared_analysis": true,
+          "worker_execution_us": 2617,
+          "ready_before_observation_us": 432444
+        },
+        {
+          "sequence": 16,
+          "observed_us": 4934721,
+          "queued_us": 4491748,
+          "started_us": 4491754,
+          "worker_ready_us": 4492012,
+          "shared_analysis": true,
+          "worker_execution_us": 258,
+          "ready_before_observation_us": 442709
+        },
+        {
+          "sequence": 17,
+          "observed_us": 21347145,
+          "queued_us": 21332459,
+          "started_us": 21332466,
+          "worker_ready_us": 21333471,
+          "shared_analysis": true,
+          "worker_execution_us": 1005,
+          "ready_before_observation_us": 13674
+        },
+        {
+          "sequence": 18,
+          "observed_us": 21347414,
+          "queued_us": 21332461,
+          "started_us": 21332465,
+          "worker_ready_us": 21332914,
+          "shared_analysis": true,
+          "worker_execution_us": 449,
+          "ready_before_observation_us": 14500
+        },
+        {
+          "sequence": 19,
+          "observed_us": 21349129,
+          "queued_us": 21333603,
+          "started_us": 21333611,
+          "worker_ready_us": 21333869,
+          "shared_analysis": true,
+          "worker_execution_us": 258,
+          "ready_before_observation_us": 15260
+        },
+        {
+          "sequence": 20,
+          "observed_us": 21349469,
+          "queued_us": 21333604,
+          "started_us": 21333609,
+          "worker_ready_us": 21333928,
+          "shared_analysis": true,
+          "worker_execution_us": 319,
+          "ready_before_observation_us": 15541
+        },
+        {
+          "sequence": 21,
+          "observed_us": 21350753,
+          "queued_us": 21333798,
+          "started_us": 21333808,
+          "worker_ready_us": 21334102,
+          "shared_analysis": true,
+          "worker_execution_us": 294,
+          "ready_before_observation_us": 16651
+        },
+        {
+          "sequence": 22,
+          "observed_us": 21351019,
+          "queued_us": 21333800,
+          "started_us": 21333806,
+          "worker_ready_us": 21334141,
+          "shared_analysis": true,
+          "worker_execution_us": 335,
+          "ready_before_observation_us": 16878
+        },
+        {
+          "sequence": 23,
+          "observed_us": 21351705,
+          "queued_us": 21333957,
+          "started_us": 21333964,
+          "worker_ready_us": 21334985,
+          "shared_analysis": true,
+          "worker_execution_us": 1021,
+          "ready_before_observation_us": 16720
+        },
+        {
+          "sequence": 24,
+          "observed_us": 21351961,
+          "queued_us": 21333959,
+          "started_us": 21333964,
+          "worker_ready_us": 21334297,
+          "shared_analysis": true,
+          "worker_execution_us": 333,
+          "ready_before_observation_us": 17664
+        },
+        {
+          "sequence": 25,
+          "observed_us": 21352402,
+          "queued_us": 21334053,
+          "started_us": 21334060,
+          "worker_ready_us": 21334386,
+          "shared_analysis": true,
+          "worker_execution_us": 326,
+          "ready_before_observation_us": 18016
+        },
+        {
+          "sequence": 26,
+          "observed_us": 21721622,
+          "queued_us": 21710620,
+          "started_us": 21710629,
+          "worker_ready_us": 21711655,
+          "shared_analysis": true,
+          "worker_execution_us": 1026,
+          "ready_before_observation_us": 9967
+        },
+        {
+          "sequence": 27,
+          "observed_us": 21721931,
+          "queued_us": 21710621,
+          "started_us": 21710626,
+          "worker_ready_us": 21711088,
+          "shared_analysis": true,
+          "worker_execution_us": 462,
+          "ready_before_observation_us": 10843
+        },
+        {
+          "sequence": 28,
+          "observed_us": 22588973,
+          "queued_us": 22575575,
+          "started_us": 22575582,
+          "worker_ready_us": 22576003,
+          "shared_analysis": true,
+          "worker_execution_us": 421,
+          "ready_before_observation_us": 12970
+        },
+        {
+          "sequence": 29,
+          "observed_us": 22637342,
+          "queued_us": 22618198,
+          "started_us": 22618207,
+          "worker_ready_us": 22618986,
+          "shared_analysis": true,
+          "worker_execution_us": 779,
+          "ready_before_observation_us": 18356
+        },
+        {
+          "sequence": 30,
+          "observed_us": 22637772,
+          "queued_us": 22618200,
+          "started_us": 22618207,
+          "worker_ready_us": 22630293,
+          "shared_analysis": true,
+          "worker_execution_us": 12086,
+          "ready_before_observation_us": 7479
+        },
+        {
+          "sequence": 31,
+          "observed_us": 22639329,
+          "queued_us": 22618339,
+          "started_us": 22618353,
+          "worker_ready_us": 22618821,
+          "shared_analysis": true,
+          "worker_execution_us": 468,
+          "ready_before_observation_us": 20508
+        },
+        {
+          "sequence": 32,
+          "observed_us": 23550749,
+          "queued_us": 23540152,
+          "started_us": 23540162,
+          "worker_ready_us": 23541748,
+          "shared_analysis": true,
+          "worker_execution_us": 1586,
+          "ready_before_observation_us": 9001
+        },
+        {
+          "sequence": 33,
+          "observed_us": 23551116,
+          "queued_us": 23540153,
+          "started_us": 23540162,
+          "worker_ready_us": 23540869,
+          "shared_analysis": true,
+          "worker_execution_us": 707,
+          "ready_before_observation_us": 10247
+        }
+      ],
+      "stages": [
+        {
+          "stage": "runner-started",
+          "elapsed": 0
+        },
+        {
+          "stage": "shader-placement-local",
+          "elapsed": 0,
+          "startup": "desktop",
+          "live_cold": "desktop"
+        },
+        {
+          "stage": "shader-preparation-started",
+          "elapsed": 1.239647711001453,
+          "source": "game.err",
+          "marker": "pipeline preparation PREPARING"
+        },
+        {
+          "stage": "shader-preparation-complete",
+          "elapsed": 4.889654146005341,
+          "source": "game.err",
+          "marker": "pipeline preparation finished"
+        },
+        {
+          "stage": "first-guest-present",
+          "elapsed": 15.075297670999134,
+          "source": "game.err",
+          "marker": "first guest image successfully presented"
+        },
+        {
+          "stage": "video-delivery-started",
+          "elapsed": 19.612572085003194,
+          "source": "game.err",
+          "marker": "guest-delivered movie progress"
+        },
+        {
+          "stage": "video-nonblank-observed",
+          "elapsed": 20.027163220001967,
+          "image": "window-20.png",
+          "meaning": "pixel content only; scene correctness unverified"
+        },
+        {
+          "stage": "nonblank-video-source-delivered",
+          "elapsed": 21.48281448000489,
+          "source": "game.err",
+          "marker": "video: nonblank picture delivered"
+        }
+      ]
+    }
+  ],
+  "conclusion": "Actual successful bind gating eliminates bulk constructor analysis:33 jobs,33 distinct live-request detail observations all shared/ready ahead, zero supersession/unused receipt retirement. Last power-of-two progress summary reports32 requests/observed/shared; it precedes the33rd detailed observation and is not final exact demand count. No worker cap or compiler identity change.",
+  "limits": [
+    "Baseline normal run was600s budget and interrupted earlier; CPU-profile run62s diagnostic; candidate40s normal. Completion counts are not a controlled FPS ratio.",
+    "Live request counters count typed product boundaries, not every shader use or unique source. Observed_us is after analysis/typed planning, not exact first-use/join.",
+    "Parent owns scene/pixel/FPS comparison. Early movie ramp remains; no instantaneous60FPS claim.",
+    "Last progress line is periodically emitted and may lag detailed observations; candidate has33 distinct shared detail receipts despite last progress counters32."
+  ]
+}
