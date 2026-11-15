@@ -55,78 +55,103 @@ pub fn asset_vertex_candidate(
     inputs: &[AssetVertexInput],
     device: VertexDevice,
 ) -> Result<AssetVertexCandidate, VertexCandidateError> {
-    use VertexCandidateError::*;
-    if source.info().map_err(Source)?.stage != Stage::Vertex {
-        return Err(NotVertex);
-    }
-    let analysis = source.analysis().map_err(Source)?;
-    if !analysis.images.is_empty() {
-        return Err(Images);
-    }
-    if !matches!(device.subgroup_size, 32 | 64 | 128) {
-        return Err(InvalidSubgroup(device.subgroup_size));
-    }
-    let required_inputs = required_inputs(source)?;
-    if required_inputs.is_empty() {
-        return Err(NoStaticInputs);
-    }
-    let mut types = BTreeMap::new();
-    for input in inputs {
-        if input.location >= 32 || !(1..=4).contains(&input.components) {
-            return Err(InvalidInput {
-                location: input.location,
-                components: input.components,
-            });
+    AssetVertexSource::new(source)?.candidate(inputs, device)
+}
+
+/// Prepare once per original source, then reuse its static footprint across
+/// matching material profiles. No profile or queued resource facts live here.
+pub struct AssetVertexSource<'a> {
+    source: &'a Source,
+    required_inputs: Vec<(u32, u8)>,
+}
+
+impl<'a> AssetVertexSource<'a> {
+    pub fn new(source: &'a Source) -> Result<Self, VertexCandidateError> {
+        use VertexCandidateError::*;
+        if source.info().map_err(Source)?.stage != Stage::Vertex {
+            return Err(NotVertex);
         }
-        let scalar = match input.scalar {
-            crate::ScalarType::Float => Scalar::Float,
-            crate::ScalarType::Sint => Scalar::Sint,
-            crate::ScalarType::Uint => Scalar::Uint,
-        };
-        if types.insert(input.location, scalar).is_some() {
-            return Err(DuplicateLocation(input.location));
+        if !source.analysis().map_err(Source)?.images.is_empty() {
+            return Err(Images);
         }
-    }
-    for &(location, component) in &required_inputs {
-        if !types.contains_key(&location) {
-            return Err(MissingLocation {
-                location,
-                component,
-            });
+        let required_inputs = required_inputs(source)?;
+        if required_inputs.is_empty() {
+            return Err(NoStaticInputs);
         }
+        Ok(Self {
+            source,
+            required_inputs,
+        })
     }
-    let specialization = Specialization {
-        subgroup_size: device.subgroup_size,
-        dynamic_texture_offsets: device.dynamic_texture_offsets,
-        cooperative_matrix: device.cooperative_matrix,
-        preserved_float16: device.preserved_float16,
-        denorm_flush_32: device.denorm_flush_32,
-        // A real vertex format determines the scalar class of all four Vulkan
-        // input components, including its specified zero/one padding. This does
-        // not infer a type for an absent attribute location.
-        inputs: types
-            .into_iter()
-            .flat_map(|(location, scalar)| {
-                (0..4).map(move |component| Io {
+
+    pub fn candidate(
+        &self,
+        inputs: &[AssetVertexInput],
+        device: VertexDevice,
+    ) -> Result<AssetVertexCandidate, VertexCandidateError> {
+        use VertexCandidateError::*;
+        let source = self.source;
+        if !matches!(device.subgroup_size, 32 | 64 | 128) {
+            return Err(InvalidSubgroup(device.subgroup_size));
+        }
+        let mut types = BTreeMap::new();
+        for input in inputs {
+            if input.location >= 32 || !(1..=4).contains(&input.components) {
+                return Err(InvalidInput {
+                    location: input.location,
+                    components: input.components,
+                });
+            }
+            let scalar = match input.scalar {
+                crate::ScalarType::Float => Scalar::Float,
+                crate::ScalarType::Sint => Scalar::Sint,
+                crate::ScalarType::Uint => Scalar::Uint,
+            };
+            if types.insert(input.location, scalar).is_some() {
+                return Err(DuplicateLocation(input.location));
+            }
+        }
+        for &(location, component) in &self.required_inputs {
+            if !types.contains_key(&location) {
+                return Err(MissingLocation {
                     location,
                     component,
-                    scalar,
-                    flat: false,
-                    per_primitive: false,
+                });
+            }
+        }
+        let specialization = Specialization {
+            subgroup_size: device.subgroup_size,
+            dynamic_texture_offsets: device.dynamic_texture_offsets,
+            cooperative_matrix: device.cooperative_matrix,
+            preserved_float16: device.preserved_float16,
+            denorm_flush_32: device.denorm_flush_32,
+            // A real vertex format determines the scalar class of all four Vulkan
+            // input components, including its specified zero/one padding. This does
+            // not infer a type for an absent attribute location.
+            inputs: types
+                .into_iter()
+                .flat_map(|(location, scalar)| {
+                    (0..4).map(move |component| Io {
+                        location,
+                        component,
+                        scalar,
+                        flat: false,
+                        per_primitive: false,
+                    })
                 })
-            })
-            .collect(),
-        // No fragment attachment, geometry or patch state affects Vertex code;
-        // these retain the ordinary compiler's unused-field representation.
-        ..Specialization::default()
-    };
-    let identity = compilation_identity(source, &specialization).map_err(Canonical)?;
-    Ok(AssetVertexCandidate {
-        source: source.identity(),
-        identity,
-        specialization,
-        required_inputs,
-    })
+                .collect(),
+            // No fragment attachment, geometry or patch state affects Vertex code;
+            // these retain the ordinary compiler's unused-field representation.
+            ..Specialization::default()
+        };
+        let identity = compilation_identity(source, &specialization).map_err(Canonical)?;
+        Ok(AssetVertexCandidate {
+            source: source.identity(),
+            identity,
+            specialization,
+            required_inputs: self.required_inputs.clone(),
+        })
+    }
 }
 
 fn required_inputs(source: &Source) -> Result<Vec<(u32, u8)>, VertexCandidateError> {

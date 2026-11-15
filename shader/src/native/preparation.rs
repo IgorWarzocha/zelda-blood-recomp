@@ -9,7 +9,7 @@ mod vertex;
 pub use cold::ColdRequest;
 pub use graphics_requests::GraphicsRequest;
 pub use vertex::{
-    AssetVertexCandidate, AssetVertexInput, VertexCandidateError, VertexDevice,
+    AssetVertexCandidate, AssetVertexInput, AssetVertexSource, VertexCandidateError, VertexDevice,
     asset_vertex_candidate,
 };
 
