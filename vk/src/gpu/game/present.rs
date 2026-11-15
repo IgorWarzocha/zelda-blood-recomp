@@ -219,9 +219,17 @@ impl GameRenderer {
                     rebuilt = true;
                 }
                 Err(vk::Result::TIMEOUT) => {
+                    platform::frame_trace::event(
+                        "wsi_unavailable",
+                        format_args!("source={id} reason=Timeout"),
+                    );
                     return Ok(PresentOutcome::NotDisplayed(PresentUnavailable::Timeout));
                 }
                 Err(vk::Result::NOT_READY) => {
+                    platform::frame_trace::event(
+                        "wsi_unavailable",
+                        format_args!("source={id} reason=NotReady"),
+                    );
                     return Ok(PresentOutcome::NotDisplayed(PresentUnavailable::NotReady));
                 }
                 Err(result) => {

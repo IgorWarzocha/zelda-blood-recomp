@@ -276,7 +276,13 @@ impl Runtime {
                 (completed_frames, false)
             }
         };
-        super::replay::phase_profile::observe_present(window, frame, serial, host_displayed);
+        super::replay::phase_profile::observe_present(
+            window,
+            frame,
+            serial,
+            host_displayed,
+            self.canonical_source_ticket,
+        );
         // Source capture is explicitly opt-in. Its ordinal and metadata are
         // separate from successful physical presentation; no renderer fallback.
         if capture {

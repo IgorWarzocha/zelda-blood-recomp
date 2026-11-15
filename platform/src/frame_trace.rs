@@ -23,6 +23,8 @@ const RECORDS: usize = 262144;
 
 struct Control {
     first: Option<Instant>,
+    guest_window: u64,
+    guest_frame: u64,
     window: u64,
     last_frame: u64,
     frames: u64,
@@ -47,7 +49,7 @@ fn trace() -> Option<&'static Trace> {
         eprintln!("frame.causal armed path={path:?} trigger={trigger:?} default_after_first_present_s=10 frames={FRAMES} collection_cap_s=2; private opt-in timing capture, no added waits");
         Some(Trace {
             path: path.into(), trigger, state: AtomicU8::new(ARMED),
-            control: Mutex::new(Control { first: None, window: 0, last_frame: 0, frames: 0 }),
+            control: Mutex::new(Control { first: None, guest_window: 0, guest_frame: 0, window: 0, last_frame: 0, frames: 0 }),
             sender: OnceLock::new(),
             dropped: AtomicU64::new(0), pending_gpu: AtomicU64::new(0), ids: AtomicU64::new(1), records: AtomicU64::new(0),
         })
@@ -209,8 +211,15 @@ impl Drop for Interval {
     }
 }
 
-/// Called only for actual successful completed guest presentations.
-pub fn presented(window: u64, frame: u64) {
+/// Fault-checked guest present completion, independent of host image availability.
+/// This ordinal is diagnostic only; it advances no guest or displayed counter.
+pub fn guest_presented(
+    window: u64,
+    host_frame: u64,
+    source: u64,
+    displayed: bool,
+    ticket: Option<u64>,
+) {
     let Some(trace) = trace() else { return };
     if trace.state.load(Ordering::Acquire) == CLOSED {
         return;
@@ -219,12 +228,20 @@ pub fn presented(window: u64, frame: u64) {
     let Ok(mut control) = trace.control.lock() else {
         return;
     };
+    if control.guest_window != window {
+        control.guest_window = window;
+        control.guest_frame = 0;
+    }
+    control.guest_frame += 1;
+    let frame = control.guest_frame;
     let first = *control.first.get_or_insert_with(Instant::now);
     match trace.state.load(Ordering::Acquire) {
-        ARMED if trace.trigger.as_ref().map_or_else(
-            || first.elapsed() >= Duration::from_secs(10),
-            |trigger| trigger.is_file(),
-        ) => {
+        ARMED
+            if trace.trigger.as_ref().map_or_else(
+                || first.elapsed() >= Duration::from_secs(10),
+                |trigger| trigger.is_file(),
+            ) =>
+        {
             let (sender, receiver) = mpsc::sync_channel(RECORDS);
             if trace.sender.set(sender).is_err() {
                 eprintln!("frame.causal FAILED capture activated twice");
@@ -247,7 +264,7 @@ pub fn presented(window: u64, frame: u64) {
             event(
                 "capture_start",
                 format_args!(
-                    "window={window} boundary_frame={frame} completed_ns={completed_ns} requested_frames={FRAMES} missing_edges=preexisting_jobs_before_capture"
+                    "window={window} boundary_frame={frame} host_frame={host_frame} source={source} displayed={displayed} scope=guest completed_ns={completed_ns} requested_frames={FRAMES} missing_edges=preexisting_jobs_before_capture"
                 ),
             );
         }
@@ -261,9 +278,15 @@ pub fn presented(window: u64, frame: u64) {
             let count = control.frames;
             drop(control);
             event(
-                "present_complete",
+                "guest_present_publication",
                 format_args!(
-                    "window={window} frame={frame} completed_ns={completed_ns} count={count} consecutive={consecutive}"
+                    "window={window} frame={frame} host_frame={host_frame} source={source} ticket={ticket:?} displayed={displayed}"
+                ),
+            );
+            event(
+                "guest_present_complete",
+                format_args!(
+                    "window={window} frame={frame} host_frame={host_frame} source={source} displayed={displayed} scope=guest completed_ns={completed_ns} count={count} consecutive={consecutive}"
                 ),
             );
             if count >= FRAMES || !consecutive {
@@ -293,7 +316,7 @@ fn writer(trace: &Trace, receiver: mpsc::Receiver<String>, started: Instant) {
     let result = (|| -> std::io::Result<()> {
         writeln!(
             file,
-            "# frame-causal-v1 cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames=8 collection_cap_ns=2000000000 records_limit={RECORDS} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true"
+            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames=8 collection_cap_ns=2000000000 records_limit={RECORDS} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true"
         )?;
         loop {
             let control = trace.control.lock().unwrap_or_else(|p| p.into_inner());

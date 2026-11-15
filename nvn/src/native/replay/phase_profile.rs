@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+mod causal;
 mod progress;
 pub(in crate::native) use progress::{observe_present, observe_signal, observe_wait, snapshot_due};
 
@@ -132,6 +133,7 @@ pub(super) fn initialize() {
 }
 
 pub(in crate::native) struct Span {
+    causal: Option<causal::Phase>,
     capture: Option<&'static Capture>,
     kind: &'static str,
     phase: &'static str,
@@ -146,6 +148,7 @@ impl Span {
         let capture = CAPTURE.get().filter(|c| c.active());
         let started = capture.map(|_| Instant::now());
         Self {
+            causal: causal::Phase::begin(kind, phase),
             capture,
             kind,
             phase,
@@ -161,6 +164,9 @@ impl Span {
     }
 
     pub(in crate::native) fn advance(&mut self, phase: &'static str) {
+        if let Some(causal) = &mut self.causal {
+            causal.advance(phase, self.resource);
+        }
         if !self.capture.is_some_and(Capture::active) {
             return;
         }
@@ -181,6 +187,10 @@ impl Span {
 
 impl Drop for Span {
     fn drop(&mut self) {
+        if let Some(causal) = &mut self.causal {
+            causal.advance("end", self.resource);
+        }
+        self.causal = None;
         let (Some(capture), Some(started)) = (self.capture, self.started) else {
             return;
         };

@@ -55,6 +55,8 @@ def analyze(path):
     starts, spans = {}, collections.defaultdict(list)
     enqueue, commands, gpu, roots = {}, {}, [], {}
     boundaries, clocks = [], {}
+    guest_sources, guest_roots, phases = {}, {}, collections.defaultdict(list)
+    outcomes = collections.Counter()
     waits, releases, video, missing = [], [], [], []
     bindings, jobs = {}, {}
     for time, tid, kind, detail in events:
@@ -82,11 +84,23 @@ def analyze(path):
             clocks[number(detail, "owner")] = detail
         elif kind == "gpu_result":
             gpu.append((time, detail))
-        elif kind in ("capture_start", "present_complete"):
+        elif kind in ("capture_start", "present_complete", "guest_present_complete"):
             frame = number(detail, "boundary_frame" if kind == "capture_start" else "frame")
             boundaries.append((number(detail, "completed_ns", time), frame))
+            if word(detail, "scope") == "guest":
+                guest_sources[frame] = number(detail, "source")
+        elif kind == "guest_present_publication":
+            guest_roots[number(detail, "frame")] = detail
         elif kind == "present_publication":
             roots[number(detail, "frame")] = detail
+        elif kind == "wsi_unavailable":
+            outcomes[word(detail, "reason")] += 1
+        elif kind == "wsi_acquired":
+            outcomes["Acquired"] += 1
+        elif kind == "replay_phase":
+            source = re.search(r"resource=Some\(\(([0-9]+),", detail)
+            key = (word(detail, "scope"), word(detail, "phase"), source[1] if source else "unknown")
+            phases[key].append((number(detail, "begin_ns"), number(detail, "end_ns")))
         elif kind == "host_interval":
             left, right = number(detail, "begin_ns"), number(detail, "end_ns")
             if left is not None and right is not None:
@@ -136,7 +150,12 @@ def analyze(path):
                 continue
             key = (number(detail, "owner"), number(detail, "generation"), number(detail, "command"))
             envelopes.append((left, right, commands.get(key), word(detail, "label")))
-    print("Per completed-present interval; CPU/queue envelopes overlap and MUST NOT be added.")
+    if guest_sources:
+        roots = guest_roots
+    scope = "guest-present completion (independent of WSI)" if guest_sources else "successful host present (legacy capture)"
+    print(f"Per {scope} interval; CPU/queue envelopes overlap and MUST NOT be added.")
+    if outcomes:
+        print("WSI outcomes:", dict(outcomes))
     print("frame interval_ms replay_ms packet_ms enqueue_ms video_ms wsi_ms gpu_envelope_ms")
     for (left, _), (right, frame) in zip(boundaries, boundaries[1:]):
         def cpu(*kinds):
@@ -147,6 +166,13 @@ def analyze(path):
         print(row[0], *(f"{value:.3f}" for value in row[1:]))
         if frame not in roots:
             issues.append(f"frame {frame} missing original publication ticket")
+    if boundaries and phases:
+        left, right = boundaries[0][0], boundaries[-1][0]
+        costs = sorted(((coverage(intervals, left, right), key, len(intervals))
+                        for key, intervals in phases.items()), reverse=True)
+        print("Replay phase/source candidates (>=100us observations, nested wall envelopes NOT additive):")
+        for ms, (kind, phase, source), count in costs[:12]:
+            print(f"Phase {kind}/{phase} source={source} observed_ms={ms:.3f} samples={count}")
     print("Native queue envelope gaps >0.1ms; late CPU enqueue is a lower bound, not shader cost:")
     end = None
     for left, right, token, label in sorted(envelopes):
@@ -186,7 +212,7 @@ def collect(out, phase):
     lines = output.getvalue().splitlines()
     # Keep recurring health/frame facts; the standalone entry retains exact edges.
     summary = [line for line in lines if (
-        line.startswith(("GPU owner", "Per completed", "frame interval", "Observed waits", "INCOMPLETE:", "GPU envelopes"))
+        line.startswith(("GPU owner", "Per ", "frame interval", "WSI outcomes:", "Phase ", "Observed waits", "INCOMPLETE:", "GPU envelopes"))
         or re.match(r"^[0-9]+ [0-9.]+ ", line)
     )]
     return [f"Private frame-causal evidence: {path}"] + summary

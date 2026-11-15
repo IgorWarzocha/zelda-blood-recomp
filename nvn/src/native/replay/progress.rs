@@ -367,6 +367,19 @@ impl Executor {
             }
             other => other,
         };
+        platform::frame_trace::event(
+            "replay_cursor",
+            format_args!(
+                "queue={queue} submission={sequence} cursor={} commands={} next_op={:?} progress={result:?} recorded={:?}",
+                pending.cursor,
+                pending.commands.len(),
+                pending
+                    .commands
+                    .get(pending.cursor)
+                    .map(|command| command.op().name()),
+                self.gpu.recorded(),
+            ),
+        );
         self.command_cursor = None;
         state.swap(self);
         self.queues.insert(queue, state);
