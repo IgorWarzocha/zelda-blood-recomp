@@ -15,6 +15,11 @@ name = "native-object"
 path = "src/bin/native-object.rs"
 required-features = ["native"]
 
+[[bin]]
+name = "native-leaf-inventory"
+path = "src/bin/native-leaf-inventory.rs"
+required-features = ["native"]
+
 [dependencies]
 cpu = { path = "../cpu" }
 guest-fn = { path = "../guest-fn" }

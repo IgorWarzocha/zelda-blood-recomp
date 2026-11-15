@@ -1,11 +1,15 @@
 //! Private Cpu fields that may differ from memory at each region edge.
 use super::a64::ir::{Control, Insn, Stmt};
+use super::leaf::LeafCall;
 use super::registers::written_field;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub(super) type Dirty = BTreeSet<usize>;
 
-pub(super) fn incoming(insns: &BTreeMap<u64, Insn>) -> BTreeMap<u64, Dirty> {
+pub(super) fn incoming(
+    insns: &BTreeMap<u64, Insn>,
+    leaves: &BTreeMap<u64, LeafCall>,
+) -> BTreeMap<u64, Dirty> {
     let mut states: BTreeMap<_, _> = insns.keys().map(|pc| (*pc, Dirty::new())).collect();
     let mut pending: VecDeque<_> = insns.keys().copied().collect();
     let mut queued: BTreeSet<_> = insns.keys().copied().collect();
@@ -17,10 +21,16 @@ pub(super) fn incoming(insns: &BTreeMap<u64, Insn>) -> BTreeMap<u64, Dirty> {
             if let Some(off) = written_field(stmt) {
                 dirty.insert(off);
             }
-            if matches!(stmt, Stmt::Call(_) | Stmt::CallIndirect(_) | Stmt::Svc(_)) {
-                // The callback sees every preceding write and reloads the
-                // complete used register set. Its returned memory is current.
-                dirty.clear();
+            match stmt {
+                Stmt::Call(target) if leaves.contains_key(target) => {
+                    dirty.retain(|off| !leaves[target].fields.used.contains(off));
+                }
+                Stmt::Call(_) | Stmt::CallIndirect(_) | Stmt::Svc(_) => {
+                    // The callback sees every preceding write and reloads the
+                    // complete used register set. Its returned memory is current.
+                    dirty.clear();
+                }
+                _ => {}
             }
         }
         let successors = match insn.control() {

@@ -1,6 +1,7 @@
 // Expression lowering adapted from Kirikae clif.rs @ 304a1093114f9ddbe268897e2ddb5576676d9b11.
 // Copyright (c) 2026 The Kirikae authors. MIT; see ../../LICENSE-Kirikae.
 use super::a64::ir::{Control, Expr, Insn, Stmt};
+use super::leaf::LeafCall;
 use super::registers::{Registers, tls_offset, vector_offset, written_field};
 use super::writeback::{self, Dirty};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, Value, types};
@@ -11,7 +12,7 @@ pub(super) type Temps = [Option<Value>; 256];
 pub(super) struct Emitter<'a, 'b> {
     pub b: &'a mut FunctionBuilder<'b>,
     pub cpu: Value,
-    registers: Registers,
+    pub(super) registers: Registers,
 }
 
 pub(super) fn function(
@@ -19,13 +20,15 @@ pub(super) fn function(
     insns: &BTreeMap<u64, Insn>,
     dispatch: ir::FuncRef,
     svc: ir::FuncRef,
+    leaf_admit: ir::FuncRef,
+    leaves: &BTreeMap<u64, LeafCall>,
 ) {
     let head = b.create_block();
     b.append_block_params_for_function_params(head);
     b.switch_to_block(head);
     let cpu = b.block_params(head)[0];
     let registers = Registers::new(b, cpu, insns);
-    let incoming = writeback::incoming(insns);
+    let incoming = writeback::incoming(insns, leaves);
     let blocks: BTreeMap<_, _> = insns.keys().map(|pc| (*pc, b.create_block())).collect();
     b.ins()
         .jump(blocks[insns.first_key_value().unwrap().0], &[]);
@@ -98,12 +101,16 @@ pub(super) fn function(
                     e.b.ins().brif(c, edges[target], &[], edges[&(pc + 4)], &[]);
                 }
                 Stmt::Call(target) => {
-                    let target = e.iconst(*target);
-                    e.store_cpu(offset_of!(cpu::Cpu, pc), target);
-                    e.registers.flush(e.b, e.cpu, &dirty);
-                    dirty.clear();
-                    e.b.ins().call(dispatch, &[e.cpu]);
-                    e.registers.reload(e.b, e.cpu);
+                    let address = e.iconst(*target);
+                    e.store_cpu(offset_of!(cpu::Cpu, pc), address);
+                    if let Some(leaf) = leaves.get(target) {
+                        e.leaf_call(address, leaf, leaf_admit, dispatch, &mut dirty);
+                    } else {
+                        e.registers.flush(e.b, e.cpu, &dirty);
+                        dirty.clear();
+                        e.b.ins().call(dispatch, &[e.cpu]);
+                        e.registers.reload(e.b, e.cpu);
+                    }
                 }
                 Stmt::CallIndirect(target) => {
                     let target = e.expr(target, &temps);
